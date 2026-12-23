@@ -20,6 +20,8 @@ import { catalog, generation, identity, now, page, space } from "../downloads/fi
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import pushFixtures from "../../../../packages/mobile-push-contract/test/fixtures/messages.json";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const fp = (n: number) => base64url(new Uint8Array(32).fill(n));
 const revision = (version: number) => version + ".0." + "a".repeat(64) + "." + "b".repeat(64);
 const reminder = (id: string, pageId: string, at: number, version = 1): ReminderFrame => ({

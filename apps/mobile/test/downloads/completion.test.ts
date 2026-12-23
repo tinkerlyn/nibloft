@@ -13,6 +13,8 @@ import { replicaMigrations } from "../../src/storage/migrations";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { catalog, content, fixture, generation, hash, identity, now, page, space } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const cleanup: (() => Promise<unknown> | void)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();

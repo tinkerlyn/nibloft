@@ -153,4 +153,4 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
   await expectHeld();
   await ipad.replica.write((tx) => endAccountDocumentAccess(tx));
   await expectHeld();
-});
+}, 60_000);

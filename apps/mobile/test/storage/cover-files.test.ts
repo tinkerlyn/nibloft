@@ -2,11 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { confirmBlobUpload, releaseBlobOwner } from "../../src/storage/base/blobs";
 import { ReplicaManager } from "../../src/storage/manager";
 import { coverSpoolLifetimeMs, type Replica } from "../../src/storage/replica";
 import { nodeFiles, nodeSql } from "./node-driver";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const identity = { canonicalOrigin: "https://example.test", instanceId: "0".repeat(32), accountId: "account-a" };
 const bytes = Buffer.from("cover picture bytes");

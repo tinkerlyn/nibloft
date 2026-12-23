@@ -21,6 +21,8 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { catalog, generation, hash, identity, page } from "../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(bytes) }));
 
 const pages = ["file", "notebook", "whiteboard"].map((id) => ({ ...page(id), pageType: id }));

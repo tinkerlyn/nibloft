@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { endAccountDocumentAccess } from "../../../src/document/edit/access";
 import { DocumentEditing } from "../../../src/document/edit/editing";
 import { appendDocumentEdit, prependDocumentEdit } from "../../../src/document/edit/journal";
 import type { RemoteWire } from "../../../src/document/edit/remote";
@@ -8,9 +9,14 @@ import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { blockText, type Delivery } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { purgeReplicaDerivedData } from "../../../src/storage";
+import type { PageFrame } from "../../../src/sync/types";
+import { page } from "../../downloads/fixtures";
 import { refuse } from "./fake-server";
-import { author, occurrences, paragraphs, world, type Launch, type World } from "./session-fixture";
+import { author, occurrences, paragraphs, RESTORED, world, type Launch, type World } from "./session-fixture";
 import { ViewModel } from "./view";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -128,9 +134,14 @@ it("opens a session only while a pane shows the page, and closes it with the las
   expect(a.text()).toEqual(["alpha"]);
   expect(editing.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
   expect(held).toEqual(["p"]);
+  // A closed pane leaves nothing on a session that another pane keeps open.
+  const listening = () => (Reflect.get(editing.sessions.session("p")!, "listeners") as Set<unknown>).size;
+  const before = listening();
   const b = pane(editing);
+  expect(listening()).toBeGreaterThan(before);
   a.opened.close();
   expect(editing.sessions.session("p")).toBeDefined();
+  expect(listening()).toBe(before);
   b.opened.close();
   // The page left the screen: its session is closed, its download hold released, and no card can be read from it.
   expect(editing.sessions.session("p")).toBeUndefined();
@@ -338,4 +349,184 @@ it("reopens restored sessions once sync acknowledges the restore", async () => {
   await settle(w, d, editing);
   expect(editing.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
   expect(a.type(" ok")?.status).toBe("applied");
+});
+
+/** The server's text in the page and in its card. */
+const TOKENS = ["qzxownerword", "qzxcardword"];
+
+/**
+ * The paths from `root` to the page's text: strings, bytes and Yjs documents reached through properties, maps, sets and
+ * arrays, and what the registered documents' getters return. `skip`: the account's own stores and the test's clock,
+ * which the editing is given and does not own.
+ */
+function pathsToText(root: object, skip = new Set(["replica", "drafts", "options", "timers", "clock", "wire", "downloads"])): string[] {
+  const found = new Set<string>();
+  const seen = new Set<unknown>();
+  const visit = (value: unknown, path: string) => {
+    if (typeof value === "string" ? TOKENS.some((token) => value.includes(token)) : value instanceof Uint8Array && TOKENS.some((token) => Buffer.from(value).includes(token)))
+      return void found.add(path);
+    if (typeof value === "function" && path.startsWith(".documents")) return visit((value as () => unknown)(), `${path}()`);
+    // Every path to a document counts, not only the first.
+    if (value instanceof Y.Doc) return visit(value.getXmlFragment(DOCUMENT_FIELD).toString(), `${path}:doc`);
+    if (typeof value !== "object" || value === null || value instanceof Uint8Array || seen.has(value)) return;
+    seen.add(value);
+    if (value instanceof Map) return value.forEach((entry, key) => visit(entry, `${path}[${String(key)}]`));
+    if (value instanceof Set) return value.forEach((entry) => visit(entry, `${path}{}`));
+    for (const [key, entry] of Object.entries(value)) if (!skip.has(key)) visit(entry, `${path}.${key}`);
+  };
+  visit(root, "");
+  return [...found];
+}
+
+/** Two panes on a page holding the owner's text and a card, with typing unsent; every accessor finds the text first. */
+async function openedWithCard() {
+  const w = await world(cleanup);
+  seed(w, [p("Owner qzxownerword"), node("callout", { emoji: "💡" }, p("Card qzxcardword")), p("tail")]);
+  const d = await w.launch();
+  await d.download();
+  const { editing } = screen(w, d);
+  const panes = [pane(editing), pane(editing)];
+  await settle(w, d, editing);
+  expect(panes[0]!.type(" ownunsent")?.status).toBe("applied");
+  await settle(w, d, editing);
+  const card = panes[0]!.view!.blocks.find((block) => block.kind === "card")!;
+  expect(JSON.stringify(editing.card("p", card.ref))).toContain("qzxcardword");
+  for (const { opened } of panes) expect(JSON.stringify(opened.snapshot())).toContain("qzxownerword");
+  // The registered document, the session's own and the panes' are all within the walk's reach while the page is open.
+  const paths = pathsToText(editing);
+  expect(paths.some((path) => path.startsWith(".documents[p]"))).toBe(true);
+  expect(paths.some((path) => path.startsWith(".sessions"))).toBe(true);
+  return { w, d, editing, panes, card };
+}
+type Opened = Awaited<ReturnType<typeof openedWithCard>>;
+
+/** Nothing of the page is reachable through any accessor of the editing, its session or its panes. */
+function expectForgotten({ editing, panes, card }: Opened) {
+  expect(editing.card("p", card.ref)).toBeUndefined();
+  for (const { opened, deliveries } of panes) {
+    expect(opened.snapshot()).toBeUndefined();
+    const from = deliveries.length;
+    const target = { block: card.ref, offset: 0 };
+    opened.receive({ type: "edits", revision: 1, edits: [{ sequence: 99, edit: { type: "insert", at: target, text: "x" } }] });
+    // A closed pane gets nothing any more; the pane of an ended session has its typing refused.
+    for (const delivery of deliveries.slice(from))
+      expect(delivery).toEqual({ type: "acks", acks: [{ sequence: 99, status: "refused", reason: "read-only" }] });
+    expect(pathsToText(opened)).toEqual([]);
+  }
+  expect(pathsToText(editing)).toEqual([]);
+}
+
+describe("what the editing still reaches of a page once its session is no longer open", () => {
+  const endings: { name: string; end: (s: Opened) => Promise<unknown>; status: string }[] = [
+    { name: "the catalog stops listing the page", end: ({ d }) => d.publish({ frames: [] }), status: "ended" },
+    { name: "the page moves to the trash", end: ({ d }) => d.publish({ frames: [], trash: ["p"] }), status: "ended" },
+    {
+      name: "the page becomes another type",
+      end: ({ d }) => d.publish({ frames: [{ ...page("p"), pageType: "whiteboard" } as PageFrame] }),
+      status: "unsupported",
+    },
+    {
+      name: "the server is restored to another generation",
+      end: async ({ w, d }) => {
+        w.server.restoreGeneration(RESTORED);
+        await d.publish({ generation: RESTORED });
+      },
+      status: "waiting",
+    },
+    {
+      name: "the server refuses the page as no Document",
+      end: async ({ w, d }) => {
+        w.fault.send = () => refuse(409, "unsupported_page_type");
+        await d.send();
+      },
+      status: "unsupported",
+    },
+    {
+      name: "the account's recovery destroys the sessions and scrubs the replica",
+      end: ({ d, editing }) => {
+        editing.destroy();
+        return d.replica.write(function* (tx) {
+          yield* endAccountDocumentAccess(tx);
+          yield* purgeReplicaDerivedData(tx);
+        });
+      },
+      status: "closed",
+    },
+    {
+      name: "the last pane closes",
+      end: async ({ panes }) => {
+        for (const { opened } of panes) opened.close();
+      },
+      status: "closed",
+    },
+  ];
+  for (const { name, end, status } of endings) {
+    it(`${name}: nothing of it, through any accessor`, async () => {
+      const s = await openedWithCard();
+      const { session } = s.panes[0]!.opened;
+      await end(s);
+      await settle(s.w, s.d, s.editing);
+      expect(session.state.status).toBe(status);
+      expectForgotten(s);
+    });
+  }
+
+  it("the account closing under an open session, as it reads the replica again: nothing of it either", async () => {
+    const s = await openedWithCard();
+    s.d.kill();
+    s.editing.sessions.session("p")!.retry();
+    await settle(s.w, s.d, s.editing);
+    expect(s.editing.sessions.session("p")!.state).toEqual({ status: "ended" });
+    expectForgotten(s);
+  });
+
+  it("reads no card from the document a session destroyed to build it again, and reads the new one", async () => {
+    const { w, d, editing, panes, card } = await openedWithCard();
+    const session = editing.sessions.session("p")!;
+    session.retry();
+    // Between the two documents the session still says it is open.
+    expect(session.state.status).toBe("open");
+    expect(editing.card("p", card.ref)).toBeUndefined();
+    await settle(w, d, editing);
+    const again = panes[0]!.view!.blocks.find((block) => block.kind === "card")!;
+    expect(JSON.stringify(editing.card("p", again.ref))).toContain("qzxcardword");
+  });
+
+  it("closing one pane of an open page forgets nothing", async () => {
+    const { editing, panes, card } = await openedWithCard();
+    panes[0]!.opened.close();
+    expect(JSON.stringify(editing.card("p", card.ref))).toContain("qzxcardword");
+  });
+
+  it("opens the page again once access returns, in the pane that stayed open: its card reads and typing is taken", async () => {
+    const s = await openedWithCard();
+    const { w, d, editing, panes } = s;
+    await d.publish({ frames: [], trash: ["p"] });
+    await settle(w, d, editing);
+    expectForgotten(s);
+    const states: string[] = [];
+    editing.sessions.session("p")!.subscribe(({ status }) => states.push(status));
+    await d.publish({ frames: [page("p")], trash: [] });
+    await settle(w, d, editing);
+    await d.download();
+    await settle(w, d, editing);
+    // The trash's block on the typing lifts with the sender's next pass; until then the page opens read-only.
+    await d.send();
+    await settle(w, d, editing);
+    expect(editing.sessions.session("p")!.state).toEqual({ status: "open", readOnly: null });
+    // One opening, and one change of its read-only state; then it rests.
+    expect(states).toEqual(["waiting", "open", "open"]);
+    const seen = states.length;
+    await w.time.advance(60_000);
+    expect(states).toHaveLength(seen);
+    const card = panes[0]!.view!.blocks.find((block) => block.kind === "card")!;
+    expect(JSON.stringify(editing.card("p", card.ref))).toContain("qzxcardword");
+    expect(panes[0]!.text().at(-1)).toBe("tail ownunsent");
+    expect(panes[0]!.type(" again")?.status).toBe("applied");
+    await settle(w, d, editing);
+    // Ended again, it is forgotten again.
+    await d.publish({ frames: [] });
+    await settle(w, d, editing);
+    expectForgotten({ ...s, card });
+  });
 });

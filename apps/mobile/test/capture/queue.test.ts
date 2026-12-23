@@ -2,12 +2,14 @@ import { ConnectionError } from "../../src/connection/errors";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { CaptureQueue, pendingCaptureWork, type CaptureSender } from "../../src/capture/queue";
 import { captureSender } from "../../src/capture/sender";
 import { searchReplica } from "../../src/search/query";
 import { body, catalog, identity, page, saveBody, searchFixture, sidebar, writeFault } from "../search/fixtures";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {

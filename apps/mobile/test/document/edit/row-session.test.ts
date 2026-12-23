@@ -1,11 +1,17 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DatabaseReplica } from "../../../src/database/model/replica";
+import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { mobileDatabaseFrameKey } from "../../../src/reuse/database";
+import { finishSearchPurges } from "../../../src/search/indexing";
 import type { PageFrame } from "../../../src/sync/types";
 import { fakeProjection, selection } from "../../database/fixture";
 import { page } from "../../downloads/fixtures";
+import { refuse } from "./fake-server";
+import { scanFiles, scanReplica } from "./replica-scan";
 import { database, DB, rowFrames, schema } from "./row-fixture";
 import { author, paragraphs, world } from "./session-fixture";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -18,9 +24,10 @@ const TYPED = " kvwtypedonipad";
 
 /**
  * An iPad whose catalog lists database `DB` and its row `r1`, whose source projection of `DB` lists `listed`, with a
- * real editing session open on `r1` and text typed into it offline: unsent editor rows.
+ * real editing session open on `r1` and text typed into it offline: unsent editor rows. `aside`: the iPad also stores a
+ * remote row that no copy can place, " qzxweb" typed into a paragraph the server lost (the README, "Set-aside rows").
  */
-async function typedRow(listed: readonly string[]) {
+async function typedRow(listed: readonly string[], aside = false) {
   const w = await world(cleanup, [database(), rowFrame()]);
   const server = author();
   cleanup.push(async () => server.destroy());
@@ -32,8 +39,27 @@ async function typedRow(listed: readonly string[]) {
   await model.follow(selection);
   expect(await model.refresh(selection)).toBe("current");
   await d.download("r1");
-  const a = d.open("r1");
+  let a = d.open("r1");
   await d.settle();
+  if (aside) {
+    const before = w.server.snapshot("r1").update;
+    w.server.web("r1", server.append("qzxunsaved"));
+    await d.download("r1");
+    await d.settle();
+    w.server.web("r1", server.extend(1, " qzxweb"));
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(a.text()).toEqual(["alpha", "qzxunsaved qzxweb"]);
+    w.fault.changes = w.fault.snapshot = () => refuse(500, "internal");
+    w.server.restore("r1", before);
+    await d.download("r1");
+    a.close();
+    await d.settle();
+    w.fault.changes = w.fault.snapshot = undefined;
+    a = d.open("r1");
+    await d.settle();
+    expect(a.text()).toEqual(["alpha"]);
+  }
   expect(d.sessions.session("r1")?.state).toEqual({ status: "open", readOnly: null });
   d.setOnline(() => false);
   a.type(TYPED);
@@ -47,7 +73,13 @@ async function typedRow(listed: readonly string[]) {
     projection.next(rowFrames(["r1"]).map((frame) => ({ op: "remove" as const, key: mobileDatabaseFrameKey(frame) })));
     expect(await model.refresh(selection)).toBe("current");
   };
-  return { w, d, a, unsent, held, removeFromProjection, state: () => d.sessions.session("r1")?.state };
+  /** Publishes a source projection batch that lists `r1` again. */
+  const returnToProjection = async () => {
+    projection.snapshot(DB, [schema, ...rowFrames(listed)]);
+    projection.next(rowFrames(["r1"]).map((frame) => ({ op: "upsert" as const, key: mobileDatabaseFrameKey(frame), frame })));
+    expect(await model.refresh(selection)).toBe("current");
+  };
+  return { w, d, a, unsent, held, removeFromProjection, returnToProjection, state: () => d.sessions.session("r1")?.state };
 }
 
 describe("an editing session on a database row the catalog stops listing itself", () => {
@@ -92,5 +124,31 @@ describe("an editing session on a database row the catalog stops listing itself"
     await d.send();
     expect(w.sent).toEqual([]);
     expect(paragraphs(w.server.doc("r1")).join("\n")).toBe("alpha");
+  });
+
+  it("holds only its unsent rows when it also has a stored row that no copy can place, and sends them once when it is back", async () => {
+    const { w, d, held, removeFromProjection, returnToProjection } = await typedRow(["r1"], true);
+    const origins = async () => (await d.allRows("r1")).map(({ origin, acknowledged }) => `${origin}:${acknowledged}`);
+    expect(await origins()).toEqual(["remote:1", "local:0"]);
+    await d.publish({ frames: [database()] });
+    await removeFromProjection();
+    await d.settle();
+    expect(await held()).toEqual({ database_id: DB });
+    expect(await origins()).toEqual(["local:0"]);
+    await finishSearchPurges(d.replica);
+    expect(await scanReplica(d.replica, ["qzx"])).toEqual([]);
+    expect(await scanFiles(d.replica, w.root, ["qzx"])).toEqual([]);
+    d.setOnline(() => true);
+    await d.publish({ frames: [database()] });
+    await returnToProjection();
+    await d.publish({ frames: [database()] });
+    await d.download("r1");
+    await d.settle();
+    expect(await held()).toBeUndefined();
+    await d.send();
+    await d.send();
+    expect(paragraphs(w.server.doc("r1")).join("\n")).toBe("alpha" + TYPED);
+    expect(w.sent).toHaveLength(1);
+    expect(await d.allRows("r1")).toEqual([expect.objectContaining({ origin: "local", acknowledged: 1 })]);
   });
 });

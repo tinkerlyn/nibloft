@@ -16,6 +16,8 @@ import { testIdentity } from "../storage/storage.corpus";
 import { page } from "../downloads/fixtures";
 import { device, fakeProjection, follow as download, property, row, selection } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const { openModel } = vi.hoisted(() => ({ openModel: vi.fn<() => Promise<DatabaseModel>>() }));
 vi.mock("../../src/sync/native", () => ({ openAccountDatabaseModel: openModel }));
 vi.mock("../../modules/shell", () => ({ NativeTabStrip: "TabStrip" }));

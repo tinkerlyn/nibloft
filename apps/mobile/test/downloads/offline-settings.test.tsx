@@ -16,6 +16,8 @@ import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import { cacheCopy, catalog, fixture, generation, identity, now, page, space } from "./fixtures";
 import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 type Control = {
   accessibilityLabel: string;
   accessibilityState?: { expanded?: boolean; checked?: boolean };

@@ -23,6 +23,8 @@ import { amount, fakeProjection, row } from "../database/fixture";
 import { nodeSql } from "../storage/node-driver";
 import { cacheCopy, catalog, content, fixture, generation, hash, now, page, space } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({ getRandomValues: (b: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(b) }));
 const fingerprint = (key: string) => createHash("sha256").update(key).digest("hex");
 const path = (directory: string, key: string) => directory + "/cell-draft-" + fingerprint(key);

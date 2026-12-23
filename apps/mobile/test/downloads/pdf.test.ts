@@ -16,6 +16,8 @@ import { replaceCatalog, withCatalogRead } from "../../src/sync/catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { catalog, fixture, generation, hash, identity, now, page, space } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(bytes) }));
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {

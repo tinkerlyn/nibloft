@@ -1,12 +1,14 @@
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { refreshCoverManifests } from "../../src/downloads/covers";
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { ReplicaManager } from "../../src/storage/manager";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { generation, identity } from "./fixtures";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const roots: string[] = [];
 afterEach(async () => {

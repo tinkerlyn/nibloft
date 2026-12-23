@@ -9,11 +9,11 @@ import { finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames
 import { recoveryLocked } from "../../sync/outbox";
 import type { DocumentDrafts } from "../drafts";
 import type { Delivery, EditBatch, InputEvent, Snapshot } from "../input/protocol";
-import { storedBeyond } from "./access";
+import { storedBeyond, withoutHeldDeletions } from "./access";
 import { createEditingContext, type EditingContext } from "./context";
 import { DocumentController, type ControllerOptions } from "./controller";
 import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit } from "./journal";
-import { adds, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
+import { adds, dropWaiting, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
 import { DocumentPoller, SessionRequests, SNAPSHOT_LIMIT, VECTOR_LIMIT, type PolledPage, type RemoteSnapshot, type RemoteWire } from "./remote";
 import type { DependencyRepair, DocumentSnapshot, MoveRepair } from "./send";
 
@@ -146,6 +146,14 @@ function union(a: Y.Snapshot, b: Y.Snapshot): Y.Snapshot {
 /** Every item and deletion of a whole-state update. */
 function stateOf(update: Uint8Array): Y.Snapshot {
   return serverSnapshot(update, Y.encodeStateVectorFromUpdate(update));
+}
+
+/** Every item and deletion of an update that a document holds whole, whatever clock its items start at. */
+function contentOf(update: Uint8Array): Y.Snapshot {
+  const { structs, ds } = Y.decodeUpdate(update);
+  const sv = new Map<number, number>();
+  for (const { id, length } of structs) sv.set(id.client, id.clock + length);
+  return Y.createSnapshot(ds, sv);
 }
 
 /** Whether whole-state update `next` holds every item and deletion of `previous`; not decodable counts as not. */
@@ -467,6 +475,17 @@ export class DocumentSession {
   private writable = false;
   private blocked: Block | null = null;
   private incomplete = false;
+  /** Stored rows the build left out, as they build on text no copy holds (`setAside`). They stay in the replica. */
+  private aside: StoredRow[] = [];
+  /** The build set rows aside and has not applied a read of the server's state since: the page is incomplete until then. */
+  private unread = false;
+  /** Rows the server took since the last read left: what the next one is compared with holds them too (`fetch`). */
+  private taken: Uint8Array[] = [];
+  /**
+   * With rows set aside, the stored copy deletes something the server has not deleted: possibly half of a move whose
+   * other half waits in one of those rows. The page is incomplete until they have their place or the server deletes it.
+   */
+  private torn = false;
   private tooLarge = false;
   private failed = false;
   /**
@@ -673,21 +692,24 @@ export class DocumentSession {
   private build(found: Extract<Found, { kind: "ready" }>, epoch: number) {
     const { tracking, drafts } = this.registry.options;
     // What the server holds (the body and the acknowledged rows) first, then the rows it has not acknowledged.
-    const { doc, tracker, body, known, broken } = openTracked(found.body?.body, found.updates);
+    const { doc, tracker, body, known, broken, aside } = openTracked(found.body?.body, found.updates);
     const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
     this.edited = found.target;
     this.draft = found.draft;
     this.writable = found.writable;
     this.blocked = found.blocked;
-    this.incomplete = broken || pending(doc);
+    this.aside = aside;
+    this.unread = aside.length > 0;
+    this.torn = false;
+    this.incomplete = broken || pending(doc) || this.unread;
     this.tooLarge = !!found.body && found.body.body.length > SNAPSHOT_LIMIT;
     this.bodyVersion = found.body?.version;
     this.sequence = found.sequence;
     this.chain = { broken: false, refused: false };
-    this.known = this.incomplete ? undefined : known;
+    this.known = this.incomplete && !this.unread ? undefined : known;
     this.body = found.body?.body;
     this.replaced = [];
-    this.verify = !!known && !!body && !this.incomplete && !Y.equalSnapshots(body, known);
+    this.verify = this.unread || (!!known && !!body && !this.incomplete && !Y.equalSnapshots(body, known));
     this.acknowledged = this.pulledAcknowledged = found.acknowledged;
     const context = createEditingContext(fragment, { tracking, trailingParagraph: true });
     this.context = context;
@@ -733,6 +755,8 @@ export class DocumentSession {
     this.known = undefined;
     this.body = undefined;
     this.replaced = [];
+    this.aside = [];
+    this.taken = [];
     this.verify = false;
   }
 
@@ -884,6 +908,7 @@ export class DocumentSession {
       } catch {
         // Not decodable: the next read's state vector holds it.
       }
+      this.taken.push(bytes);
     }
     this.acknowledged = Math.max(this.acknowledged, rows[rows.length - 1]!.sequence);
   }
@@ -943,6 +968,14 @@ export class DocumentSession {
       const vector = Y.encodeStateVector(this.context!.doc);
       whole = full || vector.length > VECTOR_LIMIT;
       acknowledged = this.acknowledged;
+      // A server that lacks a row it took before this request leaves has lost it, as it can lose what it served.
+      for (const bytes of this.taken.splice(0)) {
+        try {
+          if (this.known) this.known = union(this.known, contentOf(bytes));
+        } catch {
+          // Not decodable: not compared.
+        }
+      }
       snapshot = await wire.snapshot(this.pageId, edited.generation, whole ? undefined : vector, requests.beforeSend(check));
     } catch (error) {
       if (poller.throttled(error) || !(error instanceof ConnectionError)) return;
@@ -955,8 +988,12 @@ export class DocumentSession {
       }
       return;
     }
+    const aside = this.aside.length;
     await this.storeServerState(epoch, edited, snapshot, whole, () => {
-      this.verify = false;
+      // A row set aside that this read gave its place back is compared with the server's state by the next one.
+      // So is a deletion that only a newer body than this reply brought: the server can hold it by now.
+      this.verify = this.aside.length < aside || (this.torn && sequenceValue(snapshot.sequence) < sequenceValue(this.sequence));
+      this.unread = false;
       this.pulledAcknowledged = Math.max(this.pulledAcknowledged, acknowledged);
     });
   }
@@ -979,9 +1016,16 @@ export class DocumentSession {
   /**
    * Stores what a snapshot reply holds beyond the editing document as a remote row, with the head when the reply names
    * its sequence, in one write; then applies it with the session's remote origin (calling `applied`), notes it as server
-   * state and repairs this iPad's moves against it. Returns whether it applied.
+   * state and repairs this iPad's moves against it. `sender`: it is the sender's read. Returns whether it applied.
    */
-  private async storeServerState(epoch: number, edited: Target, snapshot: DocumentSnapshot | RemoteSnapshot, whole: boolean, applied?: () => void) {
+  private async storeServerState(
+    epoch: number,
+    edited: Target,
+    snapshot: DocumentSnapshot | RemoteSnapshot,
+    whole: boolean,
+    applied?: () => void,
+    sender = false,
+  ) {
     const { replica, available, newId } = this.registry.options;
     const built = () => !this.closed && epoch === this.epoch && sameTarget(this.edited, edited);
     const target = this.context;
@@ -1022,11 +1066,15 @@ export class DocumentSession {
     if (!built()) return false;
     if (server) this.tracker?.serverHolds(server.sv);
     this.apply(epoch, edited, update, head?.sequence);
+    // Sent alone, a deletion that is half of a move would take the text from everyone, and an edit made while the page
+    // hides that text could too. So nothing the server lost is sent, and the page takes no edits, in this same turn.
+    this.torn = this.aside.length > 0 && !(server && this.known && covers(server, Y.createSnapshot(this.known.ds, new Map())));
     applied?.();
+    this.updateIncomplete();
     // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
-    if (server && this.known) this.known = lost ? server : union(this.known, server);
-    this.repairMoves(epoch, edited);
-    if (lost && server) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
+    if (server && this.known) this.known = lost && !this.torn ? server : union(this.known, server);
+    this.repairMoves(epoch, edited, sender);
+    if (lost && server && !this.torn) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
     return true;
   }
 
@@ -1069,12 +1117,16 @@ export class DocumentSession {
    * Repairs this iPad's moves against what the server is known to hold, in one transaction the journal records like
    * any other change (`released`): what another replica saved into a part this iPad moved is copied after the moved
    * text, own typing a browser moved away follows the browser's copy, and an own copy of text the server deleted
-   * meanwhile goes. A read-only or incomplete build repairs nothing.
+   * meanwhile goes. A read-only or incomplete build repairs nothing, but for the sender's read of a page not read yet: its
+   * round plans on the repair. Without it, typing a browser moved would become recovery text and show on the page too
+   * after the page's own read, and a row with a move would leave without `strict` at the first refusal.
    */
-  private repairMoves(epoch: number, edited: Target) {
+  private repairMoves(epoch: number, edited: Target, sender = false) {
     const { tracker, known, context } = this;
     if (!tracker || !known || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
-    if (this.incomplete || this.readOnlyReason() !== null) return;
+    const first = sender && this.unread && !this.torn && !pending(context.doc);
+    const readOnly = this.readOnlyReason();
+    if (readOnly !== null && !(first && readOnly === "incomplete")) return;
     try {
       tracker.repair(known);
     } catch {
@@ -1095,7 +1147,12 @@ export class DocumentSession {
     await this.loading?.catch(() => undefined);
     const { tracker, known, edited } = this;
     const epoch = this.epoch;
-    if (!tracker || !known || !edited || this.closed || this.value.status !== "open" || this.readOnlyReason() !== null) return;
+    if (!tracker || !known || !edited || this.closed || this.value.status !== "open") return;
+    // A page that takes no edits because rows are set aside, not read yet or with a move that may be torn, takes the read
+    // after a refusal: typed before that, and refused, its text becomes recovery text as on any other page.
+    const waits = !!options.full && (this.torn || this.unread);
+    const readOnly = this.readOnlyReason();
+    if (readOnly !== null && !(waits && readOnly === "incomplete")) return;
     const sender = this.registry.options.drafts.sender;
     if (!options.full) {
       if (!(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
@@ -1105,7 +1162,7 @@ export class DocumentSession {
     // Only what the server holds beyond the editing document: the reply is stored as what the document lacks of it.
     const vector = this.context && Y.encodeStateVector(this.context.doc);
     const snapshot = await read(edited.generation, !options.full && vector && vector.length <= VECTOR_LIMIT ? vector : undefined);
-    if (!(await this.storeServerState(epoch, edited, snapshot, true))) return undefined;
+    if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, true))) return undefined;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
     return snapshot;
@@ -1138,7 +1195,12 @@ export class DocumentSession {
       for (const update of this.replaced) Y.applyUpdate(doc, update);
       if (stored.body) Y.applyUpdate(doc, stored.body);
       for (const { bytes } of stored.rows) Y.applyUpdate(doc, bytes);
+      // Rows set aside wait here too, and take nothing from what the server lost besides them.
+      if (this.aside.length) dropWaiting(doc);
       if (!pending(doc)) missing = Y.encodeStateAsUpdate(doc, stateVector);
+      // The server holds every deletion of the stored copy now, or nothing would be sent (`torn`). It can lose one before
+      // this row leaves, and the row would then send it without the insertion that waits.
+      if (missing && this.aside.length) missing = withoutHeldDeletions(missing, server.sv);
       if (missing && held(server, stored.unsent, missing)) missing = undefined;
     } catch {
       missing = undefined;
@@ -1162,11 +1224,48 @@ export class DocumentSession {
       // Stored already: the next build reads it again.
     }
     this.sequence = laterSequence(this.sequence, sequence);
-    const incomplete = pending(context.doc);
-    if (incomplete !== this.incomplete) {
-      this.incomplete = incomplete;
-      this.publish();
+    this.placeAside(context.doc);
+    this.updateIncomplete();
+  }
+
+  /**
+   * Tries the rows set aside again once server state was applied: one that now has everything it builds on shows, and is
+   * compared with the server's by the next read, which finds whether the server lacks it (`restoreLost`). What the rows
+   * add counts as server state the iPad holds, also what a row that still waits adds: its deletions apply as soon as
+   * their text is there, so until the next read says otherwise they are half of a move (`torn`).
+   */
+  private placeAside(doc: Y.Doc) {
+    if (!this.aside.length || pending(doc)) return;
+    const waiting: StoredRow[] = [];
+    let deletes = false;
+    const note = ({ origin, deleteSet, beforeState, afterState }: Y.Transaction) => {
+      if (origin !== SESSION_REMOTE_ORIGIN) return;
+      deletes ||= deleteSet.clients.size > 0;
+      const added = new Map([...afterState].filter(([client, clock]) => clock > (beforeState.get(client) ?? 0)));
+      if (this.known) this.known = union(this.known, Y.createSnapshot(deleteSet, added));
+    };
+    doc.on("afterTransaction", note);
+    for (const row of this.aside) {
+      try {
+        Y.applyUpdate(doc, row.bytes, SESSION_REMOTE_ORIGIN);
+      } catch {
+        // Not decodable: the next build says so.
+      }
+      if (!pending(doc)) continue;
+      dropWaiting(doc);
+      waiting.push(row);
     }
+    doc.off("afterTransaction", note);
+    if (waiting.length < this.aside.length) this.verify = true;
+    this.torn = waiting.length > 0 && (this.torn || deletes);
+    this.aside = waiting;
+  }
+
+  private updateIncomplete() {
+    const incomplete = this.unread || this.torn || (!!this.context && pending(this.context.doc));
+    if (incomplete === this.incomplete) return;
+    this.incomplete = incomplete;
+    this.publish();
   }
 
   /** The queue published a newer body: apply what the editing document lacks, then drop the rows it covers. */
@@ -1217,8 +1316,9 @@ export class DocumentSession {
 
   /**
    * Deletes the page's remote rows and acknowledged local rows that the downloaded body covers: applied in sequence
-   * order to a document built from the body, each changes nothing and leaves nothing pending. Rows are kept from the
-   * first that leaves something pending. A page created on this iPad keeps its rows: the drafts' lifecycle uses them.
+   * order to a document built from the body, each changes nothing and leaves nothing pending. A row that leaves something
+   * pending builds on text the body lacks (`setAside`): it stays, and the rows after it are tried without it. A page
+   * created on this iPad keeps its rows: the drafts' lifecycle uses them.
    */
   private async dropCovered(edited: Target): Promise<boolean> {
     if (this.draft) return false;
@@ -1252,7 +1352,10 @@ export class DocumentSession {
           } catch {
             break;
           }
-          if (pending(doc)) break;
+          if (pending(doc)) {
+            dropWaiting(doc);
+            continue;
+          }
           if (!changed) covered.push(row.sequence);
         }
       } finally {

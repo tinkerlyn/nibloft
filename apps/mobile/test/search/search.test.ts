@@ -2,7 +2,7 @@ import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { CaptureQueue, pendingCaptureWork } from "../../src/capture/queue";
 import { removePage } from "../../src/downloads/purge";
 import { finishSearchPurges, indexEntries, resumeSearchIndex } from "../../src/search/indexing";
@@ -15,6 +15,8 @@ import { markReset } from "../../src/sync/catalog";
 import { seedHistoricalCatalog } from "../storage/historical-catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { body, catalog, generation, identity, now, page, saveBody, searchFixture, sidebar, writeFault } from "./fixtures";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {

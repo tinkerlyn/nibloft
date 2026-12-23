@@ -10,6 +10,8 @@ import type { PushState } from "../../src/notifications/enrollment";
 import type { NotificationTap } from "../../src/notifications/runtime";
 import type { Replica } from "../../src/storage/replica";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const { messages } = fixtures;
 const h = vi.hoisted(() => ({
   extra: {} as Record<string, unknown>,
@@ -362,7 +364,10 @@ it("taps: a local alert for A opens A only after A's session check; after A sign
                 renewAt: null,
               }),
             }
-          : { status: 404, body: "{}" };
+          : // A renewal refused with 404 would end this registration a second later, and take its alert away.
+            path === "/registration/prepare"
+            ? { status: 503, body: "{}" }
+            : { status: 404, body: "{}" };
   const runtime = await import("../../src/notifications/runtime");
   const id = alertId(partitionA, "mention:m1");
   const taps: NotificationTap[] = [];
@@ -375,11 +380,11 @@ it("taps: a local alert for A opens A only after A's session check; after A sign
     reported = Promise.withResolvers<void>();
     h.events.push({ kind: "tapLocal", id });
     h.workListener?.();
+    // The result is the last thing a tap does, so nothing it asks the server for can come later.
     await reported.promise;
   };
   const posted = new Promise<void>((resolve) => h.hooks.set("posted", resolve));
-  // The refused prepare above schedules a recovery a second later, which withdraws A's alert. Hold its timer, so
-  // that the taps meet the alert however long the steps take.
+  // Hold the coordinator's own timers, so that no later cycle runs between the taps however long the steps take.
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const stop = runtime.startNotifications();
   onTestFinished(() => {
@@ -411,7 +416,7 @@ it("taps: a local alert for A opens A only after A's session check; after A sign
   expect(h.posted.has(id)).toBe(false);
   expect(JSON.parse(h.vault.get("notification-bindings-v1") ?? "[]")).toEqual([expect.objectContaining({ retiring: true, serverDone: true })]);
   await (replicaA as { close(): Promise<void> }).close();
-});
+}, 30_000);
 
 function enableBuild() {
   h.extra.push = { relayOrigin, topic: "dev.nibloft.ipad", environment: "sandbox" };

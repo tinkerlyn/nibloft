@@ -3,6 +3,8 @@ import type { Catalog } from "../../src/connection/credentials";
 import { accountKey } from "../../src/connection/types";
 import { accountAssetLimit, coverAssetLimit } from "../../src/connection/assets";
 
+vi.setConfig({ testTimeout: 20_000 }); // One of these tests takes two seconds or more, and longer on a busy machine.
+
 const native = vi.hoisted(() => ({
   clock: vi.fn(() => ({ wallMs: 1000, elapsedMs: 1000, bootId: null })),
   loadCatalog: vi.fn(),

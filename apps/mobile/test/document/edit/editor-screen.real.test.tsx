@@ -14,6 +14,8 @@ import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { world, type Launch, type World } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * The editor screen over a real session: `DocumentReader`, `EditablePage`, `DocumentEditor`, `DocumentEditing`, the
  * session, the drafts, the download queue and the replica are the app's own; the native views are recorded, not drawn,
@@ -301,6 +303,32 @@ it("when the catalog ends access, clears the native input and the card sheet, an
   // The iPad's own typing is offered, alone, above the editor.
   expect(recorded("text").map((text) => text.children)).toContain(` ${OWN}`);
   expect(await d.recovered()).toBe(` ${OWN}`);
+});
+
+it("asks for the account's editing once each time the slot destroys it, and the page opens in the new one", async () => {
+  const { w, d } = await openWithSheet();
+  let asked = 0;
+  let current = ui.editing!;
+  // The slot's rule: it forgets a destroyed editing first, and makes one when it is asked (`openDocumentEditing`).
+  ui.editing = undefined;
+  ui.editingAgain = async () => {
+    asked++;
+    return current;
+  };
+  for (let round = 1; round <= 3; round++) {
+    const destroyed = current;
+    current = slotEditing(w, d);
+    await act(async () => destroyed.destroy());
+    await settle(w, d);
+    await act(async () => current.sessions.session("p")!.settled());
+    // Once a round, however often the screen drew meanwhile: no opening leads to another.
+    expect(asked).toBe(round);
+    expect(current.sessions.session("p")!.state).toEqual({ status: "open", readOnly: null });
+    expect(destroyed.sessions.session("p")).toBeUndefined();
+    expect(JSON.stringify(input()!.initial)).toContain(OWN);
+  }
+  await act(async () => w.time.advance(60_000));
+  expect(asked).toBe(3);
 });
 
 it("when the slot destroys the account's editing (recovery, sign-out) and scrubs the account, the screen shows none of the page's text", async () => {

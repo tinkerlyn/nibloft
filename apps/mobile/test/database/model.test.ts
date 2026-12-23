@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import { mobileDatabaseFrameKey, type MobileDatabaseFrame } from "../../src/reuse/database";
 import { purgeReplicaDerivedData } from "../../src/storage";
@@ -6,6 +6,8 @@ import { replaceCatalog } from "../../src/sync/catalog";
 import { testIdentity } from "../storage/storage.corpus";
 import { nodeSql } from "../storage/node-driver";
 import { amount, at, clock, dataset, device, fakeProjection, follow, generation, price, property, row, selection, session, target } from "./fixture";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {

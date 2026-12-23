@@ -696,6 +696,87 @@ it("after signing in again, reconciles the rows of the earlier session against t
   expect((await ipad.rows(id)).filter(({ acknowledged: value }) => !value)).toEqual([]);
 }, 90_000);
 
+// A row that carries server state is a copy of what the iPad stored, journaled because the server lost it: that copy
+// cannot show that the server has the text again. The row goes once under the new session, whether or not it does.
+// Signing in again locks a shared page and takes the stored copy until its access is confirmed: it is downloaded again.
+it.each([true, false])("after signing in again, sends a row of lost server state exactly once, and a server that holds it (%s) keeps its body as it was", async (holds) => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const backup = f.state(id);
+  const paragraphs = ["Written on the web", "Typed in the browser"].map((text) => ({ type: "paragraph", content: [{ type: "text", text }] }));
+  ok(await f.browser.put(`/api/pages/${id}/content`, { content: { type: "doc", content: paragraphs } }));
+  const generation = (await ipad.catalogState()).watermark.incarnation;
+  const lostState = (await f.wire.snapshot(id, generation)).update;
+  await ipad.download(id);
+  const earlier = (await ipad.catalogState()).session;
+  const row = await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation, update: lostState, typed: "", server: true });
+  await f.signInAgain();
+  expect(await ipad.engine.resumeExpiredSession(earlier)).toMatchObject({ phase: "idle" });
+  const { session } = await ipad.catalogState();
+  expect(await ipad.replica.read("SELECT 1 FROM document_edit_holds")).toEqual([]);
+  expect(await ipad.replica.read("SELECT 1 FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  await ipad.download(id);
+  if (!holds) f.rollback(id, backup);
+  const before = { sent: f.sent.length, body: f.body(id), text: f.serverText(id), versions: f.versions(id) };
+  f.advance(61_000);
+  await ipad.flush();
+  f.advance(61_000);
+  await ipad.flush();
+  const after = f.sent.slice(before.sent);
+  expect(after.map(({ status }) => status)).toEqual([200]);
+  expect(ids(after[0])).toHaveLength(1);
+  expect(ids(after[0])[0]).not.toBe(row);
+  expect(after[0].updates[0].update).toBe(base64url(lostState));
+  expect(f.keyedReceipts().filter(({ session: value }) => value === session).map(({ id: value }) => value)).toEqual(ids(after[0]));
+  expect(f.serverText(id).split("Typed in the browser")).toHaveLength(2);
+  if (holds) {
+    expect(f.body(id)).toEqual(before.body);
+    expect(f.serverText(id)).toBe(before.text);
+    expect(f.versions(id)).toBe(before.versions);
+  }
+  expect((await ipad.rows(id)).filter(({ acknowledged }) => !acknowledged)).toEqual([]);
+  expect(await ipad.recovered(id)).toBeUndefined();
+}, 90_000);
+
+// Without a stored copy the server's own decides, and it can show that the server has the text again.
+it.each([true, false])("after signing in again without a stored copy, a row of lost server state goes only to a server that lacks it (it holds it: %s)", async (holds) => {
+  const f = await fixture();
+  const ipad = await f.device();
+  const id = await f.page(ipad);
+  const backup = f.state(id);
+  const paragraphs = ["Written on the web", "Typed in the browser"].map((text) => ({ type: "paragraph", content: [{ type: "text", text }] }));
+  ok(await f.browser.put(`/api/pages/${id}/content`, { content: { type: "doc", content: paragraphs } }));
+  const { session: earlier, watermark } = await ipad.catalogState();
+  const lostState = (await f.wire.snapshot(id, watermark.incarnation)).update;
+  await ipad.download(id);
+  const whole = f.serverText(id);
+  if (!holds) f.rollback(id, backup);
+  await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation: watermark.incarnation, update: lostState, typed: "", server: true });
+  const locked = [];
+  const stop = ipad.replica.subscribe(({ changes }) => locked.push(...changes.filter(({ table }) => table === "document_edit_holds").map(({ key }) => key)));
+  await f.signInAgain();
+  expect(await ipad.engine.resumeExpiredSession(earlier)).toMatchObject({ phase: "idle" });
+  stop();
+  expect(locked).toContain(id);
+  expect(await ipad.replica.read("SELECT 1 FROM document_edit_holds")).toEqual([]);
+  expect(await ipad.replica.read("SELECT 1 FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  const before = { sent: f.sent.length, body: f.body(id), versions: f.versions(id) };
+  for (let i = 0; i < 2; i++) {
+    f.advance(61_000);
+    await ipad.flush();
+  }
+  const after = f.sent.slice(before.sent);
+  expect(after.map(({ status, updates }) => [status, updates.map(({ update }) => update)])).toEqual(holds ? [] : [[200, [base64url(lostState)]]]);
+  if (holds) {
+    expect(f.body(id)).toEqual(before.body);
+    expect(f.versions(id)).toBe(before.versions);
+  }
+  expect(f.serverText(id)).toBe(whole);
+  expect((await ipad.rows(id)).filter(({ acknowledged }) => !acknowledged)).toEqual([]);
+  expect(await ipad.recovered(id)).toBeUndefined();
+}, 90_000);
+
 /** A page with text only its owner wrote, downloaded and indexed on the iPad, and two unsent rows: one copies some of that text. */
 async function unsentOnServerText(f, ipad) {
   const id = await f.page(ipad, "Private", "Owner wrote qzxserverword here");

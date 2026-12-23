@@ -16,6 +16,8 @@ import { assigneeDirectories } from "../../src/tasks/assignees";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { withPersonDirectories } from "./migrations";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();

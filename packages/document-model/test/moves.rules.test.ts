@@ -1049,8 +1049,8 @@ describe("a paragraph another replica deletes holding text the iPad deleted: it 
   }
 });
 
-// To fix before the Document editor is switched on (the editor README, "Not yet supported"): a settle takes the server's
-// deletion of the source for the other device's move, though its copy may be where nothing shows it.
+// The server's deletion of the source says that the other device moved the text or deleted it, not that its copy shows:
+// moves.settle.test.ts holds the rest of the rule's cases.
 describe("a settle needs to see where the other device's copy of the text went", () => {
   /** The iPad removes "ab" and sends it, then joins "XYZ" into "Alpha"; the browser, not knowing, joins "XYZ" into "ab". */
   function collectedCopy() {
@@ -1074,7 +1074,7 @@ describe("a settle needs to see where the other device's copy of the text went",
     expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);
   });
 
-  test.fails("FAULT: the iPad's removal of a paragraph reached the server before the browser joined text into it: the browser's copy arrives collected, and the iPad's settle leaves the text nowhere", () => {
+  test("the iPad's removal of a paragraph reached the server before the browser joined text into it: the browser's copy arrives collected, and the iPad's copy stays", () => {
     const { server, web, device } = collectedCopy();
     pull(device, server);
     expect(blocks(device.doc)).toEqual(["AlphaXYZ"]);

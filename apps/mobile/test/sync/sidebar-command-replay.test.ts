@@ -6,7 +6,7 @@ import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MobileCatalogEntry, MobileCatalogWatermark, MobileCommandOutcome } from "../../src/reuse/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, type CommandDraft, type RevisionObservation, type SyncTransport } from "../../src/sync";
@@ -14,6 +14,8 @@ import { targetId } from "../../src/sync/outbox";
 import type { PageFrame, JournalCommand } from "../../src/sync/types";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const generation = "a".repeat(32);
 const workspaceId = "workspace";

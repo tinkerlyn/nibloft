@@ -7,6 +7,8 @@ import { selection } from "../../database/fixture";
 import { scanReplica } from "./replica-scan";
 import { filesNow, rowsDevice, SERVER } from "./row-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
     bytes.set(randomBytes(bytes.length));

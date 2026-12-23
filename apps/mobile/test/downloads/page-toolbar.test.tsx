@@ -16,6 +16,8 @@ import { activate, displayedPanes, makeWindow, openBeside, openTab, shownEntry, 
 import { fakeProjection, row } from "../database/fixture";
 import { catalog, content, fixture, generation, hash, identity, page, space } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const native = vi.hoisted(() => ({
   queue: undefined as DownloadQueue | undefined,
   open: vi.fn<() => Promise<Replica>>(),

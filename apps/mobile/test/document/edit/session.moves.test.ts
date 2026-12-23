@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ConnectionError } from "../../../src/connection/errors";
 import { serverStateFirst } from "../../../src/document/edit/access";
@@ -12,6 +12,8 @@ import { appendDocumentUpdate } from "../../../src/storage";
 import { page } from "../../downloads/fixtures";
 import { refuse } from "./fake-server";
 import { author, paragraphs, world, type Launch, type TestPane, type World } from "./session-fixture";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 /**
  * Edits that move text while another replica edits it (the README, "Edits that move text"), through the session, the

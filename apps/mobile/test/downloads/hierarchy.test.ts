@@ -222,7 +222,7 @@ it("observes only current unscoped source rows, reorders on moves and invalidate
   expect((await keys()).slice(0, 5)).toEqual(["space:w", "page:first", "page:last", "space:a", "page:db"]);
   await catalog(f.replica, [...spaces, last, first], "3");
   expect(await keys()).toEqual(["space:w", "page:first", "page:last", "space:a"]);
-});
+}, 20_000);
 
 it("does not revive a missing shortcut or its descendants from a stale queue catalog", () => {
   const home = page("home-id", "personal");

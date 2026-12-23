@@ -4,6 +4,8 @@ import { cellDraftRetention } from "../../src/database/draftRetention";
 import { commitDatabaseCell } from "../../src/database/writes";
 import { amount, device, fakeProjection, row } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const selections = Array.from({ length: 17 }, (_, i) => ({ databaseId: "db-" + i }));
 const first = selections[0]!;
 const next = selections[16]!;

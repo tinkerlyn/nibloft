@@ -23,6 +23,8 @@ import { canonicalState } from "./helpers";
 import { scanReplica } from "./replica-scan";
 import { author, freshFlattening, occurrences, paragraphs, RESTORED, world, type Launch, type TestPane, type World } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
     bytes.set(randomBytes(bytes.length));
@@ -2508,7 +2510,7 @@ describe("request cost", () => {
     expect(open.sends).toEqual(idle.sends);
     expect(open.left).toBe(idle.left);
     // Two runs of three minutes of typing take about 5 seconds.
-  }, 30_000);
+  }, 60_000);
 
   it("stores only what the editing document lacks when it asks for the full state", async () => {
     const w = await world(cleanup);

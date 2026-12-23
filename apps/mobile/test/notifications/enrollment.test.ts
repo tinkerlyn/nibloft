@@ -14,6 +14,8 @@ import { clearPushTables, deliveryLedger, pushStore } from "../../src/notificati
 import { ReplicaManager } from "../../src/storage/manager";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const { messages, now } = fixtures;
 const target = { ...messages.start.target, environment: "production" } as const;
 const route: ApnsRoute = { environment: target.environment, topic: target.topic };

@@ -258,7 +258,7 @@ to retained XML nodes even when some of their original characters move.
 
 | Intent and fixture | Original items deleted or recreated by the model | Web comparison |
 | --- | --- | --- |
-| `replaceText` within a run, `toggleMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. |
+| `replaceText` within a run, `toggleMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. In text that repeats, `replaceText` on the web can delete other, equal characters ([below](#which-of-two-equal-characters-a-deletion-takes)). |
 | `replaceText` on a range in clean prose with inline atoms | Reconciles mapped atoms and matches remaining children by content and type. For example, deleting the first of two same-name atoms can keep its XML node and rewrite its attributes. Retained text shares the common prefix and suffix chosen by the web's text diff. | Same original Yjs item deletion set and peer-edit survival in the differential fixtures. |
 | `replaceText` removing a hard break between text runs | Deletes the break and recreates the following run in the preceding run. | Same. |
 | `insertBlock` or `insertListItem` before an existing neighbor | Keeps all original items. | Same. |
@@ -289,6 +289,49 @@ to retained XML nodes even when some of their original characters move.
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `deleteBlock` clearing the only required paragraph in the document | Keeps the paragraph and its sole text type. Deletes the paragraph's existing characters. | Same. |
+
+### Which of two equal characters a deletion takes
+
+`replaceText` deletes exactly the range it names and writes the new text there. The web editor does not pass its range
+on: y-tiptap compares the paragraph's old text with its new text, keeps what they share at the start and then at the
+end, and deletes what is left of the old. Where the text around the range repeats, that can be a different run of the
+same length. Deleting `cß` from `cßc😀c` leaves `c😀c` on both sides, but the model deleted the first two characters,
+while the web kept the first `c` and deleted `ßc`. The web also keeps what a replacement shares with the text it
+replaces: for `cß` replaced by `cQ` it keeps the `c`, where the model writes a new one.
+
+This is a known difference, and the model does not imitate the web's choice.
+
+- **What cannot differ:** the edit's own result. Its text and formatting are the same on both sides.
+- **What can differ:** what someone else does to one of these characters at the same time, because Yjs ties it to the
+  character and not to its place. No text they typed is lost on either side.
+  - Their mark goes with the character. A link they put on `cß` is gone with the model and stays on the remaining `c`
+    on the web. A link they put on the `c` after the range stays with the model and is gone on the web.
+  - Text they type inside the range ends before the remaining `c` with the model and after it on the web.
+  - If they delete one of the two `c`, the model's result is both people's deletions. On the web it can be one `c`
+    more or one fewer than that.
+  - A comment on the first `c` loses its passage with the model and keeps it on the web.
+
+Who typed which character is outside this rule. It holds for a paragraph without inline atoms. In a clean one with
+inline atoms, a range uses the web's reconciliation, text diff included, so the model takes the characters the web
+takes.
+
+**A second known difference: new text beside another person's link.** When someone links text while you replace it, your
+new text can end up as part of their link on one side and not on the other. Take `ßcéßzz𝒳` with the first `ß` and
+`zz𝒳` in italics, and replace everything before the `𝒳` by `Q` while someone links `céßz`: on the web `Q` is part of
+the link, with the model it is not. In other places it is the other way round. Both sides delete the same characters
+and leave the same text with the same formatting of yours; only the link on the new text differs.
+
+It comes from where the new text goes among the deleted characters. The model writes it with its marks, and Yjs puts
+that past the deleted characters, to where those marks already apply. The web writes it before the first change of
+formatting it meets and sets the marks afterwards. An end of the link between those two places makes the difference.
+Text someone types between them at the same time stays on both sides, before the new text with the model and after it
+on the web. This is recorded, not fixed.
+
+The web tests hold the rule. `documentModelAtomParity/joinReplaceFuzz.test.ts` checks that the model deletes the
+range each request names. It accepts a peer's mark that only the web keeps when the two ranges, computed from what each
+side deleted, differ as above and the mark covered nothing but characters the request names; every other loss fails.
+`ambiguousDelete.test.ts` beside it pins the examples and what is not accepted. The second difference is not accepted
+either: a sweep over seed 62094 reports it, and the tests named `KNOWN:` pin today's outcome.
 
 ### Known limitations
 
@@ -327,6 +370,49 @@ inside a node this device moved is copied after the moved text; own typing the
 server does not hold yet, deleted with a node another device moved, follows
 that device's copy; and an own copy of text the server deleted meanwhile goes.
 Own text the server holds never follows, since another device could see it.
+
+An own copy does not always go. That the server deleted the source says another
+device moved the text or deleted it, not that its copy shows: written into a
+node already gone on the server, that copy is collected at once, and an update
+says of it only that so many units are gone. So once units of another device
+arrived collected since the server's last known state, a character of the copy
+goes only where the tracker sees it in what arrived since and the server shows:
+in a shared stretch of at least 8 characters, or, for shorter text, in a match
+by the standard for another device's moves that takes the deleted text of a text
+node whole and is, with what else moved there, more than half of the text it
+lies in (or is any piece of two characters or more, where the same two texts
+share such a stretch as well), each shown character standing for one. Text only
+alike in shorter stretches takes nothing. Text the server deleted elsewhere
+meanwhile is matched as well, so that a line moved from there stands for itself
+and not for a similar one, and collected units count whoever's client they
+carry. The rest stays for good, as text twice is better than text lost, and
+`leftUnseen(copy)` tells which units stayed for that reason, while their text is
+still there. A mention or a hard break is never looked for, so its copy stays.
+`moves.settle.test.ts` pins the rule and names its limits.
+
+A page can hold any character, U+FFFE and U+FFFF too. In the texts it compares,
+the tracker marks what is matched already, and the gap between two texts, with
+two characters that none of them holds, so no character of a page is taken for
+such a mark. An embed, a text node and a node of each name have one of their own
+there too, a usual one unless a text holds it: with fixed ones a character typed
+as text, such as one of an icon font, was taken for a node that moved
+(`moves.standins.test.ts`). Texts that leave too few characters free (fewer than
+two, and one more for each kind of node among them) are not compared, and it
+goes as without the tracker: a copy about to settle stays, what a peer typed
+into text this device moved is lost, and so is this device's unsent typing in
+text a peer moved (`moves.characters.test.ts`).
+
+It marks and counts by the UTF-16 code unit, as Yjs does, so an emoji is two, and
+half of an emoji makes no match (`moves.emoji.test.ts`,
+`moves.emoji.review.test.ts`). Text with emoji therefore goes by the same
+thresholds as any other, and is lost where any other is: also in some places
+where the code before kept it, only because it miscounted text after an emoji
+(the iPad's editor README, "What remains").
+
+`moves.faults.test.ts` pins the fault that is open: a line with a mention or a
+hard break, joined into the page's first one, is lost when a peer moves it into
+a line that is gone (the iPad's editor README, "Not yet supported").
+
 Each repair transaction stays within a journal row (96 KiB, estimated); text
 beyond that goes in the next transaction of the same repair.
 
@@ -334,19 +420,156 @@ beyond that goes in the next transaction of the same repair.
 that follows another or into a paragraph holding nothing the server holds, has
 not reached the server: a device that sends should read first then. Tell the
 tracker what the server holds: `serverHolds(stateVector, deleteSet)` once a
-build has applied it and before applying what a read returns, and
-`acknowledged(update)` for each row the server acknowledged or returned (its
-items and what it deletes are held: the server had them). Call `attach(doc)`
-when a rebuilt document replaces the tracked one, and `destroy()` at the end.
-Every pass has a bound on its work (units per transaction, units compared,
-chain steps, rounds), and so has most of what it keeps over a session (own
-moves and the unit pairs they hold, another device's copies), the oldest
-forgotten first. The indexes from a copied unit to its copy, and from what an
-undo or redo wrote again to what it replaced, keep an entry per range of copied
-units for the whole session, as the document keeps its deleted content. The
-web does not use the tracker; its tests use the model with it. The iPad's
-editor README, "Edits that move text", gives the rules, what they cost, what
-they cover and what remains.
+build has applied it and before applying what a read returns (a build that
+replays a read after own rows calls it for the body first, or units the read
+brought collected look old), and `acknowledged(update)` for each row the server
+acknowledged or returned (its items and what it deletes are held: the server had
+them). Call `attach(doc)` when a rebuilt document replaces the tracked one, and
+`destroy()` at the end. Every pass has a bound on its work (units per
+transaction, units compared, chain steps, rounds), and so has most of what it
+keeps over a session (own moves and the unit pairs they hold, another device's
+copies), the oldest forgotten first. The indexes from a copied unit to its copy,
+and from what an undo or redo wrote again to what it replaced, keep an entry per
+range of copied units for the whole session, as the document keeps its deleted
+content, and the copies a settle left keep one per unit. The web does not use
+the tracker; its tests use the model with it. The iPad's editor README, "Edits
+that move text", gives the rules, what they cost, what they cover and what
+remains.
+
+## What an edit wrote
+
+`writtenBy(fragment, transaction)` tells what an own transaction wrote, unit by
+unit. A unit is one UTF-16 unit of text, an embed or an inline node such as a
+hard break. The edit itself tells it, and nothing is found by comparing text with
+what was typed. Ask in the document's `afterTransaction` event: Yjs has merged
+and collected nothing yet then. Asking changes nothing, and an edit, an undo or a
+repair writes the same bytes whether anyone asks or not. No app asks yet.
+
+| Part | What it holds |
+| --- | --- |
+| `typed` | The units that show what was typed, in the order of the typed text. `inserted: false`: an equal character was already there and shows it, so the typed one got no unit; the range names that character. |
+| `copies` | Units that stand for another unit from this edit on, each with its source: text that Enter, a join, a list or a block type wrote again, what an undo or a redo brought back, what a `MoveTracker` repair copied. Where letters repeat, also a unit that was there and took an equal one's place. Read them in order: each names what its source stood for until then. |
+| `gone` | Units a repair deleted only because the unit they are a copy of is gone from the server's state, each with that unit. |
+| `undone` | The copies are an undo's or a redo's. |
+
+**How the units are lined up.** The units after an edit are, one by one, the units
+before it with the typed ones in place of those they replaced, and a new unit in
+the place of an old one is a copy of it. An undo is told by the links Yjs keeps
+from what it deleted to what replaced it. A repair notes its copies and its
+reasons as it writes.
+
+**An edit can change the order of the content**, in one case: Backspace at the start
+of a line right after a list whose last item holds a nested list and more under it.
+As on the web, the line joins the nested list, above the rest of the item. The edit
+says which line went where, and its units are lined up in the new order, so what is
+told is right there too. An edit that changed the order without saying so would
+give `undefined`, or a wrong answer where letters repeat. So
+`written.order.test.ts` tries every edit that can move content on every small page.
+
+**Where letters repeat**, the inline reconciler can keep an old letter in the place
+of an equal one. What is told follows the place, not the letter. In someone
+else's "The place", a hard break and "x", type "The plan" at the start and press
+Enter. Yjs keeps the typed "The pla" below, deletes the other person's, and writes
+"The plan" again above. So `copies` says first that the new line stands for what
+was typed, then that the typed letters below stand for the other person's. Read
+in order, that is what the page shows. Deleting a selection can do the same: a
+letter that was to go stays, and an equal one goes. Whoever needs the deleted unit
+behind a copy follows the sources on until one that is gone.
+
+- An undo of such an edit gives `undefined`: the letters are what they were again,
+  and no copy can say that. So does its redo: Yjs's links do not show that they
+  change places again, and the edit's own record may be gone by then.
+- Text typed over a selection gives `undefined` too where an equal old letter stands
+  in the place of a typed one and the typed one's unit stands beside it. Type "The
+  pla" over the "The" of "The place", in a paragraph with a hard break: the old "The
+  pla" stays, and the new " pla" stands after it. Its undo and its redo give
+  `undefined` as well. A typed letter that got no unit, as an equal one of the
+  selection shows it in its place, is told (`inserted: false`).
+
+**It checks itself.** The result is `undefined` when a unit does not show what the
+one it stands for shows, when an inserted unit that shows is told twice or not at
+all, and for a transaction that no edit, undo or repair of this package made. It
+cannot see that two equal letters were taken for each other: there it relies on the
+order. An error in the telling gives `undefined` too: it never reaches the edit.
+
+Typing that deletes nothing is told without looking at the rest of its block. Any
+other edit reads the top-level blocks it changed, once.
+
+### The record of a journal row
+
+The iPad's `record.ts` turns what the transactions of one edit wrote into a
+record for the journal row that stores the edit. It holds IDs and no text.
+Nothing writes one to disk or reads one yet (the iPad's editor README, "Records
+of edits").
+
+| Field | What it means |
+| --- | --- |
+| `kind` | Who wrote the row: `edit` the person, `repair` the tracker, `naming` the sender's naming row, `server` what the server lost and this iPad sends back. |
+| `complete` | Every inserted unit that shows is told, and every typed character, each as what belongs at its place. Records may decide something about a page only if all its own rows have a complete one. |
+| `typed` | The units that show the row's typed text, in its order. The lengths add up to the length of that text. "No unit" stands for a character no unit of this row shows: a line break that Enter made, or a letter an equal one shows. "Unknown" stands for text that could not be lined up. |
+| `copies`, `gone` | As above, `copies` in order also across merged rows. All of `typed` comes before them. Merged rows can name a unit more than once, so a map from each unit to its source is wrong. |
+| `moved` | Units whose text is recovery text now. |
+| `back` | The copies an undo or a redo made of what this person typed since the page was opened. In merged rows this holds from the first of the `copies` that names the unit until a later one does. Once something was written that nothing tells, that is not known any more, and no later undo that brings text back has a complete record. |
+
+A record checks itself as well. If the units it was given do not show exactly the
+typed text, that text is written as "unknown" and the record is not complete.
+Rows that are merged join their lists in row order, as they join their typed text;
+a row without a record adds "unknown" of its length and makes the result
+incomplete. The kind stays if all agree and is `edit` otherwise. A naming row
+merged with another kind also makes the result incomplete, as nothing would say
+any more that the sender wrote it.
+
+**Stored form, version 1.** Numbers are unsigned, 7 bits to a byte, the lowest
+first, with the high bit set on every byte but the last; none is above 2^53 - 1.
+
+| Bytes | Content |
+| --- | --- |
+| 1 | The version, 1 |
+| 1 | The kind (0 `edit`, 1 `repair`, 2 `naming`, 3 `server`) times 2, plus 1 if complete |
+| number, numbers | How many Yjs clients the record names, then each client |
+| five lists | `typed`, `copies`, `gone`, `moved`, `back`: each the number of its ranges, then the ranges |
+
+A range is its length (at least 1) and its first unit. In `typed`, 0 in place of
+a unit means "no unit" and 1 "unknown". Every other unit is the index of its
+client plus 2, then the distance `d` of its clock from the end of the last range
+stored for that client (from 0 for the first one): `2d`, or `-2d - 1` for a
+distance below zero. A range in `copies` or `gone` goes on with the first unit it
+stands for, stored the same way.
+
+Reading gives "no record", never an error, for another version, more than 64 KiB,
+bytes missing or left over, a number or a client that cannot be, more than 2^20
+units, "unknown" text in a complete record, and lengths that do not add up to the
+row's typed text. Each step of reading takes a byte, so it ends within the length
+of the bytes. A record over 64 KiB or 2^20 units is not written.
+
+Sizes, measured: one letter 16 bytes (its update 89), 40 letters typed one by one
+19 (440), a pasted line of 5,000 characters 17 (5,089), a paste of 100 lines 512
+(16,263), Enter in the middle of 2,000 characters 27 (1,198).
+
+### Its tests
+
+`written.test.ts` has the cases one by one. `written.random.test.ts` compares every
+edit of a random walk with what follows from the characters: in documents where
+every character is another one, what each unit is follows from its character
+alone; in documents of three letters, equal letters change places. In both, what the
+copies say is read in order and compared with the character each place must hold,
+through undo and redo. Where each place went follows there from the kind of edit.
+`written.order.test.ts` takes nothing about the order for granted: it makes each edit
+on two pages of the same shape, one where every letter is another one and one where
+all lines are equal, and the first shows where everything went.
+`written.moves.test.ts` walks two editors that move each other's text, with a
+tracker: with and without anyone asking, every update and answer is the same, and
+every unit of a repair is told. The iPad's `record.test.ts` and
+`record.random.test.ts` do the same for records, the latter through the editor's
+controller.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `WRITTEN_SEEDS`, `WRITTEN_FIRST_SEED` | 300, 1 | Seeds of `written.random.test.ts`, each in both kinds of document |
+| `WRITTEN_MOVES_SEEDS`, `WRITTEN_MOVES_FIRST_SEED` | 150, 1 | Seeds of `written.moves.test.ts` |
+| `NIBLOFT_RECORD_SEEDS`, `NIBLOFT_RECORD_FIRST_SEED` | 300, 1 | Seeds of the iPad's `record.random.test.ts`, each in both kinds of typing |
+
+Setting the number of seeds also prints what the run held.
 
 ## Coverage and extending the model
 

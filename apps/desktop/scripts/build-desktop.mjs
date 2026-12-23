@@ -48,7 +48,7 @@ export const PRODUCT_NAME = "Nibloft";
 export const PLATFORMS = ["mac", "win", "linux"];
 export const ARCHS = ["arm64", "x64"];
 const COPYRIGHT = "© 2026 the Nibloft authors. Nootion © 2026 Boris Tronquoy.";
-const DESCRIPTION = "Nibloft is a calm study workspace for pages, databases and notes. This app opens a Nibloft server in its own window.";
+const DESCRIPTION = "Nibloft is an open-source workspace for notes, docs and databases. This app opens a Nibloft server in its own window.";
 // The web app's languages. Electron's own texts (context menus, form messages, the macOS menus) in other languages
 // would be the only ones not in English; spelling dictionaries are downloaded separately and are not affected.
 const LANGUAGES = ["en", "fr", "de", "es", "it"];
@@ -163,7 +163,7 @@ export function builderConfig({ platform, version, signed, macIdentity, electron
       icon: "icon.png",
       executableName: "nibloft",
       category: "Office",
-      synopsis: "A calm study workspace",
+      synopsis: "Workspace for notes, docs and databases",
       maintainer: "The Nibloft authors",
       vendor: "The Nibloft authors",
       // Names the launcher Nibloft.desktop with StartupWMClass=Nibloft, after package.json's desktopName: what Electron

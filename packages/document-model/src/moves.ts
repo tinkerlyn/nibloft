@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { repairReport } from "./written";
 
 /**
  * Moves and their repair. Yjs cannot move an item: an edit that changes a paragraph's shape deletes items and inserts
@@ -55,6 +56,13 @@ const MAX_UNITS = 200_000;
 const MAX_WORK = 4_000_000;
 /** Own transactions: the largest pair of stretches (units times units) compared for units shared with a few between. */
 const MAX_NEAR = 250_000;
+/**
+ * A copy about to settle: the fewest characters of a stretch of text the server shows that count as its text seen there
+ * (`seenUnits`). By accident a stretch of 8 occurs in 0.6 % of cases in 200 new characters of prose, one of 4 in 7 %.
+ */
+const MIN_SEEN = 8;
+/** The stretches looked for first, in text that repeats short ones (indented code, a table). */
+const LONG_SEEN = 64;
 const MAX_CHAIN = 32;
 const MAX_MOVES = 2_000;
 /**
@@ -76,30 +84,61 @@ const REPAIR_ROUNDS = 4;
 const MAX_REPAIR_BYTES = 96 * 1024;
 /** Transactions one repair may write: rescues of up to about 6 MiB, in rows the journal and the update route take. */
 const MAX_REPAIR_TRANSACTIONS = 64;
-/** Joins the inserted keys searched for whole runs; a match across it is not taken. */
-const SEPARATOR = "\uFFFF";
 
-const nodeNames = new Map<string, string>();
-function nodeKey(name: string) {
-  let key = nodeNames.get(name);
-  if (!key) {
-    key = String.fromCharCode(0xe100 + (nodeNames.size % 0x1700));
-    nodeNames.set(name, key);
-  }
-  return key;
-}
-
-/** One key character per unit of an item, or undefined when it has no comparable content. */
-function keysOf(item: Y.Item): string | undefined {
-  const content = item.content;
-  if (content instanceof Y.ContentString) return content.str;
-  if (content instanceof Y.ContentEmbed) return "\uFFFC";
+/** What kind of units an item holds: text, an embed, a text node or an element of some name. Undefined when they are not compared. */
+function kindOf({ content }: Y.Item): string | undefined {
+  if (content instanceof Y.ContentString) return "text";
+  if (content instanceof Y.ContentEmbed) return "embed";
   if (content instanceof Y.ContentType) {
     const type = content.type;
-    if (type instanceof Y.XmlText) return "\uE000";
-    if (type instanceof Y.XmlElement) return nodeKey(type.nodeName);
+    if (type instanceof Y.XmlText) return "text node";
+    if (type instanceof Y.XmlElement) return `<${type.nodeName}>`;
   }
   return undefined;
+}
+
+/** What stands for a node or an embed in the keys of one comparison, by its kind (`kindOf`): a character none of its texts holds. */
+type StandIns = ReadonlyMap<string, string>;
+
+/**
+ * The character a kind gets where no text holds it, always the same one. No match depends on which it is, but where the
+ * work of `sharedStretches` runs out does, by a few units: it also spends some on hashes that are equal by accident.
+ */
+const usual = new Map([
+  ["embed", "\uFFFC"],
+  ["text node", "\uE000"],
+]);
+function usualFor(kind: string): string {
+  let character = usual.get(kind);
+  if (!character) usual.set(kind, (character = String.fromCharCode(0xe100 + ((usual.size - 2) % 0x1700))));
+  return character;
+}
+
+/**
+ * The stand-ins for the nodes and embeds among some units, all that one comparison looks at. A page can hold any
+ * character, those of the private use area (icon fonts) and U+FFFC too: one that stood for a node whatever the texts
+ * hold would be taken for that node, moved. Undefined when the texts leave too few characters: nothing is compared then.
+ */
+function standInsFor(...lists: (readonly Unit[])[]): StandIns | undefined {
+  const items = new Set<Y.Item>();
+  let last: Y.Item | undefined;
+  for (const units of lists) for (const { item } of units) if (item !== last) items.add((last = item));
+  const texts: string[] = [];
+  const kinds = new Set<string>();
+  for (const item of items) {
+    const kind = kindOf(item);
+    if (item.content instanceof Y.ContentString) texts.push(item.content.str);
+    else if (kind !== undefined) kinds.add(kind);
+  }
+  const absent = kinds.size ? absentCharacters(kinds.size, texts, [...kinds].map(usualFor)) : [];
+  return absent && new Map([...kinds].map((kind, k) => [kind, absent[k]!]));
+}
+
+/** One key character per unit of an item: its text, or what stands for its kind. Undefined when it is not compared. */
+function keysOf(item: Y.Item, standIns: StandIns): string | undefined {
+  if (item.content instanceof Y.ContentString) return item.content.str;
+  const kind = kindOf(item);
+  return kind === undefined ? undefined : standIns.get(kind);
 }
 
 const keyOf = (client: number, clock: number) => `${client}:${clock}`;
@@ -134,10 +173,12 @@ function stretchesIn(
   return stretches;
 }
 
-/** The text of a unit of a string item, or undefined. */
+/** A unit of a string item with the whole character it is of, so that half of an emoji is like no half of another; or undefined. */
 function unitText(doc: Y.Doc, id: Y.ID): string | undefined {
   const unit = itemAt(doc, id);
-  return unit?.item.content instanceof Y.ContentString ? unit.item.content.str[unit.offset] : undefined;
+  if (!(unit?.item.content instanceof Y.ContentString)) return undefined;
+  const { str } = unit.item.content;
+  return str[unit.offset]! + characterAt(str, unit.offset);
 }
 
 /** The struct that holds `clock` of `client`, or undefined. */
@@ -238,7 +279,7 @@ function membership(units: readonly Unit[]): Map<Y.Item, Uint8Array> {
 }
 
 /** Groups units by parent type, in the parent's order, into runs broken by any live unit outside the set. */
-function runsOf(units: readonly Unit[], tagged: (parent: Y.AbstractType<unknown>) => boolean, evidence?: Map<Y.Item, Uint8Array>): Run[] {
+function runsOf(units: readonly Unit[], standIns: StandIns, tagged: (parent: Y.AbstractType<unknown>) => boolean, evidence?: Map<Y.Item, Uint8Array>): Run[] {
   const marks = membership(units);
   const parents = new Set<Y.AbstractType<unknown>>();
   for (const { item } of units) if (item.parent instanceof Y.AbstractType) parents.add(item.parent);
@@ -256,8 +297,8 @@ function runsOf(units: readonly Unit[], tagged: (parent: Y.AbstractType<unknown>
     };
     for (let item = parent._start; item; item = item.right) {
       if (!item.countable) continue;
-      const keys = keysOf(item);
       const marked = marks.get(item);
+      const keys = marked && keysOf(item, standIns);
       for (let offset = 0; offset < item.length; offset++) {
         if (keys !== undefined && marked?.[offset] === 1) {
           current ??= { units: [], key: "" };
@@ -315,7 +356,13 @@ class Work {
   }
 }
 
-/** The longest common stretch of `a[a0, a1)` and `b[b0, b1)`, by dynamic programming over one row. */
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/**
+ * The longest common stretch of `a[a0, a1)` and `b[b0, b1)`, by dynamic programming over one row. It begins and ends with
+ * a whole character: an emoji is two units, and two emoji often share one of them, which says nothing of the other.
+ */
 function longestCommon(a: string, a0: number, a1: number, b: string, b0: number, b1: number): { a: number; b: number; len: number } {
   let best = { a: a0, b: b0, len: 0 };
   const width = b1 - b0;
@@ -324,9 +371,13 @@ function longestCommon(a: string, a0: number, a1: number, b: string, b0: number,
   let row = new Uint32Array(width + 1);
   for (let i = a0; i < a1; i++) {
     const code = a.charCodeAt(i);
+    const high = isHighSurrogate(code);
+    // What a stretch that starts here counts for: nothing on the second half of an emoji.
+    const first = isLowSurrogate(code) ? 0 : 1;
     for (let j = 1; j <= width; j++) {
-      row[j] = code === b.charCodeAt(b0 + j - 1) ? previous[j - 1]! + 1 : 0;
-      if (row[j]! > best.len) best = { a: i + 1 - row[j]!, b: b0 + j - row[j]!, len: row[j]! };
+      const before = previous[j - 1]!;
+      row[j] = code === b.charCodeAt(b0 + j - 1) ? (before ? before + 1 : first) : 0;
+      if (row[j]! > best.len && !high) best = { a: i + 1 - row[j]!, b: b0 + j - row[j]!, len: row[j]! };
     }
     [previous, row] = [row, previous];
     row.fill(0);
@@ -353,6 +404,15 @@ function commonStretches(a: string, b: string, min: number, work: Work): { a: nu
   return found;
 }
 
+/** The whole character a unit of a text is of: an emoji for either half of it. */
+function characterAt(text: string, at: number): string {
+  const second = at > 0 && isLowSurrogate(text.charCodeAt(at)) && isHighSurrogate(text.charCodeAt(at - 1));
+  return String.fromCodePoint(text.codePointAt(second ? at - 1 : at)!);
+}
+
+/** For each unit of a text the whole character it is of: half of an emoji is like no half of another. */
+const byCharacter = (text: string) => Array.from(text).flatMap((character) => (character.length > 1 ? [character, character] : character));
+
 /**
  * The units two segments share in order when little else lies between them (typing inside a copy, typing a step
  * undid along with the move): the offsets of each shared unit in `a` and in `b`, or undefined when they share fewer
@@ -360,17 +420,18 @@ function commonStretches(a: string, b: string, min: number, work: Work): { a: nu
  */
 function nearMatch(a: string, b: string): { as: number[]; bs: number[] } | undefined {
   if (a.length < 2 || b.length < 2 || a.length * b.length > MAX_NEAR) return undefined;
+  const [left, right] = [byCharacter(a), byCharacter(b)];
   const width = b.length + 1;
   const table = new Uint16Array((a.length + 1) * width);
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
-      table[i * width + j] = a[i] === b[j] ? table[(i + 1) * width + j + 1]! + 1 : Math.max(table[(i + 1) * width + j]!, table[i * width + j + 1]!);
+      table[i * width + j] = left[i] === right[j] ? table[(i + 1) * width + j + 1]! + 1 : Math.max(table[(i + 1) * width + j]!, table[i * width + j + 1]!);
     }
   }
   const as: number[] = [];
   const bs: number[] = [];
   for (let i = 0, j = 0; i < a.length && j < b.length; ) {
-    if (a[i] === b[j]) {
+    if (left[i] === right[j]) {
       as.push(i++);
       bs.push(j++);
     } else if (table[(i + 1) * width + j]! >= table[i * width + j + 1]!) i++;
@@ -390,20 +451,66 @@ function free(run: Run, start: number, len: number) {
 
 const longestFirst = (runs: readonly Run[]) => [...runs].sort((a, b) => b.units.length - a.units.length);
 
-/** A run's key with the units a match took replaced by `mask`, which matches nothing on the other side. */
-const masked = (run: Run, mask: string) => (run.taken ? Array.from(run.key, (character, k) => (run.used[k] ? mask : character)).join("") : run.key);
+/**
+ * `count` characters that none of the texts holds, and none of them half of an emoji, which is compared in its own way:
+ * those of `first` that are free in their places, else the last ones there are. A page can hold any character, U+FFFE
+ * (text taken from a PDF) and U+FFFF too. Undefined when fewer are left.
+ */
+function absentCharacters(count: number, texts: readonly string[], first: readonly string[] = []): string[] | undefined {
+  // Looked for among the last characters there are, `count` more than the texts have units, so that they lack `count` of
+  // them. The last 8,192 come after the halves of emoji: past those, 2,048 more, as many as the halves. At most among all,
+  // and among all where some are looked for first.
+  const size = texts.reduce((units, text) => units + text.length, count);
+  const held = new Uint8Array(Math.min(first.length ? 0x10000 : size > 0x2000 ? size + 0x800 : size, 0x10000));
+  for (const text of texts)
+    for (let k = 0; k < text.length; k++) {
+      const place = 0xffff - text.charCodeAt(k);
+      if (place < held.length) held[place] = 1;
+    }
+  const take = (code: number) => {
+    if (held[0xffff - code] || isHighSurrogate(code) || isLowSurrogate(code)) return undefined;
+    held[0xffff - code] = 1;
+    return String.fromCharCode(code);
+  };
+  const absent = first.map((character) => take(character.charCodeAt(0)));
+  for (let k = 0, place = 0; k < count; k++) {
+    while (absent[k] === undefined && place < held.length) absent[k] = take(0xffff - place++);
+    if (absent[k] === undefined) return undefined;
+  }
+  return absent as string[];
+}
+
+/**
+ * What stands in the texts compared where there is nothing to compare, between two runs or for a unit taken: one for
+ * each side, so that neither matches text or the other. Undefined when no two characters are left: nothing is compared
+ * then, as one could count for two.
+ */
+function masksFor(...sides: (readonly Run[])[]): [string, string] | undefined {
+  const absent = absentCharacters(
+    2,
+    sides.flatMap((runs) => runs.map(({ key }) => key)),
+  );
+  return absent && [absent[0]!, absent[1]!];
+}
+
+/**
+ * A run's key with the units a match took replaced by `mask`, which matches nothing on the other side (`masksFor`):
+ * unit by unit, as `used` counts them and matches name them, and not by the character, of which an emoji is one.
+ */
+const masked = (run: Run, mask: string) => (run.taken ? run.key.split("").map((unit, k) => (run.used[k] ? mask : unit)).join("") : run.key);
 
 /**
  * Searches each whole needle run in the hay runs, and calls `accept` with the first place it lies free; `accept`
- * returns whether it took it. The search stops when the work is spent.
+ * returns whether it took it. The search stops when the work is spent. `separator` stands between the hay runs: a needle
+ * that held it would be found across two of them, which is no match and spends the work.
  */
-function findWhole(needles: readonly Run[], hay: readonly Run[], work: Work, accept: (needle: Run, run: Run, offset: number) => boolean) {
+function findWhole(needles: readonly Run[], hay: readonly Run[], separator: string, work: Work, accept: (needle: Run, run: Run, offset: number) => boolean) {
   if (!needles.length || !hay.length) return;
   const starts: number[] = [];
   let text = "";
   for (const run of hay) {
     starts.push(text.length);
-    text += run.key + SEPARATOR;
+    text += run.key + separator;
   }
   for (const needle of needles) {
     if (needle.taken) continue;
@@ -426,6 +533,23 @@ function findWhole(needles: readonly Run[], hay: readonly Run[], work: Work, acc
   }
 }
 
+/** The match, once its units are marked as taken. */
+function taken(match: Match): Match {
+  const { from, at, to, into, len } = match;
+  for (let k = 0; k < len; k++) {
+    from.used[at + k] = 1;
+    to.used[into + k] = 1;
+    const origin = to.origin?.[into + k];
+    if (origin) {
+      origin[0].used[origin[1]] = 1;
+      origin[0].taken++;
+    }
+  }
+  from.taken += len;
+  to.taken += len;
+  return match;
+}
+
 /**
  * Matches deleted runs to inserted runs. A pair is considered only when the deleted run lies in a node the transaction
  * deleted or the inserted run in a node it created: text replaced within one live text node is never a move.
@@ -439,30 +563,27 @@ function findWhole(needles: readonly Run[], hay: readonly Run[], work: Work, acc
  * in clock order (`clockRuns`); each match is extended over text deleted here already (`already`) where the copy
  * holds the same text beside it, and the text own moves deleted already (`moved`) is matched against inserted runs a
  * match lies in. Matches of `evidence` units only count toward coverage (`realStretches` drops them). Matching stops once `MAX_WORK` is spent and keeps what it found.
+ * `found` are matches made before, whose units are taken. Where the runs leave no two characters free to stand for what
+ * is taken (`masksFor`), nothing more is matched.
  */
 function matchRuns(
   deleted: readonly Run[],
   inserted: readonly Run[],
   strict: boolean,
   moved: readonly Run[] = [],
-  already?: Map<Y.Item, Uint8Array>,
+  already?: { units: Map<Y.Item, Uint8Array>; standIns: StandIns },
+  found: readonly Match[] = [],
 ): Match[] {
+  const absent = masksFor(deleted, inserted, moved);
+  if (!absent) return [...found];
+  const [ofDeleted, ofInserted] = absent;
   const work = new Work();
-  const matches: Match[] = [];
+  const matches: Match[] = [...found];
   const eligible = (from: Run, to: Run) => from.tagged || to.tagged;
-  const take = (from: Run, at: number, to: Run, into: number, len: number) => {
-    for (let k = 0; k < len; k++) {
-      from.used[at + k] = 1;
-      to.used[into + k] = 1;
-      const origin = to.origin?.[into + k];
-      if (origin) {
-        origin[0].used[origin[1]] = 1;
-        origin[0].taken++;
-      }
-    }
-    from.taken += len;
-    to.taken += len;
-    matches.push({ from, at, to, into, len });
+  const take = (from: Run, at: number, to: Run, into: number, len: number) => void matches.push(taken({ from, at, to, into, len }));
+  /** Takes the stretches two runs share in what is left of them. */
+  const takeShared = (from: Run, to: Run) => {
+    for (const { a, b, len } of commonStretches(masked(from, ofDeleted), masked(to, ofInserted), MIN_STRICT, work)) take(from, a, to, b, len);
   };
   const byKey = new Map<string, Run[]>();
   for (const run of inserted) {
@@ -475,14 +596,14 @@ function matchRuns(
     const to = byKey.get(from.key)?.find((run) => !run.taken && eligible(from, run));
     if (to) take(from, 0, to, 0, from.units.length);
   }
-  findWhole(deletedByLength, inserted, work, (from, to, into) => eligible(from, to) && (take(from, 0, to, into, from.units.length), true));
-  findWhole(longestFirst(inserted), deleted, work, (to, from, at) => eligible(from, to) && (take(from, at, to, 0, to.units.length), true));
+  findWhole(deletedByLength, inserted, ofInserted, work, (from, to, into) => eligible(from, to) && (take(from, 0, to, into, from.units.length), true));
+  findWhole(longestFirst(inserted), deleted, ofDeleted, work, (to, from, at) => eligible(from, to) && (take(from, at, to, 0, to.units.length), true));
   if (deleted.length * inserted.length <= ALL_PAIRS && !work.spent) {
     if (strict) {
       for (const from of deletedByLength) {
         for (const to of inserted) {
           if (!eligible(from, to) || from.taken === from.units.length || to.taken === to.units.length) continue;
-          for (const { a, b, len } of commonStretches(masked(from, "\uFFFF"), masked(to, "\uFFFE"), MIN_STRICT, work)) take(from, a, to, b, len);
+          takeShared(from, to);
         }
       }
     } else pieces(deleted, inserted, eligible, work, take);
@@ -492,29 +613,32 @@ function matchRuns(
   const open = deletedByLength.filter((run) => run.taken < run.units.length);
   if (open.length && !work.spent) {
     const byClock = clockRuns(inserted);
-    findWhole(open, byClock, work, (from, to, into) => eligible(from, to) && (take(from, 0, to, into, from.units.length), true));
+    findWhole(open, byClock, ofInserted, work, (from, to, into) => eligible(from, to) && (take(from, 0, to, into, from.units.length), true));
     if (open.length * byClock.length <= ALL_PAIRS && !work.spent) {
       for (const from of open) {
         for (const to of byClock) {
           if (!eligible(from, to) || from.taken === from.units.length || to.taken === to.units.length) continue;
-          for (const { a, b, len } of commonStretches(masked(from, "\uFFFF"), masked(to, "\uFFFE"), MIN_STRICT, work)) take(from, a, to, b, len);
+          takeShared(from, to);
         }
       }
     }
   }
-  if (already?.size) {
+  if (already?.units.size) {
     const members = membership(deleted.flatMap((run) => run.units));
     const extend = (match: Match, units: Generator<Unit>, step: number) => {
       let j = step < 0 ? match.into - 1 : match.into + match.len;
       for (const unit of units) {
         if (j < 0 || j >= match.to.units.length) return;
-        if (!already.get(unit.item)?.[unit.offset]) {
+        if (!already.units.get(unit.item)?.[unit.offset]) {
           // Deleted text the other replica never had (own typing it does not hold) lies between; anything else ends it.
           if (unit.item.deleted && !members.get(unit.item)?.[unit.offset]) continue;
           return;
         }
-        const key = keysOf(unit.item)?.[unit.offset];
-        if (match.to.used[j] || key === undefined || match.to.key[j] !== key) return;
+        const keys = keysOf(unit.item, already.standIns);
+        const key = keys?.[unit.offset];
+        if (match.to.used[j] || keys === undefined || key === undefined || match.to.key[j] !== key) return;
+        // Half of an emoji beside a match is no copy: what is typed next to a redo of it would land inside the other one.
+        if (characterAt(match.to.key, j) !== characterAt(keys, unit.offset)) return;
         take({ units: [unit], key, tagged: match.from.tagged, used: new Uint8Array(1), taken: 0, real: 0, evidence: Uint8Array.of(1) }, 0, match.to, j, 1);
         j += step;
       }
@@ -528,7 +652,7 @@ function matchRuns(
   for (const from of longestFirst(moved)) {
     for (const to of touched) {
       if (!eligible(from, to) || to.taken === to.units.length) continue;
-      for (const { a, b, len } of commonStretches(masked(from, "\uFFFF"), masked(to, "\uFFFE"), MIN_STRICT, work)) take(from, a, to, b, len);
+      takeShared(from, to);
     }
   }
   return covering(matches);
@@ -610,6 +734,124 @@ function covering(matches: readonly Match[]): Match[] {
     });
   }
   return kept;
+}
+
+type Shared = { a: number; b: number; len: number };
+
+/** The hash of each stretch of `size` characters of a text, by where it starts, for `sharedStretches`. */
+function stretchHashes(text: string, size: number): Int32Array {
+  const hashes = new Int32Array(Math.max(0, text.length - size + 1));
+  let top = 1;
+  for (let k = 1; k < size; k++) top = Math.imul(top, 0x01000193);
+  let hash = 0;
+  for (let k = 0; k < text.length; k++) {
+    if (k >= size) hash = (hash - Math.imul(text.charCodeAt(k - size), top)) | 0;
+    hash = (Math.imul(hash, 0x01000193) + text.charCodeAt(k)) | 0;
+    if (k >= size - 1) hashes[k - size + 1] = hash;
+  }
+  return hashes;
+}
+
+/**
+ * The stretches of at least `least` characters two texts share, each as long as it goes but for half of an emoji at an
+ * end (`longestCommon`), found through an index of the second one's: the time grows with the texts, not with their
+ * product, unless a stretch repeats in both. Stops when the work is spent (a character of a stretch found costs one),
+ * with what it found.
+ */
+function sharedStretches(a: string, b: string, least: number, work: Work): Shared[] {
+  const found: Shared[] = [];
+  if (a.length < least || b.length < least) return found;
+  const [of, wanted] = [stretchHashes(b, least), stretchHashes(a, least)];
+  const mask = 2 ** Math.min(20, 32 - Math.clz32(of.length)) - 1;
+  // Each bucket lists where its stretches start in `b`, in order: the first one, then from each one the next.
+  const first = new Int32Array(mask + 1).fill(-1);
+  const next = new Int32Array(of.length);
+  for (let at = of.length - 1; at >= 0; at--) {
+    next[at] = first[of[at]! & mask]!;
+    first[of[at]! & mask] = at;
+  }
+  for (let at = 0; at < wanted.length; at++) {
+    for (let into = first[wanted[at]! & mask]!; into >= 0; into = next[into]!) {
+      // None starts at the second half of an emoji. It may start after it, where the two emoji share only that half.
+      if (isLowSurrogate(a.charCodeAt(at))) continue;
+      const shared = (back: number) => at >= back && into >= back && a[at - back] === b[into - back];
+      // Part of one that started before it, whose length is spent already.
+      if (shared(1) && (!isLowSurrogate(a.charCodeAt(at - 1)) || shared(2))) continue;
+      let len = 0;
+      while (at + len < a.length && a[at + len] === b[into + len]) len++;
+      if (!work.spend(len)) return found;
+      const whole = isHighSurrogate(a.charCodeAt(at + len - 1)) ? len - 1 : len;
+      if (whole >= least) found.push({ a: at, b: into, len: whole });
+    }
+  }
+  return found;
+}
+
+/**
+ * The characters of deleted runs that the server shows elsewhere, in `shown`: in a stretch of at least `MIN_SEEN`
+ * characters the two share, the longest first and, of equal ones, that of the earlier deleted run; else in a match by
+ * the standard for another replica's moves (`matchRuns`) that takes the deleted run whole, where such matches cover
+ * more than half of the shown run, or that lies beside such a stretch of the same two. Short stretches alone stand for
+ * nothing: "Buy eggs and butter" is not "Buy milk and bread" moved. Each shown character stands for one deleted
+ * character, so a phrase that repeats in a paragraph of which one half is shown does not stand for its twin in the
+ * other half; and text moved from elsewhere stands for its own source, not for a similar one, also when it was typed
+ * into: no other shares a longer stretch of what moved. Only characters are looked for, as `shown` holds nothing else:
+ * an embed or a node is never seen. What is left when the work is spent counts as not seen. `others`, which `deleted`
+ * holds as well, is what was deleted elsewhere: no copy of it is in question.
+ */
+function seenUnits(deleted: readonly Run[], others: readonly Run[], shown: readonly Run[]): Set<Unit> {
+  const matches: Match[] = [];
+  // Once the search has spent its work, what it found still counts.
+  const work = new Work();
+  // The runs one after the other: a character between two runs and a unit taken match nothing.
+  type Place = { run: Run; at: number };
+  const line = (runs: readonly Run[]) => runs.flatMap((run): (Place | undefined)[] => [...run.units.map((_, at) => ({ run, at })), undefined]);
+  const [ours, theirs] = [line(deleted), line(shown)];
+  const absent = masksFor(deleted, shown);
+  if (!absent) return new Set();
+  const text = (places: readonly (Place | undefined)[], none: string) =>
+    places.map((place) => (place && !place.run.used[place.at] ? place.run.key[place.at]! : none)).join("");
+  for (const least of [LONG_SEEN, MIN_SEEN]) {
+    const byLength: Shared[][] = [];
+    const add = (stretch: Shared) => (byLength[stretch.len] ??= []).push(stretch);
+    for (const stretch of sharedStretches(text(ours, absent[0]), text(theirs, absent[1]), least, work)) add(stretch);
+    for (let len = byLength.length - 1; len >= least; len--) {
+      for (const { a, b } of byLength[len] ?? []) {
+        const [from, to] = [ours[a]!, theirs[b]!];
+        // What was taken before is as long or longer: of this stretch an end may be gone, or both, never the middle.
+        const gone = (k: number) => from.run.used[from.at + k] || to.run.used[to.at + k];
+        let [start, end] = [0, len];
+        while (start < end && gone(start)) start++;
+        while (start < end && gone(end - 1)) end--;
+        if (end - start === len) matches.push(taken({ from: from.run, at: from.at, to: to.run, into: to.at, len }));
+        // The rest has its turn among those of its length, if that is long enough.
+        else add({ a: a + start, b: b + start, len: end - start });
+      }
+    }
+  }
+  // Then short text, by the standard for moves, what was deleted elsewhere first: typed into, such text is found whole no
+  // more, while a short source may be, inside it. What does not count as its move is free again.
+  const moved = new Set([...matches, ...matchRuns(others, shown, true, [], undefined, matches)]);
+  for (const run of [...deleted, ...shown]) {
+    run.used.fill(0);
+    run.taken = 0;
+  }
+  const known = [...moved].map(taken);
+  // Of a source: a run found whole, or what lies beside a long stretch of the same two.
+  const long = new Map<Run, Set<Run>>();
+  for (const { from, to } of matches) long.set(from, (long.get(from) ?? new Set()).add(to));
+  const found = new Set([...known, ...matchRuns(deleted, shown, true, [], undefined, known)]);
+  // A source found whole is most of the text it lies in, along with what else was moved there: not a word of a new line,
+  // which an item of its own holds where it was typed later or is bold.
+  const place = ({ to, into }: Match) => to.origin?.[into]?.[0] ?? to;
+  const share = new Map<Run, number>();
+  for (const match of found) share.set(place(match), (share.get(place(match)) ?? 0) + match.len);
+  const counts = (match: Match) =>
+    match.len === match.from.units.length ? 2 * share.get(place(match))! > place(match).units.length : !!long.get(match.from)?.has(place(match));
+  const seen = new Set<Unit>();
+  for (const { from, at, len } of [...matches, ...[...found].filter(counts)])
+    for (let k = 0; k < len; k++) seen.add(from.units[at + k]!);
+  return seen;
 }
 
 type Segment = { run: Run; start: number; end: number };
@@ -889,8 +1131,11 @@ export class MoveTracker {
    * server did not hold): what was typed into them went with them, unless a copy covering most of them carries it.
    */
   private readonly deletedWithText = new IdSet();
-  /** What the server had deleted at the last read or build (`serverHolds`). */
+  /** What the server had deleted at the last read or build (`serverHolds`), and the state vector it held then. */
   private serverDeletes?: DeleteSet;
+  private serverVector?: Map<number, number>;
+  /** The first state vector known: of the body this replica opened on. */
+  private openedVector?: Map<number, number>;
   /** Own units an undo or redo wrote again, to the unit each wrote again (Yjs notes only the other way, `redone`). */
   private readonly rewrittenFrom = new MappingIndex();
   /** Own element nodes another replica's deletion took, by item ID: which items they held then, for their copy. */
@@ -907,12 +1152,19 @@ export class MoveTracker {
    * deletion reaches the server; or other text. Not knowing, the copy stays, as without the tracker.
    */
   private readonly keptCopies = new IdSet();
+  /**
+   * Own copies a settle left because another replica's units arrived collected and the copy's text was not seen: the
+   * other copy may be among them, where the server shows it to nobody (`keepUnseen`).
+   */
+  private readonly unseenCopies = new IdSet();
   private changes = 0;
   private readonly listener = (transaction: Y.Transaction) => this.observe(transaction);
 
   constructor(doc: Y.Doc, { own = [] }: MoveTrackerOptions = {}) {
     for (const client of own) this.own.add(client);
     this.attach(doc);
+    const clients = [...doc.store.clients.keys()];
+    if (clients.length) this.openedVector = new Map(clients.map((client) => [client, Y.getState(doc.store, client)]));
   }
 
   /** Follows a document that replaced the tracked one with the same items (a rebuilt editing document). */
@@ -971,11 +1223,15 @@ export class MoveTracker {
 
   /**
    * Notes what the server holds (`stateVector`, a read's): before a build's or a read's server state is applied, and
-   * by `repair`. Own units below it are held: delete wins for them. With `deleteSet`, what it had deleted then.
+   * by `repair`. Own units below it are held: delete wins for them. With `deleteSet`, what it had deleted then: after a
+   * build, while a read's goes to `repair`, which looks at what changed since the last one.
    */
   serverHolds(stateVector: Map<number, number>, deleteSet?: DeleteSet) {
     for (const [client, clock] of stateVector) if (clock > (this.held.get(client) ?? 0)) this.held.set(client, clock);
-    if (deleteSet) this.serverDeletes = deleteSet;
+    if (!deleteSet) return;
+    this.serverDeletes = deleteSet;
+    this.serverVector = stateVector;
+    this.openedVector ??= stateVector;
   }
 
   /**
@@ -1008,7 +1264,7 @@ export class MoveTracker {
     if (!(type instanceof Y.XmlText)) return false;
     for (let item = type._start; item; item = item.right) {
       if (--budget.left < 0) return true;
-      if (!item.deleted || !item.countable || keysOf(item) === undefined) continue;
+      if (!item.deleted || !item.countable || kindOf(item) === undefined) continue;
       for (let offset = 0; offset < item.length; offset++) {
         const id = Y.createID(item.id.client, item.id.clock + offset);
         if (!this.unheld(id.client, id.clock) && !(this.serverDeletes && Y.isDeleted(this.serverDeletes, id))) return true;
@@ -1048,6 +1304,23 @@ export class MoveTracker {
       this.sources = { moves, length: moves.length, first: moves[0], last: moves[moves.length - 1], map };
     }
     return this.sources!.map.get(keyOf(copy.client, copy.clock));
+  }
+
+  /**
+   * Whether the unit is an own copy a settle left, for good, as its text may be shown nowhere else (`unseenCopies`),
+   * and its text is still there: the copy itself, or where a later own move took it. That later copy is not listed:
+   * `copiedFrom` leads back to the one left. Read only.
+   */
+  leftUnseen(copy: Y.ID): boolean {
+    if (!this.unseenCopies.has(copy)) return false;
+    const chain = [copy];
+    for (let step = 0; chain.length && step < MAX_CHAIN; step++) {
+      const current = chain.shift()!;
+      if (itemAt(this.doc, current)?.item.deleted === false) return true;
+      // A later copy that was left too is listed itself.
+      chain.push(...this.copiesOf(current).filter((id) => !this.unseenCopies.has(id)));
+    }
+    return false;
   }
 
   /** `copiedFrom`'s lookup, rebuilt once the own moves changed. */
@@ -1103,25 +1376,26 @@ export class MoveTracker {
     }
     if (!inserted.length || !deleted.length) return;
     const created = (item: Y.Item) => !this.existed(transaction, item.id);
-    const deletedRuns = runsOf(deleted, (parent) => under(parent, (holder) => holder.deleted));
-    const insertedRuns = runsOf(inserted, (parent) => under(parent, created));
+    const gone = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => holder.deleted);
+    const isNew = (parent: Y.AbstractType<unknown>) => under(parent, created);
     let matches: Match[];
     const pairs: { source: Unit; copy: Unit }[] = [];
-    if (own) matches = matchRuns(deletedRuns, insertedRuns, false);
-    else {
+    if (own) {
+      const standIns = standInsFor(deleted, inserted);
+      if (!standIns) return;
+      matches = matchRuns(runsOf(deleted, standIns, gone), runsOf(inserted, standIns, isNew), false);
+    } else {
       // Another replica's: text only, then the nodes around the text it copied.
       // Text deleted here already that it could have had counts toward its copies, and makes no pair; the redo of such
       // text is carried by its copy (`redoneCopies`).
-      const text = (run: Run) => run.units[0]!.item.parent instanceof Y.XmlText;
-      const tagged = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => holder.deleted);
-      const moved = this.movedAlready(transaction);
-      const found = matchRuns(
-        deletedRuns.filter(text),
-        insertedRuns.filter(text),
-        true,
-        runsOf(moved, tagged, membership(moved)).filter(text),
-        membership(this.deletedAlready(transaction)),
-      );
+      const inText = ({ item }: Unit) => item.parent instanceof Y.XmlText;
+      const [from, to, moved, already] = [deleted.filter(inText), inserted.filter(inText), this.movedAlready(transaction), this.deletedAlready(transaction)];
+      const standIns = standInsFor(from, to, moved, already);
+      if (!standIns) return;
+      const found = matchRuns(runsOf(from, standIns, gone), runsOf(to, standIns, isNew), true, runsOf(moved, standIns, gone, membership(moved)), {
+        units: membership(already),
+        standIns,
+      });
       matches = realStretches(found);
       for (const match of found) this.redoneCopies(match);
     }
@@ -1169,7 +1443,7 @@ export class MoveTracker {
       for (const { item } of itemsIn(this.doc, client, ranges)) {
         if (!(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlText) || !this.existed(transaction, item.id)) continue;
         for (let unit = item.content.type._start; unit; unit = unit.right) {
-          if (!unit.deleted || !unit.countable || keysOf(unit) === undefined) continue;
+          if (!unit.deleted || !unit.countable || kindOf(unit) === undefined) continue;
           for (let offset = 0; offset < unit.length; offset++) {
             const id = Y.createID(unit.id.client, unit.id.clock + offset);
             if (Y.isDeleted(ds, id) || !this.existed(transaction, id) || this.unheld(id.client, id.clock)) continue;
@@ -1236,7 +1510,7 @@ export class MoveTracker {
     for (const { from, at, to, into, len } of matches) {
       let a = parentItem(from.units[at]!.item);
       let b = parentItem(to.units[into]!.item);
-      while (removed(a) && added(b) && keysOf(a) === keysOf(b)) {
+      while (removed(a) && added(b) && kindOf(a) === kindOf(b)) {
         let byCopy = votes.get(a);
         if (!byCopy) votes.set(a, (byCopy = new Map()));
         byCopy.set(b, (byCopy.get(b) ?? 0) + len);
@@ -1584,8 +1858,11 @@ export class MoveTracker {
    * journal row (`MAX_REPAIR_BYTES`). Returns whether it wrote anything.
    */
   repair(server: Y.Snapshot): boolean {
+    const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
     this.serverHolds(server.sv, server.ds);
-    const settled = this.settledCopies(server);
+    const copies = this.settledCopies(server);
+    this.keepUnseen(copies, server, deletes, vector);
+    const settled = copies.flatMap(({ copy }) => (this.unseenCopies.has(copy) ? [] : [copy]));
     let settles = this.planSettles(settled);
     // A copy whose text the server may show only hidden here settles once a rescue shows that text (`keptCopies`).
     const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server) : new Map<string, Y.ID[]>();
@@ -1608,6 +1885,7 @@ export class MoveTracker {
       }
       this.doc.transact((transaction) => {
         for (const rescue of rescues) wrote = this.write(transaction, rescue) || wrote;
+        noteGone(transaction, settles, copies);
         wrote = deleteUnits(this.doc, settles) || wrote;
       }, DOCUMENT_REPAIR_ORIGIN);
       settles = [];
@@ -1624,11 +1902,100 @@ export class MoveTracker {
         else this.keptCopies.add(copy.client, copy.clock, 1);
       }
       if (shown.length && transactions < MAX_REPAIR_TRANSACTIONS)
-        this.doc.transact(() => {
+        this.doc.transact((transaction) => {
+          noteGone(transaction, shown, copies);
           wrote = deleteUnits(this.doc, shown) || wrote;
         }, DOCUMENT_REPAIR_ORIGIN);
     }
     return wrote;
+  }
+
+  /**
+   * Keeps, for good, the copies about to settle whose text may be shown nowhere else (`unseenCopies`). The server's
+   * deletion of a source says that another replica moved the text or deleted it, not that its copy shows: written into
+   * a node already gone on the server, that copy is collected at once, and a read says of it only that so many units of
+   * that replica are gone. So once a unit of another replica arrived collected since the state the server was last known
+   * to hold (`deletes`, `vector`; for a source deleted there already, since this replica opened), a copy settles only
+   * where its source's character is seen in the text that arrived since and the server shows (`seenUnits`). With nothing
+   * collected nothing is hidden, and nothing is compared.
+   */
+  private keepUnseen(copies: readonly SettledCopy[], server: Y.Snapshot, deletes: DeleteSet | undefined, vector: Map<number, number> | undefined) {
+    for (const recent of [true, false]) {
+      const group = copies.filter(({ source }) => recent === !(deletes && Y.isDeleted(deletes, source)));
+      if (!group.length) continue;
+      const { collected, pieces } = this.arrivedSince(recent ? vector : this.openedVector);
+      if (!collected) continue;
+      const seen = this.seenSources(group, server, recent ? deletes : undefined, pieces);
+      for (const { copy, source } of group) if (!seen.has(source)) this.unseenCopies.add(copy.client, copy.clock, 1);
+    }
+  }
+
+  /**
+   * What other replicas wrote past a state vector: the items, and whether any unit arrived collected. One of a client
+   * counted as own counts too: a row that gave back what the server lost holds another replica's units (`own`).
+   */
+  private arrivedSince(vector: Map<number, number> | undefined): { collected: boolean; pieces: Piece[] } {
+    const pieces: Piece[] = [];
+    let collected = false;
+    for (const [client, list] of this.doc.store.clients) {
+      const structs = list as (Y.Item | Y.GC)[];
+      const start = vector?.get(client) ?? 0;
+      if (start >= Y.getState(this.doc.store, client)) continue;
+      for (let index = Y.findIndexSS(structs as never, start); index < structs.length; index++) {
+        const struct = structs[index]!;
+        if (!(struct instanceof Y.Item)) collected = true;
+        else if (!this.own.has(client)) pieces.push({ item: struct, from: Math.max(0, start - struct.id.clock), to: struct.length });
+      }
+    }
+    return { collected, pieces };
+  }
+
+  /** The sources of some copies whose character is seen in the text of `pieces` that the server shows (`seenUnits`). */
+  private seenSources(copies: readonly SettledCopy[], server: Y.Snapshot, deletes: DeleteSet | undefined, pieces: readonly Piece[]): IdSet {
+    const sources = new IdSet();
+    const parents = new Set<Y.AbstractType<unknown>>();
+    for (const { source } of copies) {
+      const parent = itemAt(this.doc, source)?.item.parent;
+      if (parent instanceof Y.AbstractType) parents.add(parent);
+    }
+    // What the server deleted along with the sources, which reads as they did.
+    const deleted: Unit[] = [];
+    for (const parent of parents)
+      for (let item = parent._start; item && deleted.length <= MAX_UNITS; item = item.right) {
+        if (!item.countable) continue;
+        for (let offset = 0; offset < item.length; offset++) {
+          const id = Y.createID(item.id.client, item.id.clock + offset);
+          if (Y.isDeleted(server.ds, id) && !(deletes && Y.isDeleted(deletes, id))) deleted.push({ item, offset });
+        }
+      }
+    // What the server deleted elsewhere in the same window: text of it shown again stands for it, not for a source.
+    const others: Unit[] = [];
+    for (const [client, ranges] of rangesOf(server.ds))
+      for (const { item, from, to } of itemsIn(this.doc, client, ranges)) {
+        if (!(item.content instanceof Y.ContentString) || !(item.parent instanceof Y.AbstractType) || parents.has(item.parent)) continue;
+        for (let offset = from; offset < to && others.length <= MAX_UNITS; offset++) {
+          const id = Y.createID(client, item.id.clock + offset);
+          if (!(deletes && Y.isDeleted(deletes, id))) others.push({ item, offset });
+        }
+      }
+    const shown: Unit[] = [];
+    for (const { item, from, to } of pieces) {
+      if (!(item.content instanceof Y.ContentString)) continue;
+      for (let offset = from; offset < to; offset++) if (visibleIn(server, Y.createID(item.id.client, item.id.clock + offset))) shown.push({ item, offset });
+    }
+    if (deleted.length + others.length + shown.length > MAX_UNITS) return sources;
+    const arrived = new Set(pieces.map(({ item }) => item));
+    const gone = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => Y.isDeleted(server.ds, holder.id));
+    const standIns = standInsFor(deleted, others, shown);
+    if (!standIns) return sources;
+    const elsewhere = runsOf(others, standIns, gone);
+    const seen = seenUnits(
+      [...elsewhere, ...runsOf(deleted, standIns, gone)],
+      elsewhere,
+      runsOf(shown, standIns, (parent) => under(parent, (holder) => arrived.has(holder))),
+    );
+    for (const { item, offset } of seen) sources.add(item.id.client, item.id.clock + offset, 1);
+    return sources;
   }
 
   /**
@@ -1820,10 +2187,10 @@ export class MoveTracker {
   /**
    * Own copies whose source the server has deleted, by another replica's move or a deletion, while the move has not
    * reached it, with the copies later own moves made of them (Enter in a joined paragraph, undoing a join) and what an
-   * own redo wrote again of them; not the copies a settle left (`keptCopies`), nor those made of them.
+   * own redo wrote again of them; not the copies a settle left (`keptCopies`, `unseenCopies`), nor those made of them.
    */
-  private settledCopies(server: Y.Snapshot): Y.ID[] {
-    const ids: Y.ID[] = [];
+  private settledCopies(server: Y.Snapshot): SettledCopy[] {
+    const copies: SettledCopy[] = [];
     for (const move of this.moves) {
       if (move.end <= (server.sv.get(move.client) ?? 0)) continue;
       for (const { source, copy, settles, cause } of move.pairs) {
@@ -1833,17 +2200,21 @@ export class MoveTracker {
         const chain: Y.ID[] = [copy];
         for (let step = 0; chain.length && step < MAX_CHAIN; step++) {
           const current = chain.shift()!;
-          if (this.keptCopies.has(current)) continue;
-          ids.push(current);
-          const next = this.ownIndex.get(current.client, current.clock);
-          if (next) chain.push(next);
-          // A copy an own undo deleted and its redo wrote again (Yjs notes it, `redone`) is the same copy.
-          const unit = itemAt(this.doc, current);
-          if (unit?.item.deleted && unit.item.redone) chain.push(Y.createID(unit.item.redone.client, unit.item.redone.clock + unit.offset));
+          if (this.keptCopies.has(current) || this.unseenCopies.has(current)) continue;
+          copies.push({ copy: current, source });
+          chain.push(...this.copiesOf(current));
         }
       }
     }
-    return ids;
+    return copies;
+  }
+
+  /** The copies made of a unit: a later own move's, and what an own redo wrote again of one an undo deleted (`redone`). */
+  private copiesOf(id: Y.ID): Y.ID[] {
+    const moved = this.ownIndex.get(id.client, id.clock);
+    const unit = itemAt(this.doc, id);
+    const redone = unit?.item.deleted ? unit.item.redone : null;
+    return [...(moved ? [moved] : []), ...(redone ? [Y.createID(redone.client, redone.clock + unit!.offset)] : [])];
   }
 
   /** The settled copies still shown, text only: a copied node can hold what the person typed into it since. */
@@ -1852,6 +2223,11 @@ export class MoveTracker {
       const unit = itemAt(this.doc, copy);
       return !!unit && !unit.item.deleted && unit.item.content instanceof Y.ContentString;
     });
+  }
+
+  /** The clock this document's next own item gets. */
+  private nextClock() {
+    return Y.getState(this.doc.store, this.doc.clientID);
   }
 
   private write(transaction: Y.Transaction, rescue: Rescue): boolean {
@@ -1877,6 +2253,7 @@ export class MoveTracker {
       if (anchorType instanceof Y.XmlText) textTarget = { type: anchorType, index: after ? anchorType.length : 0 };
     }
     for (const piece of rescue.pieces) {
+      const from = this.nextClock();
       let copied = false;
       if (textTarget && piece.text !== undefined) {
         textTarget.type.insert(textTarget.index, piece.text, piece.attributes);
@@ -1893,6 +2270,7 @@ export class MoveTracker {
       }
       if (!copied) continue;
       wrote = true;
+      repairReport(transaction).copied.push({ from, to: this.nextClock(), sources: sourcesOf(piece) });
       // Listed as deleted by this repair, which they already are: replayed, the repair shows the piece, and what a
       // node copy holds, was copied.
       markCopied(transaction, piece.id, piece.len);
@@ -1918,7 +2296,9 @@ export class MoveTracker {
     }
     let index = 0;
     for (const piece of texts) {
+      const from = this.nextClock();
       text.insert(index, piece.text!, piece.attributes);
+      repairReport(transaction).copied.push({ from, to: this.nextClock(), sources: sourcesOf(piece) });
       index += piece.text!.length;
       markCopied(transaction, piece.id, piece.len);
     }
@@ -1927,6 +2307,8 @@ export class MoveTracker {
 }
 
 type Piece = { item: Y.Item; from: number; to: number };
+/** An own copy whose source the server deleted: the copy of that source, or of a copy of it. */
+type SettledCopy = { copy: Y.ID; source: Y.ID };
 /** A unit whose copy the rescue goes beside, or a removed paragraph or text node it makes again (`node`). */
 type Anchor = { id: Y.ID; after: boolean; node?: Y.Item };
 type RescuedPiece = {
@@ -1940,6 +2322,17 @@ type RescuedPiece = {
   attributes: Record<string, unknown>;
 };
 type Rescue = { anchor: Anchor; pieces: RescuedPiece[] };
+
+/** What a rescued piece is a copy of, for the repair's report (written.ts): its own units, or its node and what that holds. */
+const sourcesOf = ({ id: { client, clock }, len, node, copied = [] }: RescuedPiece) => (node ? [{ client, clock }, ...copied] : [{ client, clock, len }]);
+
+/** Notes the copies a repair settles, each with the unit whose being gone is the reason (written.ts). */
+function noteGone(transaction: Y.Transaction, settles: readonly Y.ID[], copies: readonly SettledCopy[]) {
+  if (!settles.length) return;
+  const settling = new Set(settles);
+  const { gone } = repairReport(transaction);
+  for (const settled of copies) if (settling.has(settled.copy)) gone.push(settled);
+}
 
 /** An upper estimate of the update bytes a rescued piece writes: three per UTF-16 unit, its formatting and an item's overhead. */
 function estimatedBytes(piece: RescuedPiece): number {
@@ -1986,8 +2379,6 @@ function withinRow(rescues: readonly Rescue[]): { rescues: Rescue[]; oversized: 
   }
   return { rescues: fitting, oversized, deferred: false };
 }
-
-const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 
 /** Lists units as deleted by a repair transaction, which they already are: its update shows what it copied. */
 function markCopied(transaction: Y.Transaction, id: Y.ID, len: number) {
@@ -2090,7 +2481,10 @@ function cloneVisible(
   return undefined;
 }
 
-/** Deletes the given live text units, grouped by parent, from the end. */
+/**
+ * Deletes the given live text units, grouped by parent, from the end. Neighbours go in one call: each call has Yjs walk
+ * what is deleted beside it for formatting, so a long paragraph deleted by the character takes seconds.
+ */
 function deleteUnits(doc: Y.Doc, ids: readonly Y.ID[]): boolean {
   const byParent = new Map<Y.AbstractType<unknown>, Unit[]>();
   for (const id of ids) {
@@ -2110,8 +2504,11 @@ function deleteUnits(doc: Y.Doc, ids: readonly Y.ID[]): boolean {
       if (!item.deleted && item.countable) index += item.length;
     }
     const positions = [...new Set(list.map(({ item, offset }) => indexes.get(item)! + offset))].sort((a, b) => b - a);
-    for (const position of positions) {
-      (parent as Y.XmlText).delete(position, 1);
+    for (let k = 0; k < positions.length;) {
+      const end = positions[k]!;
+      let start = end;
+      while (positions[++k] === start - 1) start--;
+      (parent as Y.XmlText).delete(start, end - start + 1);
       wrote = true;
     }
   }

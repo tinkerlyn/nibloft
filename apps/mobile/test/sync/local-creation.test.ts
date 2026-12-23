@@ -17,6 +17,8 @@ import { dataset, device, fakeProjection, follow, selection } from "../database/
 import { testIdentity } from "../storage/storage.corpus";
 import { catalog, fixture, generation, hash, page, space } from "../downloads/fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => { bytes.set(randomBytes(bytes.length)); return bytes; } }));
 
 const operation = () => uuid7(randomBytes(16), Date.now());

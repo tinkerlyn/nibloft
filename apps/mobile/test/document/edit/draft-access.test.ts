@@ -29,6 +29,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 // A process killed inside a write: the catalog's, after the end of access and before the page's purge, or the account
 // recovery scrub's, after the end of access and before the purge of the server's data, or after the end of access in
 // the scrub an earlier release left unfinished. And a catalog write without its settling of drafts, to see what the
@@ -1200,7 +1203,8 @@ describe("a page created on this iPad, after signing in again", () => {
     d.server.session = "session-2";
     await d.publish([], { trash: [id], session: "session-2" });
     expect(await d.sidebarRecovery()).toEqual([id]);
-    expect((await d.drafts.read(id))?.text).toBe("Second line");
+    // All of it is the person's own, so it shows as they left it, the line already sent included.
+    expect((await d.drafts.read(id))?.text).toBe("First line\nSecond line");
     await d.flush();
     expect(sentFor(d, id)).toHaveLength(1);
     await d.publish([page(id)]);

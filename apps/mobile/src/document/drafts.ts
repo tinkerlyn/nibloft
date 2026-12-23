@@ -3,7 +3,7 @@ import { ConnectionError } from "../connection/errors";
 import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item } from "yjs";
 import { documentBodySelection, readableDocument, readableRows } from "../downloads/store";
 import { canCreatePage } from "../sidebar/creationAccess";
-import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
+import { appendDocumentUpdate, oweLogScrub, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import { readCatalogState } from "../sync/catalog";
 import { recoveryLocked } from "../sync/outbox";
@@ -15,8 +15,10 @@ import {
   appendDraftText,
   deleteDraftText,
   draftTexts,
+  draftTyping,
   endedDraftText,
   forgetAccessEnded,
+  hiddenDraftText,
   RECOVERED_TEXT,
   readRecoveredText,
   readTrashHolds,
@@ -24,7 +26,7 @@ import {
   shownBuffer,
   storeDetachedText,
 } from "./edit/access";
-import { heldRowBody } from "./edit/rows";
+import { accessUnknown, draftOutOfView, hiddenTyping, outOfView, relistTyping, trashRequested } from "./edit/rows";
 import { addedText } from "./edit/typed";
 import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
@@ -50,6 +52,13 @@ type DraftRead = {
   issue?: Refusal | "rich" | "upgrade" | "ended";
   /** Text recovered from editor rows, offered with Copy and Discard only: nothing is left to retry. */
   recovered?: true;
+  /**
+   * Something the person typed and that was not sent may not be in `text` (`draftTyping`): the reader says so, and that
+   * Discard deletes it too.
+   */
+  missing?: true;
+  /** Unsent rows that give back text the server lost are among those Discard deletes, which its confirmation then says. */
+  server?: true;
   /**
    * The page's body is to be downloaded again (`partial`): the reader shows the page loading, offers no text and takes
    * no typing until it is back.
@@ -185,8 +194,8 @@ function* recoverText(tx: ReadTransaction, id: string, createId: string) {
 }
 
 /**
- * Text recovered from a page's editor rows or draft rows, for a page with no draft of this session. When the catalog
- * does not list the page, it is gone. When it does, either text was typed into its draft before access ended (here
+ * Text recovered from a page's editor rows or draft rows, for a page with no draft of this session. When the reader
+ * cannot show the page (`outOfView`), it is gone. When it can, either text was typed into its draft before access ended (here
  * or on an earlier build) and access was granted again, which the draft notes (`access_ended`, set by
  * `endDraftAccess` and when rows an earlier build set aside become text), or a restore or a new session could not
  * place the rows and the page lacks what they depend on: editor rows, and drafts whose rows could not be placed.
@@ -196,11 +205,22 @@ function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined
   if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) return;
   const text = yield* readRecoveredText(tx, id);
   if (text === undefined) return;
-  const [page] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [id]);
-  if (!page) return { text, issue: "gone", recovered: true };
+  if (yield* outOfView(tx, id)) return { text, issue: "gone", recovered: true };
   // Every column: replicas older than migration 604 have no access_ended.
   const [draft] = yield* tx.all<{ access_ended?: number }>("SELECT * FROM document_drafts WHERE page_id = ?", [id]);
   return { text, issue: draft?.access_ended ? "ended" : "dependencies", recovered: true };
+}
+
+/**
+ * The typing in the unsent editor rows of a page the reader cannot show (`hiddenTyping`): in the trash, or a database
+ * row that is held or cannot be read for now. The reader offers it as it offers a held draft's, with Retry, Copy and
+ * Discard, until the page can be read again and its rows are sent, or access ends and it becomes recovery text. Nothing
+ * while the page's edits are locked.
+ */
+function* hiddenEdits(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
+  if (!(yield* readCatalogState(tx)) || (yield* recoveryLocked(tx))) return;
+  const typing = yield* hiddenTyping(tx, id);
+  return typing && { text: typing.text, issue: "forbidden", ...(typing.server && { server: true as const }) };
 }
 
 function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {
@@ -209,11 +229,15 @@ function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {
 
 function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire: boolean) {
   const current = yield* context(tx, id);
-  if (!current || current.draft.retired) return yield* recovered(tx, id);
+  if (!current || current.draft.retired) return (yield* hiddenEdits(tx, id)) ?? (yield* recovered(tx, id));
   const { draft, catalog } = current;
-  const access = yield* draftAccess(tx, id);
-  // A buffer holds other people's text: out of reach, or held with its row unreadable, it shows only the typing.
-  const buffer = yield* shownBuffer(tx, id, draft.recovery_text, yield* heldRowBody(tx, id));
+  const hidden = (yield* draftOutOfView(tx, id)) || (yield* trashRequested(tx)).has(draft.database_id ?? id);
+  // Out of view with editor rows as well as its draft, the page shows the typing of both, and no editable text.
+  const edits = yield* hiddenEdits(tx, id);
+  const access = edits ? undefined : yield* draftAccess(tx, id);
+  // A buffer holds other people's text: out of reach or out of view, it shows only the typing.
+  const buffer = yield* shownBuffer(tx, id, draft.recovery_text, hidden);
+  const lacking = (missing: boolean) => (missing ? { missing: true as const } : {});
   const clock = draft.refusal === "clock";
   const refusal = draft.blocked && !clock ? shown(draft.refusal ?? "forbidden") : undefined;
   // Without access the rows cannot be sent, so a clock wait reads as the access state, with Copy and Discard.
@@ -227,8 +251,13 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     }
     const text = yield* recoverText(tx, id, draft.create_id);
     if (text === undefined && draft.recovery_text === null) return;
-    return { text: buffer ?? text ?? "", issue: draft.generation !== catalog.watermark.incarnation
-      ? "generation" : refusal ?? "forbidden" } satisfies DraftRead;
+    const own = hidden || edits ? yield* hiddenDraftText(tx, id) : undefined;
+    return {
+      text: own?.text ?? buffer ?? text ?? "",
+      issue: draft.generation !== catalog.watermark.incarnation ? "generation" : refusal ?? "forbidden",
+      ...lacking(own?.missing ?? buffer !== draft.recovery_text),
+      ...(edits?.server && { server: true as const }),
+    } satisfies DraftRead;
   }
   const local = yield* localDocument(tx, id);
   const { doc, pending, covered, version } = local;
@@ -239,17 +268,20 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
       // the person typed to copy; otherwise the body is either still to come (the reader shows the page loading), or
       // there and the rows still cannot apply on it: what they build on is no longer on the server, and the sender
       // refuses them as `dependencies`.
-      const typed = buffer ?? (yield* endedDraftText(tx, id)) ?? "";
-      if (refusal) return { text: typed, issue: refusal } satisfies DraftRead;
-      if (buffer !== null) return { text: buffer, issue: "rich" } satisfies DraftRead;
-      if (version === undefined) return { text: "", awaitingBody: true } satisfies DraftRead;
-      return { text: typed, issue: "dependencies" } satisfies DraftRead;
+      if (!refusal && buffer === null && version === undefined) return { text: "", awaitingBody: true } satisfies DraftRead;
+      const typed = buffer === null ? yield* draftTyping(tx, id) : { text: buffer, missing: buffer !== draft.recovery_text };
+      return { text: typed.text, issue: refusal ?? (buffer === null ? "dependencies" : "rich"), ...lacking(typed.missing) } satisfies DraftRead;
     }
     const paragraphs = draftParagraphs(doc);
+    const issue = refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined);
+    // Never in a field that can be edited: a save would take the text left out for deleted. The app has none open for
+    // such a page, whose draft the recovery list has only for a reason that ends editing.
+    const own = issue && issue !== "upgrade" && issue !== "clock" && hidden ? yield* hiddenDraftText(tx, id) : undefined;
     return {
-      text: buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
+      text: own?.text ?? buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
       base: paragraphs && encodeStateAsUpdate(doc),
-      issue: refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined),
+      issue,
+      ...lacking(own?.missing ?? buffer !== draft.recovery_text),
     } satisfies DraftRead;
   } finally {
     doc.destroy();
@@ -301,7 +333,7 @@ export class DocumentDrafts {
   async authored(id: string) {
     if (!this.available()) return false;
     const current = await this.replica.readSnapshot(function* (tx) {
-      return (yield* context(tx, id)) ?? (yield* recovered(tx, id));
+      return (yield* context(tx, id)) ?? (yield* recovered(tx, id)) ?? (yield* hiddenEdits(tx, id));
     });
     return !!current && this.available();
   }
@@ -495,9 +527,10 @@ export class DocumentDrafts {
 
   async retry(id: string) {
     if (!this.available()) return;
-    const current = await this.replica.readSnapshot((tx) => context(tx, id));
-    if (!current || current.draft.retired) return;
-    await this.sender.retry(id);
+    const unsent = await this.replica.readSnapshot(function* (tx) {
+      return (yield* unretiredDraft(tx, id)) ? yield* context(tx, id) : yield* hiddenEdits(tx, id);
+    });
+    if (unsent) await this.sender.retry(id);
   }
 
   async discard(id: string) {
@@ -506,15 +539,25 @@ export class DocumentDrafts {
     const replica = this.replica;
     await replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
-      if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) {
+      if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id)) || (yield* accessUnknown(tx, id))) {
         throw new ConnectionError("forbidden");
       }
       const deadline = yield* documentDeadlineGuard(tx, replica, id, catalog.session, false);
       if (!deadline()) throw new ConnectionError("forbidden");
       guardCommit(tx, () => { if (!available() || !deadline()) throw new ConnectionError("cancelled"); });
+      // Unsent rows can carry copies of other people's text, of a page out of view too: no file keeps the rows deleted here.
+      yield* oweLogScrub(tx);
       const current = yield* context(tx, id);
       if (!current || current.draft.retired) {
-        // Text recovered from editor rows is the only thing left for the page.
+        // Typing out of view goes with its editor rows: nothing is left to send or to offer again. A row's hold goes
+        // with its last unsent row (migration 606's triggers); a page of the catalog's own in the trash keeps its hold,
+        // as a discarded draft's does, until the catalog's purge of the page. Otherwise recovery text is all there is to
+        // discard: the unsent rows of a page that can be shown are the editor's.
+        if (yield* hiddenEdits(tx, id)) {
+          yield* discardDocumentEdits(tx, id);
+          yield* setHeadBlock(tx, id, "", null, null);
+          relistTyping(tx, id);
+        }
         yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ? AND operation_id = ?",
           [id, RECOVERED_TEXT]);
         yield* forgetAccessEnded(tx, id);
@@ -523,6 +566,7 @@ export class DocumentDrafts {
       yield* storageTransaction(tx).runInternal({ table: "document_updates", key: id },
         "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0", [id]);
       yield* tx.run({ table: "document_edits", key: id }, "DELETE FROM document_edits WHERE page_id = ?", [id]);
+      yield* setHeadBlock(tx, id, "", null, null);
       yield* deleteDraftText(tx, id);
       yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ?", [id]);
       yield* tx.run({ table: "document_drafts", key: id },

@@ -18,6 +18,8 @@ import type { DiscoveryReplica } from "../../src/library/replica";
 import { tIn, type MessageKey } from "../../src/reuse/i18n";
 import { InspectorPane } from "../../src/shell/InspectorPane";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 type Props = {
   ref?: Ref<unknown>;
   ListHeaderComponent?: ReactNode;

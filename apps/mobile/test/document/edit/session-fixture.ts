@@ -487,6 +487,7 @@ function ipad(
     }
 
     return {
+      manager,
       replica,
       drafts,
       sessions,

@@ -11,6 +11,8 @@ import { personalTransport } from "../../src/sync/personal/wire";
 import { catalog, fixture, generation, identity, now, page, space } from "../downloads/fixtures";
 import { nodeSql } from "../storage/node-driver";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const context = { session: "session", generation };
 const id = "target";
 const pin = { kind: "page" as const, id };

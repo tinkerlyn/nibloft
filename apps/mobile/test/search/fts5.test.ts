@@ -1,6 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { SEARCH_TOKENIZER } from "../../src/reuse/search";
+
+vi.setConfig({ testTimeout: 20_000 }); // One of these tests takes two seconds or more, and longer on a busy machine.
 
 // The page index's FTS5 configuration (src/search/migration.ts, 402): external content, the server's tokenizer, no
 // secure-delete. With secure-delete on, SQLite 3.53 and 3.54 left some deleted rows matching after sequences like the

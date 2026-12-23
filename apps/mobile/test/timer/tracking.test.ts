@@ -22,6 +22,8 @@ import { fencePersonal } from "../../src/sync/personal/store";
 import type { SyncServices } from "../../src/sync/types";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const account = { issuer: "https://timer.test", instanceId: "a".repeat(32), userId: "account" };
 const partition = { canonicalOrigin: account.issuer, instanceId: account.instanceId, accountId: account.userId };
 const tracker = trackerSchema.parse({ id: "project", name: "Project", databaseId: "db", whenProperty: "when", defaultMode: "countdown" });

@@ -32,5 +32,8 @@ The name and logo are covered by [TRADEMARK.md](TRADEMARK.md); the code by [LICE
 
 - Commit as `Balázs PÁRI <77191457+balazspari@users.noreply.github.com>`, never with a personal email address. A fresh
   clone needs `git config user.email` set before the first commit.
+- Finished work is a feature branch with a pull request into `main`, assigned to the maintainer (`balazspari`). The
+  maintainer's own agents may commit, push that branch and open the pull request without asking. They never push to
+  `main`, merge, tag, release or deploy: the maintainer does that.
 - More specific instructions: [apps/mobile/AGENTS.md](apps/mobile/AGENTS.md) for the iPad app. How the code is laid
   out: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). Building and testing: [CONTRIBUTING.md](CONTRIBUTING.md).

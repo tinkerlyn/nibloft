@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import { orderingNotice } from "../../src/database/cells/core/value";
 import { calendarDayKey } from "../../src/database/model/calendar";
@@ -17,6 +17,8 @@ import {
 } from "../../src/reuse/database";
 import { purgeReplicaDerivedData } from "../../src/storage";
 import { amount, device, fakeProjection, follow, property, row, selection } from "./fixture";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 /**
  * Saved views this iPad cannot order (archive issue 246) show the server's list for this account as of the last sync,

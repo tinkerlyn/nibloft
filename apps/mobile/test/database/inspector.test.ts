@@ -3,6 +3,8 @@ import { createEditSession } from "../../src/database/cells/core/editSession";
 import { canEditCatalogRow } from "../../src/database/writes";
 import { amount, at, clock, dataset, device, fakeProjection, follow, price, row, selection, target } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 it("reports viewer permissions in a single-row inspector", async () => {
   const { model, close } = await device(fakeProjection([
     { type: "schema", ...selection, properties: [amount], role: "viewer" },

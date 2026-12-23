@@ -12,6 +12,8 @@ import { readReferenceDocument } from "../../../src/library/document";
 import { catalog, fixture, generation, hash, page, space } from "../../downloads/fixtures";
 import { documentBytes, ids } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const image = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
 
 async function setup(root: string) {

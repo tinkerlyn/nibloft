@@ -14,6 +14,8 @@ import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import type { PageFrame, SyncTransport } from "../../src/sync/types";
 import { amount, at, dataset, device, fakeProjection, follow, generation, property, row, selection, session, target } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close();

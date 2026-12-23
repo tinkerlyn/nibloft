@@ -2,7 +2,6 @@ import { existsSync } from "node:fs";
 import { expect, it } from "vitest";
 import { mixedWorld, paragraph, PROBE_INTERVAL } from "./harness.mjs";
 import { count } from "./model.mjs";
-import { pinnedFault } from "./expect.mjs";
 import { fileTokens, replicaTokens, walTokens } from "./scan.mjs";
 
 /**
@@ -122,18 +121,13 @@ const endings = [
       expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
       await ipad.settle();
     },
+    // The session ends while its pane stays open: the editing forgets its document all the same.
     recovered: " iunsentone",
-    // DocumentEditing's `card` reads the session's editing document while a session exists for the page; a session
-    // that ended keeps existing while its pane is open, and the document it destroyed still holds the page's text.
-    card: {
-      fault: "the editing still reads a card's text from the destroyed editing document after access ended",
-      today: ["qzxcardtoken"],
-    },
   },
 ];
 
-/** What is left after `ending`; the card's reading last, so that a pinned card fault leaves every other check real. */
-async function endAndLook(ending, check) {
+/** What is left after `ending`. */
+async function endAndLook(ending) {
   const s = await openWithUnsent();
   const { w, ipad, pageId, pane, card, target, mark } = s;
   await ending.end(s);
@@ -172,23 +166,11 @@ async function endAndLook(ending, check) {
   expect(w.requests.slice(requests)).toEqual([]);
 
   // What the editing still answers from memory: the card sheet's reading of the card.
-  const left = tokensIn(ipad.editing.card(pageId, card.ref)?.block ?? null);
-  check(left.length ? left : null);
+  expect(tokensIn(ipad.editing.card(pageId, card.ref)?.block ?? null)).toEqual([]);
 }
 
 for (const ending of endings) {
-  if (!ending.card) {
-    it(`when ${ending.what}, keeps nothing of the page but the iPad's own typing, shows nothing and answers nothing from memory`, async () => {
-      await endAndLook(ending, (left) => expect(left).toBeNull());
-    });
-    continue;
-  }
-  // Pinned: once the editing forgets an ended session's document (or reads cards only from an open one), the card
-  // reads nothing; delete `card` from the ending above and this becomes the plain test.
-  it.fails(
-    `when ${ending.what}, keeps nothing of the page but the iPad's own typing, shows nothing and answers nothing from memory`,
-    pinnedFault({ what: ending.card.fault, correct: null, observed: ending.card.today }, (check) => endAndLook(ending, check)),
-  );
+  it(`when ${ending.what}, keeps nothing of the page but the iPad's own typing, shows nothing and answers nothing from memory`, () => endAndLook(ending));
 }
 
 it("when the iPad's member is made a viewer, keeps showing the page read-only, sends nothing, and sends the typing once when made an editor again", async () => {

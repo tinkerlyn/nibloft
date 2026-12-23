@@ -10,7 +10,7 @@ import { appendDocumentUpdate } from "../../../src/storage";
 import type { PageFrame } from "../../../src/sync/types";
 import { fakeProjection, row, selection } from "../../database/fixture";
 import { generation, page } from "../../downloads/fixtures";
-import { author, device } from "./access-fixture";
+import { author, device, type Device } from "./access-fixture";
 import { scanReplica } from "./replica-scan";
 
 /** The server's text in a row's body (`SERVER` + the row's id): it may be on the iPad only while the row is readable. */
@@ -92,4 +92,43 @@ export async function filesNow(root: string, needle: string): Promise<string[]> 
   };
   await walk(root);
   return found.sort();
+}
+
+/**
+ * Row `id` as a page created on this iPad, its create applied, with its draft: `own` rows start without a body on the
+ * server. `save` types through the app's own path, one save per value, as `LocalDocument` does. With `database` null,
+ * the draft of a page of the catalog's own, which the caller lists.
+ */
+export async function draftRow(d: Awaited<ReturnType<typeof rowsDevice>>, id = "own", database: string | null = DB) {
+  if (id === "own" && database !== null) await d.upsert(id);
+  await d.replica.write((tx) =>
+    tx.run(
+      { table: "document_drafts", key: id },
+      "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES (?, 'create-' || ?, ?, ?, ?)",
+      [id, id, d.session(), d.generation(), database],
+    ),
+  );
+  d.drafts.retain(id);
+  return {
+    read: () => d.drafts.read(id),
+    text: async () => (await d.drafts.read(id))?.text,
+    async save(...values: string[]) {
+      let base = (await d.drafts.read(id))?.base;
+      for (const value of values) base = await d.drafts.save(id, value, base);
+    },
+  };
+}
+
+/** Queues this iPad's request to trash page `id`, as the outbox holds it; the function returned has it refused. */
+export async function requestTrash(d: Pick<Device, "replica" | "session" | "generation">, id: string) {
+  const command = { id: `trash-${id}`, type: "page.trash", payload: { id }, base: {}, dependsOn: [] };
+  await d.replica.write((tx) =>
+    tx.run(
+      { table: "sync_outbox" },
+      "INSERT INTO sync_outbox(id, session, generation, command, effect, state, base_values, review_values) VALUES (?, ?, ?, ?, '{}', 'queued', '{}', '{}')",
+      [command.id, d.session(), d.generation(), JSON.stringify(command)],
+    ),
+  );
+  const receipt = JSON.stringify({ outcome: "refused", reason: "no_permission" });
+  return () => d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET receipt = ? WHERE id = ?", [receipt, command.id]));
 }

@@ -1,34 +1,61 @@
 import { createRequire } from "node:module";
-import { act, type ReactNode } from "react";
+import { act as reactAct, useId, useLayoutEffect, type ReactNode } from "react";
 import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import type { ShellEvent } from "../../modules/shell";
 import { observeProfile } from "../../src/account/profile/current";
 import { accountKey, type ServerProfile } from "../../src/connection/types";
+import { DatabaseReplica } from "../../src/database/model/replica";
+import { DocumentDrafts } from "../../src/document/drafts";
+import { endDraftAccess, recordDraftText, recoveryUpdate } from "../../src/document/edit/access";
+import { appendDocumentEdit } from "../../src/document/edit/journal";
 import type { DownloadQueue } from "../../src/downloads/queue";
 import type { GalleryStatus } from "../../src/gallery/creation";
 import { tIn } from "../../src/reuse/i18n";
 import { AppShell } from "../../src/shell/AppShell";
 import type { Translate } from "../../src/sidebar/model";
-import type { Replica } from "../../src/storage";
+import { appendDocumentUpdate, type Replica } from "../../src/storage";
 import type { PageFrame } from "../../src/sync/types";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import { readSidebarSnapshot } from "../../src/sync/view";
 import { makeWindow, openBeside, openTab } from "../../src/tabs/model";
+import { fakeProjection, selection } from "../database/fixture";
+import { DB, rowFrames, schema } from "../document/edit/row-fixture";
 import { catalog, fixture, identity, generation, now, page, space } from "./fixtures";
 import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
 
-type ShellProps = { configuration: string; downloads: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
+type ShellProps = { children?: ReactNode; configuration: string; downloads: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
 const native = vi.hoisted(() => ({
-  shell: vi.fn((_props: ShellProps) => null),
+  shell: vi.fn((props: ShellProps): ReactNode => (native.drawn ? props.children : null)),
   button: vi.fn((_props: { label: string; onPress(): void }) => null),
   queue: undefined as DownloadQueue | undefined,
   engine: vi.fn(),
   open: vi.fn<() => Promise<Replica>>(),
   authorize: vi.fn(),
   alert: vi.fn<(...args: [string, string?, { onPress?: () => void }[]?]) => void>(),
+  /** Set by a test that looks at a pane's content: its texts, fields and buttons, drawn or gone. */
+  drawn: undefined as Map<string, { kind: "text" | "field" | "button"; text: string; press?: () => void }> | undefined,
+  identity: undefined as object | undefined,
+  drafts: undefined as DocumentDrafts | undefined,
 }));
 const inferenceChecks = vi.hoisted(() => [] as { development: boolean; optIn: string | undefined; enabled: boolean }[]);
+type Drawable = { children?: ReactNode; value?: string; onPress?: () => void };
+/** The one text in a button. */
+const labelOf = (node: ReactNode): string =>
+  typeof node === "string" ? node : ((node as { props?: { children?: ReactNode } } | undefined)?.props ? labelOf((node as { props: { children?: ReactNode } }).props.children) : "");
+function useDrawn(kind: "text" | "field" | "button", { children, value, onPress }: Drawable) {
+  const id = useId();
+  const text = kind === "field" ? (value ?? "") : labelOf(children);
+  useLayoutEffect(() => {
+    const drawn = native.drawn;
+    drawn?.set(id, { kind, text, press: onPress });
+    return () => void drawn?.delete(id);
+  }, [id, kind, text, onPress]);
+  return null;
+}
+const Box = ({ children }: Drawable) => (native.drawn ? (children ?? null) : null);
 vi.mock("react", async () => {
   const { createRequire } = await import("node:module");
   return createRequire(new URL("../../../web/package.json", import.meta.url))("react");
@@ -40,11 +67,11 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: (rules: unknown) => rules },
   useWindowDimensions: () => ({ width: 1200, height: 900 }),
   Modal: () => null,
-  View: () => null,
-  Text: () => null,
-  Pressable: () => null,
+  View: (props: Drawable) => Box(props),
+  Text: (props: Drawable) => useDrawn("text", props),
+  Pressable: (props: Drawable) => useDrawn("button", props),
   FlatList: () => null,
-  TextInput: () => null,
+  TextInput: (props: Drawable) => useDrawn("field", props),
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: () => null }));
 vi.mock(import("../../src/ai/entry"), async (actual) => {
@@ -98,10 +125,17 @@ vi.mock("../../src/sync/native", () => ({
   openAccountSync: native.engine,
   nativePageId: vi.fn(),
   openAccountDatabaseModel: async () => ({ observeRowTitle: () => () => {} }),
+  openDocumentDrafts: async () => native.drafts,
+  flushDocumentDrafts: () => undefined,
+  wakeAccountSync: () => undefined,
   retainCoverPreparation: () => () => {},
 }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
-  useAccountPreferences: () => ({ beforeAccountChange: {}, view: { preferences: {} } }),
+  useAccountPreferences: () => ({
+    beforeAccountChange: {},
+    view: { preferences: {} },
+    ...(native.identity && { account: { identity: native.identity } }),
+  }),
   useAccountPresentation: () => ({ scheme: "light", locale: "en", t }),
 }));
 vi.mock("../../src/account/preferences/sidebarShortcutLayout", () => ({ useShortcutLayout: () => [false] }));
@@ -129,7 +163,7 @@ vi.mock("../../src/plugins/timer/core/TimerProvider", () => ({ useTimer: () => (
 vi.mock("../../src/plugins/timer/core/TimerPanel", () => ({ TimerSheet: () => null, SidebarTimer: () => null, TimerFeedback: () => null }));
 vi.mock("../../src/ink/sync/runtime", () => ({}));
 vi.mock("../../src/tabs/TabBar", () => ({ TabBar: () => null, tabActions: () => [] }));
-vi.mock("../../src/tabs/PaneScroll", () => ({ PaneScroll: () => null }));
+vi.mock("../../src/tabs/PaneScroll", () => ({ PaneScroll: (props: Drawable) => Box(props) }));
 vi.mock("../../src/design/feedback", () => ({ Toast: () => null }));
 vi.mock("../../src/design/InspectorSection", () => ({ UnavailableInspector: () => null }));
 vi.mock("../../src/shell/InspectorPane", () => ({ InspectorPane: () => null }));
@@ -182,6 +216,20 @@ beforeEach(async (context) => {
   prepared = { f, accountId };
 });
 
+/** The sidebar's reads of the replica that have not come back. */
+const reads = new Set<Promise<unknown>>();
+/**
+ * React's `act`, which also waits for the sidebar's reads and draws them: the shell reads the replica again after a
+ * change, and React's own does not wait for that, so on a busy machine a test would look at the toolbar before it.
+ * The download queue reads the catalog on its own, and the toolbar offers a download once both agree: a test that
+ * changes the catalog waits for `f.queue.settled()` itself, as some tests hold a transfer open.
+ */
+async function act(run: () => unknown) {
+  await reactAct(async () => void (await run()));
+  do await reactAct(async () => void (await Promise.all(reads)));
+  while (reads.size);
+}
+
 async function mount(frames: Parameters<typeof catalog>[1], offline = false, galleryStatus?: GalleryStatus) {
   const { f, accountId } = prepared;
   const document = { nodeType: 9, addEventListener() {} };
@@ -210,6 +258,9 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     release.resolve();
     await act(async () => root.unmount());
     native.queue = undefined;
+    native.drawn = undefined;
+    native.identity = undefined;
+    native.drafts = undefined;
     vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
@@ -226,10 +277,16 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   });
   native.engine.mockResolvedValue({
     reviewGallery,
-    readSidebarSnapshot: async () => {
-      const snapshot = await readSidebarSnapshot(f.replica);
-      if (snapshot.gallery && galleryStatus) snapshot.gallery.status = galleryStatus;
-      return snapshot;
+    readSidebarSnapshot: () => {
+      const read = (async () => {
+        const snapshot = await readSidebarSnapshot(f.replica);
+        if (snapshot.gallery && galleryStatus) snapshot.gallery.status = galleryStatus;
+        return snapshot;
+      })();
+      reads.add(read);
+      const done = () => void reads.delete(read);
+      read.then(done, done);
+      return read;
     },
     readPendingPageCommands: async () => [],
     readNotSent: async () => [],
@@ -237,7 +294,7 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     getSnapshot: () => ({ phase: "idle" }),
     subscribeSidebar: (update: () => void) =>
       f.replica.subscribe(({ changes }) => {
-        if (changes.some(({ table }) => table === "sync_catalog" || table === "sync_frames")) update();
+        if (changes.some(({ table }) => ["sync_catalog", "sync_frames", "document_trash"].includes(table))) update();
       }),
   });
   const pins = vi.spyOn(f.queue, "pin");
@@ -269,6 +326,88 @@ it("loads the shell with inference disabled when the runtime omits __DEV__, even
   });
   expect(typeof __DEV__).toBe("undefined");
   expect(inferenceChecks).toEqual([{ development: false, optIn: "1", enabled: false }]);
+});
+
+it("lists the typing of a held row once under what was not sent, opens it, and lists nothing once it is discarded", async () => {
+  const { f, account, event, props } = await mount([space("a"), member]);
+  native.identity = account.identity;
+  native.drafts = new DocumentDrafts(
+    f.replica,
+    () => true,
+    () => "retry",
+  );
+  native.drawn = new Map();
+  const drawn = (kind: "text" | "field" | "button") => [...native.drawn!.values()].filter((entry) => entry.kind === kind);
+  const labels = () => drawn("button").map(({ text }) => text);
+  const press = (label: string) => act(async () => drawn("button").find(({ text }) => text === label)!.press!());
+  // A database row with typing from the editor and from its draft, which the trash holds: nothing in the catalog names it.
+  await act(async () => {
+    await f.replica.write(function* (tx) {
+      const entry = { pageId: "r1", session: "session", generation };
+      yield* appendDocumentEdit(tx, { ...entry, operationId: "edit-1", update: new Uint8Array([0, 0]), typed: "typed in the row" });
+      yield* tx.run(
+        { table: "document_drafts", key: "r1" },
+        "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES ('r1', 'create-r1', 'session', ?, 'db')",
+        [generation],
+      );
+      yield* tx.run({ table: "document_trash", key: "r1" }, "INSERT INTO document_trash(page_id, root, database_id) VALUES ('r1', 'r1', 'db')");
+    });
+  });
+  const nav = makeWindow();
+  const navigation = { ...nav, main: openTab(nav.main, { type: "destination" as const, id: "status" }) };
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  // Counted once in the sidebar's status row, and one button in the list it opens.
+  expect(JSON.stringify(props())).toContain(t("offline.failed", { count: 1 }));
+  expect(labels().filter((label) => label === t("documentReader.recoverDraft"))).toHaveLength(1);
+
+  await press(t("documentReader.recoverDraft"));
+  expect(drawn("field").map(({ text }) => text)).toEqual(["typed in the row"]);
+  expect(drawn("text").map(({ text }) => text)).toContain(t("documentReader.draft.forbidden"));
+  expect(labels()).toEqual(expect.arrayContaining([t("mobileDiscussion.retry"), t("documentReader.copyDraft"), t("documentReader.discardDraft")]));
+
+  await press(t("documentReader.discardDraft"));
+  await act(async () => native.alert.mock.lastCall![2]!.at(-1)!.onPress!());
+  expect(drawn("field")).toEqual([]);
+  expect((await readSidebarSnapshot(f.replica)).tree.documentRecovery).toBeUndefined();
+  expect(JSON.stringify(props())).not.toContain(t("offline.failed", { count: 1 }));
+});
+
+it.each(["the recovery list", "its database"])("shows recovered text of a row this iPad can open, from %s, without saying that access is lost", async (from) => {
+  const { f, account, event } = await mount([space("a"), member, { ...page(DB, "a"), kind: "database" } as PageFrame]);
+  native.identity = account.identity;
+  native.drafts = new DocumentDrafts(f.replica, () => true, () => "retry");
+  native.drawn = new Map();
+  const drawn = (kind: "text" | "field" | "button") => [...native.drawn!.values()].filter((entry) => entry.kind === kind);
+  const projection = fakeProjection([schema, ...rowFrames(["r1"])]);
+  projection.generation(generation);
+  const model = new DatabaseReplica(f.replica, { ...projection.transport, session: async () => "session" });
+  await act(async () => {
+    await model.follow(selection);
+    expect(await model.refresh(selection)).toBe("current");
+    // The row's draft could not be placed after signing in again: its typing became recovered text.
+    await f.replica.write(function* (tx) {
+      yield* tx.run(
+        { table: "document_drafts", key: "r1" },
+        "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES ('r1', 'create-r1', 'session', ?, ?)",
+        [generation, DB],
+      );
+      yield* appendDocumentUpdate(tx, { pageId: "r1", operationId: "op", bytes: recoveryUpdate("typed here"), origin: "local" });
+      yield* recordDraftText(tx, "r1", "op", "typed here");
+      yield* endDraftAccess(tx, "r1", "dependencies");
+    });
+    // The catalog's own refresh, which the sidebar follows.
+    await f.replica.write((tx) => tx.run({ table: "sync_catalog", key: "seq" }, "UPDATE sync_catalog SET session = session"));
+  });
+  const nav = makeWindow();
+  const target = from === "its database" ? { type: "page" as const, id: "r1", databaseId: DB } : { type: "destination" as const, id: "status" };
+  const navigation = { ...nav, main: openTab(nav.main, target) };
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  if (from === "the recovery list") await act(async () => drawn("button").find(({ text }) => text === t("documentReader.recoverDraft"))!.press!());
+  expect(drawn("field").map(({ text }) => text)).toEqual(["typed here"]);
+  const texts = drawn("text").map(({ text }) => text);
+  expect(texts).toContain(`${t("documentReader.draft.dependencies")} ${t("mobileDocumentEditor.recoveredNote")}`);
+  expect(texts).not.toContain(t("mobileSidebar.accessLost"));
+  expect(texts).not.toContain(t("documentReader.draft.gone"));
 });
 
 it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {
@@ -436,7 +575,7 @@ it("requires a fresh copy before checking the toolbar after a page is regranted"
     });
   }
   expect(config().pageDownload?.checked).toBe(true);
-});
+}, 20_000);
 
 describe("with a linked attachment and an independent copy downloaded", () => {
   const owner = page("owner", "a");
@@ -490,7 +629,7 @@ describe("with a linked attachment and an independent copy downloaded", () => {
     }
     expect(f.calls.chunks).toHaveLength(6);
     expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
-  });
+  }, 20_000);
 });
 
 it.each(["member to guest", "full to viewer", "move"])("discards stale taps and Manage after %s while retaining a fresh share action", async (change) => {

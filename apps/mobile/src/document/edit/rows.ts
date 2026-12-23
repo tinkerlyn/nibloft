@@ -2,8 +2,20 @@ import { readableRows } from "../../downloads/store";
 import { confirmsPersonalDocument, documentEditsHeld, documentWorkspaceInCatalog, fenceRefusedDocument } from "../../policy/document-access";
 import type { MobileCatalogEntry, MobileCatalogWatermark } from "../../reuse/contracts";
 import { purgePageData, type ReadTransaction, type Task, type WriteTransaction } from "../../storage";
+import { storageTransaction } from "../../storage/transaction";
 import { readCatalogState, readFrames } from "../../sync/catalog";
-import { endDocumentAccess, endDraftAccess, holdTrashedDocument, releaseTrashHold } from "./access";
+import { readOutbox } from "../../sync/outbox";
+import { pendingTrashedPages } from "../../sync/view";
+import {
+  endDocumentAccess,
+  endDraftAccess,
+  endedAccessText,
+  holdTrashedDocument,
+  readTrashHolds,
+  releaseTrashHold,
+  serverStateRows,
+  unsentEditorRows,
+} from "./access";
 
 /**
  * A database row's Document body: a row page the catalog does not list, readable through its database's source
@@ -25,7 +37,7 @@ import { endDocumentAccess, endDraftAccess, holdTrashedDocument, releaseTrashHol
  * pages the account has full access to in the spaces it is a member of, the first 50 of them. Such a row is held as
  * the trash holds a page (`holdRowBody`): its server state goes, its unsent rows stay with their IDs, nothing is sent,
  * and the hold records its database. Its draft's plain-text buffer stays as it is, and while the row cannot be read
- * the reader shows it only as the text typed into it (`heldRowBody`). The hold ends only by a fact:
+ * the reader shows it only as the text typed into it (`draftOutOfView`). The hold ends only by a fact:
  *
  * - the row is readable again: released in that write, its rows sent as they are (`endRowBodies`, `settleHeldRow`, or
  *   `settleTrash` when a catalog lists the row itself);
@@ -36,8 +48,8 @@ import { endDocumentAccess, endDraftAccess, holdTrashedDocument, releaseTrashHol
  * - this iPad deletes for good the row or its database, or a page above it or its space while the catalog lists the
  *   database there (`endDeletedRowBodies`).
  *
- * A row deleted for good on the web, or by another device, stays held until one of those: its typing is listed in the
- * recovery list and offered in the reader with Discard.
+ * A row deleted for good on the web, or by another device, stays held until one of those: its typing, in a draft's rows
+ * or in editor rows (`hiddenTyping`), is listed in the recovery list and offered in the reader with Discard.
  *
  * A row page the catalog lists itself (shared directly, a favourite, one of the recents, the home page or the capture
  * target) is the catalog's while it does. Dropped with unsent work, it becomes a row body like any other: the catalog
@@ -70,13 +82,83 @@ function* readableRow(tx: ReadTransaction, pageId: string): Task<boolean> {
 }
 
 /**
- * Whether the trash holds row body `pageId` while its database's source projection does not list it as a Document:
- * the reader shows its draft's plain-text buffer only as the text typed into it (`shownBuffer`).
+ * Whether the reader can show nothing of page `pageId`: the catalog does not list it, and no current source projection
+ * of its database lists it as a Document (`readableRow`). Such a page is in the trash, held (`holdRowBody`), or a row
+ * whose database's projection was dropped (access is being checked again, a new session, an unfollowed database) and
+ * not fetched again yet. A page the catalog lists is in view whatever else it says of it (locked, read-only, reset).
  */
-export function* heldRowBody(tx: ReadTransaction, pageId: string): Task<boolean> {
-  if (!(yield* rowSources(tx))) return false;
-  const held = yield* tx.all("SELECT 1 FROM document_trash WHERE page_id = ? AND database_id IS NOT NULL", [pageId]);
-  return held.length > 0 && !(yield* readableRow(tx, pageId));
+export function* outOfView(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if ((yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:' || ?", [pageId])).length) return false;
+  return !(yield* rowSources(tx)) || !(yield* readableRow(tx, pageId));
+}
+
+/**
+ * Whether the reader shows a draft of this page only as the person's own text: its rows and its plain-text buffer can
+ * hold copies of other people's, whose page it cannot show (`outOfView`), in the trash like anywhere else.
+ */
+export function* draftOutOfView(tx: ReadTransaction, pageId: string): Task<boolean> {
+  return (yield* rowSources(tx)) && (yield* outOfView(tx, pageId));
+}
+
+/**
+ * The pages the app shows no more because this iPad's own request to trash them, or a page above them, waits for its
+ * answer, though the catalog still lists them. A database row shows through its database, so it goes with that. While
+ * access is being checked again, the app applies no such request (`readSidebarSnapshot`).
+ */
+export function* trashRequested(tx: ReadTransaction): Task<ReadonlySet<string>> {
+  if (!(yield* tx.all("SELECT 1 FROM sync_outbox WHERE json_extract(command, '$.type') = 'page.trash' LIMIT 1")).length) return new Set();
+  const catalog = yield* readCatalogState(tx);
+  return !catalog || catalog.reset ? new Set() : pendingTrashedPages(yield* readFrames(tx), yield* readOutbox(tx));
+}
+
+/**
+ * Whether the catalog awaits a grant check, which can end access to a shared space, and page `pageId` is not known to be
+ * the account's own: by its workspace, by its database's, or as a held row, as another row is locked instead of held
+ * (`endAbsentRow`).
+ */
+export function* accessUnknown(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if (!(yield* readCatalogState(tx))?.reset) return false;
+  if ((yield* readTrashHolds(tx)).some(({ page_id, database_id }) => page_id === pageId && database_id !== null)) return false;
+  return !(yield* confirmsPersonalDocument(tx, pageId)) && !(yield* confirmsPersonalDocument(tx, yield* rowDatabase(tx, pageId)));
+}
+
+/**
+ * The typing in the unsent editor rows of a page the reader cannot show (`outOfView`), or that the app shows no more
+ * while this iPad's own request to trash it waits (`requested`, `trashRequested`): what an end of access would leave of
+ * the page (`endedAccessText`), its draft's typing included when it has both, each once. `server`: some of those rows
+ * give back text the server lost, which Discard deletes too. Undefined for any other page, when its rows typed
+ * nothing (an end of access would then offer nothing either), and while the page's edits are locked: what was typed in a
+ * page the account may no longer read stays hidden until access to it is proven again, also while the catalog awaits a
+ * grant check (`accessUnknown`).
+ */
+export function* hiddenTyping(
+  tx: ReadTransaction,
+  pageId: string,
+  requested?: ReadonlySet<string>,
+): Task<{ text: string; server: boolean } | undefined> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
+  if (!(yield* rowSources(tx)) || !(yield* unsentEditorRows(tx, pageId))) return;
+  if (!(yield* outOfView(tx, pageId)) && !(requested ?? (yield* trashRequested(tx))).has(yield* rowDatabase(tx, pageId))) return;
+  if (yield* accessUnknown(tx, pageId)) return;
+  const text = yield* endedAccessText(tx, pageId);
+  return text === undefined ? undefined : { text, server: (yield* serverStateRows(tx, pageId)).size > 0 };
+}
+
+/** The pages whose unsent editor rows hold typing the reader cannot show in place, for the sidebar's recovery list. */
+export function* hiddenTypingPages(tx: ReadTransaction): Task<string[]> {
+  const pages: string[] = [];
+  const edited = yield* tx.all<{ page_id: string }>("SELECT DISTINCT page_id FROM document_edits ORDER BY 1");
+  const requested = edited.length ? yield* trashRequested(tx) : undefined;
+  for (const { page_id } of edited) if ((yield* hiddenTyping(tx, page_id, requested)) !== undefined) pages.push(page_id);
+  return pages;
+}
+
+/**
+ * In a write that changes whether typing is listed (`hiddenTypingPages`) without changing a row of the tables the
+ * sidebar follows: what a trigger deletes and a hold that was not there report no change.
+ */
+export function relistTyping(tx: WriteTransaction, pageId: string): void {
+  storageTransaction(tx).invalidate({ table: "document_trash", key: pageId });
 }
 
 function* schedulePurge(tx: WriteTransaction, kind: "blob" | "stage" | "cache", id: string): Task<void> {
@@ -211,6 +293,14 @@ export function* endRowBodies(
      ORDER BY c.page_id`,
     [scope.selection ?? null, ...filter, ...(drafts ? filter : [])],
   );
+  if (scope.selection !== undefined) {
+    // Typing in a row that was not held while it could not be read is in the page again, and leaves the list.
+    const listed = yield* tx.all<{ page_id: string }>(
+      `SELECT DISTINCT e.page_id FROM document_edits e JOIN database_frames r ON r.selection = ? AND r.kind = 'row' AND r.subject = e.page_id`,
+      [scope.selection],
+    );
+    for (const { page_id } of listed) relistTyping(tx, page_id);
+  }
   // A row the batch lists and the trash does not hold has nothing to settle: the batch is all that changes for it.
   const rows = candidates.filter(({ present, held }) => !present || held);
   if (!rows.length) return;

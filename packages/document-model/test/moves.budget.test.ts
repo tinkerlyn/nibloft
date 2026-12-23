@@ -66,9 +66,9 @@ function timed(start: Uint8Array, update: Uint8Array) {
   return { without, withTracker, overhead: Math.max(0, withTracker - without) };
 }
 
-function check(label: string, times: ReturnType<typeof timed>) {
+function check(label: string, times: ReturnType<typeof timed>, ceiling = CEILING_MS) {
   if (report) console.log(`${label}: ${times.without.toFixed(0)} ms without a tracker, ${times.withTracker.toFixed(0)} ms with one`);
-  expect(times.overhead).toBeLessThan(CEILING_MS);
+  expect(times.overhead).toBeLessThan(ceiling);
 }
 
 describe("a change from the browser, read by the iPad", () => {
@@ -219,6 +219,88 @@ describe("a read that settles the iPad's copy of text the browser moved into a p
       }
       times.overhead = Math.max(0, times.withTracker - times.without);
       check(`iPad settles against ${n} hidden characters`, times);
+    }, 120_000);
+  }
+});
+
+describe("a read that brings collected text, with a long paragraph both devices moved (20,000 characters)", () => {
+  // The settle looks for the paragraph in what the browser wrote (`seenUnits`), through an index of its 8-character
+  // stretches: pairs of characters would be 400 million, and stop a hundredth of the way. Then it deletes the copy, by
+  // the run: by the character that alone took 2 to 4 seconds. Measured at 30 to 60 ms.
+  const ceiling = 2_000;
+  const size = 20_000;
+  const words =
+    "the of and to in is you that it he was for on are as with his they at be this have from or one had by word but not what all were we when your can said there use an each which she do how their if will up other about out many then them these so some her would make like him into time has look two more write go see number no way could people my than first water been call who oil its now find long down day did get come made may part".split(
+      " ",
+    );
+  let state = 7;
+  const next = () => (state = (state * 48_271) % 2_147_483_647);
+  let varied = "";
+  while (varied.length < size) varied += `${words[next() % words.length]} `;
+  varied = varied.slice(0, size);
+  // Its short stretches repeat in every line, its longer ones hold the line's number.
+  const lines = Array.from({ length: size / 40 }, (_, i) => `| row number ${String(i).padStart(5, "0")} | done | nothing`.padEnd(40)).join("");
+
+  const cases = [
+    { name: "prose, as a short paragraph does", text: varied, typed: undefined, settles: true },
+    { name: "prose the browser typed into after its join", text: varied, typed: 9_000, settles: true },
+    { name: "lines that differ in a number, typed into", text: lines, typed: 9_000, settles: true },
+    { name: "one word over and over", text: "word ".repeat(size / 5), typed: undefined, settles: true },
+    // Every stretch is like every other: the search's work runs out, and what it found by then counts.
+    { name: "one letter 80,000 times, typed into", text: "a".repeat(80_000), typed: 9_000, settles: false },
+  ];
+  for (const { name, text: long, typed, settles } of cases) {
+    test(`${name}: ${settles ? "the iPad's copy settles" : "the search stops at its bound, and what it found by then settles"}`, () => {
+      const paragraph = (value: string) => {
+        const node = new Y.XmlElement("paragraph");
+        const text = new Y.XmlText();
+        text.insert(0, value);
+        node.insert(0, [text]);
+        return node;
+      };
+      const start = origin((fragment) => fragment.insert(0, [paragraph("Alpha"), paragraph("ab"), paragraph(long), paragraph("Omega")]));
+      const server = replica(start);
+      const web = replica(start);
+      web.transact(() => {
+        const fragment = web.getXmlFragment(field);
+        const target = (fragment.get(1) as Y.XmlElement).get(0) as Y.XmlText;
+        target.insert(target.length, long);
+        fragment.delete(2, 1);
+      });
+      if (typed !== undefined) ((web.getXmlFragment(field).get(1) as Y.XmlElement).get(0) as Y.XmlText).insert(typed, " typed meanwhile ");
+      ((web.getXmlFragment(field).get(2) as Y.XmlElement).get(0) as Y.XmlText).insert(5, " tmp");
+      web.getXmlFragment(field).delete(2, 1);
+      const shown = blocks(web);
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(web, Y.encodeStateVector(server)));
+      const update = Y.encodeStateAsUpdate(server, Y.encodeStateVector(replica(start)));
+      const times = { without: 0, withTracker: 0, overhead: 0 };
+      for (const tracked of [false, true]) {
+        const doc = replica(start, false);
+        const tracker = tracked ? new MoveTracker(doc) : undefined;
+        const before = Y.snapshot(replica(start));
+        tracker?.serverHolds(before.sv, before.ds);
+        const model = bindDocument(doc.getXmlFragment(field));
+        expect(apply(model, { type: "joinBlocks", block: model.project().blocks[1]!.ref, next: model.project().blocks[2]!.ref })).toMatchObject({ ok: true });
+        const at = performance.now();
+        Y.applyUpdate(doc, update);
+        tracker?.repair(Y.snapshot(server));
+        const spent = performance.now() - at;
+        if (!tracked) times.without = spent;
+        else {
+          times.withTracker = spent;
+          if (settles) expect(blocks(doc)).toEqual(shown);
+          else {
+            // Nothing the browser shows goes, and what the search had found when its work ran out is gone.
+            const left = blocks(doc)[1]!.length - shown[1]!.length;
+            if (report) console.log(`${name}: ${left} characters stay`);
+            expect(left).toBeGreaterThan(0);
+            expect(left).toBeLessThan(long.length);
+          }
+        }
+        tracker?.destroy();
+      }
+      times.overhead = Math.max(0, times.withTracker - times.without);
+      check(`iPad looks for ${long.length} moved characters, ${name}`, times, ceiling);
     }, 120_000);
   }
 });

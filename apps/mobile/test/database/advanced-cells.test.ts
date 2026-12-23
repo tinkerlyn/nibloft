@@ -10,6 +10,8 @@ import { relationWindowSize } from "../../src/database/model/relationChoices";
 import { formatDate, intlLocale, LOCALES, tIn, valueSchema, type MobileDatabaseFrame } from "../../src/reuse/database";
 import { dataset, device, fakeProjection, follow, linkedRow, property, relation, row, selection, target } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();

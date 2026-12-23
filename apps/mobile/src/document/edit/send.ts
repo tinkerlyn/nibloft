@@ -235,6 +235,8 @@ type PageState = {
   isolate: number;
   renumbered: Set<string>;
   dependencies: number;
+  /** The catalog session and restore generation whose requests `dependencies`, `hidden` and `hiddenUnits` count. */
+  counted?: string;
   generation: number;
   /** Transient failures in a row; the next attempt waits 0, 2, 4 … 60 seconds. */
   soft: number;
@@ -992,6 +994,7 @@ export class DocumentSender {
       }
     }
     const update = base;
+    const own = base === stored;
     await this.replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
       if (!currentAccess() || !catalog || catalog.reset || catalog.session !== target.session || catalog.watermark.incarnation !== target.generation || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) {
@@ -1002,7 +1005,7 @@ export class DocumentSender {
         if (!available() || !deadline()) throw new ContextChanged();
       });
       // Within this session and generation the base stays a part of the server's copy, whatever changed since the read.
-      yield* reconcileDocumentRows(tx, id, update, target, newId);
+      yield* reconcileDocumentRows(tx, id, update, target, newId, own);
     });
     return undefined;
   }
@@ -1068,9 +1071,10 @@ export class DocumentSender {
     if (!found || this.moveRepairs.has(id)) return;
     const { plan, rows } = found;
     plan.currentAccess = currentAccess;
-    const { doc, tracker, known, broken } = openTracked(found.body, rows);
+    const { doc, tracker, known, broken, aside } = openTracked(found.body, rows);
     try {
-      if (broken || !known || pending(doc)) return;
+      // Rows set aside can be half of a move: nothing is repaired on such a document, as in the session (`torn`).
+      if (broken || !known || pending(doc) || aside.length) return;
       if (!full && !(strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
       const vector = encodeStateVector(doc);
       const snapshot = await read(plan.generation, !full && vector.length <= VECTOR_LIMIT ? vector : undefined);
@@ -1402,6 +1406,15 @@ export class DocumentSender {
       state.plainRead = true;
       return "again";
     }
+    // Refusals of an earlier catalog session or restore generation count for nothing: signed in again, the rows start
+    // over, with the rounds' time for another replica to send back what the server lost.
+    const counted = JSON.stringify([plan.session, plan.generation]);
+    if (state.counted !== counted) {
+      state.counted = counted;
+      state.dependencies = 0;
+      state.hidden = 0;
+      state.hiddenUnits = 0;
+    }
     // An editor page counts refusals for missing dependencies in a row (`dependencies`): another refusal starts the
     // count again, a wait or a transport error leaves it. A draft keeps its count.
     if (action !== "dependencies" && !plan.draft && !KEEPS_DEPENDENCY_COUNT.has(action)) state.dependencies = 0;
@@ -1713,15 +1726,15 @@ export class DocumentSender {
    * `document_dependencies_missing` for an editor page. Every round takes a fresh snapshot, and the repair is what the
    * iPad's stored copy holds beyond it (`storedBeyond`: through the editing session's `repair`, which adds the bodies
    * only it still holds, or directly when no editor is open), leaving out what dispatched server-state rows carry: they
-   * are sent again with their IDs. In one write, server-state rows are sorted out first (`serverStateFirst`), then the
-   * repair, if any, is journaled ahead of the rows. A round in which neither changed anything and that is the third
-   * refusal in a row places the rows (`recoverUnplaceableRows`): typed rows nothing can place become recovery text,
-   * and the page blocks as `dependencies` only when every row places. A round that changed anything starts the count
-   * again, as an accepted send and another refusal do; a wait or a transport error leaves it (`KEEPS_DEPENDENCY_COUNT`).
-   * Every round waits before the rows
-   * go again, whatever it did, so another replica has time to send back what the server lost before this one places
-   * the rows without it. Without a snapshot route nothing is placed: server-state rows only move, and the third
-   * refusal blocks. A page created on this iPad keeps the drafts' path (`draftDependencies`).
+   * are sent again with their IDs. In one write, the repair, if any, is journaled and the server-state rows are sorted
+   * out with it, all ahead of the person's rows (`serverStateFirst`). A round in which neither changed anything and
+   * that is the third refusal in a row places the rows (`recoverUnplaceableRows`): typed rows nothing can place become
+   * recovery text, and the page blocks as `dependencies` only when every row places. A round that changed anything
+   * starts the count again, as an accepted send, another refusal, a new catalog session and a restore generation do; a
+   * wait or a transport error leaves it (`KEEPS_DEPENDENCY_COUNT`). Every round waits before the rows go again,
+   * whatever it did, so another replica has time to send back what the server lost before this one places the rows
+   * without it. Without a snapshot route nothing is placed: server-state rows only move, and the third refusal blocks.
+   * A page created on this iPad keeps the drafts' path (`draftDependencies`).
    */
   private async dependencies(id: string, state: PageState, plan: Plan, context: SendContext): Promise<Outcome> {
     if (plan.draft) return this.draftDependencies(id, state, plan, context);
@@ -1732,6 +1745,7 @@ export class DocumentSender {
     const target = { session: plan.session, generation: plan.generation };
     let base: Uint8Array | undefined;
     let entry: (JournalEntry & { operationId: string }) | undefined;
+    let repaired: { operationId: string; server: Uint8Array } | undefined;
     if (route) {
       const server = await this.readSnapshotForPlan(id, plan, context);
       const repair = this.repairs.get(id);
@@ -1745,17 +1759,17 @@ export class DocumentSender {
       const update = repair ? await repair(id, { ...server, update: found.known }) : found.stored;
       base = update?.length ? mergeUpdates([server.update, update]) : server.update;
       // A new row that has never been sent, ahead of the rows. The rows behind it keep their IDs.
-      if (update?.length) entry = { ...target, pageId: id, update, typed: "", operationId: this.options.newId() };
+      if (update?.length) {
+        entry = { ...target, pageId: id, update, typed: "", operationId: this.options.newId() };
+        repaired = { operationId: entry.operationId, server: server.update };
+      }
     }
     const placing = !!base && state.dependencies >= DEPENDENCY_ATTEMPTS;
     const replica = this.replica;
     let changed = false;
     await this.amend(id, plan, [], function* (tx) {
-      changed = yield* serverStateFirst(tx, id, target, base);
-      if (entry) {
-        yield* prependDocumentEdit(tx, entry);
-        changed = true;
-      }
+      if (entry) yield* prependDocumentEdit(tx, entry);
+      changed = (yield* serverStateFirst(tx, id, target, base, repaired)) || !!entry;
       if (placing && !changed) {
         changed = yield* recoverUnplaceableRows(tx, id, base!, target, yield* confirmsPersonalOrigin(tx, replica, id, target));
       }

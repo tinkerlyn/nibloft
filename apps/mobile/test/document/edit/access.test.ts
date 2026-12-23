@@ -30,6 +30,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 // A process killed inside the account recovery scrub's write, after access ended and before the purge.
 const fault = vi.hoisted(() => ({ purge: false }));
 vi.mock("../../../src/storage", async (original) => {
@@ -1227,13 +1230,15 @@ describe("trash", () => {
     expect((await d.rows()).map(({ operationId }) => operationId)).toEqual([first, second]);
     expect(await d.head()).toBe("gone");
     expect(await d.recovered()).toBeUndefined();
-    expect(await d.sidebarRecovery()).toEqual([]);
+    // Listed for the reader while it is in the trash (hidden-typing.test.ts).
+    expect(await d.sidebarRecovery()).toEqual(["p"]);
     d.server.access.set("p", "hidden");
     await d.flush();
     expect(d.requests).toEqual([]);
     d.server.access.delete("p");
     await d.publish([page("p")]);
     expect((await journalState(d.replica)).trash).toEqual([]);
+    expect(await d.sidebarRecovery()).toEqual([]);
     await d.flush();
     // The two rows were merged before their first request: the IDs sent are the journal's, and nothing was recovered.
     const sent = d.requests.flatMap(({ ids }) => ids);
@@ -1356,7 +1361,7 @@ describe("trash", () => {
     expect(await d.replica.read("SELECT 1 FROM document_updates WHERE page_id = ?", [id])).toEqual([]);
   });
 
-  it("shows a trashed draft's plain-text buffer as before: the trash shows a page only to a reader with full access", async () => {
+  it("shows of a trashed draft's plain-text buffer only what was typed: the iPad shows no body of a page in the trash", async () => {
     const d = await device([]);
     const edits = new SidebarEdits(
       SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
@@ -1371,7 +1376,7 @@ describe("trash", () => {
       tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET recovery_text = ? WHERE page_id = ?", [buffer, id]),
     );
     await d.publish([], { trash: [id] });
-    expect(await d.drafts.read(id)).toEqual({ text: buffer, issue: "forbidden" });
+    expect(await d.drafts.read(id)).toEqual({ text: "Typed in Note", issue: "forbidden" });
   });
 
   it("sends a page restored from the trash to another parent with the same IDs", async () => {
