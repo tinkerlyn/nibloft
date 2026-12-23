@@ -473,6 +473,8 @@ export class DocumentSession {
   private writable = false;
   private blocked: Block | null = null;
   private incomplete = false;
+  /** The build opened with a document that waits for something (`pending`), so without `known`. */
+  private waited = false;
   /** Stored rows the build left out, as they build on text no copy holds (`setAside`). They stay in the replica. */
   private aside: StoredRow[] = [];
   /** The build set rows aside and has not applied a read of the server's state since: the page is incomplete until then. */
@@ -723,6 +725,7 @@ export class DocumentSession {
     this.sequence = found.sequence;
     this.chain = { broken: false, refused: false };
     this.known = this.incomplete && !this.unread ? undefined : known;
+    this.waited = !this.known && !broken;
     this.body = found.body?.body;
     this.replaced = [];
     this.verify = this.unread || (!!known && !!body && !this.incomplete && !Y.equalSnapshots(body, known));
@@ -1089,6 +1092,12 @@ export class DocumentSession {
     if (!stored) return false;
     // Ended or rebuilt while the group was written: the next build reads the stored read and compares again.
     if (!built()) return false;
+    // A build that opened waiting for something knows nothing of the server (`known`), so it compares and repairs nothing.
+    // The replica holds what was missing now: the page is built again from it.
+    if (this.waited && !this.incomplete) {
+      this.rebuild(epoch);
+      return true;
+    }
     if (lost && server && !torn) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
     return true;
   }

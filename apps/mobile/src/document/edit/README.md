@@ -3479,7 +3479,10 @@ under unsent rows](#a-body-stored-under-unsent-rows)).
    with the move it settles. That last condition is a precaution, not a tested rule: none of the 34 cases tried ends
    otherwise without it. Dropped, the typing after a follow could not be placed and became recovery text, and a
    join the browser made too showed twice. A read that released no repair is left out, as on `main`, where such a read
-   is dropped. After a restore the read, and so its repair, is another server's: both are left out, and typing written
+   is dropped. Typing kept beside the text of a read left out waits for it, and so does a repair stored with a second
+   read behind it: that build opens `incomplete`, not knowing what the server holds (`known`), and compares and repairs
+   nothing. Once a read makes the page whole, the session builds it again from the replica (`waited`), so that it is
+   compared and repaired from then on like any other (`waited.test.ts`). After a restore the read, and so its repair, is another server's: both are left out, and typing written
    after the read's text becomes recovery text at the reconciliation, as typing after any read stored before the
    restore does (`session.moves.test.ts`, "a read whose group is written after the catalog moved on"). A restore that
    comes after the group's write, before the repair's rows are sent, takes the read away and leaves the rows: a settle
@@ -3540,8 +3543,10 @@ from then on. On seeds 331-360 with the sign-in, beside `main` at `17b59d0c`: pl
 there, strict sends 3 and 2. With plain sends seven seeds lose the same tokens on both, two lose fewer here, and six
 fail on `main` only; with strict sends one fails on `main` only. Three end worse here, in both modes. 351 loses one
 of the browser's words more, as seed 301 shows text twice: both versions lose it without the sign-in, so it is the
-case of [Not yet supported](#not-yet-supported), the first item. 347 and 354 show a list item's text twice, which
-`main` with the sign-in does not and this branch without it does not either (the same item, not yet explained).
+case of [Not yet supported](#not-yet-supported), the first item. 347 showed a list item's text twice because the page,
+opened waiting for the read left out, was never repaired again; it passes since the session builds such a page again
+once it is whole (step 5). 354 shows one twice too: a rescue stored with its read, then the page built again before the
+browser joins the text once more (the same item).
 
 #### A body stored under unsent rows
 
@@ -3921,11 +3926,10 @@ Four rules hold for all steps:
   placed in another restore generation stops deleting a copy whose source is alive there); seed 301 is one of the
   catalog walk's faults without a sign-in (it loses a word and shows two twice there, on `main` too), not classified
   further, and so is seed 351, which loses a browser's word in both modes as both versions do without the sign-in.
-  Seeds 347 and 354 of the same walk are not explained yet: after a sign-in at the read that brings a join the browser
-  made too, a list item's text shows twice in both modes, the iPad's copy beside the browser's. `main` takes other
-  steps from that sign-in on (it drops the read), and this branch passes both without the sign-in, so neither tells
-  whether the cause is the sign-in alone. Both fail since the read is stored with its repair, before the second
-  review's change too (seed 354 then with five words twice, now three).
+  Seed 354 of the same walk is of this kind, and shows a list item's text twice in both modes: a read is stored with the
+  rescue it called for, the page is built again, and the browser then joins the text on once more. The settle takes the
+  iPad's first copy, not the rescued one. Closed and opened, or killed, at that point, both versions do the same without
+  a sign-in; the sign-in builds the page again too, and `main` with it has stored no rescue.
 - **Repair rows across a restore lose text: to fix before the Document editor is switched on.** A naming row and a
   settle row are worked out against the server's state of one restore generation. When a restore to a new generation
   brings back the source of a copy one of them names, the iPad's move deletes the source again and the row deletes the
