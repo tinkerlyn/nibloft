@@ -14,6 +14,7 @@ import {
   type TextRange,
 } from "./projection";
 import { documentSchema, validUnicode } from "./schema";
+import { noteMeaning, type EditMeaning } from "./written";
 
 export type { AnchoredPassage, PassageAnchor, RelativeSelection, ResolvedPassage } from "./anchors";
 export type { EditIntent, RefusalReason } from "./edits";
@@ -34,6 +35,7 @@ export type {
 } from "./projection";
 export type { Attribute, Attributes, BlockName, InlineAtomName, MarkName } from "./schema";
 export { DOCUMENT_REPAIR_ORIGIN, MoveTracker, type MoveTrackerOptions } from "./moves";
+export { writtenBy, type CopyRange, type TypedRange, type UnitRange, type Written } from "./written";
 
 export const DOCUMENT_FIELD = "default";
 export const DOCUMENT_EDIT_ORIGIN = Symbol("Nibloft Document edit");
@@ -174,6 +176,23 @@ function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): bo
   return !emptyLast || (!!list && grandparent?.view.name === holder.view.name && holder.index === list.children.length - 1);
 }
 
+/** What an edit types, replaces or removes. Every other one only moves content or formats it. */
+function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
+  const type = (ref: BlockRef) => before.entries.get(ref)!.y as Y.AbstractType<unknown>;
+  switch (intent.type) {
+    case "replaceText": {
+      const { from, to } = intent.range;
+      return { kind: "typed", block: type(from.block), offset: from.offset, length: to.offset - from.offset, text: intent.text };
+    }
+    case "insertHardBreak":
+      return { kind: "hardBreak", block: type(intent.block), offset: intent.offset };
+    case "deleteBlock":
+      return { kind: "removed", block: type(intent.block) };
+    default:
+      return { kind: "moved" };
+  }
+}
+
 /** One binding per open Y.Doc. The caller owns transport and the lifetime of the Y.Doc. */
 export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTracking, { trailingParagraph = false }: DocumentBindingOptions = {}) {
   const doc = fragment.doc;
@@ -293,6 +312,7 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
           if (scope === "subtree") markSubtreeDirty(entry, invalidated);
         }
         if (invalidated.size) return "stale-projection" as const;
+        noteMeaning(transaction, meaningOf(before, intent));
         const result = plan();
         for (const type of transaction.changed.keys()) {
           for (let ancestor: typeof type | null = type; ancestor; ancestor = ancestor.parent) {
