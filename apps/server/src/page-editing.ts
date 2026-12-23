@@ -38,6 +38,21 @@ export function assertPageCover(db: DbLike, pageId: string, cover: string | null
   }
 }
 
+/** Why the user may not take pages from one space to another; undefined when they may. Page roles are checked apart. */
+export function spaceMoveRefusal(db: DbLike, userId: string, from: string, to: string): HttpError | undefined {
+  const organises = (workspaceId: string) => {
+    const role = getWorkspaceRole(db, userId, workspaceId);
+    return role !== null && CAN_CREATE_ROOT_PAGES.includes(role);
+  };
+  // Taking a page out of a space takes it away from its members: only those who can organise the space may,
+  // not someone it was only shared with. And it goes only into a space where they can add pages.
+  if (!organises(from)) return new HttpError(403, "space_move_source", t("error.moveSpaceSource"));
+  if (!organises(to)) return notFound();
+  // Moving carries shares, links and history. Keep that operation within its current team boundary.
+  if (grantRestrictedTeam(db, from) !== grantRestrictedTeam(db, to)) return forbidden();
+  return undefined;
+}
+
 export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input: Move) {
   assertNotBlock(page);
   if (page.kind === "row") throw new HttpError(400, "row_move", t("error.rowMove"));
@@ -48,15 +63,8 @@ export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input:
     throw new HttpError(400, "account_page", t("error.accountPageMove"));
   }
   if (crossing) {
-    // Taking a page out of a space takes it away from its members: only those who can organise the space may,
-    // not someone it was only shared with. And it goes only into a space where they can add pages.
-    const fromRole = getWorkspaceRole(db, userId, from);
-    if (!fromRole || !CAN_CREATE_ROOT_PAGES.includes(fromRole)) {
-      throw new HttpError(403, "space_move_source", t("error.moveSpaceSource"));
-    }
-    requireWorkspaceRole(db, userId, to, CAN_CREATE_ROOT_PAGES);
-    // Moving carries shares, links and history. Keep that operation within its current team boundary.
-    if (grantRestrictedTeam(db, from) !== grantRestrictedTeam(db, to)) throw forbidden();
+    const refusal = spaceMoveRefusal(db, userId, from, to);
+    if (refusal) throw refusal;
   }
   if (input.parentId) {
     const { page: parent, chain } = requirePageRole(db, userId, input.parentId, "editor");

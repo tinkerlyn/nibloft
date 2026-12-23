@@ -1,4 +1,4 @@
-import { cpSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { eq, sql } from "drizzle-orm";
 import { afterEach, expect, it, vi } from "vitest";
@@ -373,19 +373,21 @@ it("backfills counters on upgrade from 0072 with the totals the old scan reporte
   temps.push(dir);
   const migrations = join(dir, "migrations");
   const bundled = join(import.meta.dirname, "../migrations");
-  cpSync(bundled, migrations, { recursive: true });
-  const journalFile = join(migrations, "meta/_journal.json");
-  const journal = JSON.parse(readFileSync(journalFile, "utf8")) as { entries: { tag: string }[] };
+  const journal = JSON.parse(readFileSync(join(bundled, "meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
   const lastLegacyEntry = journal.entries.findIndex(({ tag }) => tag === "0072_local_image_storage");
   expect(lastLegacyEntry).toBeGreaterThanOrEqual(0);
   expect(journal.entries[lastLegacyEntry + 1]?.tag).toBe("0073_storage_counters");
-  // Drizzle reads the journal in order and uses its timestamps to decide what is pending.
-  journal.entries = journal.entries.slice(0, lastLegacyEntry + 1);
-  writeFileSync(journalFile, JSON.stringify(journal));
+  // Everything up to 0072 as one migration with its date, which is how Drizzle decides what is pending, applied in memory:
+  // copying the folder and hundreds of small disk writes can take longer than a test may.
+  const earlier = journal.entries.slice(0, lastLegacyEntry + 1).map(({ tag }) => readFileSync(join(bundled, `${tag}.sql`), "utf8"));
+  mkdirSync(join(migrations, "meta"), { recursive: true });
+  writeFileSync(join(migrations, "0072_local_image_storage.sql"), earlier.join("\n--> statement-breakpoint\n"));
+  writeFileSync(join(migrations, "meta/_journal.json"), JSON.stringify({ ...journal, entries: [journal.entries[lastLegacyEntry]] }));
+  symlinkSync(join(bundled, "mobile"), join(migrations, "mobile"));
   const file = join(dir, "nibloft.db");
 
   vi.stubEnv("MIGRATIONS_DIR", migrations);
-  let db = openDb(file);
+  let db = openDb(":memory:");
   const before = new Map<PolicyScope, ReturnType<typeof scannedUsage>>();
   try {
     expect(db.$client.prepare("SELECT name FROM sqlite_master WHERE name IN ('storage_counters', 'sso_identities')").all()).toEqual([]);
@@ -405,6 +407,7 @@ it("backfills counters on upgrade from 0072 with the totals the old scan reporte
     db.run(sql`INSERT INTO storage_reservations (id, kind, workspace_id, bytes, expires_at) VALUES ('lease', 'write', 'team', 6, ${now + 60_000})`);
     for (const scope of scopes) before.set(scope, scannedUsage(db, scope));
     expect(before.get(instance)!.usedBytes).toBeGreaterThan(0);
+    writeFileSync(file, db.$client.serialize());
   } finally {
     db.$client.close();
   }

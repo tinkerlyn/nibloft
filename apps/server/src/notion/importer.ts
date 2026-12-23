@@ -23,13 +23,15 @@ import {
   type SelectOption,
   type StorageLimitReason,
 } from "@nibloft/shared";
-import type { Db } from "../db/index.js";
+import type { Db, DbLike } from "../db/index.js";
 import { attachments, customIcons, databaseProperties, databaseViews, notionLinks, notionPropertyLinks, pages, users } from "../db/schema.js";
 import { imageExtension } from "../images.js";
 import { iconsDir, saveCustomIcon } from "../routes/icons.js";
 import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
 import { assignUniqueIds, checkFormula, listProperties } from "../databases.js";
+import { HttpError } from "../http.js";
+import { spaceMoveRefusal } from "../page-editing.js";
 import { getPageMeta, nextPosition } from "../pages.js";
 import { reservedPageId } from "../page-ids.js";
 import { assertDocumentBody, assertMayHaveChildren } from "../page-types.js";
@@ -264,7 +266,6 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
         editedAt: notionLinks.notionEditedAt,
         deletedAt: pages.deletedAt,
         workspaceId: pages.workspaceId,
-        title: pages.title,
       })
       .from(notionLinks)
       .innerJoin(pages, eq(pages.id, notionLinks.pageId))
@@ -276,12 +277,14 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
   const target = new Map<string, { id: string; title: string; isNew: boolean; changed: boolean }>();
   // Pages moved since to another space: imported again there, unless the person importing can't edit them any more
   // (someone's private space). Those are left as they are, still linked to; new Notion pages under them come at the
-  // top of the import.
+  // top of the import. Links to them carry their name in Notion: the one they have by now isn't this person's to see.
+  const titleOf = (item: Item) => (item.kind === "database" ? plainText(item.database.title) : pageTitle(item.page));
   for (const [id, link] of links) {
-    if (link.workspaceId === o.workspaceId || !items.has(id) || atLeast(getPageRole(db, o.userId, link.pageId), "editor")) continue;
+    const item = items.get(id);
+    if (link.workspaceId === o.workspaceId || !item || atLeast(getPageRole(db, o.userId, link.pageId), "editor")) continue;
     items.delete(id);
     links.delete(id);
-    target.set(id, { id: link.pageId, title: link.title, isNew: false, changed: false });
+    target.set(id, { id: link.pageId, title: titleOf(item).slice(0, 500), isNew: false, changed: false });
     report.unchanged++;
   }
   for (const [id, item] of items) if (item.kind === "row" && !items.has(item.databaseId)) items.delete(id);
@@ -290,7 +293,6 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     rowsByDb.delete(normId(databases[i].database.id));
     databases.splice(i, 1);
   }
-  const titleOf = (item: Item) => (item.kind === "database" ? plainText(item.database.title) : pageTitle(item.page));
   // Who last edited a page in Notion, when they have an account here.
   const lastEditor = (item: Item) => (item.kind !== "database" && personId(item.page.last_edited_by)) || null;
   const editedAt = (item: Item) => (item.kind === "database" ? item.database.last_edited_time : item.page.last_edited_time);
@@ -741,30 +743,53 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
   // Synced blocks, by the Notion id of their original: the hidden page holding their content (synced-blocks.ts), kept
   // from one import to the next. A copy whose original isn't imported (in a page left out) becomes the original.
   const synced = new Map<string, { id: string; made: boolean; fallback?: { hostId: string; content: ProseMirrorNode[]; detail: NotionImportDetail } }>();
+  /**
+   * Where a synced block goes, undefined when it can't. It can be in another space by now, or in the trash of one: whoever
+   * imports takes it from there under the same conditions as a page they move themselves. Otherwise it stays as it is, and
+   * what Notion says is kept as ordinary content.
+   */
+  const syncedPlace = (tx: DbLike, blockId: string, hostId: string) => {
+    const has = (pageId: string, role: "editor" | "full") => atLeast(getPageRole(tx, o.userId, pageId, { includeTrashed: true }), role);
+    const host = getPageMeta(tx, hostId);
+    if (!host || reservedPageId(tx, blockId) || !has(hostId, "editor")) return;
+    const block = getPageMeta(tx, blockId);
+    if (block) {
+      if (block.kind !== "block" || !has(blockId, block.parentId === hostId ? "editor" : "full")) return;
+      if (block.workspaceId !== host.workspaceId && spaceMoveRefusal(tx, o.userId, block.workspaceId, host.workspaceId)) return;
+    }
+    return { host, block };
+  };
   const placeSynced = async (key: string, entry: { id: string }, hostId: string, content: ProseMirrorNode[]) => {
-    const host = db
-      .select({ id: pages.id, workspaceId: pages.workspaceId, kind: pages.kind, pageType: pages.pageType })
-      .from(pages)
-      .where(eq(pages.id, hostId))
-      .get();
-    if (!host || reservedPageId(db, entry.id)) return false;
-    assertMayHaveChildren(host);
-    const exists = db
-      .select({ id: pages.id })
-      .from(pages)
-      .where(and(eq(pages.id, entry.id), eq(pages.kind, "block")))
-      .get();
-    if (exists) {
-      db.transaction(
-        (tx) => {
-          // Its page may be in another space by now. Files added to the block since come along.
-          checkStorageTransfer(tx, [entry.id], host.workspaceId, o.userId);
-          tx.update(pages).set({ parentId: hostId, workspaceId: host.workspaceId, deletedAt: null }).where(eq(pages.id, entry.id)).run();
-        },
-        { behavior: "immediate" },
-      );
-    } else db.insert(pages).values({ id: entry.id, workspaceId: host.workspaceId, parentId: hostId, kind: "block", title: "", createdBy: o.userId }).run();
-    await writeContent(o.collab, db, entry.id, { type: "doc", content: content.length ? content : [{ type: "paragraph" }] });
+    // Read in the transaction that writes: access and places can change while an import runs.
+    const placed = db.transaction(
+      (tx) => {
+        const place = syncedPlace(tx, entry.id, hostId);
+        if (!place) return;
+        const { host, block } = place;
+        assertMayHaveChildren(host);
+        if (!block) {
+          tx.insert(pages).values({ id: entry.id, workspaceId: host.workspaceId, parentId: hostId, kind: "block", title: "", createdBy: o.userId }).run();
+          return { moved: false };
+        }
+        // Files added to the block since come along.
+        checkStorageTransfer(tx, [entry.id], host.workspaceId, o.userId);
+        tx.update(pages).set({ parentId: hostId, workspaceId: host.workspaceId, deletedAt: null }).where(eq(pages.id, entry.id)).run();
+        return { moved: block.parentId !== hostId || block.workspaceId !== host.workspaceId };
+      },
+      { behavior: "immediate" },
+    );
+    if (!placed) return false;
+    // As for any page that moves: its open editors are checked again, for those who lost access with its former place.
+    if (placed.moved) o.collab.closePages([entry.id]);
+    try {
+      await writeContent(o.collab, db, entry.id, { type: "doc", content: content.length ? content : [{ type: "paragraph" }] }, () => {
+        requirePageRole(db, o.userId, entry.id, "editor", { includeTrashed: true });
+      });
+    } catch (e) {
+      // Deleted or closed to them since it was placed.
+      if (e instanceof HttpError && e.statusCode === 404) return false;
+      throw e;
+    }
     if (!getPageMeta(db, entry.id)) return false;
     db.insert(notionLinks)
       .values({ workspaceId: o.workspaceId, notionId: key, pageId: entry.id, notionEditedAt: null })
@@ -787,7 +812,14 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
         note("syncedBlock", detail);
         return null;
       }
-    } else if (!original && !entry.made && !entry.fallback) entry.fallback = { hostId, content, detail };
+    } else if (!original && !entry.made && !entry.fallback) {
+      // Placed at the end, where this is checked again.
+      if (!syncedPlace(db, entry.id, hostId)) {
+        note("syncedBlock", detail);
+        return null;
+      }
+      entry.fallback = { hostId, content, detail };
+    }
     return entry.id;
   };
 

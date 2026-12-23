@@ -167,6 +167,35 @@ it("reads and changes allocations with a checked revision, for the team's policy
   });
 });
 
+it("returns the revision a fresh read gives after moving space between members, and keeps it when nothing changes", async () => {
+  const boris = await admin.id();
+  setPool(200);
+  const first = await patch(0, { [miaId]: 150, [boris]: 50 });
+  const moved = await patch(ok(first).revision, { [miaId]: 50, [boris]: 150 });
+  expect(ok(moved).allocations).toHaveLength(2);
+  expect(ok(moved).allocations).toEqual(
+    expect.arrayContaining([
+      { accountId: miaId, bytes: 50 },
+      { accountId: boris, bytes: 150 },
+    ]),
+  );
+  expect(moved.headers.etag).not.toBe(first.headers.etag);
+  expect(moved.headers.etag).toBe(`"${ok(moved).revision}"`);
+
+  const expectFresh = async () => {
+    const fresh = await machine("GET", allocationsPath());
+    expect(ok(fresh)).toEqual(moved.json());
+    expect(fresh.headers.etag).toBe(moved.headers.etag);
+  };
+  await expectFresh();
+  for (const allocations of [{ [miaId]: 50, [boris]: 150 }, {}]) {
+    const unchanged = await patch(ok(moved).revision, allocations);
+    expect(ok(unchanged)).toEqual(moved.json());
+    expect(unchanged.headers.etag).toBe(moved.headers.etag);
+    await expectFresh();
+  }
+});
+
 it("applies a member's allocation to every way of adding files and keeps the rest working", async () => {
   const pageId = await mia.createPage(workspaceId, "Files");
   const { database } = ok(await admin.post("/api/databases", { workspaceId, title: "Rows" }));

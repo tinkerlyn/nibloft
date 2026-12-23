@@ -1077,9 +1077,10 @@ are optional and off until the first one is set. They divide the team's one stor
 
 A patch names up to 1,000 members. Bytes are integers from 0 to 9,007,199,254,740,991, and `null` removes an
 allocation. Members left out keep theirs. The whole patch applies or none of it does. `If-Match` follows the
-[policy](#policy) rules, and `Idempotency-Key` is optional. The revision also advances when an allocation ends
-because its member left, so read the list again after a conflict. `reason` and the changed account IDs with
-their bytes appear in the audit details.
+[policy](#policy) rules, and `Idempotency-Key` is optional. Treat the revision as an opaque value that is only
+compared for equality: one patch that changes several members at once can advance it by more than one, and a patch
+that changes nothing leaves it as it was. It also advances when an allocation ends because its member left, so read
+the list again after a conflict. `reason` and the changed account IDs with their bytes appear in the audit details.
 
 | Error | Meaning |
 | --- | --- |
