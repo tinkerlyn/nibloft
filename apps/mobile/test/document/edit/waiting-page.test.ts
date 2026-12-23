@@ -545,6 +545,50 @@ describe("a line the person joined, when the browser's copy of it shows nowhere"
 });
 
 /**
+ * The iPad itself hides the browser's copy: the person deleted "gone" and joined "second" to "alpha", both unsent, and a browser
+ * joined "second" to "gone". The sender's read finds that while the page waits, and the next request fails.
+ */
+describe("a line the person joined, when the browser joined it to one the person deleted", () => {
+  it.each([true, false])("stays (torn: %s)", async (torn) => {
+    const page = await start(cleanup);
+    const { server, fault, d, pull, browser, change, returns, rounds, state, text } = page;
+    for (const line of ["gone", "third"]) server.web("p", browser().append(line));
+    const half = torn ? await halfMove(page) : undefined;
+    if (!half) await d.download();
+    const pane = half?.pane ?? (await opened(d));
+    fault.send = failing;
+    const joinUp = (index: number) => pane.edit({ type: "joinBackward", at: { block: pane.view!.blocks[index]!.ref, offset: 0 } }).status;
+    const gone = pane.text().indexOf("gone");
+    expect(pane.remove(gone, 0, "gone".length).status).toBe("applied");
+    expect(joinUp(gone)).toBe("applied");
+    expect(joinUp(pane.text().indexOf("second"))).toBe("applied");
+    expect(pane.type(" mine", pane.text().indexOf("third")).status).toBe("applied");
+    await d.settle();
+    const { arrives, word } = lateWord(page);
+    const clean = server.snapshot("p").update;
+    if (half) server.web("p", half.bravo);
+    else word();
+    await pull();
+    expect(state()).toEqual(INCOMPLETE);
+    if (!half) server.restore("p", clean);
+    const drop = (doc: Y.Doc, line: string) => doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf(line), 1);
+    change(browser(), (doc) => drop(doc, "third"));
+    change(browser(), (doc) => {
+      lineOf(doc, "gone").insert("gone".length, " second");
+      drop(doc, "second");
+    });
+    await sendThrough(page, (request, send) => (request === 1 ? send() : failed(page, send)));
+    if (half) returns(half.mover);
+    else {
+      arrives();
+      word();
+    }
+    await rounds();
+    expect(text().join("|")).toContain("alphasecond");
+  });
+});
+
+/**
  * Unsent: the person joined "second" to "alpha". A browser typed " theirs" behind "second", which the page has read (`seen`) or
  * not. The sender's read is answered and on its way when something changes.
  */

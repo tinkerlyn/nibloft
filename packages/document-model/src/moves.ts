@@ -1865,11 +1865,12 @@ export class MoveTracker {
     const copies = this.settledCopies(server);
     this.keepUnseen(copies, server, deletes, vector);
     const settled = copies.flatMap(({ copy }) => (this.unseenCopies.has(copy) ? [] : [copy]));
-    let settles = settle ? this.planSettles(settled) : [];
+    let settles = this.planSettles(settled);
     // A copy whose text the server may show only hidden here settles once a rescue shows that text (`keptCopies`).
     const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server) : new Map<string, Y.ID[]>();
     const unsure = hidden.size ? settles.filter((copy) => hidden.has(keyOf(copy.client, copy.clock))) : [];
     if (unsure.length) settles = settles.filter((copy) => !hidden.has(keyOf(copy.client, copy.clock)));
+    if (!settle) settles = [];
     let wrote = false;
     let transactions = 0;
     // A piece whose anchor is copied by a rescue of this repair (typing beside another replica's in a paragraph that
@@ -1903,7 +1904,7 @@ export class MoveTracker {
         if (rescued.get(found)) shown.push(copy);
         else this.keptCopies.add(copy.client, copy.clock, 1);
       }
-      if (shown.length && transactions < MAX_REPAIR_TRANSACTIONS)
+      if (settle && shown.length && transactions < MAX_REPAIR_TRANSACTIONS)
         this.doc.transact((transaction) => {
           noteGone(transaction, shown, copies);
           wrote = deleteUnits(this.doc, shown) || wrote;
