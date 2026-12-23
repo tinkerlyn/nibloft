@@ -26,16 +26,38 @@ export function checkTeamRevision(db: DbLike, teamId: string, expected: string |
   }
 }
 
+/** A disabled or guest account can't take a place, so it isn't shown as waiting for one either. */
+function memberStatus({ disabled, accountRole, waitingId }: { disabled: boolean; accountRole: string; waitingId: string | null }) {
+  if (disabled) return "disabled";
+  if (accountRole === "guest") return "guest";
+  return waitingId === null ? "active" : "waiting";
+}
+
 export function readTeamMembers(db: DbLike, teamId: string, reconciliation: boolean) {
   if (!reconciliation) {
     const members = db
-      .select({ accountId: users.id, name: users.name, email: users.email, disabled: users.disabled, role: teamMembers.role, joinedAt: teamMembers.createdAt })
+      .select({
+        accountId: users.id,
+        name: users.name,
+        email: users.email,
+        disabled: users.disabled,
+        role: teamMembers.role,
+        joinedAt: teamMembers.createdAt,
+        accountRole: users.role,
+        waitingId: teamMembers.waitingId,
+      })
       .from(teamMembers)
       .innerJoin(users, eq(users.id, teamMembers.userId))
       .where(eq(teamMembers.teamId, teamId))
       .orderBy(asc(teamMembers.createdAt), asc(users.id))
       .all();
-    return { members: members.map((row) => ({ ...row, joinedAt: row.joinedAt.toISOString() })) };
+    return {
+      members: members.map(({ accountRole, waitingId, ...row }) => ({
+        ...row,
+        joinedAt: row.joinedAt.toISOString(),
+        ...(memberStatus({ ...row, accountRole, waitingId }) === "waiting" && { waiting: true as const }),
+      })),
+    };
   }
 
   const episodes = teamMembershipEpisodes;
@@ -47,6 +69,7 @@ export function readTeamMembers(db: DbLike, teamId: string, reconciliation: bool
       role: teamMembers.role,
       joinedAt: episodes.joinedAt,
       episodeId: episodes.id,
+      waitingId: teamMembers.waitingId,
     })
     .from(episodes)
     .innerJoin(users, eq(users.id, episodes.accountId))
@@ -61,12 +84,12 @@ export function readTeamMembers(db: DbLike, teamId: string, reconciliation: bool
     .orderBy(asc(episodes.removedAt), asc(episodes.id))
     .all();
   return {
-    members: members.map(({ accountId, episodeId, joinedAt, role, disabled, accountRole }) => ({
+    members: members.map(({ accountId, episodeId, joinedAt, role, ...account }) => ({
       accountId,
       episodeId,
       role,
       joinedAt: joinedAt.toISOString(),
-      status: disabled ? "disabled" : accountRole === "guest" ? "guest" : "active",
+      status: memberStatus(account),
     })),
     removals: removals.map((row) => ({ ...row, joinedAt: row.joinedAt.toISOString(), removedAt: row.removedAt!.toISOString() })),
   };

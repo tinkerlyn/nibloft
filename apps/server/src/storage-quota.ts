@@ -1,5 +1,5 @@
 import type { StorageLimitReason } from "@nibloft/shared";
-import { and, eq, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, teamMembers } from "./db/schema.js";
 import { storageRecounts, storageReservations } from "./db/storage-schema.js";
@@ -135,7 +135,7 @@ export function seesStorageUsage(db: DbLike, userId: string, owner: PolicyScope)
   return !!db
     .select({ teamId: teamMembers.teamId })
     .from(teamMembers)
-    .where(and(eq(teamMembers.teamId, owner.id), eq(teamMembers.userId, userId)))
+    .where(and(eq(teamMembers.teamId, owner.id), eq(teamMembers.userId, userId), isNull(teamMembers.waitingId)))
     .get();
 }
 

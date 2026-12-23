@@ -1,4 +1,4 @@
-import { and, asc, eq } from "drizzle-orm";
+import { and, asc, eq, isNull } from "drizzle-orm";
 import type { FastifyPluginAsync } from "fastify";
 import { requireTeamSession } from "../auth/team-session.js";
 import { effectiveWorkspaceMembers, teamMembers, teams, workspaceOwnership, workspaces } from "../db/schema.js";
@@ -25,7 +25,7 @@ function teamDiscoveryRoutes(path: string, device: boolean): FastifyPluginAsync 
           .select({ id: teams.id, name: teams.name, role: teamMembers.role })
           .from(teamMembers)
           .innerJoin(teams, eq(teams.id, teamMembers.teamId))
-          .where(eq(teamMembers.userId, userId))
+          .where(and(eq(teamMembers.userId, userId), isNull(teamMembers.waitingId)))
           .orderBy(asc(teamMembers.createdAt), asc(teams.id))
           .all();
         const workspaceIds = new Map(memberships.map(({ id }) => [id, [] as string[]]));
@@ -34,7 +34,10 @@ function teamDiscoveryRoutes(path: string, device: boolean): FastifyPluginAsync 
             .selectDistinct({ id: workspaces.id, teamId: teamMembers.teamId })
             .from(effectiveWorkspaceMembers)
             .innerJoin(workspaceOwnership, eq(workspaceOwnership.workspaceId, effectiveWorkspaceMembers.workspaceId))
-            .innerJoin(teamMembers, and(eq(teamMembers.userId, userId), eq(teamMembers.teamId, workspaceOwnership.teamId)))
+            .innerJoin(
+              teamMembers,
+              and(eq(teamMembers.userId, userId), eq(teamMembers.teamId, workspaceOwnership.teamId), isNull(teamMembers.waitingId)),
+            )
             .innerJoin(workspaces, and(eq(workspaces.id, workspaceOwnership.workspaceId), eq(workspaces.kind, "shared")))
             .where(eq(effectiveWorkspaceMembers.userId, userId))
             .orderBy(asc(workspaces.createdAt), asc(workspaces.id))

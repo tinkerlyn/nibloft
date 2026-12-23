@@ -4,6 +4,7 @@ import { t, type MessageKey } from "@nibloft/shared";
 export const POLICY_MESSAGE_KEYS = {
   policy_revision_conflict: "policy.revisionConflict",
   storage_limit: "policy.storageLimit",
+  team_member_limit: "policy.teamMemberLimit",
   public_links_off: "policy.publicLinksOff",
   public_forms_off: "policy.publicFormsOff",
   guests_off: "policy.guestsOff",

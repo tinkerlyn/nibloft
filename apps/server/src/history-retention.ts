@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@nibloft/shared";
-import { and, eq, inArray, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { currentTokenScope } from "./api-tokens.js";
 import { timeOrderedId } from "./audit.js";
 import { DEFAULT_HISTORY_RETENTION_GRACE_DAYS } from "./config.js";
 import type { DbLike } from "./db/index.js";
-import { auditEvents, historyRetentionReviews, pageSnapshots, teamMembers, users } from "./db/schema.js";
+import { auditEvents, historyRetentionReviews, pageSnapshots, users } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { requireWorkspaceRole } from "./permissions.js";
 import { effectivePolicy, readPolicy, workspaceScope } from "./policy.js";
+import { activeTeamRole } from "./team-workspaces.js";
 
 const DAY = 86_400_000;
 const BATCH_SIZE = 100;
@@ -41,14 +42,7 @@ function reviewContext(db: DbLike, workspaceId: string, userId: string, graceDay
   requireWorkspaceRole(db, userId, workspaceId, ["owner"]);
   const scope = workspaceScope(db, workspaceId);
   if (scope.kind === "account" && scope.id !== userId) throw notFound();
-  if (scope.kind === "team") {
-    const membership = db
-      .select({ role: teamMembers.role })
-      .from(teamMembers)
-      .where(and(eq(teamMembers.teamId, scope.id), eq(teamMembers.userId, userId)))
-      .get();
-    if (membership?.role !== "owner") throw notFound();
-  }
+  if (scope.kind === "team" && activeTeamRole(db, scope.id, userId) !== "owner") throw notFound();
   if (scope.kind === "instance" && user.role !== "admin") throw notFound();
 
   const policy = effectivePolicy(db, scope);

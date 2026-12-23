@@ -10,6 +10,7 @@ import { teamInvitations, teamMembers, teamMembershipEpisodes, teams } from "../
 import { HttpError, notFound, parseBody } from "../http.js";
 import type { MobileRouteScope } from "../mobile/access.js";
 import { addressedTeamInvitation, expireTeamInvitations, openTeamInvitation } from "../team-invitations.js";
+import { keepAcceptance, teamFull, teamIsFull } from "../team-places.js";
 
 const acceptance = z.strictObject({ invitationId: z.string().min(1).max(64), consent: z.literal(true) });
 const inviteTag = (row: Pick<typeof teamInvitations.$inferSelect, "id" | "revision">) =>
@@ -112,6 +113,18 @@ function invitationRoutes(path: string, device: boolean): FastifyPluginAsync {
             checkOffer(req, offer);
 
             const { teamId, role } = offer;
+            if (teamIsFull(tx, teamId)) {
+              // The team's administration sees that this person waits. The offer stays open, and they accept again later.
+              if (keepAcceptance(tx, offer.id, now)) {
+                audit(
+                  tx,
+                  req,
+                  { action: "team_invitation.waiting", actor: user, target: { type: "invitation", id: offer.id }, details: { teamId, role } },
+                  { atomic: true },
+                );
+              }
+              return "full";
+            }
             tx.update(teamInvitations).set({ status: "accepted" }).where(eq(teamInvitations.id, offer.id)).run();
             tx.insert(teamMembers).values({ teamId, userId: user.id, role, createdAt: now }).run();
             const episode = tx
@@ -130,6 +143,8 @@ function invitationRoutes(path: string, device: boolean): FastifyPluginAsync {
           { behavior: "immediate" },
         );
         if (!membership) throw notFound();
+        // Only that there is no place now: how many members the team has or may have is not theirs to know.
+        if (membership === "full") throw teamFull();
         return reply.code(201).send({ membership });
       },
     );

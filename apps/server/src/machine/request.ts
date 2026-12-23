@@ -1,13 +1,13 @@
 import { createHash } from "node:crypto";
 import { t } from "@nibloft/shared";
-import { and, eq, gt } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Db, DbLike } from "../db/index.js";
 import { machineIdempotency } from "../db/machine-schema.js";
 import { teams, users } from "../db/schema.js";
 import { HttpError } from "../http.js";
 import { RESOURCES_BY_ACTION, scopeReaches, type MachineAction, type MachineResource } from "./actions.js";
-import { writeMachineAudit } from "./audit.js";
+import { currentReceipt, writeMachineAudit } from "./audit.js";
 import type { MachineKeyRow } from "./keys.js";
 
 /** The machine key a request was made with, and what the call addresses once its route has checked it. */
@@ -85,14 +85,25 @@ export interface WriteResult {
   details?: Record<string, unknown> | null;
   /** The line's event when it differs from the route's (e.g. "account.restored" vs "account.disabled"). */
   event?: string;
+  /** The request was refused for now but kept: the ID of what waits. The same key then asks again (see runWrite). */
+  waitingFor?: string;
 }
 
 /**
  * Runs a write in one immediate transaction with its activity line and, when the caller sent an Idempotency-Key, the
  * stored answer. Sending the same key again with the same request returns that answer without writing again; with a
  * different request, it is refused. A write that fails leaves nothing behind, so it may be retried with the same key.
+ *
+ * A write that was refused but kept (`waitingFor`) is tried again instead of answered from the store. `write` then gets
+ * the ID the first attempt left waiting, and must refuse when that request has ended: a late retry is no new request.
  */
-export function runWrite(db: Db, req: FastifyRequest, reply: FastifyReply, write: (tx: DbLike) => WriteResult, guard?: (tx: DbLike) => void): FastifyReply {
+export function runWrite(
+  db: Db,
+  req: FastifyRequest,
+  reply: FastifyReply,
+  write: (tx: DbLike, waitingFor?: string) => WriteResult,
+  guard?: (tx: DbLike) => void,
+): FastifyReply {
   const ctx = req.machine;
   if (!ctx?.resource) throw new Error("runWrite before authorize");
   const idempotencyKey = idempotencyKeyOf(req);
@@ -101,33 +112,31 @@ export function runWrite(db: Db, req: FastifyRequest, reply: FastifyReply, write
   const outcome = db.transaction(
     (tx) => {
       guard?.(tx);
+      let waitingFor: string | undefined;
       if (idempotencyKey) {
+        const receipt = and(eq(machineIdempotency.keyId, ctx.key.id), eq(machineIdempotency.idempotencyKey, idempotencyKey));
         const stored = tx
           .select()
           .from(machineIdempotency)
-          .where(
-            and(
-              eq(machineIdempotency.keyId, ctx.key.id),
-              eq(machineIdempotency.idempotencyKey, idempotencyKey),
-              gt(machineIdempotency.createdAt, new Date(Date.now() - 86_400_000)),
-            ),
-          )
+          .where(and(receipt, currentReceipt()))
           .get();
         if (stored) {
           if (stored.requestHash !== hash) throw new HttpError(422, "idempotency_key_reused", t("error.creationKeyReused"));
-          return {
-            replay: true as const,
-            status: stored.responseStatus ?? 200,
-            body: stored.responseBody,
-            etag: stored.responseEtag,
-          };
+          if (stored.state !== "waiting") {
+            return {
+              replay: true as const,
+              status: stored.responseStatus ?? 200,
+              body: stored.responseBody,
+              etag: stored.responseEtag,
+            };
+          }
+          waitingFor = stored.responseBody!;
+        } else {
+          // A stale answer under the same key: forget it before storing the new one.
+          tx.delete(machineIdempotency).where(receipt).run();
         }
-        // A stale answer under the same key: forget it before storing the new one.
-        tx.delete(machineIdempotency)
-          .where(and(eq(machineIdempotency.keyId, ctx.key.id), eq(machineIdempotency.idempotencyKey, idempotencyKey)))
-          .run();
       }
-      const result = write(tx);
+      const result = write(tx, waitingFor);
       const body = result.body === undefined ? null : JSON.stringify(result.body);
       writeMachineAudit(tx, {
         key: { id: ctx.key.id, name: ctx.key.name },
@@ -142,17 +151,19 @@ export function runWrite(db: Db, req: FastifyRequest, reply: FastifyReply, write
         idempotencyKey,
         ip: req.ip,
       });
-      if (idempotencyKey) {
+      // Still waiting for the same thing: the first receipt stays, with its date.
+      if (idempotencyKey && !(waitingFor && result.waitingFor === waitingFor)) {
+        const answer = {
+          requestHash: hash,
+          state: result.waitingFor ? ("waiting" as const) : ("done" as const),
+          responseStatus: result.status,
+          responseBody: result.waitingFor ?? body,
+          responseEtag: result.etag ?? null,
+          createdAt: new Date(),
+        };
         tx.insert(machineIdempotency)
-          .values({
-            keyId: ctx.key.id,
-            idempotencyKey,
-            requestHash: hash,
-            state: "done",
-            responseStatus: result.status,
-            responseBody: body,
-            responseEtag: result.etag ?? null,
-          })
+          .values({ keyId: ctx.key.id, idempotencyKey, ...answer })
+          .onConflictDoUpdate({ target: [machineIdempotency.keyId, machineIdempotency.idempotencyKey], set: answer })
           .run();
       }
       return { replay: false as const, status: result.status, body, etag: result.etag ?? null };

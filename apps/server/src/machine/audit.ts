@@ -1,4 +1,4 @@
-import { and, desc, eq, lt, or, type SQL } from "drizzle-orm";
+import { and, desc, eq, gt, lt, not, or, type SQL } from "drizzle-orm";
 import type { DbLike } from "../db/index.js";
 import { machineAudit, machineIdempotency } from "../db/machine-schema.js";
 import { timeOrderedId } from "../audit.js";
@@ -125,10 +125,19 @@ export function listMachineAudit(
   };
 }
 
-/** Old lines follow the activity log's retention (Administration › Activity log); stored answers go after a day. */
+/**
+ * Stored answers count for a day. The receipt of a request that waits counts for a month, well past the end of what it
+ * waits for, so that a late retry is still recognised.
+ */
+export function currentReceipt(now = Date.now()) {
+  const { createdAt, state } = machineIdempotency;
+  return or(gt(createdAt, new Date(now - 86_400_000)), and(eq(state, "waiting"), gt(createdAt, new Date(now - 30 * 86_400_000))))!;
+}
+
+/** Old lines follow the activity log's retention (Administration › Activity log); see currentReceipt for stored answers. */
 export function purgeMachineData(db: Db, now = Date.now()): void {
   db.delete(machineIdempotency)
-    .where(lt(machineIdempotency.createdAt, new Date(now - 86_400_000)))
+    .where(not(currentReceipt(now)))
     .run();
   const days = getInstanceSettings(db).auditRetentionDays;
   if (days) {

@@ -371,8 +371,10 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `HEAD` | `/api/machine/v1/accounts/:accountId/backups/:jobId` | Outside device scope | Legacy route policy | — | Machine key for this exact account with `backup:read` reads job status. |
 | `POST` | `/api/machine/v1/accounts/:accountId/identity-check` | Outside device scope | Legacy route policy | — | Instance or matching account machine key with the explicit `accounts:identity-check` action. Checks the confirmed binding for the current SSO configuration. |
 | `POST` | `/api/machine/v1/teams` | Outside device scope | Legacy route policy | — | Instance machine key with team write access. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/member-capacity` | Outside device scope | Legacy route policy | — | Machine key with member read access (`members:read`) to the team. |
 | `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/members` | Outside device scope | Legacy route policy | — | Machine key with member read access to the team. |
 | `PUT`, `DELETE` | `/api/machine/v1/teams/:teamId/members/:accountId` | Outside device scope | Legacy route policy | — | Machine key with member write access to the team. |
+| `POST` | `/api/machine/v1/teams/:teamId/members/:accountId/activate` | Outside device scope | Legacy route policy | — | Machine key with member write access (`members:write`) to the team. |
 | `GET`, `POST` | `/api/machine/v1/teams/:teamId/groups` | Outside device scope | Legacy route policy | — | Exact team machine key with the corresponding group action. |
 | `PATCH`, `DELETE` | `/api/machine/v1/teams/:teamId/groups/:groupId` | Outside device scope | Legacy route policy | — | Exact team machine key with group write access. |
 | `PUT`, `DELETE` | `/api/machine/v1/teams/:teamId/groups/:groupId/members/:accountId` | Outside device scope | Legacy route policy | — | Exact team machine key with group write access. |

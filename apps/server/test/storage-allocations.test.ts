@@ -69,7 +69,9 @@ function seed(target: Db) {
   for (const userId of ["ana", "ben", "cy"]) addMember(target, userId);
 }
 
-const addMember = (target: Db, userId: string, teamId = "studio") => target.insert(teamMembers).values({ teamId, userId, role: "member" }).run();
+// Plain SQL, because the upgrade test also seeds a database from before later columns.
+const addMember = (target: Db, userId: string, teamId = "studio") =>
+  target.run(sql`INSERT INTO team_members (team_id, user_id, role) VALUES (${teamId}, ${userId}, 'member')`);
 const leave = (userId: string) =>
   db
     .delete(teamMembers)

@@ -16,6 +16,7 @@ const limitPatch = z.strictObject({
   apiCallsPerMinute: limit,
   mcpCallsPerMinute: limit,
   aiRequestsPerDay: limit,
+  activeMembers: limit,
 });
 const featurePatch = z.strictObject({
   publicLinks: feature,
@@ -82,7 +83,8 @@ export function patchPolicy(db: DbLike, scope: PolicyScope, expectedRevision: nu
   const parsed = policyPatch.safeParse(patch);
   if (!parsed.success || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw invalidInput();
   const { pluginAllowlist } = parsed.data;
-  if (pluginAllowlist !== undefined && scope.kind !== "team") throw invalidInput();
+  // Both only mean something for a team. A team's member limit is its own: the instance has no ceiling for it.
+  if ((pluginAllowlist !== undefined || parsed.data.limits?.activeMembers !== undefined) && scope.kind !== "team") throw invalidInput();
   if (pluginAllowlist && (new Set(pluginAllowlist).size !== pluginAllowlist.length || pluginAllowlist.some((id) => !isInstalled?.(id)))) {
     throw invalidInput();
   }

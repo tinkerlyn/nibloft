@@ -1,14 +1,23 @@
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, isNull, sql } from "drizzle-orm";
 import type { DbLike } from "./db/index.js";
 import { teamMembers, users, workspaceOwnership } from "./db/schema.js";
 import { notFound } from "./http.js";
 
+/** The role of someone who takes part in the team now: not a disabled or guest account, nor someone waiting for a place. */
 export function activeTeamRole(db: DbLike, teamId: string, userId: string) {
   return db
     .select({ role: teamMembers.role })
     .from(teamMembers)
     .innerJoin(users, eq(users.id, teamMembers.userId))
-    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId), eq(users.disabled, false), sql`${users.role} <> 'guest'`))
+    .where(
+      and(
+        eq(teamMembers.teamId, teamId),
+        eq(teamMembers.userId, userId),
+        isNull(teamMembers.waitingId),
+        eq(users.disabled, false),
+        sql`${users.role} <> 'guest'`,
+      ),
+    )
     .get()?.role;
 }
 

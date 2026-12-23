@@ -12,6 +12,7 @@ import { mobileMembershipInput } from "../mobile/parity/account-admin/inputs.js"
 import { clearTwoFactor } from "./two-factor.js";
 import { audit, personTarget } from "../audit.js";
 import { t } from "@nibloft/shared";
+import { teamsWaitedFor } from "../team-places.js";
 
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -73,7 +74,7 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
   app.patch<{ Params: { id: string } }>("/users/:id", async (req) => {
     const admin = requireAdmin(req);
     const input = parseBody<ReturnType<typeof updateUserInput.parse>>(req.mobilePrincipal ? mobileMembershipInput : updateUserInput, req.body);
-    const { target, updated } = app.db.transaction((tx) => {
+    const { target, updated, waitingTeamIds } = app.db.transaction((tx) => {
       const target = tx.select().from(users).where(eq(users.id, req.params.id)).get();
       if (!target) throw notFound();
 
@@ -102,13 +103,18 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       }
       if (input.disabled) deleteUserSessions(tx, target.id, req, "account_disabled");
       const updated = tx.update(users).set({ ...input, provisioningState, ...(input.email ? { emailVerified: true } : {}) }).where(eq(users.id, target.id)).returning().get();
-      return { target, updated };
+      // The account changes in any case; in a team that filled up meanwhile, the membership waits for a place.
+      const returns = !updated.disabled && (target.disabled || (target.role === "guest" && updated.role !== "guest"));
+      return { target, updated, waitingTeamIds: returns ? teamsWaitedFor(tx, target.id) : [] };
     }, { behavior: "immediate" });
+    const waiting = waitingTeamIds.length ? { waitingTeamIds } : {};
+    // A guest's open pages in a team that has no place for them close now.
+    if (waitingTeamIds.length) app.collab.revalidateUser(target.id);
     const who = personTarget(app.db, target.id);
     if (input.email) audit(app.db, req, { action: "account.email_changed", target: who, details: { from: target.email, to: input.email } });
-    if (input.role && input.role !== target.role) audit(app.db, req, { action: "user.role_changed", target: who, details: { from: target.role, to: input.role } });
+    if (input.role && input.role !== target.role) audit(app.db, req, { action: "user.role_changed", target: who, details: { from: target.role, to: input.role, ...waiting } });
     if (input.disabled !== undefined && (input.disabled !== target.disabled || updated.provisioningState !== target.provisioningState)) {
-      audit(app.db, req, { action: input.disabled ? "user.disabled" : "user.enabled", target: who });
+      audit(app.db, req, { action: input.disabled ? "user.disabled" : "user.enabled", target: who, details: waiting });
     }
     return { user: req.mobilePrincipal ? operatorUser(updated) : toPublicUser(updated) };
   });

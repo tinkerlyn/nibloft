@@ -147,12 +147,17 @@ export function roleFromChain(db: DbLike, userId: string, chain: ChainEntry[], m
   return role;
 }
 
+/** The spaces of teams that ended someone's access, or in which they wait for a place. */
 function revokedSpaces(db: DbLike, userIds: Iterable<string>) {
   const result = new Map<string, Set<string>>();
+  const ids = JSON.stringify([...userIds]);
   for (const { userId, workspaceId } of db.all<{ userId: string; workspaceId: string }>(sql`
     SELECT r.user_id AS userId, wo.workspace_id AS workspaceId
     FROM team_access_revocations r JOIN workspace_ownership wo ON wo.team_id = r.team_id
-    WHERE r.user_id IN (SELECT value FROM json_each(${JSON.stringify([...userIds])}))
+    WHERE r.user_id IN (SELECT value FROM json_each(${ids}))
+    UNION
+    SELECT tm.user_id, wo.workspace_id FROM team_members tm JOIN workspace_ownership wo ON wo.team_id = tm.team_id
+    WHERE tm.user_id IN (SELECT value FROM json_each(${ids})) AND tm.waiting_id IS NOT NULL
   `)) {
     let spaces = result.get(userId);
     if (!spaces) result.set(userId, (spaces = new Set()));
@@ -172,7 +177,8 @@ export function requiresLocalPageShares(db: DbLike, userId: string, workspaceId:
   return !!db.get(sql`
     SELECT 1 FROM workspace_ownership wo
     LEFT JOIN team_access_revocations revoked ON revoked.team_id = wo.team_id AND revoked.user_id = ${userId}
-    WHERE wo.workspace_id = ${workspaceId} AND (wo.team_grants_only = 1 OR revoked.user_id IS NOT NULL)
+    LEFT JOIN team_members member ON member.team_id = wo.team_id AND member.user_id = ${userId}
+    WHERE wo.workspace_id = ${workspaceId} AND (wo.team_grants_only = 1 OR revoked.user_id IS NOT NULL OR member.waiting_id IS NOT NULL)
   `);
 }
 

@@ -15,6 +15,7 @@ import { instanceId } from "../machine/instance.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../mobile/access.js";
 import { mobileGeneration } from "../mobile/commands/generation.js";
 import { getWorkspaceRole } from "../permissions.js";
+import { activeTeamRole } from "../team-workspaces.js";
 
 const scope = teamDraftRecoveryScopes;
 const requests = teamDraftRecoveryRequests;
@@ -51,26 +52,11 @@ function currentInstance(db: DbLike) {
   return { instanceId: instanceId(db), incarnation: mobileGeneration(db) };
 }
 
-function membership(db: DbLike, userId: string, teamId: string) {
-  return db
-    .select({ role: teamMembers.role })
-    .from(teamMembers)
-    .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, userId)))
-    .get();
-}
-
-function isCurrentOwner(db: DbLike, userId: string, teamId: string) {
-  return !!db
-    .select({ id: users.id })
-    .from(users)
-    .innerJoin(teamMembers, eq(teamMembers.userId, users.id))
-    .where(and(eq(users.id, userId), eq(teamMembers.teamId, teamId), eq(teamMembers.role, "owner"), sql`${users.disabled} = 0 AND ${users.role} <> 'guest'`))
-    .get();
-}
+const isCurrentOwner = (db: DbLike, userId: string, teamId: string) => activeTeamRole(db, teamId, userId) === "owner";
 
 function issueScope(db: DbLike, userId: string, workspaceId: string) {
   const teamId = db.select({ teamId: workspaceOwnership.teamId }).from(workspaceOwnership).where(eq(workspaceOwnership.workspaceId, workspaceId)).get()?.teamId;
-  if (!teamId || !membership(db, userId, teamId)) throw notFound();
+  if (!teamId || !activeTeamRole(db, teamId, userId)) throw notFound();
   const role = getWorkspaceRole(db, userId, workspaceId);
   if (role !== "editor" && role !== "owner") throw notFound();
 

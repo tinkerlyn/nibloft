@@ -90,7 +90,7 @@ export const machineAudit = sqliteTable(
 /**
  * Answers to writes sent with an Idempotency-Key, per key: the same key and Idempotency-Key with the same request get
  * the first answer again; with another request, a refusal. Written in the transaction of the write it answers, so a
- * write that failed leaves nothing behind and may be sent again. Kept for a day.
+ * write that failed leaves nothing behind and may be sent again. Kept for a day, "waiting" ones for a month.
  */
 export const machineIdempotency = sqliteTable(
   "machine_idempotency",
@@ -99,9 +99,9 @@ export const machineIdempotency = sqliteTable(
     idempotencyKey: text("idempotency_key").notNull(),
     // SHA-256 of the method, route, parameters and body.
     requestHash: text("request_hash").notNull(),
-    // Always "done" today: answers are stored in the write's own transaction. "pending" is reserved for writes that
-    // finish after the response.
-    state: text("state", { enum: ["pending", "done"] }).notNull(),
+    // "done": the answer is stored. "waiting": the request was kept but not granted yet, and responseBody holds the ID of
+    // what it waits for. "pending" is reserved for writes that finish after the response.
+    state: text("state", { enum: ["pending", "done", "waiting"] }).notNull(),
     responseStatus: integer("response_status"),
     responseBody: text("response_body"),
     responseEtag: text("response_etag"),

@@ -1550,6 +1550,8 @@ export const en = {
   "error.tooManyRequests": "Too many requests: wait a minute and try again.",
   "policy.revisionConflict": "The policy changed. Reload the current policy, review your changes, and try again.",
   "policy.storageLimit": "The storage limit blocks new files. Free up space or ask an administrator for help, then try again. You can still edit text, export, and delete content where you have permission.",
+  "policy.teamMemberLimit": "This team is full, so nobody can join it right now. Ask the team's administrator to make room, then try again.",
+  "policy.teamRequestEnded": "This request has ended or was already answered. Check the team's members, and send a new request if you still need it.",
   "policy.publicLinksOff": "Public links are turned off. Share with specific people if you have permission, or ask an administrator about public sharing.",
   "policy.publicFormsOff": "Public forms are turned off. Ask an administrator to enable them before publishing.",
   "policy.guestsOff": "Guest access is turned off. Ask an administrator about enabling guest access.",

@@ -977,8 +977,12 @@ Omit a property to preserve it and send `null` on a property to remove it. Unkno
 
 | Object | Property names | Accepted values |
 | --- | --- | --- |
-| `limits` | `storageBytes`, `historyDays`, `apiCallsPerMinute`, `mcpCallsPerMinute`, `aiRequestsPerDay` | Integer 0–9,007,199,254,740,991 or `null`. Zero is a configured value. |
+| `limits` | `storageBytes`, `historyDays`, `apiCallsPerMinute`, `mcpCallsPerMinute`, `aiRequestsPerDay`, and on teams `activeMembers` | Integer 0–9,007,199,254,740,991 or `null`. Zero is a configured value. |
 | `features` | `publicLinks`, `publicForms`, `guests`, `api`, `mcp`, `ai`, `plugins`, `personalBackups` | Boolean or `null`. |
+
+`limits.activeMembers` is the most active members a team may have. It belongs to team policies only: sending it, even
+as `null`, in an instance or account patch returns `400 invalid_input`. There is no limit unless one is set. See
+[Member limit](#member-limit).
 
 Team policies accept an optional top-level `pluginAllowlist` array of distinct installed manifest IDs. The
 array replaces the previous list in full. An empty array disallows every plugin on that team's resources.
@@ -1150,7 +1154,7 @@ Account `role` is `admin`, `member` or `guest`. Dates are ISO 8601 UTC strings.
 | `GET /accounts/invitations` | `200 { invitations: [{ id, email, role, status: "pending", createdAt, expiresAt }, ...] }`. Lists unused, unexpired instance account invitations, oldest first. |
 | `POST /accounts/invitations` | `{ email, role? }`, with `role` defaulting to and only accepting `"member"` → `201 { id, email, role, status: "pending", expiresAt }`. |
 | `DELETE /accounts/invitations/:invitationId` | `204` with an empty body. Missing, used, expired or page invitations return 404. |
-| `POST /accounts/:accountId/disable` or `…/restore` | `200 { account: Account }`, including when the account is already in the requested state. Administrators return `403 machine_admin_protected`. |
+| `POST /accounts/:accountId/disable` or `…/restore` | `200 { account: Account }`, including when the account is already in the requested state. Administrators return `403 machine_admin_protected`. A restore adds `waitingTeamIds` when a team that is full now [keeps the person waiting](#member-limit). |
 
 Direct creation trims the name (1–100 characters) and trims and lowercases the validated email (up to 254
 characters). `locale` defaults to `en` and also accepts `fr`, `de`, `es` and `it`. The new member has a
@@ -1287,23 +1291,26 @@ Machine activity records the action and status without the supplied identity val
 | Request | Input and success response |
 | --- | --- |
 | `POST /teams` | `{ name, ownerId? }` → `201 { team: { id, name, createdAt } }`. Name is trimmed to 1–100 characters. `ownerId`, if supplied, is a 1–64 character ID of an enabled account with a non-guest role. |
-| `GET /teams/:teamId/members` | `200 { members: [{ accountId, name, email, disabled, role, joinedAt }, ...] }`. Sorted by join time then account ID. Roles are `owner`, `admin` and `member`. |
-| `PUT /teams/:teamId/members/:accountId` | `{ role: "admin" \| "member" }` → `201` for an addition or `200` for an update, with `{ member: { accountId, name, email, role } }`. |
-| `DELETE /teams/:teamId/members/:accountId` | `204` with an empty body. A missing membership returns 404. |
+| `GET /teams/:teamId/members` | `200 { members: [{ accountId, name, email, disabled, role, joinedAt }, ...] }`. Sorted by join time then account ID. Roles are `owner`, `admin` and `member`. A member who [waits for a place](#member-limit) also has `waiting: true`. |
+| `GET /teams/:teamId/member-capacity` | `200 { limit, active, available, waiting }`. See [Member limit](#member-limit). |
+| `PUT /teams/:teamId/members/:accountId` | `{ role: "admin" \| "member" }` → `201` for an addition or `200` for an update, with `{ member: { accountId, name, email, role } }`. In a full team, `409 team_member_limit` for someone who isn't active yet. |
+| `POST /teams/:teamId/members/:accountId/activate` | `{ waitingId }` → `200 { member: { accountId, name, email, role } }`. Gives a free place to one waiting request. |
+| `DELETE /teams/:teamId/members/:accountId` | `204` with an empty body. Without a membership, withdraws the account's waiting addition. If there is neither, 404. |
 | `GET /teams/:teamId/invitations` | `200 { invitations: [{ id, email, role, status: "pending", createdAt, expiresAt }, ...] }`. Unexpired pending records, oldest first by creation time and ID. |
 | `POST /teams/:teamId/invitations` | `{ email, role? }` → `201 { id, email, role, status: "pending", expiresAt }`. If the address already has an unexpired pending record, updates its role and returns 200 with the same ID and expiry. |
 | `DELETE /teams/:teamId/invitations/:invitationId` | `204` with an empty body. An absent, expired, non-pending or other team's invitation returns 404. |
 
-Both reads return a strong, opaque team `ETag` of the form `"team-<32 lowercase hexadecimal digits>"`. The
-roster, its reconciliation view and the pending invitation list share one revision. When combining separate reads,
+These reads return a strong, opaque team `ETag` of the form `"team-<32 lowercase hexadecimal digits>"`. The
+roster, its reconciliation view, the pending invitation list and the member capacity share one revision. When combining separate reads,
 use the results only if their ETags match. Otherwise, read again. They represent the same snapshot at the matching
 revision. The tag is scoped to the team. Membership changes, relevant account-profile changes and changes to the
-pending set, including expiry and acceptance, advance the revision.
+pending set, including expiry and acceptance, advance the revision. So do changes to the member limit and to who waits
+for a place.
 
 Send the exact team ETag as `If-Match` on member PUT and DELETE and invitation POST and DELETE. A single strong
 team tag is accepted. A malformed tag, list, wildcard or weak tag returns `400 invalid_if_match`. A stale tag
 returns `412 team_revision_conflict` without applying the mutation. Fetch the current state and review the change
-before retrying. Existing clients can omit `If-Match` for an unconditional write. Successful team creation and
+before retrying. Existing clients can omit `If-Match` for an unconditional write, except for activation. Successful team creation and
 membership or invitation writes return the committed team ETag, including on 204 responses. Idempotent replay
 returns the original response and ETag, which may be older than the current revision. A write that leaves the
 team state identical can return the same tag.
@@ -1312,7 +1319,7 @@ team state identical can return the same tag.
 
 | Collection | Fields |
 | --- | --- |
-| `members` | `accountId`, `episodeId`, `role`, `joinedAt`, `status`. `active` means enabled and non-guest. `disabled` takes precedence over `guest` if both apply. Sorted by join time then account ID. |
+| `members` | `accountId`, `episodeId`, `role`, `joinedAt`, `status`. `active` means enabled, non-guest and with a place in the team. `waiting` means enabled and non-guest but [without a place](#member-limit). `disabled` takes precedence over `guest` if both apply, and both over `waiting`. Sorted by join time then account ID. |
 | `removals` | `accountId`, `episodeId`, `joinedAt`, `removedAt`. Sorted by removal time then episode ID. |
 
 `episodeId` is opaque and identifies one uninterrupted membership. Changing a role or disabling an account
@@ -1353,6 +1360,104 @@ Without a matching receipt, a missing membership returns the usual `404 not_foun
 Upgrades preserve existing grants. Removals made by an older server that only deleted membership rows need
 separate access review, because those rows do not identify which surviving shares were granted again later.
 The [team draft recovery flow](#team-draft-recovery) uses a separate owner decision and grants no team access.
+
+### Member limit
+
+A team can have a limit on its active members. Set it with `limits.activeMembers` in the [team's policy](#policy).
+Without one, nothing in this section applies.
+
+An active member is someone with a membership whose account is enabled and isn't a guest. Each person counts once per
+team, however many of its workspaces they use. Guests, disabled accounts, pending invitations and people who wait
+don't count. Lowering the limit removes nobody: existing members stay and can change role, but nobody new becomes
+active until the count is below the limit.
+
+`GET /teams/:teamId/member-capacity` needs `members:read` and returns the state at the team's `ETag`:
+
+```json
+{
+  "limit": 10,
+  "active": 10,
+  "available": 0,
+  "waiting": [
+    { "kind": "addition", "id": "…", "accountId": "…", "role": "member", "since": "2026-01-05T12:00:00.000Z", "expiresAt": "2026-01-12T12:00:00.000Z" },
+    { "kind": "invitation", "id": "…", "invitationId": "…", "role": "admin", "since": "2026-01-05T13:00:00.000Z", "expiresAt": "2026-01-10T09:00:00.000Z" },
+    { "kind": "membership", "id": "…", "accountId": "…", "role": "owner", "since": "2026-01-05T14:00:00.000Z", "expiresAt": null }
+  ]
+}
+```
+
+`limit` and `available` are `null` without a limit, and `available` is never below zero. `waiting` is sorted by
+`since`, then `id`, and holds no names or addresses.
+
+The team's policy has its own revision, which isn't part of this response: other policy changes advance it and leave
+the capacity and the team `ETag` as they are. Before changing the limit, read the current policy with
+`GET /teams/:teamId/policy` (`policy:read`) and send that response's `ETag` as `If-Match` on the policy PATCH
+(`policy:write`). The team `ETag` isn't valid there. Changing the limit does advance the team `ETag`, so read the
+capacity again afterwards.
+
+| `kind` | Who waits | How it ends |
+| --- | --- | --- |
+| `addition` | Someone a member PUT couldn't add. They have no membership. | They get a place, the request is withdrawn with DELETE, the account is disabled, or seven days pass. |
+| `invitation` | Someone who accepted an invitation while the team was full. | They accept again and join, or the invitation changes, expires or is revoked, or their email address changes. |
+| `membership` | An existing member whose account was enabled again, or stopped being a guest, while the team was full. | They get a place, are removed, or their account is disabled. |
+
+The same person can wait both for an addition and with an invitation. Joining either way ends both.
+
+People who wait have no role in the team and no access through it: not to its workspaces, pages, groups, directory or
+sync, including through instance groups and page shares from elsewhere. The account itself, its personal spaces and
+its other teams work as usual. A waiting member keeps the membership and its episode, grants and storage allocation,
+which apply again once they are active.
+
+**A free place never makes anyone active by itself**, nor does raising or removing the limit. Someone with the
+authority has to ask, and the account, the limit and the request are checked again in that transaction:
+
+- For an `addition` or a `membership`, use the activation route, or send the member PUT again.
+- For an `invitation`, the person accepts again in their own session. A machine key can't accept for them.
+- Restoring a disabled account makes its member active at once in every team that has a place then.
+
+`POST /teams/:teamId/members/:accountId/activate` needs `members:write` and always both `If-Match` with the team
+ETag and an `Idempotency-Key`. `waitingId` is the entry's `id`. It stands for exactly that request: a changed role, a
+request withdrawn and made again, another return of the account or a changed offer all get a new `id`. The person gets
+the role that the entry shows, and waiting owners stay owners.
+
+| Refusal | Meaning |
+| --- | --- |
+| `428 precondition_required`, `428 idempotency_key_required` | `If-Match` or `Idempotency-Key` is missing. |
+| `412 team_revision_conflict` | The team changed. Read the capacity again and review the request before approving it. |
+| `404 not_found` | This request no longer waits, or it belongs to someone else or to an invitation. |
+| `409 team_member_limit` | There is still no place. The request keeps waiting. |
+| `409 account_disabled`, `409 guest_not_allowed` | The account can't take a place now. |
+
+#### Adding a member to a full team
+
+The PUT is refused, but the request is kept. The response has the team's new `ETag`:
+
+```json
+{
+  "error": "team_member_limit",
+  "message": "This team is full, so nobody can join it right now. Ask the team's administrator to make room, then try again.",
+  "waiting": { "kind": "addition", "id": "…", "accountId": "…", "role": "member", "since": "…", "expiresAt": "…" }
+}
+```
+
+Asking for the same role again returns the same entry. It doesn't extend `expiresAt`, add a second entry or change the
+ETag. Asking for another role gives the entry a new `id` and keeps its `expiresAt`. For a waiting member, the PUT works
+the same way and `kind` is `membership`. Waiting owners return `409 team_owner_protected` as usual.
+
+This `409` isn't stored as the final answer to its `Idempotency-Key`. For 30 days, the same key and request ask again:
+
+- While the request still waits, the answer is another `409 team_member_limit`, or the member is added if there is a
+  place. That success is then replayed for 24 hours like any other.
+- Once the request was withdrawn, replaced, granted or ran out, the answer is `409 team_request_ended` and nothing
+  changes. A delayed retry therefore can't bring back a request that was given up.
+
+After `team_request_ended`, read the roster and the capacity. If the person should still be added, send the PUT with a
+new key and the current ETag. A PUT without a key, or with a new one, is always a new request: only send it if someone
+wants the member added now. The kept request advances the revision, so a retry with the first `If-Match` returns
+`412 team_revision_conflict`. Read the current ETag before trying again.
+
+An older server answers 404 to `member-capacity` for a team whose roster it returns, and `400 invalid_input` to the
+policy key.
 
 ### Machine team groups
 
@@ -1413,7 +1518,10 @@ and the selected offer's `etag` as `If-Match`. This tag belongs to the offer. A 
 or invalid `If-Match` returns `428 precondition_required` or `400 invalid_if_match`. A changed offer returns
 `412 invitation_revision_conflict`. Refresh the inbox and ask for fresh consent. A missing, expired, revoked,
 consumed or ineligible offer returns `404 not_found`, including when the account already belongs to that team.
-These refusals also cover invitations addressed to another person. Send acceptance online and keep it out of the
+These refusals also cover invitations addressed to another person. If the team has reached its
+[member limit](#member-limit), a valid acceptance returns `409 team_member_limit` with only `error` and `message`. The
+offer stays open with the same `etag`, and the team's administration can see that the person waits. Nothing happens by
+itself when there is a place: the person has to accept again. Send acceptance online and keep it out of the
 offline replay queue. Responses use `Cache-Control: private, no-store`.
 
 The successful request returns `201 { membership: { teamId, role, episodeId, joinedAt } }`. The membership,
@@ -1462,6 +1570,10 @@ until it is `null`.
 `idempotencyKey` can be `null`. A target object's `id` can also be `null`. The route is the
 registered template. Writes record an activity line in their transaction. Other authenticated calls
 are logged after the response, including `request.refused` and replay events such as `policy.updated.replayed`.
+Around the [member limit](#member-limit), a kept addition or changed request is `member.waiting` with status 409, a
+repeated one `request.refused`, a withdrawn one `member.request_withdrawn`, and a granted one `member.activated`, or
+`member.added` when it came through the PUT. Their details name the `waitingId` where there is one. An acceptance that
+has to wait is `team_invitation.waiting` in the instance's activity log, once per version of the offer.
 Requests rejected before machine authentication, including an invalid key, have no machine audit entry.
 Reads of the machine log can themselves add entries. Keep secrets out of key names, idempotency keys
 and reason text. The log stores request metadata and selected facts. Retention follows the instance's
@@ -1543,7 +1655,8 @@ alone to avoid exposing request values or implementation details.
 Machine writes accept `Idempotency-Key` with 1–128 ASCII letters, digits, underscores or hyphens. Backup jobs
 use the durable receipts above. For other machine writes, the key is
 scoped to the current machine key ID. For 24 hours after a successful write, a matching request replays the
-stored status, body and any ETag with `Idempotent-Replayed: true`. The fingerprint uses the method, route,
+stored status, body and any ETag with `Idempotent-Replayed: true`. A member PUT refused by the
+[member limit](#adding-a-member-to-a-full-team) is tried again instead. The fingerprint uses the method, route,
 parsed path and query parameters, and parsed JSON body. Preserve the request's field order on retries.
 Policy writes and conditional team writes validate `If-Match` before replay. The fingerprint excludes that header. A different
 fingerprint for the same key returns `422 idempotency_key_reused`.
@@ -1566,10 +1679,12 @@ Use the status and code for handling, and treat message text as display text.
 | 403 | `machine_action_not_allowed`, `machine_admin_protected`, `bad_origin` | Refused by action, administrator protection or origin checks. |
 | 404 | `not_found` | Missing or unavailable resource. The response cannot establish that the object never existed or that access was revoked. |
 | 409 | `email_taken`, `invitation_pending`, `mail_unavailable`, `sso_only`, `team_owner_protected`, `last_owner`, `guest_not_allowed`, `account_disabled` | State conflicts described by the applicable routes. |
+| 409 | `team_member_limit`, `team_request_ended` | The team is full, or a retried request to join it no longer waits. See [Member limit](#member-limit). |
 | 412 | `policy_revision_conflict` | Stale policy write. Body includes the current `revision`. |
 | 412 | `team_revision_conflict` | Stale membership, invitation or group write. Read the team's latest state and ETag. |
 | 422 | `idempotency_key_reused` | Stored receipt for a different request. |
-| 428 | `precondition_required` | Policy or machine group write without `If-Match`. |
+| 428 | `precondition_required` | Policy or machine group write, or member activation, without `If-Match`. |
+| 428 | `idempotency_key_required` | Member activation, staged account write or backup request without `Idempotency-Key`. |
 | 429 | `too_many_requests` | Machine key's request rate exceeded. Use `Retry-After: 60` (seconds). |
 | 500 | `internal` | Unhandled server error. |
 

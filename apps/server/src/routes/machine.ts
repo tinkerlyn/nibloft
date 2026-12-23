@@ -53,6 +53,19 @@ import {
   type TeamGroupResult,
 } from "../team-groups.js";
 import { addressedTeamInvitation, expireTeamInvitations, openTeamInvitation } from "../team-invitations.js";
+import {
+  expireMemberRequests,
+  keepMemberRequest,
+  memberCapacity,
+  memberRequest,
+  membershipEntry,
+  returnWaitingMember,
+  teamFull,
+  teamIsFull,
+  teamsWaitedFor,
+  withdrawMemberRequest,
+  type WaitingEntry,
+} from "../team-places.js";
 
 export const MACHINE_API_PREFIX = "/api/machine/v1";
 const IDENTITY_CHECK_PATH = "/accounts/:accountId/identity-check";
@@ -157,6 +170,7 @@ const activateAccountInput = z.strictObject({ policyRevision: z.int().nonnegativ
 const inviteAccountInput = z.strictObject({ email: z.email().trim().toLowerCase().max(254), role: z.literal("member").default("member") });
 const createTeamInput = z.strictObject({ name: z.string().trim().min(1).max(100), ownerId: z.string().min(1).max(64).optional() });
 const memberInput = z.strictObject({ role: z.enum(["admin", "member"]) });
+const activateMemberInput = z.strictObject({ waitingId: z.string().min(1).max(64) });
 const inviteMemberInput = z.strictObject({ email: z.email().trim().toLowerCase().max(254), role: z.enum(["admin", "member"]).default("member") });
 
 /** Counts requests per key over a sliding minute; false once the limit is reached. */
@@ -702,10 +716,14 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       const account = findAccount(tx, req.params.accountId);
       if (account.role === "admin") throw new HttpError(403, "machine_admin_protected", t("error.forbidden"));
       const provisioningState = administrativeProvisioningState(account, disabled);
+      let waiting: { waitingTeamIds?: string[] } = {};
       changed = account.disabled !== disabled || account.provisioningState !== provisioningState;
       if (changed) {
         if (disabled) deleteUserSessions(tx, account.id, req, "account_disabled");
         tx.update(users).set({ disabled, provisioningState }).where(eq(users.id, account.id)).run();
+        // The account is back in any case. In a team that filled up meanwhile, the membership waits for a place.
+        const waitingTeamIds = disabled ? [] : teamsWaitedFor(tx, account.id);
+        if (waitingTeamIds.length) waiting = { waitingTeamIds };
         audit(
           tx,
           req,
@@ -713,12 +731,17 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
             action: disabled ? "user.disabled" : "user.enabled",
             actor: null,
             target: { type: "user", id: account.id, label: `${account.name} <${account.email}>` },
-            details: machineActor(req),
+            details: { ...machineActor(req), ...waiting },
           },
           { atomic: true },
         );
       }
-      return { status: 200, body: { account: toAccount({ ...account, disabled }) }, target: { type: "account", id: account.id }, details: { changed } };
+      return {
+        status: 200,
+        body: { account: toAccount({ ...account, disabled }), ...waiting },
+        target: { type: "account", id: account.id },
+        details: { changed, ...waiting },
+      };
     });
     // Live editing only checks access when a connection opens: a disabled account's open sessions are dropped now.
     if (changed && disabled) app.collab.revalidateAll();
@@ -746,6 +769,7 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
         const { teamId } = req.params;
         const now = new Date();
         expireTeamInvitations(tx, eq(teamInvitations.teamId, teamId), now);
+        expireMemberRequests(tx, teamId, now);
         const body = read(tx, now);
         reply.header("etag", teamRevisionTag(tx, teamId));
         return body;
@@ -753,7 +777,7 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       { behavior: "immediate" },
     );
 
-  const writeTeam = (req: TeamRequest, reply: FastifyReply, write: (tx: DbLike, now: Date) => WriteResult) => {
+  const writeTeam = (req: TeamRequest, reply: FastifyReply, write: (tx: DbLike, now: Date, waitingFor?: string) => WriteResult) => {
     const { teamId } = req.params;
     const event = req.machine!.event;
     const expected = teamIfMatch(req);
@@ -761,11 +785,12 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       app.db,
       req,
       reply,
-      (tx) => {
+      (tx, waitingFor) => {
         const now = new Date();
         expireTeamInvitations(tx, eq(teamInvitations.teamId, teamId), now);
+        expireMemberRequests(tx, teamId, now);
         checkTeamRevision(tx, teamId, expected);
-        return { ...write(tx, now), etag: teamRevisionTag(tx, teamId) };
+        return { ...write(tx, now, waitingFor), etag: teamRevisionTag(tx, teamId) };
       },
       (tx) => recheckTeam(tx, req, "members:write", event),
     );
@@ -890,51 +915,122 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
     return readTeam(req, reply, "members.list", (tx) => readTeamMembers(tx, req.params.teamId, req.query.view === "reconciliation"));
   });
 
-  /** Adds someone with an account here, or changes their role. Owners are set when a team is made, never here. */
-  app.put<{ Params: { teamId: string; accountId: string } }>("/teams/:teamId/members/:accountId", async (req, reply) => {
+  // The team's member limit, how much of it is used and who waits for a place. The same revision as the roster.
+  app.get<{ Params: { teamId: string } }>("/teams/:teamId/member-capacity", async (req, reply) => {
+    return readTeam(req, reply, "member_capacity.read", (tx, now) => memberCapacity(tx, req.params.teamId, now));
+  });
+
+  type MemberRequest = FastifyRequest<{ Params: { teamId: string; accountId: string } }>;
+  const memberPath = "/teams/:teamId/members/:accountId";
+  const memberRow = (teamId: string, accountId: string) => and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, accountId));
+  const toMember = ({ id, name, email }: Person, role: WaitingEntry["role"]) => ({ member: { accountId: id, name, email, role } });
+  /** Live editing and sync only learn about changed access when told. */
+  const accessChanged = (accountId: string) => {
+    app.collab.revalidateUser(accountId);
+    app.liveEvents.accessChanged(accountId);
+  };
+
+  /**
+   * Adds someone with an account here, or changes their role. Owners are set when a team is made, never here. In a full
+   * team, a new member isn't added: the request is kept and refused, and asking again adds them once there is a place.
+   */
+  app.put(memberPath, async (req: MemberRequest, reply) => {
     const { teamId, accountId } = req.params;
     check(req, "members:write", { kind: "team", id: teamId }, "member.set");
     const { role } = parseBody(memberInput, req.body);
-    return writeTeam(req, reply, (tx) => {
+    let returned = false;
+    const response = writeTeam(req, reply, (tx, now, waitingFor) => {
+      const current = tx.select().from(teamMembers).where(memberRow(teamId, accountId)).get();
+      const waitingId = current ? current.waitingId : memberRequest(tx, teamId, accountId, now)?.id;
+      // A retry of a request that was withdrawn, replaced or already granted must not add anyone.
+      if (waitingFor && waitingFor !== waitingId) throw new HttpError(409, "team_request_ended", t("policy.teamRequestEnded"));
       const person = memberCandidate(tx, accountId);
-      const current = tx
-        .select({ role: teamMembers.role })
-        .from(teamMembers)
-        .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, accountId)))
-        .get();
       if (current?.role === "owner") throw new HttpError(409, "team_owner_protected", t("error.lastOwner"));
-      if (current)
-        tx.update(teamMembers)
-          .set({ role })
-          .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, accountId)))
-          .run();
+      const target = { type: "account", id: accountId };
+      const details = { role, from: current?.role ?? null, ...(waitingId && { waitingId }) };
+
+      if ((!current || current.waitingId !== null) && teamIsFull(tx, teamId)) {
+        const kept = current ? keepWaitingMember(tx, current, role) : keepMemberRequest(tx, teamId, accountId, role, now);
+        const { statusCode, code, message, data } = teamFull({ waiting: kept.entry });
+        return {
+          status: statusCode,
+          body: { ...data, error: code, message },
+          waitingFor: kept.entry.id,
+          target,
+          details: { ...details, waitingId: kept.entry.id },
+          event: kept.changed ? "member.waiting" : "request.refused",
+        };
+      }
+      if (current?.waitingId) returnWaitingMember(tx, teamId, accountId, role);
+      else if (current) tx.update(teamMembers).set({ role }).where(memberRow(teamId, accountId)).run();
       else tx.insert(teamMembers).values({ teamId, userId: accountId, role }).run();
-      return {
-        status: current ? 200 : 201,
-        body: { member: { accountId: person.id, name: person.name, email: person.email, role } },
-        target: { type: "account", id: accountId },
-        details: { role, from: current?.role ?? null },
-        event: current ? "member.role_changed" : "member.added",
-      };
+      returned = !!current?.waitingId;
+      const event = returned ? "member.activated" : current ? "member.role_changed" : "member.added";
+      return { status: current ? 200 : 201, body: toMember(person, role), target, details, event };
     });
+    if (returned) accessChanged(accountId);
+    return response;
   });
 
-  app.delete<{ Params: { teamId: string; accountId: string } }>("/teams/:teamId/members/:accountId", async (req, reply) => {
+  /** Another role is another request, so an approval of the previous one no longer applies. */
+  function keepWaitingMember(tx: DbLike, current: typeof teamMembers.$inferSelect, role: "admin" | "member") {
+    if (current.role === role) return { entry: membershipEntry(current), changed: false };
+    const row = tx
+      .update(teamMembers)
+      .set({ role, waitingId: randomUUID() })
+      .where(memberRow(current.teamId, current.userId))
+      .returning()
+      .get()!;
+    return { entry: membershipEntry(row), changed: true };
+  }
+
+  /**
+   * Gives a place to exactly the waiting request the caller read: an addition, or an existing member (owners too, who
+   * keep their role). An invited person accepts themselves instead, so an invitation's ID is not found here.
+   */
+  app.post(`${memberPath}/activate`, async (req: MemberRequest, reply) => {
+    const { teamId, accountId } = req.params;
+    check(req, "members:write", { kind: "team", id: teamId }, "member.activated");
+    if (!teamIfMatch(req)) throw new HttpError(428, "precondition_required", t("error.invalidInput"));
+    requireCreationKey(req);
+    const { waitingId } = parseBody(activateMemberInput, req.body);
+    const response = writeTeam(req, reply, (tx, now) => {
+      const current = tx.select().from(teamMembers).where(memberRow(teamId, accountId)).get();
+      const addition = current ? undefined : memberRequest(tx, teamId, accountId, now);
+      if ((current ? current.waitingId : addition?.id) !== waitingId) throw notFound();
+      const person = memberCandidate(tx, accountId);
+      if (teamIsFull(tx, teamId)) throw teamFull();
+      const { role } = (current ?? addition)!;
+      if (current) returnWaitingMember(tx, teamId, accountId, role);
+      else tx.insert(teamMembers).values({ teamId, userId: accountId, role }).run();
+      return {
+        status: 200,
+        body: toMember(person, role),
+        target: { type: "account", id: accountId },
+        details: { role, kind: current ? "membership" : "addition", waitingId },
+      };
+    });
+    if (!req.machine!.replayed) accessChanged(accountId);
+    return response;
+  });
+
+  app.delete(memberPath, async (req: MemberRequest, reply) => {
     const { teamId, accountId } = req.params;
     check(req, "members:write", { kind: "team", id: teamId }, "member.removed");
     const result = writeTeam(req, reply, (tx) => {
-      const where = and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, accountId));
-      const current = tx.select({ role: teamMembers.role }).from(teamMembers).where(where).get();
-      if (!current) throw notFound();
+      const target = { type: "account", id: accountId };
+      const current = tx.select({ role: teamMembers.role }).from(teamMembers).where(memberRow(teamId, accountId)).get();
+      if (!current) {
+        const withdrawn = withdrawMemberRequest(tx, teamId, accountId);
+        if (!withdrawn) throw notFound();
+        return { status: 204, target, details: { role: withdrawn.role, waitingId: withdrawn.id }, event: "member.request_withdrawn" };
+      }
       if (current.role === "owner") throw new HttpError(409, "team_owner_protected", t("error.lastOwner"));
       revokeTeamAccess(tx, teamId, accountId, findAccount(tx, accountId).email);
-      tx.delete(teamMembers).where(where).run();
-      return { status: 204, target: { type: "account", id: accountId }, details: { role: current.role } };
+      tx.delete(teamMembers).where(memberRow(teamId, accountId)).run();
+      return { status: 204, target, details: { role: current.role } };
     });
-    if (!req.machine!.replayed) {
-      app.collab.revalidateUser(accountId);
-      app.liveEvents.accessChanged(accountId);
-    }
+    if (!req.machine!.replayed) accessChanged(accountId);
     return result;
   });
 

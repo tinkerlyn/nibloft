@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { t } from "@nibloft/shared";
-import { and, eq, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import type { DbLike } from "./db/index.js";
 import { groupMembers, groups, teamMembers, users } from "./db/schema.js";
@@ -43,7 +43,7 @@ export function teamDirectory(db: DbLike, teamId: string) {
     .select({ id: users.id, name: users.name })
     .from(teamMembers)
     .innerJoin(users, eq(users.id, teamMembers.userId))
-    .where(and(eq(teamMembers.teamId, teamId), eq(users.disabled, false), ne(users.role, "guest")))
+    .where(and(eq(teamMembers.teamId, teamId), isNull(teamMembers.waitingId), eq(users.disabled, false), ne(users.role, "guest")))
     .orderBy(sql`lower(${users.name})`, users.id)
     .all();
   return { members, groups: teamGroupNames(db, teamId) };

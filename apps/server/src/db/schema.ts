@@ -221,6 +221,9 @@ export const teamMembers = sqliteTable(
       .references(() => users.id, { onDelete: "cascade" }),
     role: text("role", { enum: ["owner", "admin", "member"] }).notNull(),
     createdAt: createdAt(),
+    // Set together while the member waits for a place (team-places.ts). The membership then gives no role or access.
+    waitingId: text("waiting_id"),
+    waitingSince: integer("waiting_since", { mode: "timestamp_ms" }),
   },
   (t) => [
     primaryKey({ columns: [t.teamId, t.userId] }),
@@ -259,12 +262,40 @@ export const teamInvitations = sqliteTable(
     revision: integer("revision").notNull().default(0),
     createdAt: createdAt(),
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull().default(sql`(unixepoch('subsec') * 1000 + 604800000)`),
+    // Set together when the person accepted while the team was full. A changed or closed offer clears them.
+    waitingId: text("waiting_id"),
+    waitingSince: integer("waiting_since", { mode: "timestamp_ms" }),
   },
   (t) => [
     index("team_invitations_team_idx").on(t.teamId),
     uniqueIndex("team_invitation_pending_address_idx").on(sql`lower(${t.email})`, t.teamId).where(sql`${t.status} = 'pending'`),
     check("team_invitations_role", sql`${t.role} IN ('admin', 'member')`),
     check("team_invitations_status", sql`${t.status} IN ('pending', 'accepted', 'revoked', 'expired')`),
+  ],
+);
+
+/**
+ * Accounts an integration tried to add to a full team. They aren't members: a row only records what was asked, until a
+ * place is given to them, the request is withdrawn or it expires. A changed role makes it another request with a new ID.
+ */
+export const teamMemberRequests = sqliteTable(
+  "team_member_requests",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["admin", "member"] }).notNull(),
+    createdAt: createdAt(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("team_member_requests_account_idx").on(t.teamId, t.accountId),
+    index("team_member_requests_user_idx").on(t.accountId),
+    check("team_member_requests_role", sql`${t.role} IN ('admin', 'member')`),
   ],
 );
 
@@ -541,6 +572,13 @@ export const effectiveWorkspaceMembers = sqliteView("effective_workspace_members
   workspaceId: text("workspace_id").notNull(),
   userId: text("user_id").notNull(),
   role: text("role", { enum: ["owner", "editor", "commenter", "viewer"] }).notNull(),
+}).existing();
+
+/** Each team's limit on active members, if any, and how many it has now. Also managed by migrations. */
+export const teamPlaces = sqliteView("team_places", {
+  teamId: text("team_id").notNull(),
+  memberLimit: integer("member_limit"),
+  activeMembers: integer("active_members").notNull(),
 }).existing();
 
 export const effectivePagePermissions = sqliteView("effective_page_permissions", {

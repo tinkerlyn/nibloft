@@ -1561,6 +1561,8 @@ export const fr: Messages = {
   "error.tooManyRequests": "Trop de requêtes : attendez une minute et réessayez.",
   "policy.revisionConflict": "La politique a changé. Rechargez la politique en vigueur, vérifiez vos modifications et réessayez.",
   "policy.storageLimit": "La limite de stockage empêche l’ajout de fichiers. Libérez de l’espace ou demandez l’aide d’un administrateur, puis réessayez. Vous pouvez toujours modifier le texte, exporter et supprimer du contenu si vous en avez l’autorisation.",
+  "policy.teamMemberLimit": "Cette équipe est complète : personne ne peut la rejoindre pour le moment. Demandez à l’administrateur de l’équipe de libérer une place, puis réessayez.",
+  "policy.teamRequestEnded": "Cette demande a pris fin ou a déjà reçu une réponse. Vérifiez les membres de l’équipe et envoyez une nouvelle demande si nécessaire.",
   "policy.publicLinksOff": "Les liens publics sont désactivés. Partagez avec des personnes précises si vous en avez l’autorisation, ou renseignez-vous auprès d’un administrateur.",
   "policy.publicFormsOff": "Les formulaires publics sont désactivés. Demandez à un administrateur de les activer avant de publier.",
   "policy.guestsOff": "L’accès des invités est désactivé. Demandez à un administrateur s’il peut l’activer.",

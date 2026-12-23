@@ -7,6 +7,7 @@ import { groupMembers, groups, users } from "../db/schema.js";
 import { addGroupMembers, assertNameFree, createGroup, findGroup, removeGroupMembers, setGroupMembers, type GroupRow } from "../groups.js";
 import { administrativeProvisioningState, createUser, revokeAccountLinks, type UserRow } from "../users.js";
 import { audit, personTarget } from "../audit.js";
+import { teamsWaitedFor } from "../team-places.js";
 
 /**
  * SCIM 2.0 users and groups, for the SSO provider to create, update and disable accounts and keep the company's
@@ -128,7 +129,7 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
       active?: boolean;
     },
   ): UserRow {
-    const { updated, set } = db.transaction((tx) => {
+    const { updated, set, waitingTeamIds } = db.transaction((tx) => {
       const u = find(id, tx);
       const set: Partial<typeof users.$inferInsert> = {};
       if (change.name) set.name = change.name.slice(0, 100);
@@ -185,17 +186,18 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
         set.email !== undefined || (set.scimExternalId !== undefined && set.scimExternalId !== u.scimExternalId),
       );
       if (provisioningState !== u.provisioningState) set.provisioningState = provisioningState;
-      if (!Object.keys(set).length) return { updated: u, set };
+      if (!Object.keys(set).length) return { updated: u, set, waitingTeamIds: [] };
       if (set.email) revokeAccountLinks(tx, u.id);
       if (set.disabled) deleteUserSessions(tx, u.id, null, "account_disabled");
       const updated = tx.update(users).set(set).where(eq(users.id, id)).returning().get();
-      return { updated, set };
+      // The account is enabled in any case; in a team that filled up meanwhile, the membership waits for a place.
+      return { updated, set, waitingTeamIds: set.disabled === false ? teamsWaitedFor(tx, id) : [] };
     }, { behavior: "immediate" });
     if (set.disabled) {
       app.collab.revalidateAll();
     }
     if (set.disabled !== undefined || (change.active === false && set.provisioningState === "revoked")) {
-      audit(db, null, { action: change.active ? "user.enabled" : "user.disabled", actor: null, target: personTarget(db, id), details: { via: "scim" } });
+      audit(db, null, { action: change.active ? "user.enabled" : "user.disabled", actor: null, target: personTarget(db, id), details: { via: "scim", ...(waitingTeamIds.length && { waitingTeamIds }) } });
     }
     return updated;
   }

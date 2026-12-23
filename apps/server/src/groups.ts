@@ -112,7 +112,7 @@ export function groupMemberIds(db: Db, groupId: string): string[] {
     .map((r) => r.id);
 }
 
-/** How many people each group has (disabled accounts not counted). */
+/** How many people each group has (not counting disabled accounts or, in a team's group, people waiting for a place). */
 export function memberCounts(db: Db, groupIds?: string[]): Map<string, number> {
   const rows = db
     .select({ id: groupMembers.groupId, n: count() })
@@ -122,7 +122,7 @@ export function memberCounts(db: Db, groupIds?: string[]): Map<string, number> {
     .where(and(
       eq(users.disabled, false),
       sql`(${groups.teamId} IS NULL OR (${users.role} <> 'guest' AND EXISTS (
-        SELECT 1 FROM team_members tm WHERE tm.team_id = ${groups.teamId} AND tm.user_id = ${users.id}
+        SELECT 1 FROM team_members tm WHERE tm.team_id = ${groups.teamId} AND tm.user_id = ${users.id} AND tm.waiting_id IS NULL
       )))`,
       groupIds ? inArray(groupMembers.groupId, groupIds.length ? groupIds : [""]) : undefined,
     ))

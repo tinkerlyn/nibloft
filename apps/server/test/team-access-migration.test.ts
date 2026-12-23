@@ -210,3 +210,42 @@ it("upgrades 0078 without changing instance group access and drops team assignme
     expect(sqlite.pragma("foreign_key_check")).toEqual([]);
   });
 });
+
+it("keeps every member and grant of 0085 without a limit, whatever a policy already holds", () => {
+  withMigrationPrefix("0085_storage_allocations", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash, role, disabled) VALUES
+        ('member', 'Member', 'member@example.test', 'unused', 'member', 0),
+        ('away', 'Away', 'away@example.test', 'unused', 'member', 1),
+        ('guest', 'Guest', 'guest@example.test', 'unused', 'guest', 0);
+      INSERT INTO teams (id, name) VALUES ('team', 'Team');
+      INSERT INTO policies (scope_key, team_id, revision, limits, features) VALUES ('team:team', 'team', 1, '{"historyDays":30}', '{}');
+      INSERT INTO team_members (team_id, user_id, role) VALUES ('team', 'member', 'owner'), ('team', 'away', 'member');
+      INSERT INTO workspaces (id, name, kind) VALUES ('legacy', 'Legacy', 'shared'), ('new', 'New', 'shared');
+      INSERT INTO workspace_ownership (workspace_id, team_id, team_grants_only) VALUES ('legacy', 'team', 0), ('new', 'team', 1);
+      INSERT INTO workspace_members (workspace_id, user_id, role) VALUES
+        ('legacy', 'member', 'owner'), ('legacy', 'away', 'viewer'), ('legacy', 'guest', 'viewer'),
+        ('new', 'member', 'owner'), ('new', 'away', 'viewer'), ('new', 'guest', 'viewer');
+      INSERT INTO pages (id, workspace_id) VALUES ('old-page', 'legacy'), ('new-page', 'new');
+      INSERT INTO page_permissions (page_id, user_id, role) VALUES
+        ('old-page', 'guest', 'full'), ('new-page', 'guest', 'full'), ('new-page', 'member', 'full'), ('new-page', 'away', 'editor');
+      INSERT INTO groups (id, name, team_id) VALUES ('ours', 'Ours', 'team'), ('company', 'Company', NULL);
+      INSERT INTO group_members (group_id, user_id) VALUES ('ours', 'member'), ('company', 'member'), ('company', 'guest');
+      INSERT INTO workspace_group_members (workspace_id, group_id, role) VALUES
+        ('legacy', 'ours', 'viewer'), ('legacy', 'company', 'viewer'), ('new', 'ours', 'editor'), ('new', 'company', 'viewer');
+      INSERT INTO page_group_permissions (page_id, group_id, role) VALUES ('new-page', 'ours', 'viewer'), ('old-page', 'company', 'viewer');
+    `);
+    const grants = () => ({
+      spaces: sqlite.prepare("SELECT * FROM effective_workspace_members ORDER BY workspace_id, user_id, role").all(),
+      pages: sqlite.prepare("SELECT * FROM effective_page_permissions ORDER BY page_id, user_id, role, local_only").all(),
+    });
+    const before = grants();
+    expect(before.spaces).toHaveLength(8);
+    upgrade();
+    expect(grants()).toEqual(before);
+    expect(sqlite.prepare("SELECT * FROM team_places").all()).toEqual([{ team_id: "team", member_limit: null, active_members: 1 }]);
+    sqlite.exec("UPDATE users SET disabled = 0 WHERE id = 'away'");
+    expect(sqlite.prepare("SELECT active_members FROM team_places").pluck().get()).toBe(2);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});
