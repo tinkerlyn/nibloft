@@ -1855,8 +1855,9 @@ export class MoveTracker {
 
   /**
    * Repairs against `server`, the server's known state, in transactions in `DOCUMENT_REPAIR_ORIGIN`, each within a
-   * journal row (`MAX_REPAIR_BYTES`). `settle: false` keeps this replica's copies of text the server deleted meanwhile:
-   * for a caller that could not send such a copy back should the server lose what replaced it. Returns whether it wrote
+   * journal row (`MAX_REPAIR_BYTES`). `settle: false` decides the same, with the copies that stay for good noted
+   * (`unseenCopies`, `keptCopies`), and deletes none of this replica's copies of text the server deleted meanwhile: for a
+   * caller that could not send such a copy back should the server lose what replaced it. Returns whether it wrote
    * anything.
    */
   repair(server: Y.Snapshot, { settle = true }: { settle?: boolean } = {}): boolean {
