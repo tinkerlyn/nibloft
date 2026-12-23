@@ -492,6 +492,16 @@ describe("a page out of view with nothing unsent but text the server lost", () =
     expect(await scanFiles(d.replica, d.root, [LOST])).toEqual([]);
   });
 
+  it("is not listed for another page that is held", async () => {
+    const d = await rowsDevice(["r1", "r2"]);
+    await giveBack(d, "r1");
+    await giveBack(d, "r2");
+    await d.remove("r2");
+    await d.replica.write((tx) => markReset(tx, "grants_changed"));
+    expect(await d.sidebarRecovery()).toEqual(["r2"]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+  });
+
   // The sentence says that the iPad has text and tries to send it back, so it must hold for every page listed.
   it("is not listed when what the server lost is only a deletion", async () => {
     const d = await rowsDevice(["r1", "r2"]);
