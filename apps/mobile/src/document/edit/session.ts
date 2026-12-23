@@ -1048,7 +1048,9 @@ export class DocumentSession {
     this.updateIncomplete();
     // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
     if (server && this.known) this.known = lost && !this.torn ? server : union(this.known, server);
-    this.repairMoves(epoch, edited, sender);
+    // Not while the server's own state waits for text this page has not got either (`document_dependencies_missing`): it can
+    // hold the deletion of a move and not the insertion, and this iPad's copy of the text is then the only one that shows.
+    this.repairMoves(epoch, edited, sender && server && Y.snapshotContainsUpdate(server, update) ? server : undefined);
     if (lost && server && !this.torn) await this.restoreLost(epoch, edited, server, snapshot.stateVector);
     return true;
   }
@@ -1092,18 +1094,19 @@ export class DocumentSession {
    * Repairs this iPad's moves against what the server is known to hold, in one transaction the journal records like
    * any other change (`released`): what another replica saved into a part this iPad moved is copied after the moved
    * text, own typing a browser moved away follows the browser's copy, and an own copy of text the server deleted
-   * meanwhile goes. A read-only or incomplete build repairs nothing, but for the sender's read of a page not read yet: its
-   * round plans on the repair. Without it, typing a browser moved would become recovery text and show on the page too
-   * after the page's own read, and a row with a move would leave without `strict` at the first refusal.
+   * meanwhile goes. A read-only build repairs nothing, and an incomplete one only for a read of the sender's (`read`): what
+   * leaves next is planned on the repair. Without it, typing a browser moved would become recovery text and show on the
+   * page too after the page's own read, and a row with a move would leave without `strict` at the first refusal. It repairs
+   * against that read alone: while a move may be torn, `known` holds the deletion the server lacks, and this iPad's copy of
+   * that text can be the only one that shows. A page that opened incomplete has no `known`, also once it takes edits.
    */
-  private repairMoves(epoch: number, edited: Target, sender = false) {
+  private repairMoves(epoch: number, edited: Target, read?: Y.Snapshot) {
     const { tracker, known, context } = this;
-    if (!tracker || !known || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
-    const first = sender && this.unread && !this.torn && !pending(context.doc);
     const readOnly = this.readOnlyReason();
-    if (readOnly !== null && !(first && readOnly === "incomplete")) return;
+    const server = readOnly === null ? (known ?? read) : readOnly === "incomplete" ? read : undefined;
+    if (!tracker || !server || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
     try {
-      tracker.repair(known);
+      tracker.repair(server);
     } catch {
       // Nothing is lost by a repair that did not run: the next read or build tries again.
     }
@@ -1122,12 +1125,11 @@ export class DocumentSession {
     await this.loading?.catch(() => undefined);
     const { tracker, known, edited } = this;
     const epoch = this.epoch;
-    if (!tracker || !known || !edited || this.closed || this.value.status !== "open") return;
-    // A page that takes no edits because rows are set aside, not read yet or with a move that may be torn, takes the read
-    // after a refusal: typed before that, and refused, its text becomes recovery text as on any other page.
-    const waits = !!options.full && (this.torn || this.unread);
+    if (!tracker || !edited || this.closed || this.value.status !== "open") return;
+    // A page that is incomplete takes the read after a refusal: typed before that, and refused, its text becomes recovery
+    // text as on any other page.
     const readOnly = this.readOnlyReason();
-    if (readOnly !== null && !(waits && readOnly === "incomplete")) return;
+    if (readOnly !== null && !(options.full && readOnly === "incomplete")) return;
     const sender = this.registry.options.drafts.sender;
     if (!options.full) {
       if (!(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
@@ -1138,6 +1140,8 @@ export class DocumentSession {
     const vector = this.context && Y.encodeStateVector(this.context.doc);
     const snapshot = await read(edited.generation, !options.full && vector && vector.length <= VECTOR_LIMIT ? vector : undefined);
     if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, true))) return undefined;
+    // A reply older than the page's own can leave half of a move: the next pull reads again, not only the next acknowledged send.
+    if (this.torn) this.verify = true;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
     return snapshot;

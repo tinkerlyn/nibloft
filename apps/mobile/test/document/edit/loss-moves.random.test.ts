@@ -29,6 +29,11 @@ import { author, paragraphs, world, type TestPane } from "./session-fixture";
  * its reads fail or a reply is still on its way. That adds to the steps of a seed and draws from numbers of its own, so
  * without it every seed stays as it was. It is for comparing two versions (`loss-compare.mjs`): many of its seeds fail,
  * since a word also counts as lost whose move went into a paragraph the browser deleted.
+ *
+ * With NIBLOFT_LOSS_WAITS=1, alone or with the other, a change now and then reaches the server before the paragraph it was
+ * made in: a word typed there, or one moved there, whose deletion is there at once. It waits on the server, which refuses
+ * every send of the iPad's until then, and on a page that reads it. The paragraph comes a few steps later, after the loss,
+ * or at the end. This too has numbers of its own and is for comparing.
  */
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -57,6 +62,7 @@ async function run(seed: number): Promise<MovesLine> {
   const w = await world(cleanup, undefined, { clientIds: id, strict });
   const { server, time } = w;
   const reads = env.NIBLOFT_LOSS_READS === "1" ? random(seed + 9_000_011) : undefined;
+  const waits = env.NIBLOFT_LOSS_WAITS === "1" ? random(seed + 11_000_027) : undefined;
   // Every request the server took, and the rows it took under a new ID that changed nothing.
   let requests = 0;
   let idle = 0;
@@ -95,6 +101,8 @@ async function run(seed: number): Promise<MovesLine> {
     const copy = moved.get(value);
     return !!copy && (deleted.get(value)?.get(copy.client) ?? 0) <= copy.clock;
   };
+  /** The paragraphs that changes on the server wait for (`tooEarly`). */
+  const late: Uint8Array[] = [];
   const states: Uint8Array[] = [server.snapshot("p").update];
   const everything = new Y.Doc();
   cleanup.push(async () => everything.destroy());
@@ -137,6 +145,13 @@ async function run(seed: number): Promise<MovesLine> {
     const last = block.get(block.length - 1) as Y.XmlText;
     last.insert(last.length, value);
   };
+  const cutWord = (doc: Y.Doc, index: number, at: number, length: number) => {
+    let offset = at;
+    for (const node of (doc.getXmlFragment(DOCUMENT_FIELD).get(index) as Y.XmlElement).toArray() as Y.XmlText[]) {
+      if (offset < node.length) return node.delete(offset, length);
+      offset -= node.length;
+    }
+  };
   /** The browser deletes a paragraph, with what it shows of it: often the one the person typed into. */
   function removeParagraph() {
     web.receive(server.snapshot("p").update);
@@ -150,6 +165,34 @@ async function run(seed: number): Promise<MovesLine> {
     states.push(server.snapshot("p").update);
     Y.applyUpdate(everything, Y.encodeStateAsUpdate(web.doc));
   }
+  /** A change arrives before the paragraph it was made in: a word typed or moved there. */
+  function tooEarly() {
+    const tab = browser();
+    const lines = paragraphs(tab.doc);
+    late.push(tab.append(word("w")));
+    const vector = Y.encodeStateVector(tab.doc);
+    const left = words(lines).filter((value) => !moved.has(value));
+    const value = left.length && waits!.chance(0.6) ? waits!.pick(left) : undefined;
+    const more = value ?? word("w");
+    tab.doc.transact(() => {
+      if (value) {
+        const index = lines.findIndex((line) => line.includes(value));
+        cutWord(tab.doc, index, plain(lines[index]!).indexOf(value), value.length);
+        moved.set(value, Y.createID(tab.doc.clientID, Y.getState(tab.doc.store, tab.doc.clientID)));
+      }
+      append(tab.doc, lines.length, ` ${more}`);
+    });
+    server.web("p", Y.encodeStateAsUpdate(tab.doc, vector));
+    steps.push(`browser ${value ? "moves" : "types"} ${more} into a paragraph the server has not got`);
+    states.push(server.snapshot("p").update);
+    Y.applyUpdate(everything, Y.encodeStateAsUpdate(tab.doc));
+  }
+  function arrives() {
+    if (!late.length) return;
+    for (const update of late.splice(0)) server.web("p", update);
+    steps.push("the paragraphs arrive");
+    states.push(server.snapshot("p").update);
+  }
   function browse(kinds: readonly string[]) {
     web.receive(server.snapshot("p").update);
     const kind = rng.pick(kinds);
@@ -158,7 +201,7 @@ async function run(seed: number): Promise<MovesLine> {
       const value = word("w");
       server.web("p", web.append(value));
       steps.push(`browser paragraph ${value}`);
-    } else if (kind === "word") {
+    } else if (kind === "word" && lines.length) {
       const [value, index] = [word("w"), rng.below(lines.length)];
       change((doc) => append(doc, index, ` ${value}`));
       steps.push(`browser word ${value} at ${index}`);
@@ -171,13 +214,7 @@ async function run(seed: number): Promise<MovesLine> {
       const to = rng.chance(0.7) ? lines.length - 1 : rng.below(lines.length);
       if (to === index) return;
       moved.set(value, undefined);
-      const cut = (doc: Y.Doc) => {
-        let offset = at;
-        for (const node of (doc.getXmlFragment(DOCUMENT_FIELD).get(index) as Y.XmlElement).toArray() as Y.XmlText[]) {
-          if (offset < node.length) return node.delete(offset, value.length);
-          offset -= node.length;
-        }
-      };
+      const cut = (doc: Y.Doc) => cutWord(doc, index, at, value.length);
       const bold = rng.chance(0.2);
       const paste = (doc: Y.Doc) => {
         moved.set(value, Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
@@ -270,6 +307,8 @@ async function run(seed: number): Promise<MovesLine> {
     w.fault.send = undefined;
     pane ??= d.open();
     await d.settle();
+    // The person taps Retry: three refusals for missing text stop the page's sends.
+    if (waits) await d.drafts.sender.retry("p");
     const before = words(text());
     for (let i = 0; i < 7; i++) {
       await send();
@@ -301,6 +340,8 @@ async function run(seed: number): Promise<MovesLine> {
         steps.push(`send, ${reply}`);
       }
       if (reads?.chance(0.25)) removeParagraph();
+      if (waits?.chance(0.35)) tooEarly();
+      if (waits?.chance(0.2)) arrives();
     }
     if (rng.chance(0.6)) await pull();
     if (reads?.chance(0.5)) await leaveTyping();
@@ -309,6 +350,7 @@ async function run(seed: number): Promise<MovesLine> {
     server.restore("p", rng.chance(0.7) ? states[Math.max(0, from)]! : rng.pick(states));
     server.receipts.clear();
     web = browser();
+    if (waits?.chance(0.3)) arrives();
     if (rng.chance(0.85)) await d.download().then(() => d.settle());
     steps.push(`-- lost, ${blind ? "unseen" : "seen"}`);
     if (rng.chance(0.75)) {

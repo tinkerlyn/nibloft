@@ -1,0 +1,415 @@
+import { randomBytes } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
+import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { page as frame } from "../../downloads/fixtures";
+import { author, paragraphs, type TestPane } from "./session-fixture";
+import { closed, EDITABLE, failing, halfMove, INCOMPLETE, joinSecond, opened, start, textAt, type Browser, type Page } from "./waiting-fixture";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
+/**
+ * A page that takes no edits because something of the server's waits (the README, "Set-aside rows"): the sender's read
+ * comes with the repair of the iPad's moves, whatever waits. Without either, a strict refusal ends with the row sent
+ * plain: refused typing is lost, or a browser's words in a line the person joined are. Before the page's first read:
+ * `first-read.test.ts`.
+ */
+vi.mock("expo-crypto", () => ({
+  getRandomValues: (bytes: Uint8Array) => {
+    bytes.set(randomBytes(bytes.length));
+    return bytes;
+  },
+}));
+const cleanup: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const stop of cleanup.splice(0).reverse()) await stop();
+});
+
+const lineOf = (doc: Y.Doc, start: string) =>
+  textAt(
+    doc,
+    paragraphs(doc).findIndex((line) => line.startsWith(start)),
+  );
+/** A browser types behind the line that starts with `start`. */
+const typeBehind = (page: Page, one: Browser, start: string, more: string) =>
+  page.change(one, (doc) => {
+    const line = lineOf(doc, start);
+    line.insert(line.length, more);
+  });
+/** A browser joins "second" to "alpha", or deletes "alpha". */
+const joinLines = (doc: Y.Doc) => {
+  textAt(doc, 0).insert("alpha".length, " second");
+  doc.getXmlFragment(DOCUMENT_FIELD).delete(1, 1);
+};
+const deleteAlpha = (doc: Y.Doc) => doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf("alpha"), 1);
+
+/** A paragraph "late" that a tab has not saved, and a word typed behind it, which can be saved before it and then waits. */
+function lateWord(page: Page) {
+  const one = author();
+  cleanup.push(async () => one.destroy());
+  const late = one.append("late");
+  const word = one.extend(0, " word");
+  return { arrives: () => page.server.web("p", late), word: () => page.server.web("p", word) };
+}
+
+/** Passes each request to `around` with its number, and runs the sender once. */
+async function sendThrough({ d, fault }: Page, around: (request: number, send: () => Promise<unknown>) => Promise<unknown>) {
+  const { wire } = d.sendContext;
+  const { send } = wire;
+  let requests = 0;
+  wire.send = (...args) => around(++requests, () => send(...args)) as ReturnType<typeof send>;
+  fault.send = undefined;
+  d.drafts.sender.resume();
+  await d.send();
+  wire.send = send;
+  return requests;
+}
+async function failed({ fault }: Page, send: () => Promise<unknown>) {
+  fault.send = failing;
+  try {
+    return await send();
+  } finally {
+    fault.send = undefined;
+  }
+}
+async function settled({ d, state, text }: Page, pane: TestPane) {
+  expect(state()).toEqual(EDITABLE);
+  expect(pane.text()).toEqual(text());
+  expect(await d.rows()).toEqual([]);
+}
+
+describe("typing a strict server refuses while a change of the server's has no place on the page", () => {
+  it.each([false, true])("is recovery text (the change has its place by then: %s)", async (placed) => {
+    const page = await start(cleanup);
+    const { fault, d, pull, browser, change, sends, rounds, state, text } = page;
+    await d.download();
+    const pane = await opened(d);
+    fault.send = failing;
+    expect(pane.type(" mine", 0).status).toBe("applied");
+    await d.settle();
+    change(browser(), deleteAlpha);
+    const { arrives, word } = lateWord(page);
+    word();
+    await pull();
+    expect(state()).toEqual(INCOMPLETE);
+    if (placed) {
+      arrives();
+      await pull();
+      expect(state()).toEqual(EDITABLE);
+    }
+    await sends();
+    if (!placed) arrives();
+    await rounds();
+    expect(text().sort()).toEqual(["late word", "second"]);
+    await settled(page, pane);
+    expect(await d.recovered()).toBe(" mine");
+  });
+});
+
+/**
+ * `edit` is unsent and a strict send is refused, while half of a browser's move is back on the server (`torn`) or not,
+ * on a page that has been read (`read`) or not yet. The rest of the move comes back, and the page reads it, while the
+ * sends are not over (`restIsRead`).
+ */
+describe.each([
+  ["before the page's first read", false],
+  ["on a page that has been read", true],
+])("a strict refusal while a move may be torn, %s", (_, read) => {
+  async function refused(torn: boolean, edit: (pane: TestPane) => { status: string }) {
+    const page = await start(cleanup);
+    const { server, time, d, pull, returns, reads, rounds, text } = page;
+    const { pane: first, bravo, mover } = await halfMove(page);
+    let pane = first;
+    expect(edit(pane).status).toBe("applied");
+    await d.settle();
+    if (torn) server.web("p", bravo);
+    if (read) await pull();
+    else {
+      await closed(d, pane);
+      reads(false);
+      pane = await opened(d);
+      await d.download();
+      await d.settle();
+    }
+    expect(page.state()).toEqual(read && !torn ? EDITABLE : INCOMPLETE);
+    const restIsRead = async () => {
+      reads(true);
+      returns(mover);
+      for (let i = 0; i < 3; i++) await time.advance(PROBE_INTERVAL);
+    };
+    return {
+      ...page,
+      restIsRead,
+      async end() {
+        await restIsRead();
+        await rounds();
+        await settled(page, pane);
+        expect(text()).toContain("unsaved bravo");
+      },
+    };
+  }
+
+  // The person joined "second" to "alpha". A browser typed " theirs" behind "second", and " later" as the second request
+  // leaves; the third finds the rest of the move back.
+  it.each([true, false])("keeps a browser's words in a line the person joined (torn: %s)", async (torn) => {
+    const page = await refused(torn, joinSecond);
+    const web = page.browser();
+    typeBehind(page, web, "second", " theirs");
+    await sendThrough(page, async (request, send) => {
+      if (request === 2) typeBehind(page, web, "second", " later");
+      if (request === 3) await page.restIsRead();
+      return send();
+    });
+    await page.end();
+    expect(await page.d.recovered()).toBeUndefined();
+    expect(page.text()[0]).toBe("alphasecond theirs later");
+  });
+
+  // The person typed " mine" into "second", and a browser joined that line to "alpha". The second request fails, and then
+  // the page reads the rest of the move.
+  it.each([true, false])("shows typing a browser moved on the page alone (torn: %s)", async (torn) => {
+    const page = await refused(torn, (pane) => pane.type(" mine", 1));
+    page.change(page.browser(), joinLines);
+    await sendThrough(page, async (request, send) => {
+      if (request !== 2) return send();
+      try {
+        return await failed(page, send);
+      } finally {
+        await page.restIsRead();
+      }
+    });
+    await page.end();
+    expect(page.text()[0]).toBe("alpha second mine");
+    expect(await page.d.recovered()).toBeUndefined();
+  });
+});
+
+describe("the repair for the sender's read", () => {
+  // The page takes edits until then; its own reads fail.
+  it.each([true, false])("runs when the read before a send is the one that finds half of a move (strict sends: %s)", async (strict) => {
+    const page = await start(cleanup, strict);
+    const { server, d, browser, reads, returns, rounds, state, text } = page;
+    const { pane, bravo, mover } = await halfMove(page);
+    expect(joinSecond(pane).status).toBe("applied");
+    await d.settle();
+    server.web("p", bravo);
+    typeBehind(page, browser(), "second", " theirs");
+    reads(false);
+    await sendThrough(page, (_, send) => send());
+    expect(state()).toEqual(INCOMPLETE);
+    expect(text()).toEqual(["alphasecond theirs", "bravo"]);
+    reads(true);
+    returns(mover);
+    await rounds();
+    await settled(page, pane);
+    expect(text().filter(Boolean).sort()).toEqual(["alphasecond theirs", "unsaved bravo"]);
+  });
+
+  /**
+   * While a move may be torn, a browser moves "second" as well, which the person joined to "alpha" unsent. The page reads
+   * that, and the server loses it. What the server is known to have held says that "second" is deleted there; it shows it.
+   */
+  it("goes by what the server holds now, not by a deletion it lost: the person's copy of the text stays", async () => {
+    const page = await start(cleanup);
+    const { server, fault, d, pull, browser, change, reads, rounds, state, text } = page;
+    const { pane, bravo } = await halfMove(page);
+    expect(joinSecond(pane).status).toBe("applied");
+    await d.settle();
+    server.web("p", bravo);
+    await pull();
+    expect(state()).toEqual(INCOMPLETE);
+    server.web("p", browser().append("other"));
+    const kept = server.snapshot("p").update;
+    change(browser(), (doc) => {
+      lineOf(doc, "second").delete(0, "second".length);
+      lineOf(doc, "other").insert("other".length, " second");
+    });
+    await pull();
+    expect(pane.text()).toContain("other second");
+    reads(false);
+    server.restore("p", kept);
+    typeBehind(page, browser(), "second", " theirs");
+    reads(true);
+    fault.send = undefined;
+    d.drafts.sender.resume();
+    await d.send();
+    await rounds();
+    expect(text().sort()).toEqual(["alphasecond theirs", "bravo", "other"]);
+  });
+
+  /**
+   * The round after a refusal is due while its read fails, and a tab moves "second", which the person joined to "alpha",
+   * into a paragraph the server has not got. The server shows the text nowhere then and refuses every send.
+   */
+  it.each([true, false])("does not run while the server's own state waits: the person's copy stays (the paragraph arrives: %s)", async (arrives) => {
+    const page = await start(cleanup);
+    const { server, fault, d, pull, browser, change, reads, rounds, state, text } = page;
+    await d.download();
+    const pane = await opened(d);
+    fault.send = failing;
+    expect(joinSecond(pane).status).toBe("applied");
+    await d.settle();
+    typeBehind(page, browser(), "second", " theirs");
+    fault.senderSnapshot = failing;
+    reads(false);
+    await sendThrough(page, (_, send) => send());
+    const [mover, other] = [browser(), browser()];
+    const late = other.append("late");
+    mover.receive(late);
+    change(mover, (doc) => {
+      lineOf(doc, "second").delete(0, "second".length);
+      lineOf(doc, "late").insert("late".length, " second");
+    });
+    expect(text()).toEqual(["alpha", " theirs"]);
+    fault.senderSnapshot = undefined;
+    d.drafts.sender.resume();
+    await d.send();
+    expect(state()).toEqual(INCOMPLETE);
+    expect(pane.text()).toEqual(["alphasecond"]);
+    reads(true);
+    await pull();
+    if (arrives) server.web("p", late);
+    await rounds(12);
+    if (arrives) {
+      await settled(page, pane);
+      expect(text()).toEqual(["alpha theirs", "late second"]);
+      return;
+    }
+    expect(state()).toEqual({ status: "open", readOnly: "dependencies" });
+    expect(pane.text()).toEqual(["alphasecond"]);
+    expect(await d.rows()).toHaveLength(1);
+  });
+
+  // Nothing the page writes leaves any more: what a repair copies would show on this iPad alone.
+  it("does not run on a page that becomes view-only while the read is under way", async () => {
+    const page = await start(cleanup);
+    const { fault, d, browser, reads, holdReplies, state } = page;
+    await d.download();
+    const pane = await opened(d);
+    fault.send = failing;
+    expect(joinSecond(pane).status).toBe("applied");
+    await d.settle();
+    typeBehind(page, browser(), "second", " theirs");
+    reads(false);
+    const arrive = holdReplies("sender");
+    d.drafts.sender.resume();
+    const sent = d.send();
+    await page.time.quiet();
+    await d.publish({ frames: [{ ...frame("p"), role: "viewer" } as ReturnType<typeof frame>] });
+    await page.time.quiet();
+    expect(state()).toEqual({ status: "open", readOnly: "not-writable" });
+    const rows = await d.rows();
+    arrive();
+    await sent;
+    await page.time.quiet();
+    expect(pane.text()).toEqual(["alphasecond"]);
+    expect(await d.rows()).toEqual(rows);
+  });
+});
+
+/** The page read a word that waits for its paragraph, and the server lost the word again: it waits on the page alone. */
+describe("a strict refusal while a change the server lost waits on the page", () => {
+  async function refused(edit: (pane: TestPane) => { status: string }) {
+    const page = await start(cleanup);
+    const { server, fault, d, pull, state } = page;
+    await d.download();
+    const pane = await opened(d);
+    fault.send = failing;
+    expect(edit(pane).status).toBe("applied");
+    await d.settle();
+    const before = server.snapshot("p").update;
+    lateWord(page).word();
+    await pull();
+    expect(state()).toEqual(INCOMPLETE);
+    server.restore("p", before);
+    return { ...page, pane };
+  }
+  async function end(page: Awaited<ReturnType<typeof refused>>) {
+    page.reads(true);
+    await page.rounds();
+    expect(page.state()).toEqual(INCOMPLETE);
+    await closed(page.d, page.pane);
+    const pane = await opened(page.d);
+    await page.rounds(3);
+    await settled(page, pane);
+    expect(await page.d.recovered()).toBeUndefined();
+  }
+
+  it.each([false, true])("shows typing a browser moved on the page alone (the second request fails: %s)", async (fails) => {
+    const page = await refused((pane) => pane.type(" mine", 1));
+    page.change(page.browser(), joinLines);
+    page.reads(false);
+    await sendThrough(page, (request, send) => (request === 2 && fails ? failed(page, send) : send()));
+    await end(page);
+    expect(page.text()).toEqual(["alpha second mine"]);
+  });
+
+  it.each([false, true])("keeps a browser's words in a line the person joined (the second request fails: %s)", async (fails) => {
+    const page = await refused(joinSecond);
+    const web = page.browser();
+    typeBehind(page, web, "second", " theirs");
+    page.reads(false);
+    await sendThrough(page, (request, send) => {
+      if (request === 2) typeBehind(page, web, "second", " later");
+      return request === 2 && fails ? failed(page, send) : send();
+    });
+    await end(page);
+    expect(page.text()).toEqual(["alphasecond theirs later"]);
+  });
+});
+
+/** The downloaded body itself holds a word that waits for its paragraph. */
+describe("a page opened with something of the server's waiting", () => {
+  async function open(strict: boolean, unsent?: (pane: TestPane) => { status: string }) {
+    const page = await start(cleanup, strict);
+    const { fault, d, pull, state } = page;
+    fault.send = failing;
+    await d.download();
+    let pane = await opened(d);
+    if (unsent) expect(unsent(pane).status).toBe("applied");
+    await d.settle();
+    await closed(d, pane);
+    const { arrives, word } = lateWord(page);
+    word();
+    await d.download();
+    pane = await opened(d);
+    await pull();
+    expect(state()).toEqual(INCOMPLETE);
+    return { ...page, pane, arrives };
+  }
+  const typeMine = (pane: TestPane) => pane.type(" mine", pane.text().indexOf("alpha"));
+
+  it.each(["before", "after"])("makes typing a strict server refuses recovery text (typed %s the word has its place)", async (typed) => {
+    const page = await open(true, typed === "before" ? typeMine : undefined);
+    const { d, pull, browser, change, sends, rounds, text, pane, arrives } = page;
+    if (typed === "after") {
+      arrives();
+      await pull();
+      expect(typeMine(pane).status).toBe("applied");
+      await d.settle();
+    }
+    change(browser(), deleteAlpha);
+    if (typed === "before") arrives();
+    await sends();
+    await rounds();
+    await settled(page, pane);
+    expect(text().sort()).toEqual(["late word", "second"]);
+    expect(await d.recovered()).toBe(" mine");
+  });
+
+  it.each([true, false])("keeps a browser's words in a line the person joined once the word has its place (strict sends: %s)", async (strict) => {
+    const page = await open(strict);
+    const { d, pull, browser, sends, rounds, text, pane, arrives } = page;
+    arrives();
+    await pull();
+    const { blocks } = pane.view!;
+    expect(pane.edit({ type: "joinBackward", at: { block: blocks[pane.text().indexOf("second")]!.ref, offset: 0 } }).status).toBe("applied");
+    await d.settle();
+    typeBehind(page, browser(), "second", " theirs");
+    await sends();
+    await rounds();
+    await settled(page, pane);
+    expect(text().join("|")).toContain("second theirs");
+  });
+});
