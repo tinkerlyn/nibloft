@@ -582,23 +582,27 @@ describe("a copy whose text the server may show nowhere stays", () => {
     expect(finish({ server, web, device })).toEqual([`Alpha${sentence}`, `Omega${sentence}`]);
   });
 
-  test("half of an emoji is never left behind: a pair of code units is decided as one", () => {
-    // The two emoji share their second code unit, and the text shown is eight code units long with it.
+  test("half of an emoji is never left behind, and does not count as a character of a stretch", () => {
+    // The two emoji share their second code unit.
     const [party, other] = ["\u{1F389}", "\u{1F789}"];
     expect([party[1], party[0]]).toEqual([other[1], "\uD83C"]);
-    const { server, web, device } = scene({
-      source: `${party}Tomatoe`,
-      removed: "the iPad",
-      browser: (doc) => {
-        typeAt(doc, 3, 5, ` ${other}Tomatoe and bread and butter`);
-        join(doc, 1, 2);
-      },
-    });
-    pull(device, server);
-    send(device.doc, server);
-    send(server, web);
-    const [first] = agree(server, web, device.doc)!;
-    expect(first).toBe(`Alpha${party}`);
+    const left = (word: string) => {
+      const { server, web, device } = scene({
+        source: `${party}${word}`,
+        removed: "the iPad",
+        browser: (doc) => {
+          typeAt(doc, 3, 5, ` ${other}${word} and bread and butter`);
+          join(doc, 1, 2);
+        },
+      });
+      pull(device, server);
+      send(device.doc, server);
+      send(server, web);
+      return agree(server, web, device.doc)![0];
+    };
+    // Seven characters and half an emoji are not eight.
+    expect(left("Tomatoe")).toBe(`Alpha${party}Tomatoe`);
+    expect(left("Tomatoes")).toBe(`Alpha${party}`);
   });
 });
 

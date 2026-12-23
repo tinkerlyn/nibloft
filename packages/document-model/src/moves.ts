@@ -321,7 +321,13 @@ class Work {
   }
 }
 
-/** The longest common stretch of `a[a0, a1)` and `b[b0, b1)`, by dynamic programming over one row. */
+const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
+const isLowSurrogate = (code: number) => code >= 0xdc00 && code <= 0xdfff;
+
+/**
+ * The longest common stretch of `a[a0, a1)` and `b[b0, b1)`, by dynamic programming over one row. It begins and ends with
+ * a whole character: an emoji is two units, and two emoji often share one of them, which says nothing of the other.
+ */
 function longestCommon(a: string, a0: number, a1: number, b: string, b0: number, b1: number): { a: number; b: number; len: number } {
   let best = { a: a0, b: b0, len: 0 };
   const width = b1 - b0;
@@ -330,9 +336,13 @@ function longestCommon(a: string, a0: number, a1: number, b: string, b0: number,
   let row = new Uint32Array(width + 1);
   for (let i = a0; i < a1; i++) {
     const code = a.charCodeAt(i);
+    const high = isHighSurrogate(code);
+    // What a stretch that starts here counts for: nothing on the second half of an emoji.
+    const first = isLowSurrogate(code) ? 0 : 1;
     for (let j = 1; j <= width; j++) {
-      row[j] = code === b.charCodeAt(b0 + j - 1) ? previous[j - 1]! + 1 : 0;
-      if (row[j]! > best.len) best = { a: i + 1 - row[j]!, b: b0 + j - row[j]!, len: row[j]! };
+      const before = previous[j - 1]!;
+      row[j] = code === b.charCodeAt(b0 + j - 1) ? (before ? before + 1 : first) : 0;
+      if (row[j]! > best.len && !high) best = { a: i + 1 - row[j]!, b: b0 + j - row[j]!, len: row[j]! };
     }
     [previous, row] = [row, previous];
     row.fill(0);
@@ -359,6 +369,9 @@ function commonStretches(a: string, b: string, min: number, work: Work): { a: nu
   return found;
 }
 
+/** For each unit of a text the whole character it is of: half of an emoji is like no half of another. */
+const byCharacter = (text: string) => Array.from(text).flatMap((character) => (character.length > 1 ? [character, character] : character));
+
 /**
  * The units two segments share in order when little else lies between them (typing inside a copy, typing a step
  * undid along with the move): the offsets of each shared unit in `a` and in `b`, or undefined when they share fewer
@@ -366,17 +379,18 @@ function commonStretches(a: string, b: string, min: number, work: Work): { a: nu
  */
 function nearMatch(a: string, b: string): { as: number[]; bs: number[] } | undefined {
   if (a.length < 2 || b.length < 2 || a.length * b.length > MAX_NEAR) return undefined;
+  const [left, right] = [byCharacter(a), byCharacter(b)];
   const width = b.length + 1;
   const table = new Uint16Array((a.length + 1) * width);
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
-      table[i * width + j] = a[i] === b[j] ? table[(i + 1) * width + j + 1]! + 1 : Math.max(table[(i + 1) * width + j]!, table[i * width + j + 1]!);
+      table[i * width + j] = left[i] === right[j] ? table[(i + 1) * width + j + 1]! + 1 : Math.max(table[(i + 1) * width + j]!, table[i * width + j + 1]!);
     }
   }
   const as: number[] = [];
   const bs: number[] = [];
   for (let i = 0, j = 0; i < a.length && j < b.length; ) {
-    if (a[i] === b[j]) {
+    if (left[i] === right[j]) {
       as.push(i++);
       bs.push(j++);
     } else if (table[(i + 1) * width + j]! >= table[i * width + j + 1]!) i++;
@@ -419,8 +433,11 @@ function absentCharacters(...sides: (readonly Run[])[]): [string, string] | unde
   return one === undefined || other === undefined ? undefined : [one, other];
 }
 
-/** A run's key with the units a match took replaced by `mask`, which matches nothing on the other side (`absentCharacters`). */
-const masked = (run: Run, mask: string) => (run.taken ? Array.from(run.key, (character, k) => (run.used[k] ? mask : character)).join("") : run.key);
+/**
+ * A run's key with the units a match took replaced by `mask`, which matches nothing on the other side (`absentCharacters`):
+ * unit by unit, as `used` counts them and matches name them, and not by the character, of which an emoji is one.
+ */
+const masked = (run: Run, mask: string) => (run.taken ? run.key.split("").map((unit, k) => (run.used[k] ? mask : unit)).join("") : run.key);
 
 /**
  * Searches each whole needle run in the hay runs, and calls `accept` with the first place it lies free; `accept`
@@ -673,9 +690,10 @@ function stretchHashes(text: string, size: number): Int32Array {
 }
 
 /**
- * The stretches of at least `least` characters two texts share, each as long as it goes, found through an index of the
- * second one's: the time grows with the texts, not with their product, unless a stretch repeats in both. Stops when the
- * work is spent (a character of a stretch found costs one), with what it found.
+ * The stretches of at least `least` characters two texts share, each as long as it goes but for half of an emoji at an
+ * end (`longestCommon`), found through an index of the second one's: the time grows with the texts, not with their
+ * product, unless a stretch repeats in both. Stops when the work is spent (a character of a stretch found costs one),
+ * with what it found.
  */
 function sharedStretches(a: string, b: string, least: number, work: Work): Shared[] {
   const found: Shared[] = [];
@@ -696,7 +714,9 @@ function sharedStretches(a: string, b: string, least: number, work: Work): Share
       let len = 0;
       while (at + len < a.length && a[at + len] === b[into + len]) len++;
       if (!work.spend(len)) return found;
-      if (len >= least) found.push({ a: at, b: into, len });
+      const start = isLowSurrogate(a.charCodeAt(at)) ? 1 : 0;
+      const end = isHighSurrogate(a.charCodeAt(at + len - 1)) ? len - 1 : len;
+      if (end - start >= least) found.push({ a: at + start, b: into + start, len: end - start });
     }
   }
   return found;
@@ -766,17 +786,6 @@ function seenUnits(deleted: readonly Run[], others: readonly Run[], shown: reado
   const seen = new Set<Unit>();
   for (const { from, at, len } of [...matches, ...[...found].filter(counts)])
     for (let k = 0; k < len; k++) seen.add(from.units[at + k]!);
-  return wholeCharacters(deleted, seen);
-}
-
-/** Without the halves of surrogate pairs whose other half was not seen: deleting one alone breaks the character. */
-function wholeCharacters(runs: readonly Run[], seen: Set<Unit>): Set<Unit> {
-  for (const { units, key } of runs)
-    for (let k = 1; k < units.length; k++) {
-      if (!isHighSurrogate(key.charCodeAt(k - 1)) || seen.has(units[k - 1]!) === seen.has(units[k]!)) continue;
-      seen.delete(units[k - 1]!);
-      seen.delete(units[k]!);
-    }
   return seen;
 }
 
@@ -2302,8 +2311,6 @@ function withinRow(rescues: readonly Rescue[]): { rescues: Rescue[]; oversized: 
   }
   return { rescues: fitting, oversized, deferred: false };
 }
-
-const isHighSurrogate = (code: number) => code >= 0xd800 && code <= 0xdbff;
 
 /** Lists units as deleted by a repair transaction, which they already are: its update shows what it copied. */
 function markCopied(transaction: Y.Transaction, id: Y.ID, len: number) {

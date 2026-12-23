@@ -393,16 +393,17 @@ still there. A mention or a hard break is never looked for, so its copy stays.
 A page can hold any character, U+FFFE and U+FFFF too. In the texts it compares,
 the tracker marks what is matched already, and the gap between two texts, with
 two characters that none of them holds, so no character of a page is taken for
-such a mark. Texts that leave fewer than two characters free are not compared,
-and it goes as without the tracker: a copy about to settle stays, what a peer
-typed into text this device moved is lost, and so is this device's unsent typing
-in text a peer moved (`moves.characters.test.ts`).
+such a mark. It marks by the UTF-16 code unit, as Yjs counts, so an emoji is two,
+and half of an emoji makes no match by itself (`moves.emoji.test.ts`). Texts
+that leave fewer than two characters free are not compared, and it goes as
+without the tracker: a copy about to settle stays, what a peer typed into text
+this device moved is lost, and so is this device's unsent typing in text a peer
+moved (`moves.characters.test.ts`).
 
-`moves.faults.test.ts` pins the faults that are open. After an emoji, what is
-matched already is marked one place too far along; typed text that equals the
+`moves.faults.test.ts` pins the faults that are open. Typed text that equals the
 character a node is compared by (U+E000 for the text node of every line) is taken
-for that node; and a line with a mention or a hard break, joined into the page's
-first one, is lost when a peer moves it into a line that is gone. Each can lose
+for that node, and a line with a mention or a hard break, joined into the page's
+first one, is lost when a peer moves it into a line that is gone. Both can lose
 text (the iPad's editor README, "Not yet supported").
 
 Each repair transaction stays within a journal row (96 KiB, estimated); text
