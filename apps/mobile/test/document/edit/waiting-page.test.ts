@@ -589,6 +589,138 @@ describe("a line the person joined, when the browser joined it to one the person
 });
 
 /**
+ * Unsent: the person joined "second" to "alpha" and typed " mine" into "third". One browser joined "second" to "alpha" as well,
+ * another deleted "third", so that a strict send is refused. The sender's read brings both while the page waits, and the iPad
+ * keeps its own copy beside the browser's (`settle: false`): "second" shows twice. `main` keeps it in the same way while a move
+ * may be torn; on the other two pages it shows the browser's copy only once it has read again.
+ */
+describe("a line the person and a browser both joined, on a page that waits", () => {
+  type Waits = "a move may be torn" | "a change has no place" | "the page opened with something waiting";
+  const WAITS: Waits[] = ["a move may be torn", "a change has no place", "the page opened with something waiting"];
+  /** Up to the end of the sender's round. `leaves`: the request after the read works, or fails. */
+  async function doubled(waits: Waits, leaves: boolean) {
+    const page = await start(cleanup);
+    const { server, fault, d, pull, browser, change, returns, state, text } = page;
+    server.web("p", browser().append("third"));
+    const late = lateWord(page);
+    let half: Awaited<ReturnType<typeof halfMove>> | undefined;
+    let pane: TestPane;
+    if (waits === "a move may be torn") {
+      half = await halfMove(page);
+      pane = half.pane;
+    } else {
+      if (waits === "the page opened with something waiting") late.word();
+      await d.download();
+      pane = await opened(d);
+      if (waits === "the page opened with something waiting") {
+        await pull();
+        late.arrives();
+        await pull();
+      }
+      fault.send = failing;
+    }
+    expect(state()).toEqual(EDITABLE);
+    const second = pane.view!.blocks[pane.text().indexOf("second")]!.ref;
+    expect(pane.edit({ type: "joinBackward", at: { block: second, offset: 0 } }).status).toBe("applied");
+    expect(pane.type(" mine", pane.text().indexOf("third")).status).toBe("applied");
+    await d.settle();
+    if (half) {
+      server.web("p", half.bravo);
+      await pull();
+    } else if (waits === "a change has no place") {
+      const clean = server.snapshot("p").update;
+      late.word();
+      await pull();
+      server.restore("p", clean);
+    }
+    const waiting = waits === "the page opened with something waiting" ? EDITABLE : INCOMPLETE;
+    expect(state()).toEqual(waiting);
+    change(browser(), (doc) => doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf("third"), 1));
+    change(browser(), (doc) => {
+      lineOf(doc, "alpha").insert("alpha".length, " second");
+      doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf("second"), 1);
+    });
+    expect(await sendThrough(page, (request, send) => (leaves || request === 1 ? send() : failed(page, send)))).toBe(2);
+    expect(state()).toEqual(waiting);
+    expect(times(pane.text())).toBe(2);
+    expect(times(text())).toBe(leaves ? 2 : 1);
+    /** What the page waits for arrives. */
+    const whole = () => {
+      if (half) return returns(half.mover);
+      late.arrives();
+      late.word();
+    };
+    return { ...page, pane, whole };
+  }
+  const times = (lines: string[]) => lines.join("|").split("second").length - 1;
+
+  it.each(["a move may be torn", "a change has no place"] as Waits[])("shows once again when the page is whole before the row leaves (%s)", async (waits) => {
+    const page = await doubled(waits, false);
+    page.fault.send = failing;
+    page.whole();
+    await page.pull();
+    await page.pull();
+    expect(times(page.pane.text())).toBe(1);
+    page.fault.send = undefined;
+    await page.rounds();
+    await settled(page, page.pane);
+    expect(times(page.text())).toBe(1);
+    expect(await page.d.recovered()).toBe(" mine");
+  });
+
+  // As on `main`, which shows it twice there as well, and without " mine" as recovery text on the last two pages.
+  it.each(WAITS)("is on the server twice, for good, when the row leaves while the page waits (%s)", async (waits) => {
+    const page = await doubled(waits, true);
+    page.whole();
+    await page.rounds();
+    await settled(page, page.pane);
+    expect(times(page.text())).toBe(2);
+    expect(await page.d.recovered()).toBe(" mine");
+  });
+
+  /** The page is closed, or the app killed, before a request works; then the page is whole and opened again. */
+  async function again(waits: Waits, how: "closed" | "killed") {
+    const page = await doubled(waits, false);
+    if (how === "killed") page.d.kill();
+    else await closed(page.d, page.pane);
+    page.whole();
+    const d = how === "killed" ? await page.launch() : page.d;
+    const pane = await opened(d);
+    for (let i = 0; i < 8; i++) {
+      await page.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      d.drafts.sender.resume();
+      await d.send();
+    }
+    expect(d.sessions.session("p")?.state).toEqual(EDITABLE);
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" mine");
+    expect(pane.text()).toEqual(page.text());
+    return times(page.text());
+  }
+  const AGAIN = WAITS.flatMap((waits) => (["closed", "killed"] as const).map((how) => [waits, how] as const));
+
+  // `main` has it only where a move may be torn, and on any page killed between the read and the repair.
+  it.fails.each(AGAIN)("FAULT: shows once when the page is opened again before the row leaves (%s; %s)", async (waits, how) => {
+    expect(await again(waits, how)).toBe(1);
+  });
+
+  it.each(AGAIN)("is on the server twice then, for everyone (%s; %s)", async (waits, how) => {
+    expect(await again(waits, how)).toBe(2);
+  });
+
+  it.each(WAITS)("is on the server once when access to the page ends before the row leaves (%s)", async (waits) => {
+    const { d, text } = await doubled(waits, false);
+    await d.publish({ frames: [] });
+    await d.settle();
+    expect(d.sessions.session("p")?.state).toEqual({ status: "ended" });
+    expect(await d.rows()).toEqual([]);
+    expect(await d.recovered()).toBe(" mine");
+    expect(times(text())).toBe(1);
+  });
+});
+
+/**
  * Unsent: the person joined "second" to "alpha". A browser typed " theirs" behind "second", which the page has read (`seen`) or
  * not. The sender's read is answered and on its way when something changes.
  */
