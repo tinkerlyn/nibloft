@@ -189,8 +189,8 @@ it.each(LOCALES)("names text the server lost without showing it: no field, Copy 
   expect(h.input).toBeUndefined();
   expect([...h.buttons.keys()]).toEqual([h.t("documentReader.discardDraft")]);
   await act(async () => h.buttons.get(h.t!("documentReader.discardDraft"))?.());
-  // The sentence names that text, so the question does not say that it goes "too".
-  expect(h.alert.mock.lastCall?.[1]).toBe(h.t("documentReader.confirmDiscard"));
+  // Changes of the person's that typed nothing go too, and nothing above says that they are there.
+  expect(h.alert.mock.lastCall?.[1]).toBe(`${h.t("mobileDocumentEditor.confirmDiscard")} ${h.t("mobileDocumentEditor.confirmDiscardServer")}`);
   expect(h.store.discard).not.toHaveBeenCalled();
   const [cancel, confirm] = h.alert.mock.lastCall![2] as { style: string; onPress?: () => void }[];
   expect([cancel!.style, cancel!.onPress, confirm!.style]).toEqual(["cancel", undefined, "destructive"]);

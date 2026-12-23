@@ -46,15 +46,16 @@ function message(read: Read, t: ReturnType<typeof useAccountPresentation>["t"]) 
 
 /**
  * Discard's confirmation, which also names what it deletes that the text above does not show: typed text that may be
- * missing there, and text the server lost that this iPad gives back, as the editor's does. When the message above names
- * that text already (`onlyServerText`), the question is about it.
+ * missing there, and text the server lost that this iPad gives back, as the editor's does. When there is only that text
+ * to name (`onlyServerText`), the question is the editor's: changes of the person's that typed nothing (an image, a
+ * deletion) go with it, which nothing here shows, and nothing brings any of it back.
  */
 function discardMessage(read: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
   const { server, missing } = read;
   return [
-    t("documentReader.confirmDiscard"),
+    t(onlyServerText(read) ? "mobileDocumentEditor.confirmDiscard" : "documentReader.confirmDiscard"),
     missing && t("documentReader.confirmDiscardMissing"),
-    server && !onlyServerText(read) && t("mobileDocumentEditor.confirmDiscardServer"),
+    server && t("mobileDocumentEditor.confirmDiscardServer"),
   ].filter(Boolean).join(" ");
 }
 
