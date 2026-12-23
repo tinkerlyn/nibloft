@@ -4051,6 +4051,7 @@ export const de: Catalogue = {
   "documentReader.draft.rich": "Die Formatierung dieser Seite kann nur im Web bearbeitet werden.",
   "documentReader.draft.upgrade": "Aktualisiere den Server, um diesen Entwurf zu synchronisieren.",
   "documentReader.typedTextMissing": "Ein Teil deines getippten Textes fehlt hier möglicherweise.",
+  "documentReader.serverLostText": "Dieses iPad hat noch Text von dieser Seite, den der Server verloren hat, und versucht, ihn zurückzusenden, falls die Seite zurückkommt.",
   "mobileDownloads.ready": "Offline bereit",
   "mobileDownloads.full": "Offline bereit (vollständige Kopie)",
   "mobileDownloads.partial": "Teilweise geladen",

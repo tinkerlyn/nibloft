@@ -1442,6 +1442,20 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   as an end of access leaves nothing of them; they stay with the page. While a recovery of the account is pending the
   reader offers none of it, as for a draft; the account recovery export has it.
 
+  **Text the server lost, out of view.** When nothing the person typed is unsent and some rows give back text the server
+  lost (`givesBackText`), the iPad can hold the only copy of it. The page is then listed as well, in the same writes, and
+  the reader says that the iPad has such text and tries to send it back if the page returns
+  (`documentReader.serverLostText`, after the sentence for a page that is gone). That text can be anyone's: the reader's
+  answer (`DraftRead`, `text: ""` with `server`) does not carry it, and there is no field, Copy or Retry. Discard asks
+  first, then deletes every unsent row of the page, changes of the person's that typed nothing among them, as above and
+  with the same log scrub; nothing of it is sent afterwards. Left alone, the rows are sent once the page can be read
+  again. They go by themselves, unsent, as any such row does when access ends: this iPad deletes the row for good, the
+  catalog's trash no longer has the page, a batch or catalog lists it as another page type, or the account signs out,
+  which asks first. A database row deleted for good on the web stays listed until Discard or signing out, as its typing
+  would. The sentence must hold for each page listed, so two kinds of row alone do not list one: a row that adds no text
+  (a deletion, formatting), and one from before the server was restored from a backup, which is never sent
+  (`reconcileDocumentRows`) and goes when the page is back.
+
   Tests: `hidden-draft.test.ts` (drafts, with random histories in which two people type different letters),
   `row-hold-typing.test.ts` (held rows) and `hidden-typing.test.ts` (the trash, and rows that are not held).
 
@@ -3732,11 +3746,11 @@ Four rules hold for all steps:
   rows' whole text (`recoverText`), with the copy of the end of another person's line that Enter in the middle of it
   made, and without saying that a letter typed over the same letter can be missing. `main` shows the same. Pinned in
   `hidden-draft.test.ts`, "FAULT: shows none of someone else's line in a refused draft of a page that is locked".
-- **A held row with nothing unsent but text the server lost, to settle before the Document editor is switched on.** Its
-  rows hold nothing the person typed, so nothing lists the row and nothing says that this iPad has the only copy of
-  that text. It is given back when the row is restored, and goes when a fact ends the hold. Listing it needs a decision
-  on what to show, and a text for it. Pinned as it is in `hidden-typing.test.ts`, "is listed nowhere when it has nothing
-  else unsent ...". See also lost state and Discard, below.
+- What the recovery list does not say of a page out of view whose only unsent rows give back what the server lost (Text
+  the server lost, out of view, under [As built](#as-built)). It lists a page for text alone, so an image or a divider
+  that only this iPad still has is told of nowhere; signing out asks about it, and it is given back when the page
+  returns. The list's button is the drafts' ("Recover document draft") and does not name the page. See also lost state
+  and Discard, below.
 - What an end of access keeps of a draft is the typing its saves recorded, also when the draft holds nobody else's text
   and showed as it was left until then: a note that read "Call Anton tomorrow" while its row was held can become "Call
   Anna at 5" when this iPad deletes the row for good. `main` keeps the same text.

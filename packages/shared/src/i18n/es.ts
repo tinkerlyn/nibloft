@@ -4046,6 +4046,7 @@ export const es: Catalogue = {
   "documentReader.draft.rich": "El formato de esta página requiere editarla en la web.",
   "documentReader.draft.upgrade": "Actualiza el servidor para sincronizar este borrador.",
   "documentReader.typedTextMissing": "Puede que aquí falte parte de lo que escribiste.",
+  "documentReader.serverLostText": "Este iPad aún conserva texto de esta página que el servidor perdió e intentará reenviárselo si la página vuelve.",
   "mobileDownloads.ready": "Lista sin conexión",
   "mobileDownloads.full": "Disponible sin conexión (copia completa)",
   "mobileDownloads.partial": "Copia parcial",

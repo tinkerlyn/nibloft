@@ -4048,6 +4048,7 @@ export const fr: Messages = {
   "documentReader.draft.rich": "La mise en forme de cette page nécessite une modification sur le Web.",
   "documentReader.draft.upgrade": "Mettez le serveur à jour pour synchroniser ce brouillon.",
   "documentReader.typedTextMissing": "Une partie de ce que vous avez saisi est peut-être absente ici.",
+  "documentReader.serverLostText": "Cet iPad conserve encore du texte de cette page que le serveur a perdu et essaiera de le lui renvoyer si la page revient.",
   "mobileDownloads.ready": "Disponible hors ligne",
   "mobileDownloads.full": "Disponible hors ligne (copie complète)",
   "mobileDownloads.partial": "Copie partielle",

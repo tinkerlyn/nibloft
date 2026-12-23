@@ -1,17 +1,19 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
 import { DocumentDrafts } from "../../../src/document/drafts";
+import { endAccountDocumentAccess } from "../../../src/document/edit/access";
 import { clearSelection } from "../../../src/database/model/purge";
 import { selectionKey } from "../../../src/database/model/selection";
+import { appendDocumentUpdate } from "../../../src/storage";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { markReset, purgeConfirmedPermanentDelete } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
 import { readSidebarSnapshot } from "../../../src/sync/view";
 import { selection } from "../../database/fixture";
 import { identity, page } from "../../downloads/fixtures";
-import { author, device, type Device } from "./access-fixture";
+import { author, device, RESTORED, type Device } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
-import { database, DB, requestTrash, rowsDevice, SERVER } from "./row-fixture";
+import { database, DB, draftRow, requestTrash, rowsDevice, SERVER } from "./row-fixture";
 import { TYPED, unsentRow, type UnsentRow } from "./row-hold-fixture";
 
 vi.mock("expo-crypto", () => ({
@@ -345,14 +347,18 @@ describe("held rows over time", () => {
   });
 });
 
-describe("a held row whose rows also give back text the server lost", () => {
-  const giveBack = async (d: Awaited<ReturnType<typeof rowsDevice>>) => {
-    const lost = author();
-    lost.receive(d.server.snapshot("r1").update);
-    await d.drafts.journal.queue({ pageId: "r1", session: d.session(), generation: d.generation(), update: lost.append("qzxlosttext"), typed: "", server: true });
-    await d.drafts.journal.settled();
-  };
+const LOST = "qzxlosttext";
+/** This iPad journals text the server lost from the page, the only copy left, as server state; `erased`, only its deletion. */
+async function giveBack(d: Pick<Device, "drafts" | "server" | "session" | "generation">, id = "r1", erased = false) {
+  const lost = author();
+  lost.receive(d.server.snapshot(id).update);
+  const added = lost.append(LOST);
+  const update = erased ? lost.erase(LOST) : added;
+  await d.drafts.journal.queue({ pageId: id, session: d.session(), generation: d.generation(), update, typed: "", server: true });
+  await d.drafts.journal.settled();
+}
 
+describe("a held row whose rows also give back text the server lost", () => {
   it("shows the person's typing alone, and says that Discard deletes the other text too", async () => {
     const d = await unsentRow("editor");
     await giveBack(d);
@@ -369,25 +375,177 @@ describe("a held row whose rows also give back text the server lost", () => {
     await d.remove("r1");
     expect(await d.drafts.read("r1")).toEqual({ ...OFFER, server: true });
   });
+});
 
-  // Today's behaviour, to settle before the editor is switched on (README, Not yet supported): nothing of the person's
-  // is hidden, but nothing says either that the iPad still holds the only copy of that text.
-  it("is listed nowhere when it has nothing else unsent, and gives the text back once the row is restored", async () => {
+/** What the reader is told of text the server lost with nothing typed beside it: that it is there, and no word of it. */
+const NAMED = { text: "", issue: "gone", server: true };
+
+describe("a page out of view with nothing unsent but text the server lost", () => {
+  /** Row `r1`, held, whose only unsent row is that text. */
+  async function lostRow() {
     const d = await rowsDevice(["r1", "r2"]);
     await giveBack(d);
-    await d.remove("r1");
-    expect(await d.replica.read("SELECT page_id FROM document_trash")).toEqual([{ page_id: "r1" }]);
     expect(await d.sidebarRecovery()).toEqual([]);
     expect(await d.drafts.read("r1")).toBeUndefined();
-    await d.drafts.discard("r1");
-    expect(await d.rows("r1")).toHaveLength(1);
+    const engine = open(d);
+    expect(await listedAfter(engine, () => d.remove("r1"))).toEqual(["r1"]);
+    return { ...d, engine };
+  }
+  /** The row is back, and the sender has had its turns. */
+  async function restore(d: Awaited<ReturnType<typeof rowsDevice>>) {
     await d.publish([database()]);
     await d.upsert("r1");
     await d.publish([database()]);
     await d.download(d.server.snapshot("r1").update, "r1");
     await d.flush();
     await d.flush();
-    expect(d.server.text("r1")).toContain("qzxlosttext");
+  }
+
+  it("is listed once and named without the text, and gives the text back once the row is restored", async () => {
+    const d = await lostRow();
+    expect(await d.replica.read("SELECT page_id FROM document_trash")).toEqual([{ page_id: "r1" }]);
+    expect(await d.drafts.authored("r1")).toBe(true);
+    expect(await d.drafts.read("r1")).toEqual(NAMED);
+    await d.drafts.retry("r1");
+    await d.flush();
+    expect(d.requests).toEqual([]);
+    await restore(d);
+    expect(await d.sidebarRecovery()).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    expect(d.server.text("r1").split(LOST)).toHaveLength(2);
+    expect(await d.rows("r1")).toEqual([]);
+  });
+
+  it("is gone for good after Discard, from every file; the list is told, and nothing is sent when the row is restored", async () => {
+    const d = await lostRow();
+    expect(await scanReplica(d.replica, [LOST])).toEqual(["document_updates.bytes"]);
+    expect(await listedAfter(d.engine, () => d.drafts.discard("r1"))).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    expect(await d.drafts.authored("r1")).toBe(false);
+    expect(await d.rows("r1")).toEqual([]);
+    expect(await scanFiles(d.replica, d.root, [LOST])).toEqual([]);
+    expect(await d.replica.read("SELECT page_id FROM document_trash")).toEqual([]);
+    await restore(d);
+    expect(d.requests).toEqual([]);
+    expect(d.server.text("r1")).not.toContain(LOST);
+    expect(await d.head("r1")).toBeFalsy();
+  });
+
+  it("keeps the account from being signed out without the question, until Discard", async () => {
+    const d = await lostRow();
+    expect(await d.manager.hasOtherUnsentWork(d.replica)).toBe(true);
+    await expect(d.manager.delete(identity)).rejects.toMatchObject({ code: "pending-work" });
+    expect(await d.drafts.read("r1")).toEqual(NAMED);
+    await d.drafts.discard("r1");
+    expect(await d.manager.hasOtherUnsentWork(d.replica)).toBe(false);
+  });
+
+  it("is still listed after signing in again, and is given back then", async () => {
+    const d = await lostRow();
+    await d.publish([database()], { session: "again" });
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    expect(await d.drafts.read("r1")).toEqual(NAMED);
+    await restore(d);
+    expect(d.server.text("r1").split(LOST)).toHaveLength(2);
+  });
+
+  it("goes with the person's own changes that typed nothing, and is not listed for those alone", async () => {
+    const d = await rowsDevice(["r1", "r2"]);
+    for (const id of ["r1", "r2"]) {
+      const ipad = author();
+      ipad.receive(d.server.snapshot(id).update);
+      // Such a row can hold a copy of someone else's words, as this one does: that is not text the server lost.
+      await d.type(ipad.split(0, "alpha ".length), "", id);
+    }
+    await giveBack(d);
+    await d.remove("r1", "r2");
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    expect(await d.drafts.read("r1")).toEqual(NAMED);
+    expect(await d.drafts.read("r2")).toBeUndefined();
+    await d.drafts.discard("r1");
+    await d.drafts.discard("r2");
+    expect(await d.rows("r1")).toEqual([]);
+    expect(await d.rows("r2")).toHaveLength(1);
+  });
+
+  // The sentence says that the iPad has text and tries to send it back, so it must hold for every page listed.
+  it("is not listed when what the server lost is only a deletion", async () => {
+    const d = await rowsDevice(["r1", "r2"]);
+    await giveBack(d, "r1", true);
+    await d.remove("r1");
+    expect(await d.rows("r1")).toHaveLength(1);
+    expect(await d.sidebarRecovery()).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    expect(await d.drafts.authored("r1")).toBe(false);
+  });
+
+  it("leaves the list when the server is restored from a backup: text from before that is never sent, and goes once the row is back", async () => {
+    const d = await lostRow();
+    d.server.restoreGeneration(RESTORED);
+    d.projection.generation(RESTORED);
+    expect(await listedAfter(d.engine, () => d.publish([database()], { generation: RESTORED }))).toEqual([]);
+    expect(await d.rows("r1")).toHaveLength(1);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    await restore(d);
+    expect(await d.readable("r1")).toBe(true);
+    expect(await d.rows("r1")).toEqual([]);
+    expect(d.requests).toEqual([]);
+    expect(d.server.text("r1")).not.toContain(LOST);
+  });
+
+  it.each([
+    ["this iPad deletes it for good", (d: Device) => d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, "r1", Date.now()))],
+    ["the account's session ends for good", (d: Device) => d.replica.write((tx) => endAccountDocumentAccess(tx))],
+  ])("goes by itself, and leaves the list, when %s", async (_name, end) => {
+    const d = await lostRow();
+    await end(d);
+    expect(await d.sidebarRecovery()).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    expect(await d.recovered("r1")).toBeUndefined();
+    expect(await scanReplica(d.replica, [LOST])).toEqual([]);
+  });
+
+  it("stays, and stays listed, when the row is deleted for good on the web, which nothing tells this iPad", async () => {
+    const d = await lostRow();
+    await d.publish([database()]);
+    d.projection.next([]);
+    expect(await d.model.refresh(selection)).toBe("current");
+    await d.publish([database()]);
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    expect(await d.drafts.read("r1")).toEqual(NAMED);
+  });
+
+  it("a page of the catalog's own in the trash is listed the same way, until it is deleted for good or discarded", async () => {
+    for (const end of ["purge", "discard"] as const) {
+      const d = await device([page("p")]);
+      d.server.web("p", author().append(`alpha ${SERVER} omega`));
+      await d.download(d.server.snapshot("p").update);
+      await giveBack(d, "p");
+      expect(await d.sidebarRecovery()).toEqual([]);
+      await d.publish([], { trash: ["p"] });
+      expect(await d.sidebarRecovery()).toEqual(["p"]);
+      expect(await d.drafts.read("p")).toEqual(NAMED);
+      if (end === "purge") await d.publish([]);
+      else await d.drafts.discard("p");
+      expect(await d.sidebarRecovery()).toEqual([]);
+      expect(await d.drafts.read("p")).toBeUndefined();
+      expect(await scanReplica(d.replica, [LOST])).toEqual([]);
+    }
+  });
+
+  it("is named in a row created on this iPad too, whose draft typed nothing that is unsent", async () => {
+    const d = await rowsDevice(["r1", "r2"]);
+    await draftRow(d, "r1");
+    const ipad = author();
+    ipad.receive(d.server.snapshot("r1").update);
+    await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "r1", operationId: d.newId(), bytes: ipad.erase(`alpha ${SERVER}r1 omega`), origin: "local" }));
+    await giveBack(d);
+    await d.remove("r1");
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    expect(await d.drafts.read("r1")).toMatchObject({ text: "", issue: "forbidden", server: true });
+    await d.drafts.discard("r1");
+    expect(await d.rows("r1")).toEqual([]);
+    expect(await scanFiles(d.replica, d.root, [LOST])).toEqual([]);
   });
 });
 

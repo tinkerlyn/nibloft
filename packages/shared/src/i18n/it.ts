@@ -4043,6 +4043,7 @@ export const it: Catalogue = {
   "documentReader.draft.rich": "La formattazione di questa pagina richiede la modifica sul web.",
   "documentReader.draft.upgrade": "Aggiorna il server per sincronizzare questa bozza.",
   "documentReader.typedTextMissing": "Qui potrebbe mancare una parte di ciò che hai digitato.",
+  "documentReader.serverLostText": "Questo iPad conserva ancora del testo di questa pagina che il server ha perso e proverà a reinviarglielo se la pagina torna disponibile.",
   "mobileDownloads.ready": "Pronto offline",
   "mobileDownloads.full": "Disponibile offline (copia completa)",
   "mobileDownloads.partial": "Copia parziale",

@@ -176,6 +176,39 @@ it.each(LOCALES)("says before Discard that text the server lost goes with the ty
   }
 });
 
+it.each(LOCALES)("names text the server lost without showing it: no field, Copy or Retry, and Discard only once confirmed (%s)", async (locale) => {
+  h.t = (key) => tIn(locale, key as Parameters<typeof tIn>[1]);
+  h.store.read.mockResolvedValue({ text: "", issue: "gone", server: true });
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.discard.mockResolvedValue(undefined);
+  await act(async () => root.render(show()));
+  // One text is one VoiceOver element: why the page is not here, then what the iPad still has of it.
+  const sentence = tIn(locale, "documentReader.serverLostText");
+  if (locale !== "en") expect(sentence).not.toBe(tIn("en", "documentReader.serverLostText"));
+  expect([...h.labels].filter((label) => !h.buttons.has(label))).toEqual([`${h.t("documentReader.draft.gone")} ${sentence}`]);
+  expect(h.input).toBeUndefined();
+  expect([...h.buttons.keys()]).toEqual([h.t("documentReader.discardDraft")]);
+  await act(async () => h.buttons.get(h.t!("documentReader.discardDraft"))?.());
+  // The sentence names that text, so the question does not say that it goes "too".
+  expect(h.alert.mock.lastCall?.[1]).toBe(h.t("documentReader.confirmDiscard"));
+  expect(h.store.discard).not.toHaveBeenCalled();
+  const [cancel, confirm] = h.alert.mock.lastCall![2] as { style: string; onPress?: () => void }[];
+  expect([cancel!.style, cancel!.onPress, confirm!.style]).toEqual(["cancel", undefined, "destructive"]);
+  await act(async () => confirm!.onPress!());
+  expect(h.store.discard).toHaveBeenCalledWith("page");
+  expect([...h.buttons.keys()]).toEqual([]);
+  expect([...h.labels].some((label) => label.includes(sentence))).toBe(false);
+});
+
+it("says nothing of text the server lost beside a refused draft that has none", async () => {
+  h.store.read.mockResolvedValue({ text: "", issue: "gone" });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  expect(h.labels.has("documentReader.draft.gone")).toBe(true);
+  expect(h.input).toMatchObject({ value: "", editable: false });
+  expect(h.buttons.has("mobileDiscussion.retry")).toBe(true);
+});
+
 /** Words of the sentence that says typed text may be missing, and of what Discard's question then adds. */
 const MISSING = {
   en: ["you typed may be missing", "anything you typed that isn’t shown"],
