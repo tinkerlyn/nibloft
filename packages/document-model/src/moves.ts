@@ -2314,8 +2314,9 @@ export class MoveTracker {
    * the only copy of the text would go, for everyone. With `null` nothing goes; the next read decides it, and it needs
    * the text of other replicas that no line shows here (`candidates`): without it, it takes the copy that is left.
    *
-   * `settle: false` keeps this replica's copies of text the server deleted meanwhile: for a caller that could not send
-   * such a copy back should the server lose what replaced it.
+   * `settle: false` decides the same, with the copies that stay for good noted (`unseenCopies`, `keptCopies`), and deletes
+   * none of this replica's copies of text the server deleted meanwhile: for a caller that could not send such a copy back
+   * should the server lose what replaced it.
    */
   repair(server: Y.Snapshot, moment: Y.Snapshot | null = server, { settle = true }: { settle?: boolean } = {}): boolean {
     const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
