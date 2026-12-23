@@ -647,7 +647,7 @@ describe("a repair that settles nothing (`settle: false`)", () => {
   });
 
   /** The iPad joined "ab" and `line` up, in two steps; the browser joined `line` to "ab" only, and `then` changed it. */
-  const joinedFurther = (line: string, then: (web: Y.Doc) => void = () => undefined, bold = 0) => {
+  const joinedFurther = (line: string, then: (web: Y.Doc, read: () => void) => void = () => undefined, bold = 0) => {
     const seed = replica(base("Alpha", "ab", line, "Omega"));
     seed.clientID = 2;
     if (bold) textAt(seed, 2).format(0, bold, { bold: {} });
@@ -662,10 +662,13 @@ describe("a repair that settles nothing (`settle: false`)", () => {
       textAt(web, 1).applyDelta([{ retain: 2 }, ...textAt(web, 2).toDelta()]);
       remove(web, 2);
     });
-    then(web);
-    send(web, server);
-    device.tracker.serverHolds(Y.snapshot(server).sv);
-    send(server, device.doc);
+    const read = () => {
+      send(web, server);
+      device.tracker.serverHolds(Y.snapshot(server).sv);
+      send(server, device.doc);
+    };
+    then(web, read);
+    read();
     device.tracker.repair(Y.snapshot(server), { settle: false });
     const waiting = blocks(device.doc);
     return { server, device, waiting };
@@ -696,6 +699,38 @@ describe("a repair that settles nothing (`settle: false`)", () => {
       pull(device, server);
       expect(blocks(device.doc)).toEqual([`Alphaab${left}`, "Omega"]);
     }
+  });
+
+  test.each<[string, (web: Y.Doc, read: () => void) => void]>([
+    [
+      "the browser typed its end again after the iPad had read it",
+      (web, read) => {
+        read();
+        textAt(web, 1).delete("abGamma".length, " line".length);
+        textAt(web, 1).insert("abGamma".length, " line");
+      },
+    ],
+    [
+      "the browser typed its start again",
+      (web) => {
+        textAt(web, 1).delete("ab".length, "Gamma".length);
+        textAt(web, 1).insert("ab".length, "Gamma");
+      },
+    ],
+    [
+      "another browser typed its end again",
+      (web) => {
+        const other = replica(Y.encodeStateAsUpdate(web));
+        textAt(other, 1).delete("abGamma".length, " line".length);
+        textAt(other, 1).insert("abGamma".length, " line");
+        send(other, web);
+      },
+    ],
+  ])("keeps it when the browser's line was not written in one go: that shows twice until a repair that settles (%s)", (_how, then) => {
+    const { server, device, waiting } = joinedFurther("Gamma line", then);
+    expect(waiting).toEqual(["AlphaabGamma lineGamma line", "Omega"]);
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["AlphaabGamma line", "Omega"]);
   });
 
   test("keeps it when it wrote the line again in another one: a tab that has not read that one deletes it, and the line is still there", () => {
