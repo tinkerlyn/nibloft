@@ -1099,6 +1099,20 @@ describe("a kill between a read and the settle it leads to", { timeout: 30_000 }
     cleanup.push(async () => void (journal.queueRead = queueRead));
   }
 
+  /** Fails the replica's next `count` writes from the moment the returned function is called. */
+  function failingWrites(d: Launch) {
+    const replica = d.replica as unknown as { write: (task: unknown) => Promise<unknown> };
+    const write = replica.write.bind(replica);
+    let left = 0;
+    replica.write = (task: unknown) => {
+      if (!left) return write(task);
+      left--;
+      return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
+    };
+    cleanup.push(async () => void (replica.write = write));
+    return (count: number) => void (left = count);
+  }
+
   const origins = async (d: Launch) => (await d.allRows()).map(({ origin }) => origin);
 
   /** A relaunch, offline first: the page as the replica holds it; then online, its reads and its sends. */
@@ -1233,21 +1247,13 @@ describe("a kill between a read and the settle it leads to", { timeout: 30_000 }
       once(w, ["Alpha"], b.text());
     });
 
-    it(`the browser ${what}; the group's write fails after the read was applied: the session rebuilds from the replica, editable, then a relaunch reads and settles`, async () => {
+    it(`the browser ${what}; the group's write fails after the read was applied, and fails again: the session rebuilds from the replica, editable, then a relaunch reads and settles`, async () => {
       const { w, d, a } = await joined(act);
       const head = await d.head();
-      const replica = d.replica as unknown as { write: (task: unknown) => Promise<unknown> };
-      const write = replica.write.bind(replica);
-      let armed = false;
-      replica.write = (task: unknown) => {
-        if (!armed) return write(task);
-        armed = false;
-        return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
-      };
-      cleanup.push(async () => void (replica.write = write));
+      const failNext = failingWrites(d);
       // Offline from the failure on: the rebuilt session reads nothing before the relaunch.
       onGroup(d, () => {
-        armed = true;
+        failNext(2);
         d.setOnline(() => false);
       });
       await w.time.advance(PROBE_INTERVAL);
@@ -1266,19 +1272,34 @@ describe("a kill between a read and the settle it leads to", { timeout: 30_000 }
       once(w, ["Alpha"], b.text());
     });
 
-    it(`the browser ${what}; the group's write fails with typing queued behind it: the session is failed, as for any failed write of typing`, async () => {
+    it(`the browser ${what}; the group's write fails once, with typing queued behind it: the read, its settle and the typing are stored at the second try, and the page shows them throughout`, async () => {
       const { w, d, a } = await joined(act);
-      const replica = d.replica as unknown as { write: (task: unknown) => Promise<unknown> };
-      const write = replica.write.bind(replica);
-      let armed = false;
-      replica.write = (task: unknown) => {
-        if (!armed) return write(task);
-        armed = false;
-        return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
-      };
-      cleanup.push(async () => void (replica.write = write));
+      const failNext = failingWrites(d);
       onGroup(d, () => {
-        armed = true;
+        failNext(1);
+        d.setOnline(() => false);
+        queueMicrotask(() => void a.type(" more"));
+      });
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      const more = after.map((line) => `${line} more`);
+      expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
+      expect(a.text()).toEqual(more);
+      expect(await origins(d)).toEqual([...stored, "local"]);
+      d.kill();
+      const { next, b, opened } = await relaunch(w);
+      expect(opened).toEqual(more);
+      expect(b.text()).toEqual(more);
+      expect(text(w)).toEqual(more);
+      expect(await next.rows()).toEqual([]);
+      once(w, ["Alpha", "more"], b.text());
+    });
+
+    it(`the browser ${what}; the group's write fails with typing queued behind it, and fails again: the session is failed, as for any failed write of typing`, async () => {
+      const { w, d, a } = await joined(act);
+      const failNext = failingWrites(d);
+      onGroup(d, () => {
+        failNext(2);
         d.setOnline(() => false);
         queueMicrotask(() => void a.type(" more"));
       });

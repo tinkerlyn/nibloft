@@ -152,6 +152,82 @@ describe("journal queue", () => {
     expect(await rows(replica)).toEqual([]);
   });
 
+  describe("a read's group", () => {
+    /** The journal with a read's group queued, typing of the page and of another page behind it, and writes that fail. */
+    async function group(failures: (() => Error | undefined)[]) {
+      const replica = await setup();
+      const drafts = new DocumentDrafts(replica, () => true, newId);
+      const e = editor();
+      const [read, repair, typed, elsewhere] = [e.edit("read"), e.edit("repair"), e.edit("typed"), e.edit("elsewhere")];
+      const writer = replica as unknown as { write: (...args: unknown[]) => Promise<unknown> };
+      const write = writer.write.bind(writer);
+      let writes = 0;
+      writer.write = (...args: unknown[]) => {
+        const failure = failures[writes++]?.();
+        return failure ? Promise.reject(failure) : write(...args);
+      };
+      const queueRead = () =>
+        drafts.journal.queueRead(
+          "p",
+          function* (tx) {
+            yield* appendDocumentUpdate(tx, { pageId: "p", operationId: newId(), bytes: read, origin: "remote" });
+            return true;
+          },
+          [entry(repair)],
+          function* (tx) {
+            // As the session admits it: while the page is in the catalog.
+            return (yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:p'")).length > 0;
+          },
+        );
+      const stored = () => replica.read<{ page_id: string; origin: string; bytes: Uint8Array }>("SELECT page_id, origin, bytes FROM document_updates ORDER BY sequence");
+      return { drafts, queueRead, repair, read, typed, elsewhere, stored, writes: () => writes, e };
+    }
+    const disk = () => new Error("disk I/O error");
+    const outcomes = async (...work: Promise<unknown>[]) => (await Promise.allSettled(work)).map(({ status }) => status);
+
+    it("that fails is written once more, with every row queued behind it, in the same order", async () => {
+      const { drafts, queueRead, repair, read, typed, elsewhere, stored, writes } = await group([disk]);
+      const work = [queueRead(), drafts.journal.queue(entry(typed, "typed")), drafts.journal.queue(entry(elsewhere, "elsewhere", { pageId: "q" }))];
+      expect(await outcomes(...work)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+      expect(writes()).toBe(2);
+      expect((await stored()).map(({ page_id, origin, bytes }) => [page_id, origin, Buffer.from(bytes)])).toEqual([
+        ["p", "remote", Buffer.from(read)],
+        ["p", "local", Buffer.from(repair)],
+        ["p", "local", Buffer.from(typed)],
+        ["q", "local", Buffer.from(elsewhere)],
+      ]);
+    });
+
+    it("that fails twice is rejected with every row queued behind it, and the next group has its own second try", async () => {
+      const { drafts, queueRead, typed, stored, writes } = await group([disk, disk, disk]);
+      expect(await outcomes(queueRead(), drafts.journal.queue(entry(typed, "typed")))).toEqual(["rejected", "rejected"]);
+      expect(writes()).toBe(2);
+      expect(await stored()).toEqual([]);
+      expect(await outcomes(queueRead())).toEqual(["fulfilled"]);
+      expect(writes()).toBe(4);
+    });
+
+    it("has a second try of its own when the group before it needed one", async () => {
+      let next: Promise<void> | undefined;
+      // Queued as the second try of the first is written: the same run of the queue writes it next.
+      const during = () => void (next = queueRead());
+      const { queueRead, stored, writes } = await group([disk, () => during() as undefined, disk]);
+      expect(await outcomes(queueRead())).toEqual(["fulfilled"]);
+      expect(await outcomes(next!)).toEqual(["fulfilled"]);
+      expect(writes()).toBe(4);
+      expect(await stored()).toHaveLength(4);
+    });
+
+    it("is not written again when access ended, and typing alone never is", async () => {
+      const ended = await group([() => new ConnectionError("cancelled")]);
+      expect(await outcomes(ended.queueRead(), ended.drafts.journal.queue(entry(ended.typed, "typed")))).toEqual(["rejected", "rejected"]);
+      expect(ended.writes()).toBe(1);
+      const alone = await group([disk]);
+      expect(await outcomes(alone.drafts.journal.queue(entry(alone.typed, "typed")))).toEqual(["rejected"]);
+      expect(alone.writes()).toBe(1);
+    });
+  });
+
   it("sends 2 seconds after the last edit, and at most 10 seconds after the oldest unsent edit", async () => {
     const replica = await setup();
     let now = 0;

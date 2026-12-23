@@ -1633,9 +1633,10 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   typed after access ended is stored. Such text is not recovered: it was never committed. **A refused row** breaks
   the chain the same way, but the session does not turn `failed`: whatever reaches it first, the refusal or the
   session's own read of the purge, it rebuilds from the replica, which then shows the page `ended`, `unsupported`,
-  `waiting` or open again. `failed` is only for a write that failed, which `retry()` answers. A read's group that
-  fails to be written with no typing behind it rebuilds the session editable instead: only server state was lost,
-  which the next read brings again.
+  `waiting` or open again. `failed` is only for a write that failed, which `retry()` answers. A write that holds a
+  read's group is tried once more first, with the rows behind it. When it fails again with no typing behind the group,
+  the session rebuilds editable instead: only server state was lost, which the next read brings again. Meanwhile the
+  page's rows wait ([Storing a read](#storing-a-read), step 5).
 - **The head marks what a build stands on.** Every write that turns a page's rows into recovery text, renumbers
   them or deletes rows the editing document built on deletes its head in the same commit: access ending
   (`endDocumentAccess`), which the sender also runs on `409 unsupported_page_type` while the catalog still lists the
@@ -3493,14 +3494,40 @@ under unsent rows](#a-body-stored-under-unsent-rows)).
    in, faults of that case included, where `main`, dropping the read and making no repair, can end otherwise: in the
    second review's catalog walk (`catalog.random.test.ts`), seed 301 (strict) shows a browser's text twice after a
    rescue as `main` does without the sign-in, and `main` with it does not. Both are worse than `main` in that order,
-   and must be fixed before the editor is switched on ([Not yet supported](#not-yet-supported), the first item). A failed write fails every
-   row queued behind it: with typing among them the session is `failed`, as after any failed write of typing; with
-   none it rebuilds editable, as `main`'s session stays editable after a read it failed to store. Either way the page
-   shows the replica again, without the read, and the next read brings it back. Resolved `false`, the read before a
-   send stores nothing for the sender, and a strict round whose read did not reach the editing document writes
-   nothing, as before. Any other send then lets the page's rows go as they are, an unsent join without the repair the
-   read called for, which can lose a browser's words where `main` keeps them ([Not yet supported](#not-yet-supported),
-   "One failed write of a read can cost a browser's words").
+   and must be fixed before the editor is switched on ([Not yet supported](#not-yet-supported), the first item).
+
+   **A write that fails.** The journal writes the group once more, with every row queued behind it, under the same IDs
+   and in the same order; the editing document shows the read, its repair and the typing meanwhile, and none of it is
+   in the replica. Failed again, every one of these rows is refused: with typing among them the session is `failed`,
+   as after any failed write of typing; with none it rebuilds editable, as `main`'s session stays editable after a read
+   it failed to store. Either way the page shows the replica again, without the read, and the next read brings it back.
+   A write refused because the account's slot closed or recovery holds the replica (`ConnectionError`) is not tried
+   again.
+
+   **While a repair is not stored, no row of the page leaves.** The server would apply the move the repair belongs to,
+   an unsent join for example, and take the source of another person's words with it; the next read could not make the
+   repair then, because a rescue copies only what the server still shows. So the session keeps a mark for each repair
+   the editing document released (`unstored`): from that turn until its write commits, and after a failed write until a
+   later read is stored, whatever build follows. A repair a stored body or the build called for has its mark too
+   (`record`). The sender asks for it at the last check before a request leaves (`dispatchCheck`), and before it plans
+   one the session waits for the write and, when that failed, reads the page again whatever its moves say
+   (`repairBeforeSend`). When the read or its write fails again, the sender backs the page off (`RepairUnstored`); the
+   other pages go on. A `failed` page takes no read, so its rows wait for Retry or until the page closes. A page with no
+   body, as after a restore until the new one is downloaded (`waiting`), has nothing to make a repair from, and its rows
+   go as before (`holdsRows`). With no session, the sender writes read and repair itself (`repairStored`), and a failed
+   write holds that attempt back the same way: the next one builds the page from the replica and reads again. So does an
+   answer to the sender's read that finds the page closed or built again: what it called for was not made, and the next
+   attempt makes it. (Not after a strict refusal, where the round writes nothing and the rows go strict again, as
+   before.)
+
+   A kill at any point is safe because nothing left meanwhile and the mark is not needed after it: the replica is as it
+   was before the read, with the page's rows unsent, and the relaunch, with the page open or closed, reads and repairs
+   before it sends. A kill between two tries of a write is the same, and one after the second finds the group stored.
+   `read-write-sweep.test.ts` fails every write from the browser's change to the end of the send in turn, once, twice
+   and three times in a row, and kills the app just before and just after each, with the page open, open with the person
+   typing, and closed, in both modes; `read-write-fails.test.ts` pins the single cases. What stays as it was: a read
+   before a send that fails on its own, with no repair lost, still lets the rows go, as does a repair the tracker could
+   not make or one over a row (128 KiB); a strict round whose read did not reach the editing document writes nothing.
 6. Once stored, and only while the build that read is still there, what the server lost is journaled from the replica
    (`restoreLost`), as on `main`, unless a move may be torn as the read left the page: then nothing the server lost is
    sent. The check of the build is `main`'s after its write. Here the apply comes before the write, so the check guards
@@ -3955,19 +3982,6 @@ Four rules hold for all steps:
   a sign-in; the sign-in builds the page again too, and `main` with it has stored no rescue. Seed 371 is of this kind
   too: two of the browser's words show twice after a sign-in, a repair and a further change to the same text
   ([Storing a read](#storing-a-read), the catalog walk), and so are seeds 413 and 419.
-- **One failed write of a read can cost a browser's words: to fix before the Document editor is switched on**
-  (accepted in review as a known exception; worse than `main`). The iPad has an unsent join of a paragraph a browser
-  typed into. The read that brings the browser's typing is applied and repaired, and the write of its group fails once
-  (a disk error at that write): the page shows the replica again, without the read, and the read before the send lets
-  the rows go as they are ([Storing a read](#storing-a-read), step 5). The join leaves without the repair the read
-  called for, and the browser's words in the joined paragraph are on no device. When the person typed beside that text
-  meanwhile, the page is `failed` too, and that typing, queued behind the group, is neither sent nor recovery text,
-  where `main` keeps it. Of 8 cases (the page's read failing with the sender's read behind it, or the sender's read
-  failing alone; the person typing or not; both modes) 6 lose the browser's words here and 2 on `main`. When the
-  typing's own write fails instead, `main` loses them in both modes and this change in neither. Both versions have the
-  weakness, the sender's rule that rows go as they are when the read before them could not be stored. The cure: after
-  a failed write of a read's group, the page's own rows are not sent without the repair. Pinned in
-  `read-write-fails.test.ts`, "FAULT: ...", six cases.
 - **Repair rows across a restore lose text: to fix before the Document editor is switched on.** A naming row and a
   settle row are worked out against the server's state of one restore generation. When a restore to a new generation
   brings back the source of a copy one of them names, the iPad's move deletes the source again and the row deletes the
