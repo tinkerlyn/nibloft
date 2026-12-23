@@ -2238,8 +2238,8 @@ describe("a read whose group is written after the catalog moved on (signed in ag
         await changing;
         await d.settle();
         expect(typed).toBe("applied");
-        // No remote row of the read: it arrived for the catalog before.
-        expect((await d.allRows()).filter(({ origin }) => origin === "remote")).toEqual([]);
+        // The read arrived for the catalog before: left out, unless a repair made against it stays (signed in again).
+        expect((await d.allRows()).filter(({ origin }) => origin === "remote")).toHaveLength(change === "signed in again" && own.length ? 1 : 0);
         d.sendContext.online = () => true;
         for (let i = 0; i < 4; i++) {
           await d.send();

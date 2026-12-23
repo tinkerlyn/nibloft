@@ -1142,11 +1142,15 @@ export class DocumentSession {
     let stored = false;
     const store: JournalRead = function* (tx) {
       stored = yield* current(tx, pageId, edited);
-      if (stored) {
-        yield* read(tx);
-        return true;
+      if (!stored) {
+        // Signed in again: a repair stays only together with the read it was made against, or a further change to the
+        // same text finds it without its source. After a restore the read, and so its repair, is another server's.
+        if (!entries.length || (yield* readCatalogState(tx))?.watermark.incarnation !== edited.generation) return false;
+        const [other] = yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? AND generation <> ? LIMIT 1", [pageId, edited.generation]);
+        if (other) return false;
       }
-      return (yield* readCatalogState(tx))?.watermark.incarnation === edited.generation;
+      yield* read(tx);
+      return true;
     };
     const entries = updates.map((update) => ({ pageId, session: edited.session, generation: edited.generation, update, typed: "" }));
     const { journal } = this.registry.options.drafts;
