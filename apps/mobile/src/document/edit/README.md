@@ -2728,13 +2728,20 @@ a guess about what another device saw.
     stretch of 8 as well (then each such match counts, any piece of 2 characters or more, wherever in the two it lies):
     "Buy eggs and butter", newly written, is not "Buy milk and bread" moved. The two halves of an emoji are decided as
     one.
-  - The texts are compared with two characters between them that none of them holds, since a page can hold any. U+FFFE
+  - What stands between the texts compared, and for each character that is matched already, are two characters that none
+    of them holds, since a page can hold any. That goes for every comparison the tracker makes, also where it infers a
+    move (`absentCharacters`): with U+FFFF and U+FFFE there, whatever the texts hold, one character counts for two
+    beside them, and hidden text goes that should stay, or unsent typing goes with a paragraph that was moved. U+FFFE
     comes with text taken from a PDF: PDFium, the PDF engine of Chrome and other programs, writes it for a hyphen that
     splits a word at a line's end and for a glyph it has no character for
     ([`cpdf_textpage.cpp`](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/core/fpdftext/cpdf_textpage.cpp)),
     and while Chrome's viewer drops it when it copies, another program need not; for U+FFFF no such source was found. A
-    page that holds every character there is, or all but one, leaves none to put between: nothing counts as seen then,
-    and the copies stay.
+    page that holds every character there is, or all but one, leaves none to put there. Nothing is matched then, and it
+    goes as without the tracker: a copy about to settle stays, so its text can show twice and none is lost; what another
+    device typed into text the iPad moved is lost, and text both moved shows twice; and the iPad's unsent typing in text
+    another device moved goes with it. With U+FFFF and U+FFFE there whatever the texts hold, the tracker still found
+    such moves, whether one character was free or none, beside the false matches above. It takes the texts of one save
+    that hold 65,535 of the 65,536 code units between them. Pinned in the model's `moves.characters.test.ts` as well.
   - Text moved from elsewhere stands for its own source, not for a similar line the iPad joined. So what the server
     deleted anywhere on the page in that window is looked for too, and the longest stretches come first: moved text
     shares no longer one with a similar line than with its source, also when the browser typed into it. Shorter text is
@@ -3135,7 +3142,8 @@ search, for one, now fails 10 of the model's tests.
 off (`VITEST_FS_MODULE_CACHE=0`): the model's `test/moves*` files (`model`, 223 tests), the web's
 `documentModelMoves.test.ts` (`web`) and `settle.test.ts` (`app`), with one test that fails for it. A suite not named
 passes with the mutation. The structural walk's tests (`walk`, at their default size) ran with 13 of them: they fail
-for the three that name it here and for the last one below.
+for the three that name it here and for the last one below. The ten rows from "U+FFFF and U+FFFE stand for what is no
+text" on were run on the code that takes two free characters for every comparison (`model` 271 tests, no walk).
 
 | Taken out or changed | Failing | For one |
 | --- | --- | --- |
@@ -3168,13 +3176,16 @@ for the three that name it here and for the last one below.
 | What a longer stretch left of a shorter one is dropped | model 2 | "text of which the end is shown once for two paragraphs ..." |
 | The copies of a repair decided whole, not by the character | model 18, app 4 | "... that half stays, the shown half settles" |
 | Half of an emoji decided alone | model 1 | "half of an emoji is never left behind ..." |
-| U+FFFF and U+FFFE stand between the texts compared, whatever these hold | model 5, app 2 | "U+FFFE in the text ...", and the paste of one in `settle.test.ts` |
-| One character stands between both | model 29, web 1, app 4 | "... that half stays, the shown half settles" |
-| One is taken that only the deleted text lacks, or only the shown one | model 4, 1, app 2 for the second | "U+FFFF in the text ...", "U+FFFE in the text ..." |
-| The search for them does not end at the last character | model 3 | "the browser moved the text and wrote every UTF-16 code unit there is elsewhere ..." |
-| With fewer than two free the comparison goes on | model 3 | the same |
-| With one free it stands for both | model 2 | the same, all but one |
-| Two are free, and the search gives up before them | model 1 | the same, all but two |
+| U+FFFF and U+FFFE stand for what is no text, whatever the texts hold | model 24, app 3 | "U+FFFE in the text ...", "one character of the text counts for one ...", and the paste of one in `settle.test.ts` |
+| The same in one place alone: the stretches of 8 and more, two texts compared, what one insertion wrote, or text the iPad moved before | model 2, 4, 7, 1, app 2, 1, 1 for the first three | the same, and "in a text the iPad joined into another, which the browser still had ..." |
+| The same between the texts searched for a whole one: a deleted one, a written one, or a deleted one in what one insertion wrote | model 2, 1, 1 | "in a short text of a save that writes 1,500 lines ..." |
+| One character stands for both sides | model 30, web 1, app 4 | "... that half stays, the shown half settles" |
+| Where text is looked for, one is taken that only the deleted text lacks, or only the shown one | model 4, 1, app 2 for the second | "U+FFFF in the text ...", "U+FFFE in the text ..." |
+| Where a move is inferred, one is taken that the written text holds, the deleted one, or one the iPad moved before | model 10, 4, 1, app 1 for the first | "in the written text alone ...", "in a deleted text alone ...", "in a text the iPad joined into another ..." |
+| The search for them does not end at the last character | model 9, by a time limit | "a text holds every UTF-16 code unit but none ..." |
+| With fewer than two free the comparison goes on | model 9 | the same |
+| With one free it stands for both | model 6 | the same, all but one |
+| Two are free, and the search gives up before them, or looks at as many characters as the texts have, not two more | model 3, 2 | the same, all but two; "U+FFFF and nothing else in it ..." |
 | The window from the start of the document | model 9, app 2 | "the page already held the same text when the iPad opened it ..." |
 | The window from the start of the item it begins in | model 1 | "the browser typed on where it had written the same text before ..." |
 | The window always from the body the tracker opened on | model 3 | the same |
@@ -3254,9 +3265,6 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   - text before or after a mention or a hard break, as a whole run is a text node's and not the paragraph's: beside a
     new "Meet @Ben at 5", the hidden "Buy milk @Anna at 5" loses its " at 5". The cure would be that a whole equal run
     under 8 characters vouches only when it is the paragraph's whole content;
-  - text beside a U+FFFE or U+FFFF, where one character can count for two, since `matchRuns` marks with these two what
-    is matched already: "Milk" after a U+FFFE goes when the browser moves a line elsewhere and types "Milk" at its end,
-    while "-Milk" stays;
   - a similar line it had cut in an earlier read and pasted in this one: its source is deleted before the window, so it
     stands for the hidden line, and "AlphaAnna" is left of "Call the dentist about Anna".
 
@@ -3305,7 +3313,11 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   alone. With another paragraph before the first it is not lost. No settle takes part, and `main` does the same. Against
   a server with strict updates the naming plan cannot account for the text: the batch falls back to a plain send, with
   no recovery text. Two browsers lose it the same way. Found while this rule was designed; pinned, not fixed, in
-  `settle.test.ts` and in the web's `documentModelMoves.test.ts`.
+  `settle.test.ts` and in the web's `documentModelMoves.test.ts`. When the browser joins the second paragraph into one
+  that is gone on the server, the second one's text goes as well ([Not yet supported](#not-yet-supported)).
+- **Text with an emoji, and a character that stands for a node.** What the tracker matched already is marked in the
+  wrong place after an emoji, and some characters of the private use area, typed as text, are taken for a node that
+  moved. Both can lose text; to fix before the editor is switched on ([Not yet supported](#not-yet-supported)).
 - **No session open.** A repair larger than a row (`UPDATE_LIMIT`) is not made: the sender stores neither it nor its
   read and sends as before, so what another device typed into the moved part goes, as it did before this change.
 - **Access ending before the read** that would repair: own typing the server dropped inside a paragraph the browser
@@ -3488,8 +3500,9 @@ Two rules hold for all steps:
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Three things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on,
-  the first two found in the second review, the third with the rule for copies the server may show nowhere, none built:
+- Six things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
+  built: the first two found in the second review, the third with the rule for copies the server may show nowhere, the
+  last three in the review of the two characters that no text holds:
   - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before
     the repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the
     browser deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild
@@ -3513,6 +3526,34 @@ Two rules hold for all steps:
     copies were left. It does not need to: it can name such a copy only where the server's state shows its characters,
     by the rule a settle goes by, and move the rest into the recovery text. That text has to come from the document,
     since the iPad copied it and may never have typed it, so no row's typed text holds it.
+  - **Text with an emoji can be lost or show twice.** Where the tracker compares texts, it marks what is matched already
+    (`masked` in `packages/document-model/src/moves.ts`). It goes through the text by the character and looks each one up
+    by its place in UTF-16 code units, and an emoji is one character of two units: after it every mark lies one place too
+    far along. So what is matched counts again, and what is not is passed over. Unsent typing is lost: the page holds
+    "Milk 😀 5", the person types " iPad" after it, and the browser writes "Milk" and "Milk 5 😀" in its place in one
+    save. So is a character of a hidden line: "Call the dentist😀5😀" beside a new "😀 Call the dentist 😀😀 5" keeps no
+    "5". And text shows twice: of a hidden "😀 Milk 😀" beside a new "😀😀 Milk 5" and a "Milk" moved, a "😀" stays. It
+    takes an emoji in text that is matched in part and compared again. In 20,219 made-up everyday scenes with an emoji,
+    measured in the review, 34 end differently when the marks go by the code unit: 9 keep text that is lost now, 14 no
+    longer show it twice, and 11 put it elsewhere. Pinned in the model's `moves.faults.test.ts`, "the text holds an
+    emoji".
+  - **A typed character that stands for a node is lost.** The tracker compares one character per unit, and what is no
+    text has one as well (`keysOf`): U+E000 the text node that every line has, U+E100 and up the other nodes by name (a
+    hard break, a mention), U+FFFC an embed. The same character typed as text is taken for such a node, moved. The iPad
+    deletes a plain line and types U+E000 in one step, unsent, and the browser deletes that line too: the character is
+    gone. It takes no embed. A U+FFFC that the browser writes alone also counts as an embed that moved, so unsent typing
+    follows it. One character is lost, never a line. Icon fonts use U+E000 and up; the iPad refuses U+FFFC as input.
+    Pinned in `moves.faults.test.ts`, "a typed character is the one that stands for a node".
+  - **A line with a mention, joined into the page's first line, is lost when the browser moves it into a line that is
+    gone.** The iPad deletes a line, which is sent, and joins "Meet @Anna" below it into "Alpha", the page's first line,
+    unsent. The browser, which has read neither, presses Backspace at the start of "Meet @Anna", so its text goes into the
+    deleted line. Both lines are gone on every device. That "Alpha" goes is the join around a hard break above ([What
+    remains](#what-remains)): the iPad keeps the second paragraph and writes "Alpha" into it. The second line is lost for
+    another reason: the browser's copy was collected on arrival, and the iPad has no copy of its own to leave, as the
+    paragraph the browser deleted is the one it kept. With another paragraph before "Alpha" the iPad keeps the first one
+    and copies the second, and nothing is lost. Without the iPad's join the second line goes too, as between two
+    browsers. Reproduced with the web's binding, for a mention and for a hard break. Pinned in `moves.faults.test.ts`,
+    "the browser moves a line with a mention into one that is gone already ...".
 - Text cut in one save and pasted in a later one into a paragraph gone on the server, while the iPad moved it ([What
   remains](#what-remains)): lost, as on `main`, and nothing the iPad reads tells it. A later improvement, not designed
   further: the server, which decodes every update it takes, notes the text another device wrote into something already

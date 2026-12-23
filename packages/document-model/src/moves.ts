@@ -84,8 +84,6 @@ const REPAIR_ROUNDS = 4;
 const MAX_REPAIR_BYTES = 96 * 1024;
 /** Transactions one repair may write: rescues of up to about 6 MiB, in rows the journal and the update route take. */
 const MAX_REPAIR_TRANSACTIONS = 64;
-/** Joins the inserted keys searched for whole runs; a match across it is not taken. */
-const SEPARATOR = "\uFFFF";
 
 const nodeNames = new Map<string, string>();
 function nodeKey(name: string) {
@@ -398,20 +396,44 @@ function free(run: Run, start: number, len: number) {
 
 const longestFirst = (runs: readonly Run[]) => [...runs].sort((a, b) => b.units.length - a.units.length);
 
-/** A run's key with the units a match took replaced by `mask`, which matches nothing on the other side. */
+/**
+ * Two characters that none of the runs holds: what stands in the texts compared where there is nothing to compare, between
+ * two runs or for a unit taken. One for each side, so that neither matches text or the other. A page can hold any
+ * character, U+FFFE (text taken from a PDF) and U+FFFF too. Undefined when fewer than two are left: nothing is compared
+ * then, as one character could count for two.
+ */
+function absentCharacters(...sides: (readonly Run[])[]): [string, string] | undefined {
+  const keys = sides.flatMap((runs) => runs.map(({ key }) => key));
+  // Looked for among the last characters there are, two more than the text has units, so that it lacks two of them; past
+  // 65,536 units, among all.
+  const size = keys.reduce((units, key) => units + key.length, 2);
+  const held = new Uint8Array(Math.min(size, 0x10000));
+  for (const key of keys)
+    for (let k = 0; k < key.length; k++) {
+      const place = 0xffff - key.charCodeAt(k);
+      if (place < held.length) held[place] = 1;
+    }
+  const absent: string[] = [];
+  for (let place = 0; place < held.length && absent.length < 2; place++) if (!held[place]) absent.push(String.fromCharCode(0xffff - place));
+  const [one, other] = absent;
+  return one === undefined || other === undefined ? undefined : [one, other];
+}
+
+/** A run's key with the units a match took replaced by `mask`, which matches nothing on the other side (`absentCharacters`). */
 const masked = (run: Run, mask: string) => (run.taken ? Array.from(run.key, (character, k) => (run.used[k] ? mask : character)).join("") : run.key);
 
 /**
  * Searches each whole needle run in the hay runs, and calls `accept` with the first place it lies free; `accept`
- * returns whether it took it. The search stops when the work is spent.
+ * returns whether it took it. The search stops when the work is spent. `separator` stands between the hay runs: a needle
+ * that held it would be found across two of them, which is no match and spends the work.
  */
-function findWhole(needles: readonly Run[], hay: readonly Run[], work: Work, accept: (needle: Run, run: Run, offset: number) => boolean) {
+function findWhole(needles: readonly Run[], hay: readonly Run[], separator: string, work: Work, accept: (needle: Run, run: Run, offset: number) => boolean) {
   if (!needles.length || !hay.length) return;
   const starts: number[] = [];
   let text = "";
   for (const run of hay) {
     starts.push(text.length);
-    text += run.key + SEPARATOR;
+    text += run.key + separator;
   }
   for (const needle of needles) {
     if (needle.taken) continue;
@@ -464,7 +486,8 @@ function taken(match: Match): Match {
  * in clock order (`clockRuns`); each match is extended over text deleted here already (`already`) where the copy
  * holds the same text beside it, and the text own moves deleted already (`moved`) is matched against inserted runs a
  * match lies in. Matches of `evidence` units only count toward coverage (`realStretches` drops them). Matching stops once `MAX_WORK` is spent and keeps what it found.
- * `found` are matches made before, whose units are taken.
+ * `found` are matches made before, whose units are taken. Where the runs leave no two characters free to stand for what
+ * is taken (`absentCharacters`), nothing more is matched.
  */
 function matchRuns(
   deleted: readonly Run[],
@@ -474,10 +497,17 @@ function matchRuns(
   already?: Map<Y.Item, Uint8Array>,
   found: readonly Match[] = [],
 ): Match[] {
+  const absent = absentCharacters(deleted, inserted, moved);
+  if (!absent) return [...found];
+  const [ofDeleted, ofInserted] = absent;
   const work = new Work();
   const matches: Match[] = [...found];
   const eligible = (from: Run, to: Run) => from.tagged || to.tagged;
   const take = (from: Run, at: number, to: Run, into: number, len: number) => void matches.push(taken({ from, at, to, into, len }));
+  /** Takes the stretches two runs share in what is left of them. */
+  const takeShared = (from: Run, to: Run) => {
+    for (const { a, b, len } of commonStretches(masked(from, ofDeleted), masked(to, ofInserted), MIN_STRICT, work)) take(from, a, to, b, len);
+  };
   const byKey = new Map<string, Run[]>();
   for (const run of inserted) {
     let list = byKey.get(run.key);
@@ -489,14 +519,14 @@ function matchRuns(
     const to = byKey.get(from.key)?.find((run) => !run.taken && eligible(from, run));
     if (to) take(from, 0, to, 0, from.units.length);
   }
-  findWhole(deletedByLength, inserted, work, (from, to, into) => eligible(from, to) && (take(from, 0, to, into, from.units.length), true));
-  findWhole(longestFirst(inserted), deleted, work, (to, from, at) => eligible(from, to) && (take(from, at, to, 0, to.units.length), true));
+  findWhole(deletedByLength, inserted, ofInserted, work, (from, to, into) => eligible(from, to) && (take(from, 0, to, into, from.units.length), true));
+  findWhole(longestFirst(inserted), deleted, ofDeleted, work, (to, from, at) => eligible(from, to) && (take(from, at, to, 0, to.units.length), true));
   if (deleted.length * inserted.length <= ALL_PAIRS && !work.spent) {
     if (strict) {
       for (const from of deletedByLength) {
         for (const to of inserted) {
           if (!eligible(from, to) || from.taken === from.units.length || to.taken === to.units.length) continue;
-          for (const { a, b, len } of commonStretches(masked(from, "\uFFFF"), masked(to, "\uFFFE"), MIN_STRICT, work)) take(from, a, to, b, len);
+          takeShared(from, to);
         }
       }
     } else pieces(deleted, inserted, eligible, work, take);
@@ -506,12 +536,12 @@ function matchRuns(
   const open = deletedByLength.filter((run) => run.taken < run.units.length);
   if (open.length && !work.spent) {
     const byClock = clockRuns(inserted);
-    findWhole(open, byClock, work, (from, to, into) => eligible(from, to) && (take(from, 0, to, into, from.units.length), true));
+    findWhole(open, byClock, ofInserted, work, (from, to, into) => eligible(from, to) && (take(from, 0, to, into, from.units.length), true));
     if (open.length * byClock.length <= ALL_PAIRS && !work.spent) {
       for (const from of open) {
         for (const to of byClock) {
           if (!eligible(from, to) || from.taken === from.units.length || to.taken === to.units.length) continue;
-          for (const { a, b, len } of commonStretches(masked(from, "\uFFFF"), masked(to, "\uFFFE"), MIN_STRICT, work)) take(from, a, to, b, len);
+          takeShared(from, to);
         }
       }
     }
@@ -542,7 +572,7 @@ function matchRuns(
   for (const from of longestFirst(moved)) {
     for (const to of touched) {
       if (!eligible(from, to) || to.taken === to.units.length) continue;
-      for (const { a, b, len } of commonStretches(masked(from, "\uFFFF"), masked(to, "\uFFFE"), MIN_STRICT, work)) take(from, a, to, b, len);
+      takeShared(from, to);
     }
   }
   return covering(matches);
@@ -692,17 +722,14 @@ function seenUnits(deleted: readonly Run[], others: readonly Run[], shown: reado
   type Place = { run: Run; at: number };
   const line = (runs: readonly Run[]) => runs.flatMap((run): (Place | undefined)[] => [...run.units.map((_, at) => ({ run, at })), undefined]);
   const [ours, theirs] = [line(deleted), line(shown)];
-  // What stands there in the texts compared: two characters that neither side holds, as text can hold any, U+FFFE too.
-  const held = [...deleted, ...shown].map((run) => run.key).join("");
-  const unused: string[] = [];
-  for (let code = 0xffff; code >= 0 && unused.length < 2; code--) if (!held.includes(String.fromCharCode(code))) unused.push(String.fromCharCode(code));
-  if (unused.length < 2) return new Set();
+  const absent = absentCharacters(deleted, shown);
+  if (!absent) return new Set();
   const text = (places: readonly (Place | undefined)[], none: string) =>
     places.map((place) => (place && !place.run.used[place.at] ? place.run.key[place.at]! : none)).join("");
   for (const least of [LONG_SEEN, MIN_SEEN]) {
     const byLength: Shared[][] = [];
     const add = (stretch: Shared) => (byLength[stretch.len] ??= []).push(stretch);
-    for (const stretch of sharedStretches(text(ours, unused[0]!), text(theirs, unused[1]!), least, work)) add(stretch);
+    for (const stretch of sharedStretches(text(ours, absent[0]), text(theirs, absent[1]), least, work)) add(stretch);
     for (let len = byLength.length - 1; len >= least; len--) {
       for (const { a, b } of byLength[len] ?? []) {
         const [from, to] = [ours[a]!, theirs[b]!];
