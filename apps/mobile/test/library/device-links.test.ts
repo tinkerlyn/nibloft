@@ -257,8 +257,9 @@ it("clears both links and cursor when a catalog delta is committed under a new s
 });
 
 it("rejects a reply for a removed page when an initial pull keeps the same phase and cursor", async () => {
-  await scenario(async ({ replica }, start) => {
+  await scenario(async ({ replica, queue }, start) => {
     await catalog(replica, ["a", "b", "c"].map(treePage));
+    await queue.settled();
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
     const next = Promise.withResolvers<MobileLibraryLinksPage>();
     const steps = vi
@@ -273,6 +274,9 @@ it("rejects a reply for a removed page when an initial pull keeps the same phase
     expect(pending).toMatchObject([{ phase: "initial", cursor: JSON.stringify(cursor(1)) }]);
 
     await catalog(replica, ["b", "c"].map(treePage), "2");
+    // The download queue rereads the new catalog on this replica. Its real file checks would hold the refused
+    // reply's write, and so the retry it schedules, until after the fake clock has moved.
+    await queue.settled();
     expect(await readState(replica)).toEqual(pending);
     next.resolve(reply(2, { changes: [edge(2, "a", "b")] }));
     await vi.advanceTimersByTimeAsync(1);

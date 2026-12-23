@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { mkdtemp, readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { nibloftCore } from "../../modules/nibloft-core";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
@@ -52,6 +52,21 @@ async function open() {
   cleanup.push(f.close);
   return f;
 }
+
+// Creating an account database runs every migration with durable commits. Each
+// test gets its own, and spends its time limit on what it checks. Take these
+// before the first await: a test that times out must not reach the next account.
+let account: Awaited<ReturnType<typeof open>>;
+let writer: SqlConnection;
+beforeEach(async () => {
+  const connect = vi.spyOn(nodeSql, "open");
+  account = await open();
+  // The replica opens its writer first, then its reader.
+  const first = connect.mock.calls.findIndex(([directory]) => directory === account.replica.accountDirectory);
+  writer = await connect.mock.results[first]!.value;
+  connect.mockRestore();
+});
+
 const selection = (id: string) => ({ kind: "page" as const, id });
 const workspace = { kind: "space" as const, id: "w" };
 const stored = async (replica: Replica) =>
@@ -87,7 +102,7 @@ async function annotate(replica: Replica, id: string) {
 }
 
 it.each(["queued", "failed"])("keeps %s PDF and surface ink on unpin, but releases clean aliases and revoked bytes", async (state) => {
-  const f = await open();
+  const f = account;
   const adapter = f.wire.bodies.get("document")!;
   const bodies = new Map(f.wire.bodies);
   f.wire.bodies = bodies;
@@ -136,7 +151,7 @@ it.each(["queued", "failed"])("keeps %s PDF and surface ink on unpin, but releas
 });
 
 it("retains task, discussion, linked view, refused capture and staged upload targets until each journal clears", async () => {
-  const f = await open();
+  const f = account;
   const ids = ["capture", "db", "discussion", "parent", "stage", "task", "view"];
   await catalog(f.replica, [space(), ...[...ids, "clean"].map((id) => page(id))]);
   await f.queue.pin(workspace, true);
@@ -192,7 +207,7 @@ it("retains task, discussion, linked view, refused capture and staged upload tar
 });
 
 it("rechecks a compacted document edit committed between reader cleanup planning and deletion, including its source", async () => {
-  const f = await open();
+  const f = account;
   await catalog(f.replica, [space(), page("quote"), page("source"), page("clean")]);
   const quote = f.queue.openReader("quote");
   const clean = f.queue.openReader("clean");
@@ -217,7 +232,7 @@ it("rechecks a compacted document edit committed between reader cleanup planning
 });
 
 it("rechecks budget candidates when an edit lands during a fetch and evicts the next clean page", async () => {
-  const f = await open();
+  const f = account;
   await catalog(f.replica, [space(), page("old"), page("clean"), page("new")]);
   await f.queue.settings({ budget: 4 });
   await cacheCopy(f, "old", now - 2);
@@ -236,7 +251,7 @@ it("rechecks budget candidates when an edit lands during a fetch and evicts the 
 });
 
 it("keeps a row and its database while a file added to the row's file cell waits, and evicts them after it is gone", async () => {
-  const f = await open();
+  const f = account;
   await catalog(f.replica, [space(), page("db"), page("row"), page("clean"), page("new"), page("newer")]);
   await f.queue.settings({ budget: 6 });
   await cacheCopy(f, "db", now - 4);
@@ -273,38 +288,34 @@ it("keeps a row and its database while a file added to the row's file cell waits
 // Suspend the driver after DELETE, with the real SQLite transaction still open.
 // Write and flush a checkpoint before allowing the driver to commit.
 function interceptCommit(table: string) {
-  const driver = nodeSql.open;
+  const db = writer;
+  const { run, exec, commitGuarded } = db;
   type Intercept = (db: SqlConnection) => void | Promise<void>;
   let intercept: Intercept | undefined;
-  vi.spyOn(nodeSql, "open").mockImplementation(async (directory) => {
-    const db = await driver(directory);
-    const { run, exec, commitGuarded } = db;
-    let deleting = false;
-    db.run = async (sql, args) => {
-      const result = await run(sql, args);
-      if (sql.startsWith("DELETE FROM " + table) && result.changes) deleting = true;
-      return result;
-    };
-    async function pause() {
-      if (deleting && intercept) {
-        const callback = intercept;
-        intercept = undefined;
-        expect(await db.inTransaction()).toBe(true);
-        await callback(db);
-      }
-      deleting = false;
+  let deleting = false;
+  db.run = async (sql, args) => {
+    const result = await run(sql, args);
+    if (sql.startsWith("DELETE FROM " + table) && result.changes) deleting = true;
+    return result;
+  };
+  async function pause() {
+    if (deleting && intercept) {
+      const callback = intercept;
+      intercept = undefined;
+      expect(await db.inTransaction()).toBe(true);
+      await callback(db);
     }
-    db.commitGuarded = async (check) => {
-      await pause();
-      await commitGuarded(check);
-    };
-    db.exec = async (sql) => {
-      if (sql === "COMMIT") await pause();
-      if (sql === "ROLLBACK") deleting = false;
-      await exec(sql);
-    };
-    return db;
-  });
+    deleting = false;
+  }
+  db.commitGuarded = async (check) => {
+    await pause();
+    await commitGuarded(check);
+  };
+  db.exec = async (sql) => {
+    if (sql === "COMMIT") await pause();
+    if (sql === "ROLLBACK") deleting = false;
+    await exec(sql);
+  };
   return (callback: Intercept) => {
     intercept = callback;
   };
@@ -312,7 +323,7 @@ function interceptCommit(table: string) {
 
 it("rolls back cleanup for a PDF canvas registered at COMMIT and keeps its authorized dependency until release", async () => {
   const arm = interceptCommit("download_pages");
-  const f = await open();
+  const f = account;
   const bodies = new Map(f.wire.bodies);
   bodies.set("file", {
     ...bodies.get("document")!,
@@ -345,7 +356,7 @@ it("rolls back cleanup for a PDF canvas registered at COMMIT and keeps its autho
 
 it.each(["close", "budget", "projection"])("reopens the row and its draft offline after a checkpoint at %s COMMIT", async (cause) => {
   const arm = interceptCommit(cause === "projection" ? "database_selections" : "download_pages");
-  const f = await open();
+  const f = account;
   const source = { databaseId: "db" };
   const draft = { base: "initial", input: "42" };
   const slot = nativeCellDrafts(f.replica, () => true)("db", "row", "amount");
@@ -419,7 +430,7 @@ it.each(["close", "budget", "projection"])("reopens the row and its draft offlin
 
 it("rolls back the owners and cleanup jobs on a failed SQLite COMMIT, then retries", async () => {
   const arm = interceptCommit("download_pages");
-  const f = await open();
+  const f = account;
   await catalog(f.replica, [space(), page("file")]);
   const pane = f.queue.openReader("file");
   pane.load();
@@ -447,7 +458,7 @@ it("rolls back the owners and cleanup jobs on a failed SQLite COMMIT, then retri
 
 it("protects only live editors before first input and releases each lease on cancellation", async () => {
   const arm = interceptCommit("download_pages");
-  const f = await open();
+  const f = account;
   const slot = nativeCellDrafts(f.replica, () => true)("db", "row", "amount");
   await catalog(f.replica, [space(), { ...page("row"), kind: "row" }, page("clean")]);
   await f.queue.pin(workspace, true);
@@ -474,7 +485,7 @@ it("protects only live editors before first input and releases each lease on can
 
 it("keeps the surviving owner's shared bytes through reader cleanup but never past terminal purge", async () => {
   const arm = interceptCommit("download_pages");
-  const f = await open();
+  const f = account;
   let active = true;
   const slot = nativeCellDrafts(f.replica, () => active)("db", "row", "amount");
   f.wire.manifest = async ({ pageId }) => [{ id: pageId, hash: hash(content), size: content.length, reason: null }];
@@ -514,13 +525,17 @@ it("keeps the surviving owner's shared bytes through reader cleanup but never pa
   expect(await f.files.exists(original!)).toBe(false);
 });
 
-it("rolls back deletion for a checkpoint written during cleanup and keeps it across reopen only in its account", async () => {
-  const driver = nodeSql.open;
-  let checkpoint: (() => void) | undefined;
-  vi.spyOn(nodeSql, "open").mockImplementation(async (directory) => {
-    const db = await driver(directory);
-    const run = db.run;
-    db.run = async (sql, args) => {
+describe("with a second account in the same storage", () => {
+  let second: Awaited<ReturnType<typeof open>>;
+  beforeEach(async () => {
+    second = await fixture(await account.files.root(), { accountId: "second" });
+    cleanup.push(second.close);
+  });
+
+  it("rolls back deletion for a checkpoint written during cleanup and keeps it across reopen only in its account", async () => {
+    let checkpoint: (() => void) | undefined;
+    const run = writer.run;
+    writer.run = async (sql, args) => {
       const result = await run(sql, args);
       if (sql.startsWith("DELETE FROM download_pages") && checkpoint) {
         checkpoint();
@@ -528,47 +543,45 @@ it("rolls back deletion for a checkpoint written during cleanup and keeps it acr
       }
       return result;
     };
-    return db;
+    const f = account;
+    const other = second;
+    const rows = [space(), { ...page("db"), kind: "database" as const }, { ...page("row"), kind: "row" as const }];
+    await catalog(f.replica, rows);
+    const slot = nativeCellDrafts(f.replica, () => true)("db", "row", "amount");
+    await f.queue.pin(selection("row"), true);
+    await f.queue.settled();
+    const draft = { base: "initial", input: "42" };
+    await vi.waitFor(() => expect(cellDraftRetention(f.replica).current.unresolved).toBe(false));
+    checkpoint = () => slot.write(draft);
+    await f.queue.pin(selection("row"), false);
+    await f.queue.settled();
+    expect(checkpoint).toBeUndefined();
+    expect(await f.queue.readDocument("row")).toBeTruthy();
+    expect(f.queue.getSnapshot().pins).toEqual([]);
+    await f.close();
+    cleanup.splice(cleanup.indexOf(f.close), 1);
+    const reopened = await fixture(await f.files.root());
+    cleanup.push(reopened.close);
+    const recovered = nativeCellDrafts(reopened.replica, () => true)("db", "row", "amount");
+    await vi.waitFor(() => expect(cellDraftRetention(reopened.replica).current.unresolved).toBe(false));
+    await expect(reopened.queue.removeDownloads(selection("row"))).rejects.toMatchObject({ reason: "unsent" });
+    expect(recovered.read()).toEqual(draft);
+    await catalog(other.replica, rows);
+    nativeCellDrafts(other.replica, () => true);
+    await other.queue.pin(selection("row"), true);
+    await other.queue.settled();
+    await other.queue.removeDownloads(selection("row"));
+    await other.queue.settled();
+    expect(await stored(other.replica)).toEqual([]);
+    expect(await reopened.queue.readDocument("row")).toBeTruthy();
+    recovered.write(null);
+    await reopened.queue.settled();
+    expect(await stored(reopened.replica)).toEqual([]);
   });
-  const f = await open();
-  const rows = [space(), { ...page("db"), kind: "database" as const }, { ...page("row"), kind: "row" as const }];
-  await catalog(f.replica, rows);
-  const slot = nativeCellDrafts(f.replica, () => true)("db", "row", "amount");
-  await f.queue.pin(selection("row"), true);
-  await f.queue.settled();
-  const draft = { base: "initial", input: "42" };
-  await vi.waitFor(() => expect(cellDraftRetention(f.replica).current.unresolved).toBe(false));
-  checkpoint = () => slot.write(draft);
-  await f.queue.pin(selection("row"), false);
-  await f.queue.settled();
-  expect(checkpoint).toBeUndefined();
-  expect(await f.queue.readDocument("row")).toBeTruthy();
-  expect(f.queue.getSnapshot().pins).toEqual([]);
-  await f.close();
-  cleanup.pop();
-  const reopened = await fixture(await f.files.root());
-  cleanup.push(reopened.close);
-  const recovered = nativeCellDrafts(reopened.replica, () => true)("db", "row", "amount");
-  await vi.waitFor(() => expect(cellDraftRetention(reopened.replica).current.unresolved).toBe(false));
-  await expect(reopened.queue.removeDownloads(selection("row"))).rejects.toMatchObject({ reason: "unsent" });
-  expect(recovered.read()).toEqual(draft);
-  const other = await fixture(await f.files.root(), { accountId: "second" });
-  cleanup.push(other.close);
-  await catalog(other.replica, rows);
-  nativeCellDrafts(other.replica, () => true);
-  await other.queue.pin(selection("row"), true);
-  await other.queue.settled();
-  await other.queue.removeDownloads(selection("row"));
-  await other.queue.settled();
-  expect(await stored(other.replica)).toEqual([]);
-  expect(await reopened.queue.readDocument("row")).toBeTruthy();
-  recovered.write(null);
-  await reopened.queue.settled();
-  expect(await stored(reopened.replica)).toEqual([]);
 });
 
 it("keeps a pin-only row through its source projection and never treats a checkpoint as a read grant", async () => {
-  const f = await open();
+  const f = account;
   await catalog(f.replica, [space(), { ...page("db"), kind: "database" }]);
   await f.replica.write(function* (tx) {
     yield* tx.run(
@@ -605,7 +618,7 @@ it("keeps a pin-only row through its source projection and never treats a checkp
 });
 
 it("protects old account-local checkpoints with no target metadata until the matching slot clears", async () => {
-  const f = await open();
+  const f = account;
   const key = JSON.stringify(["db", "row", "amount"]);
   writeFileSync(path(f.replica.accountDirectory, key), JSON.stringify({ base: "initial", input: "42" }));
   const slot = nativeCellDrafts(f.replica, () => true)("db", "row", "amount");
@@ -625,7 +638,7 @@ it("protects old account-local checkpoints with no target metadata until the mat
 });
 
 it("rechecks a leftover stage cleanup job after the stage acquires a page owner", async () => {
-  const f = await open();
+  const f = account;
   await catalog(f.replica, [space(), page("owner")]);
   await f.queue.settled();
   const id = await f.replica.createStaging();
@@ -643,7 +656,7 @@ it("rechecks a leftover stage cleanup job after the stage acquires a page owner"
 });
 
 it("protects a renamed checkpoint after editor release even when directory sync fails", async () => {
-  const f = await open();
+  const f = account;
   const slot = nativeCellDrafts(f.replica, () => true)("db", "row", "amount");
   await catalog(f.replica, [space(), { ...page("row"), kind: "row" }]);
   await f.queue.pin(selection("row"), true);

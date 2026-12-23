@@ -4,9 +4,10 @@ import { createHash } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import fixtures from "../../../../packages/mobile-push-contract/test/fixtures/messages.json";
 import type { PushState } from "../../src/notifications/enrollment";
+import type { NotificationTap } from "../../src/notifications/runtime";
 import type { Replica } from "../../src/storage/replica";
 
 const { messages } = fixtures;
@@ -73,7 +74,10 @@ vi.mock("../../modules/notifications", () => ({
     completeBackground: async () => h.hooks.get("completeBackground")?.(),
     schedule: async (id: string, title: string, body: string, due: number | null) => {
       if (due) h.local.add(id);
-      else h.posted.set(id, { title, body });
+      else {
+        h.posted.set(id, { title, body });
+        h.hooks.get("posted")?.();
+      }
     },
     scheduled: async () => {
       h.hooks.get("scheduled")?.();
@@ -187,6 +191,25 @@ let root: string;
 const settle = async (ms = 400) => {
   for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, ms / 8));
 };
+/** Steps the coordinator's own cycle timer: waits until a cycle is scheduled, then lets its delay pass. */
+function stepCycles() {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  const set = globalThis.setTimeout;
+  let scheduled = Promise.withResolvers<void>();
+  const timer = vi.spyOn(globalThis, "setTimeout").mockImplementation((run: () => void, delay?: number) => {
+    scheduled.resolve();
+    return set(run, delay);
+  });
+  onTestFinished(() => {
+    timer.mockRestore();
+    vi.useRealTimers();
+  });
+  return async () => {
+    await scheduled.promise;
+    scheduled = Promise.withResolvers<void>();
+    await vi.advanceTimersToNextTimerAsync();
+  };
+}
 
 beforeAll(async () => {
   root = await mkdtemp(join(tmpdir(), "push-runtime-"));
@@ -226,6 +249,12 @@ beforeEach(async () => {
       { identity: B, state: "online" },
     ],
   };
+});
+
+// Both accounts already have their databases, as on an iPad in use. Creating one runs every migration with full
+// syncs, and the coordinator opens both before it posts an alert or answers a tap.
+beforeEach(async () => {
+  for (const { issuer, instanceId, userId } of [A, B]) await h.manager!.open({ canonicalOrigin: issuer, instanceId, accountId: userId });
 });
 
 it("unconfigured builds show their own status and cannot request permission or send push traffic", async () => {
@@ -335,21 +364,35 @@ it("taps: a local alert for A opens A only after A's session check; after A sign
             }
           : { status: 404, body: "{}" };
   const runtime = await import("../../src/notifications/runtime");
-  const taps: unknown[] = [];
-  runtime.subscribeNotificationTaps((tap) => taps.push(tap));
-  const stop = runtime.startNotifications();
-  await settle(800);
   const id = alertId(partitionA, "mention:m1");
+  const taps: NotificationTap[] = [];
+  let reported = Promise.withResolvers<void>();
+  runtime.subscribeNotificationTaps((tap) => {
+    taps.push(tap);
+    reported.resolve();
+  });
+  const tapAlert = async () => {
+    reported = Promise.withResolvers<void>();
+    h.events.push({ kind: "tapLocal", id });
+    h.workListener?.();
+    await reported.promise;
+  };
+  const posted = new Promise<void>((resolve) => h.hooks.set("posted", resolve));
+  // The refused prepare above schedules a recovery a second later, which withdraws A's alert. Hold its timer, so
+  // that the taps meet the alert however long the steps take.
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const stop = runtime.startNotifications();
+  onTestFinished(() => {
+    stop();
+    vi.useRealTimers();
+  });
+  await posted;
   expect(h.posted.get(id)).toEqual({ title: "You were mentioned", body: "Open Nibloft to view the notification." });
-  h.events.push({ kind: "tapLocal", id });
-  h.workListener?.();
-  await settle(600);
-  expect(taps.at(-1)).toMatchObject({ account: A, event: { destination: event.destination } });
+  await tapAlert();
+  expect(taps).toMatchObject([{ account: A, event: { destination: event.destination } }]);
   h.sessionIds.set("alice", "different-session");
   const changed = h.calls.length;
-  h.events.push({ kind: "tapLocal", id });
-  h.workListener?.();
-  await settle(400);
+  await tapAlert();
   expect(taps.at(-1)).toEqual({ failure: "sessionEnded" });
   expect(h.calls.slice(changed).filter((entry) => entry.includes("/resolve"))).toEqual([]);
   // A signs out (recovery not yet run); tap the same alert again.
@@ -361,12 +404,10 @@ it("taps: a local alert for A opens A only after A's session check; after A sign
     ],
   };
   const mark = h.calls.length;
-  h.events.push({ kind: "tapLocal", id });
-  h.workListener?.();
-  await settle(600);
+  await tapAlert();
   stop();
   expect(h.calls.slice(mark).some((c) => c.includes("/resolve"))).toBe(false);
-  expect(taps.at(-1)).toEqual({ failure: "sessionEnded" });
+  expect(taps.slice(1)).toEqual([{ failure: "sessionEnded" }, { failure: "sessionEnded" }]);
   expect(h.posted.has(id)).toBe(false);
   expect(JSON.parse(h.vault.get("notification-bindings-v1") ?? "[]")).toEqual([expect.objectContaining({ retiring: true, serverDone: true })]);
   await (replicaA as { close(): Promise<void> }).close();
@@ -522,11 +563,13 @@ it("drops a surviving installation key after a senderless prepare refusal and pr
   const slot = await partitionId(A);
   h.keys.set(slot, messages.prepare.installationId);
   const installs: string[] = [];
+  const preparedTwice = Promise.withResolvers<void>();
   h.server = (_user, method, path, body) => {
     if (method === "GET" && path === "/registration") return { status: 200, body: JSON.stringify({ status: "unregistered", available: true, categories: [] }) };
     if (path === "/registration/prepare") {
       const { installationId } = JSON.parse(body!);
       installs.push(installationId);
+      if (installs.length === 2) preparedTwice.resolve();
       return installationId === messages.prepare.installationId
         ? { status: 404, body: "{}" }
         : { status: 200, body: JSON.stringify({ ...messages.intent, installationId, expiresAt: Math.floor(Date.now() / 1000) + 600 }) };
@@ -536,14 +579,15 @@ it("drops a surviving installation key after a senderless prepare refusal and pr
   // The key factory returns the new key on the next generation.
   h.createdKeys = 1;
   const runtime = await import("../../src/notifications/runtime");
-  const stop = runtime.startNotifications();
-  try {
-    await runtime.changeCategory(A, "mention", true);
-    await vi.waitFor(() => expect(installs).toEqual([messages.prepare.installationId, messages.intent.instanceHandle]), { timeout: 5000 });
-    expect(h.keys.get(slot)).toBe(messages.intent.instanceHandle);
-  } finally {
-    stop();
-  }
+  const nextCycle = stepCycles();
+  onTestFinished(runtime.startNotifications());
+  await runtime.changeCategory(A, "mention", true);
+  // One cycle retires the refused key, and the one after it prepares the replacement.
+  await nextCycle();
+  await nextCycle();
+  await preparedTwice.promise;
+  expect(installs).toEqual([messages.prepare.installationId, messages.intent.instanceHandle]);
+  expect(h.keys.get(slot)).toBe(messages.intent.instanceHandle);
 });
 
 it("rechecks the live account before prepare after reading server registration", async () => {
@@ -646,7 +690,8 @@ it("a cold notification tap with a different session ID never sends the handle",
   const { pushStore } = await import("../../src/notifications/store");
   const { partitionId } = await import("../../src/connection/runtime");
   const slot = await partitionId(A);
-  const replica = (await h.manager!.open({ canonicalOrigin: A.issuer, instanceId: A.instanceId, accountId: A.userId })) as never;
+  const replica = (await h.manager!.open({ canonicalOrigin: A.issuer, instanceId: A.instanceId, accountId: A.userId })) as Replica;
+  onTestFinished(() => replica.close());
   await pushStore(replica).write({
     categories: ["mention"],
     installationId: messages.prepare.installationId,
@@ -660,19 +705,13 @@ it("a cold notification tap with a different session ID never sends the handle",
     JSON.stringify([{ partition: slot, sender: messages.intent.instanceHandle, installationId: messages.prepare.installationId, relayOrigin }]),
   );
   const runtime = await import("../../src/notifications/runtime");
-  const taps = vi.fn();
-  const unsubscribe = runtime.subscribeNotificationTaps(taps);
+  const tapped = Promise.withResolvers<NotificationTap>();
+  onTestFinished(runtime.subscribeNotificationTaps(tapped.resolve));
   h.events.push({ kind: "tapRemote", payload: JSON.stringify(messages.alert) });
-  const stop = runtime.startNotifications();
-  try {
-    await vi.waitFor(() => expect(taps).toHaveBeenCalledWith({ failure: "sessionEnded" }));
-    expect(h.calls).not.toContain("server:alice POST /resolve");
-    expect(h.calls).not.toContain("server:alice POST /pending");
-  } finally {
-    stop();
-    unsubscribe();
-    await (replica as { close(): Promise<void> }).close();
-  }
+  onTestFinished(runtime.startNotifications());
+  expect(await tapped.promise).toEqual({ failure: "sessionEnded" });
+  expect(h.calls).not.toContain("server:alice POST /resolve");
+  expect(h.calls).not.toContain("server:alice POST /pending");
 });
 
 it.each([

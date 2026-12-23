@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { act, type ReactNode } from "react";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import type { ShellEvent } from "../../modules/shell";
 import { observeProfile } from "../../src/account/profile/current";
@@ -166,7 +166,24 @@ const member = { ...shared(), tree: { ...shared().tree!, section: "space" as con
 const sidebar = { type: "sidebar" as const, hidden: [], homePageId: "home-id", inboxPageId: "inbox-id", captureTargetPageId: null };
 const shortcuts = [sidebar, page("home-id", "personal"), page("inbox-id", "personal")];
 
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+let prepared: { f: Fixture; accountId: string };
+// Creating a database runs every migration with full syncs. Each case gets its own before its time starts.
+beforeEach(async (context) => {
+  const dir = makeTestTempDir("shell-toolbar-");
+  const accountId = "shell-" + ++nextAccount;
+  const opened: Fixture[] = [];
+  context.onTestFinished(async () => {
+    await Promise.all(opened.map((f) => f.close()));
+    await removeTestTempDir(dir);
+  });
+  const f = await fixture(dir, { accountId });
+  opened.push(f);
+  prepared = { f, accountId };
+});
+
 async function mount(frames: Parameters<typeof catalog>[1], offline = false, galleryStatus?: GalleryStatus) {
+  const { f, accountId } = prepared;
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
@@ -176,9 +193,6 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     createRoot: (container: unknown) => { render: (node: ReactNode) => void; unmount: () => void };
   };
   const root = createRoot({ nodeType: 1, tagName: "DIV", ownerDocument: document, addEventListener() {} });
-  const dir = makeTestTempDir("shell-toolbar-");
-  const accountId = "shell-" + ++nextAccount;
-  const f = await fixture(dir, { accountId });
   const account = { identity: { issuer: identity.canonicalOrigin, instanceId: identity.instanceId, userId: accountId }, state: "offline" as const };
   const server = galleryStatus
     ? ({
@@ -191,11 +205,10 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     : undefined;
   if (offline) f.network("offline");
   const release = Promise.withResolvers<void>();
+  // Keep this before the first await: Vitest gives a late registration to whichever case is running by then.
   onTestFinished(async () => {
     release.resolve();
     await act(async () => root.unmount());
-    await f.close();
-    await removeTestTempDir(dir);
     native.queue = undefined;
     vi.unstubAllGlobals();
     vi.resetAllMocks();
@@ -425,51 +438,59 @@ it("requires a fresh copy before checking the toolbar after a page is regranted"
   expect(config().pageDownload?.checked).toBe(true);
 });
 
-it("clears the toolbar check for a linked attachment until its manifest is reauthorized", async () => {
+describe("with a linked attachment and an independent copy downloaded", () => {
   const owner = page("owner", "a");
   const remaining = [space("a"), space("b"), page("file", "b"), space("c"), page("linked", "c"), page("independent", "c")];
   const frames = [owner, ...remaining];
-  const { f, restore, config, release } = await mount(frames);
-  linkedAttachment(f);
-  await restore("linked");
-  await act(async () => {
-    for (const id of ["owner", "linked", "independent"]) await f.queue.pin({ kind: "page", id }, true);
-    await f.queue.settled();
-  });
-  expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
-  const independent = await f.queue.readAsset("independent", independentAsset.id);
-  expect(independent).toBeTruthy();
-
-  const started = Promise.withResolvers<AbortSignal>();
-  const chunk = f.wire.chunk;
-  f.wire.chunk = async (...args) => {
-    started.resolve(args[0].signal);
-    await release.promise;
-    return chunk(...args);
-  };
-  try {
-    await act(async () => {
-      await f.queue.pin({ kind: "space", id: "b" }, true);
-      await started.promise;
-    });
-    await act(async () => catalog(f.replica, remaining, "2"));
-    expect.soft(config().pageDownload?.checked).toBe(false);
-    await act(async () => catalog(f.replica, frames, "3"));
-    await restore("independent");
-    expect(config().pageDownload?.checked).toBe(true);
+  let shell: Awaited<ReturnType<typeof mount>>;
+  beforeEach(async () => {
+    shell = await mount(frames);
+    const { f, restore } = shell;
+    linkedAttachment(f);
     await restore("linked");
-    expect((await started.promise).aborted).toBe(false);
-    expect(await f.queue.readAsset("linked", linkedAsset.id)).toBeNull();
-    expect(await f.queue.readAsset("independent", independentAsset.id)).toBe(independent);
-    expect(config().pageDownload).toMatchObject({ checked: false });
-  } finally {
     await act(async () => {
-      release.resolve();
+      for (const id of ["owner", "linked", "independent"]) await f.queue.pin({ kind: "page", id }, true);
       await f.queue.settled();
     });
-  }
-  expect(f.calls.chunks).toHaveLength(6);
-  expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
+  });
+
+  it("clears the toolbar check for a linked attachment until its manifest is reauthorized", async () => {
+    const { f, restore, config, release } = shell;
+    expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
+    const independent = await f.queue.readAsset("independent", independentAsset.id);
+    expect(independent).toBeTruthy();
+
+    const started = Promise.withResolvers<AbortSignal>();
+    const chunk = f.wire.chunk;
+    f.wire.chunk = async (...args) => {
+      started.resolve(args[0].signal);
+      await release.promise;
+      return chunk(...args);
+    };
+    try {
+      await act(async () => {
+        await f.queue.pin({ kind: "space", id: "b" }, true);
+        await started.promise;
+      });
+      await act(async () => catalog(f.replica, remaining, "2"));
+      expect.soft(config().pageDownload?.checked).toBe(false);
+      await act(async () => catalog(f.replica, frames, "3"));
+      await restore("independent");
+      expect(config().pageDownload?.checked).toBe(true);
+      await restore("linked");
+      expect((await started.promise).aborted).toBe(false);
+      expect(await f.queue.readAsset("linked", linkedAsset.id)).toBeNull();
+      expect(await f.queue.readAsset("independent", independentAsset.id)).toBe(independent);
+      expect(config().pageDownload).toMatchObject({ checked: false });
+    } finally {
+      await act(async () => {
+        release.resolve();
+        await f.queue.settled();
+      });
+    }
+    expect(f.calls.chunks).toHaveLength(6);
+    expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
+  });
 });
 
 it.each(["member to guest", "full to viewer", "move"])("discards stale taps and Manage after %s while retaining a fresh share action", async (change) => {
