@@ -18,6 +18,10 @@ vi.mock("expo-crypto", () => ({
     return bytes;
   },
 }));
+
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 // A kill inside the catalog write, after it settled the drafts and before it commits.
 const kill = vi.hoisted(() => ({ armed: false }));
 vi.mock("../../../src/document/edit/access", async (original) => {

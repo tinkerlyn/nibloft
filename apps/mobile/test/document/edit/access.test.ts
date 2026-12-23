@@ -29,6 +29,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 // A process killed inside the account recovery scrub's write, after access ended and before the purge.
 const fault = vi.hoisted(() => ({ purge: false }));
 vi.mock("../../../src/storage", async (original) => {

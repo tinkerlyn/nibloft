@@ -21,6 +21,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 /**
  * The state table of a database row body with unsent work (src/document/edit/README.md, "Every state and event"), one
  * event per row of the README's table and every state of it, for row `r1` with an unsent draft row and with an unsent

@@ -539,7 +539,7 @@ it("requires a fresh copy before checking the toolbar after a page is regranted"
     });
   }
   expect(config().pageDownload?.checked).toBe(true);
-});
+}, 20_000);
 
 it("clears the toolbar check for a linked attachment until its manifest is reauthorized", async () => {
   const owner = page("owner", "a");
@@ -586,7 +586,7 @@ it("clears the toolbar check for a linked attachment until its manifest is reaut
   }
   expect(f.calls.chunks).toHaveLength(6);
   expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
-});
+}, 20_000);
 
 it.each(["member to guest", "full to viewer", "move"])("discards stale taps and Manage after %s while retaining a fresh share action", async (change) => {
   const { f, restore, config, event, role, props, pins, manage } = await mount([shared()]);

@@ -22,6 +22,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 /**
  * What the reader offers of a draft while the iPad would not show its page's body (`draftOutOfView`): the note as the
  * person left it when nobody else's text can be in it, otherwise what the saves recorded, and never a copy of someone
@@ -219,7 +222,7 @@ describe("typing that may be missing from the text shown", () => {
       await d.remove("r1");
       expect(await draft.read()).toEqual({ text, issue: "forbidden", missing: true });
     }
-  }, 20_000);
+  });
 
   it("a word of theirs deleted before a note was typed: nothing is missing, and it says so, as nothing tells the two apart", async () => {
     const { d, draft } = await noted(0);
@@ -239,7 +242,7 @@ describe("typing that may be missing from the text shown", () => {
       await d.remove("r1");
       expect(await draft.read()).toEqual({ text, issue: "forbidden" });
     }
-  }, 20_000);
+  });
 
   it("the person's own typing corrected after it was sent: the unsent part shows, and it says that some may be missing", async () => {
     const { d, draft, whole } = await noted(1);
@@ -774,5 +777,5 @@ describe.each([
       count.lacking++;
       if (!missing) count.silent++;
     }
-  }, 20_000);
+  });
 });

@@ -21,6 +21,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 /**
  * Unsent editor typing the reader cannot show in its page (`outOfView`), beyond the held rows of
  * `row-hold-typing.test.ts`: a page of the catalog's own in the trash, and a database row that cannot be read for now
@@ -110,12 +113,14 @@ describe("a page of the catalog's own in the trash, with unsent editor typing", 
     await d.flush();
     expect(d.requests).toEqual([]);
     expect(await d.head()).toBeNull();
-    // Deleted for good instead, the catalog's purge takes the hold too.
-    const other = await trashedPage();
-    await other.drafts.discard("p");
-    await other.publish([]);
-    expect(await other.replica.read("SELECT page_id FROM document_trash")).toEqual([]);
-    expect(await other.sidebarRecovery()).toEqual([]);
+  });
+
+  it("leaves no hold when it is deleted for good after Discard: the catalog's purge takes it", async () => {
+    const d = await trashedPage();
+    await d.drafts.discard("p");
+    await d.publish([]);
+    expect(await d.replica.read("SELECT page_id FROM document_trash")).toEqual([]);
+    expect(await d.sidebarRecovery()).toEqual([]);
   });
 });
 
@@ -266,18 +271,20 @@ describe("a database row with unsent editor typing while this iPad's own request
   });
 });
 
-it("a page the catalog lists keeps its unsent typing to the editor, whatever else the catalog says of it", async () => {
-  for (const frame of [page("p"), { ...page("p"), locked: true }, { ...page("p"), role: "viewer" }] as PageFrame[]) {
-    const d = await device([page("p")]);
-    await d.type(author().append(TYPED), TYPED);
-    await d.drafts.journal.settled();
-    await d.publish([frame]);
-    await d.replica.write((tx) => markReset(tx, "grants_changed"));
-    expect(await d.sidebarRecovery()).toEqual([]);
-    expect(await d.drafts.read("p")).toBeUndefined();
-    await d.drafts.discard("p");
-    expect(await d.rows()).toHaveLength(1);
-  }
+it.each<[string, PageFrame]>([
+  ["as it was", page("p")],
+  ["locked", { ...page("p"), locked: true }],
+  ["to read only", { ...page("p"), role: "viewer" }],
+])("a page the catalog lists %s keeps its unsent typing to the editor", async (_how, frame) => {
+  const d = await device([page("p")]);
+  await d.type(author().append(TYPED), TYPED);
+  await d.drafts.journal.settled();
+  await d.publish([frame]);
+  await d.replica.write((tx) => markReset(tx, "grants_changed"));
+  expect(await d.sidebarRecovery()).toEqual([]);
+  expect(await d.drafts.read("p")).toBeUndefined();
+  await d.drafts.discard("p");
+  expect(await d.rows()).toHaveLength(1);
 });
 
 describe("held rows over time", () => {

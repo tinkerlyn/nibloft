@@ -18,6 +18,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 /**
  * Where the typing of a held row body shows while its hold lasts (src/document/edit/README.md, "Every state and
  * event"): once in the recovery list and once in the reader, whether it is in a draft's rows, in editor rows or in

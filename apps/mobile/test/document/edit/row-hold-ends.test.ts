@@ -23,6 +23,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 /** Refused as the server refuses a row in the trash and one the account lost alike. */
 async function refuse(d: UnsentRow) {
   d.projection.fault(() => {

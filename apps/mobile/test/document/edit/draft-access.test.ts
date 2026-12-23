@@ -29,6 +29,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 // A process killed inside a write: the catalog's, after the end of access and before the page's purge, or the account
 // recovery scrub's, after the end of access and before the purge of the server's data, or after the end of access in
 // the scrub an earlier release left unfinished. And a catalog write without its settling of drafts, to see what the

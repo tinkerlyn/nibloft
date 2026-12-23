@@ -14,6 +14,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 /** Why the reader says recovered typing is offered, and that the note below it is true of the text above. */
 
 type Rows = Awaited<ReturnType<typeof rowsDevice>>;
