@@ -449,6 +449,8 @@ export class DocumentSession {
    * state back from another replica and lose it again. A body is kept only when the newer one lacks part of it.
    */
   private replaced: Uint8Array[] = [];
+  /** How often server state was applied to the editing document: whether some came while the sender's read was under way. */
+  private merges = 0;
   /** The acknowledged rows add to the body: the build's first pull fetches a snapshot at once to compare. */
   private verify = false;
   /** The highest sequence of an acknowledged local row seen, and the one the last completed pull started after. */
@@ -1061,8 +1063,8 @@ export class DocumentSession {
    * Applies what a snapshot reply holds beyond the editing document with the session's remote origin (calling
    * `applied`), notes it as server state and repairs this iPad's moves against it; then stores the reply as a remote row,
    * with the head when the reply names its sequence, and the repair's rows, as one group of the journal: one write, in
-   * the order they were applied (the README, "Storing a read"). `sender`: it is the sender's read. Returns whether it
-   * was applied and stored.
+   * the order they were applied (the README, "Storing a read"). `since`: it is the sender's read, which left after that
+   * many merges. Returns whether it was applied and stored.
    */
   private async storeServerState(
     epoch: number,
@@ -1070,7 +1072,7 @@ export class DocumentSession {
     snapshot: DocumentSnapshot | RemoteSnapshot,
     whole: boolean,
     applied?: () => void,
-    sender = false,
+    since?: number,
   ) {
     const { newId } = this.registry.options;
     const built = () => !this.closed && epoch === this.epoch && sameTarget(this.edited, edited);
@@ -1103,6 +1105,7 @@ export class DocumentSession {
     this.reading = repair;
     try {
       if (server) this.tracker?.serverHolds(server.sv);
+      const newest = since === this.merges;
       this.apply(epoch, edited, update, head?.sequence);
       // Sent alone, a deletion that is half of a move would take the text from everyone, and an edit made while the page
       // hides that text could too. So nothing the server lost is sent, and the page takes no edits, in this same turn.
@@ -1115,8 +1118,9 @@ export class DocumentSession {
       // (`restoreLost`) brings this iPad's own deletions to a server that lacks the join that made them.
       // Not while the server's own state waits for text this page has not got either (`document_dependencies_missing`): it
       // can hold the deletion of a move and not the insertion, and this iPad's copy of the text is then the only one that
-      // shows.
-      this.repairMoves(epoch, edited, sender && server && Y.snapshotContainsUpdate(server, update) ? server : undefined, lost ? undefined : server);
+      // shows. Nor when the page took other server state while the read was under way: it can be the newer one, and a
+      // browser's words deleted or moved since would come back from this one.
+      this.repairMoves(epoch, edited, newest && server && Y.snapshotContainsUpdate(server, update) ? server : undefined, lost ? undefined : server);
     } finally {
       this.reading = undefined;
     }
@@ -1276,7 +1280,8 @@ export class DocumentSession {
   private repairMoves(epoch: number, edited: Target, read?: Y.Snapshot, moment?: Y.Snapshot) {
     const { tracker, known, context } = this;
     const readOnly = this.readOnlyReason();
-    const server = readOnly === null ? (known ?? read) : readOnly === "incomplete" ? read : undefined;
+    // `incomplete` hides that the page is view-only as well: nothing written there would leave.
+    const server = readOnly === null ? (known ?? read) : readOnly === "incomplete" && this.writable ? read : undefined;
     if (!tracker || !server || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
     try {
       // An own copy goes only on a page that would notice the server losing the other one, and send it back
@@ -1317,10 +1322,13 @@ export class DocumentSession {
     }
     // Only what the server holds beyond the editing document: the reply is stored as what the document lacks of it.
     const vector = this.context && Y.encodeStateVector(this.context.doc);
+    const merges = this.merges;
     const snapshot = await read(edited.generation, !options.full && vector && vector.length <= VECTOR_LIMIT ? vector : undefined);
-    if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, true))) return undefined;
+    if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, merges))) return undefined;
     // A reply older than the page's own can leave half of a move: the next pull reads again, not only the next acknowledged send.
     if (this.torn) this.verify = true;
+    // Not repaired against (`storeServerState`): the sender's next round reads again.
+    if (this.merges !== merges + 1 && (this.incomplete || !this.known)) return undefined;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
     // The body this read stands in for would have kept typing whose place is gone (`storeBody`).
@@ -1420,6 +1428,7 @@ export class DocumentSession {
   private apply(epoch: number, edited: Target, update: Uint8Array, sequence: string | undefined) {
     const context = this.context;
     if (this.closed || epoch !== this.epoch || !context || !sameTarget(this.edited, edited)) return;
+    this.merges++;
     try {
       Y.applyUpdate(context.doc, update, SESSION_REMOTE_ORIGIN);
     } catch {
