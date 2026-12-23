@@ -140,10 +140,12 @@ function stretchesIn(
   return stretches;
 }
 
-/** The text of a unit of a string item, or undefined. */
+/** A unit of a string item with the whole character it is of, so that half of an emoji is like no half of another; or undefined. */
 function unitText(doc: Y.Doc, id: Y.ID): string | undefined {
   const unit = itemAt(doc, id);
-  return unit?.item.content instanceof Y.ContentString ? unit.item.content.str[unit.offset] : undefined;
+  if (!(unit?.item.content instanceof Y.ContentString)) return undefined;
+  const { str } = unit.item.content;
+  return str[unit.offset]! + characterAt(str, unit.offset);
 }
 
 /** The struct that holds `clock` of `client`, or undefined. */
@@ -369,6 +371,12 @@ function commonStretches(a: string, b: string, min: number, work: Work): { a: nu
   return found;
 }
 
+/** The whole character a unit of a text is of: an emoji for either half of it. */
+function characterAt(text: string, at: number): string {
+  const second = at > 0 && isLowSurrogate(text.charCodeAt(at)) && isHighSurrogate(text.charCodeAt(at - 1));
+  return String.fromCodePoint(text.codePointAt(second ? at - 1 : at)!);
+}
+
 /** For each unit of a text the whole character it is of: half of an emoji is like no half of another. */
 const byCharacter = (text: string) => Array.from(text).flatMap((character) => (character.length > 1 ? [character, character] : character));
 
@@ -574,8 +582,11 @@ function matchRuns(
           if (unit.item.deleted && !members.get(unit.item)?.[unit.offset]) continue;
           return;
         }
-        const key = keysOf(unit.item)?.[unit.offset];
-        if (match.to.used[j] || key === undefined || match.to.key[j] !== key) return;
+        const keys = keysOf(unit.item);
+        const key = keys?.[unit.offset];
+        if (match.to.used[j] || keys === undefined || key === undefined || match.to.key[j] !== key) return;
+        // Half of an emoji beside a match is no copy: what is typed next to a redo of it would land inside the other one.
+        if (characterAt(match.to.key, j) !== characterAt(keys, unit.offset)) return;
         take({ units: [unit], key, tagged: match.from.tagged, used: new Uint8Array(1), taken: 0, real: 0, evidence: Uint8Array.of(1) }, 0, match.to, j, 1);
         j += step;
       }
@@ -709,14 +720,16 @@ function sharedStretches(a: string, b: string, least: number, work: Work): Share
   }
   for (let at = 0; at < wanted.length; at++) {
     for (let into = first[wanted[at]! & mask]!; into >= 0; into = next[into]!) {
+      // None starts at the second half of an emoji. It may start after it, where the two emoji share only that half.
+      if (isLowSurrogate(a.charCodeAt(at))) continue;
+      const shared = (back: number) => at >= back && into >= back && a[at - back] === b[into - back];
       // Part of one that started before it, whose length is spent already.
-      if (at > 0 && into > 0 && a[at - 1] === b[into - 1]) continue;
+      if (shared(1) && (!isLowSurrogate(a.charCodeAt(at - 1)) || shared(2))) continue;
       let len = 0;
       while (at + len < a.length && a[at + len] === b[into + len]) len++;
       if (!work.spend(len)) return found;
-      const start = isLowSurrogate(a.charCodeAt(at)) ? 1 : 0;
-      const end = isHighSurrogate(a.charCodeAt(at + len - 1)) ? len - 1 : len;
-      if (end - start >= least) found.push({ a: at + start, b: into + start, len: end - start });
+      const whole = isHighSurrogate(a.charCodeAt(at + len - 1)) ? len - 1 : len;
+      if (whole >= least) found.push({ a: at, b: into, len: whole });
     }
   }
   return found;
