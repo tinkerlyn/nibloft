@@ -627,6 +627,42 @@ describe("a repair that settles nothing (`settle: false`)", () => {
     pull(device, server);
     expect(blocks(device.doc)).toEqual(["AlphaGamma line", "Omega", "Gamma line"]);
   });
+
+  test("notes the copies of text the iPad itself has hidden as well: the browser joined it into a paragraph the iPad deleted", () => {
+    const start = base("Alpha", "ab", "Gamma line", "Omega");
+    const server = replica(start);
+    const web = replica(start);
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    apply(device.model, { type: "deleteBlock", block: ref(device, 1) });
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    join(web, 1, 2);
+    send(web, server);
+    device.tracker.serverHolds(Y.snapshot(server).sv);
+    send(server, device.doc);
+    device.tracker.repair(Y.snapshot(server), { settle: false });
+    pull(device, server);
+    send(device.doc, server);
+    expect(agree(server, device.doc)).toEqual(["AlphaGamma line", "Omega"]);
+  });
+
+  test("deletes no copy where a rescue shows the browser's beside it either: the line shows twice until a repair that settles", () => {
+    const start = base("Alpha", "ab", "Gamma line", "Omega");
+    const server = replica(start);
+    const web = replica(start);
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    join(web, 1, 2);
+    send(web, server);
+    device.tracker.serverHolds(Y.snapshot(server).sv);
+    send(server, device.doc);
+    device.tracker.repair(Y.snapshot(server), { settle: false });
+    expect(blocks(device.doc)).toEqual(["AlphaabGamma lineGamma line", "Omega"]);
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["AlphaabGamma line", "Omega"]);
+  });
 });
 
 describe("a copy whose text the server shows, or that nothing can be hiding, settles", () => {
