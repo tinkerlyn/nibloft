@@ -2516,16 +2516,27 @@ a guess about what another device saw.
   - With anything collected, a character settles only where the tracker sees it in text that arrived in the same window
     and that the server shows, each shown character standing for one deleted character. It looks for stretches of at
     least 8 characters the two share (`MIN_SEEN`), the longest first; then, for short text, for matches by the standard
-    for another device's moves (`matchRuns`). Such a match counts only when it takes the deleted text of a node whole,
-    or lies beside a stretch of 8 of the same two: "Buy eggs and butter", newly written, is not "Buy milk and bread"
-    moved. The two halves of an emoji are decided as one.
+    for another device's moves (`matchRuns`). Such a match counts only when it takes the deleted text of a text node
+    whole, and is, with what else moved there, more than half of the text it lies in, or when the same two share a
+    stretch of 8 as well (then each such match counts, any piece of 2 characters or more, wherever in the two it lies):
+    "Buy eggs and butter", newly written, is not "Buy milk and bread" moved. The two halves of an emoji are decided as
+    one.
+  - The texts are compared with two characters between them that none of them holds, since a page can hold any. U+FFFE
+    comes with text taken from a PDF: PDFium, the PDF engine of Chrome and other programs, writes it for a hyphen that
+    splits a word at a line's end and for a glyph it has no character for
+    ([`cpdf_textpage.cpp`](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/core/fpdftext/cpdf_textpage.cpp)),
+    and while Chrome's viewer drops it when it copies, another program need not; for U+FFFF no such source was found. A
+    page that holds every character there is, or all but one, leaves none to put between: nothing counts as seen then,
+    and the copies stay.
   - Text moved from elsewhere stands for its own source, not for a similar line the iPad joined. So what the server
     deleted anywhere on the page in that window is looked for too, and the longest stretches come first: moved text
-    shares no longer one with a similar line than with its source, also when the browser typed into it. Without this, a
-    "Call the dentist about Ben" the browser joined elsewhere in the same read stood for the hidden "Call the dentist
-    about Anna", and "AlphaAnna" was left. It reads the page's whole delete set, only when a read brings something
-    collected: about 20 ms for a million deleted characters in one stretch, and for 100,000 of which every second one
-    is deleted; the review measured 190 ms for a million.
+    shares no longer one with a similar line than with its source, also when the browser typed into it. Shorter text is
+    matched to what was deleted elsewhere first: "Milk" is found whole in an "Oat Milk" the browser moved and typed in,
+    while the "Oat Milk" it came from no longer is. Without this, a "Call the dentist about Ben" the browser joined
+    elsewhere in the same read stood for the hidden "Call the dentist about Anna", and "AlphaAnna" was left. It reads
+    the page's whole delete set, only when a read brings something collected: about 20 ms for a million deleted
+    characters in one stretch, and for 100,000 of which every second one is deleted; the review measured 190 ms for a
+    million.
   - Collected units count whoever's client they carry. After a relaunch, a row that gave the browser's lost typing back
     to the server (Server loss, under [As built](#the-session-as-built)) replays as the iPad's own, and what the browser
     writes later under that client can hide text like any other.
@@ -2622,7 +2633,7 @@ journal's merging, renumbering, a split request and the rounds for missing depen
 | A read that also brings collected text settles the iPad's copy of 20,000 characters of prose the browser moved | 0 ms | 63 ms |
 | The same, the browser having typed into its copy | 1 ms | 40 ms |
 | The same, lines of a table that differ in a number | 0 ms | 32 ms |
-| The same, one letter 80,000 times: the search stops at `MAX_WORK`, and most of the copy stays | 2 ms | 153 ms |
+| The same, one letter 80,000 times: the search stops at `MAX_WORK`, and most of the copy stays | 2 ms | 208 ms |
 
 A settle deletes a copy by the run, neighbouring characters in one call. By the character, as before, Yjs walks what is
 already deleted beside each one: 20,000 characters took 2.4 to 2.9 seconds with nothing collected, and up to 5.8 with
@@ -2711,13 +2722,13 @@ review.
 
 | Seeds | Before | Now | Lost: iPad's, browser's, original; twice | Left: twice | With `extended` | Lost: iPad's, browser's, original; twice | Left: twice; back |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| 1-40 | 40 | 0 | | 4 | 0 | | 2; 9 |
-| 1001-1400 | 391 (384 in the second review) | 8 | 6, 0, 2 | 72 | 14 | 12, 2, 0 | 27; 81 |
-| 2001-2400 | 390 | 6 | 4, 1, 1 | 79 | 19 | 14, 3, 2 | 30; 94 |
-| 5001-5400 | 391 | 12 | 6, 2, 4 | 81 | 12 | 11, 0, 1 | 31; 82 |
-| 6001-6400 | | 12 | 9, 0, 3 | 72 | 20 | 9, 7, 2; 2 | 29; 84 |
-| 7001-7400 | | 3 | 1, 1, 1 | 75 | 13 | 9, 1, 3 | 33; 95 |
-| 9001-9400 | | 9 | 6, 0, 2; 1 | 85 | 16 | 10, 4, 1; 1 | 29; 86 |
+| 1-40 | 40 | 0 | | 4 | 0 | | 3; 9 |
+| 1001-1400 | 391 (384 in the second review) | 8 | 6, 0, 2 | 72 | 14 | 12, 2, 0 | 29; 81 |
+| 2001-2400 | 390 | 6 | 4, 1, 1 | 82 | 19 | 14, 3, 2 | 31; 94 |
+| 5001-5400 | 391 | 12 | 6, 2, 4 | 84 | 12 | 11, 0, 1 | 32; 82 |
+| 6001-6400 | | 12 | 9, 0, 3 | 79 | 20 | 9, 7, 2; 2 | 29; 85 |
+| 7001-7400 | | 3 | 1, 1, 1 | 76 | 13 | 9, 1, 3 | 34; 95 |
+| 9001-9400 | | 9 | 6, 0, 2; 1 | 88 | 16 | 10, 4, 1; 1 | 28; 86 |
 
 The rule for copies the server may show nowhere changed six of these seeds, all with `extended`: 2192 and 7268 no longer
 fail; 2085, 2350 and 6352 fail by the iPad's unsent typing in a paragraph the browser removed or joined away with no
@@ -2745,41 +2756,42 @@ repair.
 
 | 2,440 seeds each | Nowhere | Of them, by a repair | Twice at the end | Deleted text back | Hidden tokens met, and deleted |
 | --- | --- | --- | --- | --- | --- |
-| Fresh | 170 → 169 | 0 → 0 | 1 → 438 | 0 → 0 | none |
-| Fresh, `extended` | 1,030 → 1,034 | 0 → 0 | 3 → 272 | 3 → 502 | none |
-| Stale | 2,161 → 2,126 | 364 → 94 | 1,948 → 2,081 | 0 → 0 | 174, 174 → 310, 0 |
-| Stale, `extended` | 2,293 → 2,261 | 277 → 83 | 1,259 → 1,409 | 271 → 661 | 119, 119 → 235, 0 |
-| Stale, the iPad removing paragraphs | 2,185 → 2,164 | 292 → 66 | 1,672 → 1,817 | 0 → 0 | 346, 221 → 497, 0 |
-| Stale, `extended`, the iPad removing paragraphs | 2,268 → 2,247 | 227 → 59 | 1,064 → 1,181 | 289 → 573 | 235, 111 → 318, 0 |
+| Fresh | 170 → 169 | 0 → 0 | 1 → 455 | 0 → 0 | none |
+| Fresh, `extended` | 1,030 → 1,032 | 0 → 0 | 3 → 282 | 3 → 503 | none |
+| Stale | 2,161 → 2,126 | 364 → 94 | 1,948 → 2,084 | 0 → 0 | 174, 174 → 310, 0 |
+| Stale, `extended` | 2,293 → 2,261 | 277 → 83 | 1,259 → 1,411 | 271 → 661 | 119, 119 → 235, 0 |
+| Stale, the iPad removing paragraphs | 2,185 → 2,165 | 292 → 66 | 1,672 → 1,823 | 0 → 0 | 346, 221 → 497, 0 |
+| Stale, `extended`, the iPad removing paragraphs | 2,268 → 2,247 | 227 → 59 | 1,064 → 1,183 | 289 → 573 | 235, 111 → 318, 0 |
 
-On seeds the table does not use, 30001-32000 (the review's) and 40001-42000, 4,000 in each kind: nowhere 238 → 237,
-1,684 → 1,683, 3,580 → 3,521, 3,752 → 3,725, 3,626 → 3,586 and 3,735 → 3,712; by a repair, stale kinds, 1,862 → 499 in
-all; twice 3 → 781 and 3 → 405 with a fresh browser; deleted text back 3 → 769; hidden tokens deleted 931 of 1,293 → 0
-of 1,855. With the tokens read as English letters, so that chance likeness counts, the stale kinds without removals
+On seeds the table does not use, 30001-32000 (the review's) and 40001-42000, 4,000 in each kind: nowhere 238 → 238,
+1,684 → 1,682, 3,580 → 3,522, 3,752 → 3,725, 3,626 → 3,585 and 3,735 → 3,712; by a repair, stale kinds, 1,862 → 499 in
+all; twice 3 → 811 and 3 → 415 with a fresh browser; deleted text back 3 → 769; hidden tokens deleted 931 of 1,293 → 0
+of 1,858. With the tokens read as English letters, so that chance likeness counts, the stale kinds without removals
 delete 293 of 293 → 0 of 547 hidden characters on the seeds of the table and 221 of 225 → 0 of 328 on the review's. What
 repairs still lose is text the iPad typed or moved that the server had and the browser had not read (*Held text*,
 above).
 
-In 102 of these 38,640 walks text is nowhere now and was not under the rule before, since a copy left changes what both
+In 104 of these 38,640 walks text is nowhere now and was not under the rule before, since a copy left changes what both
 editors do next. None went at a repair. Each fits a loss recorded here, by where and whose the token was when it last
-showed: 72 are only ones the walk names; 16 are typing of a browser that edits without reading and never reached the
+showed: 72 are only ones the walk names; 17 are typing of a browser that edits without reading and never reached the
 server; in 9, all with a browser on an old copy, the server held the text, in a paragraph that browser removed, joined
-away or moved too before it read it (held text); in 4 it is the iPad's unsent typing in a paragraph the browser took
-away, with no copy of most of it (2085, 31413, 31414 and 40695, *Thresholds*); and in one the iPad's join into a
+away or moved too before it read it (held text); in 5 it is the iPad's unsent typing in a paragraph the browser took
+away, with no copy of most of it (2085, 7104, 31413, 31414 and 40695, *Thresholds*); and in one the iPad's join into a
 paragraph the browser had removed (31286).
 
 *What partial matches cost.* The rule first let every match by the standard for moves stand for the hidden text, so a
 similar new paragraph took it ("Hidden text that looks shown", under [What remains](#what-remains)). Counting only whole
-runs, and what lies beside a stretch of 8, leaves more short text twice. With a fresh browser, seeds that end with a
+runs that are most of the text they lie in, and shared pieces of two texts that share a stretch of 8, leaves more short
+text twice; so does matching short text to what was deleted elsewhere first. With a fresh browser, seeds that end with a
 token twice (tokens in brackets), all matches → now:
 
 | Seeds | Fresh | Fresh, `extended` | Both |
 | --- | --- | --- | --- |
-| The table's, 2,440 each | 337 (991) → 438 (2,072) | 257 (541) → 272 (653) | 594 → 710, +20 % |
-| 30001-32000 | 308 (805) → 386 (1,770) | 168 (384) → 206 (452) | 476 → 592, +24 % |
-| 40001-42000 | 315 (954) → 395 (1,788) | 181 (402) → 199 (470) | 496 → 594, +20 % |
+| The table's, 2,440 each | 337 (991) → 455 (2,133) | 257 (541) → 282 (665) | 594 → 737, +24 % |
+| 30001-32000 | 308 (805) → 402 (1,807) | 168 (384) → 212 (462) | 476 → 614, +29 % |
+| 40001-42000 | 315 (954) → 409 (1,863) | 181 (402) → 203 (476) | 496 → 612, +23 % |
 
-Deleted text comes back as often as before (1,270 → 1,271 seeds), and both delete no hidden token.
+Deleted text comes back as often as before (1,270 → 1,272 seeds), and both delete no hidden token.
 
 The session walk (`session.random.test.ts`, seeds 1-96) ends the same under both rules: against a server with strict
 updates and one without, no seed fails without the browser's joins, and with them (`NIBLOFT_SESSION_JOINS=1`) the same
@@ -2913,41 +2925,55 @@ other text (walk 1). Counts in the table's other rows were taken before this rou
 search, for one, now fails 10 of the model's tests.
 
 **The mutations of the rule for copies the server may show nowhere.** Each on the finished code, with the module cache
-off (`VITEST_FS_MODULE_CACHE=0`): the model's `test/moves*` files (`model`, 208 tests), the web's
+off (`VITEST_FS_MODULE_CACHE=0`): the model's `test/moves*` files (`model`, 223 tests), the web's
 `documentModelMoves.test.ts` (`web`) and `settle.test.ts` (`app`), with one test that fails for it. A suite not named
-passes with the mutation. The structural walk's tests (`walk`, at their default size) ran with ten of them: they fail
+passes with the mutation. The structural walk's tests (`walk`, at their default size) ran with 13 of them: they fail
 for the three that name it here and for the last one below.
 
 | Taken out or changed | Failing | For one |
 | --- | --- | --- |
-| The rule: every copy settles | model 43, web 2, app 7, walk 3 | "a third device, not the iPad, removed the paragraph the browser joined the text into" |
-| A copy it left is deleted all the same | model 43, web 2, app 7, walk 3 | the same |
-| With anything collected every copy stays: nothing is looked for | model 29, web 2, walk 1 | "... that half stays, the shown half settles" |
+| The rule: every copy settles | model 56, web 2, app 11, walk 3 | "a third device, not the iPad, removed the paragraph the browser joined the text into" |
+| A copy it left is deleted all the same | model 56, web 2, app 11, walk 3 | the same |
+| With anything collected every copy stays: nothing is looked for | model 37, web 2, app 4, walk 1 | "... that half stays, the shown half settles" |
 | With nothing collected the text is looked for as well | model 16, web 3, app 2 | "LIMIT: the browser cut the text in one save ..." |
-| `MIN_SEEN` 8 to 4 or 7 | model 6, 1 | "7 characters shown inside a longer stretch of new typing ..." |
+| `MIN_SEEN` 8 to 4 or 7 | model 8, 1 | "7 characters shown inside a longer stretch of new typing ..." |
 | `MIN_SEEN` 8 to 9 or 12 | model 2, 7 | "8 characters shown inside a longer stretch of new typing ..." |
-| Stretches only: no match by the standard for another device's moves | model 9, web 1 | "a short text the browser moved into a paragraph of its own ..." |
-| Any such match counts, also a partial one | model 2 | "the browser also wrote a new paragraph, "Buy eggs and butter" ..." |
-| Only one that takes the deleted text whole counts | model 2 | "the browser typed between its first letters ..." |
-| Only one beside a stretch of 8 counts | model 7, web 1 | "LIMIT: a new paragraph holds the whole of a short hidden one ..." |
+| Stretches only: no match by the standard for another device's moves | model 13, web 1 | "a short text the browser moved into a paragraph of its own ..." |
+| Any such match counts, also a partial one | model 4 | "the browser also wrote a new paragraph, "Buy eggs and butter" ..." |
+| Only one that takes the deleted text whole counts | model 3 | "the browser typed between its first letters ..." |
+| Only one between two texts that share a stretch of 8 counts | model 10, web 1 | "LIMIT: a new paragraph holds the whole of a short hidden one ..." |
 | One that takes the shown text whole counts too | model 1 | "the browser also wrote a new paragraph, "Milk" ..." |
-| Those matches first, the stretches after them | model 14 | "the browser also joined a similar paragraph into one that shows, and typed a letter ..." |
-| What the server deleted elsewhere is not looked for | model 11 | the same |
-| It has its turn after the iPad's sources | model 4 | the same, the letter after 14 characters |
+| A whole one counts wherever it lies, however little of that text it is | model 1 | "a new line holds the whole of a short hidden one as a word, in bold ..." |
+| Half of that text is enough | model 1 | the same |
+| What else moved there does not count toward it, or not the stretches of 8 | model 3, 2 | "a short text the browser joined into a paragraph along with ..." |
+| More than half of the Yjs item it lies in, not of the text | model 4 | "a new line holds the whole of a short hidden one as a word, in bold ..." |
+| Those matches first, the stretches after them | model 19 | "the browser also joined a similar paragraph into one that shows, and typed a letter ..." |
+| What the server deleted elsewhere is not looked for | model 14 | the same |
+| It has its turn after the iPad's sources | model 3 | the same, the letter after 14 characters |
+| Short text is not matched to it first | model 1 | "the browser also joined a paragraph that starts with the whole of a short hidden one, most of it ..." |
+| What is matched to it first and does not count stays taken | model 2 | "a short text the browser joined into a paragraph along with ..." |
+| What counts is free again as well | model 6 | "the same with the shown half inside longer new typing ..." |
 | What it had deleted elsewhere before the window counts too | model 2 | "text deleted beside it, or an equal paragraph deleted elsewhere, in an earlier read" |
 | Collected units of a client counted as own are not noticed | model 1, app 1 | "the iPad gave back to the server what it had lost of the browser's ..." |
-| A shown character stands for any number of deleted ones | model 14 | "a phrase of the hidden half occurs in the shown half ..." |
-| A deleted character is found any number of times | model 3 | "an equal paragraph moved as well, so that the text shows twice ..." |
+| A shown character stands for any number of deleted ones | model 17 | "a phrase of the hidden half occurs in the shown half ..." |
+| A deleted character is found any number of times | model 4 | "an equal paragraph moved as well, so that the text shows twice ..." |
 | The shortest stretch first | model 12 | "a phrase of the hidden half occurs in the shown half ..." |
 | What a longer stretch left of a shorter one is dropped | model 2 | "text of which the end is shown once for two paragraphs ..." |
-| The copies of a repair decided whole, not by the character | model 13 | "... that half stays, the shown half settles" |
+| The copies of a repair decided whole, not by the character | model 18, app 4 | "... that half stays, the shown half settles" |
 | Half of an emoji decided alone | model 1 | "half of an emoji is never left behind ..." |
-| The window from the start of the document | model 7, app 2 | "the page already held the same text when the iPad opened it ..." |
+| U+FFFF and U+FFFE stand between the texts compared, whatever these hold | model 5, app 2 | "U+FFFE in the text ...", and the paste of one in `settle.test.ts` |
+| One character stands between both | model 29, web 1, app 4 | "... that half stays, the shown half settles" |
+| One is taken that only the deleted text lacks, or only the shown one | model 4, 1, app 2 for the second | "U+FFFF in the text ...", "U+FFFE in the text ..." |
+| The search for them does not end at the last character | model 3 | "the browser moved the text and wrote every UTF-16 code unit there is elsewhere ..." |
+| With fewer than two free the comparison goes on | model 3 | the same |
+| With one free it stands for both | model 2 | the same, all but one |
+| Two are free, and the search gives up before them | model 1 | the same, all but two |
+| The window from the start of the document | model 9, app 2 | "the page already held the same text when the iPad opened it ..." |
 | The window from the start of the item it begins in | model 1 | "the browser typed on where it had written the same text before ..." |
 | The window always from the body the tracker opened on | model 3 | the same |
 | The window always from the last state known | model 2 | "a build that replays the iPad's join and then the stored read ...", the copy collected |
 | No state kept from the document the tracker opened on, or none to fall back on | model 1 each | "the page already held the same text when the iPad opened it ..." |
-| None kept from the first `serverHolds` for a tracker made on an empty document | model 1 | "a build that replays ...", nothing collected but in the body |
+| None kept from the first `serverHolds` for a tracker made on an empty document | model 2 | "a build that replays ...", nothing collected but in the body |
 | Text that arrived and was deleted again counts as shown | model 1 | "the same in the paragraph the text was cut from, right after it ..." |
 | The iPad's own text counts as arrived | model 1 | "the iPad typed the same text elsewhere and sent it since the last read ..." |
 | No bound on what is compared (`MAX_UNITS`) | model 1 | "past the bound on what is compared nothing is ..." |
@@ -3002,22 +3028,28 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   after it would bring its text back.
 - **Text twice where the tracker does not see it.** Something of the browser's arrived collected, and a piece of the
   moved text shorter than 8 characters shows only inside text the browser typed anew: "Milk", typed on after the join.
-  The iPad's copy stays beside it. In the walk 710 of 4,880 seeds with a fresh browser end with a token twice, against 4
-  under the rule before; in the runs on readable text below, 113 of 3,000 with prose and 124 with similar lines, against
+  The iPad's copy stays beside it. In the walk 737 of 4,880 seeds with a fresh browser end with a token twice, against 4
+  under the rule before; in the runs on readable text below, 118 of 3,000 with prose and 137 with similar lines, against
   6 and 6.
 - **Deleted text back.** The browser deletes the paragraph on purpose while something else of it arrives collected in
   the same read. On the iPad that read is the same as one that hides the text, so the copy stays and brings the text
-  back: in 502 of the 2,440 walk seeds with a fresh browser that deletes text, against 3 before, and, in the measurement
+  back: in 503 of the 2,440 walk seeds with a fresh browser that deletes text, against 3 before, and, in the measurement
   of the design's prototype, for 37 % of the copies of text it deleted.
 
   These rates rank rules rather than predict what a person sees: the walk moves paragraphs of a few characters from both
   sides at every step, where nearly every piece is shorter than 8, and removes paragraphs all the time.
 - **Hidden text that looks shown.** A copy settles, though the server shows its text nowhere, where the browser wrote
   the like of it elsewhere in the same window, and what stays can be a fragment:
-  - the same 8 characters or more, in any text: the shared stretch goes, and with it shorter pieces the two share, such
-    as ", paid" after an invoice number;
+  - the same 8 characters or more, in any text: the shared stretch goes, and with it, by the standard for moves, shorter
+    pieces of 2 characters or more the two share, wherever they lie, such as ", paid" after an invoice number;
   - an equal paragraph, however short (the next entry), or a new paragraph that holds the whole of a short one and not
     much more: "Milk" goes for a new "Milk 2x". One that is only alike in shorter stretches takes nothing;
+  - text before or after a mention or a hard break, as a whole run is a text node's and not the paragraph's: beside a
+    new "Meet @Ben at 5", the hidden "Buy milk @Anna at 5" loses its " at 5". The cure would be that a whole equal run
+    under 8 characters vouches only when it is the paragraph's whole content;
+  - text beside a U+FFFE or U+FFFF, where one character can count for two, since `matchRuns` marks with these two what
+    is matched already: "Milk" after a U+FFFE goes when the browser moves a line elsewhere and types "Milk" at its end,
+    while "-Milk" stays;
   - a similar line it had cut in an earlier read and pasted in this one: its source is deleted before the window, so it
     stands for the hidden line, and "AlphaAnna" is left of "Call the dentist about Anna".
 

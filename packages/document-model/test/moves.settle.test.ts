@@ -1,4 +1,4 @@
-import { describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { DOCUMENT_EDIT_ORIGIN } from "../src/index";
 import { agree, apply, base, blocks, field, ipad, pull, ref, replica, send, typeAt } from "./moves-fixture";
@@ -245,6 +245,36 @@ describe("a copy whose text the server may show nowhere stays", () => {
       },
       ["OmegaCall the dentist abxout Ben"],
     ],
+    [
+      "joined a paragraph that holds the whole of a short hidden one, and typed in it",
+      "Milk",
+      "Oat Milk",
+      (web) => {
+        join(web, 3, 4);
+        typeAt(web, 3, 5 + "Oa".length, "x");
+      },
+      ["OmegaOaxt Milk"],
+    ],
+    [
+      "joined a paragraph that starts with the whole of a short hidden one, and typed in it",
+      "Milk",
+      "Milk 2x",
+      (web) => {
+        join(web, 3, 4);
+        typeAt(web, 3, 5 + "Milk ".length, "x");
+      },
+      ["OmegaMilk x2x"],
+    ],
+    [
+      "joined a paragraph that starts with the whole of a short hidden one, most of it, and typed in it",
+      "Milk 2",
+      "Milk 2x",
+      (web) => {
+        join(web, 3, 4);
+        typeAt(web, 3, 5 + "Milk 2".length, "y");
+      },
+      ["OmegaMilk 2yx"],
+    ],
     ["pressed Enter in a similar paragraph", anna, `Ben says: ${ben}`, (web) => split(web, 4, 10), ["Omega", "Ben says: ", ben]],
   ])("the browser also %s: that text stands for its own source, not for the hidden one", (_, source, other, also, rest) => {
     const scenario = scene({
@@ -334,6 +364,88 @@ describe("a copy whose text the server may show nowhere stays", () => {
       });
       expect(finish(scenario)).toEqual([`Alpha${left}`, "Omega", written]);
     });
+
+  test("a new line holds the whole of a short hidden one as a word, in bold and so an item of its own: a word is not the text", () => {
+    // Exactly half of the line is no more than a word of it, too.
+    for (const line of ["We need Milk today", "Milk 2xy"]) {
+      const scenario = scene({
+        source: "Milk",
+        removed: "the iPad",
+        browser: (web) => {
+          web.getXmlFragment(field).insert(4, [paragraph(line)]);
+          textAt(web, 4).format(line.indexOf("Milk"), "Milk".length, { bold: {} });
+          join(web, 1, 2);
+        },
+      });
+      expect(finish(scenario)[0]).toBe("AlphaMilk");
+    }
+  });
+
+  test.each([
+    ["a hyphen", "-"],
+    ["U+FFFE", "\uFFFE"],
+    ["U+FFFF", "\uFFFF"],
+  ])("%s in the text, before a stretch of it that starts a paragraph elsewhere: the repair compares it like any character", (_, mark) => {
+    for (const [source, written, left] of [
+      [`first${mark}meeting in May`, "meeting in May", `first${mark}`],
+      ["meeting in May", `${mark}meeting in May`, ""],
+    ] as const) {
+      const scenario = scene({
+        source,
+        removed: "the iPad",
+        body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph("one more")]),
+        browser: (web) => {
+          join(web, 3, 4);
+          web.getXmlFragment(field).insert(4, [paragraph(written)]);
+          join(web, 1, 2);
+        },
+      });
+      expect(finish(scenario)).toEqual([`Alpha${left}`, "Omegaone more", written]);
+    }
+  });
+
+  // The repair compares texts joined with two characters none of them holds. A page can hold every one there is.
+  describe("the browser moved the text and wrote every UTF-16 code unit there is elsewhere, but for", () => {
+    const all = Array.from({ length: 0x10000 }, (_, code) => code);
+    /** One paragraph's text of them: the surrogates in pairs, as emoji are, since Yjs keeps no half of one. */
+    const everyUnitBut = (missing: readonly number[]) => {
+      const units = all.filter((code) => (code < 0xd800 || code > 0xdfff) && !missing.includes(code));
+      for (let pair = 0; pair < 0x400; pair++) units.push(0xd800 + pair, 0xdc00 + pair);
+      return units.map((code) => String.fromCharCode(code)).join("");
+    };
+    afterEach(() => void vi.restoreAllMocks());
+
+    test.each<[string, number[], boolean]>([
+      ["none: nothing can stand between the texts, so nothing counts as seen, and the copy stays", [], true],
+      ["one, U+0000: the two are never the same character, so the copy stays", [0], true],
+      ["one, U+FFFF: the same", [0xffff], true],
+      ["two: these stand between the texts, and the copy settles", [0, 1], false],
+    ])("%s", (_, missing, stays) => {
+      const every = everyUnitBut(missing);
+      expect([every.length, new Set(every.split("")).size]).toEqual([0x10000 - missing.length, 0x10000 - missing.length]);
+      const scenario = scene({
+        source: sentence,
+        browser: (web) => {
+          collectSomething(web);
+          web.getXmlFragment(field).insert(3, [paragraph(every)]);
+          join(web, 1, 2);
+        },
+      });
+      // A search without end would hang the run and no timeout of the test could stop it: past two rounds it throws here.
+      const real = String.fromCharCode;
+      let asked = 0;
+      const search = vi.spyOn(String, "fromCharCode").mockImplementation((...codes) => {
+        if (++asked > 0x20000) throw new Error("the search for a free character goes on past every one");
+        return real(...codes);
+      });
+      const started = performance.now();
+      pull(scenario.device, scenario.server);
+      expect(performance.now() - started).toBeLessThan(20_000);
+      search.mockRestore();
+      const shown = finish(scenario).map((text) => (text === every ? "every character" : text));
+      expect(shown).toEqual(["Alpha", `ab${sentence}${stays ? sentence : ""}`, "every character"]);
+    }, 60_000);
+  });
 
   test("the browser typed a word of the text elsewhere: a shared word is not the text", () => {
     const scenario = scene({
@@ -502,19 +614,20 @@ describe("a copy whose text the server shows, or that nothing can be hiding, set
     expect(finish(scene({ source: sentence, earlier: collectSomething, browser: (web) => remove(web, 2) }))).toEqual(["Alpha", "ab"]);
   });
 
-  test("a short text the browser joined into a paragraph along with another: the two arrive as one insertion, and both are seen", () => {
-    const scenario = scene({
-      source: "Milk",
-      body: (doc) => doc.getXmlFragment(field).insert(3, [paragraph("Eggs")]),
-      browser: (web) => {
-        typeAt(web, 4, 5, " tmp");
-        remove(web, 4);
-        join(web, 1, 2);
-        join(web, 1, 2);
-      },
+  for (const other of ["Eggs", "Call the dentist"])
+    test(`a short text the browser joined into a paragraph along with ${other === "Eggs" ? "another" : "a longer one, most of what it wrote there"}: the two arrive as one insertion, and both are seen`, () => {
+      const scenario = scene({
+        source: "Milk",
+        body: (doc) => doc.getXmlFragment(field).insert(3, [paragraph(other)]),
+        browser: (web) => {
+          typeAt(web, 4, 5, " tmp");
+          remove(web, 4);
+          join(web, 1, 2);
+          join(web, 1, 2);
+        },
+      });
+      expect(finish(scenario)).toEqual(["Alpha", `abMilk${other}`]);
     });
-    expect(finish(scenario)).toEqual(["Alpha", "abMilkEggs"]);
-  });
 
   test("a short text the browser moved into a paragraph of its own, out of one both devices split: it is seen", () => {
     const origin = base("Alpha", "Bread Milk", "Omega", "last");
@@ -785,6 +898,92 @@ describe("LIMITS of the rule", () => {
     });
     // Wanted: ["AlphaMilk", "Omega", "Milk 2x"].
     expect(finish(scenario)).toEqual(["Alpha", "Omega", "Milk 2x"]);
+  });
+
+  test("LIMIT: a whole equal run is a text node's, not the paragraph's: the text after a mention goes for the same after another in a new paragraph", () => {
+    const mention = (name: string) => {
+      const node = new Y.XmlElement("userMention");
+      for (const [key, value] of Object.entries({ userId: name, name })) node.setAttribute(key, value);
+      return node;
+    };
+    /** `before`, a mention, `after`: three nodes of one paragraph. */
+    const withMention = (before: string, name: string, after: string) => {
+      const node = paragraph(before);
+      const text = new Y.XmlText();
+      text.insert(0, after);
+      node.insert(1, [mention(name), text]);
+      return node;
+    };
+    const names = (doc: Y.Doc, block: number) =>
+      (doc.getXmlFragment(field).get(block) as Y.XmlElement)
+        .toArray()
+        .flatMap((child) => (child instanceof Y.XmlElement ? [child.getAttribute("name")] : []));
+    // "Beta" takes the text: a join of a mention into the page's first paragraph has a fault of its own.
+    const seed = replica(base("Alpha", "Beta ", "ab", "Omega"));
+    seed.clientID = 2;
+    seed.getXmlFragment(field).insert(3, [withMention("Buy milk ", "Anna", " at 5")]);
+    const origin = Y.encodeStateAsUpdate(seed);
+    const [server, web] = [replica(origin), replica(origin)];
+    web.clientID = 20;
+    const device = ipad(origin);
+    pull(device, server);
+    expect(apply(device.model, { type: "deleteBlock", block: ref(device, 2) })).toMatchObject({ ok: true });
+    send(device.doc, server);
+    pull(device, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 1), next: ref(device, 2) })).toMatchObject({ ok: true });
+    web.getXmlFragment(field).insert(5, [withMention("Meet ", "Ben", " at 5")]);
+    // Backspace: the paragraph's nodes written again in the one that is gone on the server.
+    web.transact(() => {
+      const [into, from] = [2, 3].map((at) => web.getXmlFragment(field).get(at) as Y.XmlElement) as [Y.XmlElement, Y.XmlElement];
+      into.insert(
+        into.length,
+        from.toArray().map((child) => child.clone() as Y.XmlText | Y.XmlElement),
+      );
+      remove(web, 3);
+    });
+    send(web, server);
+    // `blocks` leaves the mentions out. Wanted: "Beta Buy milk @Anna at 5", all of it.
+    expect(finish({ server, web, device })).toEqual(["Alpha", "Beta Buy milk ", "Omega", "Meet  at 5"]);
+    expect([1, 3].map((block) => names(server, block))).toEqual([["Anna"], ["Ben"]]);
+  });
+
+  // `matchRuns` marks a character that is matched already with U+FFFF among the deleted ones and U+FFFE among the shown
+  // ones, and a text can hold these two. Both ways lose text; the same with a hyphen in its place does not.
+  test.each<[string, string, (mark: string) => { source: string; after: string; written: string }, string, string]>([
+    [
+      "the t of a moved line stands for itself and for the U+FFFE before a short hidden one, which goes with it",
+      "\uFFFE",
+      (mark) => ({ source: `${mark}Milk`, after: "Milk", written: "one more" }),
+      "-Milk",
+      "",
+    ],
+    [
+      "a U+FFFF in a new line stands for a space that is matched already, so the one letter after it counts as shared",
+      "\uFFFF",
+      (mark) => ({ source: "Call the dentist 5", after: "", written: `Call the dentist ${mark}5` }),
+      "5",
+      "",
+    ],
+  ])("LIMIT: one character counts for two: %s", (_, mark, texts, kept, left) => {
+    for (const [character, stays] of [
+      ["-", kept],
+      [mark, left],
+    ] as const) {
+      const { source, after, written } = texts(character);
+      const other = "Call the dentist";
+      const scenario = scene({
+        source,
+        removed: "the iPad",
+        body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph(other)]),
+        browser: (web) => {
+          join(web, 3, 4);
+          if (after) typeAt(web, 3, 5 + other.length, after);
+          web.getXmlFragment(field).insert(4, [paragraph(written)]);
+          join(web, 1, 2);
+        },
+      });
+      expect(finish(scenario)).toEqual([`Alpha${stays}`, `Omega${other}${after}`, written]);
+    }
   });
 
   test("LIMIT: the iPad joined two similar lines, the browser hid the one and typed in the other: they are paired crosswise, which tears the hidden one, though no character is lost", () => {

@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { openTracked, type StoredRow } from "../../../src/document/edit/moves";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
-import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { DOCUMENT_FIELD, MoveTracker } from "../../../src/reuse/document";
 import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
 
 /**
@@ -18,7 +18,13 @@ afterEach(async () => {
   for (const release of cleanup.splice(0).reverse()) await release();
 });
 
-type Browser = { join(into: number, from: number): void; remove(index: number): void; type(index: number, value: string): void };
+type Browser = {
+  read(): void;
+  join(into: number, from: number): void;
+  split(index: number, at: number): void;
+  remove(index: number): void;
+  type(index: number, value: string): void;
+};
 
 /** "Alpha", "ab", "XYZ" and "Omega" on the server, an earlier paragraph collected there, and a browser that has read it. */
 async function scene(options: { strict?: boolean } = {}) {
@@ -43,10 +49,20 @@ async function scene(options: { strict?: boolean } = {}) {
     w.server.web("p", Y.encodeStateAsUpdate(web.doc, before));
   };
   const browser: Browser = {
+    read: () => web.receive(w.server.snapshot("p").update),
     join: (into, from) =>
       save(() => {
         textAt(into).insert(textAt(into).length, textAt(from).toString());
         fragment.delete(from, 1);
+      }),
+    split: (index, at) =>
+      save(() => {
+        const tail = textAt(index).toString().slice(at);
+        textAt(index).delete(at, tail.length);
+        const [paragraph, text] = [new Y.XmlElement("paragraph"), new Y.XmlText()];
+        text.insert(0, tail);
+        paragraph.insert(0, [text]);
+        fragment.insert(index + 1, [paragraph]);
       }),
     remove: (index) => save(() => fragment.delete(index, 1)),
     type: (index, value) => save(() => textAt(index).insert(textAt(index).length, value)),
@@ -56,18 +72,29 @@ async function scene(options: { strict?: boolean } = {}) {
 type Scene = Awaited<ReturnType<typeof scene>>;
 
 const joinInto = (a: TestPane, index: number) => a.edit({ type: "joinBackward", at: { block: a.view!.blocks[index]!.ref, offset: 0 } });
-/** The page open on the iPad with "ab" emptied and removed by Backspace there and on the server, then "XYZ" joined into "Alpha", which waits unsent. */
-async function joined({ w, shown }: Scene, removes = true) {
+/**
+ * The page open on the iPad with "ab" emptied and removed by Backspace there and on the server, then "XYZ" joined into
+ * "Alpha", which waits unsent. With `pasted`, the iPad first pastes that over "XYZ", and the browser reads it.
+ */
+async function joined({ w, browser, shown }: Scene, removes = true, pasted?: string) {
   const d = await w.launch();
   await d.download();
   const a = d.open();
   await d.settle();
+  const text = pasted ?? "XYZ";
+  if (pasted) {
+    const { ref } = a.view!.blocks[2]!;
+    expect(a.edit({ type: "paste", range: { from: { block: ref, offset: 0 }, to: { block: ref, offset: 3 } }, text: pasted }).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    browser.read();
+  }
   if (removes) {
     expect(a.remove(1, 0, 2).status).toBe("applied");
     expect(joinInto(a, 1).status).toBe("applied");
     await d.settle();
     await d.send();
-    expect(shown()).toEqual(["Alpha", "XYZ", "Omega"]);
+    expect(shown()).toEqual(["Alpha", text, "Omega"]);
     await w.time.advance(PROBE_INTERVAL);
     await d.settle();
   }
@@ -76,7 +103,7 @@ async function joined({ w, shown }: Scene, removes = true) {
   d.sendContext.online = () => false;
   expect(joinInto(a, removes ? 1 : 2).status).toBe("applied");
   await d.settle();
-  expect(a.text()).toEqual(removes ? ["AlphaXYZ", "Omega"] : ["Alpha", "abXYZ", "Omega"]);
+  expect(a.text()).toEqual(removes ? [`Alpha${text}`, "Omega"] : ["Alpha", `ab${text}`, "Omega"]);
   return { d, a, sends: () => void (d.sendContext.online = online) };
 }
 
@@ -160,6 +187,34 @@ describe("the browser joined the text into a paragraph the iPad had removed, bef
     expect(b.text()).toEqual(["AlphaXYZ", "Omega typed later"]);
     expect(s.shown()).toEqual(["AlphaXYZ", "Omega typed later"]);
   });
+});
+
+describe("the iPad pasted text that holds a character no text should (from a PDF, for one), before a line the browser split there and half hid", () => {
+  for (const [name, mark] of [
+    ["U+FFFE", "\uFFFE"],
+    ["U+FFFF", "\uFFFF"],
+  ] as const)
+    for (const closed of [false, true])
+      it(`${name}, with the page ${closed ? "closed" : "open"}: the repair does not throw, the hidden half stays and the shown one goes`, async () => {
+        const repair = vi.spyOn(MoveTracker.prototype, "repair");
+        cleanup.push(async () => repair.mockRestore());
+        const s = await scene();
+        const { d, a, sends } = await joined(s, true, `first${mark}meeting in May`);
+        if (closed) {
+          a.close();
+          await d.settle();
+        }
+        // Typing elsewhere, Enter after the odd character, then the first half joined into the paragraph the iPad had removed.
+        s.browser.type(3, " typed");
+        s.browser.split(2, `first${mark}`.length);
+        s.browser.join(1, 2);
+        expect(s.shown()).toEqual(["Alpha", "meeting in May", "Omega typed"]);
+        sends();
+        await finish(s, d);
+        expect(s.shown()).toEqual([`Alphafirst${mark}`, "meeting in May", "Omega typed"]);
+        expect(repair.mock.results.length).toBeGreaterThan(0);
+        expect(repair.mock.results.filter(({ type }) => type !== "return")).toEqual([]);
+      });
 });
 
 // The server lost the browser's typing, and the iPad gave it back in a row that carries server state (`restoreLost`). Once

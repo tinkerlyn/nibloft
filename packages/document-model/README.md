@@ -335,15 +335,17 @@ says of it only that so many units are gone. So once units of another device
 arrived collected since the server's last known state, a character of the copy
 goes only where the tracker sees it in what arrived since and the server shows:
 in a shared stretch of at least 8 characters, or, for shorter text, in a match
-by the standard for another device's moves that takes the deleted text of a node
-whole (or lies beside such a stretch), each shown character standing for one.
-Text only alike in shorter stretches takes nothing. Text the server
-deleted elsewhere meanwhile is matched as well, so that a line moved from there
-stands for itself and not for a similar one, and collected units count whoever's
-client they carry. The rest stays for good, as text twice is better than text
-lost, and `leftUnseen(copy)` tells which units stayed for that reason, while
-their text is still there. A mention or a hard break is never looked for, so its
-copy stays. `moves.settle.test.ts` pins the rule and names its limits.
+by the standard for another device's moves that takes the deleted text of a text
+node whole and is, with what else moved there, more than half of the text it
+lies in (or is any piece of two characters or more, where the same two texts
+share such a stretch as well), each shown character standing for one. Text only
+alike in shorter stretches takes nothing. Text the server deleted elsewhere
+meanwhile is matched as well, so that a line moved from there stands for itself
+and not for a similar one, and collected units count whoever's client they
+carry. The rest stays for good, as text twice is better than text lost, and
+`leftUnseen(copy)` tells which units stayed for that reason, while their text is
+still there. A mention or a hard break is never looked for, so its copy stays.
+`moves.settle.test.ts` pins the rule and names its limits.
 
 Each repair transaction stays within a journal row (96 KiB, estimated); text
 beyond that goes in the next transaction of the same repair.

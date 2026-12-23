@@ -674,15 +674,16 @@ function sharedStretches(a: string, b: string, least: number, work: Work): Share
 /**
  * The characters of deleted runs that the server shows elsewhere, in `shown`: in a stretch of at least `MIN_SEEN`
  * characters the two share, the longest first and, of equal ones, that of the earlier deleted run; else in a match by
- * the standard for another replica's moves (`matchRuns`) that takes the deleted run whole, or lies beside such a
- * stretch of the same two. Short stretches alone stand for nothing: "Buy eggs and butter" is not "Buy milk and bread"
- * moved. Each shown character stands for one deleted character, so a phrase that repeats in a paragraph of which one
- * half is shown does not stand for its twin in the other half; and text moved from elsewhere stands for its own source,
- * not for a similar one, also when it was typed into: no other shares a longer stretch of what moved. Only characters are
- * looked for, as `shown` holds nothing else: an embed or a node is never seen. What is left when the work is spent
- * counts as not seen.
+ * the standard for another replica's moves (`matchRuns`) that takes the deleted run whole, where such matches cover
+ * more than half of the shown run, or that lies beside such a stretch of the same two. Short stretches alone stand for
+ * nothing: "Buy eggs and butter" is not "Buy milk and bread" moved. Each shown character stands for one deleted
+ * character, so a phrase that repeats in a paragraph of which one half is shown does not stand for its twin in the
+ * other half; and text moved from elsewhere stands for its own source, not for a similar one, also when it was typed
+ * into: no other shares a longer stretch of what moved. Only characters are looked for, as `shown` holds nothing else:
+ * an embed or a node is never seen. What is left when the work is spent counts as not seen. `others`, which `deleted`
+ * holds as well, is what was deleted elsewhere: no copy of it is in question.
  */
-function seenUnits(deleted: readonly Run[], shown: readonly Run[]): Set<Unit> {
+function seenUnits(deleted: readonly Run[], others: readonly Run[], shown: readonly Run[]): Set<Unit> {
   const matches: Match[] = [];
   // Once the search has spent its work, what it found still counts.
   const work = new Work();
@@ -690,12 +691,17 @@ function seenUnits(deleted: readonly Run[], shown: readonly Run[]): Set<Unit> {
   type Place = { run: Run; at: number };
   const line = (runs: readonly Run[]) => runs.flatMap((run): (Place | undefined)[] => [...run.units.map((_, at) => ({ run, at })), undefined]);
   const [ours, theirs] = [line(deleted), line(shown)];
+  // What stands there in the texts compared: two characters that neither side holds, as text can hold any, U+FFFE too.
+  const held = [...deleted, ...shown].map((run) => run.key).join("");
+  const unused: string[] = [];
+  for (let code = 0xffff; code >= 0 && unused.length < 2; code--) if (!held.includes(String.fromCharCode(code))) unused.push(String.fromCharCode(code));
+  if (unused.length < 2) return new Set();
   const text = (places: readonly (Place | undefined)[], none: string) =>
     places.map((place) => (place && !place.run.used[place.at] ? place.run.key[place.at]! : none)).join("");
   for (const least of [LONG_SEEN, MIN_SEEN]) {
     const byLength: Shared[][] = [];
     const add = (stretch: Shared) => (byLength[stretch.len] ??= []).push(stretch);
-    for (const stretch of sharedStretches(text(ours, "\uFFFF"), text(theirs, "\uFFFE"), least, work)) add(stretch);
+    for (const stretch of sharedStretches(text(ours, unused[0]!), text(theirs, unused[1]!), least, work)) add(stretch);
     for (let len = byLength.length - 1; len >= least; len--) {
       for (const { a, b } of byLength[len] ?? []) {
         const [from, to] = [ours[a]!, theirs[b]!];
@@ -710,12 +716,27 @@ function seenUnits(deleted: readonly Run[], shown: readonly Run[]): Set<Unit> {
       }
     }
   }
-  // Then short text, by the standard for moves: a run found whole, or what lies beside a long stretch of the same two.
+  // Then short text, by the standard for moves, what was deleted elsewhere first: typed into, such text is found whole no
+  // more, while a short source may be, inside it. What does not count as its move is free again.
+  const moved = new Set([...matches, ...matchRuns(others, shown, true, [], undefined, matches)]);
+  for (const run of [...deleted, ...shown]) {
+    run.used.fill(0);
+    run.taken = 0;
+  }
+  const known = [...moved].map(taken);
+  // Of a source: a run found whole, or what lies beside a long stretch of the same two.
   const long = new Map<Run, Set<Run>>();
   for (const { from, to } of matches) long.set(from, (long.get(from) ?? new Set()).add(to));
-  const counts = ({ from, to, into, len }: Match) => len === from.units.length || !!long.get(from)?.has(to.origin?.[into]?.[0] ?? to);
+  const found = new Set([...known, ...matchRuns(deleted, shown, true, [], undefined, known)]);
+  // A source found whole is most of the text it lies in, along with what else was moved there: not a word of a new line,
+  // which an item of its own holds where it was typed later or is bold.
+  const place = ({ to, into }: Match) => to.origin?.[into]?.[0] ?? to;
+  const share = new Map<Run, number>();
+  for (const match of found) share.set(place(match), (share.get(place(match)) ?? 0) + match.len);
+  const counts = (match: Match) =>
+    match.len === match.from.units.length ? 2 * share.get(place(match))! > place(match).units.length : !!long.get(match.from)?.has(place(match));
   const seen = new Set<Unit>();
-  for (const { from, at, len } of [...matches, ...matchRuns(deleted, shown, true, [], undefined, matches).filter(counts)])
+  for (const { from, at, len } of [...matches, ...[...found].filter(counts)])
     for (let k = 0; k < len; k++) seen.add(from.units[at + k]!);
   return wholeCharacters(deleted, seen);
 }
@@ -1859,8 +1880,11 @@ export class MoveTracker {
     }
     if (deleted.length + others.length + shown.length > MAX_UNITS) return sources;
     const arrived = new Set(pieces.map(({ item }) => item));
+    const gone = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => Y.isDeleted(server.ds, holder.id));
+    const elsewhere = runsOf(others, gone);
     const seen = seenUnits(
-      runsOf([...others, ...deleted], (parent) => under(parent, (holder) => Y.isDeleted(server.ds, holder.id))),
+      [...elsewhere, ...runsOf(deleted, gone)],
+      elsewhere,
       runsOf(shown, (parent) => under(parent, (holder) => arrived.has(holder))),
     );
     for (const { item, offset } of seen) sources.add(item.id.client, item.id.clock + offset, 1);
