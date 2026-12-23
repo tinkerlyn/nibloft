@@ -117,7 +117,10 @@ export function* trashRequested(tx: ReadTransaction): Task<ReadonlySet<string>> 
  * the page (`endedAccessText`), its draft's typing included when it has both, each once. `server`: some of those rows
  * give back text the server lost, which Discard deletes too. No `text`: the rows typed nothing, and some give back text
  * the server lost (`givesBackText`). That is not the person's, so it is never read out here; an end of access deletes
- * it. Undefined for any other page, and when its rows do neither: an end of access would then offer nothing either.
+ * it. Only while the page is held: until then the iPad still stores the page's body or its acknowledged rows, which the
+ * text came from, so Discard would leave it there and the next editing session would send it back, and the page may only
+ * be out of view for now. Undefined for any other page, and when its rows do neither: an end of access would then offer
+ * nothing either.
  */
 export function* hiddenTyping(
   tx: ReadTransaction,
@@ -127,7 +130,10 @@ export function* hiddenTyping(
   if (!(yield* rowSources(tx)) || !(yield* unsentEditorRows(tx, pageId))) return;
   if (!(yield* outOfView(tx, pageId)) && !(requested ?? (yield* trashRequested(tx))).has(yield* rowDatabase(tx, pageId))) return;
   const text = yield* endedAccessText(tx, pageId);
-  if (text === undefined && !(yield* givesBackText(tx, pageId, (yield* readCatalogState(tx))?.watermark.incarnation))) return;
+  if (text === undefined) {
+    if (!(yield* tx.all("SELECT 1 FROM document_trash WHERE page_id = ?", [pageId])).length) return;
+    if (!(yield* givesBackText(tx, pageId, (yield* readCatalogState(tx))?.watermark.incarnation))) return;
+  }
   return { text, server: (yield* serverStateRows(tx, pageId)).size > 0 };
 }
 

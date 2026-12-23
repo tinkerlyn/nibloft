@@ -1445,7 +1445,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   **Text the server lost, out of view.** When nothing the person typed is unsent and some rows give back text the server
   lost (`givesBackText`), the iPad can hold the only copy of it. The page is then listed as well, in the same writes, and
   the reader says that the iPad has such text and tries to send it back if the page returns
-  (`documentReader.serverLostText`, after the sentence for a page that is gone). That text can be anyone's: the reader's
+  (`documentReader.serverLostText`, after the sentence for a page that is gone). Only a held page is listed: until then
+  its body, or its acknowledged rows, which the text came from, are still on the iPad, so Discard would leave the text
+  there and the next editing session would send it back. That text can be anyone's: the reader's
   answer (`DraftRead`, `text: ""` with `server`) does not carry it, and there is no field, Copy or Retry. Discard asks
   first, then deletes every unsent row of the page, changes of the person's that typed nothing among them, as above and
   with the same log scrub; nothing of it is sent afterwards. Left alone, the rows are sent once the page can be read

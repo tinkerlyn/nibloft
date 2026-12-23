@@ -468,6 +468,30 @@ describe("a page out of view with nothing unsent but text the server lost", () =
     expect(await d.rows("r2")).toHaveLength(1);
   });
 
+  // The body the text came from is on the iPad until the page is held: Discard would leave it there, and the next editing
+  // session would send it back. And such a page may only be out of view for now.
+  it.each([
+    ["access is checked again", (d: Device) => d.replica.write((tx) => markReset(tx, "grants_changed"))],
+    ["this iPad's own request to trash its database waits", (d: Device) => requestTrash(d, DB)],
+  ])("is not listed while its body is still on the iPad (%s), nor discarded, and is once the row is held", async (_name, leave) => {
+    const d = await rowsDevice(["r1", "r2"]);
+    const before = d.server.snapshot("r1").update;
+    d.server.web("r1", author().append(LOST));
+    await d.download(d.server.snapshot("r1").update, "r1");
+    d.server.restore("r1", before);
+    await giveBack(d);
+    await leave(d);
+    expect(await d.sidebarRecovery()).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    await d.drafts.discard("r1");
+    expect(await d.rows("r1")).toHaveLength(1);
+    await d.publish([], { trash: [DB] });
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    expect(await d.drafts.read("r1")).toEqual(NAMED);
+    await d.drafts.discard("r1");
+    expect(await scanFiles(d.replica, d.root, [LOST])).toEqual([]);
+  });
+
   // The sentence says that the iPad has text and tries to send it back, so it must hold for every page listed.
   it("is not listed when what the server lost is only a deletion", async () => {
     const d = await rowsDevice(["r1", "r2"]);
