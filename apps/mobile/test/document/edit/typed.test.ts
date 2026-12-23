@@ -396,6 +396,23 @@ describe("whether an unsent save deleted text of someone else's", () => {
     expect(same(shorten(base, "Bob kq".length, BOB.length - "Bob kq".length).state)).toEqual(same(base));
   });
 
+  // The README's examples of what is lost with a word and without one ("A draft out of view").
+  it.each([
+    ["Meet at noon", true, ["Move it"], "", true],
+    ["Meet at noon", true, ["M", "Move it"], "ove it", true],
+    ["a line of theirs", false, ["a", "ask Anna"], "sk Anna", true],
+    ["Bring the folder", false, ["Bring the folder and the keys"], " and the keys", false],
+    ["Call at 10:30", false, ["Call at 00:30"], "0", false],
+    ["Bring milk", false, ["Bring m\nfoo"], "\nfoo", false],
+  ])("%s (the person's own, sent: %s) turned into %j, is recorded as %j: %s", (line, mine, values, typed, said) => {
+    const written = mine ? saves(base, `Mine\n${BOB}\n${line}`) : undefined;
+    const state = written?.state ?? web(base, (fragment) => ((fragment.get(1) as XmlElement).get(0) as XmlText).applyDelta([{ delete: BOB.length }, { insert: line }])).state;
+    const text = (value: string) => (mine ? `Mine\n${BOB}\n${value}` : `Mine\n${value}`);
+    const { rows } = saves(state, ...values.map(text));
+    expect(rows.map((row) => row.typed).join("")).toBe(typed);
+    expect(deletesOthersText([...start, ...(written ? sent(written.rows) : []), ...rows])).toBe(said);
+  });
+
   it("is so for their text the person had moved and sent", () => {
     const moved = saves(base, "Mine\nBob kqbobfirst \nkqbobsecond");
     expect(deletesOthersText([...start, ...sent(moved.rows), ...saves(moved.state, "Mine\nBob kqbobfirst \nk", "Mine\nBob kqbobfirst \nkeep").rows])).toBe(true);

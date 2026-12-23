@@ -1324,8 +1324,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
 
   A page the catalog lists, or a row its projection lists, is in view whatever else is true of it, and the principle
   does not cover it. When its body cannot be read at the moment (the server was restored, commands were reset, access to
-  a locked page is refused), a refused draft of it still shows the copied part of another person's line, as on `main`
-  ([Not yet supported](#not-yet-supported)).
+  a locked page is refused), a refused draft of it still shows the copied part of another person's line. It also shows
+  in pieces, one for each save, and can lack a letter typed over the same letter, and the message does not say so. All
+  three are as on `main` ([Not yet supported](#not-yet-supported)).
 
   **A draft out of view** shows as the person left it only when its unsent rows are known to hold nobody else's text;
   otherwise it shows what was typed into it, as an end of access would keep it (`endedAccessText`). Its rows' bytes can
@@ -1359,20 +1360,35 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
       theirs adds nothing to the page: "ask Anna" typed over a line of theirs that begins with "a" shows as "sk Anna",
       and the first save looks like one that deleted the rest of their line. Nothing tells the two apart, so it is also
       said when nothing is missing: after a word of theirs deleted, or Enter in the middle of their line, which deletes
-      its end to move it. A letter lost without a word, beside a Discard that deletes everything, would be worse;
+      its end to move it. A letter lost without a word, beside a Discard that deletes everything, would be worse.
+      Text already sent counts the same way, the person's own ("Meet at noon", sent and then changed to "Move it", shows
+      as "ove it") or theirs that the person had moved, with Enter or by joining two of their lines;
     - one may have, where the rows cannot tell: each row carries every deletion made before it. That is so when a
       deletion by someone else reached the iPad between two unsent saves, and for the first unsent save after one, when
       it types right where they deleted, or deletes or moves the person's own text;
     - or when there is a plain-text buffer, whose saves are recorded together, unless its text is shown whole.
 
     It is never said of a draft shown as it was left, nor of a note that only adds text, or deletes only the person's
-    own, on a page nobody else deleted anything from; elsewhere only as the third point says.
+    own that was not sent, on a page nobody else deleted anything from; elsewhere only as the third point says.
 
-    Two cases stay unsaid. A first unsent save that took the end of a line of theirs away, or whole lines, and put its
-    text elsewhere: "Bring milk" turned into "Bring m" with a new line below it, in one save (400 ms of typing, or a
-    paste). Its row holds the same bytes as a note typed below a line someone else had shortened. And a line of theirs
-    that the person split, once that is sent: the part moved counts as the person's. Only a mark stored with each save
-    could tell, which needs a replica migration.
+    Known limit: on a page that also has someone else's text, a letter typed over the same letter is missing and nothing
+    says so in three cases.
+    - The new text contains what it replaces whole, so nothing was deleted: "folder and the keys" pasted over "folder"
+      shows as " and the keys".
+    - The first unsent save replaces part of their line and leaves a letter standing next to it: "00" pasted over "10" in
+      "Call at 10:30" shows as "0".
+    - The first unsent save takes away the end of their line, or whole lines, and puts its text elsewhere, within 400 ms
+      of typing or in one paste. Its row holds the same bytes as a note typed below a line someone else had shortened.
+
+    Only a mark stored with each save could tell, which needs a replica migration. The rule ends here: these cases go
+    with the plain-text drafts when the editor replaces them. While this iPad's own request to trash the page waits, a
+    refused draft used to show whole, other people's text included; it follows the same rule now, so those letters can be
+    missing there too. Each is pinned in `hidden-draft.test.ts` as a "known limit".
+
+    How often: in 600 random histories through the app's store (`hidden-draft.test.ts`, "the same three letters"), 108
+    drafts lacked a letter the person had typed and their field still showed, and 6 of those said nothing. This is no
+    real-life rate: both people type only the letters a, b and c there, so a letter meets the same one far more often
+    than in a real text, and every save is one change at a random place, never a word typed letter by letter.
   - Two limits, as on `main`. Text in a field that is being typed in when the row becomes held stays whole, other
     people's lines included, while that save fails, until the page is opened again. And what a save brings back counts
     as typed: a word of someone else's line deleted and undone, or their line cut and pasted back.
@@ -3621,8 +3637,8 @@ Four rules hold for all steps:
   principle for a page out of view does not reach a page the catalog still lists. When its body cannot be read at the
   moment (the server was restored, commands were reset, access to a locked page is refused), the reader shows the unsent
   rows' whole text (`recoverText`), with the copy of the end of another person's line that Enter in the middle of it
-  made. `main` shows the same. Pinned in `hidden-draft.test.ts`, "FAULT: shows none of someone else's line in a refused
-  draft of a page that is locked".
+  made, and without saying that a letter typed over the same letter can be missing. `main` shows the same. Pinned in
+  `hidden-draft.test.ts`, "FAULT: shows none of someone else's line in a refused draft of a page that is locked".
 - **A held row with nothing unsent but text the server lost, to settle before the Document editor is switched on.** Its
   rows hold nothing the person typed, so nothing lists the row and nothing says that this iPad has the only copy of
   that text. It is given back when the row is restored, and goes when a fact ends the hold. Listing it needs a decision
