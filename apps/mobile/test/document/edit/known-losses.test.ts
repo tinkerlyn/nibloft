@@ -561,3 +561,66 @@ describe.each([true, false])("typing a strict server refuses after a journal wri
     expect(await refused(true)).toContain(" mine");
   });
 });
+
+/**
+ * Nobody types on the iPad. A browser joins "second" to "alpha", and the iPad has that from a download: the copy is in
+ * that body alone. The row stored for the page's next read holds every deletion of the server's, that of "second" too.
+ * Then the server loses the join, and the iPad downloads that older page. With `waited`, the page opened from a body that
+ * waited for text and is whole by then.
+ */
+describe.each([false, true])("a line a browser moved, after the server lost the move (the page opened waiting: %s)", (waited) => {
+  async function moveLost(closed: boolean) {
+    const page = await start(["alpha", "second"], true);
+    const { w, d, pull, browser, change, lose, rounds, state, text } = page;
+    w.server.web("p", browser().append("third"));
+    let late: Uint8Array | undefined;
+    if (waited) {
+      const one = browser();
+      late = one.append("late");
+      w.server.web("p", one.extend(paragraphs(one.doc).length - 1, " word"));
+    }
+    await d.download();
+    let pane = await opened(d);
+    await pull();
+    expect(state()).toEqual(waited ? { status: "open", readOnly: "incomplete" } : EDITABLE);
+    if (late) {
+      w.server.web("p", late);
+      await pull();
+      expect(state()).toEqual(EDITABLE);
+    }
+    const before = w.server.snapshot("p").update;
+    const tab = browser();
+    const vector = Y.encodeStateVector(tab.doc);
+    tab.doc.transact(() => {
+      textAt(tab.doc, 0).insert("alpha".length, " second");
+      tab.doc.getXmlFragment(DOCUMENT_FIELD).delete(1, 1);
+    });
+    w.server.web("p", Y.encodeStateAsUpdate(tab.doc, vector));
+    await d.download();
+    await d.settle();
+    change(browser(), "third", (line) => line.insert("third".length, " more"));
+    await pull();
+    expect(pane.text().slice(0, 2)).toEqual(["alpha second", "third more"]);
+    lose(before);
+    await d.download();
+    await d.settle();
+    if (closed) {
+      pane.close();
+      await d.settle();
+      pane = await opened(d);
+    }
+    await rounds(8);
+    expect(state()).toEqual(EDITABLE);
+    // Until it is opened again, a page that opened waiting does not notice what the server lost, and sends nothing back.
+    if (closed || !waited) expect(pane.text()).toEqual(text());
+    return text().join("|");
+  }
+
+  it.fails("FAULT: is still on the server when the page was closed before its next read", async () => {
+    expect(await moveLost(true)).toContain("second");
+  });
+
+  it("is on the server while the page stays open", async () => {
+    expect(await moveLost(false)).toContain("second");
+  });
+});

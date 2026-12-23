@@ -1931,9 +1931,10 @@ The next slice mounts the session in a screen. What the screen has to handle:
   from before is refused by a strict server; and where a read is older than the body downloaded meanwhile.
 - **`known-losses.test.ts`**: what still goes wrong, as expected failures (`FAULT:`), each beside a passing test of the
   same steps: moved text sent as deleted, a word behind text the iPad moved, in the page and in the tracker alone, a
-  deletion the sender's repair leaves out, typing that only a replaced body holds, and typing a strict server refuses:
-  where the page was downloaded again, where it is too large to read and where a journal write failed. Each has its
-  entry under [Not yet supported](#not-yet-supported).
+  deletion the sender's repair leaves out, typing that only a replaced body holds, typing a strict server refuses:
+  where the page was downloaded again, where it is too large to read and where a journal write failed, and a line
+  another device moved, whose copy only a replaced body holds. Each has its entry under [Not yet
+  supported](#not-yet-supported).
 - **`first-read.test.ts`**: typing a strict server refuses on a page where a stored row waits, before or after the
   page's first read: typed before the loss or after it; that read failing, slow or working; the waiting row half of a
   move or typing; the moved text back or not; and with a further change that has no place. It is recovery text once, and
@@ -4000,6 +4001,19 @@ Four rules hold for all steps:
   is the one that takes the word; `main` loses words in the first eight too, and took other steps in the last. Giving
   every such row only the deletions the server lacks was tried: it mended two of the five known then (1375 and 1398) and
   brought deleted text back in more seeds of the closed walk, 8 of 480 against 4.
+- **A deletion is stored without the move it belongs to: to fix before the Document editor is switched on** (`main`
+  does the same). The iPad gets a line another device moved in a downloaded body, and then reads a later change. The row
+  it stores for that read holds only the text the page lacks, but every deletion of the server's, so that of the line's
+  old place too, while the copy is in the body alone. When the server then loses the move and the iPad downloads that
+  page, the copy is only in the replaced body, which lives in memory (Keeping what only replaced bodies hold, below).
+  With the page closed before its next read, the next opening sends the deletion as lost state, without the copy, and
+  the line is gone from the server until another replica sends the move again. Nobody has to type on the iPad for it. A
+  page that stays open sends the copy too. Two ways to cure it. One is to store with such a row only the deletions the
+  editing document does not have yet (`storeServerState`). Tried: it cures this, and fails three other tests (seed 19 of
+  the closed walk with strict sends, and one each in `rounds.test.ts` and `settle.test.ts`), so it needs more than that.
+  The other, not tried, is to keep what a replaced body holds beyond the newer one in the replica, which should cure the
+  entry below as well. Pinned in `known-losses.test.ts`, "FAULT: is still on the server when the page was closed before
+  its next read".
 - Comparing a page that opened incomplete with the server in the same opening. When the downloaded body or an unsent row
   waits for text no copy holds, the session has no record of what the server held (`known`), and it gets none when a
   read completes the page. What the server lost by then shows on the iPad, the page takes edits, and nothing sends it
