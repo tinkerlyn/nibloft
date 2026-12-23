@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { applyUpdate, Doc, mergeUpdates, XmlElement, XmlText } from "yjs";
+import { applyUpdate, decodeUpdate, Doc, mergeUpdates, XmlElement, XmlText } from "yjs";
 import { ConnectionError } from "../../../src/connection/errors";
 import { markReset, purgeConfirmedPermanentDelete } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
@@ -9,6 +9,7 @@ import { page } from "../../downloads/fixtures";
 import { DocumentDrafts } from "../../../src/document/drafts";
 import { ownDraftText, recordDraftText, recoveryUpdate } from "../../../src/document/edit/access";
 import { outOfView } from "../../../src/document/edit/rows";
+import { addedText } from "../../../src/document/edit/typed";
 import { acknowledgeDocumentUpdate, appendDocumentUpdate } from "../../../src/storage";
 import { author } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
@@ -114,14 +115,16 @@ describe.each(hidden)("a draft on someone else's line, %s", (_name, open, hide) 
     await hide(d, "r1");
     const read = await draft.read();
     expect(JSON.stringify(read)).not.toMatch(new RegExp(`${SERVER}|alpha|omega`));
-    expect(read).toEqual({ text: " and mine", issue: "forbidden" });
+    // Nothing is missing. The save deleted the end of their line to move it, and a letter typed over the same letter of
+    // theirs looks the same, so the reader says that some may be: chosen over a letter lost without a word.
+    expect(read).toEqual({ text: " and mine", issue: "forbidden", missing: true });
   });
 
-  it("shows an empty text, with nothing to copy, when nothing was typed", async () => {
+  it("shows an empty text, with nothing to copy, when nothing was typed, and says that some may be missing (the same choice)", async () => {
     const { d, draft } = await open("r1");
     await draft.save(`alpha \n${SERVER}r1 omega`);
     await hide(d, "r1");
-    expect(await draft.read()).toEqual({ text: "", issue: "forbidden" });
+    expect(await draft.read()).toEqual({ text: "", issue: "forbidden", missing: true });
   });
 
   // Known limit (README, "A draft out of view"): what each save recorded, joined, not the line as it was left. The line
@@ -203,13 +206,57 @@ describe("typing that may be missing from the text shown", () => {
     expect(await draft.read()).toEqual({ text: NOTE, issue: "forbidden", missing: true });
   });
 
-  // Known limit (README, "A draft out of view"): the first save left the "a" their line began with, which is what deleting
-  // the rest of their line does, so nothing tells that the person typed it.
-  it("does not know of a letter typed over the same letter of theirs, nor say that it is missing", async () => {
+  // The first save left the "a" their line began with, which is what deleting the rest of their line does. So the reader
+  // says so of every save that deleted text of theirs.
+  it.each([
+    ["letter by letter", Array.from("ask Anna", (_, index) => "ask Anna".slice(0, index + 1)), "sk Anna"],
+    ["in two saves", ["a", "ask Anna"], "sk Anna"],
+    ["in one save, which records nothing", ["ask Anna"], ""],
+  ])("a letter typed over the same letter of theirs, %s: it is missing, and it says so", async (_name, saves, text) => {
+    for (const deleted of [undefined, 5]) {
+      const { d, draft } = await noted(0, deleted);
+      await draft.save(...saves);
+      await d.remove("r1");
+      expect(await draft.read()).toEqual({ text, issue: "forbidden", missing: true });
+    }
+  }, 20_000);
+
+  it("a word of theirs deleted before a note was typed: nothing is missing, and it says so, as nothing tells the two apart", async () => {
     const { d, draft } = await noted(0);
-    await draft.save("a", "ask Anna");
+    await draft.save(`alpha ${SERVER}r1`, `alpha ${SERVER}r1\n${NOTE}`);
     await d.remove("r1");
-    expect(await draft.read()).toEqual({ text: "sk Anna", issue: "forbidden" });
+    expect(await draft.read()).toEqual({ text: NOTE, issue: "forbidden", missing: true });
+  });
+
+  it.each([
+    ["the person's own typing deleted", [`${NOTE}!!`, NOTE], `${NOTE}!!`],
+    ["Enter in the middle of the person's own line", [NOTE, NOTE.replace("about", "\nabout")], `${NOTE}\n`],
+  ])("%s, below a line of theirs, also one with a deleted letter: nothing is said to be missing", async (_name, notes, text) => {
+    for (const deleted of [undefined, 0, 5]) {
+      const { d, draft } = await noted(0, deleted);
+      const theirs = await draft.text();
+      await draft.save(...notes.map((note) => `${theirs}\n${note}`));
+      await d.remove("r1");
+      expect(await draft.read()).toEqual({ text, issue: "forbidden" });
+    }
+  }, 20_000);
+
+  it("the person's own typing corrected after it was sent: the unsent part shows, and nothing is said to be missing", async () => {
+    const { d, draft, whole } = await noted(1);
+    await d.flush();
+    expect(d.server.text("r1")).toContain(NOTE);
+    await draft.save(whole.replace("at 5", "at 6"));
+    await d.remove("r1");
+    expect(await draft.read()).toEqual({ text: "6", issue: "forbidden" });
+  });
+
+  // Known limit (README, "A draft out of view"): the first unsent save took the end of their line away and put its text
+  // on a line below. The row holds the same bytes as a note typed below a line that someone else had shortened.
+  it("does not know of a letter typed over the same letter of theirs in a first save that goes on below, nor say that it is missing", async () => {
+    const { d, draft } = await noted(0);
+    await draft.save(`alpha ${SERVER}r1 o\nlist`);
+    await d.remove("r1");
+    expect(await draft.read()).toEqual({ text: "list", issue: "forbidden" });
   });
 
   it("a refused draft: says so while this iPad's own request to trash its database waits, not while the row shows it whole", async () => {
@@ -406,7 +453,7 @@ describe("a refused draft of a database row, whose text is on someone else's lin
     await d.publish([database(), { ...page("r1"), kind: "row", parentId: DB, locked: true } as PageFrame]);
     expect(await draft.read()).toEqual({ text: `${SERVER}r1 omega mine`, issue: "rejected" });
     await requestTrash(d, DB);
-    expect(await draft.read()).toEqual({ text: " mine", issue: "rejected" });
+    expect(await draft.read()).toEqual({ text: " mine", issue: "rejected", missing: true });
   });
 
   it("shows whole while a request for the row alone waits: its database still shows it", async () => {
@@ -481,8 +528,9 @@ it("once this iPad deletes the row for good, offers what the saves recorded, as 
  * Someone else types only Greek capitals, the person only Latin letters: whatever the person did to the other's lines,
  * a row out of view shows no Greek letter. No step cuts text in one save and puts it back in another, which counts as
  * typing it. And unless the reader says that typing may be missing, every Latin letter an unsent save added shows, or
- * the draft shows as it was left. A third of the walks were typed on build 11, which recorded nothing. A longer walk:
- * set NIBLOFT_HIDDEN_DRAFT_SEEDS.
+ * the draft shows as it was left. It says so whenever an unsent save after the first deleted a letter of theirs, and,
+ * where nobody else deleted anything, never when no save did and each recorded what it added. A third of the walks were
+ * typed on build 11, which recorded nothing. A longer walk: set NIBLOFT_HIDDEN_DRAFT_SEEDS.
  */
 const seeds = Number(process.env.NIBLOFT_HIDDEN_DRAFT_SEEDS ?? 20);
 it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody else's letters after a random history (seed %i)", async (seed) => {
@@ -497,6 +545,17 @@ it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody el
   const letters = (first: number, count: number, length: number) => Array.from({ length }, () => String.fromCharCode(first + pick(count))).join("");
   const latin = (length: number) => letters(97, 26, length);
   let typed: string[] = [];
+  /** Of each unsent save: whether it deleted an item of someone else's, and whether it is clear what it added. */
+  let saves: { cut: boolean; clear: boolean }[] = [];
+  const others = new Set<number>();
+  let shortened = false;
+  const deletedOf = (state: Uint8Array) => {
+    const ids = new Set<string>();
+    for (const [client, ranges] of decodeUpdate(state).ds.clients) {
+      if (others.has(client)) for (const { clock, len } of ranges) for (let id = clock; id < clock + len; id++) ids.add(`${client}:${id}`);
+    }
+    return ids;
+  };
   const [, open, hide] = hidden[seed % hidden.length]!;
   const { d, draft } = await open("own");
   const web = async () => {
@@ -507,7 +566,11 @@ it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody el
     const fragment = doc.getXmlFragment("default");
     const block = fragment.length && next() < 0.5 ? (fragment.get(pick(fragment.length)) as XmlElement) : undefined;
     const text = block?.get(0) as XmlText | undefined;
-    if (text) text.insert(pick(text.length + 1), letters(0x0391, 16, 3 + pick(5)));
+    others.add(doc.clientID);
+    if (seed % 4 > 1 && text?.length && next() < 0.5) {
+      text.delete(pick(text.length), 1);
+      shortened = true;
+    } else if (text) text.insert(pick(text.length + 1), letters(0x0391, 16, 3 + pick(5)));
     else {
       const line = new XmlElement("paragraph");
       line.insert(0, [new XmlText(letters(0x0391, 16, 4 + pick(8)))]);
@@ -524,7 +587,7 @@ it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody el
     if (kind === 0) await web();
     else if (kind === 1) {
       await d.flush();
-      if (!(await d.replica.read("SELECT 1 FROM document_updates WHERE page_id = 'own' AND origin = 'local' AND acknowledged = 0")).length) typed = [];
+      if (!(await d.replica.read("SELECT 1 FROM document_updates WHERE page_id = 'own' AND origin = 'local' AND acknowledged = 0")).length) [typed, saves] = [[], []];
     }
     if (kind < 2) continue;
     const read = await draft.read();
@@ -543,7 +606,9 @@ it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody el
       : kind === 7 && lines.length > 1 ? [...lines.slice(0, join), lines[join]! + lines[join + 1]!, ...lines.slice(join + 2)].join("\n")
       : `${text}${text ? "\n" : ""}${latin(3 + pick(6))}`;
     if (value === text) continue;
-    await d.drafts.save("own", value, read.base);
+    const saved = await d.drafts.save("own", value, read.base);
+    const before = deletedOf(read.base!);
+    saves.push({ cut: [...deletedOf(saved!)].some((id) => !before.has(id)), clear: addedText(text, value) !== "" || (kind === 5 && !text.slice(at, to).includes("\n")) });
     // A letter typed over the same letter changes nothing, so what counts as typed is what the text gained.
     const had = [...text];
     for (const letter of value.replace(/[^a-z]/g, "")) {
@@ -558,7 +623,11 @@ it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody el
   expect(await d.replica.readSnapshot((tx) => outOfView(tx, "own"))).toBe(true);
   const { text = "", missing } = (await draft.read()) ?? {};
   expect(text, steps.join("\n")).not.toMatch(/[\u0391-\u03A9]/);
-  if (missing || (await d.replica.readSnapshot((tx) => ownDraftText(tx, "own"))) !== undefined) return;
+  const whole = (await d.replica.readSnapshot((tx) => ownDraftText(tx, "own"))) !== undefined;
+  const said = `${JSON.stringify({ seed, missing, whole, shortened, saves })}\n${steps.join("\n")}`;
+  if (saves.slice(1).some(({ cut }) => cut)) expect(missing, said).toBe(true);
+  if (whole || (!shortened && seed % 3 && saves.every(({ cut, clear }) => !cut && clear))) expect(missing, said).toBeUndefined();
+  if (missing || whole) return;
   const left = [...text];
   for (const letter of typed) {
     const at = left.indexOf(letter);

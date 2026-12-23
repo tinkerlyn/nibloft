@@ -271,7 +271,9 @@ describe.each(["draft", "editor"] as const)("a held row whose unsent %s rows car
     const d = await splitRow(kind);
     const reader = await d.drafts.read("r1");
     expect(JSON.stringify(reader)).not.toContain(SERVER);
-    expect(reader).toEqual({ text: `${TYPED}\n`, issue: "forbidden" });
+    // The draft's save deleted the end of their line to move it, which is all the reader can tell of it (`missing`). The
+    // editor records each character as it is typed.
+    expect(reader).toEqual({ text: `${TYPED}\n`, issue: "forbidden", ...(kind === "draft" && { missing: true }) });
     expect(await listings(d)).toBe(1);
     await deleteHere(d, "r1");
     expect(await d.recovered("r1")).toBe(reader!.text);

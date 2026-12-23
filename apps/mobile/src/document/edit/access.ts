@@ -5,7 +5,7 @@ import { storageTransaction } from "../../storage/transaction";
 import { documentDraftMigration, documentDraftTypedMigration } from "../migration";
 import { draftParagraphs, draftText, editDraft } from "../draftText";
 import { documentEditMigration } from "./migration";
-import { insertsText, onlyOwnText, ownRowTexts } from "./typed";
+import { deletesOthersText, insertsText, onlyOwnText, ownRowTexts } from "./typed";
 
 /**
  * What happens to a page's unsent editor rows when its restore generation or catalog session changes, when it moves
@@ -116,6 +116,12 @@ export const orphanedDraftText = `SELECT 1 FROM document_draft_edits t WHERE NOT
  * `sync_detached_updates` was a buffer, so none of them gives text without a recorded one.
  */
 export function* draftTexts(tx: ReadTransaction, pageId: string): Task<Map<string, string>> {
+  const { rows, typed, buffers } = yield* draftRows(tx, pageId);
+  return textsOf(rows, typed, buffers);
+}
+
+/** What `textsOf` takes, for one page: its own rows in the order written, what each save recorded, and its buffer's ID. */
+function* draftRows(tx: ReadTransaction, pageId: string) {
   const journal = yield* hasTable(tx, "document_edits");
   const recorded = (yield* hasTable(tx, "document_draft_edits"))
     ? yield* tx.all<{ operation_id: string; typed: string }>("SELECT operation_id, typed FROM document_draft_edits WHERE page_id = ?", [pageId])
@@ -123,16 +129,16 @@ export function* draftTexts(tx: ReadTransaction, pageId: string): Task<Map<strin
   const [draft] = yield* tx.all<{ create_id: string }>("SELECT create_id FROM document_drafts WHERE page_id = ?", [pageId]);
   const rows = [
     ...(yield* tx.all<{ operation_id: string; bytes: Uint8Array; pending: number }>(
-      "SELECT operation_id, bytes, 1 AS pending FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ?",
+      "SELECT operation_id, bytes, 1 AS pending FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? ORDER BY sequence",
       [pageId, RECOVERED_TEXT],
     )).map((row) => ({ ...row, detached: true })),
     ...(yield* tx.all<{ operation_id: string; bytes: Uint8Array; pending: number }>(
       `SELECT u.operation_id, u.bytes, u.acknowledged = 0 ${journal ? "AND NOT EXISTS (SELECT 1 FROM document_edits e WHERE e.page_id = u.page_id AND e.operation_id = u.operation_id)" : ""} AS pending
-       FROM document_updates u WHERE u.page_id = ? AND u.origin = 'local'`,
+       FROM document_updates u WHERE u.page_id = ? AND u.origin = 'local' ORDER BY u.sequence`,
       [pageId],
     )),
   ];
-  return textsOf(rows, new Map(recorded.map(({ operation_id, typed }) => [operation_id, typed])), draft && [draft.create_id]);
+  return { rows, typed: new Map(recorded.map(({ operation_id, typed }) => [operation_id, typed])), buffers: draft && [draft.create_id] };
 }
 
 /**
@@ -388,23 +394,23 @@ type DraftTyping = { text: string; missing: boolean };
  * What an end of access would keep of a draft's typing (`endingDraft`), after `earlier`, and whether something the person
  * typed may not be in it. A save's record holds all that the save added, or nothing when that is not clear
  * (`addedText`: "Call Anton tomorrow" typed over "Call Anna at 5" leaves the old line), and a row of an earlier build
- * gives all the text it inserted, or none when some of it may be a copy (`ownRowTexts`). So nothing the draft added is
- * missing unless a row that gives no text inserted some, which can also be only a copy. (A letter typed over the same
- * letter of someone else's adds nothing, and is not known of.) What was typed into a buffer is recorded for all its saves
- * together, so it can always lack some. The rows and the buffer still hold it until the draft ends, and Discard deletes
- * it with them.
+ * gives all the text it inserted, or none when some of it may be a copy (`ownRowTexts`). So something may be missing when
+ * - a row that gives no text inserted some, which can also be only a copy;
+ * - a save deleted text of someone else's: a letter typed over the same letter of theirs is in no record
+ *   (`deletesOthersText`), and nothing tells it from a deletion;
+ * - the draft has a buffer: what was typed into it is recorded for all its saves together.
+ * The rows and the buffer still hold what the draft added until it ends, and Discard deletes it with them.
  */
 function* endedTyping(tx: ReadTransaction, pageId: string, earlier: string | undefined): Task<{ text?: string; missing: boolean }> {
   const ending = yield* endingDraft(tx, pageId);
   if (!ending) return { text: earlier, missing: false };
-  const silent = ending.silent.length
-    ? yield* tx.all<{ bytes: Uint8Array }>(
-        `SELECT bytes FROM document_updates WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))
-         UNION ALL SELECT bytes FROM sync_detached_updates WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))`,
-        [pageId, JSON.stringify(ending.silent), pageId, JSON.stringify(ending.silent)],
-      )
-    : [];
-  return { text: withRecovered(earlier, ending.text), missing: ending.buffer || silent.some(({ bytes }) => insertsText(bytes)) };
+  const { rows, typed } = yield* draftRows(tx, pageId);
+  const silent = new Set(ending.silent);
+  const missing =
+    ending.buffer ||
+    rows.some(({ operation_id, bytes }) => silent.has(operation_id) && insertsText(bytes)) ||
+    deletesOthersText(rows.map(({ operation_id, bytes, pending }) => ({ bytes, unsent: !!pending, typed: typed.get(operation_id) })));
+  return { text: withRecovered(earlier, ending.text), missing };
 }
 
 /** What the reader offers of a draft it cannot show in place though its page is in view: `endedDraftText`. */

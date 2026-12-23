@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, mergeUpdates, XmlElement, XmlText } from "yjs";
-import { draftParagraphs, editDraft } from "../../../src/document/draftText";
-import { addedText, onlyOwnText, ownRowTexts } from "../../../src/document/edit/typed";
+import { draftParagraphs, draftText, editDraft } from "../../../src/document/draftText";
+import { addedText, deletesOthersText, onlyOwnText, ownRowTexts } from "../../../src/document/edit/typed";
 
 const BOB = "Bob kqbobfirst kqbobsecond";
 
@@ -310,5 +310,98 @@ describe("whether a row holds only the person's own text", () => {
   it("is not known for a row that holds items of several clients, or that cannot be read", () => {
     const { mine, bob } = page();
     expect(onlyOwnText([mergeUpdates([mine, bob]), new Uint8Array([1, 2, 3])])).toEqual([false, false]);
+  });
+});
+
+describe("whether an unsent save deleted text of someone else's", () => {
+  type Row = Parameters<typeof deletesOthersText>[0][number];
+  /** Saves of the whole text, one after another on `base`, as rows that are not sent; and what the page then holds. */
+  function saves(base: Uint8Array, ...values: string[]) {
+    let state = base;
+    const rows = values.map((value): Row => {
+      const doc = new Doc();
+      applyUpdate(doc, state);
+      const typed = addedText(draftText(draftParagraphs(doc)!), value);
+      doc.destroy();
+      const saved = save(state, value);
+      state = saved.state;
+      return { bytes: saved.row, unsent: true, typed };
+    });
+    return { rows, state };
+  }
+  const sent = (rows: Row[]): Row[] => rows.map(({ bytes }) => ({ bytes, unsent: false }));
+  /** Bob deletes `count` letters of his line, from `at`. */
+  const shorten = (state: Uint8Array, at: number, count: number) => web(state, (fragment) => ((fragment.get(1) as XmlElement).get(0) as XmlText).delete(at, count));
+  const { mine, base } = page();
+  const start: Row[] = [{ bytes: mine, unsent: false }];
+
+  it.each([
+    ["a letter typed over the same letter of theirs", [`Mine\nB`, `Mine\nBen called`]],
+    ["a word of theirs deleted", [`Mine\nBob kqbobfirst `]],
+    ["a word of theirs replaced, with nothing left out of the record", [`Mine\nBob zzz kqbobsecond`]],
+    ["Enter in the middle of their line", [`Mine\nBob kqbobfirst \nkqbobsecond`]],
+    ["text of theirs deleted after a note was typed", [`Mine\n${BOB}\nnote`, `Mine\nBob\nnote`]],
+  ])("is so for %s, also when they had deleted a letter themselves before", (_name, values) => {
+    expect(deletesOthersText([...start, ...saves(base, ...values).rows])).toBe(true);
+    const shortened = shorten(base, 5, 1).state;
+    const now = (value: string) => value.replace("Bob kqbobfirst", "Bob kbobfirst");
+    expect(deletesOthersText([...start, ...saves(shortened, ...values.map(now)).rows])).toBe(true);
+  });
+
+  it.each([
+    ["a note typed below their line, in one save or several", ["\nnote", "\nnote and more"]],
+    ["typing at the end of their line and in the middle", [" and mine", " and mine\nmore"]],
+    ["the person's own typing corrected", ["\nnotte", "\nnote", "\nnot"]],
+    ["Enter in the middle of the person's own line", ["\nnote and more", "\nnote \nand more"]],
+  ])("is not so for %s, also when they had deleted a letter themselves before", (_name, added) => {
+    expect(deletesOthersText([...start, ...saves(base, ...added.map((text) => `Mine\n${BOB}${text}`)).rows])).toBe(false);
+    const shortened = shorten(base, 5, 1).state;
+    expect(deletesOthersText([...start, ...saves(shortened, ...added.map((text) => `Mine\nBob kbobfirst kqbobsecond${text}`)).rows])).toBe(false);
+  });
+
+  it("is not so for a correction of what the person had already sent, nor after a sent save that deleted their text", () => {
+    const first = saves(base, `Mine\n${BOB}\nnotte`);
+    expect(deletesOthersText([...start, ...sent(first.rows), ...saves(first.state, `Mine\n${BOB}\nnote`).rows])).toBe(false);
+    const cut = saves(base, "Mine\nB");
+    expect(deletesOthersText([...start, ...sent(cut.rows), ...saves(cut.state, "Mine\nBen called").rows])).toBe(false);
+  });
+
+  // What the rows cannot tell apart, on the side of saying so.
+  it("is taken to be so where the rows cannot tell: a deletion of theirs that arrived between two saves, or right before the first one's place, and a first save that corrects the person's own text after one", () => {
+    const note = saves(base, `Mine\n${BOB}\nnote`);
+    const arrived = shorten(note.state, 5, 1).state;
+    expect(deletesOthersText([...start, ...note.rows, ...saves(arrived, "Mine\nBob kbobfirst kqbobsecond\nnote more").rows])).toBe(true);
+    const shortened = shorten(base, BOB.length - 1, 1).state;
+    expect(deletesOthersText([...start, ...saves(shortened, `Mine\n${BOB.slice(0, -1)} and mine`).rows])).toBe(true);
+    const later = shorten(note.state, 5, 1).state;
+    expect(deletesOthersText([...start, ...sent(note.rows), ...saves(later, "Mine\nBob kbobfirst kqbobsecond\nnot").rows])).toBe(true);
+  });
+
+  // Known limits (README, "A draft out of view"): the two on the side of saying nothing.
+  it("is not known of a first save that put its text elsewhere, whose row is the same as a note's below a line shortened before", () => {
+    const replaced = "Mine\nBob kq\nlamp";
+    const { rows } = saves(base, replaced);
+    expect(rows[0]!.typed).toBe("\nlamp");
+    expect(deletesOthersText([...start, ...rows])).toBe(false);
+    // Any later save is known, as the row before it holds every earlier deletion.
+    expect(deletesOthersText([...start, ...saves(base, `Mine\n${BOB}!`, replaced).rows])).toBe(true);
+    const same = (from: Uint8Array) => {
+      const doc = new Doc();
+      applyUpdate(doc, from);
+      doc.clientID = 1;
+      const vector = encodeStateVector(doc);
+      editDraft(doc, draftParagraphs(doc)!, replaced);
+      return encodeStateAsUpdate(doc, vector);
+    };
+    expect(same(shorten(base, "Bob kq".length, BOB.length - "Bob kq".length).state)).toEqual(same(base));
+  });
+
+  it("is not known of their text the person had moved and sent, which counts as the person's from then on", () => {
+    const moved = saves(base, "Mine\nBob kqbobfirst \nkqbobsecond");
+    expect(deletesOthersText([...start, ...sent(moved.rows), ...saves(moved.state, "Mine\nBob kqbobfirst \nk", "Mine\nBob kqbobfirst \nkeep").rows])).toBe(false);
+  });
+
+  it("passes over a row that cannot be read", () => {
+    expect(deletesOthersText([{ bytes: new Uint8Array([1, 2, 3]), unsent: true }, ...start, ...saves(base, `Mine\n${BOB}\nnote`).rows])).toBe(false);
   });
 });

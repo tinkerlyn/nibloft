@@ -1351,13 +1351,28 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   - The reader says so. When something the person typed may not be in the text (`missing`, `draftTyping` in
     `access.ts`), its message ends with `documentReader.typedTextMissing`, in the same text, which VoiceOver reads as
     one element, and Discard's question adds `documentReader.confirmDiscardMissing`, as Discard deletes that part too.
-    It is said when an unsent row that gave no text did insert some (an ambiguous save, or a row of an earlier build
-    that may be a copy), and for a plain-text buffer, whose saves are recorded together. It is never said of a draft
-    shown as it was left, nor when every save recorded what it added. An empty text says it too, with Retry and Discard
-    (a buffer has no Retry), so the person knows of typing the reader cannot show. It can be said when nothing is
-    missing: a save that only moved a line looks the same. Known limit: it is not said of a letter typed over the same
-    letter of someone else's, which adds nothing to the page and looks like deleting the rest of their text. "ask Anna"
-    typed letter by letter over a line of theirs that begins with "a" shows as "sk Anna".
+    An empty text says it too, with Retry and Discard (a buffer has no Retry), so the person knows of typing the reader
+    cannot show. It is said when, of the unsent saves,
+    - one gave no text but inserted some: an ambiguous save, or a row of an earlier build that may be a copy. Also when
+      it only moved a line, which looks the same;
+    - one deleted text of someone else's (`deletesOthersText` in `typed.ts`). A letter typed over the same letter of
+      theirs adds nothing to the page: "ask Anna" typed over a line of theirs that begins with "a" shows as "sk Anna",
+      and the first save looks like one that deleted the rest of their line. Nothing tells the two apart, so it is also
+      said when nothing is missing: after a word of theirs deleted, or Enter in the middle of their line, which deletes
+      its end to move it. A letter lost without a word, beside a Discard that deletes everything, would be worse;
+    - one may have, where the rows cannot tell: each row carries every deletion made before it. That is so when a
+      deletion by someone else reached the iPad between two unsent saves, and for the first unsent save after one, when
+      it types right where they deleted, or deletes or moves the person's own text;
+    - or when there is a plain-text buffer, whose saves are recorded together, unless its text is shown whole.
+
+    It is never said of a draft shown as it was left, nor of a note that only adds text, or deletes only the person's
+    own, on a page nobody else deleted anything from; elsewhere only as the third point says.
+
+    Two cases stay unsaid. A first unsent save that took the end of a line of theirs away, or whole lines, and put its
+    text elsewhere: "Bring milk" turned into "Bring m" with a new line below it, in one save (400 ms of typing, or a
+    paste). Its row holds the same bytes as a note typed below a line someone else had shortened. And a line of theirs
+    that the person split, once that is sent: the part moved counts as the person's. Only a mark stored with each save
+    could tell, which needs a replica migration.
   - Two limits, as on `main`. Text in a field that is being typed in when the row becomes held stays whole, other
     people's lines included, while that save fails, until the page is opened again. And what a save brings back counts
     as typed: a word of someone else's line deleted and undone, or their line cut and pasted back.
@@ -2154,7 +2169,9 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   build would have sent. When every row has its record, the rule for older rows is not run at all for that text. The
   same reading of the rows, whose cost grows with the square of their number, also tells whether a draft out of view is
   the person's own (`onlyOwnText` in `ownDraftText`), so it runs on each read of such a draft, whatever build wrote it:
-  41 ms for 1,000 unsent saves and 403 ms for 2,000, measured on a Mac.
+  41 ms for 1,000 unsent saves and 403 ms for 2,000, measured on a Mac. For a draft that is not, `deletesOthersText`
+  reads them once more, in proportion to their number: 67 ms for 1,000 and 134 ms for 2,000, on a page with 300
+  deletions.
 - **What is lost.** Formatting: drafts are plain text, and so is their recovery text. Text deleted from the server's
   copy is not restored. Text typed and deleted again before it was sent is still offered, as for editor rows. Pasted
   text counts as typed. Of recorded saves, the rule above drops: moved text, the person's own included; everything a
