@@ -18,6 +18,8 @@ import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer, refuse, type Access } from "./fake-server";
 import { rerunnable } from "./helpers";
 import { scanReplica } from "./replica-scan";
+import { describeRecords, recordCounts, RecordWatch } from "./record-check";
+import { typedIn } from "./record-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -29,6 +31,8 @@ vi.mock("expo-crypto", () => ({
 const DAY = 86_400_000;
 const MINUTE = 60_000;
 const EDITORS = ["alpha", "beta"];
+/** Over every seed: the editors' rows found on disk. */
+const recordsFound = recordCounts();
 /**
  * NIBLOFT_SEND_STRICT=1: the server advertises strict updates and checks strict batches (the README, "Sending and
  * refusals"); each seed prints what the senders did with them, fallbacks by reason included.
@@ -135,6 +139,11 @@ async function run(seed: number, steps: number) {
 
   /** Every launch's sender, for the strict counts. */
   const senders: DocumentDrafts["sender"][] = [];
+  // The editors' rows are written with Yjs alone here, so their records tell the typed name and nothing else.
+  // NIBLOFT_RECORDS=0 leaves their check out, to run the walk on sources that write none.
+  const watched = process.env.NIBLOFT_RECORDS === "0" ? [] : EDITORS;
+  const writeFaults: (() => string[])[] = [];
+  const watches = watched.map((pageId) => ({ pageId, records: new RecordWatch(recordsFound, { told: false }) }));
   async function open(): Promise<Device> {
     const files = nodeFiles(root);
     const replica = await new ReplicaManager(nodeSql, files).open(identity);
@@ -149,6 +158,10 @@ async function run(seed: number, steps: number) {
       () => mono,
     );
     for (const pageId of EDITORS) drafts.sender.setRepair(pageId, repair(pageId));
+    for (const { pageId, records } of watches) {
+      records.watch({ drafts }, pageId);
+      writeFaults.push(records.checkWrites(replica, pageId));
+    }
     senders.push(drafts.sender);
     return {
       replica,
@@ -480,7 +493,14 @@ async function run(seed: number, steps: number) {
     const pending = fresh.get(pageId)!;
     expect(pending).toHaveLength(1);
     const update = pending.pop()!;
-    const queued = device.drafts.journal.queue({ pageId, session: deviceSession, generation: deviceGeneration, update, typed: name });
+    const queued = device.drafts.journal.queue({
+      pageId,
+      session: deviceSession,
+      generation: deviceGeneration,
+      update,
+      typed: name,
+      record: typedIn(update, name),
+    });
     if (mayKill && rng.chance(0.05)) {
       // A kill while the row commits: either the row committed or the edit is lost.
       for (let tick = rng.below(6); tick > 0; tick--) await Promise.resolve();
@@ -941,6 +961,8 @@ async function run(seed: number, steps: number) {
   // newer generation.
   const renumbered = new Set<string>();
   async function check(device: Device) {
+    for (const found of writeFaults) for (const fault of found()) violate(fault);
+    for (const { pageId, records } of watches) for (const fault of await records.check(device.replica, pageId)) violate(`${pageId}: ${fault}`);
     const rows = await device.replica.read<{ id: string; bytes: Uint8Array; acknowledged: number; dispatched: number | null; edit: number }>(
       `SELECT u.operation_id AS id, u.bytes, u.acknowledged, e.dispatched, e.operation_id IS NOT NULL AS edit FROM document_updates u
        LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id WHERE u.origin = 'local'`,
@@ -1375,6 +1397,7 @@ it.runIf(SEEDS.length >= 8)("generated every case the sender must handle", () =>
   ];
   // NIBLOFT_SEND_EVENTS=1 prints how often each case occurred.
   if (process.env.NIBLOFT_SEND_EVENTS) console.log(JSON.stringify(events, null, 1));
+  console.log(describeRecords(recordsFound));
   const missed = required.filter((event) => !events[event]);
   if (DEFAULT_SEEDS) expect(missed, JSON.stringify(events)).toEqual([]);
   else if (missed.length) console.log(`seeds ${SEEDS.join(", ")} did not reach: ${missed.join(", ")}`);

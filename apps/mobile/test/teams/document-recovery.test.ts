@@ -20,6 +20,7 @@ import {
   type RecoveredDocument,
 } from "../../src/teams/recovery/document";
 import { author, cleanup, device, recheckDocumentGrant } from "../document/edit/access-fixture";
+import { untold } from "../document/edit/record-fixture";
 import { generation, identity as stored, page } from "../downloads/fixtures";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
@@ -55,7 +56,7 @@ async function setup() {
     if (own) record.set(operationId, own);
     await d.replica.write(function* (tx) {
       const update = author().append(typed || THEIRS);
-      yield* appendDocumentEdit(tx, { pageId, session: d.session(), generation: d.generation(), update, typed, server, operationId });
+      yield* appendDocumentEdit(tx, { pageId, session: d.session(), generation: d.generation(), update, typed, record: untold(typed), server, operationId });
       if (bound) yield* bindDocumentEdit(tx, d.replica, admission(pageId, bind), operationId);
     });
     return operationId;
@@ -522,7 +523,7 @@ describe("an edit is bound", () => {
     const renamed = s.d.newId();
     await s.d.replica.write(function* (tx) {
       yield* renumberDocumentEdit(tx, "p", first, renamed);
-      const repair = { pageId: "p", session: s.d.session(), generation, update: author().append(THEIRS), typed: "", operationId: s.d.newId() };
+      const repair = { pageId: "p", session: s.d.session(), generation, update: author().append(THEIRS), typed: "", record: untold(), operationId: s.d.newId() };
       yield* prependDocumentEdit(tx, repair);
     });
     expect((await s.bindings()).map(({ operation_id }) => operation_id)).toEqual([renamed, second]);
@@ -547,7 +548,7 @@ describe("an edit is bound", () => {
     await s.d.replica.write(function* (tx) {
       for (const typed of ["One", "Two"]) {
         const operationId = s.d.newId();
-        yield* appendDocumentEdit(tx, { pageId: "p", session: s.d.session(), generation, update: writer.append(typed), typed, operationId });
+        yield* appendDocumentEdit(tx, { pageId: "p", session: s.d.session(), generation, update: writer.append(typed), typed, record: untold(typed), operationId });
         yield* bindDocumentEdit(tx, s.d.replica, s.admission(), operationId);
       }
     });

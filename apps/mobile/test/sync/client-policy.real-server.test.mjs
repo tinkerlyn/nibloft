@@ -11,6 +11,7 @@ import { appendDocumentEdit, DocumentJournal } from "../../src/document/edit/jou
 import { discardRefusedInk, readRefusedInk } from "../../src/ink/sync/refused";
 import { holdDocumentEdits } from "../../src/policy/document-access";
 import { readCatalogState } from "../../src/sync/catalog";
+import { untold } from "../document/edit/record-fixture";
 import { cells, fixture, ok } from "./cell-edit-fixture.mjs";
 
 const cleanup = [];
@@ -292,7 +293,7 @@ it("keeps team drafts locked after membership removal and retains independent pe
     const catalog = yield* readCatalogState(tx);
     yield* appendDocumentEdit(tx, {
       pageId: teamPage, operationId: documentOperation, session: catalog.session, generation: catalog.watermark.incarnation,
-      update: documentUpdate, typed: "Pending team typing",
+      update: documentUpdate, typed: "Pending team typing", record: untold("Pending team typing"),
     });
   });
   expect((await machine("DELETE", membership)).statusCode).toBe(204);
@@ -343,7 +344,7 @@ it("keeps a malformed Document grant proof local to the held page and syncs inde
   await replica.write(function* (tx) {
     const catalog = yield* readCatalogState(tx);
     const generation = catalog.watermark.incarnation;
-    yield* appendDocumentEdit(tx, { pageId, operationId, session: catalog.session, generation, update, typed: "Original update" });
+    yield* appendDocumentEdit(tx, { pageId, operationId, session: catalog.session, generation, update, typed: "Original update", record: untold("Original update") });
     yield* holdDocumentEdits(tx, { pageId, workspaceId }, generation);
   });
   const independent = { id: crypto.randomUUID(), workspaceId, parentId: null, title: "Other work still syncs" };
@@ -391,7 +392,7 @@ it("offers only verified personal typing at sign-out when the same owner also ed
   const journal = new DocumentJournal(replica, { newId: () => crypto.randomUUID() });
   const original = recoveryUpdate("Previously visible server text and new typing");
   for (const pageId of [ownPage, teamPage]) {
-    await journal.queue({ pageId, session: catalog.session, generation: catalog.watermark.incarnation, update: original, typed: "Only new typing" });
+    await journal.queue({ pageId, session: catalog.session, generation: catalog.watermark.incarnation, update: original, typed: "Only new typing", record: untold("Only new typing") });
   }
   expect(await replica.read("SELECT page_id, workspace_id FROM document_personal_origins")).toEqual([{ page_id: ownPage, workspace_id: within }]);
   const { issuer, instanceId, userId } = credentials.identity;

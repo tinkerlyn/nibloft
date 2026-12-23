@@ -128,3 +128,21 @@ export const documentDraftBodyMigration: Migration = {
       AND EXISTS (SELECT 1 FROM document_updates u WHERE u.page_id = document_drafts.page_id AND u.origin = 'local' AND u.acknowledged = 1)`,
   ],
 };
+
+/**
+ * `document_updates.written`: what the units an editor row inserted are, as the edit itself knew it (`record.ts`), by ID
+ * and with no text. NULL on every other row, and on an editor row of an earlier build: a row without a record. It sits
+ * beside the bytes it describes, so it lasts and goes with them. Nothing decides by it yet (the README, "Records of
+ * edits").
+ *
+ * `sync_detached_updates.ended`: whether the recovery text holds text kept when access to its page ended. Nothing sets
+ * or reads it yet.
+ */
+export const documentRecordMigration: Migration = {
+  owner: "Document",
+  id: 608,
+  statements: [
+    "ALTER TABLE document_updates ADD COLUMN written BLOB",
+    "ALTER TABLE sync_detached_updates ADD COLUMN ended INTEGER NOT NULL DEFAULT 0 CHECK (ended IN (0, 1))",
+  ],
+};

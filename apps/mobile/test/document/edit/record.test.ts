@@ -10,9 +10,12 @@ import {
   RECORD_LIMIT,
   recorded,
   recordOf,
+  recordsAfterNaming,
   ROW_KINDS,
   TypedHere,
   UNKNOWN,
+  type NamingMoves,
+  type RecordedRow,
   type RowRecord,
 } from "../../../src/document/edit/record";
 import { hardBreak, type Edit } from "../../../src/document/input/protocol";
@@ -218,6 +221,25 @@ describe("the record checks itself", () => {
     expect(recordOf(page.doc, [told, undefined], "abc")).toEqual({ ...emptyRecord(), complete: false, typed: [{ client, clock, len: 3 }] });
   });
 
+  it("an error in it: incomplete, with unknown text, and it never reaches the edit", () => {
+    const broken = new Proxy(told, {
+      get() {
+        throw new Error("The model told something else.");
+      },
+    });
+    const here = new TypedHere();
+    expect(recordOf(page.doc, [broken], "abc", "edit", here)).toEqual({ ...emptyRecord(), complete: false, typed: unknown(3) });
+    expect(here.lost).toBe(true);
+  });
+
+  it("typing it could not name is remembered: what a later undo brings back may be that", () => {
+    const here = new TypedHere();
+    recordOf(page.doc, [told], "abc", "edit", here);
+    expect(here.lost).toBe(false);
+    recordOf(page.doc, [told], "abd", "edit", here);
+    expect(here.lost).toBe(true);
+  });
+
   it("only complete records decide, and only all together", () => {
     const whole = emptyRecord();
     expect(recorded([])).toBe(true);
@@ -312,6 +334,97 @@ describe("rows merged into one", () => {
       typed: [...unknown(3), units(5, 2)],
       copies: [copies(9, 2, 40)],
     });
+  });
+});
+
+describe("the records after a naming plan, which found the text by comparing it", () => {
+  const units = (at: number, len: number, client = OWN) => ({ client, clock: at, len });
+  const copies = (at: number, len: number, from: number, by = 1) => ({ ...units(at, len), source: { client: by, clock: from } });
+  const row = (operationId: string, typed: string, record: Partial<RowRecord>): RecordedRow => ({
+    operationId,
+    typed,
+    record: { ...emptyRecord(), ...record },
+  });
+  const plan = (typed: [string, string][], moved: [string, RowRecord["typed"]][], named: RowRecord["typed"]): NamingMoves => ({
+    typed: new Map(typed),
+    moved: new Map(moved),
+    named,
+  });
+  const nothing = () => false;
+  const all = () => true;
+
+  it("typing that became recovery text leaves `typed` for `moved`, and is why its units are named", () => {
+    const rows = [row("a", "one two", { typed: [units(5, 4), units(20, 3)] }), row("b", "three", { typed: [units(30, 5)] })];
+    const after = recordsAfterNaming(rows, plan([["a", "one "]], [["a", [units(20, 1), units(21, 1), units(22, 1)]]], [units(20, 3)]), nothing);
+    expect(after.rows).toEqual(new Map([["a", { text: "one ", record: { ...emptyRecord(), typed: [units(5, 4)], moved: [units(20, 3)] } }]]));
+    expect(after.naming).toEqual(emptyRecord("naming"));
+    // The rows' own records stay as they were: nothing is written yet.
+    expect(rows[0]!.record!.typed).toEqual([units(5, 4), units(20, 3)]);
+  });
+
+  it("text taken from the middle of a row's, twice: what is left keeps its order, and `moved` keeps what an earlier plan took", () => {
+    const first = recordsAfterNaming([row("a", "abcdef", { typed: [units(5, 6)] })], plan([["a", "abef"]], [["a", [units(7, 2)]]], [units(7, 2)]), nothing);
+    expect(first.rows.get("a")!.record).toMatchObject({ typed: [units(5, 2), units(9, 2)], moved: [units(7, 2)] });
+    const second = recordsAfterNaming(
+      [{ operationId: "a", typed: "abef", record: first.rows.get("a")!.record }],
+      // The second plan names again what the first took: it is recovery text already.
+      plan([["a", "ab"]], [["a", [units(9, 2)]]], [units(7, 4)]),
+      nothing,
+    );
+    expect(second.rows.get("a")).toMatchObject({ text: "ab", record: { complete: true, typed: [units(5, 2)], moved: [units(7, 4)] } });
+    expect(second.naming.complete).toBe(true);
+  });
+
+  it("a copy of typing in a later row stands for the typing: the row that typed it gives it", () => {
+    const rows = [
+      row("a", "xy", { typed: [units(5, 2)] }),
+      row("b", "", { copies: [copies(40, 2, 5, OWN)] }),
+      row("c", "", { copies: [copies(50, 2, 40, OWN)] }),
+    ];
+    const after = recordsAfterNaming(rows, plan([["a", ""]], [["a", [units(50, 2)]]], [units(50, 2)]), nothing);
+    expect(after.rows.get("a")!.record).toEqual({ ...emptyRecord(), moved: [units(5, 2)] });
+    expect(after.naming).toEqual(emptyRecord("naming"));
+  });
+
+  it("the plan took a letter for typing that the record says is another one: neither record is complete, and the text is unknown", () => {
+    // "a" was typed at 5; the plan took the "a" at 40, a copy of someone else's.
+    const rows = [row("a", "ab", { typed: [units(5, 2)], copies: [copies(40, 1, 90)] })];
+    const after = recordsAfterNaming(rows, plan([["a", "b"]], [["a", [units(40, 1)]]], [units(40, 1)]), nothing);
+    expect(after.rows.get("a")).toEqual({ text: "b", record: { ...emptyRecord(), complete: false, typed: unknown(1), copies: [copies(40, 1, 90)] } });
+    expect(after.naming.complete).toBe(false);
+    // Nor where the units are right and the text the plan left is not: "ba" typed, and "b" taken by the wrong "b".
+    const swapped = recordsAfterNaming([row("a", "bab", { typed: [units(5, 3)] })], plan([["a", "ba"]], [["a", [units(5, 1)]]], [units(5, 1)]), nothing);
+    expect(swapped.rows.get("a")!.record).toMatchObject({ complete: false, typed: unknown(2), moved: [] });
+    expect(swapped.naming.complete).toBe(false);
+  });
+
+  it("a named copy goes with what it stands for, when that is gone from the server: the pair is told", () => {
+    const rows = [row("a", "", { copies: [copies(40, 3, 90)] }), row("b", "", { copies: [copies(60, 3, 40, OWN)] })];
+    const { naming, rows: changed } = recordsAfterNaming(rows, plan([], [], [units(60, 3)]), all);
+    expect(changed.size).toBe(0);
+    expect(naming).toEqual({ ...emptyRecord("naming"), gone: [copies(60, 3, 90)] });
+    // One letter of it is still there: naming its copy is not explained.
+    const live = recordsAfterNaming(rows, plan([], [], [units(60, 3)]), ({ clock }) => clock !== 91);
+    expect(live.naming).toEqual({ ...emptyRecord("naming"), complete: false, gone: [copies(60, 1, 90), copies(62, 1, 92)] });
+  });
+
+  it("a named block is no unit; named typing that is not recovery text is not explained", () => {
+    const rows = [row("a", "x", { typed: [units(5, 1)] })];
+    expect(recordsAfterNaming(rows, plan([], [], [units(4, 1)]), nothing).naming).toEqual(emptyRecord("naming"));
+    expect(recordsAfterNaming(rows, plan([], [], [units(4, 2)]), all).naming).toEqual({ ...emptyRecord("naming"), complete: false });
+  });
+
+  it("with one row nothing is known of, no record is complete; units the row does not type cannot leave it", () => {
+    const rows = [row("a", "xy", { typed: [units(5, 2)] }), { operationId: "b", typed: "" }];
+    const moves = plan([["a", ""]], [["a", [units(5, 2)]]], [units(5, 2)]);
+    const after = recordsAfterNaming(rows, moves, nothing);
+    expect([after.rows.get("a")!.record.complete, after.naming.complete]).toEqual([false, false]);
+    expect(recordsAfterNaming(rows.slice(0, 1), moves, nothing).naming.complete).toBe(true);
+    // The row without a record is the one that gives its text.
+    const none = recordsAfterNaming([{ operationId: "b", typed: "xy" }], plan([["b", "x"]], [["b", [units(6, 1)]]], [units(6, 1)]), nothing);
+    expect(none.rows.get("b")).toEqual({ text: "x", record: { ...emptyRecord(), complete: false, typed: unknown(1) } });
+    // The text leaves every row the plan says, whatever is known of the row: it is recovery text now.
+    expect(recordsAfterNaming([], moves, nothing).rows).toEqual(new Map([["a", { text: "", record: { ...emptyRecord(), complete: false } }]]));
   });
 });
 

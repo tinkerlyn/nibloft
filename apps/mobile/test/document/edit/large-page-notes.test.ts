@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { prependDocumentEdit } from "../../../src/document/edit/journal";
+import { emptyRecord } from "../../../src/document/edit/record";
 import { refuse } from "./fake-server";
 import { deleteFirst, LIMIT, opened, rowWaits } from "./large-page-fixture";
 import { author } from "./session-fixture";
@@ -45,7 +46,8 @@ it("counts one edit of the person's beside text the server lost", async () => {
   const writer = author();
   await d.replica.write(function* (tx) {
     const update = writer.append("the server lost this");
-    yield* prependDocumentEdit(tx, { pageId: "p", session: w.catalog.session, generation: w.catalog.generation, operationId: w.newId(), update, typed: "the server lost this" });
+    const target = { pageId: "p", session: w.catalog.session, generation: w.catalog.generation };
+    yield* prependDocumentEdit(tx, { ...target, operationId: w.newId(), update, typed: "the server lost this", record: emptyRecord("server") });
   });
   writer.destroy();
   expect((await d.rows()).map(({ server }) => Boolean(server))).toEqual([true, false]);

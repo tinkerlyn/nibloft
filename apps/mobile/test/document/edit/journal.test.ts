@@ -14,12 +14,13 @@ import {
   mergeUndispatched,
   prependDocumentEdit,
   readPendingRows,
+  readRecords,
   renumberDocumentEdit,
 } from "../../../src/document/edit/journal";
 import { DocumentJournal } from "../../../src/document/edit/journal";
 import { moveTypedToRecovery, readRecoveredText, recoverEditorRows, serverColumn } from "../../../src/document/edit/access";
 import { namingUpdate } from "../../../src/document/edit/strict";
-import { documentDraftBodyMigration, documentRowSourceMigration, documentServerStateMigration } from "../../../src/document/edit/migration";
+import { documentDraftBodyMigration, documentRecordMigration, documentRowSourceMigration, documentServerStateMigration } from "../../../src/document/edit/migration";
 import { logScrubMigration } from "../../../src/storage/base/migrations";
 import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { DocumentSender, SESSION_REQUESTS, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
@@ -35,6 +36,7 @@ import { catalog, generation, identity, page, space } from "../../downloads/fixt
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer } from "./fake-server";
 import { legacyDevice } from "./legacy-device";
+import { untold } from "./record-fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -98,6 +100,7 @@ const entry = (update: Uint8Array, typed = "", other: Partial<{ pageId: string; 
   generation,
   update,
   typed,
+  record: untold(typed),
   ...other,
 });
 
@@ -601,7 +604,7 @@ describe("merging", () => {
     const e = editor();
     const [a, b, c] = await append(replica, entry(e.edit("a")), entry(e.edit("b")), entry(e.edit("c")));
     const replace = (ids: string[]) =>
-      replica.write((tx) => replaceLocalDocumentUpdates(tx, "p", ids, { operationId: newId(), bytes: Uint8Array.of(0, 0) }));
+      replica.write((tx) => replaceLocalDocumentUpdates(tx, "p", ids, { operationId: newId(), bytes: Uint8Array.of(0, 0), written: null }));
     await expect(replace([a!, c!])).rejects.toThrow("no longer adjacent");
     await replica.write((tx) => acknowledgeDocumentEdits(tx, "p", [a!]));
     await expect(replace([a!, b!])).rejects.toThrow("no longer adjacent");
@@ -613,7 +616,7 @@ describe("text a strict round moves into the recovery text", () => {
   it("is kept as it was, a line break at its start included, after the text recovered before", async () => {
     const replica = await setup();
     const [row] = await append(replica, entry(editor().edit("x"), "\nthree"));
-    await replica.write((tx) => moveTypedToRecovery(tx, "p", new Map([[row!, ""]]), "\nthree"));
+    await replica.write((tx) => moveTypedToRecovery(tx, "p", new Map([[row!, { text: "", record: untold() }]]), "\nthree"));
     expect(await replica.readSnapshot((tx) => readRecoveredText(tx, "p"))).toBe("\nthree");
     await replica.write((tx) => moveTypedToRecovery(tx, "p", new Map(), "\nfour"));
     expect(await replica.readSnapshot((tx) => readRecoveredText(tx, "p"))).toBe("\nthree\n\nfour");
@@ -650,7 +653,7 @@ describe("text a strict round moves into the recovery text", () => {
     const stored = () => replica.read("SELECT e.typed, x.bytes FROM document_edits e JOIN sync_detached_updates x USING (page_id)");
     const before = await stored();
     await replica.write((tx) => holdDocumentEdits(tx, { pageId: "p" }, generation));
-    await expect(replica.write((tx) => moveTypedToRecovery(tx, "p", new Map([[row!, ""]]), "three", { personal: true }))).rejects.toMatchObject({ code: "forbidden" });
+    await expect(replica.write((tx) => moveTypedToRecovery(tx, "p", new Map([[row!, { text: "", record: untold() }]]), "three", { personal: true }))).rejects.toMatchObject({ code: "forbidden" });
     expect(await stored()).toEqual(before);
     expect(before).toMatchObject([{ typed: "three" }]);
   });
@@ -715,7 +718,7 @@ describe("journal rows", () => {
     );
   });
 
-  it("journals and reads rows on a replica opened before the mark's migration, and they stay unmarked after it", async () => {
+  it("reads rows on a replica opened before the mark's migration, and they stay unmarked after it", async () => {
     const before = replicaMigrations.slice(0, replicaMigrations.indexOf(documentServerStateMigration));
     // The full ordered upgrade must preserve existing editor rows and leave their server marks unset.
     expect(replicaMigrations.slice(before.length)).toEqual([
@@ -726,16 +729,26 @@ describe("journal rows", () => {
       teamInkDraftMigration,
       documentEditHoldMigration,
       teamDocumentDraftMigration,
+      documentRecordMigration,
     ]);
     const device = await legacyDevice(before);
     const e = editor();
-    const [lost, typed, repair] = [newId(), newId(), newId()];
-    // The journal's writes and reads skip the column the replica does not have yet.
+    const [repair, lost, typed] = [newId(), newId(), newId()];
     await device.replica.write(function* (tx) {
       expect(yield* serverColumn(tx)).toBe(false);
-      yield* appendDocumentEdit(tx, { ...entry(e.edit("lost"), ""), server: true, operationId: lost });
-      yield* appendDocumentEdit(tx, { ...entry(e.edit("a"), "a"), operationId: typed });
-      yield* prependDocumentEdit(tx, { ...entry(e.edit("repair"), ""), operationId: repair });
+      // As the build of that time wrote them: with neither the mark nor a record.
+      for (const { operationId, update, typed: value } of [
+        { ...entry(e.edit("repair"), ""), operationId: repair },
+        { ...entry(e.edit("lost"), ""), operationId: lost },
+        { ...entry(e.edit("a"), "a"), operationId: typed },
+      ]) {
+        yield* appendDocumentUpdate(tx, { pageId: "p", operationId, bytes: update, origin: "local" });
+        yield* tx.run(
+          { table: "document_edits", key: "p" },
+          "INSERT INTO document_edits(operation_id, page_id, session, generation, typed) VALUES (?, 'p', 'session', ?, ?)",
+          [operationId, generation, value],
+        );
+      }
     });
     const marks = async () => (await rows(device.replica)).map(({ operationId, server, typed }) => [operationId, server, typed]);
     const unmarked = [
@@ -747,6 +760,7 @@ describe("journal rows", () => {
     await device.upgrade();
     expect(await device.replica.read("SELECT operation_id FROM document_edits WHERE server = 1")).toEqual([]);
     expect(await marks()).toEqual(unmarked);
+    expect((await device.replica.readSnapshot((tx) => readRecords(tx, "p"))).map(({ record }) => record)).toEqual([undefined, undefined, undefined]);
     // After the upgrade a new row is marked and merging leaves it alone; the unmarked rows from before merge as typing.
     const next = newId();
     await device.replica.write((tx) => appendDocumentEdit(tx, { ...entry(e.edit("lost again"), ""), server: true, operationId: next }));

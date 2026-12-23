@@ -1,11 +1,11 @@
 import { confirmsPersonalOrigin, documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
-import { applyUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
+import { applyUpdate, createID, decodeUpdate, diffUpdate, Doc, encodeStateVector, isDeleted, mergeUpdates, type Transaction } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
 import { readableDocument, readableRows } from "../../downloads/store";
 import { MOBILE_DOCUMENT_VECTOR_LIMIT as VECTOR_LIMIT, mobileDocumentSnapshotSchema, mobileDocumentUpdatesResultSchema } from "../../reuse/contracts";
-import { DOCUMENT_REPAIR_ORIGIN } from "../../reuse/document";
+import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, writtenBy, type Written } from "../../reuse/document";
 import { appendDocumentUpdate, renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { base64url, finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../../sync/catalog";
@@ -31,6 +31,7 @@ import {
   prependDocumentEdit,
   readHeadBlock,
   readPendingRows,
+  readRecords,
   renumberDocumentEdit,
   setHeadBlock,
   UPDATE_LIMIT,
@@ -40,6 +41,7 @@ import {
 } from "./journal";
 import { recoverPlaceless, storedServerState } from "./bodies";
 import { adds, covers, mayMove, openInOrder, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
+import { emptyRecord, recordOf, recordsAfterNaming } from "./record";
 import { namingGuard, planNames, type BatchRow, type NamingPlan } from "./strict";
 
 /** Server limits: 16 updates and 256 KiB of decoded updates per request. */
@@ -1180,17 +1182,25 @@ export class DocumentSender {
       applyUpdate(doc, update);
       if (pending(doc)) return;
       const repaired: Uint8Array[] = [];
-      const record = (bytes: Uint8Array, origin: unknown) => {
+      const writes: (Written | undefined)[] = [];
+      const updated = (bytes: Uint8Array, origin: unknown) => {
         if (origin === DOCUMENT_REPAIR_ORIGIN) repaired.push(bytes);
       };
-      doc.on("update", record);
+      const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
+      const told = (transaction: Transaction) => {
+        if (transaction.origin === DOCUMENT_REPAIR_ORIGIN) writes.push(writtenBy(fragment, transaction));
+      };
+      doc.on("afterTransaction", told);
+      doc.on("update", updated);
       try {
         // Own copies go only for what this reply says, and not when it shows that the server lost something, as in the session.
         tracker.repair(server, covers(server, known) ? server : null);
       } finally {
-        doc.off("update", record);
+        doc.off("afterTransaction", told);
+        doc.off("update", updated);
       }
       const repair = repaired.length ? mergeUpdates(repaired) : undefined;
+      const record = recordOf(doc, writes, "", "repair");
       const recovers = behind && !(repair && repair.length > UPDATE_LIMIT);
       // Larger than a row: not repaired (the README, "Edits that move text").
       if ((!store && !repair && !recovers) || (repair && repair.length > UPDATE_LIMIT)) return;
@@ -1210,7 +1220,8 @@ export class DocumentSender {
           if (!available() || !deadline() || sessions.has(id)) throw new ContextChanged();
         });
         if (store) yield* appendDocumentUpdate(tx, { pageId: id, operationId: remote, bytes: update, origin: "remote" });
-        if (repair) yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: repair, typed: "", operationId });
+        if (repair)
+          yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: repair, typed: "", record, operationId });
         if (!recovers) return;
         const held = yield* storedServerState(tx, id, plan);
         if (held) yield* recoverPlaceless(tx, replica, id, held, newId, undefined, found.body);
@@ -1751,11 +1762,14 @@ export class DocumentSender {
     const nameId = naming.names ? newId() : undefined;
     if (nameId || naming.recovered || naming.typed.size) {
       const replica = this.replica;
+      const deletions = decodeUpdate(server.update).ds;
       await this.amend(id, plan, plan.sendable, function* (tx) {
         const personal = yield* confirmsPersonalOrigin(tx, replica, id, plan);
-        yield* moveTypedToRecovery(tx, id, plannedNames.typed, plannedNames.recovered, { personal });
+        const records = recordsAfterNaming(yield* readRecords(tx, id), plannedNames, ({ client, clock }) => isDeleted(deletions, createID(client, clock)));
+        yield* moveTypedToRecovery(tx, id, records.rows, plannedNames.recovered, { personal });
         if (nameId) {
-          yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: plannedNames.names!, typed: "", operationId: nameId });
+          const target = { pageId: id, session: plan.session, generation: plan.generation };
+          yield* appendDocumentEdit(tx, { ...target, update: plannedNames.names!, typed: "", record: records.naming, operationId: nameId });
         }
       });
       if (nameId) this.counts.named++;
@@ -1875,7 +1889,7 @@ export class DocumentSender {
       base = update?.length ? mergeUpdates([server.update, update]) : server.update;
       // A new row that has never been sent, ahead of the rows. The rows behind it keep their IDs.
       if (update?.length) {
-        entry = { ...target, pageId: id, update, typed: "", operationId: this.options.newId() };
+        entry = { ...target, pageId: id, update, typed: "", record: emptyRecord("server"), operationId: this.options.newId() };
         repaired = { operationId: entry.operationId, server: server.update };
       }
     }
@@ -1912,7 +1926,8 @@ export class DocumentSender {
       const update = await repair(id, await this.readSnapshotForPlan(id, plan, context));
       if (update?.length) {
         // A new row that has never been sent, ahead of the rows. The rows behind it keep their IDs.
-        const entry = { pageId: id, session: plan.session, generation: plan.generation, update, typed: "", operationId: this.options.newId() };
+        const target = { pageId: id, session: plan.session, generation: plan.generation };
+        const entry = { ...target, update, typed: "", record: emptyRecord("server"), operationId: this.options.newId() };
         await this.amend(id, plan, [], (tx) => prependDocumentEdit(tx, entry));
         return "again";
       }

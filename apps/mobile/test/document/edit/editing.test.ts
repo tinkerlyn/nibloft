@@ -16,6 +16,8 @@ import { refuse } from "./fake-server";
 import { scanFiles } from "./replica-scan";
 import { author, occurrences, paragraphs, RESTORED, world, type Launch, type World } from "./session-fixture";
 import { ViewModel } from "./view";
+import { emptyRecord } from "../../../src/document/edit/record";
+import { untold } from "./record-fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -322,9 +324,9 @@ it("offers one line of typing per unsent row for Copy, without the rows that giv
   const writer = author();
   const entry = { pageId: "p", session: w.catalog.session, generation: w.catalog.generation };
   await d.replica.write(function* (tx) {
-    yield* appendDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.append("second line"), typed: "second line" });
-    yield* appendDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.extend(0, "!"), typed: "" });
-    yield* prependDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.append("the server lost this"), typed: "the server lost this" });
+    yield* appendDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.append("second line"), typed: "second line", record: untold("second line") });
+    yield* appendDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.extend(0, "!"), typed: "", record: untold() });
+    yield* prependDocumentEdit(tx, { ...entry, operationId: w.newId(), update: writer.append("the server lost this"), typed: "the server lost this", record: emptyRecord("server") });
   });
   writer.destroy();
   expect(await d.drafts.editorTyped("p")).toBe(" first\nsecond line");

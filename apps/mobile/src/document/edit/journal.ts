@@ -16,6 +16,7 @@ import {
 import { betweenStatements, guardCommit, storageTransaction } from "../../storage/transaction";
 import { recoveryLocked } from "../../sync/outbox";
 import { deleteDraftText, orphanedDraftText, serverColumn, serverStateRows } from "./access";
+import { decodeRecord, encodeRecord, joinRecords, type RecordedRow, type RowRecord } from "./record";
 
 /** The server's limit for one decoded update. A merged row never grows past it. */
 export const UPDATE_LIMIT = 128 * 1024;
@@ -26,9 +27,10 @@ export type Block = "gone" | "locked" | "forbidden" | "rejected" | "dependencies
 /**
  * One local editor update, with the catalog session and restore generation the session edited under. `server` marks a
  * row that carries server state instead of the person's typing (migration 605): what the server lost, or the sender's
- * repair. Such a row belongs to its restore generation (`reconcileDocumentRows`).
+ * repair. Such a row belongs to its restore generation (`reconcileDocumentRows`). `record` says what `update` wrote, in
+ * the lengths of `typed` (`record.ts`); a row is never written without one, only without a readable one.
  */
-export type JournalEntry = { pageId: string; session: string; generation: string; update: Uint8Array; typed: string; server?: boolean };
+export type JournalEntry = { pageId: string; session: string; generation: string; update: Uint8Array; typed: string; record: RowRecord; server?: boolean };
 
 /** An unacknowledged local row. Rows without a journal row are drafts written by `DocumentDrafts`. */
 export type PendingRow = {
@@ -44,7 +46,7 @@ export type PendingRow = {
   server: boolean;
 };
 
-type RowRecord = {
+type StoredEdit = {
   sequence: number;
   operation_id: string;
   bytes: Uint8Array;
@@ -59,7 +61,7 @@ type RowRecord = {
 
 const ids = (operationIds: readonly string[]) => JSON.stringify(operationIds);
 
-function row(record: RowRecord): PendingRow {
+function row(record: StoredEdit): PendingRow {
   return {
     sequence: record.sequence,
     operationId: record.operation_id,
@@ -90,15 +92,40 @@ const rowsQuery = `SELECT u.sequence, u.operation_id, u.bytes, u.origin, u.ackno
 /** Every unacknowledged local row of a page in sequence order. */
 export function* readPendingRows(tx: ReadTransaction, pageId: string): Task<PendingRow[]> {
   if (yield* documentEditsHeld(tx, pageId)) return [];
-  const records = yield* tx.all<RowRecord>(`${rowsQuery} AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`, [pageId]);
+  const records = yield* tx.all<StoredEdit>(`${rowsQuery} AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`, [pageId]);
   const server = yield* serverStateRows(tx, pageId);
   return records.map((record) => ({ ...row(record), server: server.has(record.operation_id) }));
 }
 
-/** Writes a local editor update together with its journal row. */
+/**
+ * The page's unacknowledged local rows in sequence order, each with its record: none for a draft row, a row of an
+ * earlier build, one whose record was too long to store, and one whose record cannot be read. No rows under an access
+ * hold, as `readPendingRows`.
+ */
+export function* readRecords(tx: ReadTransaction, pageId: string): Task<RecordedRow[]> {
+  if (yield* documentEditsHeld(tx, pageId)) return [];
+  const rows = yield* tx.all<{ operation_id: string; typed: string; written: Uint8Array | null }>(
+    `SELECT u.operation_id, coalesce(e.typed, '') AS typed, u.written
+     FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
+     WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`,
+    [pageId],
+  );
+  return rows.map(({ operation_id, typed, written }) => ({ operationId: operation_id, typed, record: decodeRecord(written, typed) }));
+}
+
+/** The stored form of a row's record; null for one too long to store. */
+const stored = (record: RowRecord | undefined) => (record && encodeRecord(record)) ?? null;
+
+/** Writes a local editor update and its record together with its journal row. */
 export function* appendDocumentEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
   if (yield* documentEditsHeld(tx, entry.pageId)) throw new ConnectionError("forbidden");
-  yield* appendDocumentUpdate(tx, { pageId: entry.pageId, operationId: entry.operationId, bytes: entry.update, origin: "local" });
+  yield* appendDocumentUpdate(tx, {
+    pageId: entry.pageId,
+    operationId: entry.operationId,
+    bytes: entry.update,
+    origin: "local",
+    written: stored(entry.record),
+  });
   yield* insertEdit(tx, entry);
 }
 
@@ -108,7 +135,7 @@ export function* appendDocumentEdit(tx: WriteTransaction, entry: JournalEntry & 
  */
 export function* prependDocumentEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
   if (yield* documentEditsHeld(tx, entry.pageId)) throw new ConnectionError("forbidden");
-  yield* prependLocalDocumentUpdate(tx, entry.pageId, { operationId: entry.operationId, bytes: entry.update });
+  yield* prependLocalDocumentUpdate(tx, entry.pageId, { operationId: entry.operationId, bytes: entry.update, written: stored(entry.record) });
   yield* insertEdit(tx, { ...entry, server: true });
 }
 
@@ -136,7 +163,7 @@ export function* acknowledgeDocumentEdits(tx: WriteTransaction, pageId: string, 
 }
 
 /**
- * Gives a row a new ID; its bytes, sequence and dispatch state stay. A row that was ever dispatched may get one only
+ * Gives a row a new ID; its bytes, record, sequence and dispatch state stay. A row that was ever dispatched may get one only
  * after the server refused that row in a way that proves it holds no receipt for it (see `DocumentSender`).
  */
 export function* renumberDocumentEdit(tx: WriteTransaction, pageId: string, from: string, to: string): Task<void> {
@@ -237,13 +264,14 @@ function buildKeys(clients: readonly (string | null)[]): (string | null)[] {
  * typing that nothing can place. A row with only deletions has no items, so no client: between two rows of one client
  * it is merged with them, elsewhere with nothing (`buildKeys`). The rows in `keep` are never merged and end a run too:
  * the sender names them as the last row of a round or of a fallback (`PageState.through`, `plainThrough` in send.ts),
- * and a new ID would leave it pointing at nothing.
+ * and a new ID would leave it pointing at nothing. The merged row's record joins theirs (`joinRecords`); records decide
+ * nothing about which rows merge.
  * Returns the number of merges.
  */
 export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: () => string, limit = UPDATE_LIMIT, keep: ReadonlySet<string> = new Set()): Task<number> {
   if (yield* documentEditsHeld(tx, pageId)) return 0;
   const server = yield* serverStateRows(tx, pageId);
-  const records = (yield* tx.all<RowRecord>(`${rowsQuery} ORDER BY u.sequence`, [pageId])).map((record) => ({
+  const records = (yield* tx.all<StoredEdit>(`${rowsQuery} ORDER BY u.sequence`, [pageId])).map((record) => ({
     ...row(record),
     server: server.has(record.operation_id),
     pending: record.origin === "local" && !record.acknowledged,
@@ -269,13 +297,15 @@ export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: 
     }
   });
   if (run.length > 1) runs.push(run);
+  const written = new Map(runs.length ? (yield* readRecords(tx, pageId)).map(({ operationId, record }) => [operationId, record]) : []);
   let merges = 0;
   for (const candidates of runs) {
     let chunk: PendingRow[] = [];
     let merged: Uint8Array | undefined;
     const finish = function* () {
       if (chunk.length > 1 && merged) {
-        yield* replaceDocumentEdits(tx, pageId, chunk, newId(), merged);
+        const record = joinRecords(chunk.map(({ operationId, typed }) => ({ typed, record: written.get(operationId) })));
+        yield* replaceDocumentEdits(tx, pageId, chunk, newId(), merged, stored(record));
         merges++;
       }
     };
@@ -295,9 +325,16 @@ export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: 
   return merges;
 }
 
-function* replaceDocumentEdits(tx: WriteTransaction, pageId: string, rows: PendingRow[], operationId: string, bytes: Uint8Array): Task<void> {
+function* replaceDocumentEdits(
+  tx: WriteTransaction,
+  pageId: string,
+  rows: PendingRow[],
+  operationId: string,
+  bytes: Uint8Array,
+  written: Uint8Array | null,
+): Task<void> {
   const operationIds = rows.map(({ operationId }) => operationId);
-  yield* replaceLocalDocumentUpdates(tx, pageId, operationIds, { operationId, bytes });
+  yield* replaceLocalDocumentUpdates(tx, pageId, operationIds, { operationId, bytes, written });
   yield* tx.run(
     { table: "document_edits", key: pageId },
     "DELETE FROM document_edits WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))",

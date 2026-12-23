@@ -7,6 +7,7 @@ import { storageTransaction } from "../../storage/transaction";
 import { documentDraftMigration, documentDraftTypedMigration } from "../migration";
 import { draftParagraphs, draftText, editDraft } from "../draftText";
 import { documentEditMigration } from "./migration";
+import { encodeRecord, type RowRecord } from "./record";
 import { deletesOthersText, insertsText, onlyOwnText, ownRowTexts } from "./typed";
 
 /**
@@ -315,17 +316,31 @@ function* addRecoveredText(
 /**
  * Moves typing out of editor rows into the page's recovery update, for a strict send whose batch hid it
  * (strict.ts, `planNames`): each row's typed text becomes `typed`'s, without the text that now is recovery text, so that
- * the text is there once whatever happens to the rows later (sent, merged, or recovered when access ends). Refused under
- * an access hold, before anything changes: held rows keep their typed text, and the text recovered before cannot be read
- * then, so adding to it would replace it. `personal`: every pending edit of the page is known to have begun in one of the
- * account's own workspaces (`confirmsPersonalOrigin`), which the caller asks before it changes the rows.
+ * the text is there once whatever happens to the rows later (sent, merged, or recovered when access ends). The row's
+ * record changes with it (`recordsAfterNaming`): it adds up to the typed text. Refused under an access hold, before
+ * anything changes: held rows keep their typed text, and the text recovered before cannot be read then, so adding to it
+ * would replace it. `personal`: every pending edit of the page is known to have begun in one of the account's own
+ * workspaces (`confirmsPersonalOrigin`), which the caller asks before it changes the rows.
  */
 export function* moveTypedToRecovery(
-  tx: WriteTransaction, pageId: string, typed: ReadonlyMap<string, string>, text: string, { personal = false }: { personal?: boolean } = {},
+  tx: WriteTransaction,
+  pageId: string,
+  typed: ReadonlyMap<string, { text: string; record: RowRecord }>,
+  text: string,
+  { personal = false }: { personal?: boolean } = {},
 ): Task<void> {
   if (yield* documentEditsHeld(tx, pageId)) throw new ConnectionError("forbidden");
-  for (const [operationId, value] of typed) {
-    yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET typed = ? WHERE page_id = ? AND operation_id = ?", [value, pageId, operationId]);
+  for (const [operationId, row] of typed) {
+    yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET typed = ? WHERE page_id = ? AND operation_id = ?", [
+      row.text,
+      pageId,
+      operationId,
+    ]);
+    yield* storageTransaction(tx).runInternal(
+      { table: "document_updates", key: pageId },
+      "UPDATE document_updates SET written = ? WHERE page_id = ? AND operation_id = ? AND origin = 'local' AND acknowledged = 0",
+      [encodeRecord(row.record) ?? null, pageId, operationId],
+    );
   }
   if (text) yield* addRecoveredText(tx, pageId, text, { exact: true, personal });
 }
@@ -1270,6 +1285,12 @@ export function* serverStateFirst(
   yield* deleteRows(tx, pageId, [...held]);
   if (moved >= 0) {
     // Inserted again in the new order from the first row that moved, as a prepended row is: sequences only grow.
+    const written = new Map(
+      (yield* tx.all<{ operation_id: string; written: Uint8Array | null }>(
+        "SELECT operation_id, written FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0",
+        [pageId],
+      )).map((row) => [row.operation_id, row.written]),
+    );
     const writer = storageTransaction(tx);
     const change = { table: "document_updates", key: pageId };
     for (const { operation_id, bytes } of order.slice(moved)) {
@@ -1277,10 +1298,11 @@ export function* serverStateFirst(
         pageId,
         operation_id,
       ]);
-      yield* writer.runInternal(change, "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, ?, 'local', 0)", [
+      yield* writer.runInternal(change, "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged, written) VALUES (?, ?, ?, 'local', 0, ?)", [
         pageId,
         operation_id,
         bytes,
+        written.get(operation_id) ?? null,
       ]);
     }
   }

@@ -477,7 +477,8 @@ unit. A unit is one UTF-16 unit of text, an embed or an inline node such as a
 hard break. The edit itself tells it, and nothing is found by comparing text with
 what was typed. Ask in the document's `afterTransaction` event: Yjs has merged
 and collected nothing yet then. Asking changes nothing, and an edit, an undo or a
-repair writes the same bytes whether anyone asks or not. No app asks yet.
+repair writes the same bytes whether anyone asks or not. The iPad's editor asks
+for each of its transactions.
 
 | Part | What it holds |
 | --- | --- |
@@ -527,14 +528,16 @@ cannot see that two equal letters were taken for each other: there it relies on 
 order. An error in the telling gives `undefined` too: it never reaches the edit.
 
 Typing that deletes nothing is told without looking at the rest of its block. Any
-other edit reads the top-level blocks it changed, once.
+other edit walks the top-level blocks it changed, once. Except for a join, it
+does not read text that stood at either end of them and stays, so a paste of
+many lines before long text does not read that text once for every line.
 
 ### The record of a journal row
 
 The iPad's `record.ts` turns what the transactions of one edit wrote into a
-record for the journal row that stores the edit. It holds IDs and no text.
-Nothing writes one to disk or reads one yet (the iPad's editor README, "Records
-of edits").
+record for the journal row that stores the edit. It holds IDs and no text. The
+iPad stores one with every row its editor writes, and decides nothing by it yet
+(the iPad's editor README, "Records of edits").
 
 | Field | What it means |
 | --- | --- |
