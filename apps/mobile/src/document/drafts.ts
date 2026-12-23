@@ -26,7 +26,8 @@ import {
 } from "./edit/access";
 import { draftOutOfView, hiddenTyping, outOfView, relistTyping, trashRequested } from "./edit/rows";
 import { addedText } from "./edit/typed";
-import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
+import { AccountSender } from "./edit/largePages";
+import { DocumentRequestBudget, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
 export function* seedDocument(tx: WriteTransaction, pageId: string, command: string, databaseId?: string): Task<void> {
   const catalog = yield* readCatalogState(tx);
@@ -312,7 +313,7 @@ export type DocumentSend = SendUpdates;
 export class DocumentDrafts {
   private mounted = new Map<string, number>();
   /** The one loop that sends every page's local rows: drafts and editor rows. */
-  readonly sender: DocumentSender;
+  readonly sender: AccountSender;
   /** Where the editing session queues its local updates. */
   readonly journal: DocumentJournal;
   /** The account's requests to the Document routes, which the sender, downloads and the editing session share. */
@@ -322,7 +323,7 @@ export class DocumentDrafts {
     private supported = () => true, now?: () => number, monotonic?: () => number,
   ) {
     this.requests = new DocumentRequestBudget(monotonic);
-    this.sender = new DocumentSender(replica, { available, supported, newId, now, monotonic, policy: draftPolicy, requests: this.requests });
+    this.sender = new AccountSender(replica, { available, supported, newId, now, monotonic, policy: draftPolicy, requests: this.requests });
     this.journal = new DocumentJournal(replica, { newId, available, written: (pages) => this.sender.edited(pages) });
   }
 
@@ -541,14 +542,18 @@ export class DocumentDrafts {
   /**
    * For the editor screen: the block on an editor page's head and the catalog it was stored in (`null` for a second
    * `404` of the same row, which only Retry ends). A clock wait shows here only: the session stays editable.
+   * `unsentTooLarge`: the page holds unsent edits of the person's that wait until the server can answer it whole.
    */
-  async editorBlock(id: string): Promise<{ blocked: Block | null; blockedCatalog: string | null; draft: boolean } | undefined> {
+  async editorBlock(id: string): Promise<{ blocked: Block | null; blockedCatalog: string | null; draft: boolean; unsentTooLarge?: true } | undefined> {
     if (!this.available()) return;
+    const waits = this.sender.waitsForSmallerPage(id);
     const value = await this.replica.readSnapshot(function* (tx) {
       const head = yield* readHeadBlock(tx, id);
-      return { ...head, draft: yield* unretiredDraft(tx, id) };
+      return { head: { ...head, draft: yield* unretiredDraft(tx, id) }, rows: waits ? yield* readPendingRows(tx, id) : [] };
     });
-    return this.available() ? value : undefined;
+    if (!this.available()) return;
+    if (waits && !value.rows.length) this.sender.forget(id);
+    return { ...value.head, ...(value.rows.some(({ server }) => !server) && { unsentTooLarge: true as const }) };
   }
 
   /**
@@ -569,10 +574,23 @@ export class DocumentDrafts {
     return rows.some(({ server }) => server);
   }
 
-  /** Calls `read` when an editor page's head changes (its block, or the head itself) or its draft does. */
-  subscribeEditor = (id: string, read: () => void) => this.replica.subscribe(({ changes }) => {
-    if (changes.some(({ table, key }) => (table === "document_heads" || table === "document_drafts") && (key === undefined || key === id))) read();
-  });
+  /**
+   * Calls `read` when an editor page's head changes (its block, or the head itself) or its draft does, and when its
+   * edits begin or stop waiting for a smaller page.
+   */
+  subscribeEditor = (id: string, read: () => void) => {
+    const stops = [
+      this.replica.subscribe(({ changes }) => {
+        const waits = this.sender.waitsForSmallerPage(id);
+        const shown = (table: string) => table === "document_heads" || table === "document_drafts" || (waits && table === "document_edits");
+        if (changes.some(({ table, key }) => shown(table) && (key === undefined || key === id))) read();
+      }),
+      this.sender.subscribeWaiting((pageId) => {
+        if (pageId === id) read();
+      }),
+    ];
+    return () => stops.forEach((stop) => stop());
+  };
 
   /**
    * Discard for an editor page under a sender block: deletes its unsent rows, server-state rows among them, and clears

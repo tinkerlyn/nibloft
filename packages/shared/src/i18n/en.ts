@@ -4589,6 +4589,7 @@ export const en = {
   "mobileDocumentEditor.incomplete": "Part of this page hasn’t arrived yet, so it’s read-only until it does.",
   "mobileDocumentEditor.restored": "This iPad was restored from a backup, so the page is read-only until it has synced with the server.",
   "mobileDocumentEditor.tooLargePage": "This page is too large to edit on iPad. You can read it here and edit it on the web.",
+  "mobileDocumentEditor.tooLargeUnsent": "This page is too large to load in full, so your edits haven’t been sent yet. They’re still on this iPad and are sent automatically once someone shortens the page on the web.",
   "mobileDocumentEditor.ended": "This page is no longer available to edit on this iPad.",
   "mobileDocumentEditor.reconciling": "Earlier edits to this page are being matched with the server first. The page opens for editing when that’s done.",
   "mobileDocumentEditor.discard": "Discard edits",
