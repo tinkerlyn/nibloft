@@ -486,6 +486,65 @@ describe("a line the person and a browser both joined, when the server loses the
 });
 
 /**
+ * The same, and the browser's copy shows nowhere: it joined "second" to "other", which a tab had deleted, so the server collected
+ * that copy at once and this iPad's is the only one. The sender's read finds that while the page waits, the next request fails, and
+ * what the page waits for arrives. Meanwhile "alpha" was moved, with the paragraph that holds the person's copy, or not.
+ */
+describe("a line the person joined, when the browser's copy of it shows nowhere", () => {
+  it.each([
+    [true, true],
+    [true, false],
+    [false, true],
+    [false, false],
+  ])('stays (torn: %s, a browser moved "alpha": %s; else the same words arrived before)', async (torn, moved) => {
+    const page = await start(cleanup);
+    const { server, fault, d, pull, browser, change, returns, rounds, state, text } = page;
+    for (const line of ["other", "third", "end"]) server.web("p", browser().append(line));
+    const half = torn ? await halfMove(page) : undefined;
+    if (!half) await d.download();
+    const pane = half?.pane ?? (await opened(d));
+    if (!moved) {
+      server.web("p", browser().append("second"));
+      await pull();
+    }
+    fault.send = failing;
+    const second = pane.view!.blocks[pane.text().indexOf("second")]!.ref;
+    expect(pane.edit({ type: "joinBackward", at: { block: second, offset: 0 } }).status).toBe("applied");
+    expect(pane.type(" mine", pane.text().indexOf("third")).status).toBe("applied");
+    await d.settle();
+    const { arrives, word } = lateWord(page);
+    const clean = server.snapshot("p").update;
+    if (half) server.web("p", half.bravo);
+    else word();
+    await pull();
+    expect(state()).toEqual(INCOMPLETE);
+    if (!half) server.restore("p", clean);
+    const web = browser();
+    const drop = (doc: Y.Doc, line: string) => doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf(line), 1);
+    change(browser(), (doc) => drop(doc, "third"));
+    change(browser(), (doc) => drop(doc, "other"));
+    change(web, (doc) => {
+      lineOf(doc, "other").insert("other".length, " second");
+      drop(doc, "second");
+    });
+    if (moved)
+      change(browser(), (doc) => {
+        lineOf(doc, "end").insert("end".length, " alpha");
+        drop(doc, "alpha");
+      });
+    await sendThrough(page, (request, send) => (request === 1 ? send() : failed(page, send)));
+    if (half) returns(half.mover);
+    else {
+      arrives();
+      word();
+    }
+    await rounds();
+    expect(text().join("|")).toContain("alphasecond");
+    expect(await d.recovered()).toBe(" mine");
+  });
+});
+
+/**
  * Unsent: the person joined "second" to "alpha". A browser typed " theirs" behind "second", which the page has read (`seen`) or
  * not. The sender's read is answered and on its way when something changes.
  */

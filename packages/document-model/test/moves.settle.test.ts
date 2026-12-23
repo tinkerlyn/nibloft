@@ -606,6 +606,29 @@ describe("a copy whose text the server may show nowhere stays", () => {
   });
 });
 
+describe("a repair that settles nothing (`settle: false`)", () => {
+  test("still notes which copies stay for good: a later repair keeps them, though the same words arrived before", () => {
+    const start = base("Alpha", "Gamma line", "ab", "Omega");
+    const server = replica(start);
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    const other = replica(start);
+    other.getXmlFragment(field).insert(4, [paragraph("Gamma line")]);
+    send(other, server);
+    pull(device, server);
+    const web = replica(Y.encodeStateAsUpdate(server));
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    remove(server, 2);
+    join(web, 2, 1);
+    send(web, server);
+    device.tracker.serverHolds(Y.snapshot(server).sv);
+    send(server, device.doc);
+    device.tracker.repair(Y.snapshot(server), { settle: false });
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["AlphaGamma line", "Omega", "Gamma line"]);
+  });
+});
+
 describe("a copy whose text the server shows, or that nothing can be hiding, settles", () => {
   test("the browser's copy is shown and other text of the browser arrives collected", () => {
     const scenario = scene({
