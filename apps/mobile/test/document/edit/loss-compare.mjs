@@ -58,6 +58,11 @@ for (const seed of [...new Set([...change.keys(), ...main.keys()])].sort((a, b) 
     if (same ? without(mine[kind], theirs[kind]).length : mine[kind].length && !theirs[kind].length) note(worse, kind, seed);
     if (same ? without(theirs[kind], mine[kind]).length : theirs[kind].length && !mine[kind].length) note(better, kind, seed);
   }
+  for (const count of ["requests", "idle"]) {
+    if (a[count] === undefined || b[count] === undefined) continue;
+    totals.change[count] = (totals.change[count] ?? 0) + a[count];
+    totals.main[count] = (totals.main[count] ?? 0) + b[count];
+  }
   if (a.verdict) continue;
   if (without(kept(b), [...kept(a), ...mine.back]).length) note(worse, "missing", seed);
   if (without(kept(a), [...kept(b), ...theirs.back]).length) note(better, "missing", seed);
@@ -66,8 +71,6 @@ for (const seed of [...new Set([...change.keys(), ...main.keys()])].sort((a, b) 
     if (without(late, early).length) closed["only main"].push(seed);
     if (without(early, late).length) closed["only the change"].push(seed);
   }
-  totals.change.requests = (totals.change.requests ?? 0) + a.requests;
-  totals.main.requests = (totals.main.requests ?? 0) + b.requests;
 }
 for (const [name, count] of Object.entries(stats)) console.log(`${name}: ${count}`);
 for (const [name, counts] of Object.entries(totals)) console.log(`${name}: ${JSON.stringify(counts)}`);

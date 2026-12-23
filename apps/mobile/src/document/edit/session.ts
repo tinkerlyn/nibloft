@@ -1112,11 +1112,11 @@ export class DocumentSession {
     const { tracker, known, edited } = this;
     const epoch = this.epoch;
     if (!tracker || !known || !edited || this.closed || this.value.status !== "open") return;
-    // A page that is read-only only because a move may be torn takes the read after a refusal: typed before that, and
-    // refused, its text becomes recovery text as on any other page.
-    const torn = !!options.full && this.torn && !this.unread && !pending(this.context!.doc);
+    // A page that takes no edits because rows are set aside, not read yet or with a move that may be torn, takes the read
+    // after a refusal: typed before that, and refused, its text becomes recovery text as on any other page.
+    const waits = !!options.full && (this.torn || this.unread);
     const readOnly = this.readOnlyReason();
-    if (readOnly !== null && !(torn && readOnly === "incomplete")) return;
+    if (readOnly !== null && !(waits && readOnly === "incomplete")) return;
     const sender = this.registry.options.drafts.sender;
     if (!options.full) {
       if (!(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;

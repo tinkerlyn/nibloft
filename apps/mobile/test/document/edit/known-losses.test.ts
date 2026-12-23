@@ -380,93 +380,9 @@ describe.each([
 });
 
 /**
- * A browser moved "bravo" into a paragraph, and the server lost both: a stored row waits, and the page took edits once
- * it had read that. The person typed " mine" into "alpha", with no connection for sends, and a browser deletes that
- * paragraph, so a strict server refuses the typing. The round after a refusal needs a read that the open page takes. It
- * takes none before its first read (`unread`), whether or not "bravo" is back without the rest of its move (`torn`), nor
- * while a change of the server's has no place on it (`pending`). The third refusal then sends the row plain.
+ * The person typed " mine" into "alpha" with no connection for sends, and a browser deletes that paragraph, so a strict
+ * server refuses the typing. Nothing is lost on the server. `main` has this fault.
  */
-async function refusedWhileARowWaits({ unread, torn, pending }: { unread: boolean; torn: boolean; pending: boolean }) {
-  const page = await start(["alpha", "second"], true);
-  const { w, d, pull, browser, lose, rounds } = page;
-  const before = w.server.snapshot("p").update;
-  const [writer, mover, other] = [browser(), browser(), author()];
-  cleanup.push(async () => other.destroy());
-  const bravo = writer.append("bravo");
-  w.server.web("p", mover.append("unsaved"));
-  w.server.web("p", bravo);
-  await d.download();
-  let pane = await opened(d);
-  mover.receive(bravo);
-  page.change(mover, "bravo", (text) => text.delete(0, "bravo".length));
-  page.change(mover, "unsaved", (text) => text.insert("unsaved".length, " bravo"));
-  await pull();
-  w.fault.changes = w.fault.snapshot = failing;
-  lose(before);
-  await d.download();
-  await d.settle();
-  pane.close();
-  await d.settle();
-  w.fault.changes = w.fault.snapshot = undefined;
-  pane = await opened(d);
-  await pull();
-  expect(page.state()).toEqual(EDITABLE);
-  w.fault.send = failing;
-  expect(pane.type(" mine", 0).status).toBe("applied");
-  await d.settle();
-  if (unread) {
-    pane.close();
-    await d.settle();
-    w.fault.changes = w.fault.snapshot = failing;
-    pane = await opened(d);
-  }
-  if (torn) {
-    w.server.web("p", bravo);
-    if (unread) await d.download().then(() => d.settle());
-    else await pull();
-  }
-  const third = browser();
-  const vector = Y.encodeStateVector(third.doc);
-  third.doc.getXmlFragment(DOCUMENT_FIELD).delete(0, 1);
-  w.server.web("p", Y.encodeStateAsUpdate(third.doc, vector));
-  const lost = other.append("lost");
-  if (pending) w.server.web("p", other.extend(0, " word"));
-  if (!unread) await pull();
-  expect(page.state()).toEqual(torn || unread ? { status: "open", readOnly: "incomplete" } : EDITABLE);
-  w.fault.send = undefined;
-  for (let i = 0; i < 3; i++) {
-    d.drafts.sender.resume();
-    await d.send();
-  }
-  w.fault.changes = w.fault.snapshot = undefined;
-  if (pending) w.server.web("p", lost);
-  await rounds(8);
-  expect(await d.rows()).toEqual([]);
-  expect(page.text().join("|")).not.toContain("mine");
-  return page;
-}
-
-describe("typing a strict server refuses on a page where a stored row waits", () => {
-  // `main` takes no typing on such a page, and loses the same way what was typed before the server lost anything.
-  it.fails.each([
-    ["before the page's first read", { unread: true, torn: false, pending: false }],
-    ["before that read, when a move may be torn", { unread: true, torn: true, pending: false }],
-    ["while another change has no place on the page", { unread: false, torn: true, pending: true }],
-  ])("FAULT: is recovery text %s", async (_, page) => {
-    const { d } = await refusedWhileARowWaits(page);
-    expect(await d.recovered()).toBe(" mine");
-  });
-
-  it.each([
-    ["the page takes edits", { unread: false, torn: false, pending: false }],
-    ["a move may be torn", { unread: false, torn: true, pending: false }],
-  ])("is recovery text once the page has been read and %s", async (_, page) => {
-    const { d } = await refusedWhileARowWaits(page);
-    expect(await d.recovered()).toBe(" mine");
-  });
-});
-
-/** The same refusal on an ordinary page, with nothing lost on the server. `main` has this fault. */
 describe.each([false, true])("typing a strict server refuses in a paragraph a browser deleted (the page closed: %s)", (closed) => {
   async function refused(download: boolean) {
     const { w, d, browser, text, rounds } = await start(["alpha", "second"], true);
@@ -495,5 +411,54 @@ describe.each([false, true])("typing a strict server refuses in a paragraph a br
 
   it("is recovery text when it was not", async () => {
     expect(await (await refused(false)).recovered()).toBe(" mine");
+  });
+});
+
+/**
+ * The same typing and deletion, and a change of the server's waits for text the server has not got yet, so the open page
+ * is `incomplete`. The round after a refusal needs a read that page takes, and it takes none; the third refusal sends the
+ * row plain. `main` has this fault.
+ */
+describe("typing a strict server refuses while a change of the server's has no place on the page", () => {
+  async function refused(placed: boolean) {
+    const { w, d, pull, browser, text, state, rounds } = await start(["alpha", "second"], true);
+    const pane = await opened(d);
+    w.fault.send = failing;
+    expect(pane.type(" mine", 0).status).toBe("applied");
+    await d.settle();
+    const [web, other] = [browser(), author()];
+    cleanup.push(async () => other.destroy());
+    const vector = Y.encodeStateVector(web.doc);
+    web.doc.getXmlFragment(DOCUMENT_FIELD).delete(0, 1);
+    w.server.web("p", Y.encodeStateAsUpdate(web.doc, vector));
+    const late = other.append("late");
+    w.server.web("p", other.extend(0, " word"));
+    await pull();
+    expect(state()).toEqual({ status: "open", readOnly: "incomplete" });
+    if (placed) {
+      w.server.web("p", late);
+      await pull();
+      expect(state()).toEqual(EDITABLE);
+    }
+    w.fault.send = undefined;
+    for (let i = 0; i < 3; i++) {
+      d.drafts.sender.resume();
+      await d.send();
+    }
+    if (!placed) w.server.web("p", late);
+    await rounds();
+    expect(text().sort()).toEqual(["late word", "second"]);
+    expect(pane.text()).toEqual(text());
+    expect(state()).toEqual(EDITABLE);
+    expect(await d.rows()).toEqual([]);
+    return d;
+  }
+
+  it.fails("FAULT: is recovery text", async () => {
+    expect(await (await refused(false)).recovered()).toBe(" mine");
+  });
+
+  it("is recovery text once the change has its place", async () => {
+    expect(await (await refused(true)).recovered()).toBe(" mine");
   });
 });

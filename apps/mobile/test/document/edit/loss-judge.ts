@@ -34,9 +34,9 @@ export type LossLine = {
 /**
  * One seed of the walk in which the browser moves words (`loss-moves.random.test.ts`), which looks for faults on its way
  * and names them itself: a word gone that the server showed, typing neither on the server nor in the recovery text at
- * the end, a word twice, a word on the server that the person had deleted (`back`), a word of the server's that a page
- * taking edits does not show (`hidden`), rows unsent, the page read-only before the other tabs come back, and still
- * after that (`stuck`).
+ * the end, a word twice, typing on the server and in the recovery text (`both`), a word on the server that the person
+ * had deleted (`back`), a word of the server's that a page taking edits does not show (`hidden`), rows unsent, the page
+ * read-only before the other tabs come back, and still after that (`stuck`).
  */
 export type MovesLine = {
   seed: number;
@@ -46,7 +46,10 @@ export type MovesLine = {
   checks: string[];
   server: string;
   recovered: string;
-  verdict: Record<"lost" | "lostTyping" | "twice" | "back" | "hidden" | "left" | "readOnly" | "stuck", string[]>;
+  /** Requests the server took, and the rows among them that changed nothing there under an ID of their own. */
+  requests: number;
+  idle: number;
+  verdict: Record<"lost" | "lostTyping" | "twice" | "both" | "back" | "hidden" | "left" | "readOnly" | "stuck", string[]>;
 };
 
 /** Words of the first page (s…), of the browser (w…) and of the iPad (i…); each is written once in a seed. */
