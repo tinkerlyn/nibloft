@@ -1,4 +1,4 @@
-import type { Mark } from "@tiptap/pm/model";
+import type { Mark, Node as PMNode } from "@tiptap/pm/model";
 import { describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { apply, bindDocument, clone, schema, serialized, webPeer } from "../documentModelHarness";
@@ -14,7 +14,8 @@ vi.hoisted(() => {
 
 const PEER = "peer";
 const link = { href: PEER, target: "_blank", rel: "noopener noreferrer nofollow", class: null, title: null, icon: null };
-const page = (text: string, marks: Mark[] = []) => serialized(schema.node("doc", null, [schema.node("paragraph", null, [schema.text(text, marks)])]), 19);
+const paragraph = (...runs: PMNode[]) => serialized(schema.node("doc", null, [schema.node("paragraph", null, runs)]), 19);
+const page = (text: string, marks: Mark[] = []) => paragraph(schema.text(text, marks));
 const textOf = (doc: Y.Doc) => yTextblock(doc, 0).toArray()[0] as Y.XmlText;
 const changed = (base: Y.Doc, clientID: number, change: (text: Y.XmlText) => void) => {
   const doc = clone(base, clientID);
@@ -45,6 +46,22 @@ function both(text = "cßc\u{1F600}c", from = 0, to = 2, insert = "") {
   const base = page(text);
   const request = { block: 0, from, to, text: insert };
   return { base, request, native: editNative(base, from, to, insert), web: editWeb(base, from, to, insert) };
+}
+
+/** The paragraph once an edit and a peer's change meet, in either order, with linked text in brackets. */
+function merged(base: Y.Doc, editor: Y.Doc, change: (text: Y.XmlText) => void) {
+  const peer = changed(base, 30, change);
+  const [result, reverse] = [
+    [editor, peer],
+    [peer, editor],
+  ].map((order) => {
+    const doc = clone(base, 40);
+    for (const from of order) Y.applyUpdate(doc, Y.encodeStateAsUpdate(from));
+    const runs = textOf(doc).toDelta() as { insert: string; attributes?: { link?: object } }[];
+    return runs.map((run) => (run.attributes?.link ? `[${run.insert}]` : run.insert)).join("");
+  });
+  expect(reverse).toBe(result);
+  return result;
 }
 
 describe("the shape", () => {
@@ -154,14 +171,7 @@ describe("a peer's mark that only the web keeps", () => {
 
 test("what follows the character a side deletes: a peer's mark, typing and deletion, and a comment", () => {
   const { base, native, web } = both();
-  const merged = (editor: Y.Doc, change: (text: Y.XmlText) => void) => {
-    const doc = clone(base, 40);
-    for (const from of [editor, changed(base, 30, change)]) Y.applyUpdate(doc, Y.encodeStateAsUpdate(from));
-    return (textOf(doc).toDelta() as { insert: string; attributes?: { link?: object } }[])
-      .map((run) => (run.attributes?.link ? `[${run.insert}]` : run.insert))
-      .join("");
-  };
-  const sides = (change: (text: Y.XmlText) => void) => ({ native: merged(native, change), web: merged(web, change) });
+  const sides = (change: (text: Y.XmlText) => void) => ({ native: merged(base, native, change), web: merged(base, web, change) });
   expect(sides(() => {})).toEqual({ native: "c\u{1F600}c", web: "c\u{1F600}c" });
   expect(sides((text) => text.format(0, 2, { link }))).toEqual({ native: "c\u{1F600}c", web: "[c]\u{1F600}c" });
   expect(sides((text) => text.format(2, 1, { link }))).toEqual({ native: "[c]\u{1F600}c", web: "c\u{1F600}c" });
@@ -176,4 +186,23 @@ test("what follows the character a side deletes: a peer's mark, typing and delet
   const resolved = (doc: Y.Doc) => bindDocument(frag(doc)).resolveAnchor(anchor)?.range ?? null;
   expect(resolved(native)).toBeNull();
   expect(resolved(web)).toEqual({ from: { block, offset: 0 }, to: { block, offset: 1 } });
+});
+
+test("KNOWN: text that replaces what a peer links can join the link on one side only", () => {
+  const italic = [schema.marks.italic.create()];
+  const sides = (base: Y.Doc, to: number, insert: string, change: (text: Y.XmlText) => void) => {
+    const [native, web] = [editNative(base, 0, to, insert), editWeb(base, 0, to, insert)];
+    const deleted = requestedIds(base, { block: 0, from: 0, to, text: insert });
+    expect(removedIds(base, native)).toEqual(deleted);
+    expect(removedIds(base, web)).toEqual(deleted);
+    return { native: merged(base, native, change), web: merged(base, web, change) };
+  };
+  // Seed 62094: the peer's link covers only characters both sides delete.
+  const mixed = paragraph(schema.text("ß", italic), schema.text("ce\u0301ß"), schema.text("zz\u{1D4B3}", italic));
+  expect(sides(mixed, 7, "Q", (text) => text.format(1, 5, { link }))).toEqual({ native: "Q\u{1D4B3}", web: "[Q]\u{1D4B3}" });
+  expect(sides(mixed, 7, "Q", (text) => text.insert(3, "new"))).toEqual({ native: "newQ\u{1D4B3}", web: "newQ\u{1D4B3}" });
+  // Typing stays on both sides, but between the two places it ends on either side of the new text.
+  expect(sides(mixed, 7, "Q", (text) => text.insert(6, "new"))).toEqual({ native: "newQ\u{1D4B3}", web: "Qnew\u{1D4B3}" });
+  // The other way round: the link reaches past the deleted characters to one that stays.
+  expect(sides(page("czz", italic), 1, "QR", (text) => text.format(0, 2, { link }))).toEqual({ native: "[QRz]z", web: "QR[z]z" });
 });

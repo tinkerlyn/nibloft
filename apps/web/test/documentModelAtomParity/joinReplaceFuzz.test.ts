@@ -327,6 +327,22 @@ test('seed 61250: deleting "cß" of "cßc😀c" while a peer links it takes the 
   ]);
 });
 
+// Recorded in packages/document-model/README.md as the second known difference, not fixed and not exempted: a sweep over
+// this seed fails. If this test fails, the outcome changed: update the README with it.
+test("KNOWN: seed 62094: the text that replaces what a peer links joins the link on the web and not natively", () => {
+  const { failures, known } = fuzzJoinReplace(62094, 1);
+  expect(known).toEqual([]);
+  const outcome = failures.map(({ op, kind, detail }) => {
+    const { order, edit, lost, extra, native, web } = detail as Record<"order" | "edit", string> & Record<"lost" | "extra" | "native" | "web", string[]>;
+    return { op, kind, order, edit, lost: lost.length, extra: extra.length, native: native.length, web: web.length };
+  });
+  const difference = { op: 'replaceText [0,7) "Q"', kind: "concurrent", edit: "link-format child 0 [1,6)", lost: 1, extra: 0, native: 0, web: 1 };
+  expect(outcome).toEqual([
+    { ...difference, order: "forward" },
+    { ...difference, order: "reverse" },
+  ]);
+});
+
 test(`join / backspace / replaceText fuzz (${SEEDS} seeds from ${START})`, () => {
   const { failures, known, stats } = fuzzJoinReplace(START, SEEDS);
   const byKind: Record<string, number> = {};

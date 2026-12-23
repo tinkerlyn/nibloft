@@ -315,10 +315,23 @@ Who typed which character is outside this rule. It holds for a paragraph without
 inline atoms, a range uses the web's reconciliation, text diff included, so the model takes the characters the web
 takes.
 
-The web tests hold both halves. `documentModelAtomParity/joinReplaceFuzz.test.ts` checks that the model deletes the
+**A second known difference: new text beside another person's link.** When someone links text while you replace it, your
+new text can end up as part of their link on one side and not on the other. Take `ßcéßzz𝒳` with the first `ß` and
+`zz𝒳` in italics, and replace everything before the `𝒳` by `Q` while someone links `céßz`: on the web `Q` is part of
+the link, with the model it is not. In other places it is the other way round. Both sides delete the same characters
+and leave the same text with the same formatting of yours; only the link on the new text differs.
+
+It comes from where the new text goes among the deleted characters. The model writes it with its marks, and Yjs puts
+that past the deleted characters, to where those marks already apply. The web writes it before the first change of
+formatting it meets and sets the marks afterwards. An end of the link between those two places makes the difference.
+Text someone types between them at the same time stays on both sides, before the new text with the model and after it
+on the web. This is recorded, not fixed.
+
+The web tests hold the rule. `documentModelAtomParity/joinReplaceFuzz.test.ts` checks that the model deletes the
 range each request names. It accepts a peer's mark that only the web keeps when the two ranges, computed from what each
 side deleted, differ as above and the mark covered nothing but characters the request names; every other loss fails.
-`ambiguousDelete.test.ts` beside it pins the examples and what is not accepted.
+`ambiguousDelete.test.ts` beside it pins the examples and what is not accepted. The second difference is not accepted
+either: a sweep over seed 62094 reports it, and the tests named `KNOWN:` pin today's outcome.
 
 ### Known limitations
 
