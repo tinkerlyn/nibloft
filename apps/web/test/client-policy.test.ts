@@ -178,14 +178,51 @@ describe("browser policy discovery", () => {
     await expect(api(path, { method: "DELETE" })).resolves.toEqual({ ok: true });
   });
 
-  it("keeps anonymous form refusals generic and does not refresh private policy", async () => {
-    fetchMock.mockImplementation(async (url) =>
-      url === me ? snapshot() : Response.json({ error: "public_forms_off", message: "Unavailable" }, { status: 404 }),
-    );
+  it("explains a refused public form to its signed-in manager, refreshes policy and leaves removal available", async () => {
+    let blocked = false;
+    fetchMock.mockImplementation(async (url, init) => {
+      if (url === me || url === workspace("one")) return snapshot({ publicForms: !blocked });
+      if (init?.method === "PUT") {
+        blocked = true;
+        return Response.json({ error: "public_forms_off", message: "Other locale" }, { status: 403 });
+      }
+      return Response.json({ ok: true });
+    });
+    const check = vi.fn();
+    releases.push(watchPolicyAccess(vi.fn(), check));
+    startPolicySession("alice", false);
+    track("one");
+    await waitForClientPolicy();
+    const path = "/buttons/public-link";
+    await expect(api(path, { method: "PUT" })).rejects.toMatchObject({ status: 403, code: "public_forms_off", message: t("policy.publicFormsOff") });
+    await waitForClientPolicy();
+    expect(workspacePolicy("one")?.features.publicForms).toBe(false);
+    expect(check).toHaveBeenCalledOnce();
+    await expect(api(path, { method: "DELETE" })).resolves.toEqual({ ok: true });
+  });
+
+  // The current answer for anything unavailable, then the codes older servers gave with the same status.
+  it.each([
+    ["/forms/token", "GET", "not_found"],
+    ["/forms/token", "POST", "not_found"],
+    ["/public/token", "GET", "not_found"],
+    ["/public/token/pages/one", "GET", "not_found"],
+    ["/public/token/unlock", "POST", "not_found"],
+    ["/forms/token", "GET", "public_forms_off"],
+    ["/forms/token", "POST", "public_forms_off"],
+    ["/public/token", "GET", "public_links_off"],
+  ])("keeps the anonymous refusal of %s (%s, %s) generic and does not refresh private policy", async (path, method, error) => {
+    const lost = vi.fn();
+    const check = vi.fn();
+    releases.push(watchPolicyAccess(lost, check));
+    fetchMock.mockImplementation(async (url) => (url === me ? snapshot() : Response.json({ error, message: "Unavailable" }, { status: 404 })));
     startPolicySession("alice", false);
     await waitForClientPolicy();
-    await expect(api("/forms/token")).rejects.toMatchObject({ message: "Unavailable" });
-    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([me, "/api/forms/token"]);
+    await expect(api(path, { method })).rejects.toMatchObject({ status: 404, code: error, message: "Unavailable" });
+    await waitForClientPolicy();
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([me, `/api${path}`]);
+    expect(lost).not.toHaveBeenCalled();
+    expect(check).not.toHaveBeenCalled();
   });
 
   it("returns a localized storage refusal from a multipart PDF upload and allows a retry with the same file and key", async () => {

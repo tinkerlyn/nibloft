@@ -752,7 +752,8 @@ function PublicLinkPanel({ source: { workspaceId, ...source }, config, saved }: 
           )
         )}
         {!saved && config.form && <p className="text-xs text-amber-700 dark:text-amber-400">{t("button.publicSaveFirst")}</p>}
-        <ErrorText error={error} />
+        {/* The policy read after such a refusal already says it above. */}
+        <ErrorText error={formsOff && error instanceof ApiError && error.code === "public_forms_off" ? null : error} />
       </div>
     </TemplateFree>
   );
