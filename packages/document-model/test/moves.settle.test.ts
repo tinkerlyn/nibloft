@@ -722,6 +722,29 @@ describe("a repair that settles nothing (`settle: false`)", () => {
   });
 });
 
+test("a repair goes by the state it is given: typing in it is copied, and typing it holds as deleted is given up for good", () => {
+  const start = base("Alpha", "Beta line", "Omega");
+  const copied = (deleted: boolean) => {
+    const server = replica(start);
+    const web = replica(start);
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    typeAt(web, 1, "Beta line".length, " theirs");
+    send(web, server);
+    send(server, device.doc);
+    // A browser deleted the word and the server lost that: the state the iPad knew holds the deletion, the server does not.
+    const known = replica(Y.encodeStateAsUpdate(server));
+    if (deleted) textAt(known, 1).delete("Beta line".length, " theirs".length);
+    device.tracker.repair(Y.snapshot(known), { settle: false });
+    pull(device, server);
+    send(device.doc, server);
+    return blocks(server);
+  };
+  expect(copied(false)).toEqual(["AlphaBeta line theirs", "Omega"]);
+  expect(copied(true)).toEqual(["AlphaBeta line", "Omega"]);
+});
+
 describe("a copy whose text the server shows, or that nothing can be hiding, settles", () => {
   test("the browser's copy is shown and other text of the browser arrives collected", () => {
     const scenario = scene({
