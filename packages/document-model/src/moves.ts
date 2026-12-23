@@ -2322,7 +2322,7 @@ export class MoveTracker {
     this.serverHolds(server.sv, server.ds);
     this.collected.clear();
     const copies = moment ? this.settledCopies(server, moment) : [];
-    if (settle) this.keepUnseen(copies, server, deletes, vector);
+    this.keepUnseen(copies, server, deletes, vector);
     const settled = copies.flatMap(({ copy }) => (this.unseenCopies.has(copy) ? [] : [copy]));
     let settles = settle ? this.planSettles(settled) : [];
     // A copy whose text the server may show only hidden here settles once a rescue shows that text (`keptCopies`).
