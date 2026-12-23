@@ -3513,11 +3513,14 @@ kill between a read and the settle it leads to"; `session.test.ts`, "keeps neith
 pull's row across a kill"; `send.strict.test.ts`, "writes nothing when the write of its read fails"). The strict
 round's own writes (the naming row, the recovery text) follow the stored read as before.
 
-Two rules of this order, both pull request 74's and kept as it has them, are told apart by no test or walk today. A
-torn page repairs nothing: allowed to settle, every test of the editor and 900 seeds of the third loss walk end the
-same, and the two pins of a kill on a torn page pass. `torn` is worked out after the apply, once the rows set aside
-were tried: worked out before, a page stays read-only one read longer when a row this read placed deleted text the
-server had deleted already, and no test builds that. Cases that tell them apart are still to be built.
+Three rules of this order. A torn page repairs nothing: allowed to settle, the iPad deletes its copy
+of a paragraph for a browser's, and when the server then loses the browser's join, the paragraph is on no device
+(`torn-repairs.test.ts`). Its cost, on `main` too: a join both made shows twice, and typing in a paragraph a browser
+joined while the page is torn does not follow it. Whether a move may be torn is kept as the read left it (step 6): read
+again after the write, a second read that tore the page meanwhile would keep what the first found missing from ever
+being sent back (the same file). `torn` is worked out after the apply, and worked out before it ends the same: the
+read's own deletions apply first, so a deletion a placed row still makes is none of the server's, and `placeAside`
+marks the page itself.
 
 A build applies the server's rows before this iPad's unsent ones (`openTracked`): an own move whose source another
 device deleted or moved is replayed after that source is gone, so the tracker pairs nothing of it and has nothing to
