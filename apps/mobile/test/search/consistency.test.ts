@@ -1,6 +1,6 @@
 import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 // Rebuild comparison and fault coverage from the independent review of R05.
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { removePage } from "../../src/downloads/purge";
 import { indexableDocument } from "../../src/search/document";
 import { finishSearchPurges, resumeSearchIndex } from "../../src/search/indexing";
@@ -15,6 +15,8 @@ import { storageTransaction } from "../../src/storage/transaction";
 import type { PageFrame } from "../../src/sync/types";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { body, catalog, generation, identity, page, saveBody, searchFixture, sidebar, writeFault } from "./fixtures";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {

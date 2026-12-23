@@ -8,6 +8,8 @@ import { recycledRowKey, Viewport, viewportRange, type ViewReader } from "../../
 import { commitDatabaseCell, createDatabaseRow } from "../../src/database/writes";
 import { amount, at, dataset, device, fakeProjection, follow, property, row, selection } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const title = property("title", "title", "Name");
 const notes = property("text", "text", "Notes");
 const date = property("date", "date", "Date");

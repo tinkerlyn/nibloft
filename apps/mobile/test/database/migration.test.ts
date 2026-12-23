@@ -2,11 +2,13 @@ import { removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { replicaMigrations } from "../../src/storage/migrations";
 import { ReplicaManager } from "../../src/storage/manager";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 it("upgrades the released history without losing a queued row edit", async () => {
   const root = await mkdtemp(join(tmpdir(), "nibloft-database-upgrade-"));

@@ -11,6 +11,8 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { catalog, generation, identity, page, space } from "../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * The owner's Whiteboard on TestFlight build 5 (main): ink flashed while writing, and an erased letter disappeared and
  * came back from sync. The page sent the native view every engine snapshot whose stroke IDs differed from what the

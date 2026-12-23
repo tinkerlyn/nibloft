@@ -15,6 +15,8 @@ import { ReplicaManager } from "../../src/storage/manager";
 import type { SyncEngine } from "../../src/sync";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const now = Date.parse("2026-03-29T00:55:00Z");
 const connectionIdentity = { issuer: "https://timer.example", instanceId: "a".repeat(32), userId: "account" };
 const initial = initialState({ ...defaults.durations, focus: 1, short: 1 });

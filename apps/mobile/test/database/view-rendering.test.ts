@@ -27,6 +27,8 @@ import { describeNotSent } from "../../src/sidebar/notSent";
 import type { NotSent } from "../../src/sync";
 import { amount, at, dataset, device, fakeProjection, follow, property, row, selection } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const title = property("title", "title", "Name");
 const notes = property("notes", "text", "Notes");
 const status = property("status", "status", "Status", { options: [{ id: "done", name: "Done", color: "green" }] });

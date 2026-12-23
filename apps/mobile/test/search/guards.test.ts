@@ -10,6 +10,8 @@ import { applyChanges, base64url, markReset, readFrames } from "../../src/sync/c
 import { nodeSql } from "../storage/node-driver";
 import { body, catalog, generation, now, page, saveBody, searchFixture, writeFault } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0)) await close();

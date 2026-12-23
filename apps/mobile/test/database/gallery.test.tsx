@@ -18,6 +18,8 @@ import { documentBytes } from "../document/read/fixture";
 import { testIdentity } from "../storage/storage.corpus";
 import { amount, at, device, fakeProjection, follow, property, row, selection } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const ui = vi.hoisted(() => ({
   openModel: vi.fn<() => Promise<DatabaseModel>>(),
   readCredential: vi.fn(),

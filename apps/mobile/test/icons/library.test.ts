@@ -13,6 +13,8 @@ import { ReplicaManager } from "../../src/storage/manager";
 import type { AccountIdentity } from "../../src/storage/migrations";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const identity: AccountIdentity = { canonicalOrigin: "https://example.test", instanceId: "0123456789abcdef0123456789abcdef", accountId: "account-a" };
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const roots: string[] = [];

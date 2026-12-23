@@ -5,6 +5,8 @@ import { purgeReplicaDerivedData } from "../../src/storage";
 import { testIdentity } from "../storage/storage.corpus";
 import { amount, dataset, device, fakeProjection, follow, row, selection, target } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const database: PageFrame = {
   type: "page",
   id: selection.databaseId,

@@ -18,6 +18,8 @@ import type { PageFrame } from "../../src/sync/types";
 import type { CellValue, DatabaseProperty } from "../../src/reuse/database";
 import { amount, device, fakeProjection, follow, formula, linkedRow, price, property, relation, row, selection, target } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 type Input = { value: string; onChangeText: (value: string) => void; onBlur: () => void };
 type AppListener = (state: "active" | "inactive" | "background") => Promise<void>;
 type AlertAction = { text: string; onPress?: () => void };

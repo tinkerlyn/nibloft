@@ -12,6 +12,8 @@ import { tIn, type DatabaseViewInfo, type MobileDatabaseFrame } from "../../src/
 import type { NotSent } from "../../src/sync";
 import { at, device, fakeProjection, follow, property, row, selection } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const t = tIn.bind(null, "en");
 const option = (id: string, name: string, color = "gray" as const) => ({ id, name, color });
 const title = property("title", "title", "Name");
