@@ -85,27 +85,46 @@ const MAX_REPAIR_BYTES = 96 * 1024;
 /** Transactions one repair may write: rescues of up to about 6 MiB, in rows the journal and the update route take. */
 const MAX_REPAIR_TRANSACTIONS = 64;
 
-const nodeNames = new Map<string, string>();
-function nodeKey(name: string) {
-  let key = nodeNames.get(name);
-  if (!key) {
-    key = String.fromCharCode(0xe100 + (nodeNames.size % 0x1700));
-    nodeNames.set(name, key);
-  }
-  return key;
-}
-
-/** One key character per unit of an item, or undefined when it has no comparable content. */
-function keysOf(item: Y.Item): string | undefined {
-  const content = item.content;
-  if (content instanceof Y.ContentString) return content.str;
-  if (content instanceof Y.ContentEmbed) return "\uFFFC";
+/** What kind of units an item holds: text, an embed, a text node or an element of some name. Undefined when they are not compared. */
+function kindOf({ content }: Y.Item): string | undefined {
+  if (content instanceof Y.ContentString) return "text";
+  if (content instanceof Y.ContentEmbed) return "embed";
   if (content instanceof Y.ContentType) {
     const type = content.type;
-    if (type instanceof Y.XmlText) return "\uE000";
-    if (type instanceof Y.XmlElement) return nodeKey(type.nodeName);
+    if (type instanceof Y.XmlText) return "text node";
+    if (type instanceof Y.XmlElement) return `<${type.nodeName}>`;
   }
   return undefined;
+}
+
+/** What stands for a node or an embed in the keys of one comparison, by its kind (`kindOf`): a character none of its texts holds. */
+type StandIns = ReadonlyMap<string, string>;
+
+/**
+ * The stand-ins for the nodes and embeds among some units, all that one comparison looks at. A page can hold any
+ * character, those of the private use area (icon fonts) and U+FFFC too: one that stood for a node whatever the texts
+ * hold would be taken for that node, moved. Undefined when the texts leave too few characters: nothing is compared then.
+ */
+function standInsFor(...lists: (readonly Unit[])[]): StandIns | undefined {
+  const items = new Set<Y.Item>();
+  let last: Y.Item | undefined;
+  for (const units of lists) for (const { item } of units) if (item !== last) items.add((last = item));
+  const texts: string[] = [];
+  const kinds = new Set<string>();
+  for (const item of items) {
+    const kind = kindOf(item);
+    if (item.content instanceof Y.ContentString) texts.push(item.content.str);
+    else if (kind !== undefined) kinds.add(kind);
+  }
+  const absent = kinds.size ? absentCharacters(kinds.size, texts) : [];
+  return absent && new Map([...kinds].map((kind, k) => [kind, absent[k]!]));
+}
+
+/** One key character per unit of an item: its text, or what stands for its kind. Undefined when it is not compared. */
+function keysOf(item: Y.Item, standIns: StandIns): string | undefined {
+  if (item.content instanceof Y.ContentString) return item.content.str;
+  const kind = kindOf(item);
+  return kind === undefined ? undefined : standIns.get(kind);
 }
 
 const keyOf = (client: number, clock: number) => `${client}:${clock}`;
@@ -246,7 +265,7 @@ function membership(units: readonly Unit[]): Map<Y.Item, Uint8Array> {
 }
 
 /** Groups units by parent type, in the parent's order, into runs broken by any live unit outside the set. */
-function runsOf(units: readonly Unit[], tagged: (parent: Y.AbstractType<unknown>) => boolean, evidence?: Map<Y.Item, Uint8Array>): Run[] {
+function runsOf(units: readonly Unit[], standIns: StandIns, tagged: (parent: Y.AbstractType<unknown>) => boolean, evidence?: Map<Y.Item, Uint8Array>): Run[] {
   const marks = membership(units);
   const parents = new Set<Y.AbstractType<unknown>>();
   for (const { item } of units) if (item.parent instanceof Y.AbstractType) parents.add(item.parent);
@@ -264,8 +283,8 @@ function runsOf(units: readonly Unit[], tagged: (parent: Y.AbstractType<unknown>
     };
     for (let item = parent._start; item; item = item.right) {
       if (!item.countable) continue;
-      const keys = keysOf(item);
       const marked = marks.get(item);
+      const keys = marked && keysOf(item, standIns);
       for (let offset = 0; offset < item.length; offset++) {
         if (keys !== undefined && marked?.[offset] === 1) {
           current ??= { units: [], key: "" };
@@ -419,30 +438,42 @@ function free(run: Run, start: number, len: number) {
 const longestFirst = (runs: readonly Run[]) => [...runs].sort((a, b) => b.units.length - a.units.length);
 
 /**
- * Two characters that none of the runs holds: what stands in the texts compared where there is nothing to compare, between
- * two runs or for a unit taken. One for each side, so that neither matches text or the other. A page can hold any
- * character, U+FFFE (text taken from a PDF) and U+FFFF too. Undefined when fewer than two are left: nothing is compared
- * then, as one character could count for two.
+ * `count` characters that none of the texts holds, and none of them half of an emoji, which is compared in its own way.
+ * A page can hold any character, U+FFFE (text taken from a PDF) and U+FFFF too. Undefined when fewer are left.
  */
-function absentCharacters(...sides: (readonly Run[])[]): [string, string] | undefined {
-  const keys = sides.flatMap((runs) => runs.map(({ key }) => key));
-  // Looked for among the last characters there are, two more than the text has units, so that it lacks two of them; past
-  // 65,536 units, among all.
-  const size = keys.reduce((units, key) => units + key.length, 2);
-  const held = new Uint8Array(Math.min(size, 0x10000));
-  for (const key of keys)
-    for (let k = 0; k < key.length; k++) {
-      const place = 0xffff - key.charCodeAt(k);
+function absentCharacters(count: number, texts: readonly string[]): string[] | undefined {
+  // Looked for among the last characters there are, `count` more than the texts have units, so that they lack `count` of
+  // them. The last 8,192 come after the halves of emoji: past those, 2,048 more, as many as the halves. At most among all.
+  const size = texts.reduce((units, text) => units + text.length, count);
+  const held = new Uint8Array(Math.min(size > 0x2000 ? size + 0x800 : size, 0x10000));
+  for (const text of texts)
+    for (let k = 0; k < text.length; k++) {
+      const place = 0xffff - text.charCodeAt(k);
       if (place < held.length) held[place] = 1;
     }
   const absent: string[] = [];
-  for (let place = 0; place < held.length && absent.length < 2; place++) if (!held[place]) absent.push(String.fromCharCode(0xffff - place));
-  const [one, other] = absent;
-  return one === undefined || other === undefined ? undefined : [one, other];
+  for (let place = 0; place < held.length && absent.length < count; place++) {
+    const code = 0xffff - place;
+    if (!held[place] && !isHighSurrogate(code) && !isLowSurrogate(code)) absent.push(String.fromCharCode(code));
+  }
+  return absent.length < count ? undefined : absent;
 }
 
 /**
- * A run's key with the units a match took replaced by `mask`, which matches nothing on the other side (`absentCharacters`):
+ * What stands in the texts compared where there is nothing to compare, between two runs or for a unit taken: one for
+ * each side, so that neither matches text or the other. Undefined when no two characters are left: nothing is compared
+ * then, as one could count for two.
+ */
+function masksFor(...sides: (readonly Run[])[]): [string, string] | undefined {
+  const absent = absentCharacters(
+    2,
+    sides.flatMap((runs) => runs.map(({ key }) => key)),
+  );
+  return absent && [absent[0]!, absent[1]!];
+}
+
+/**
+ * A run's key with the units a match took replaced by `mask`, which matches nothing on the other side (`masksFor`):
  * unit by unit, as `used` counts them and matches name them, and not by the character, of which an emoji is one.
  */
 const masked = (run: Run, mask: string) => (run.taken ? run.key.split("").map((unit, k) => (run.used[k] ? mask : unit)).join("") : run.key);
@@ -512,17 +543,17 @@ function taken(match: Match): Match {
  * holds the same text beside it, and the text own moves deleted already (`moved`) is matched against inserted runs a
  * match lies in. Matches of `evidence` units only count toward coverage (`realStretches` drops them). Matching stops once `MAX_WORK` is spent and keeps what it found.
  * `found` are matches made before, whose units are taken. Where the runs leave no two characters free to stand for what
- * is taken (`absentCharacters`), nothing more is matched.
+ * is taken (`masksFor`), nothing more is matched.
  */
 function matchRuns(
   deleted: readonly Run[],
   inserted: readonly Run[],
   strict: boolean,
   moved: readonly Run[] = [],
-  already?: Map<Y.Item, Uint8Array>,
+  already?: { units: Map<Y.Item, Uint8Array>; standIns: StandIns },
   found: readonly Match[] = [],
 ): Match[] {
-  const absent = absentCharacters(deleted, inserted, moved);
+  const absent = masksFor(deleted, inserted, moved);
   if (!absent) return [...found];
   const [ofDeleted, ofInserted] = absent;
   const work = new Work();
@@ -571,18 +602,18 @@ function matchRuns(
       }
     }
   }
-  if (already?.size) {
+  if (already?.units.size) {
     const members = membership(deleted.flatMap((run) => run.units));
     const extend = (match: Match, units: Generator<Unit>, step: number) => {
       let j = step < 0 ? match.into - 1 : match.into + match.len;
       for (const unit of units) {
         if (j < 0 || j >= match.to.units.length) return;
-        if (!already.get(unit.item)?.[unit.offset]) {
+        if (!already.units.get(unit.item)?.[unit.offset]) {
           // Deleted text the other replica never had (own typing it does not hold) lies between; anything else ends it.
           if (unit.item.deleted && !members.get(unit.item)?.[unit.offset]) continue;
           return;
         }
-        const keys = keysOf(unit.item);
+        const keys = keysOf(unit.item, already.standIns);
         const key = keys?.[unit.offset];
         if (match.to.used[j] || keys === undefined || key === undefined || match.to.key[j] !== key) return;
         // Half of an emoji beside a match is no copy: what is typed next to a redo of it would land inside the other one.
@@ -755,7 +786,7 @@ function seenUnits(deleted: readonly Run[], others: readonly Run[], shown: reado
   type Place = { run: Run; at: number };
   const line = (runs: readonly Run[]) => runs.flatMap((run): (Place | undefined)[] => [...run.units.map((_, at) => ({ run, at })), undefined]);
   const [ours, theirs] = [line(deleted), line(shown)];
-  const absent = absentCharacters(deleted, shown);
+  const absent = masksFor(deleted, shown);
   if (!absent) return new Set();
   const text = (places: readonly (Place | undefined)[], none: string) =>
     places.map((place) => (place && !place.run.used[place.at] ? place.run.key[place.at]! : none)).join("");
@@ -1212,7 +1243,7 @@ export class MoveTracker {
     if (!(type instanceof Y.XmlText)) return false;
     for (let item = type._start; item; item = item.right) {
       if (--budget.left < 0) return true;
-      if (!item.deleted || !item.countable || keysOf(item) === undefined) continue;
+      if (!item.deleted || !item.countable || kindOf(item) === undefined) continue;
       for (let offset = 0; offset < item.length; offset++) {
         const id = Y.createID(item.id.client, item.id.clock + offset);
         if (!this.unheld(id.client, id.clock) && !(this.serverDeletes && Y.isDeleted(this.serverDeletes, id))) return true;
@@ -1324,25 +1355,26 @@ export class MoveTracker {
     }
     if (!inserted.length || !deleted.length) return;
     const created = (item: Y.Item) => !this.existed(transaction, item.id);
-    const deletedRuns = runsOf(deleted, (parent) => under(parent, (holder) => holder.deleted));
-    const insertedRuns = runsOf(inserted, (parent) => under(parent, created));
+    const gone = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => holder.deleted);
+    const isNew = (parent: Y.AbstractType<unknown>) => under(parent, created);
     let matches: Match[];
     const pairs: { source: Unit; copy: Unit }[] = [];
-    if (own) matches = matchRuns(deletedRuns, insertedRuns, false);
-    else {
+    if (own) {
+      const standIns = standInsFor(deleted, inserted);
+      if (!standIns) return;
+      matches = matchRuns(runsOf(deleted, standIns, gone), runsOf(inserted, standIns, isNew), false);
+    } else {
       // Another replica's: text only, then the nodes around the text it copied.
       // Text deleted here already that it could have had counts toward its copies, and makes no pair; the redo of such
       // text is carried by its copy (`redoneCopies`).
-      const text = (run: Run) => run.units[0]!.item.parent instanceof Y.XmlText;
-      const tagged = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => holder.deleted);
-      const moved = this.movedAlready(transaction);
-      const found = matchRuns(
-        deletedRuns.filter(text),
-        insertedRuns.filter(text),
-        true,
-        runsOf(moved, tagged, membership(moved)).filter(text),
-        membership(this.deletedAlready(transaction)),
-      );
+      const inText = ({ item }: Unit) => item.parent instanceof Y.XmlText;
+      const [from, to, moved, already] = [deleted.filter(inText), inserted.filter(inText), this.movedAlready(transaction), this.deletedAlready(transaction)];
+      const standIns = standInsFor(from, to, moved, already);
+      if (!standIns) return;
+      const found = matchRuns(runsOf(from, standIns, gone), runsOf(to, standIns, isNew), true, runsOf(moved, standIns, gone, membership(moved)), {
+        units: membership(already),
+        standIns,
+      });
       matches = realStretches(found);
       for (const match of found) this.redoneCopies(match);
     }
@@ -1390,7 +1422,7 @@ export class MoveTracker {
       for (const { item } of itemsIn(this.doc, client, ranges)) {
         if (!(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlText) || !this.existed(transaction, item.id)) continue;
         for (let unit = item.content.type._start; unit; unit = unit.right) {
-          if (!unit.deleted || !unit.countable || keysOf(unit) === undefined) continue;
+          if (!unit.deleted || !unit.countable || kindOf(unit) === undefined) continue;
           for (let offset = 0; offset < unit.length; offset++) {
             const id = Y.createID(unit.id.client, unit.id.clock + offset);
             if (Y.isDeleted(ds, id) || !this.existed(transaction, id) || this.unheld(id.client, id.clock)) continue;
@@ -1457,7 +1489,7 @@ export class MoveTracker {
     for (const { from, at, to, into, len } of matches) {
       let a = parentItem(from.units[at]!.item);
       let b = parentItem(to.units[into]!.item);
-      while (removed(a) && added(b) && keysOf(a) === keysOf(b)) {
+      while (removed(a) && added(b) && kindOf(a) === kindOf(b)) {
         let byCopy = votes.get(a);
         if (!byCopy) votes.set(a, (byCopy = new Map()));
         byCopy.set(b, (byCopy.get(b) ?? 0) + len);
@@ -1933,11 +1965,13 @@ export class MoveTracker {
     if (deleted.length + others.length + shown.length > MAX_UNITS) return sources;
     const arrived = new Set(pieces.map(({ item }) => item));
     const gone = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => Y.isDeleted(server.ds, holder.id));
-    const elsewhere = runsOf(others, gone);
+    const standIns = standInsFor(deleted, others, shown);
+    if (!standIns) return sources;
+    const elsewhere = runsOf(others, standIns, gone);
     const seen = seenUnits(
-      [...elsewhere, ...runsOf(deleted, gone)],
+      [...elsewhere, ...runsOf(deleted, standIns, gone)],
       elsewhere,
-      runsOf(shown, (parent) => under(parent, (holder) => arrived.has(holder))),
+      runsOf(shown, standIns, (parent) => under(parent, (holder) => arrived.has(holder))),
     );
     for (const { item, offset } of seen) sources.add(item.id.client, item.id.clock + offset, 1);
     return sources;

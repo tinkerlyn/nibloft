@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
-import { DOCUMENT_EDIT_ORIGIN } from "../src/index";
 import { agree, apply, field, ipad, pull, ref, replica, send } from "./moves-fixture";
 
 /**
@@ -22,7 +21,6 @@ function paragraph(...children: Child[]) {
   node.insert(0, nodesOf(children));
   return node;
 }
-const textAt = (doc: Y.Doc, block: number) => (doc.getXmlFragment(field).get(block) as Y.XmlElement).get(0) as Y.XmlText;
 
 function page(...lines: Y.XmlElement[]) {
   const seed = new Y.Doc();
@@ -49,47 +47,6 @@ function finish({ server, web, device }: ReturnType<typeof page>) {
   send(server, web);
   return agree(server, web, device.doc)!;
 }
-
-/**
- * The tracker compares one key character per unit, and what is no text has a character of its own there (`keysOf` in
- * moves.ts): U+E000 the text node every line has, U+E100 and up the nodes by name, U+FFFC an embed. The same character
- * typed as text is taken for that node, moved. Icon fonts use these; the iPad refuses U+FFFC as input.
- */
-describe("a typed character is the one that stands for a node", () => {
-  /** The iPad deletes the second line and types `typed` into the first in one step, unsent; the browser deletes that line too. */
-  function replaced(line: Y.XmlElement, typed: string) {
-    const scene = page(paragraph("Alpha"), line, paragraph("Omega"));
-    const { server, web, device } = scene;
-    device.doc.transact(() => {
-      device.doc.getXmlFragment(field).delete(1, 1);
-      textAt(device.doc, 0).insert(5, typed);
-    }, DOCUMENT_EDIT_ORIGIN);
-    web.getXmlFragment(field).delete(1, 1);
-    send(web, server);
-    return finish(scene);
-  }
-
-  test.each([
-    ["x", "x"],
-    ["U+F8FF, which stands for nothing on this page", "\uF8FF"],
-  ])("%s stays", (_name, typed) => {
-    expect(replaced(paragraph("Beta"), typed)).toEqual([`Alpha${typed}`, "Omega"]);
-  });
-
-  test("FAULT: U+E000, which stands for the text node of a plain line, is lost", () => {
-    // Wanted: ["Alpha\uE000", "Omega"].
-    expect(replaced(paragraph("Beta"), "\uE000")).toEqual(["Alpha", "Omega"]);
-  });
-
-  test("FAULT: one of U+E100 and up, which stands for a hard break, is lost with a line that holds one", () => {
-    // Which one it is goes by the order in which the names of nodes were met.
-    const lost = (line: () => Y.XmlElement) =>
-      Array.from({ length: 16 }, (_, k) => String.fromCharCode(0xe100 + k)).filter((typed) => replaced(line(), typed)[0] === "Alpha");
-    expect(lost(() => paragraph("Beta"))).toEqual([]);
-    // Wanted: 0.
-    expect(lost(() => paragraph("Be", { node: "hardBreak" }, "ta"))).toHaveLength(1);
-  });
-});
 
 /**
  * Joining a line that holds a mention or a hard break into the page's first one, the iPad keeps the second paragraph and

@@ -5,8 +5,9 @@ import { apply, everyUnitBut, field, ipad, pull, ref, replica, send, within } fr
 /**
  * Text can hold any character, U+FFFE (a program that copies text out of a PDF can leave one) and U+FFFF too. In the
  * texts the tracker compares, a character stands between two of them and for each unit that is matched already, so it
- * takes two that none of the texts holds (`absentCharacters` in moves.ts). With U+FFFF and U+FFFE there, whatever the
- * texts hold, a unit counts for two beside one of these. What that does when a copy settles is in moves.settle.test.ts.
+ * takes two that none of the texts holds (`masksFor` in moves.ts). With U+FFFF and U+FFFE there, whatever the texts
+ * hold, a unit counts for two beside one of these. What that does when a copy settles is in moves.settle.test.ts. The
+ * characters that stand for a node or an embed are in moves.standins.test.ts.
  *
  * Here the iPad types into a paragraph, unsent, and the browser, which has not read it, deletes that paragraph and
  * writes others in one save. Where one of these is the deleted one moved, the typing follows it; else delete wins.
@@ -115,19 +116,23 @@ describe.each([
 
 // A page can hold every UTF-16 code unit there is. Nothing is left then that could stand for what is no text, and it goes
 // as without the tracker: what someone typed into moved text is lost, and text that two devices moved shows twice. For a
-// copy that is about to settle it is safe: it stays (moves.settle.test.ts, "every UTF-16 code unit").
-describe.each<[string, number[], boolean]>([
-  ["none: nothing is matched", [], false],
-  ["one, U+0000: the two sides would match in it, so nothing is", [0], false],
-  ["one, U+FFFF: the same", [0xffff], false],
-  ["two: a text that moved is found", [0, 1], true],
+// copy that is about to settle it is safe: it stays (moves.settle.test.ts, "every UTF-16 code unit"). Two characters are
+// enough where only texts are compared, as in what the browser wrote. A join of the iPad's puts a paragraph and its text
+// node beside them, which take one each. Half of an emoji is never taken.
+describe.each<[string, number[], { text: boolean; join: boolean }]>([
+  ["none: nothing is matched", [], { text: false, join: false }],
+  ["one, U+0000: the two sides would match in it, so nothing is", [0], { text: false, join: false }],
+  ["one, U+FFFF: the same", [0xffff], { text: false, join: false }],
+  ["two: a text that the browser moved is found, and not one that the iPad joined", [0, 1], { text: true, join: false }],
+  ["three: the same", [0, 1, 0xffff], { text: true, join: false }],
+  ["four: both are found", [0, 1, 2, 0xffff], { text: true, join: true }],
 ])("a text holds every UTF-16 code unit but %s", (_name, missing, found) => {
   const every = everyUnitBut(missing);
   const names = (texts: readonly string[]) => texts.map((text) => (text === every ? "every one" : text));
 
   test("the browser writes it in the save that moves another", () => {
     const left = rewritten({ gone: ["Call the dentist"], written: [every, "Call the dentist at 5"] });
-    expect(names(left)).toEqual(["every one", found ? "Call the dentist iPad at 5" : "Call the dentist at 5"]);
+    expect(names(left)).toEqual(["every one", found.text ? "Call the dentist iPad at 5" : "Call the dentist at 5"]);
   }, 60_000);
 
   test("the iPad joins it into another", () => {
@@ -137,7 +142,7 @@ describe.each<[string, number[], boolean]>([
     const device = ipad(Y.encodeStateAsUpdate(seed));
     within(20_000, () => expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true }));
     expect(names(shown(device.doc).map((text) => text.replace("Alpha", "")))).toEqual(["every one"]);
-    expect(!!device.tracker.copiedFrom(Y.createID(device.doc.clientID, 0))).toBe(found);
+    expect(!!device.tracker.copiedFrom(Y.createID(device.doc.clientID, 0))).toBe(found.join);
   }, 60_000);
 
   /** The iPad joined it into "Alpha", unsent; the browser, which has not read that, does something with the line it is in. */
@@ -159,16 +164,27 @@ describe.each<[string, number[], boolean]>([
     return shown(server).map((text) => text.replaceAll(every, "[every one]"));
   }
 
-  test(`the iPad joins it into another while the browser types at its end: what the browser typed is ${found ? "kept" : "lost"}`, () => {
+  test(`the iPad joins it into another while the browser types at its end: what the browser typed is ${found.join ? "kept" : "lost"}`, () => {
     const left = joinedMeanwhile((web) => textAt(web, 1).insert(every.length, " web"));
-    expect(left).toEqual([`Alpha[every one]${found ? " web" : ""}`, "Omega"]);
+    expect(left).toEqual([`Alpha[every one]${found.join ? " web" : ""}`, "Omega"]);
   }, 60_000);
 
-  test(`the iPad and the browser both join it into the one above: it shows ${found ? "once" : "twice"}`, () => {
+  test(`the iPad and the browser both join it into the one above: it shows ${found.join ? "once" : "twice"}`, () => {
     const left = joinedMeanwhile((web) => {
       textAt(web, 0).insert(5, every);
       web.getXmlFragment(field).delete(1, 1);
     });
-    expect(left).toEqual([`Alpha[every one]${found ? "" : "[every one]"}`, "Omega"]);
+    expect(left).toEqual([`Alpha[every one]${found.join ? "" : "[every one]"}`, "Omega"]);
   }, 60_000);
+});
+
+test.each([
+  ["every character that is not half of an emoji: a half stands for nothing, so nothing is matched", 0, "Call the dentist at 5"],
+  ["all of these but one: the same", 1, "Call the dentist at 5"],
+  ["all of these but two: a text that moved is found", 2, "Call the dentist iPad at 5"],
+])("the browser writes %s", (_name, missing, moved) => {
+  const text = everyUnitBut(Array.from({ length: missing }, (_, code) => code)).replace(/[\ud800-\udfff]/g, "");
+  expect(text).toHaveLength(63_488 - missing);
+  const left = rewritten({ gone: ["Call the dentist"], written: [text, "Call the dentist at 5"] });
+  expect(left.map((line) => line.replace(text, "[text]"))).toEqual(["[text]", moved]);
 });
