@@ -5,9 +5,10 @@ import { apply, everyUnitBut, field, ipad, pull, ref, replica, send, within } fr
 
 /**
  * The tracker compares one character per unit, so in its texts an embed, a text node and a node of some name each have
- * one that stands for them. It is a character that none of the texts compared holds (`standInsFor` in moves.ts). With
- * fixed ones (U+FFFC for an embed, U+E000 for a text node, U+E100 and up for nodes by name) the same character typed as
- * text was taken for that node, moved: it went when the node was deleted. Icon fonts use these.
+ * one that stands for them. It is a character that none of the texts compared holds (`standInsFor` in moves.ts): a usual
+ * one (U+FFFC for an embed, U+E000 for a text node, U+E100 and up for nodes by name), or another where a text holds that.
+ * When the usual ones were the only ones, the same character typed as text was taken for that node, moved: it went when
+ * the node was deleted. Icon fonts use these.
  *
  * So each scene here ends with such a character as it does with a letter in its place.
  */
@@ -102,7 +103,10 @@ function play({ lines, before, unsent, browser }: Scene) {
 const step = ({ doc }: Device, act: (doc: Y.Doc) => void) => doc.transact(() => act(doc), DOCUMENT_EDIT_ORIGIN);
 
 const code = (character: string) => `U+${character.charCodeAt(0).toString(16).toUpperCase().padStart(4, "0")}`;
-/** The ones that were fixed (a node's by the order names were met in, so a few), and the first few that are looked at now. */
+/**
+ * The usual ones (a node's by the order names were met in, so a few), and the first few that are looked at where a text
+ * holds these.
+ */
 const CHARACTERS = [0xe000, 0xe100, 0xe101, 0xe102, 0xe103, 0xe104, 0xe105, 0xf8ff, 0xfffb, 0xfffc, 0xfffd, 0xfffe, 0xffff].map((unit) =>
   String.fromCharCode(unit),
 );

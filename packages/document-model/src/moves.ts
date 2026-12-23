@@ -101,6 +101,20 @@ function kindOf({ content }: Y.Item): string | undefined {
 type StandIns = ReadonlyMap<string, string>;
 
 /**
+ * The character a kind gets where no text holds it, always the same one. No match depends on which it is, but where the
+ * work of `sharedStretches` runs out does, by a few units: it also spends some on hashes that are equal by accident.
+ */
+const usual = new Map([
+  ["embed", "\uFFFC"],
+  ["text node", "\uE000"],
+]);
+function usualFor(kind: string): string {
+  let character = usual.get(kind);
+  if (!character) usual.set(kind, (character = String.fromCharCode(0xe100 + ((usual.size - 2) % 0x1700))));
+  return character;
+}
+
+/**
  * The stand-ins for the nodes and embeds among some units, all that one comparison looks at. A page can hold any
  * character, those of the private use area (icon fonts) and U+FFFC too: one that stood for a node whatever the texts
  * hold would be taken for that node, moved. Undefined when the texts leave too few characters: nothing is compared then.
@@ -116,7 +130,7 @@ function standInsFor(...lists: (readonly Unit[])[]): StandIns | undefined {
     if (item.content instanceof Y.ContentString) texts.push(item.content.str);
     else if (kind !== undefined) kinds.add(kind);
   }
-  const absent = kinds.size ? absentCharacters(kinds.size, texts) : [];
+  const absent = kinds.size ? absentCharacters(kinds.size, texts, [...kinds].map(usualFor)) : [];
   return absent && new Map([...kinds].map((kind, k) => [kind, absent[k]!]));
 }
 
@@ -438,25 +452,32 @@ function free(run: Run, start: number, len: number) {
 const longestFirst = (runs: readonly Run[]) => [...runs].sort((a, b) => b.units.length - a.units.length);
 
 /**
- * `count` characters that none of the texts holds, and none of them half of an emoji, which is compared in its own way.
- * A page can hold any character, U+FFFE (text taken from a PDF) and U+FFFF too. Undefined when fewer are left.
+ * `count` characters that none of the texts holds, and none of them half of an emoji, which is compared in its own way:
+ * those of `first` that are free in their places, else the last ones there are. A page can hold any character, U+FFFE
+ * (text taken from a PDF) and U+FFFF too. Undefined when fewer are left.
  */
-function absentCharacters(count: number, texts: readonly string[]): string[] | undefined {
+function absentCharacters(count: number, texts: readonly string[], first: readonly string[] = []): string[] | undefined {
   // Looked for among the last characters there are, `count` more than the texts have units, so that they lack `count` of
-  // them. The last 8,192 come after the halves of emoji: past those, 2,048 more, as many as the halves. At most among all.
+  // them. The last 8,192 come after the halves of emoji: past those, 2,048 more, as many as the halves. At most among all,
+  // and among all where some are looked for first.
   const size = texts.reduce((units, text) => units + text.length, count);
-  const held = new Uint8Array(Math.min(size > 0x2000 ? size + 0x800 : size, 0x10000));
+  const held = new Uint8Array(Math.min(first.length ? 0x10000 : size > 0x2000 ? size + 0x800 : size, 0x10000));
   for (const text of texts)
     for (let k = 0; k < text.length; k++) {
       const place = 0xffff - text.charCodeAt(k);
       if (place < held.length) held[place] = 1;
     }
-  const absent: string[] = [];
-  for (let place = 0; place < held.length && absent.length < count; place++) {
-    const code = 0xffff - place;
-    if (!held[place] && !isHighSurrogate(code) && !isLowSurrogate(code)) absent.push(String.fromCharCode(code));
+  const take = (code: number) => {
+    if (held[0xffff - code] || isHighSurrogate(code) || isLowSurrogate(code)) return undefined;
+    held[0xffff - code] = 1;
+    return String.fromCharCode(code);
+  };
+  const absent = first.map((character) => take(character.charCodeAt(0)));
+  for (let k = 0, place = 0; k < count; k++) {
+    while (absent[k] === undefined && place < held.length) absent[k] = take(0xffff - place++);
+    if (absent[k] === undefined) return undefined;
   }
-  return absent.length < count ? undefined : absent;
+  return absent as string[];
 }
 
 /**

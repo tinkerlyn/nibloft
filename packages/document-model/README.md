@@ -394,8 +394,8 @@ A page can hold any character, U+FFFE and U+FFFF too. In the texts it compares,
 the tracker marks what is matched already, and the gap between two texts, with
 two characters that none of them holds, so no character of a page is taken for
 such a mark. An embed, a text node and a node of each name have one of their own
-there too, which none of the texts holds either: with fixed ones a character
-typed as text, such as one of an icon font, was taken for a node that moved
+there too, a usual one unless a text holds it: with fixed ones a character typed
+as text, such as one of an icon font, was taken for a node that moved
 (`moves.standins.test.ts`). Texts that leave too few characters free (fewer than
 two, and one more for each kind of node among them) are not compared, and it
 goes as without the tracker: a copy about to settle stays, what a peer typed

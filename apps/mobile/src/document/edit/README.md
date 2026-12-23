@@ -2920,14 +2920,20 @@ a guess about what another device saw.
     that hold, between them, all but one of the 63,488 characters that are not half of an emoji (a half is not used for
     this, as halves are compared in a way of their own). Pinned in the model's `moves.characters.test.ts` as well.
   - What stands for an embed, a text node or a node of some name in the texts compared is likewise a character that none
-    of them holds, one for each kind there is among them (`standInsFor`), and never half of an emoji. With fixed ones
-    (U+FFFC for an embed, U+E000 for a text node, U+E100 and up for nodes by name) the same character typed as text was
-    taken for that node, moved, and vanished with it: the iPad deleted a line and typed U+E000 in one unsent step, the
-    browser deleted that line too, and the character was gone. Icon fonts use that range. There were 5,888 for names,
-    so of more names than that two counted as one; now none do. A page that leaves too few characters for its kinds is not
-    compared, as above. The iPad's own join or split also compares a paragraph and its text node, so it takes four free
-    characters where it took two, and with fewer what another device typed into the joined line is lost; what another device wrote takes two, or three with an embed. Pinned in the model's
-    `moves.standins.test.ts`, each scene with such a character beside the same one with a letter.
+    of them holds, one for each kind there is among them (`standInsFor`), and never half of an emoji. Each kind has a
+    usual one (U+FFFC for an embed, U+E000 for a text node, U+E100 and up for nodes by name) and gets another only where
+    a text, or a kind before it, has that one. When these were fixed, the same character typed as text was taken for
+    that node, moved, and vanished with it: the iPad deleted a line and typed U+E000 in one unsent step, the browser
+    deleted that line too, and the character was gone. Icon fonts use that range. There were 5,888 for names, so of more
+    names than that two counted as one; now none do. No match depends on which character it is, but the search for
+    hidden text also spends a little work on stretches whose hashes are equal by accident, so other characters would end
+    it a few units of its 4,000,000 earlier or later; the usual ones keep that where it was
+    (`moves.standins.work.test.ts`). A page that leaves too few characters for its kinds is not compared, as above. The
+    iPad's own join or split also compares a paragraph and its text node, so it takes four free characters where it took
+    two, and with fewer what another device typed into the joined line is lost. What another device wrote takes two, or
+    three with an embed; text the iPad had deleted in the line before counts among the texts too
+    (`moves.standins.every.test.ts`). Pinned in the model's `moves.standins.test.ts`, each scene with such a character
+    beside the same one with a letter.
   - Text moved from elsewhere stands for its own source, not for a similar line the iPad joined. So what the server
     deleted anywhere on the page in that window is looked for too, and the longest stretches come first: moved text
     shares no longer one with a similar line than with its source, also when the browser typed into it. Shorter text is
@@ -3331,8 +3337,11 @@ passes with the mutation. The structural walk's tests (`walk`, at their default 
 for the three that name it here and for the last one below. The ten rows from "U+FFFF and U+FFFE stand for what is no
 text" on were run on the code that takes two free characters for every comparison (`model` 271 tests, no walk), the
 eight about emoji on the code that marks by the code unit (`model` 314 tests, neither `web`, `app` nor walk), and the
-ten about what stands for a node on the code that chooses it for each comparison (`model` 617 tests, `test/written*`
-included, and neither `web`, `app` nor walk).
+fourteen about what stands for a node on the code that chooses it for each comparison (`model` 624 tests,
+`test/written*` included, and neither `web`, `app` nor walk). One more of that kind changes no match, so no test fails
+for it: where hidden text is looked for, what stands for a node may be a character of the text deleted with the sources,
+or of that deleted elsewhere. Both lie on the side the nodes are on; only a character of the shown text could be taken
+for one.
 
 | Taken out or changed | Failing | For one |
 | --- | --- | --- |
@@ -3383,14 +3392,18 @@ included, and neither `web`, `app` nor walk).
 | With one free it stands for both | model 6 | the same, all but one |
 | Two are free, and the search gives up before them, or looks at as many characters as the texts have, not two more | model 3, 2 | the same, all but two; "U+FFFF and nothing else in it ..." |
 | What stands for a node is the same character whatever the texts hold: for all of them, or for an embed, a text node or a node by its name alone | model 31, 11, 10, 12 | "typed by the iPad in the step that deletes a line of text ...", with U+E000, U+FFFC or U+E101 for the one typed |
-| One is taken that a text compared holds. In a step of the iPad's: the deleted text, or the written one | model 1, 11 | "deleted with its line in the step in which the iPad puts in an embed ...", "typed by the iPad in the step that deletes ..." |
-| The same where another device's move is inferred: the deleted text, the written one, one the iPad moved before, or one it deleted before | model 1, 4, 1, 1 | "a line of them for which the browser writes embeds ...", "written by the browser for the embeds of a line ...", "beside a letter that the iPad moved away ...", "deleted by the iPad where the browser ... writes an embed ..." |
+| One is taken that a text compared holds. In a step of the iPad's: the deleted text, or the written one | model 1, 14 | "deleted with its line in the step in which the iPad puts in an embed ...", "typed by the iPad in the step that deletes ..." |
+| The same where another device's move is inferred: the deleted text, the written one, one the iPad moved before, or one it deleted before | model 1, 3, 1, 2 | "a line of them for which the browser writes embeds ...", "written by the browser for the embeds of a line ...", "beside a letter that the iPad moved away ...", "deleted by the iPad where the browser ... writes an embed ..." |
 | The same where hidden text is looked for: the shown text | model 3 | "typed by the browser in a new line, as many as a moved line has embeds ..." |
-| An embed or a node has no character, where only the deleted text holds one, only what the iPad moved or deleted before, or only what is hidden | model 2, 1, 1, 2 | "a word is not the line moved that also held five embeds", "a new line with the word of a hidden one that also held an embed ..." |
-| One character for all kinds, for an embed and a text node, for a node and a text node, or for nodes of every name | model 23, 18, 6, 1 | "nodes of different names are never one ..." for the last |
+| An embed or a node has no character, where only the deleted text holds one, only what the iPad moved or deleted before, or only what is hidden | model 2, 1, 2, 6 | "a word is not the line moved that also held five embeds", "a new line with the word of a hidden one that also held an embed ..." |
+| One character for all kinds, for an embed and a text node, for a node and a text node, or for nodes of every name | model 23, 19, 7, 2 | "nodes of different names are never one ..." for the last |
 | It is half of an emoji | model 3 | "the browser writes every character that is not half of an emoji ...", "an embed before a letter counts as one unit of the two ..." |
-| The search for one does not look past the halves of emoji, or not at as many more characters as there are kinds | model 4, 54 | the same; "and nothing else in it ..." |
-| With one too few the comparison goes on; in a step of the iPad's, or where hidden text is looked for, without the nodes | model 9, 1, 1 | "a page can hold so many characters that too few are left to stand for its nodes ..." |
+| The search for one does not look past the halves of emoji, or not at as many more characters as there are kinds | model 4, 2 | the same; "and nothing else in it ..." |
+| With one too few the comparison goes on; in a step of the iPad's, or where hidden text is looked for, without the nodes | model 10, 1, 1 | "a page can hold so many characters that too few are left to stand for its nodes ..." |
+| The same where another device's move is inferred | model 1 | "another device's move of a line with an embed is not compared where text the iPad had deleted in it holds every character" |
+| A kind has no usual character: the last free ones are taken | model 4 | "the work runs out in the last sentence of a line with 15 embeds ..." |
+| The usual one is taken though a text holds it, or though a kind before it has it | model 34, 1 | "typed by the iPad in the step that deletes a line of text ..."; "nodes of different names are never one ..." |
+| A node pairs with one of another name | model 1 | "LIMIT: it is lost where the browser also turns the quote's paragraph into a heading" |
 | What stands between the texts may be what stands for a node | model 7 | "a text holds every UTF-16 code unit but three ..." |
 | The window from the start of the document | model 9, app 2 | "the page already held the same text when the iPad opened it ..." |
 | The window from the start of the item it begins in | model 1 | "the browser typed on where it had written the same text before ..." |
@@ -3526,6 +3539,14 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   no recovery text. Two browsers lose it the same way. Found while this rule was designed; pinned, not fixed, in
   `settle.test.ts` and in the web's `documentModelMoves.test.ts`. When the browser joins the second paragraph into one
   that is gone on the server, the second one's text goes as well ([Not yet supported](#not-yet-supported)).
+- **A new paragraph in a quote that a browser writes anew with a heading in it.** The iPad presses Enter at the end of a
+  quote's paragraph and types, unsent; the browser writes the quote anew and turns that paragraph into a heading. The
+  page ends with the browser's quote alone, on `main` too. A node pairs only with a copy of the same name (`nodePairs`):
+  the paragraph pairs with no heading, so neither does the quote around it, and the iPad's paragraph has no place to
+  follow to. Against a server with strict updates its text becomes recovery text; against one without them it is gone
+  without a trace. It is kept when the paragraph stays a paragraph, when only the paragraph is written anew, and when
+  the quote is taken off or made a list. Pinned, not fixed, in the model's `moves.standins.pairs.test.ts`, "LIMIT: it is
+  lost where the browser also turns the quote's paragraph into a heading".
 - **No session open.** A repair larger than a row (`UPDATE_LIMIT`) is not made: the sender stores neither it nor its
   read and sends as before, so what another device typed into the moved part goes, as it did before this change.
 - **Access ending before the read** that would repair: own typing the server dropped inside a paragraph the browser
