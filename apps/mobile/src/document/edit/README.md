@@ -3608,21 +3608,11 @@ session holds, or whose session has not read it yet:
    repair counts as the server's what the stored reads and acknowledged rows show as well as the body, so a read newer
    than the body, stored without its repair (a kill between the two before this change), is followed too. A broken or
    incomplete build, one that set rows aside (half of a move can wait in one, so nothing is repaired, as in the session
-   and the sender), a repair over a row (128 KiB) or nothing to repair writes no row. What the rule for rows set aside
-   gives up: on such a page typing the browser joined away neither follows the join nor becomes recovery text (step 2
-   builds the page too, and waits for the row), so it is lost once sent, as on `main`, in both modes and whether the
-   page opens before the send or not. While the row stays set aside nothing repairs it later: the session's build
-   replays the join from its body and never follows or settles, its own recovery (`holdsPlaceless`) waits for the row
-   too, the sender repairs nothing on such a page, and the row stays until a body covers it, a new restore generation,
-   the end of access, the trash or signing out, when the join is long in the stored body. When the row finds its
-   place, in the newer body itself or in a read while the page is open before the send, the typing is recovered: of 54
-   cases built in the third review (three changes of the browser's; the page closed, opened before the send or open
-   throughout; the row staying aside or finding its place; both modes) the typing is kept once in 24 here and in 6 on
-   `main`, and in none does `main` keep what this change loses. Without the rule the typing follows the browser's copy
-   and is kept; it stays because the follow and a settle come from one repair, and on a page where half of a move may
-   wait a settle can take a paragraph from every device, the rule of pull request 74 ([Storing a
-   read](#storing-a-read), `torn-repairs.test.ts`). Pinned in `session.moves.test.ts`, "FAULT: with a row set aside,
-   the typing the browser joined away ...", four cases.
+   and the sender), a repair over a row (128 KiB) or nothing to repair writes no row. On a page with
+   rows set aside, typing the browser joined away therefore does not follow the join: it becomes recovery text in the
+   same write (step 2). The follow and a settle come from one repair, and on a page where half of a move may wait a
+   settle can take a paragraph from every device ([Storing a read](#storing-a-read), `torn-repairs.test.ts`); the
+   recovery deletes nothing but the person's own unsent typing, which the newer body has no place for.
 2. **Typing whose place is gone becomes recovery text.** Then, in the same write (`recoverPlaceless`): units of text
    the page's unsent editor rows inserted that a build from the newer body and the rows holds only as collected
    placeholders, that no stored row deletes and that the server never held. A unit the server holds (sent, its reply
@@ -3652,6 +3642,18 @@ session holds, or whose session has not read it yet:
    paragraph another device deleted,
    which the server never had, becomes recovery text there too, as a strict round makes it, where a plain send on
    `main` loses it (`access.test.ts`, "reconciliation after a restore").
+
+   **With rows set aside** both the body write and the build recover as on any other page. The rows' waiting parts are
+   left out, as the build leaves them out, when nothing but rows the server took waits (`setAside`); when the body or an
+   unsent row waits too, nothing is recovered. What the server holds is then the body alone (`storedServerState`): such a
+   row can delete a paragraph whose move the server lost, and the paragraph is alive there, so only what the newer body
+   itself has collected counts as gone. Of 54 cases built in the third review (three changes of the browser's; the page
+   closed, opened before the send or open throughout; the row staying aside or finding its place; both modes) the typing
+   is kept once in 42, in 24 before this rule and in 6 on `main`; of the 18 where the row stays aside, in 14, 2 and 2.
+   The 12 that lose it (4 of the 18) are one case, whatever becomes of the row, and with no row aside at all: the page is
+   open throughout, and the browser deletes the paragraph, or types into it and joins it away, and the session applies the
+   body itself ([What remains](#what-remains), "A deletion that reaches an editing session in a body"). Pinned in
+   `session.moves.test.ts`, "with a row set aside, ..." and the eight `FAULT:` tests beside them, with the row and without.
 4. **Every other page.** The write reads one row of `document_edits` and stores the body as before, byte for byte
    (`bodies.test.ts`). Every statement the queue runs as it stores and refreshes bodies of every page type, Documents,
    Files, notebooks, whiteboards and databases, is the queue's on `main`, in order, but for that one look per Document

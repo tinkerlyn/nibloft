@@ -6,7 +6,7 @@ import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import { knownServerState, moveTypedToRecovery } from "./access";
 import { appendDocumentEdit, readPendingRows, UPDATE_LIMIT, type PendingRow } from "./journal";
-import { openInOrder, openTracked, pending, serverSnapshot, type StoredRow, readStoredRows } from "./moves";
+import { openInOrder, openTracked, pending, serverSnapshot, setAside, type StoredRow, readStoredRows } from "./moves";
 import { namingGuard, namingUpdate, type StrictRange } from "./strict";
 
 /**
@@ -156,7 +156,8 @@ function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonl
     Y.applyUpdate(doc, body);
     for (const row of stored) if (row.acknowledged) Y.applyUpdate(doc, row.bytes);
     for (const row of stored) if (!row.acknowledged) Y.applyUpdate(doc, row.bytes);
-    if (pending(doc)) return;
+    // Rows set aside wait for text no copy holds: the page is read without them, as a build shows it.
+    if (pending(doc) && !setAside(doc, body, stored).length) return;
     const deleted = Y.mergeDeleteSets(stored.map(({ bytes }) => Y.decodeUpdate(bytes).ds));
     const pieces: Piece[] = [];
     let typist: ((id: Y.ID) => PendingRow | undefined) | undefined;
@@ -285,8 +286,12 @@ export function holdsPlaceless(doc: Y.Doc, rows: readonly StoredRow[]): boolean 
   return false;
 }
 
-/** What the server holds of the page as the iPad stored it: the body and the acknowledged rows (`knownServerState`). */
+/**
+ * What the server holds of the page as the iPad stored it: the body and the acknowledged rows (`knownServerState`), or the
+ * body alone while a row is set aside. What such a row deletes can be half of a move the server lost: only what the
+ * body itself no longer has is gone there.
+ */
 export function* storedServerState(tx: ReadTransaction, pageId: string, target: Target): Task<Uint8Array | undefined> {
   const [stored] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
-  return stored && (yield* knownServerState(tx, pageId, stored.body, target));
+  return stored && ((yield* knownServerState(tx, pageId, stored.body, target)) ?? stored.body);
 }
