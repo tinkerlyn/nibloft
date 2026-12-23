@@ -162,20 +162,21 @@ function walk(seed: number, { waits, sends }: { waits: Repair; sends: boolean })
 }
 
 describe("a page that waits, repaired with `settle: false`", () => {
-  // Each lost text while such a repair took no note of text the iPad itself had hidden (`keptCopies`).
+  // Each lost text while such a repair took no note of text the iPad itself had hidden (`keptCopies`), and the last six, and
+  // the last one, while it did not note what the server held by then for the next repair (`serverHolds`).
   test.each([
     [
       false,
       [
         396, 941, 1156, 2200, 2381, 3190, 5395, 5604, 6300, 7798, 8160, 8300, 9641, 9779, 10355, 10685, 10878, 10954, 11574, 12025, 12288, 12344, 13089, 13245,
-        14349, 14641, 15250, 15484, 15808, 15985, 16420, 16899, 17519, 17648, 18917, 19823,
+        14349, 14641, 15250, 15484, 15808, 15985, 16420, 16899, 17519, 17648, 18917, 19823, 1769, 2536, 3260, 3889, 6169, 8995,
       ],
     ],
     [
       true,
       [
         100835, 102024, 102195, 103846, 103917, 104494, 110303, 110348, 110512, 110713, 111498, 111791, 111887, 113008, 113224, 113636, 114104, 115059, 115984,
-        117892, 117959, 120053, 120617, 123173,
+        117892, 117959, 120053, 120617, 123173, 3889,
       ],
     ],
   ])("loses nothing in seeds that lost text (rows sent while it waits: %s)", (sends, seeds) => {

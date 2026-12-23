@@ -1271,8 +1271,9 @@ export class DocumentSession {
    * meanwhile goes. A read-only build repairs nothing, and an incomplete one only for a read of the sender's (`read`): what
    * leaves next is planned on the repair. Without it, typing a browser moved would become recovery text and show on the
    * page too after the page's own read, and a row with a move would leave without `strict` at the first refusal. It repairs
-   * against that read alone: while a move may be torn, `known` holds the deletion the server lacks, and this iPad's copy of
-   * that text can be the only one that shows. A page that opened incomplete has no `known`, also once it takes edits.
+   * against that read alone: while a move may be torn, `known` holds a deletion the server lacks, and what a browser wrote
+   * into text this iPad moved would count as deleted with it, and not be copied, though the server still shows it. A page
+   * that opened incomplete has no `known` until a read finds it whole and it is built again (`waited`).
    * `moment` is the read that calls for the repair, or the newer body, when it holds all the iPad knows of the server.
    * Without it, as at a build, no own copy goes: `known` can hold deletions of this iPad's own rows that the server
    * took without the iPad hearing back.
@@ -1327,7 +1328,8 @@ export class DocumentSession {
     if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, merges))) return undefined;
     // A reply older than the page's own can leave half of a move: the next pull reads again, not only the next acknowledged send.
     if (this.torn) this.verify = true;
-    // Not repaired against (`storeServerState`): the sender's next round reads again.
+    // Not repaired against (`storeServerState`). After a strict refusal the sender writes nothing then, and its next round
+    // reads again. Before a send the rows leave all the same, not repaired, and only a send after one that failed reads again.
     if (this.merges !== merges + 1 && (this.incomplete || !this.known)) return undefined;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
