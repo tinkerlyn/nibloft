@@ -201,6 +201,15 @@ describe("rows merged into one", () => {
     expect(joinRecords([row("repair"), row("edit")])!.kind).toBe("edit");
   });
 
+  it("decide nothing if only some of them are the sender's naming rows", () => {
+    const row = (kind: (typeof ROW_KINDS)[number]) => ({ record: emptyRecord(kind), typed: "" });
+    for (const kind of ["edit", "repair", "server"] as const) {
+      expect(joinRecords([row("naming"), row(kind)])).toMatchObject({ kind: "edit", complete: false });
+      expect(joinRecords([row(kind), row("naming")])).toMatchObject({ kind: "edit", complete: false });
+    }
+    expect(joinRecords([row("naming"), row("naming")])).toMatchObject({ kind: "naming", complete: true });
+  });
+
   it("count a row without a record as unknown text of its length, and the whole as incomplete", () => {
     const row = { record: { ...emptyRecord(), typed: [units(5, 2)] }, typed: "ab" };
     expect(joinRecords([row, { typed: "xyz" }])).toMatchObject({ complete: false, typed: [units(5, 2), ...unknown(3)] });
@@ -397,6 +406,7 @@ describe("the stored form", () => {
     ["more ranges than bytes", [1, 1, 0, ...largest, 0, 0, 0, 0]],
     ["a number that does not end", [1, 1, 0xff, 0xff, 0xff]],
     ["a number that does not fit", [1, 1, 1, ...Array.from({ length: 20 }, () => 0xff), 1, ...empty]],
+    ["a client above 2^53 - 1", [1, 1, 1, ...Array.from({ length: 7 }, () => 0xff), 0x7f, ...empty]],
     ["an empty range", [1, 1, 1, 3, 1, 0, 2, 0, 0, 0, 0, 0]],
     ["a client that is not listed", [1, 1, 1, 3, 1, 1, 3, 0, 0, 0, 0, 0]],
     ["a clock below 0", [1, 1, 1, 3, 1, 1, 2, 1, 0, 0, 0, 0]],

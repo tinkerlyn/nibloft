@@ -8,8 +8,8 @@ import { idsOf, range, units } from "./written-fixture";
 /** What one edit wrote (`writtenBy`), case by case. The random walks are in written.random.test.ts and written.moves.test.ts. */
 
 /** An editor of some paragraphs that client 1 wrote; its own edits are client 9's. */
-function editor(...paragraphs: string[]) {
-  const doc = replica(base(...paragraphs), false);
+const editor = (...paragraphs: string[]) => editorOf(replica(base(...paragraphs), false));
+function editorOf(doc: Y.Doc) {
   doc.clientID = 9;
   const fragment = doc.getXmlFragment(field);
   const model = bindDocument(fragment);
@@ -90,6 +90,24 @@ describe("an edit tells", () => {
     expect(page.told(() => page.apply({ type: "splitBlock", block: page.ref(0), offset: 6 }))).toEqual([{ typed: [], copies: ["world"], from: ["1:8"] }]);
   });
 
+  it("known limit: with a hard break in the line, Enter can leave the typed letters below and copy equal ones of someone else's above", () => {
+    const start = replica(base("The placex"), false);
+    start.clientID = 2;
+    const model = bindDocument(start.getXmlFragment(field));
+    model.apply({ type: "insertHardBreak", block: model.project().blocks[0]!.ref, offset: 9 }, model.project().revision);
+    const page = editorOf(start);
+    const theirs = [...units(page.doc)].slice(0, 9).map(([id]) => id);
+    page.apply({ type: "replaceText", range: range(page.ref(0), 0), text: "The plan" });
+    const typed = [...units(page.doc)].slice(0, 8).map(([id]) => id);
+    const [told] = page.told(() => page.apply({ type: "splitBlock", block: page.ref(0), offset: 8 }));
+    // The new line shows "The plan", of which seven letters stand for someone else's; the typed ones show "The pla" below.
+    const [above, below] = [[...units(page.doc)].slice(0, 8), [...units(page.doc)].slice(8, 15)];
+    expect(above.map(([, character]) => character).join("")).toBe("The plan");
+    expect(told).toMatchObject({ typed: [] });
+    expect([told!.from[0], theirs.includes(told!.from[0]!)]).toEqual([theirs[0], true]);
+    expect(below.map(([id]) => id)).toEqual(typed.slice(0, 7));
+  });
+
   it("the line a join writes again, as copies of it", () => {
     const page = editor("one", "two");
     expect(page.told(() => page.apply({ type: "backspaceAtBlockStart", block: page.ref(1) }))).toEqual([{ typed: [], copies: ["two"], from: ["1:7"] }]);
@@ -160,15 +178,17 @@ describe("an edit does not tell", () => {
 
     // A repair whose report leaves out what it wrote, or names units that do not show the same, or not as many.
     const copied = (count: number, clock = 2) => ({ sources: [{ client: 1, clock, len: count }] });
-    const repair = (report: { sources: { client: number; clock: number; len: number }[] } | undefined) =>
+    const repair = (report: { sources: { client: number; clock: number; len: number }[] } | undefined, times = 1) =>
       told((transaction) => {
         const from = Y.getState(doc.store, doc.clientID);
         text(1).insert(0, "on");
         const { copied } = repairReport(transaction);
-        if (report) copied.push({ from, to: Y.getState(doc.store, doc.clientID), ...report });
+        if (report) for (let time = 0; time < times; time++) copied.push({ from, to: Y.getState(doc.store, doc.clientID), ...report });
       });
     expect(repair(copied(2))).toMatchObject({ copies: [{ len: 2, source: { client: 1, clock: 2 } }] });
     for (const report of [undefined, copied(1), copied(3), copied(2, 3)]) expect(repair(report)).toBeUndefined();
+    // One that names what it wrote twice.
+    expect(repair(copied(2), 2)).toBeUndefined();
   });
 
   it("anything of a transaction it cannot read, and it throws nothing into the edit", () => {

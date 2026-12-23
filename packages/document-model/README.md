@@ -434,7 +434,11 @@ units after an edit are, one by one, the units before it with the typed ones in
 place of those they replaced, and a new unit in the place of an old one is a copy
 of it. Where letters repeat, the inline reconciler can keep an old letter in the
 place of an equal one; the new unit in its old place then stands for what the old
-one stands for now. An undo is told by the links Yjs keeps from what it deleted to
+one stands for now. So where letters repeat, what is told is right letter by letter
+and not place by place: in someone else's "The place", a hard break and "x", type
+"The plan" at the start and press Enter. The typed letters stay in the line with
+"The place", and the new line's "The pla" is told as copies of that person's
+letters. An undo is told by the links Yjs keeps from what it deleted to
 what replaced it. A repair notes its copies and its reasons as it writes.
 
 **It checks itself.** The result is `undefined` when a unit does not show what the
@@ -465,7 +469,9 @@ A record checks itself as well. If the units it was given do not show exactly th
 typed text, that text is written as "unknown" and the record is not complete.
 Rows that are merged join their lists in row order, as they join their typed text;
 a row without a record adds "unknown" of its length and makes the result
-incomplete.
+incomplete. The kind stays if all agree and is `edit` otherwise. A naming row
+merged with another kind also makes the result incomplete, as nothing would say
+any more that the sender wrote it.
 
 **Stored form, version 1.** Numbers are unsigned, 7 bits to a byte, the lowest
 first, with the high bit set on every byte but the last; none is above 2^53 - 1.

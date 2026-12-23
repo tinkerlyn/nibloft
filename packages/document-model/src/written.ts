@@ -197,11 +197,13 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
   if (after.length !== before.length - (to - from) + typed.length) return undefined;
   /** The unit before the edit that belongs at a place after it, or the typed one: -1 is the first. */
   const belongs = (place: number) => (place < from ? place : place < from + typed.length ? from - place - 1 : place - typed.length + (to - from));
+  /** Where the old units are that ended up in another one's place. */
   const placeOf = new Map<string, number>();
   for (const [place, unit] of after.entries()) {
     const at = belongs(place);
     if (unit.shows !== (at < 0 ? typed[-1 - at] : before[at]!.shows)) return undefined;
-    if (unit.before) placeOf.set(`${unit.client}:${unit.clock}`, place);
+    // One in its own place is never looked up: no new unit has that place.
+    if (unit.before && unit !== before[at]) placeOf.set(`${unit.client}:${unit.clock}`, place);
   }
   const written = nothing();
   const shown: Unit[] = after.slice(from, from + typed.length);

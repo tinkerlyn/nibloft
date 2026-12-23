@@ -226,12 +226,15 @@ function characterOf(doc: Y.Doc, unit: Id): string | undefined {
 
 /**
  * The record of rows merged into one, whose typed texts are joined in the same order; undefined if none has a record.
- * A row without one, or whose record does not add up to its typed text, counts as `UNKNOWN` text of its length.
+ * A row without one, or whose record does not add up to its typed text, counts as `UNKNOWN` text of its length. A naming
+ * row belongs with no other kind: merged with one, nothing would say any more that the sender wrote it, so the result is
+ * not complete and decides nothing.
  */
 export function joinRecords(rows: readonly { record?: RowRecord; typed: string }[]): RowRecord | undefined {
   if (rows.every(({ record }) => !record)) return undefined;
   const kind = rows[0]!.record?.kind;
   const joined = emptyRecord(rows.every(({ record }) => record?.kind === kind) ? kind : "edit");
+  if (joined.kind !== "naming" && rows.some(({ record }) => record?.kind === "naming")) joined.complete = false;
   for (const { record, typed } of rows) {
     if (!record?.complete) joined.complete = false;
     if (!record || lengthOf(record.typed) !== typed.length) {
