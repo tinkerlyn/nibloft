@@ -34,6 +34,10 @@ import { author, paragraphs, world, type TestPane } from "./session-fixture";
  * made in: a word typed there, or one moved there, whose deletion is there at once. It waits on the server, which refuses
  * every send of the iPad's until then, and on a page that reads it. The paragraph comes a few steps later, after the loss,
  * or at the end. This too has numbers of its own and is for comparing.
+ *
+ * With NIBLOFT_LOSS_JOINS=1, alone or with the others, the person now and then joins a line to the one before, and a
+ * browser joins lines too, often the same ones. Numbers of its own again, and for comparing: a line both joined can show
+ * twice on a page that waits (the README, "What it leaves").
  */
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -63,6 +67,7 @@ async function run(seed: number): Promise<MovesLine> {
   const { server, time } = w;
   const reads = env.NIBLOFT_LOSS_READS === "1" ? random(seed + 9_000_011) : undefined;
   const waits = env.NIBLOFT_LOSS_WAITS === "1" ? random(seed + 11_000_027) : undefined;
+  const joins = env.NIBLOFT_LOSS_JOINS === "1" ? random(seed + 13_000_027) : undefined;
   // Every request the server took, and the rows it took under a new ID that changed nothing.
   let requests = 0;
   let idle = 0;
@@ -165,6 +170,36 @@ async function run(seed: number): Promise<MovesLine> {
     states.push(server.snapshot("p").update);
     Y.applyUpdate(everything, Y.encodeStateAsUpdate(web.doc));
   }
+  /** The line the person joined last, by its first word: a browser often joins the same one. */
+  let joined: string | undefined;
+  /** The browser joins a line to another: the one before it, or any. */
+  function joinParagraphs() {
+    web.receive(server.snapshot("p").update);
+    const lines = paragraphs(web.doc);
+    if (lines.length < 3) return;
+    const there = lines.findIndex((line) => !!joined && line.includes(joined));
+    const index = there >= 0 && joins!.chance(0.7) ? there : joins!.below(lines.length);
+    const to = index && joins!.chance(0.5) ? index - 1 : joins!.below(lines.length);
+    if (to === index) return;
+    change((doc) => {
+      for (const value of words([lines[index]!])) moved.set(value, Y.createID(doc.clientID, Y.getState(doc.store, doc.clientID)));
+      append(doc, to, ` ${plain(lines[index]!)}`);
+      doc.getXmlFragment(DOCUMENT_FIELD).delete(index, 1);
+    });
+    steps.push(`browser joins ${index} to ${to}: ${plain(lines[index]!)}`);
+    states.push(server.snapshot("p").update);
+    Y.applyUpdate(everything, Y.encodeStateAsUpdate(web.doc));
+  }
+  /** The person joins a line to the one before it. */
+  async function joinLine() {
+    if (!pane || readOnly() !== null || pane.text().length < 3) return;
+    const index = 1 + joins!.below(pane.text().length - 1);
+    const line = pane.text()[index]!;
+    const { status } = pane.edit({ type: "joinBackward", at: { block: pane.view!.blocks[index]!.ref, offset: 0 } });
+    if (status === "applied") joined = words([line])[0];
+    steps.push(`join ${index} ${status}`);
+    await d.settle();
+  }
   /** A change arrives before the paragraph it was made in: a word typed or moved there. */
   function tooEarly() {
     const tab = browser();
@@ -258,6 +293,7 @@ async function run(seed: number): Promise<MovesLine> {
     w.fault.send = failing;
     pane ??= d.open();
     await d.settle();
+    if (joins?.chance(0.6)) await joinLine();
     const lines = pane.text();
     if (readOnly() !== null || !lines.length) return;
     const index = reads!.below(lines.length);
@@ -275,6 +311,7 @@ async function run(seed: number): Promise<MovesLine> {
     pane?.close();
     pane = undefined;
     await d.settle();
+    if (joins?.chance(0.5)) joinParagraphs();
     if (reads!.chance(0.7)) removeParagraph();
     const { wire } = d.sessions.options;
     const { snapshot } = wire;
@@ -340,6 +377,8 @@ async function run(seed: number): Promise<MovesLine> {
         steps.push(`send, ${reply}`);
       }
       if (reads?.chance(0.25)) removeParagraph();
+      if (joins?.chance(0.3)) joinParagraphs();
+      if (joins?.chance(0.2)) await joinLine();
       if (waits?.chance(0.35)) tooEarly();
       if (waits?.chance(0.2)) arrives();
     }

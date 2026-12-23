@@ -2125,6 +2125,16 @@ end without the read too, and other typing in the same line is now recovery text
 from run to run: the closed walk on 810001-811002 and 820001-821002, the open one on 830001-831002 and 840001-841002,
 and the third on 100001-101050, with either variable alone too.
 
+**What these seeds cannot show.** The person on the third walk's iPad only types and deletes, and never joins or moves a
+line. So none of these numbers says anything about two rules of the repair on a page that waits: that it deletes none of
+the iPad's own copies, and that it does not go by an older read (Set-aside rows under [The session as
+built](#the-session-as-built)). The tests of `waiting-page.test.ts` do: "a line the person and a browser both joined",
+"a line the person joined, when the browser's copy of it shows nowhere" and "the sender's read arrives late on a page
+that waits". With `NIBLOFT_LOSS_JOINS=1` the person now and then joins a line to the one before, and a browser joins
+lines too, often the same ones; this again is for comparing. It is no proof of the two rules either: on seeds
+200001-200600 with all three variables and strict sends, with some 500 joins on the iPad and 1,060 in the browser, the
+code from before the two rules loses no more lines, but for two seeds that differ from run to run (200391 and 200561).
+
 ## Drafts made on the iPad
 
 Pages created on the iPad keep their `document_drafts` lifecycle: creation and grant preconditions, retirement once the
