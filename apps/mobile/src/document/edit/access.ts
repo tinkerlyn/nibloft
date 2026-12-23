@@ -5,7 +5,7 @@ import { storageTransaction } from "../../storage/transaction";
 import { documentDraftMigration, documentDraftTypedMigration } from "../migration";
 import { draftParagraphs, draftText, editDraft } from "../draftText";
 import { documentEditMigration } from "./migration";
-import { onlyOwnText, ownRowTexts } from "./typed";
+import { insertsText, onlyOwnText, ownRowTexts } from "./typed";
 
 /**
  * What happens to a page's unsent editor rows when its restore generation or catalog session changes, when it moves
@@ -367,12 +367,50 @@ function* endingDraft(tx: ReadTransaction, pageId: string) {
   if (!rows.length && !detached.length && (!draft || draft.retired)) return;
   const texts = yield* draftTexts(tx, pageId);
   const buffer = (operationId: string) => operationId === draft?.create_id;
+  const own = [...detached, ...rows].map(({ operation_id }) => operation_id).filter((id) => !buffer(id));
   const text = joinLines(
     [detached.filter(({ operation_id }) => !buffer(operation_id)), rows, detached.filter(({ operation_id }) => buffer(operation_id))].map((group) =>
       group.map(({ operation_id }) => texts.get(operation_id) ?? "").join(""),
     ),
   );
-  return { rows: rows.map(({ operation_id }) => operation_id), text };
+  return {
+    rows: rows.map(({ operation_id }) => operation_id),
+    text,
+    /** The rows that give no text. */
+    silent: own.filter((id) => !texts.get(id)),
+    buffer: detached.some(({ operation_id }) => buffer(operation_id)),
+  };
+}
+
+type DraftTyping = { text: string; missing: boolean };
+
+/**
+ * What an end of access would keep of a draft's typing (`endingDraft`), after `earlier`, and whether something the person
+ * typed may not be in it. A save's record holds all that the save added, or nothing when that is not clear
+ * (`addedText`: "Call Anton tomorrow" typed over "Call Anna at 5" leaves the old line), and a row of an earlier build
+ * gives all the text it inserted, or none when some of it may be a copy (`ownRowTexts`). So nothing the draft added is
+ * missing unless a row that gives no text inserted some, which can also be only a copy. (A letter typed over the same
+ * letter of someone else's adds nothing, and is not known of.) What was typed into a buffer is recorded for all its saves
+ * together, so it can always lack some. The rows and the buffer still hold it until the draft ends, and Discard deletes
+ * it with them.
+ */
+function* endedTyping(tx: ReadTransaction, pageId: string, earlier: string | undefined): Task<{ text?: string; missing: boolean }> {
+  const ending = yield* endingDraft(tx, pageId);
+  if (!ending) return { text: earlier, missing: false };
+  const silent = ending.silent.length
+    ? yield* tx.all<{ bytes: Uint8Array }>(
+        `SELECT bytes FROM document_updates WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))
+         UNION ALL SELECT bytes FROM sync_detached_updates WHERE page_id = ? AND operation_id IN (SELECT value FROM json_each(?))`,
+        [pageId, JSON.stringify(ending.silent), pageId, JSON.stringify(ending.silent)],
+      )
+    : [];
+  return { text: withRecovered(earlier, ending.text), missing: ending.buffer || silent.some(({ bytes }) => insertsText(bytes)) };
+}
+
+/** What the reader offers of a draft it cannot show in place though its page is in view: `endedDraftText`. */
+export function* draftTyping(tx: ReadTransaction, pageId: string): Task<DraftTyping> {
+  const { text, missing } = yield* endedTyping(tx, pageId, yield* readRecoveredText(tx, pageId));
+  return { text: text ?? "", missing };
 }
 
 /**
@@ -513,9 +551,7 @@ export function* shownBuffer(tx: ReadTransaction, pageId: string, buffer: string
  * rows that build set aside, nor its buffer.
  */
 export function* endedDraftText(tx: ReadTransaction, pageId: string): Task<string | undefined> {
-  const earlier = yield* readRecoveredText(tx, pageId);
-  const ending = yield* endingDraft(tx, pageId);
-  return ending ? withRecovered(earlier, ending.text) : earlier;
+  return (yield* endedTyping(tx, pageId, yield* readRecoveredText(tx, pageId))).text;
 }
 
 /**
@@ -524,10 +560,25 @@ export function* endedDraftText(tx: ReadTransaction, pageId: string): Task<strin
  * once: never the rows' bytes, which can carry copies of other people's.
  */
 export function* endedAccessText(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+  return (yield* endedTyping(tx, pageId, yield* editorTyping(tx, pageId))).text;
+}
+
+/** The text typed into a page's unsent editor rows, after any text recovered before. */
+function* editorTyping(tx: ReadTransaction, pageId: string): Task<string | undefined> {
   const rows = (yield* pendingRows(tx, pageId)).filter(({ edit }) => edit);
-  const recovered = withRecovered(yield* readRecoveredText(tx, pageId), rows.map(({ typed }) => typed).join(""));
-  const ending = yield* endingDraft(tx, pageId);
-  return ending ? withRecovered(recovered, ending.text) : recovered;
+  return withRecovered(yield* readRecoveredText(tx, pageId), rows.map(({ typed }) => typed).join(""));
+}
+
+/**
+ * What the reader shows of a draft whose page it cannot show. Unsent rows can carry copies of other people's text (Enter
+ * in the middle of their line), and a buffer holds the whole page: the draft shows as it was only when it is known to
+ * carry none (`ownDraftText`), otherwise its typing, as an end of access would leave it. `missing` as in `draftTyping`.
+ */
+export function* hiddenDraftText(tx: ReadTransaction, pageId: string): Task<DraftTyping> {
+  const own = yield* ownDraftText(tx, pageId);
+  if (own !== undefined) return { text: own, missing: false };
+  const { text, missing } = yield* endedTyping(tx, pageId, yield* editorTyping(tx, pageId));
+  return { text: text ?? "", missing };
 }
 
 /**

@@ -2,7 +2,9 @@ import { readableRows } from "../../downloads/store";
 import type { MobileCatalogWatermark } from "../../reuse/contracts";
 import { purgePageData, type ReadTransaction, type Task, type WriteTransaction } from "../../storage";
 import { storageTransaction } from "../../storage/transaction";
-import { readCatalogState } from "../../sync/catalog";
+import { readCatalogState, readFrames } from "../../sync/catalog";
+import { readOutbox } from "../../sync/outbox";
+import { pendingTrashedPages } from "../../sync/view";
 import {
   endDocumentAccess,
   endDraftAccess,
@@ -97,13 +99,30 @@ export function* draftOutOfView(tx: ReadTransaction, pageId: string): Task<boole
 }
 
 /**
- * The typing in the unsent editor rows of a page the reader cannot show (`outOfView`): what an end of access would leave
- * of the page (`endedAccessText`), its draft's typing included when it has both, each once. `server`: some of those
- * rows give back text the server lost, which Discard deletes too. Undefined for any other page, and when its rows typed
+ * The pages the app shows no more because this iPad's own request to trash them, or a page above them, waits for its
+ * answer, though the catalog still lists them. A database row shows through its database, so it goes with that. While
+ * access is being checked again, the app applies no such request (`readSidebarSnapshot`).
+ */
+export function* trashRequested(tx: ReadTransaction): Task<ReadonlySet<string>> {
+  if (!(yield* tx.all("SELECT 1 FROM sync_outbox WHERE json_extract(command, '$.type') = 'page.trash' LIMIT 1")).length) return new Set();
+  const catalog = yield* readCatalogState(tx);
+  return !catalog || catalog.reset ? new Set() : pendingTrashedPages(yield* readFrames(tx), yield* readOutbox(tx));
+}
+
+/**
+ * The typing in the unsent editor rows of a page the reader cannot show (`outOfView`), or that the app shows no more
+ * while this iPad's own request to trash it waits (`requested`, `trashRequested`): what an end of access would leave of
+ * the page (`endedAccessText`), its draft's typing included when it has both, each once. `server`: some of those rows
+ * give back text the server lost, which Discard deletes too. Undefined for any other page, and when its rows typed
  * nothing: an end of access would then offer nothing either.
  */
-export function* hiddenTyping(tx: ReadTransaction, pageId: string): Task<{ text: string; server: boolean } | undefined> {
-  if (!(yield* rowSources(tx)) || !(yield* unsentEditorRows(tx, pageId)) || !(yield* outOfView(tx, pageId))) return;
+export function* hiddenTyping(
+  tx: ReadTransaction,
+  pageId: string,
+  requested?: ReadonlySet<string>,
+): Task<{ text: string; server: boolean } | undefined> {
+  if (!(yield* rowSources(tx)) || !(yield* unsentEditorRows(tx, pageId))) return;
+  if (!(yield* outOfView(tx, pageId)) && !(requested ?? (yield* trashRequested(tx))).has(yield* rowDatabase(tx, pageId))) return;
   const text = yield* endedAccessText(tx, pageId);
   return text === undefined ? undefined : { text, server: (yield* serverStateRows(tx, pageId)).size > 0 };
 }
@@ -111,9 +130,9 @@ export function* hiddenTyping(tx: ReadTransaction, pageId: string): Task<{ text:
 /** The pages whose unsent editor rows hold typing the reader cannot show in place, for the sidebar's recovery list. */
 export function* hiddenTypingPages(tx: ReadTransaction): Task<string[]> {
   const pages: string[] = [];
-  for (const { page_id } of yield* tx.all<{ page_id: string }>("SELECT DISTINCT page_id FROM document_edits ORDER BY 1")) {
-    if ((yield* hiddenTyping(tx, page_id)) !== undefined) pages.push(page_id);
-  }
+  const edited = yield* tx.all<{ page_id: string }>("SELECT DISTINCT page_id FROM document_edits ORDER BY 1");
+  const requested = edited.length ? yield* trashRequested(tx) : undefined;
+  for (const { page_id } of edited) if ((yield* hiddenTyping(tx, page_id, requested)) !== undefined) pages.push(page_id);
   return pages;
 }
 

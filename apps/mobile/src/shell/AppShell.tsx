@@ -1957,7 +1957,8 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           ) : frame && hasDocumentBody(frame) ? (
             <DocumentReader key={`body:${frame.id}`} pageId={frame.id} pages={catalog.pages} otherwise={unavailable} />
           ) : !frame ? (
-            <LocalDocument key={target.id} pageId={target.id}>{unavailable}</LocalDocument>
+            // The recovery list can have a database row this iPad can still open: say nothing about access under its text.
+            <LocalDocument key={target.id} pageId={target.id}>{documentRecovery.has(target.id) ? null : unavailable}</LocalDocument>
           ) : unavailable}
         </>
       );

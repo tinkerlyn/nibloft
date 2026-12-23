@@ -7,12 +7,12 @@ import type { PageFrame } from "../../../src/sync/types";
 import { readSidebarSnapshot } from "../../../src/sync/view";
 import { page } from "../../downloads/fixtures";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { recordDraftText, recoveryUpdate } from "../../../src/document/edit/access";
+import { ownDraftText, recordDraftText, recoveryUpdate } from "../../../src/document/edit/access";
 import { outOfView } from "../../../src/document/edit/rows";
 import { acknowledgeDocumentUpdate, appendDocumentUpdate } from "../../../src/storage";
 import { author } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
-import { database, DB, draftRow, rowsDevice, SERVER } from "./row-fixture";
+import { database, DB, draftRow, requestTrash, rowsDevice, SERVER } from "./row-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -127,16 +127,125 @@ describe.each(hidden)("a draft on someone else's line, %s", (_name, open, hide) 
   // Known limit (README, "A draft out of view"): what each save recorded, joined, not the line as it was left. The line
   // stands on a paragraph the iPad no longer holds, so its place cannot be worked out from the draft's rows alone.
   it.each([
-    ["a word of it replaced", ["Call Anna at 5", "Call Anton tomorrow"], "Call Anna at 5"],
-    ["part of it deleted", ["Salary 4000", "Salary ", "Salary to discuss"], "Salary 4000to discuss"],
+    ["a word of it replaced", ["Call Anna at 5", "Call Anton tomorrow"], { text: "Call Anna at 5", missing: true }],
+    // All that was typed shows, and a part that was deleted again with it.
+    ["part of it deleted", ["Salary 4000", "Salary ", "Salary to discuss"], { text: "Salary 4000to discuss" }],
   ])("shows what was recorded of a line typed below theirs, which can be old or incomplete: %s", async (_change, lines, shown) => {
     const { d, draft } = await open("r1");
     const theirs = await draft.text();
     await draft.save(...lines.map((line) => `${theirs}\n${line}`));
     await hide(d, "r1");
-    expect(await draft.read()).toEqual({ text: shown, issue: "forbidden" });
+    expect(await draft.read()).toEqual({ ...shown, issue: "forbidden" });
   });
 });
+
+/**
+ * `missing`: something the person typed may not be in the text shown, which the reader then says (`LocalDocument`).
+ * Never when the text is known to hold it all, whoever else wrote on the page.
+ */
+describe("typing that may be missing from the text shown", () => {
+  const NOTE = "Call Anna at 5 about the contract";
+  /** Row `r1` as someone else left it, with letter `at` of their line deleted, and NOTE typed below it in `saves` saves. */
+  async function noted(saves: number, at?: number) {
+    const d = await rows();
+    if (at !== undefined) {
+      d.server.web("r1", removal(d.server.snapshot("r1").update, at));
+      await d.download(d.server.snapshot("r1").update, "r1");
+    }
+    const draft = await draftRow(d, "r1");
+    const theirs = await draft.text();
+    await draft.save(...Array.from({ length: saves }, (_, index) => `${theirs}\n${NOTE.slice(0, Math.ceil((NOTE.length * (index + 1)) / saves))}`));
+    return { d, draft, whole: `${theirs}\n${NOTE}` };
+  }
+  const build11 = (d: Rows) =>
+    d.replica.write((tx) => tx.run({ table: "document_draft_edits", key: "r1" }, "DELETE FROM document_draft_edits WHERE page_id = 'r1'"));
+
+  // Every row carries the deletions made before it, so the first may have been the one that deleted their letter to copy
+  // their line. The rows typed after it are placed on it, and are known to have deleted nothing.
+  it.each([
+    [1, 0, ""],
+    [1, 5, ""],
+    [2, 0, "out the contract"],
+    [2, 5, "out the contract"],
+    [4, 0, " at 5 about the contract"],
+    [4, 5, " at 5 about the contract"],
+    [NOTE.length, 0, "all Anna at 5 about the contract"],
+    [NOTE.length, 5, "all Anna at 5 about the contract"],
+  ])("a note typed on build 11 in %i saves, below a line whose letter %i was deleted: its start is missing, and it says so", async (saves, at, text) => {
+    const { d, draft, whole } = await noted(saves, at);
+    await build11(d);
+    await d.remove("r1");
+    expect(await draft.read()).toEqual({ text, issue: "forbidden", missing: true });
+    // Listed, also when nothing of it can be shown; whole once the row can be read again.
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    await d.upsert("r1");
+    await d.download(d.server.snapshot("r1").update, "r1");
+    expect(await draft.read()).toEqual({ text: whole, base: expect.anything(), issue: undefined });
+  });
+
+  it.each([1, 2, 4, NOTE.length].flatMap((saves) => [
+    [saves, "typed on build 11, nothing deleted before", undefined, true] as const,
+    [saves, "typed on this build, nothing deleted before", undefined, false] as const,
+    [saves, "typed on this build, a letter of theirs deleted before", 0, false] as const,
+    [saves, "typed on this build, a letter of theirs deleted before", 5, false] as const,
+  ]))("a note in %i saves, %s (%s): whole, and nothing is said to be missing", async (saves, _name, at, old) => {
+    const { d, draft } = await noted(saves, at);
+    if (old) await build11(d);
+    await d.remove("r1");
+    expect(await draft.read()).toEqual({ text: NOTE, issue: "forbidden" });
+  });
+
+  it("a save that moved a line may have typed some: says so with the text the saves before it recorded", async () => {
+    const { d, draft } = await noted(1);
+    const theirs = `alpha ${SERVER}r1 omega`;
+    await draft.save(`${NOTE}\n${theirs}`);
+    await d.remove("r1");
+    expect(await draft.read()).toEqual({ text: NOTE, issue: "forbidden", missing: true });
+  });
+
+  // Known limit (README, "A draft out of view"): the first save left the "a" their line began with, which is what deleting
+  // the rest of their line does, so nothing tells that the person typed it.
+  it("does not know of a letter typed over the same letter of theirs, nor say that it is missing", async () => {
+    const { d, draft } = await noted(0);
+    await draft.save("a", "ask Anna");
+    await d.remove("r1");
+    expect(await draft.read()).toEqual({ text: "sk Anna", issue: "forbidden" });
+  });
+
+  it("a refused draft: says so while this iPad's own request to trash its database waits, not while the row shows it whole", async () => {
+    const { d, draft, whole } = await noted(2, 5);
+    await build11(d);
+    await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'rejected' WHERE page_id = 'r1'"));
+    expect(await draft.read()).toEqual({ text: whole, base: expect.anything(), issue: "rejected" });
+    await requestTrash(d, DB);
+    expect(await draft.read()).toEqual({ text: "out the contract", base: expect.anything(), issue: "rejected", missing: true });
+  });
+
+  it.each([
+    ["a word of it replaced", ["Call Anna at 5", "Call Anton tomorrow"], { text: "Call Anna at 5", missing: true }],
+    ["all of it recorded", ["Call Anna", "Call Anna at 5"], { text: "Call Anna at 5" }],
+  ])("a refused draft whose page's body is to be downloaded again, which shows what was recorded: %s", async (_name, lines, shown) => {
+    const { d, draft } = await own("r1");
+    const theirs = await draft.text();
+    await draft.save(...lines.map((line) => `${theirs}\n${line}`));
+    await d.replica.write(function* (tx) {
+      yield* tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'rejected' WHERE page_id = 'r1'");
+      yield* tx.run({ table: "download_pages", key: "r1" }, "DELETE FROM download_pages WHERE page_id = 'r1'");
+    });
+    expect(await draft.read()).toEqual({ ...shown, issue: "rejected" });
+  });
+});
+
+/** The deletion of letter `at` of the page's first line, by a client of its own. */
+function removal(body: Uint8Array, at: number): Uint8Array {
+  const doc = new Doc();
+  applyUpdate(doc, body);
+  let update: Uint8Array | undefined;
+  doc.on("update", (value: Uint8Array) => (update = value));
+  ((doc.getXmlFragment("default").get(0) as XmlElement).get(0) as XmlText).delete(at, 1);
+  doc.destroy();
+  return update!;
+}
 
 /**
  * Rows that carry someone else's insertions themselves, rather than a copy made by editing: the draft of row `own`
@@ -198,20 +307,6 @@ it("comes back whole, and is sent once, when the row can be read again", async (
   expect(d.server.text("r1").split("Call Anton tomorrow")).toHaveLength(2);
 });
 
-/** Queues this iPad's request to trash page `id`, as the outbox holds it; the function returned has it refused. */
-async function requestTrash(d: Rows, id: string) {
-  const command = { id: `trash-${id}`, type: "page.trash", payload: { id }, base: {}, dependsOn: [] };
-  await d.replica.write((tx) =>
-    tx.run(
-      { table: "sync_outbox" },
-      "INSERT INTO sync_outbox(id, session, generation, command, effect, state, base_values, review_values) VALUES (?, ?, ?, ?, '{}', 'queued', '{}', '{}')",
-      [command.id, d.session(), d.generation(), JSON.stringify(command)],
-    ),
-  );
-  const receipt = JSON.stringify({ outcome: "refused", reason: "no_permission" });
-  return () => d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET receipt = ? WHERE id = ?", [receipt, command.id]));
-}
-
 describe("a page of the catalog's own whose draft has a plain-text buffer, which holds the whole text the person saw", () => {
   const theirs = `alpha ${SERVER}r1 omega`;
   const buffer = `${theirs}\nmine`;
@@ -240,7 +335,7 @@ describe("a page of the catalog's own whose draft has a plain-text buffer, which
     const { d, draft } = await buffered();
     await d.publish([database(), page("top")], { trash: ["r1"] });
     const before = await kept(d);
-    expect(await draft.read()).toEqual({ text: "mine", issue: "forbidden" });
+    expect(await draft.read()).toEqual({ text: "mine", issue: "forbidden", missing: true });
     expect(await d.sidebarRecovery()).toEqual(["r1"]);
     expect(await kept(d)).toEqual(before);
     await d.publish([database(), page("top"), { ...page("r1"), parentId: "top" }]);
@@ -270,7 +365,7 @@ describe("a page of the catalog's own whose draft has a plain-text buffer, which
     await d.replica.write((tx) => tx.run({ table: "download_pages", key: "r1" }, "DELETE FROM download_pages WHERE page_id = 'r1'"));
     expect(await draft.read()).toEqual({ text: buffer, issue: "rich" });
     await requestTrash(d, "r1");
-    expect(await draft.read()).toEqual({ text: "mine", issue: "rich" });
+    expect(await draft.read()).toEqual({ text: "mine", issue: "rich", missing: true });
   });
 
   it("shows it whole while another page's request waits, and while the app applies none as access is checked again", async () => {
@@ -336,6 +431,18 @@ it.each([
   expect((await readSidebarSnapshot(d.replica)).tree.documentRecovery).toBeUndefined();
 });
 
+// A listed page whose body cannot be read for now is in view, so the rule does not cover it; `main` shows the same. It
+// needs a rule for pages in view, to settle before the editor is switched on (README, Not yet supported).
+it.fails("FAULT: shows none of someone else's line in a refused draft of a page that is locked", async () => {
+  const { d, draft } = await own("r1");
+  await draft.save(`alpha \n${SERVER}r1 omega and mine`);
+  await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'locked' WHERE page_id = 'r1'"));
+  await d.publish([database(), page("top"), { ...page("r1"), parentId: "top", locked: true } as PageFrame]);
+  const read = await draft.read();
+  if (read?.issue !== "locked" || !read.text.includes("and mine")) return;
+  expect(read.text).not.toContain(SERVER);
+});
+
 it("a draft of a row that can still be read shows as before, someone else's line included: locked", async () => {
   const d = await rows();
   const draft = await draftRow(d, "r1");
@@ -373,7 +480,9 @@ it("once this iPad deletes the row for good, offers what the saves recorded, as 
 /**
  * Someone else types only Greek capitals, the person only Latin letters: whatever the person did to the other's lines,
  * a row out of view shows no Greek letter. No step cuts text in one save and puts it back in another, which counts as
- * typing it. A longer walk: set NIBLOFT_HIDDEN_DRAFT_SEEDS.
+ * typing it. And unless the reader says that typing may be missing, every Latin letter an unsent save added shows, or
+ * the draft shows as it was left. A third of the walks were typed on build 11, which recorded nothing. A longer walk:
+ * set NIBLOFT_HIDDEN_DRAFT_SEEDS.
  */
 const seeds = Number(process.env.NIBLOFT_HIDDEN_DRAFT_SEEDS ?? 20);
 it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody else's letters after a random history (seed %i)", async (seed) => {
@@ -387,6 +496,7 @@ it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody el
   const pick = (n: number) => (next() * n) | 0;
   const letters = (first: number, count: number, length: number) => Array.from({ length }, () => String.fromCharCode(first + pick(count))).join("");
   const latin = (length: number) => letters(97, 26, length);
+  let typed: string[] = [];
   const [, open, hide] = hidden[seed % hidden.length]!;
   const { d, draft } = await open("own");
   const web = async () => {
@@ -412,7 +522,10 @@ it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody el
   for (let step = 0; step < 4 + pick(8); step++) {
     const kind = pick(9);
     if (kind === 0) await web();
-    else if (kind === 1) await d.flush();
+    else if (kind === 1) {
+      await d.flush();
+      if (!(await d.replica.read("SELECT 1 FROM document_updates WHERE page_id = 'own' AND origin = 'local' AND acknowledged = 0")).length) typed = [];
+    }
     if (kind < 2) continue;
     const read = await draft.read();
     if (!read || read.issue || read.awaitingBody) continue;
@@ -431,9 +544,25 @@ it.each(Array.from({ length: seeds }, (_, index) => index + 1))("shows nobody el
       : `${text}${text ? "\n" : ""}${latin(3 + pick(6))}`;
     if (value === text) continue;
     await d.drafts.save("own", value, read.base);
+    // A letter typed over the same letter changes nothing, so what counts as typed is what the text gained.
+    const had = [...text];
+    for (const letter of value.replace(/[^a-z]/g, "")) {
+      const same = had.indexOf(letter);
+      if (same < 0) typed.push(letter);
+      else had.splice(same, 1);
+    }
     steps.push(`${JSON.stringify(text)} > ${JSON.stringify(value)}`);
   }
+  if (seed % 3 === 0) await d.replica.write((tx) => tx.run({ table: "document_draft_edits", key: "own" }, "DELETE FROM document_draft_edits WHERE page_id = 'own'"));
   await hide(d, "own");
   expect(await d.replica.readSnapshot((tx) => outOfView(tx, "own"))).toBe(true);
-  expect((await draft.text()) ?? "", steps.join("\n")).not.toMatch(/[\u0391-\u03A9]/);
+  const { text = "", missing } = (await draft.read()) ?? {};
+  expect(text, steps.join("\n")).not.toMatch(/[\u0391-\u03A9]/);
+  if (missing || (await d.replica.readSnapshot((tx) => ownDraftText(tx, "own"))) !== undefined) return;
+  const left = [...text];
+  for (const letter of typed) {
+    const at = left.indexOf(letter);
+    expect(at, `${letter} of ${typed.join("")} is not in ${JSON.stringify(text)}\n${steps.join("\n")}`).toBeGreaterThanOrEqual(0);
+    left.splice(at, 1);
+  }
 }, 20_000);

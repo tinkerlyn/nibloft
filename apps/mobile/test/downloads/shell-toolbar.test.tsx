@@ -5,18 +5,22 @@ import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-tem
 import type { ShellEvent } from "../../modules/shell";
 import { observeProfile } from "../../src/account/profile/current";
 import { accountKey, type ServerProfile } from "../../src/connection/types";
+import { DatabaseReplica } from "../../src/database/model/replica";
 import { DocumentDrafts } from "../../src/document/drafts";
+import { endDraftAccess, recordDraftText, recoveryUpdate } from "../../src/document/edit/access";
 import { appendDocumentEdit } from "../../src/document/edit/journal";
 import type { DownloadQueue } from "../../src/downloads/queue";
 import type { GalleryStatus } from "../../src/gallery/creation";
 import { tIn } from "../../src/reuse/i18n";
 import { AppShell } from "../../src/shell/AppShell";
 import type { Translate } from "../../src/sidebar/model";
-import type { Replica } from "../../src/storage";
+import { appendDocumentUpdate, type Replica } from "../../src/storage";
 import type { PageFrame } from "../../src/sync/types";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import { readSidebarSnapshot } from "../../src/sync/view";
 import { makeWindow, openBeside, openTab } from "../../src/tabs/model";
+import { fakeProjection, selection } from "../database/fixture";
+import { DB, rowFrames, schema } from "../document/edit/row-fixture";
 import { catalog, fixture, identity, generation, now, page, space } from "./fixtures";
 import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
 
@@ -330,6 +334,44 @@ it("lists the typing of a held row once under what was not sent, opens it, and l
   expect(drawn("field")).toEqual([]);
   expect((await readSidebarSnapshot(f.replica)).tree.documentRecovery).toBeUndefined();
   expect(JSON.stringify(props())).not.toContain(t("offline.failed", { count: 1 }));
+});
+
+it.each(["the recovery list", "its database"])("shows recovered text of a row this iPad can open, from %s, without saying that access is lost", async (from) => {
+  const { f, account, event } = await mount([space("a"), member, { ...page(DB, "a"), kind: "database" } as PageFrame]);
+  native.identity = account.identity;
+  native.drafts = new DocumentDrafts(f.replica, () => true, () => "retry");
+  native.drawn = new Map();
+  const drawn = (kind: "text" | "field" | "button") => [...native.drawn!.values()].filter((entry) => entry.kind === kind);
+  const projection = fakeProjection([schema, ...rowFrames(["r1"])]);
+  projection.generation(generation);
+  const model = new DatabaseReplica(f.replica, { ...projection.transport, session: async () => "session" });
+  await act(async () => {
+    await model.follow(selection);
+    expect(await model.refresh(selection)).toBe("current");
+    // The row's draft could not be placed after signing in again: its typing became recovered text.
+    await f.replica.write(function* (tx) {
+      yield* tx.run(
+        { table: "document_drafts", key: "r1" },
+        "INSERT INTO document_drafts(page_id, create_id, session, generation, database_id) VALUES ('r1', 'create-r1', 'session', ?, ?)",
+        [generation, DB],
+      );
+      yield* appendDocumentUpdate(tx, { pageId: "r1", operationId: "op", bytes: recoveryUpdate("typed here"), origin: "local" });
+      yield* recordDraftText(tx, "r1", "op", "typed here");
+      yield* endDraftAccess(tx, "r1", "dependencies");
+    });
+    // The catalog's own refresh, which the sidebar follows.
+    await f.replica.write((tx) => tx.run({ table: "sync_catalog", key: "seq" }, "UPDATE sync_catalog SET session = session"));
+  });
+  const nav = makeWindow();
+  const target = from === "its database" ? { type: "page" as const, id: "r1", databaseId: DB } : { type: "destination" as const, id: "status" };
+  const navigation = { ...nav, main: openTab(nav.main, target) };
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  if (from === "the recovery list") await act(async () => drawn("button").find(({ text }) => text === t("documentReader.recoverDraft"))!.press!());
+  expect(drawn("field").map(({ text }) => text)).toEqual(["typed here"]);
+  const texts = drawn("text").map(({ text }) => text);
+  expect(texts).toContain(`${t("documentReader.draft.dependencies")} ${t("mobileDocumentEditor.recoveredNote")}`);
+  expect(texts).not.toContain(t("mobileSidebar.accessLost"));
+  expect(texts).not.toContain(t("documentReader.draft.gone"));
 });
 
 it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {

@@ -11,7 +11,7 @@ import { selection } from "../../database/fixture";
 import { identity, page } from "../../downloads/fixtures";
 import { author, device, type Device } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
-import { database, DB, rowsDevice, SERVER } from "./row-fixture";
+import { database, DB, requestTrash, rowsDevice, SERVER } from "./row-fixture";
 import { TYPED, unsentRow, type UnsentRow } from "./row-hold-fixture";
 
 vi.mock("expo-crypto", () => ({
@@ -24,7 +24,8 @@ vi.mock("expo-crypto", () => ({
 /**
  * Unsent editor typing the reader cannot show in its page (`outOfView`), beyond the held rows of
  * `row-hold-typing.test.ts`: a page of the catalog's own in the trash, and a database row that cannot be read for now
- * and is not held. It is listed once, read as the characters typed, ends as a held row's does, and Discard is final.
+ * and is not held, or that the app hides while this iPad's own request to trash its database waits. It is listed once,
+ * read as the characters typed, ends as a held row's does, and Discard is final.
  */
 
 const OFFER = { text: TYPED, issue: "forbidden" };
@@ -197,6 +198,71 @@ describe("a database row that cannot be read for now and is not held, with unsen
     await d.upsert("r1");
     stop();
     expect(told).toBe(0);
+  });
+});
+
+describe("a database row with unsent editor typing while this iPad's own request to trash its database waits", () => {
+  const under = (): PageFrame[] => [page("top"), { ...database(), parentId: "top", tree: { ...database().tree!, parentId: "top" } }];
+
+  it.each([
+    ["its database", DB, () => [database()]],
+    ["the page above its database", "top", under],
+    ["its database, the row a favourite the catalog lists itself", DB, () => [database(), { ...page("r1"), kind: "row", parentId: DB, tree: null } as PageFrame]],
+  ])("trashing %s: is listed once and read as the characters typed, until the request is refused; then it is sent once", async (_name, target, frames) => {
+    const d = await unsentRow("editor");
+    await d.publish(frames());
+    const engine = open(d);
+    expect(await d.sidebarRecovery()).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    let refused = async () => {};
+    expect(await listedAfter(engine, async () => void (refused = (await requestTrash(d, target)) as never))).toEqual(["r1"]);
+    expect(await d.drafts.read("r1")).toEqual(OFFER);
+    expect(await listedAfter(engine, () => refused())).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    await d.flush();
+    await d.flush();
+    expect(d.server.text("r1").split(TYPED)).toHaveLength(2);
+  });
+
+  it("is still sent meanwhile, once, as the server still takes it, and leaves the list", async () => {
+    const d = await unsentRow("editor");
+    await requestTrash(d, DB);
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    await d.flush();
+    await d.flush();
+    expect(d.server.text("r1").split(TYPED)).toHaveLength(2);
+    expect(await d.sidebarRecovery()).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+  });
+
+  it("stays listed once when the database goes to the trash", async () => {
+    const d = await unsentRow("editor");
+    await requestTrash(d, DB);
+    await d.publish([], { trash: [DB] });
+    expect(await d.sidebarRecovery()).toEqual(["r1"]);
+    expect(await d.drafts.read("r1")).toEqual(OFFER);
+  });
+
+  it("is gone for good after Discard, which tells the sidebar", async () => {
+    const d = await unsentRow("editor");
+    const engine = open(d);
+    await requestTrash(d, DB);
+    expect(await listedAfter(engine, () => d.drafts.discard("r1"))).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
+    expect(await scanFiles(d.replica, d.root, [TYPED])).toEqual([]);
+    await d.flush();
+    expect(d.requests).toEqual([]);
+  });
+
+  it.each([
+    ["another page", "top", () => [page("top"), database()]],
+    ["the row alone, which its database still shows", "r1", () => [database()]],
+  ])("a request to trash %s changes nothing: the typing stays the editor's", async (_name, target, frames) => {
+    const d = await unsentRow("editor");
+    await d.publish(frames());
+    await requestTrash(d, target);
+    expect(await d.sidebarRecovery()).toEqual([]);
+    expect(await d.drafts.read("r1")).toBeUndefined();
   });
 });
 

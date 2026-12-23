@@ -176,6 +176,70 @@ it.each(LOCALES)("says before Discard that text the server lost goes with the ty
   }
 });
 
+/** Words of the sentence that says typed text may be missing, and of what Discard's question then adds. */
+const MISSING = {
+  en: ["you typed may be missing", "anything you typed that isn’t shown"],
+  de: ["getippten Textes fehlt hier möglicherweise", "getippter Text entfernt, der hier nicht angezeigt wird"],
+  es: ["falte parte de lo que escribiste", "lo que escribiste y no se muestra"],
+  fr: ["vous avez saisi est peut-être absente", "vous avez saisi et qui n’est pas affiché"],
+  it: ["mancare una parte di ciò che hai digitato", "ciò che hai digitato e che qui non è mostrato"],
+} as const;
+
+it.each(LOCALES)("says with the message, and in Discard's question, that typed text may be missing, only when it may (%s)", async (locale) => {
+  h.t = (key) => tIn(locale, key as Parameters<typeof tIn>[1]);
+  const [sentence, deleted, lost] = (["documentReader.typedTextMissing", "documentReader.confirmDiscardMissing", "mobileDocumentEditor.confirmDiscardServer"] as const).map((key) =>
+    tIn(locale, key),
+  );
+  expect(sentence).toContain(MISSING[locale][0]);
+  expect(deleted).toContain(MISSING[locale][1]);
+  const question = h.t("documentReader.confirmDiscard");
+  h.store.retain.mockReturnValue(async () => undefined);
+  const cases = [
+    ...(["forbidden", "generation", "rejected", "dependencies", "rich"] as const).flatMap((issue) => [{ issue }, { issue, missing: true as const }]),
+    { issue: "forbidden", missing: true, server: true } as const,
+  ];
+  for (const [index, read] of cases.entries()) {
+    const { issue, missing = false, server = false } = read as { issue: string; missing?: boolean; server?: boolean };
+    h.store.read.mockResolvedValue({ text: "about the contract", ...read });
+    await act(async () => root.render(show(`page-${index}`)));
+    // One text is one VoiceOver element: the reason, then the sentence.
+    const reason = h.t(`documentReader.draft.${issue}`);
+    expect([...h.labels].filter((label) => label.includes(reason) || label.includes(sentence!))).toEqual([missing ? `${reason} ${sentence}` : reason]);
+    await act(async () => h.buttons.get(h.t!("documentReader.discardDraft"))?.());
+    expect(h.alert.mock.lastCall?.[1]).toBe([question, missing && deleted, server && lost].filter(Boolean).join(" "));
+  }
+});
+
+it.each([
+  ["forbidden", ["mobileDiscussion.retry", "documentReader.discardDraft"]],
+  // A buffer has nothing to retry: the page itself is there, and formatted.
+  ["rich", ["documentReader.discardDraft"]],
+])("says so when none of the typing can be shown, with Discard and nothing to copy (%s)", async (issue, buttons) => {
+  h.store.read.mockResolvedValue({ text: "", issue, missing: true });
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.discard.mockResolvedValue(undefined);
+  await act(async () => root.render(show()));
+  expect(h.labels.has(`documentReader.draft.${issue} documentReader.typedTextMissing`)).toBe(true);
+  expect([...h.buttons.keys()]).toEqual(buttons);
+  await act(async () => h.buttons.get("documentReader.discardDraft")?.());
+  expect(h.alert.mock.lastCall?.[1]).toBe("documentReader.confirmDiscard documentReader.confirmDiscardMissing");
+  await act(async () => h.alert.mock.lastCall?.[2].find(({ style }: { style: string }) => style === "destructive").onPress());
+  expect(h.store.discard).toHaveBeenCalledWith("page");
+});
+
+it("says nothing is missing from a field that still holds all that was typed when its page goes out of view", async () => {
+  h.store.read.mockResolvedValue({ text: "One", base: Uint8Array.of(1) });
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.save.mockRejectedValue(new Error("forbidden"));
+  await act(async () => root.render(show()));
+  h.store.read.mockResolvedValue({ text: "", issue: "forbidden", missing: true });
+  await act(async () => h.input?.onChangeText("One and more"));
+  expect(h.input).toMatchObject({ value: "One and more", editable: false });
+  expect(h.labels.has("documentReader.draft.forbidden")).toBe(true);
+  await act(async () => h.buttons.get("documentReader.discardDraft")?.());
+  expect(h.alert.mock.lastCall?.[1]).toBe("documentReader.confirmDiscard");
+});
+
 /** What the message above text whose place is gone says besides why: the other changes in those edits weren't kept. */
 const LEFT_OUT = {
   en: ["characters you typed", "deleted text", "formatting", "weren’t kept"],

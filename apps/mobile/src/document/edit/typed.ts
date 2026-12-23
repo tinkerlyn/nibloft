@@ -150,6 +150,11 @@ export function ownRowTexts(rows: readonly Uint8Array[]): string[] {
   return shapes.map((row) => (row?.clients.length === 1 && trusted(row) ? row.text : ""));
 }
 
+/** Whether a row inserted text it kept, whoever wrote it first. A row that cannot be read may have. */
+export function insertsText(row: Uint8Array): boolean {
+  return shape(row)?.text !== "";
+}
+
 /**
  * Whether each of a page's own rows is known to hold nobody else's text, by the rule of `ownRowTexts`. A row that only
  * deletes inserts nothing, so it holds none.

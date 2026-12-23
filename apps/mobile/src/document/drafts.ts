@@ -4,10 +4,9 @@ import { readableDocument, readableRows } from "../downloads/store";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { appendDocumentUpdate, oweLogScrub, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
 import { guardCommit, storageTransaction } from "../storage/transaction";
-import { readCatalogState, readFrames } from "../sync/catalog";
-import { readOutbox, recoveryLocked } from "../sync/outbox";
+import { readCatalogState } from "../sync/catalog";
+import { recoveryLocked } from "../sync/outbox";
 import type { CommandContext } from "../sync/types";
-import { pendingTrashedPages } from "../sync/view";
 import { draftParagraphs, draftText, editDraft } from "./draftText";
 import { discardDocumentEdits, DocumentJournal, readHeadBlock, readPendingRows, setHeadBlock, type Block } from "./edit/journal";
 import {
@@ -15,17 +14,17 @@ import {
   appendDraftText,
   deleteDraftText,
   draftTexts,
-  endedAccessText,
+  draftTyping,
   endedDraftText,
   forgetAccessEnded,
-  ownDraftText,
+  hiddenDraftText,
   RECOVERED_TEXT,
   readRecoveredText,
   readTrashHolds,
   recordDraftText,
   shownBuffer,
 } from "./edit/access";
-import { draftOutOfView, hiddenTyping, outOfView, relistTyping } from "./edit/rows";
+import { draftOutOfView, hiddenTyping, outOfView, relistTyping, trashRequested } from "./edit/rows";
 import { addedText } from "./edit/typed";
 import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
@@ -51,6 +50,11 @@ type DraftRead = {
   issue?: Refusal | "rich" | "upgrade" | "ended";
   /** Text recovered from editor rows, offered with Copy and Discard only: nothing is left to retry. */
   recovered?: true;
+  /**
+   * Something the person typed and that was not sent may not be in `text` (`draftTyping`): the reader says so, and that
+   * Discard deletes it too.
+   */
+  missing?: true;
   /** Unsent rows that give back text the server lost are among those Discard deletes, which its confirmation then says. */
   server?: true;
   /**
@@ -219,35 +223,17 @@ function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {
   return (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [id])).length > 0;
 }
 
-/**
- * Whether the app shows the draft's page no more because this iPad's own request to trash it, or a page above it, waits
- * for its answer, though the catalog still lists the page. A database row shows through its database, so it goes with
- * that. While access is being checked again, the app applies no such request (`readSidebarSnapshot`).
- */
-function* trashing(tx: ReadTransaction, id: string, draft: Draft, catalog: { reset: string | null }): Task<boolean> {
-  if (catalog.reset || !(yield* tx.all("SELECT 1 FROM sync_outbox WHERE json_extract(command, '$.type') = 'page.trash' LIMIT 1")).length) return false;
-  return pendingTrashedPages(yield* readFrames(tx), yield* readOutbox(tx)).has(draft.database_id ?? id);
-}
-
-/**
- * The text of a draft whose page the iPad would not show. Unsent rows can carry copies of other people's text (Enter in
- * the middle of their line), and a buffer holds the whole page: the draft shows as it was only when it is known to
- * carry none, otherwise its typing, as an end of access would leave it.
- */
-function* ownText(tx: ReadTransaction, id: string): Task<string> {
-  return (yield* ownDraftText(tx, id)) ?? (yield* endedAccessText(tx, id)) ?? "";
-}
-
 function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire: boolean) {
   const current = yield* context(tx, id);
   if (!current || current.draft.retired) return (yield* hiddenEdits(tx, id)) ?? (yield* recovered(tx, id));
   const { draft, catalog } = current;
-  const hidden = (yield* draftOutOfView(tx, id)) || (yield* trashing(tx, id, draft, catalog));
+  const hidden = (yield* draftOutOfView(tx, id)) || (yield* trashRequested(tx)).has(draft.database_id ?? id);
   // Out of view with editor rows as well as its draft, the page shows the typing of both, and no editable text.
   const edits = yield* hiddenEdits(tx, id);
   const access = edits ? undefined : yield* draftAccess(tx, id);
   // A buffer holds other people's text: out of reach or out of view, it shows only the typing.
   const buffer = yield* shownBuffer(tx, id, draft.recovery_text, hidden);
+  const lacking = (missing: boolean) => (missing ? { missing: true as const } : {});
   const clock = draft.refusal === "clock";
   const refusal = draft.blocked && !clock ? shown(draft.refusal ?? "forbidden") : undefined;
   // Without access the rows cannot be sent, so a clock wait reads as the access state, with Copy and Discard.
@@ -261,10 +247,11 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     }
     const text = yield* recoverText(tx, id, draft.create_id);
     if (text === undefined && draft.recovery_text === null) return;
-    const own = hidden || edits ? yield* ownText(tx, id) : undefined;
+    const own = hidden || edits ? yield* hiddenDraftText(tx, id) : undefined;
     return {
-      text: own ?? buffer ?? text ?? "",
+      text: own?.text ?? buffer ?? text ?? "",
       issue: draft.generation !== catalog.watermark.incarnation ? "generation" : refusal ?? "forbidden",
+      ...lacking(own?.missing ?? buffer !== draft.recovery_text),
       ...(edits?.server && { server: true as const }),
     } satisfies DraftRead;
   }
@@ -277,21 +264,20 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
       // the person typed to copy; otherwise the body is either still to come (the reader shows the page loading), or
       // there and the rows still cannot apply on it: what they build on is no longer on the server, and the sender
       // refuses them as `dependencies`.
-      const typed = buffer ?? (yield* endedDraftText(tx, id)) ?? "";
-      if (refusal) return { text: typed, issue: refusal } satisfies DraftRead;
-      if (buffer !== null) return { text: buffer, issue: "rich" } satisfies DraftRead;
-      if (version === undefined) return { text: "", awaitingBody: true } satisfies DraftRead;
-      return { text: typed, issue: "dependencies" } satisfies DraftRead;
+      if (!refusal && buffer === null && version === undefined) return { text: "", awaitingBody: true } satisfies DraftRead;
+      const typed = buffer === null ? yield* draftTyping(tx, id) : { text: buffer, missing: buffer !== draft.recovery_text };
+      return { text: typed.text, issue: refusal ?? (buffer === null ? "dependencies" : "rich"), ...lacking(typed.missing) } satisfies DraftRead;
     }
     const paragraphs = draftParagraphs(doc);
     const issue = refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined);
     // Never in a field that can be edited: a save would take the text left out for deleted. The app has none open for
     // such a page, whose draft the recovery list has only for a reason that ends editing.
-    const own = issue && issue !== "upgrade" && issue !== "clock" && hidden ? yield* ownText(tx, id) : undefined;
+    const own = issue && issue !== "upgrade" && issue !== "clock" && hidden ? yield* hiddenDraftText(tx, id) : undefined;
     return {
-      text: own ?? buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
+      text: own?.text ?? buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
       base: paragraphs && encodeStateAsUpdate(doc),
       issue,
+      ...lacking(own?.missing ?? buffer !== draft.recovery_text),
     } satisfies DraftRead;
   } finally {
     doc.destroy();
