@@ -266,7 +266,8 @@ function ipad(
             const snapshot = server.snapshotAt(pageId, wireGeneration, stateVector);
             if (failure === "lose") throw new ConnectionError("timeout", { delivery: "unknown" });
             reads.push({ kind: stateVector ? "moves" : "sender", pageId, order: Number(server.sequence(pageId)) });
-            return snapshot;
+            // As `documentUpdateWire` answers it: without the page's sequence and revision.
+            return { update: snapshot.update, stateVector: snapshot.stateVector };
           };
           return guard ? guard(start) : start();
         },
