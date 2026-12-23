@@ -258,7 +258,7 @@ to retained XML nodes even when some of their original characters move.
 
 | Intent and fixture | Original items deleted or recreated by the model | Web comparison |
 | --- | --- | --- |
-| `replaceText` within a run, `toggleMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. |
+| `replaceText` within a run, `toggleMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. In text that repeats, `replaceText` on the web can delete other, equal characters ([below](#which-of-two-equal-characters-a-deletion-takes)). |
 | `replaceText` on a range in clean prose with inline atoms | Reconciles mapped atoms and matches remaining children by content and type. For example, deleting the first of two same-name atoms can keep its XML node and rewrite its attributes. Retained text shares the common prefix and suffix chosen by the web's text diff. | Same original Yjs item deletion set and peer-edit survival in the differential fixtures. |
 | `replaceText` removing a hard break between text runs | Deletes the break and recreates the following run in the preceding run. | Same. |
 | `insertBlock` or `insertListItem` before an existing neighbor | Keeps all original items. | Same. |
@@ -289,6 +289,36 @@ to retained XML nodes even when some of their original characters move.
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `deleteBlock` clearing the only required paragraph in the document | Keeps the paragraph and its sole text type. Deletes the paragraph's existing characters. | Same. |
+
+### Which of two equal characters a deletion takes
+
+`replaceText` deletes exactly the range it names and writes the new text there. The web editor does not pass its range
+on: y-tiptap compares the paragraph's old text with its new text, keeps what they share at the start and then at the
+end, and deletes what is left of the old. Where the text around the range repeats, that can be a different run of the
+same length. Deleting `cß` from `cßc😀c` leaves `c😀c` on both sides, but the model deleted the first two characters,
+while the web kept the first `c` and deleted `ßc`. The web also keeps what a replacement shares with the text it
+replaces: for `cß` replaced by `cQ` it keeps the `c`, where the model writes a new one.
+
+This is a known difference, and the model does not imitate the web's choice.
+
+- **What cannot differ:** the edit's own result. Its text and formatting are the same on both sides.
+- **What can differ:** what someone else does to one of these characters at the same time, because Yjs ties it to the
+  character and not to its place. No text they typed is lost on either side.
+  - Their mark goes with the character. A link they put on `cß` is gone with the model and stays on the remaining `c`
+    on the web. A link they put on the `c` after the range stays with the model and is gone on the web.
+  - Text they type inside the range ends before the remaining `c` with the model and after it on the web.
+  - If they delete one of the two `c`, the model's result is both people's deletions. On the web it can be one `c`
+    more or one fewer than that.
+  - A comment on the first `c` loses its passage with the model and keeps it on the web.
+
+Who typed which character is outside this rule. It holds for a paragraph without inline atoms. In a clean one with
+inline atoms, a range uses the web's reconciliation, text diff included, so the model takes the characters the web
+takes.
+
+The web tests hold both halves. `documentModelAtomParity/joinReplaceFuzz.test.ts` checks that the model deletes the
+range each request names. It accepts a peer's mark that only the web keeps when the two ranges, computed from what each
+side deleted, differ as above and the mark covered nothing but characters the request names; every other loss fails.
+`ambiguousDelete.test.ts` beside it pins the examples and what is not accepted.
 
 ### Known limitations
 

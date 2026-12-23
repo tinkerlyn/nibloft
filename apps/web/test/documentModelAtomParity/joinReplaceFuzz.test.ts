@@ -33,6 +33,7 @@ import {
   textblockStart,
   type R,
 } from "./gen";
+import { ambiguousDelete, removedIds, requestedIds, unexplained, type TextRequest } from "./ambiguousDelete";
 
 vi.hoisted(() => {
   vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } });
@@ -43,6 +44,8 @@ const SEEDS = Number(process.env.JSEEDS ?? 60);
 const START = Number(process.env.JSTART ?? 1);
 const OUT = process.env.OUT;
 type Failure = { seed: number; op: string; shape: string; kind: string; detail: unknown };
+/** A peer's mark that only the web keeps, on a character the request names (see ambiguousDelete.ts). */
+type Known = { seed: number; op: string; order: string; edit: string };
 
 function compare(
   failures: Failure[],
@@ -54,6 +57,8 @@ function compare(
   r: R,
   exactItems = false,
   trailingParagraph = false,
+  request?: TextRequest,
+  known: Known[] = [],
 ) {
   const base = serialized(docNode, 19);
   const original = originalNodes(base);
@@ -84,6 +89,13 @@ function compare(
       const webClocks = deletedItemClocks(base, w);
       if (canon(nativeClocks) !== canon(webClocks)) fail("deleted-items", { nativeClocks, webClocks });
     }
+    // Without inline atoms the model deletes exactly the range the request names, whatever the web's text diff takes.
+    if (request && !exactItems) {
+      const named = requestedIds(base, request);
+      const removed = removedIds(base, n);
+      if (canon(named) !== canon(removed)) fail("range", { named, removed });
+    }
+    const ambiguous = request ? ambiguousDelete(base, n, w, request) : null;
     const variants: { markers: string[]; what: string; peer: ReturnType<typeof clone> }[] = [];
     {
       const peer = clone(base, 30);
@@ -100,7 +112,9 @@ function compare(
       const sn = surviving(base, n, v.peer, v.markers);
       const sw = surviving(base, w, v.peer, v.markers);
       for (const order of ["forward", "reverse"] as const) {
-        const lost = sw[order].filter((m) => !sn[order].includes(m));
+        const onlyWeb = sw[order].filter((m) => !sn[order].includes(m));
+        const lost = unexplained(onlyWeb, ambiguous, v.peer);
+        if (lost.length < onlyWeb.length) known.push({ seed: meta.seed, op: meta.op, order, edit: v.what });
         const extra = exactItems ? sn[order].filter((m) => !sw[order].includes(m)) : [];
         if (lost.length || extra.length) fail("concurrent", { order, edit: v.what, lost, extra, native: sn[order], web: sw[order] });
       }
@@ -182,10 +196,11 @@ test(`blockquote command fuzz (${SEEDS} seeds from ${START})`, () => {
   expect(failures.slice(0, 5)).toEqual([]);
 }, 3_600_000);
 
-test(`join / backspace / replaceText fuzz (${SEEDS} seeds from ${START})`, () => {
+function fuzzJoinReplace(start: number, seeds: number) {
   const failures: Failure[] = [];
+  const known: Known[] = [];
   const stats = { joins: 0, backspaces: 0, listBackspaces: 0, replaces: 0, refused: 0 };
-  for (let seed = START; seed < START + SEEDS; seed++) {
+  for (let seed = start; seed < start + seeds; seed++) {
     const r = rng(seed * 2654435761 + 99);
     const a = inline(r);
     const b = inline(r);
@@ -291,13 +306,32 @@ test(`join / backspace / replaceText fuzz (${SEEDS} seeds from ${START})`, () =>
         },
         r,
         hasAtom && from < to,
+        false,
+        { block: first, from, to, text: insert },
+        known,
       );
       if (outcome === "refused") stats.refused++;
     }
   }
+  return { failures, known, stats };
+}
+
+test('seed 61250: deleting "cß" of "cßc😀c" while a peer links it takes the selected characters, the web\'s diff their neighbour', () => {
+  const { failures, known } = fuzzJoinReplace(61250, 1);
+  expect(failures).toEqual([]);
+  const op = 'replaceText [0,2) ""';
+  const edit = "link-format child 0 [0,2)";
+  expect(known).toEqual([
+    { seed: 61250, op, order: "forward", edit },
+    { seed: 61250, op, order: "reverse", edit },
+  ]);
+});
+
+test(`join / backspace / replaceText fuzz (${SEEDS} seeds from ${START})`, () => {
+  const { failures, known, stats } = fuzzJoinReplace(START, SEEDS);
   const byKind: Record<string, number> = {};
   for (const f of failures) byKind[`${f.op.split(" ")[0]}:${f.kind}`] = (byKind[`${f.op.split(" ")[0]}:${f.kind}`] ?? 0) + 1;
-  process.stderr.write(`\nJOINREPLACE ${JSON.stringify({ ...stats, failures: failures.length, byKind })}\n`);
-  if (OUT) writeFileSync(OUT, JSON.stringify({ stats, failures }, null, 1));
+  process.stderr.write(`\nJOINREPLACE ${JSON.stringify({ ...stats, known: known.length, failures: failures.length, byKind })}\n`);
+  if (OUT) writeFileSync(OUT, JSON.stringify({ stats, known, failures }, null, 1));
   expect(failures.slice(0, 5)).toEqual([]);
 }, 3_600_000);

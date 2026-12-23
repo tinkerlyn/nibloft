@@ -3146,8 +3146,9 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
 ## Known differences from the web
 
 - Deleting a selection removes exactly the selected characters. The web writes the change through a text diff, which
-  can keep an equal character from the selection and delete its neighbour instead. Both converge to the same text;
-  only a peer's concurrent formatting can end on a different character.
+  can keep an equal character from the selection and delete its neighbour instead. The text left is the same; only what
+  someone else does to one of those characters at the same time can end differently (the rule and its limits:
+  [Which of two equal characters a deletion takes](../../../../../packages/document-model/README.md#which-of-two-equal-characters-a-deletion-takes)).
 - Forward delete at the end of a block joins only with a following text block in the same parent.
 - Lines pasted into a list item become separate items.
 - What the server lost and the session sends again (see Server loss under [As built](#the-session-as-built)) is sent
