@@ -773,6 +773,160 @@ describe("typing whose place is gone, recovered as typed", () => {
   }
 });
 
+describe("typing out of order at one place, in a paragraph the browser deletes: once, as the page showed it", () => {
+  /** " one" at the end of "Beta" and " two" before it, not sent, and the browser deleting the paragraph. */
+  async function typedApart(w: World, more?: (a: TestPane) => void) {
+    seed(w, [p("Alpha"), p("Beta")]);
+    const { d, a } = await opened(w);
+    d.setOnline(() => false);
+    expect(a.insert(1, 4, " one").status).toBe("applied");
+    expect(a.insert(1, 4, " two").status).toBe("applied");
+    more?.(a);
+    await d.settle();
+    browser(w).remove(1);
+    d.setOnline(() => true);
+    return { d, a };
+  }
+  /** Recovered once, with nothing on the page, nothing left to send and nothing unaccounted. */
+  async function recovered(w: World, d: Launch, value: string) {
+    expect(text(w)).toEqual(["Alpha"]);
+    expect(await d.recovered()).toBe(value);
+    expect(await d.rows()).toEqual([]);
+    expect(d.strictCounts().fallbacks.unaccounted).toBe(0);
+  }
+
+  it("with the editor open: the batch stays strict, and the open page no longer shows it", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d, a } = await typedApart(w);
+    expect(a.text()).toEqual(["Alpha", "Beta two one"]);
+    await d.send();
+    await d.settle();
+    await recovered(w, d, " two one");
+    expect(a.text()).toEqual(["Alpha"]);
+    expect(d.strictCounts()).toMatchObject({ strict: 2, refusals: 1, rounds: 1, named: 1, recovered: 1 });
+    expect(Object.values(d.strictCounts().fallbacks)).toEqual([0, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it("with a letter corrected in between", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await typedApart(w, (a) => {
+      expect(a.insert(1, 6, "x").status).toBe("applied");
+      expect(a.remove(1, 6, 7).status).toBe("applied");
+      expect(a.insert(1, 8, " three").status).toBe("applied");
+    });
+    await d.send();
+    await d.settle();
+    await recovered(w, d, " two three one");
+  });
+
+  it("a paste between the two words", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await typedApart(w, (a) => {
+      const at = { block: a.view!.blocks[1]!.ref, offset: 8 };
+      expect(a.edit({ type: "paste", range: { from: at, to: at }, text: " pasted" }).status).toBe("applied");
+    });
+    await d.send();
+    await d.settle();
+    await recovered(w, d, " two pasted one");
+  });
+
+  it("a paste of two lines between them, whose second line takes the end of the paragraph along: once, on the page", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await typedApart(w, (a) => {
+      const at = { block: a.view!.blocks[1]!.ref, offset: 8 };
+      expect(a.edit({ type: "paste", range: { from: at, to: at }, text: " pasted\nline" }).status).toBe("applied");
+      expect(a.text()).toEqual(["Alpha", "Beta two pasted", "line one"]);
+    });
+    await d.send();
+    await d.settle();
+    // The tracker's repair moves the typing beside the text the paste moved on, before the plan has to name anything.
+    expect(text(w)).toEqual(["Alpha", "line two pasted one"]);
+    expect(await d.recovered()).toBeUndefined();
+  });
+
+  it("typed across a relaunch, the round run by the later launch on the rebuilt page", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await typedApart(w);
+    d.kill();
+    const again = await w.launch({ online: () => false });
+    const b = again.open();
+    await again.settle();
+    expect(b.text()).toEqual(["Alpha", "Beta two one"]);
+    expect(b.insert(1, 6, "XX").status).toBe("applied");
+    expect(b.insert(1, 4, "Y").status).toBe("applied");
+    await again.settle();
+    again.setOnline(() => true);
+    await again.send();
+    await again.settle();
+    await recovered(w, again, "Y tXXwo one");
+  });
+
+  it("with the editor closed since a relaunch: the round runs on the replica alone", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await typedApart(w);
+    d.kill();
+    const again = await w.launch();
+    await again.send();
+    await again.settle();
+    await recovered(w, again, " two one");
+  });
+
+  it("a lost reply to the resend: the same rows again, nothing doubled", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await typedApart(w);
+    let n = 0;
+    w.fault.send = () => (++n === 2 ? "lose" : undefined);
+    await d.send();
+    await w.time.advance(60_000);
+    await d.send();
+    await d.settle();
+    expect(n).toBeGreaterThan(2);
+    await recovered(w, d, " two one");
+  });
+
+  it("killed after the round's write, before the resend: the next launch sends it strict, and it is there once", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await typedApart(w);
+    let n = 0;
+    w.fault.send = () => {
+      if (++n !== 2) return undefined;
+      d.kill();
+      return refuse(500, "internal");
+    };
+    await d.send().catch(() => undefined);
+    w.fault.send = undefined;
+    const again = await w.launch();
+    await again.send();
+    await again.settle();
+    await recovered(w, again, " two one");
+  });
+
+  it("typing before it while the round reads is recovered with it", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d, a } = await typedApart(w);
+    w.fault.senderSnapshot = () => {
+      w.fault.senderSnapshot = undefined;
+      expect(a.insert(1, 6, "XX").status).toBe("applied");
+      expect(a.insert(1, 4, " three").status).toBe("applied");
+      return undefined;
+    };
+    await d.send();
+    await d.settle();
+    await recovered(w, d, " three tXXwo one");
+  });
+
+  it("access ends after the round: the recovery text still holds it once, and the letters of the typing that stayed once", async () => {
+    const w = await world(cleanup, undefined, { strict: true });
+    const { d } = await typedApart(w, (a) => expect(a.insert(0, 5, " one").status).toBe("applied"));
+    let n = 0;
+    w.fault.send = () => (++n >= 2 ? refuse(500, "internal") : undefined);
+    await d.send();
+    await d.publish({ frames: [] });
+    await d.settle();
+    expect(((await d.recovered()) ?? "").split("\n")).toEqual([" two one", " one"]);
+  });
+});
+
 describe("the read before a send, after a lost reply", () => {
   for (const strict of [false, true]) {
     it(`Enter inside own text whose reply was lost, the browser joins the paragraph: the text once${strict ? ", strict" : ""}`, async () => {

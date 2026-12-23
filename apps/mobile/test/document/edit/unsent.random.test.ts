@@ -17,7 +17,8 @@ import { author, paragraphs, world, type World } from "./session-fixture";
  * and none shows twice. Where the iPad's typing ends (which paragraph, beside which word) is not checked: the browser's
  * Enter leaves it where Yjs puts it, as two browsers do (the README, "Known differences from the web").
  *
- * NIBLOFT_UNSENT_SEED runs one seed, NIBLOFT_UNSENT_SEED_FROM and NIBLOFT_UNSENT_SEEDS a range (default 40 from 1);
+ * NIBLOFT_UNSENT_SEED runs one seed, NIBLOFT_UNSENT_SEED_FROM and NIBLOFT_UNSENT_SEEDS a range (default 40 from 1, and
+ * the seeds in `FOUND`);
  * NIBLOFT_UNSENT_SHOW=1 prints each seed's steps and outcome.
  */
 
@@ -162,24 +163,15 @@ async function walk(seed: number) {
 }
 
 /**
- * Seeds that lose typing, found by this walk and not decided yet (the README, "Not yet supported"): the iPad typed into
- * one place out of order (a token typed before or inside one typed earlier in the same row), so the hidden run is not
- * found in its row's typed text, the naming plan leaves it unaccounted, and the batch goes plain into the paragraph the
- * browser removed. No Enter is needed; `main` loses them the same way.
+ * Seeds the walk found and a change answered, always run besides the default range: typing out of order at one place,
+ * which the naming plan did not find in its row's typed text (the README, "Strict updates").
  */
-const KNOWN: Record<number, string> = {
-  31: "typing out of order at one place is not found in its row's typed text, and the fallback loses it",
-  111: "typing out of order at one place is not found in its row's typed text, and the fallback loses it",
-  137: "typing out of order at one place is not found in its row's typed text, and the fallback loses it",
-};
+const FOUND = [31, 111, 137];
 
-const FROM = Number(process.env.NIBLOFT_UNSENT_SEED_FROM ?? 1);
-const SEEDS = process.env.NIBLOFT_UNSENT_SEED
-  ? [Number(process.env.NIBLOFT_UNSENT_SEED)]
-  : Array.from({ length: Number(process.env.NIBLOFT_UNSENT_SEEDS ?? 40) }, (_, i) => FROM + i);
+const { NIBLOFT_UNSENT_SEED: ONE, NIBLOFT_UNSENT_SEED_FROM: FROM, NIBLOFT_UNSENT_SEEDS: COUNT } = process.env;
+const range = Array.from({ length: Number(COUNT ?? 40) }, (_, i) => Number(FROM ?? 1) + i);
+const SEEDS = ONE ? [Number(ONE)] : FROM || COUNT ? range : [...new Set([...range, ...FOUND])];
 
 for (const seed of SEEDS) {
-  const known = KNOWN[seed];
-  if (known) it.fails(`seed ${seed}, pinned: ${known}`, () => walk(seed), 60_000);
-  else it(`seed ${seed}: the iPad's unsent typing ends once, on the page or in the recovery text, or the browser deleted it knowingly`, () => walk(seed), 60_000);
+  it(`seed ${seed}: the iPad's unsent typing ends once, on the page or in the recovery text, or the browser deleted it knowingly`, () => walk(seed), 60_000);
 }
