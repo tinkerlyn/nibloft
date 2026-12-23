@@ -1855,15 +1855,17 @@ export class MoveTracker {
 
   /**
    * Repairs against `server`, the server's known state, in transactions in `DOCUMENT_REPAIR_ORIGIN`, each within a
-   * journal row (`MAX_REPAIR_BYTES`). Returns whether it wrote anything.
+   * journal row (`MAX_REPAIR_BYTES`). `settle: false` keeps this replica's copies of text the server deleted meanwhile:
+   * for a caller that could not send such a copy back should the server lose what replaced it. Returns whether it wrote
+   * anything.
    */
-  repair(server: Y.Snapshot): boolean {
+  repair(server: Y.Snapshot, { settle = true }: { settle?: boolean } = {}): boolean {
     const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
     this.serverHolds(server.sv, server.ds);
     const copies = this.settledCopies(server);
-    this.keepUnseen(copies, server, deletes, vector);
+    if (settle) this.keepUnseen(copies, server, deletes, vector);
     const settled = copies.flatMap(({ copy }) => (this.unseenCopies.has(copy) ? [] : [copy]));
-    let settles = this.planSettles(settled);
+    let settles = settle ? this.planSettles(settled) : [];
     // A copy whose text the server may show only hidden here settles once a rescue shows that text (`keptCopies`).
     const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server) : new Map<string, Y.ID[]>();
     const unsure = hidden.size ? settles.filter((copy) => hidden.has(keyOf(copy.client, copy.clock))) : [];
