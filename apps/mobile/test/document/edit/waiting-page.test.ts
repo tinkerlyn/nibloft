@@ -653,15 +653,20 @@ describe("a line the person joined, when the browser joined it to one the person
  * another deleted "third", so that a strict send is refused. The sender's read brings both while the page waits, and the iPad
  * keeps its own copy beside the browser's (`settle: false`): "second" shows twice. `main` keeps it in the same way while a move
  * may be torn; on the other two pages it shows the browser's copy only once it has read again.
+ *
+ * `further`: the person joined "third" to "second", and that line to "alpha", and typed into "fourth"; the browser joined
+ * "third" to "second" only. The browser's copy then is in a line the person's row deletes. `main` leaves it there, and the
+ * line is on the server once. The repair copies it to "alpha", as on any page, and the person's own copy stays beside it.
  */
 describe("a line the person and a browser both joined, on a page that waits", () => {
   type Waits = "a move may be torn" | "a change has no place" | "the page opened with something waiting";
   const WAITS: Waits[] = ["a move may be torn", "a change has no place", "the page opened with something waiting"];
   /** Up to the end of the sender's round. `leaves`: the request after the read works, or fails. */
-  async function doubled(waits: Waits, leaves: boolean) {
+  async function doubled(waits: Waits, leaves: boolean, further = false) {
     const page = await start(cleanup);
     const { server, fault, d, pull, browser, change, returns, state, text } = page;
-    server.web("p", browser().append("third"));
+    const [line, above, refused] = further ? ["third", "second", "fourth"] : ["second", "alpha", "third"];
+    for (const one of further ? ["third", "fourth"] : ["third"]) server.web("p", browser().append(one));
     const late = lateWord(page);
     let half: Awaited<ReturnType<typeof halfMove>> | undefined;
     let pane: TestPane;
@@ -680,9 +685,11 @@ describe("a line the person and a browser both joined, on a page that waits", ()
       fault.send = failing;
     }
     expect(state()).toEqual(EDITABLE);
-    const second = pane.view!.blocks[pane.text().indexOf("second")]!.ref;
-    expect(pane.edit({ type: "joinBackward", at: { block: second, offset: 0 } }).status).toBe("applied");
-    expect(pane.type(" mine", pane.text().indexOf("third")).status).toBe("applied");
+    for (const start of further ? [line, above] : [line]) {
+      const block = pane.view!.blocks[pane.text().findIndex((one) => one.startsWith(start))]!.ref;
+      expect(pane.edit({ type: "joinBackward", at: { block, offset: 0 } }).status).toBe("applied");
+    }
+    expect(pane.type(" mine", pane.text().indexOf(refused)).status).toBe("applied");
     await d.settle();
     if (half) {
       server.web("p", half.bravo);
@@ -695,15 +702,15 @@ describe("a line the person and a browser both joined, on a page that waits", ()
     }
     const waiting = waits === "the page opened with something waiting" ? EDITABLE : INCOMPLETE;
     expect(state()).toEqual(waiting);
-    change(browser(), (doc) => doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf("third"), 1));
+    change(browser(), (doc) => doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf(refused), 1));
     change(browser(), (doc) => {
-      lineOf(doc, "alpha").insert("alpha".length, " second");
-      doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf("second"), 1);
+      lineOf(doc, above).insert(above.length, ` ${line}`);
+      doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf(line), 1);
     });
     expect(await sendThrough(page, (request, send) => (leaves || request === 1 ? send() : failed(page, send)))).toBe(2);
     expect(state()).toEqual(waiting);
-    expect(times(pane.text())).toBe(2);
-    expect(times(text())).toBe(leaves ? 2 : 1);
+    expect(times(pane.text(), line)).toBe(2);
+    expect(times(text(), line)).toBe(leaves ? 2 : 1);
     /** What the page waits for arrives. */
     const whole = () => {
       if (half) return returns(half.mover);
@@ -712,7 +719,7 @@ describe("a line the person and a browser both joined, on a page that waits", ()
     };
     return { ...page, pane, whole };
   }
-  const times = (lines: string[]) => lines.join("|").split("second").length - 1;
+  const times = (lines: string[], line = "second") => lines.join("|").split(line).length - 1;
 
   it.each(["a move may be torn", "a change has no place"] as Waits[])("shows once again when the page is whole before the row leaves (%s)", async (waits) => {
     const page = await doubled(waits, false);
@@ -736,6 +743,22 @@ describe("a line the person and a browser both joined, on a page that waits", ()
     await settled(page, page.pane);
     expect(times(page.text())).toBe(2);
     expect(await page.d.recovered()).toBe(" mine");
+  });
+
+  async function furtherUp(waits: Waits) {
+    const page = await doubled(waits, true, true);
+    page.whole();
+    await page.rounds();
+    await settled(page, page.pane);
+    expect(await page.d.recovered()).toBe(" mine");
+    return times(page.text(), "third");
+  }
+  it.fails.each(WAITS)("FAULT: shows once when the person joined it further up, and the row leaves while the page waits (%s)", async (waits) => {
+    expect(await furtherUp(waits)).toBe(1);
+  });
+
+  it.each(WAITS)("is on the server twice then, for good (%s)", async (waits) => {
+    expect(await furtherUp(waits)).toBe(2);
   });
 
   /** The page is closed, or the app killed, before a request works; then the page is whole and opened again. */
