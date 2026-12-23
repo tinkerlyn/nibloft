@@ -331,15 +331,16 @@ describe("a copy that was set aside", () => {
     expect(exported).toMatchObject({ captures: [{ input: { text: "Readable note" } }], unreadable: ["capture_queue"] });
   });
 
-  it("never calls an export complete when storage can't tell how much is missing", async () => {
-    for (const table of ["sync_outbox", "capture_queue", "page_cover_drafts", "database_file_uploads"]) {
+  it.each(["sync_outbox", "capture_queue", "page_cover_drafts", "database_file_uploads"])(
+    "never calls an export complete when storage can't tell how much of %s is missing",
+    async (table) => {
       const f = await setAside((replica) => capture(replica, "note", "Readable note"));
       loseRow(f, table, { unreadable: 0, exact: false });
       const { results, exported } = await exportAside(f, "deletion");
       expect(results).toEqual(["incomplete"]);
       expect(exported!.unreadable).toEqual([table]);
-    }
-  });
+    },
+  );
 
   it("keeps the text of a captured note whose other fields are damaged", async () => {
     const f = await setAside(async (replica) => {
