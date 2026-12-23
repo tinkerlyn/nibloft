@@ -30,12 +30,12 @@ export type Written = {
 };
 
 type Type = Y.AbstractType<unknown>;
-/** What an edit means for the units: text or a hard break put in place of `length` units, a block removed, or content only moved or formatted. */
+/** What an edit means for the units: text or a hard break put in place of `length` units, a block removed, or content only moved or formatted (`joined`: a block's to the end of another one, past what lies between). */
 export type EditMeaning =
   | { kind: "typed"; block: Type; offset: number; length: number; text: string }
   | { kind: "hardBreak"; block: Type; offset: number }
   | { kind: "removed"; block: Type }
-  | { kind: "moved" };
+  | { kind: "moved"; joined?: { block: Type; into: Type } };
 
 const MEANING = Symbol("nibloft.meaning");
 const REPORT = Symbol("nibloft.report");
@@ -56,11 +56,19 @@ export function repairReport(transaction: Y.Transaction): RepairReport {
 }
 
 /**
- * Per document, the deleted units an equal one that was there stands for (`gone`). An undo that brings one back ends that,
- * and a redo that deletes what the undo wrote for it (`back`) starts it again.
+ * Per document, each transaction in which one that was there took an equal one's place, and each undo or redo of one, by a
+ * unit it inserted, or else one it deleted: the undo step that lists that unit there is the step of that transaction.
  */
-const equalOnes = new WeakMap<Y.Doc, { gone: Set<string>; back: Map<string, Y.ID> }>();
+const equalOnes = new WeakMap<Y.Doc, { list: "insertions" | "deletions"; id: Y.ID }[]>();
 const keyOf = ({ client, clock }: Id) => `${client}:${clock}`;
+
+function noteEqual({ doc, beforeState, afterState, deleteSet }: Y.Transaction) {
+  const from = beforeState.get(doc.clientID) ?? 0;
+  const [deleted] = deleteSet.clients;
+  if (!equalOnes.has(doc)) equalOnes.set(doc, []);
+  if ((afterState.get(doc.clientID) ?? 0) > from) equalOnes.get(doc)!.push({ list: "insertions", id: Y.createID(doc.clientID, from) });
+  else if (deleted) equalOnes.get(doc)!.push({ list: "deletions", id: Y.createID(deleted[0], deleted[1][0]!.clock) });
+}
 
 const nothing = (): Written => ({ typed: [], copies: [], gone: [], undone: false });
 
@@ -194,14 +202,19 @@ function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: E
 }
 
 /**
- * What an edit wrote. No edit changes the order of the content, so the units after it are, one by one, the units before
- * it with the typed ones put in place of what they replaced; undefined where they do not show the same. A new unit that
+ * What an edit wrote. An edit keeps the order of the content (but for one join, see `joined`), so the units after it are,
+ * one by one, the units before it with the typed ones put in place of what they replaced; undefined where they do not show the same. A new unit that
  * takes the place of an old one is a copy of it. The inline reconciler keeps equal letters where they are, so an old unit
  * can end up in another one's place. It then stands for that one, and the new unit in its old place for what it was.
  */
 function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): Written | undefined {
   const { units, spans } = unitsOf(fragment, transaction, meaning);
   const before = units.filter((unit) => unit.before);
+  if (meaning.kind === "moved" && meaning.joined) {
+    const [block, into] = [spans.get(meaning.joined.block), spans.get(meaning.joined.into)];
+    if (!block || !into) return undefined;
+    before.splice(into.to, 0, ...before.splice(block.from, block.to - block.from));
+  }
   const after = units.filter((unit) => unit.after);
   const typed = meaning.kind === "typed" ? meaning.text.split("") : meaning.kind === "hardBreak" ? ["<hardBreak>"] : [];
   let [from, to] = [before.length, before.length];
@@ -229,6 +242,8 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
   const steps: [Unit, Unit][][] = [];
   // From a unit in an old one's place, on to where that old one is now, until one that is gone or a typed one. Each place
   // belongs to one unit, so these ways never meet and never return: together they take at most one step per unit.
+  let equal = false;
+  let apart = false;
   const follow = (unit: Unit, place: number) => {
     const way: [Unit, Unit][] = [];
     let at = belongs(place);
@@ -239,20 +254,20 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
       if (next === undefined) break;
       at = belongs(next);
     }
-    // At a typed one: the new unit is that one's own, and the old ones between stay what they were.
     if (at < 0) {
-      if (!unit.before) [shown[-1 - at], inserted[-1 - at]] = [unit, true];
+      // Typed beside its place, where an equal old one stands: `typed` is read before `copies`, so no list says both.
+      if (way.length) apart = true;
+      else if (!unit.before) [shown[-1 - at], inserted[-1 - at]] = [unit, true];
       return;
     }
     way.forEach((step, index) => (steps[index] ??= []).push(step));
-    if (!unit.before && way.length === 1) return;
-    const { doc } = transaction;
-    if (!equalOnes.has(doc)) equalOnes.set(doc, { gone: new Set(), back: new Map() });
-    equalOnes.get(doc)!.gone.add(keyOf(way[way.length - 1]![1]));
+    equal ||= unit.before || way.length > 1;
   };
   for (const [place, unit] of after.entries()) if (!unit.before) follow(unit, place);
   // What was to go and stayed: no new unit is in its place.
   for (const unit of before.slice(from, to)) if (placeOf.has(unit)) follow(unit, placeOf.get(unit)!);
+  if (equal || apart) noteEqual(transaction);
+  if (apart) return undefined;
   for (const step of steps) for (const [unit, source] of step) addCopy(written.copies, unit, source);
   for (const [index, unit] of shown.entries()) addTyped(written.typed, unit, inserted[index]!);
   return written;
@@ -260,13 +275,13 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
 
 /**
  * What an undo or a redo wrote again: Yjs notes on each item it brings back which one replaced it (`redone`), in the
- * document only. Undefined where it brings back a unit an equal one stood for: that one stands for itself again, which
- * no copy can say.
+ * document only. Undefined for a step in which one that was there took an equal one's place, and for its redo: that one
+ * stands for itself again, or for the other once more, which no copy says, and Yjs's links do not show it.
  */
 function undoWritten(transaction: Y.Transaction, manager: Y.UndoManager): Written | undefined {
   const step = manager.currStackItem;
   if (!step) return nothing();
-  const { doc, beforeState, deleteSet } = transaction;
+  const { doc, beforeState } = transaction;
   const found: { copy: Y.ID; source: Y.ID; len: number }[] = [];
   for (const [client, ranges] of step.deletions.clients) {
     for (const { clock, len } of ranges) {
@@ -275,18 +290,10 @@ function undoWritten(transaction: Y.Transaction, manager: Y.UndoManager): Writte
       }
     }
   }
-  const { gone, back } = equalOnes.get(doc) ?? { gone: new Set<string>(), back: new Map<string, Y.ID>() };
-  for (const [key, id] of back) if (Y.isDeleted(deleteSet, id) && back.delete(key)) gone.add(key);
-  let ended = false;
-  for (const { copy, source, len } of gone.size ? found : []) {
-    for (let offset = 0; offset < len; offset++) {
-      if (!gone.has(keyOf({ client: source.client, clock: source.clock + offset }))) continue;
-      const id = Y.createID(copy.client, copy.clock + offset);
-      back.set(keyOf(id), id);
-      ended = true;
-    }
+  if (equalOnes.get(doc)?.some(({ list, id }) => Y.isDeleted(step[list], id))) {
+    noteEqual(transaction);
+    return undefined;
   }
-  if (ended) return undefined;
   if (!found.length) return nothing();
   const written = { ...nothing(), undone: true };
   for (const { copy, source, len } of found.sort((a, b) => a.copy.clock - b.copy.clock)) addCopy(written.copies, copy, source, len);

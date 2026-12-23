@@ -46,6 +46,23 @@ export function flat(blocks: readonly Block[]): Block[] {
 export const isText = (block: Block): block is TextBlock => block.kind === "text-block";
 export const range = (block: BlockRef, from: number, to = from) => ({ from: { block, offset: from }, to: { block, offset: to } });
 
+const LISTS = new Set(["bulletList", "orderedList", "taskList"]);
+/** The block Backspace joins one with that stands right after a list: the last one of the last item of the innermost list. */
+export function joinedInList(blocks: readonly Block[], ref: BlockRef): Block | undefined {
+  const at = blocks.findIndex((block) => block.ref === ref);
+  if (at < 0) return blocks.flatMap((block) => (block.kind === "block" ? (joinedInList(block.children, ref) ?? []) : []))[0];
+  let children: readonly Block[] = [];
+  for (
+    let list: Block | undefined = blocks[at - 1];
+    list?.kind === "block" && LISTS.has(list.name);
+    list = [...children].reverse().find(({ name }) => LISTS.has(name))
+  ) {
+    const item = list.children.at(-1);
+    children = item?.kind === "block" ? item.children : [];
+  }
+  return children.at(-1);
+}
+
 /** A random edit of a document's blocks, and what it types. */
 export function anyEdit(
   blocks: readonly Block[],

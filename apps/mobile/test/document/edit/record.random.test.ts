@@ -13,7 +13,7 @@ import { idsOf, recordingEditor, shownBy, unitsOf, type Attempt } from "./record
  *
  * `different`: every character typed is another one, so what a unit is follows from its character alone. `repeated`: only
  * three letters are typed; there each unit told must show its character, and none may be left out. Which of two equal
- * letters stands for which is checked by place in the document model's own walk.
+ * letters stands for which is checked by place in the document model's own walks.
  *
  * NIBLOFT_RECORD_SEEDS (300) and NIBLOFT_RECORD_FIRST_SEED (1) choose the seeds, and print what the run held.
  */
@@ -54,7 +54,7 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
   /** What the records say a unit is: typed, or the unit it stands for. */
   const says = new Map<string, string>();
   const rows: { typed: string; record: RowRecord }[] = [];
-  /** Whether equal letters have changed places so far. */
+  /** Whether equal letters have changed places so far, or something was written that nothing tells. */
   let equal = false;
   const holds = (what: string, value: unknown, expected: unknown) => {
     if (!Object.is(value, expected)) expect(value, `seed ${seed}, ${what}, after ${log.slice(-4).join("; ")}`).toEqual(expected);
@@ -77,9 +77,12 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
     for (const [id, character] of live) shows.set(id, character);
     rows.push({ typed, record });
     if (!record.complete) {
-      // Equal letters that had changed places are back in their own: no copy says that.
-      holds("complete", [undone, equal], [true, true]);
-      add("undone with nothing told");
+      // Equal letters that had changed places are back in their own: no copy says that. Or text was typed over a
+      // selection, and an old letter stands in the place of a typed one.
+      const over = edits.some((edit) => "range" in edit && "text" in edit && edit.text && edit.range.from.offset !== edit.range.to.offset);
+      holds("complete", undone ? equal : over && (!different || typed.includes(hardBreak)), true);
+      equal = true;
+      add(undone ? "undone with nothing told" : "typed over with nothing told");
       for (const id of inserted) says.set(id, says.get(id) ?? "unknown");
       return;
     }
@@ -229,13 +232,16 @@ it.each([
   ["different", true],
   ["repeated", false],
 ])(
-  "every attempt of the controller has a complete record, with %s characters",
+  "the record of every attempt of the controller is complete, or tells nothing for a reason, with %s characters",
   (name, different) => {
     const totals: Record<string, number> = {};
     for (let seed = FIRST; seed < FIRST + SEEDS; seed++) walk(seed, different, totals);
     if (process.env.NIBLOFT_RECORD_SEEDS) console.log(`${name}, seeds ${FIRST} to ${FIRST + SEEDS - 1}: ${JSON.stringify(totals)}`);
     // The walk holds what it is there for.
-    if (SEEDS >= 300) expect(Math.min(totals.typed!, totals.copied!, totals.back!, totals["pastes of lines"]!)).toBeGreaterThan(100);
+    if (SEEDS < 300) return;
+    expect(Math.min(totals.typed!, totals.copied!, totals.back!, totals["pastes of lines"]!)).toBeGreaterThan(100);
+    const untold = (totals["undone with nothing told"] ?? 0) + (totals["typed over with nothing told"] ?? 0);
+    expect(untold / totals.attempts!).toBeLessThan(0.05);
   },
   600_000,
 );

@@ -181,40 +181,72 @@ describe("where equal letters change places", () => {
     expect(copied).toEqual(each(before.slice(0, 4), before.slice(4)));
   });
 
-  it("but not where text is typed over a selection: a typed letter keeps the unit written for it", () => {
-    const page = withNode("The place");
-    const before = page.ids();
-    const [told] = page.told(() => page.apply({ type: "replaceText", range: range(page.ref(0), 0, 3), text: "The pla" }));
-    expect(page.text()).toBe("The pla place<hardBreak>aaaaNext");
-    expect(told).toEqual({ ...nothing, typed: ["The", " pla"], equal: ["The"] });
-    // Theirs, the new ones, theirs: the new " pla" stands where the old one was.
-    expect(
-      page
-        .ids()
-        .slice(0, 13)
-        .map((id) => before.includes(id)),
-    ).toEqual(
-      [..."The pla"]
-        .map(() => true)
-        .concat(
-          [..." pla"].map(() => false),
-          [true, true],
-        ),
-    );
+  it("Backspace that joins a line with a nested list, above the rest of its item: the line is what moved", () => {
+    const line = (content = "") => {
+      const node = new Y.XmlElement("paragraph");
+      if (content) node.insert(0, [new Y.XmlText(content)]);
+      return node;
+    };
+    const block = (name: string, ...children: Y.XmlElement[]) => {
+      const node = new Y.XmlElement(name);
+      node.insert(0, children);
+      return node;
+    };
+    for (const last of ["milk", "eggs"]) {
+      const doc = new Y.Doc({ gc: false });
+      const fragment = doc.getXmlFragment(field);
+      fragment.insert(0, [block("bulletList", block("listItem", line("x"), block("bulletList", block("listItem", line("y"))), line("milk"))), line(last)]);
+      const model = bindDocument(fragment);
+      const [, , , moved] = [...units(doc).keys()].join(" ").match(/(\S+ ){2}((?:\S+ ){4})(.*)/)!;
+      let written: Written | undefined;
+      doc.on("afterTransaction", (transaction: Y.Transaction) => (written = writtenBy(fragment, transaction)));
+      const { blocks, revision } = model.project();
+      expect(model.apply({ type: "backspaceAtBlockStart", block: blocks[1]!.ref }, revision)).toMatchObject({ ok: true });
+      expect([...units(doc).values()].join("")).toBe(`xy${last}milk`);
+      expect(written!.copies.flatMap(({ source, len }) => idsOf({ ...source, len })).join(" ")).toBe(moved);
+    }
   });
 
-  it("an undo ends it, and tells nothing for that; a redo starts it again", () => {
+  it("text typed over a selection: nothing is told where an equal old letter keeps a typed one from its place", () => {
+    const page = withNode("The place");
+    const before = page.ids();
+    // The old " pla" stands where the typed one belongs, and the new " pla" after it.
+    expect(page.told(() => page.apply({ type: "replaceText", range: range(page.ref(0), 0, 3), text: "The pla" }))).toEqual([undefined]);
+    expect(page.text()).toBe("The pla place<hardBreak>aaaaNext");
+    const now = page.ids();
+    expect(now.slice(0, 7)).toEqual(before.slice(0, 7));
+    expect(now.slice(7, 11).some((id) => before.includes(id))).toBe(false);
+    expect(page.told(() => page.history.undo())).toEqual([undefined]);
+    expect(page.told(() => page.history.redo())).toEqual([undefined]);
+    // With every typed letter in its place, or shown there by an equal one, it is told.
+    const other = withNode("The place");
+    const told = other.told(() => other.apply({ type: "replaceText", range: range(other.ref(0), 0, 4), text: "Them" }));
+    expect([other.text(), told]).toEqual(["Themplace<hardBreak>aaaaNext", [{ ...nothing, typed: ["The", "m"], equal: ["The"] }]]);
+  });
+
+  it("an undo ends it and a redo starts it again, and neither tells anything", () => {
     const page = withNode("The place");
     page.apply({ type: "replaceText", range: range(page.ref(0), 0), text: "The plan" });
     page.apply({ type: "splitBlock", block: page.ref(0), offset: 8 });
     for (let round = 0; round < 2; round++) {
       expect(page.told(() => page.history.undo())).toEqual([undefined]);
-      expect(page.told(() => page.history.redo())).toMatchObject([{ copies: ["The plan"], undone: true }]);
+      expect(page.told(() => page.history.redo())).toEqual([undefined]);
     }
     expect(page.told(() => page.history.undo())).toEqual([undefined]);
     // The letters it brought back stand for themselves, so what a later step does with them is told.
     page.apply({ type: "splitBlock", block: page.ref(0), offset: 15 });
     expect(page.told(() => page.history.undo())).toMatchObject([{ undone: true }]);
+  });
+
+  it("an undo ends it too where the letters that went were typed in the same step, so Yjs brings none back", () => {
+    const page = withNode("The place ");
+    page.history.captureTimeout = Number.POSITIVE_INFINITY;
+    page.apply({ type: "replaceText", range: range(page.ref(0), 10), text: "The plan" });
+    page.apply({ type: "replaceText", range: range(page.ref(0), 0, 10), text: "" });
+    expect(page.history.undoStack).toHaveLength(1);
+    expect(page.told(() => page.history.undo())).toEqual([undefined]);
+    expect(page.text()).toBe("The place <hardBreak>aaaaNext");
+    expect(page.told(() => page.history.redo())).toEqual([undefined]);
   });
 });
 

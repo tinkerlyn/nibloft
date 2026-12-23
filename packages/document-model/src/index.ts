@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { createAnchor, encodeSelection, resolveAnchor, resolveSelection, type PassageAnchor, type RelativeSelection } from "./anchors";
-import { noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
+import { lastInListAbove, noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
 import {
   entryIsCurrent,
   inspect,
@@ -188,6 +188,10 @@ function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
       return { kind: "hardBreak", block: type(intent.block), offset: intent.offset };
     case "deleteBlock":
       return { kind: "removed", block: type(intent.block) };
+    case "backspaceAtBlockStart": {
+      const into = lastInListAbove(before, before.entries.get(intent.block)!);
+      return { kind: "moved", joined: into && { block: type(intent.block), into: into.y as Y.AbstractType<unknown> } };
+    }
     default:
       return { kind: "moved" };
   }

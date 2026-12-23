@@ -72,6 +72,8 @@ function pushCopy(list: CopyRange[], { client, clock, len, source }: CopyRange) 
 
 /** The units the person typed in this opening of the page, and their copies: in memory, as an undo reaches no further back. */
 export class TypedHere {
+  /** Set by a write nothing tells: from then on it is not known what was typed here, so no `back` is. */
+  lost = false;
   /** Per client, sorted by clock; no two touch. */
   private readonly clients = new Map<number, { clock: number; end: number }[]>();
 
@@ -154,8 +156,10 @@ export function recordOf(doc: Y.Doc, writes: readonly (Written | undefined)[], t
   for (const written of writes) {
     if (!written) {
       record.complete = false;
+      if (here) here.lost = true;
       continue;
     }
+    if (written.undone && here?.lost) record.complete = false;
     for (const copy of written.copies) {
       const { client, clock, len, source } = copy;
       pushCopy(record.copies, copy);
