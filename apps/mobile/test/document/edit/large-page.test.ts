@@ -373,6 +373,16 @@ describe("typing a strict server refuses, on an open page that takes no read", (
     expect(await typed(page.d)).toContain(" mine");
   });
 
+  // As with the page open, below: the read that is answered names nothing the typing was in.
+  it.fails("FAULT: is recovery text after that page has become smaller while it was closed, not lost", async () => {
+    const { w, d, pane } = await cases.waiting();
+    pane.close();
+    await d.settle();
+    w.server.replyLimit = FULL;
+    await w.time.advance(HOUR);
+    expect(await d.recovered()).toBe(" mine");
+  });
+
   describe.each(Object.keys(cases) as (keyof typeof cases)[])("%s", (kind) => {
     it("waits as the page says, while the server does not answer it whole", async () => {
       const page = await cases[kind]();
