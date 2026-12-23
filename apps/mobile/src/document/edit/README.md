@@ -1685,9 +1685,9 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
     device moved or deleted (`settle: false` in `MoveTracker.repair`). A page deletes that copy because it notices when
     the server loses the other one, and sends it back (`restoreLost`). A page that waits, or that has no `known`, does
     not: the text would be gone from every device. Only these deletions are left out, and not where the repair itself
-    wrote the whole text again (`writtenAgain`): that text is the iPad's own. All else is decided as on any
-    page: what another device wrote into text the iPad moved is copied, typing another device moved follows its text,
-    and the copies whose text may show nowhere else are noted (`unseenCopies` and `keptCopies` under [Edits that move
+    wrote the whole text again (`writtenAgain`): that text is the iPad's own. All else is decided as on any page: what
+    another device wrote into text the iPad moved is copied, typing another device moved follows its text, and the
+    copies whose text may show nowhere else are noted (`unseenCopies` and `keptCopies` under [Edits that move
     text](#edits-that-move-text)), so that no later repair deletes them.
   - **What shows twice for it.** A line that the person and a browser both joined is on the page twice from that read
     on, where a page that does not wait shows it once. What becomes of the iPad's copy:
@@ -1699,18 +1699,27 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
       becomes whole. `main` ends in the same way there, and unless a move may be torn it also loses refused typing that
       is recovery text here.
     - Not when the person joined it to the line above and that one further up, and the browser made only the first of
-      the two joins. The browser's copy is then in a line that the person's row deletes. The repair writes it again where
-      the person's text went, and the person's first copy goes: the line shows once, also on the server. It shows twice
-      when the line has fewer than four characters, when the repair wrote only a part of it, or when it wrote it into
-      another line than the person's copy is in (a browser that has not read that line can delete it).
-    - The page is closed or the app killed before the row leaves: the same, also when the page opens whole. `main` shows
-      the line once then, unless a move may be torn ([Not yet supported](#not-yet-supported), a kill between a read and
-      the settle it leads to).
+      the two joins. The browser's copy is then in a line that the person's row deletes. The repair writes it again
+      where the person's text went, and the person's first copy goes: the line shows once, also on the server. It shows
+      twice when the line has fewer than four characters, when the repair wrote only a part of it, when it wrote it
+      into another line than the person's copy is in (a browser that has not read that line can delete it), or when the
+      browser's line was not written in one go: a part of it typed again, or by someone else.
+    - The page is closed or the app killed before the row leaves: the same, also when the page opens whole. `main`
+      shows the line once then only while the page has not read the browser's change by itself, and not always when a
+      move may be torn. An open page looks every ten seconds, and after that `main` shows it twice as well ([Not yet
+      supported](#not-yet-supported), a kill between a read and the settle it leads to).
     - Access to the page ends first: nothing is sent, and the server has the line once.
 
     On a page that opened incomplete a word also stays in a joined line when a browser deletes it, or moves it, just
     after the iPad copied it there; on a page that does not wait it stays on `main` too. What becomes of the copy is
     pinned in `waiting-page.test.ts`, and counted in a walk of the tracker alone ([The loss walks](#the-loss-walks)).
+  - **What the server can lack for it.** The person joined a line to the one above, a browser joined that one further
+    up, and another browser joined the person's line to the one below. The sender has read all that when the server
+    loses the last of the three. The line then shows on the iPad and nowhere else, until the page is opened again
+    there: that sends it back, once. The repair had given up following the person's copy, because the server showed the
+    text it was made from as deleted. In 240 cases built around this, `main` keeps the line on the server in 10 where
+    this does not, and in 26 it has lost the line for good where the server has it here. Giving up later was tried: the
+    line then came back twice in 10 of 20 cases.
   - **When it does not run**: when the page took other server state while the read was under way. That can be newer, and
     words a browser deleted or moved since would come back from the older one. After a strict refusal the sender's next
     round reads again. A page with `known` that takes edits is repaired against that instead. On one that opened
@@ -2054,10 +2063,11 @@ The next slice mounts the session in a screen. What the screen has to handle:
 - **`known-losses.test.ts`**: what still goes wrong, as expected failures (`FAULT:`), each beside a passing test of the
   same steps: moved text sent as deleted, a word behind text the iPad moved, a deletion the sender's repair leaves out,
   typing that only a replaced body holds, typing a strict server refuses: where the page was downloaded again and where
-  a journal write failed, and a line another device moved, whose copy only a replaced body holds, and, on a server put
-  back to an older backup, what it lost when the stored copy builds on a row not sent yet and a word typed into a line
-  that a browser had deleted. Each has its entry under [Not yet supported](#not-yet-supported). Where the page is too
-  large to read, the typing waits and the person is told.
+  a journal write failed, a line another device moved, whose copy only a replaced body holds, a line with a mention or a
+  hard break that the person and a browser both joined to the one above, and, on a server put back to an older backup,
+  what it lost when the stored copy builds on a row not sent yet and a word typed into a line that a browser had
+  deleted. Each has its entry under [Not yet supported](#not-yet-supported). Where the page is too large to read, the
+  typing waits and the person is told.
 - **`opened-again.pages.test.ts`** and **`merged-rows.pages.test.ts`**: whole pages with unsent edits that a browser
   changed too, left open, closed, or killed, also as the read is stored, and opened again or sent while closed, with
   strict updates and without. The first: a line the person joined that a browser joined too, moved elsewhere, typed into
@@ -2283,10 +2293,11 @@ lines too, often the same ones; this again is for comparing. It is no proof of t
 200001-200600 with all three variables and strict sends, with some 500 joins on the iPad and 1,060 in the browser, the
 code from before the two rules loses no more lines, but for two seeds that differ from run to run (200391 and 200561).
 Beside `main`, typing is lost in 95 of these seeds where it was in 106. In 200101 and 200199 a browser's word is there,
-but split by another put inside it, as above. In 200523 a line is there twice that is there once on `main` (What shows
-twice for it, in Set-aside rows). The two versions take the same steps in 591 of the seeds. In 200270 they part over
-typing that `main` has lost by then, and in 200325 over whether the page takes a word; after that, two confirmed words
-are lost here in the one, and one is lost and one is there twice in the other, and `main` loses another.
+but split by another put inside it, as above. The two versions take the same steps in 590 of the seeds, and there
+nothing is on the page twice that is there once on `main`. One of the other ten, 200403, varies from run to run on
+`main` as well. In 200270 they part over typing that `main` has lost by then, and in 200325 over whether the page takes
+a word; after that, two confirmed words are lost here in the one, and one is lost and one is there twice in the other,
+and `main` loses another.
 
 **The tracker on a page that waits.** `moves.waits.random.test.ts` in the model walks the tracker alone: the iPad moves,
 splits and deletes lines, then only reads, up to three times, while three browsers do the same, and then is whole. It is
@@ -2307,10 +2318,12 @@ with any repair, also with nobody deleting a line (261 of seeds 1-2000 with this
 sent, no seed loses text with this repair that one that settles keeps. Of the 369 seeds with text twice, 312 have text
 twice with one that settles as well, mostly where the iPad had copied what a browser wrote into text it had moved, and
 a browser then moved that too. 58 have text twice only with this repair: in all but one (7667) a copy it left was noted
-as perhaps the last one before the page was whole, and stays. One seed has both. With rows sent, 584 seeds have
-text twice only with this repair and 34 only without one. They were not looked into one by one. On real pages two causes
-were seen: the server has taken a copy, which is then never deleted, and a browser moves text again that the iPad had
-copied out of a line it removed (What shows twice for it, in Set-aside rows).
+as perhaps the last one before the page was whole, and stays. One seed has both. With rows sent, 584 seeds have text
+twice only with this repair and 34 only without one. Of the 584, `main` ends right in 317. In 245 it loses text that is
+kept here; in 19 it is right, and here a word that somebody deleted is there as well; in 2 each version loses some; and
+in 1 it is right, and text is lost here. On real pages two causes were seen: the server has taken a copy, which is then
+never deleted, and a browser moves text again that the iPad had copied out of a line it removed (What shows twice for
+it, in Set-aside rows).
 
 ## Drafts made on the iPad
 
@@ -4733,11 +4746,11 @@ Four rules hold for all steps:
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Nine things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
+- Ten things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
   built: the first found in the second review, the second with the rule for copies the server may show nowhere, the
   third in the review of the two characters that no text holds, the fourth with the rule for a line put back, the
-  next four in the review of that rule, the last with the sender's read on a page that waits. The three before the last
-  are the same on `main`:
+  next four in the review of that rule, the last two in that of the sender's read on a page that waits. The three before
+  those two are the same on `main`:
   - **Slower sends while typing, against a server without strict updates.** The read before a send counts against the
     same request budget as the sends, so a page edited all the time sends about half as often: an Enter every three
     seconds for three minutes made 29 sends, the longest gap 36 seconds. With [strict updates](#strict-updates) the
@@ -4796,12 +4809,21 @@ Four rules hold for all steps:
     as well".
   - **A page that waits, opened again before its row leaves.** The sender's read is stored, the copy is left (What shows
     twice for it, in Set-aside rows under [The session as built](#the-session-as-built)), and when the requests after it
-    fail and the page is closed or the app killed, the line is there twice when it opens, and is sent so. There `main`
-    stores no such read and shows the line once, unless a move may be torn. Replaying the rows in their stored order was
-    tried for this in `openTracked`: the line shows once then, but on a page that still waits when it opens, and no test
-    of `test/document/edit` fails; that assumes the stored order is the order the edits happened in, which has to be
+    fail and the page is closed or the app killed, the line is there twice when it opens, and is sent so.
+    `main` ends so too once the page has read the browser's change by itself, which it stores as well: in 18 of 18 cases
+    with such a read, and in 4 of 18 without one, where a move may be torn. Here it is 32 of the 36. Replaying the rows
+    in their stored order was tried in `openTracked`: the line shows once then, but on a page that still waits when it
+    opens, and no test of `test/document/edit` fails; that assumes the stored order is the order the edits happened in, which has to be
     checked against `prependLocalDocumentUpdate` and the journal's row moves and merging first. Pinned in
     `waiting-page.test.ts`, "FAULT: shows once when the page is opened again before the row leaves".
+  - **A line with a mention, joined by the person and by a browser, loses the mention.** The page holds "alpha",
+    "second" and "Meet @Anna at five". The person joins the last line to "second", and before that is sent a browser
+    does the same. The server loses nothing. The page ends as "alpha", "secondMeet " and " at five" everywhere: the
+    text is there, in two lines, and the mention is gone. A hard break goes the same way. The iPad's join keeps the
+    lower paragraph and writes "second" into it, as in the join around a hard break above ([What
+    remains](#what-remains)); the browser's keeps the upper one and deletes the lower one. Together both are gone, and
+    the repair writes back only text. With the person's join alone the line is whole. `main` does the same, on an
+    ordinary page, every time. Pinned in `known-losses.test.ts`, "FAULT: is one line, with the node".
 - **A page opened again can show a line twice that it showed once, for everyone: what a repair knew is not stored** (a
   rare known fault). The person deletes the line "gone" and joins "second" to "alpha", unsent. A browser that has read
   neither moves "alpha" and "second" into "gone". The page reads that and shows every line once. Then it is closed, or
