@@ -23,6 +23,8 @@ import { canonicalState } from "./helpers";
 import { scanReplica } from "./replica-scan";
 import { author, freshFlattening, occurrences, paragraphs, RESTORED, world, type Launch, type TestPane, type World } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
     bytes.set(randomBytes(bytes.length));

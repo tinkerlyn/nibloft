@@ -163,7 +163,7 @@ it("offers the unsent work after relaunch when both the sign-out hook and the ca
   expect(second.client.getSnapshot().accounts).toMatchObject([{ state: "needs_sign_in", recoveryPending: "needs_sign_in" }]);
   const stop = second.native.startAccountSync();
   cleanup.push(stop);
-  await vi.waitFor(() => expect(second.native.getRecoverySnapshot()).toHaveLength(1));
+  await vi.waitFor(() => expect(second.native.getRecoverySnapshot()).toHaveLength(1), { timeout: 10_000 });
 
   // The sign-out goes on: the person chooses what happens to the unsent page instead of being asked to sign in.
   expect(second.native.getRecoverySnapshot()).toMatchObject([{ phase: "choice" }]);

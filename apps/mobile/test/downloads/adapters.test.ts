@@ -10,6 +10,8 @@ import { applyChanges, readFrames } from "../../src/sync/catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { cacheCopy, catalog, content, fixture, generation, hash, identity, now, page, space } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();

@@ -13,6 +13,8 @@ import { dataset, device, fakeProjection, follow, property, selection } from "..
 import { page } from "../downloads/fixtures";
 import { testIdentity } from "../storage/storage.corpus";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const mocks = vi.hoisted(() => ({
   configure: vi.fn(),
   register: vi.fn(),

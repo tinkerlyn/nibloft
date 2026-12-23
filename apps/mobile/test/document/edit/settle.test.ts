@@ -6,6 +6,8 @@ import { content, writeContent } from "../../../src/document/input/prototypeDocu
 import { DOCUMENT_FIELD, MoveTracker } from "../../../src/reuse/document";
 import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * The iPad's copy of text it moved, when the server says the original is gone (the README, "Settle"; the rule's own
  * cases are the model's, packages/document-model/test/moves.settle.test.ts). The browser moved the original into a

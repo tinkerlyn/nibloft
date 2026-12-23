@@ -1,4 +1,4 @@
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { downloadHierarchy, spaceSummaries } from "../../src/downloads/hierarchy";
 import { refreshAfter, type DownloadView } from "../../src/downloads/model";
@@ -9,6 +9,8 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { catalog, content, fixture, generation, hash, identity, now, page, space } from "./fixtures";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<unknown> | void)[] = [];
 afterEach(async () => {

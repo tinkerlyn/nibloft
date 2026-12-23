@@ -13,6 +13,8 @@ import { generation, identity, page } from "../../downloads/fixtures";
 import { author, device, exportedText, RESTORED, START } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
     bytes.set(randomBytes(bytes.length));

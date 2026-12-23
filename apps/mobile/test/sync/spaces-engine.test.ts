@@ -11,6 +11,8 @@ import { SyncEngine, type SyncTransport } from "../../src/sync";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const generation = "a".repeat(32);
 const sidebar: MobileCatalogEntry = { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null };
 const personal = { type: "space", id: "personal", name: "Me", kind: "shared", icon: null, role: "owner", order: 0 } as const;

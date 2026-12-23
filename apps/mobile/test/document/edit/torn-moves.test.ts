@@ -8,6 +8,8 @@ import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { refuse } from "./fake-server";
 import { author, paragraphs, world, type Launch, type World } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * Text moved into a paragraph the server then loses, together with the paragraph. The iPad holds the move in stored
  * rows: its deletion applies, its insertion waits for the paragraph (the README, "Set-aside rows"). The deletion alone

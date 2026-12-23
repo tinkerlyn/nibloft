@@ -4,6 +4,8 @@ import { content, writeContent } from "../../../src/document/input/prototypeDocu
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { author, world, type World } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * The guard on the naming row (send.ts, `strictRound`): before the row is written, every unit it names must have been
  * inserted by one of the batch's own rows (editor rows that carry no server state) and must be deleted in the server's

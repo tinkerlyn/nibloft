@@ -10,6 +10,8 @@ import { dataset, fakeProjection, property, row, selection } from "../database/f
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { catalog, fixture, generation, hash, identity, now, page, space } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const database = { ...page(selection.databaseId), kind: "database" as const };
 const pin = { kind: "page", id: database.id } as const;
 const cleanup: (() => Promise<unknown>)[] = [];

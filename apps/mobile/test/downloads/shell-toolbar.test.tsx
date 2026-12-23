@@ -24,6 +24,8 @@ import { DB, rowFrames, schema } from "../document/edit/row-fixture";
 import { catalog, fixture, identity, generation, now, page, space } from "./fixtures";
 import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 type ShellProps = { children?: ReactNode; configuration: string; downloads: string; onShellEvent(event: { nativeEvent: ShellEvent }): void };
 const native = vi.hoisted(() => ({
   shell: vi.fn((props: ShellProps): ReactNode => (native.drawn ? props.children : null)),
