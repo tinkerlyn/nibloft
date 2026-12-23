@@ -393,12 +393,17 @@ still there. A mention or a hard break is never looked for, so its copy stays.
 A page can hold any character, U+FFFE and U+FFFF too. In the texts it compares,
 the tracker marks what is matched already, and the gap between two texts, with
 two characters that none of them holds, so no character of a page is taken for
-such a mark. It marks by the UTF-16 code unit, as Yjs counts, so an emoji is two,
-and half of an emoji makes no match by itself (`moves.emoji.test.ts`). Texts
-that leave fewer than two characters free are not compared, and it goes as
-without the tracker: a copy about to settle stays, what a peer typed into text
-this device moved is lost, and so is this device's unsent typing in text a peer
-moved (`moves.characters.test.ts`).
+such a mark. Texts that leave fewer than two characters free are not compared,
+and it goes as without the tracker: a copy about to settle stays, what a peer
+typed into text this device moved is lost, and so is this device's unsent typing
+in text a peer moved (`moves.characters.test.ts`).
+
+It marks and counts by the UTF-16 code unit, as Yjs does, so an emoji is two, and
+half of an emoji makes no match (`moves.emoji.test.ts`,
+`moves.emoji.review.test.ts`). Text with emoji therefore goes by the same
+thresholds as any other, and is lost where any other is: also in some places
+where the code before kept it, only because it miscounted text after an emoji
+(the iPad's editor README, "What remains").
 
 `moves.faults.test.ts` pins the faults that are open. Typed text that equals the
 character a node is compared by (U+E000 for the text node of every line) is taken

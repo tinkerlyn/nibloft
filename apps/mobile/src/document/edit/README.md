@@ -2864,12 +2864,12 @@ a guess about what another device saw.
     stretch of 8 as well (then each such match counts, any piece of 2 characters or more, wherever in the two it lies):
     "Buy eggs and butter", newly written, is not "Buy milk and bread" moved.
   - Characters are counted as Yjs counts them, by the UTF-16 code unit, of which an emoji is two. What is matched already
-    is marked by the unit too, so text with emoji goes by the same rules as any other. Half of an emoji makes no match by
-    itself: two emoji often share one half (😀 and 😃), and a match by it wrote typing into the middle of an emoji. It
-    can still count in two places that move nothing: how much of a node a copy covers, where the iPad had deleted the
-    emoji itself, and whether hidden text may be shown (`hiddenCopies`), where it only keeps more. What is drawn as one
-    sign but written as several characters (a flag, a family, a skin tone) is several characters here, and typing that
-    follows a move can land between them, as it can within a word. Pinned in the model's `moves.emoji.test.ts`.
+    is marked by the unit too, so text with emoji goes by the same rules as any other, and is lost where any other is
+    ([What remains](#what-remains)). Half of an emoji makes no match: two emoji often share one half (😀 and 😃), and by it
+    typing was written into the middle of an emoji, and hidden text was taken for shown. What is drawn as one sign but
+    written as several characters (a flag, a family, a skin tone) is several characters here, and typing that follows a
+    move can land between them, as it can within a word. Pinned in the model's `moves.emoji.test.ts` and
+    `moves.emoji.review.test.ts`.
   - What stands between the texts compared, and for each character that is matched already, are two characters that none
     of them holds, since a page can hold any. That goes for every comparison the tracker makes, also where it infers a
     move (`absentCharacters`): with U+FFFF and U+FFFE there, whatever the texts hold, one character counts for two
@@ -3286,7 +3286,7 @@ off (`VITEST_FS_MODULE_CACHE=0`): the model's `test/moves*` files (`model`, 223 
 passes with the mutation. The structural walk's tests (`walk`, at their default size) ran with 13 of them: they fail
 for the three that name it here and for the last one below. The ten rows from "U+FFFF and U+FFFE stand for what is no
 text" on were run on the code that takes two free characters for every comparison (`model` 271 tests, no walk), and the
-five about emoji on the code that marks by the code unit (`model` 306 tests, neither `web`, `app` nor walk).
+eight about emoji on the code that marks by the code unit (`model` 314 tests, neither `web`, `app` nor walk).
 
 | Taken out or changed | Failing | For one |
 | --- | --- | --- |
@@ -3320,9 +3320,12 @@ five about emoji on the code that marks by the code unit (`model` 306 tests, nei
 | The copies of a repair decided whole, not by the character | model 18, app 4 | "... that half stays, the shown half settles" |
 | What is matched is marked by the character, not by the code unit | model 13 | "unsent typing stays with a line the browser wrote again as two", "a character of a hidden line stays that shows nowhere else" |
 | The same in one place alone: two texts compared, what one insertion wrote, or text the iPad moved before | model 2, 9, 1 | "where runs are compared pair by pair", "where the rest is compared ...", "where text the iPad had moved already is compared ..." |
-| Half of an emoji matches by itself where two texts are compared: at the start of what they share, or at its end | model 1, 4 | "a hidden line keeps no half of an emoji ...", "typing never lands inside an emoji ..." |
-| The same in a stretch of 8 and more | model 2, 2 | "a hidden line keeps no half of an emoji ...", "half of an emoji is never left behind ..." |
-| The same in text of one own step matched unit by unit | model 1 | "an undone step whose text is matched unit by unit ..." |
+| Half of an emoji matches by itself where two texts are compared: at the start of what they share, or at its end | model 1, 6 | "a hidden line keeps no half of an emoji ...", "typing never lands inside an emoji ..." |
+| The same in a stretch of 8 and more: it may start with half of an emoji, does not start after one of which only half is shared, or ends with half of one | model 3, 2, 2 | "of two equal stretches the same one stands for hidden text ...", "half of an emoji is never left behind ...", "a hidden line keeps no half of an emoji ..." |
+| A stretch of 8 and more is looked at again from after each emoji in it | model 1 | "a long row of one emoji costs the search no more ..." |
+| Half of an emoji beside a match, in text deleted before, counts with it | model 4 | "typing beside an emoji the iPad undid and redid ...", "half of an emoji the iPad took out ..." |
+| Half of an emoji is enough for text only hidden here (`hiddenCopies`) | model 1 | "hidden text is not taken for shown because an emoji ... shares half of its own" |
+| Half of an emoji matches in text of one own step matched unit by unit | model 1 | "an undone step whose text is matched unit by unit ..." |
 | U+FFFF and U+FFFE stand for what is no text, whatever the texts hold | model 24, app 3 | "U+FFFE in the text ...", "one character of the text counts for one ...", and the paste of one in `settle.test.ts` |
 | The same in one place alone: the stretches of 8 and more, two texts compared, what one insertion wrote, or text the iPad moved before | model 2, 4, 7, 1, app 2, 1, 1 for the first three | the same, and "in a text the iPad joined into another, which the browser still had ..." |
 | The same between the texts searched for a whole one: a deleted one, a written one, or a deleted one in what one insertion wrote | model 2, 1, 1 | "in a short text of a save that writes 1,500 lines ..." |
@@ -3450,6 +3453,11 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   paragraph away, and the iPad's unsent join into it went with it. With Enter keeping the left half, as on `main`, that
   seed passes; four fresh-browser seeds fail only with the longer half kept (1117, 1271, 1327, 5391), against eight that
   fail only without it.
+- **Text with emoji is lost where any other text is.** It goes by the thresholds above and by those for hidden text, an
+  emoji as two characters. The code before miscounted text that follows an emoji, and by that kept some lines and some
+  unsent typing that these limits give up, as it lost others that they keep: of 224,000 made-up scenes with emoji, 805
+  keep text it lost, and 529 lose text it kept. Each of those 529 loses the same with two letters in place of each
+  emoji.
 - **Text moved between two reads.** Text another device types and moves between two reads of the iPad reaches the iPad
   only as the copy (the server collected the original), so nothing beside it can follow it; where that typing is most
   of what moved, the copy is no move, and the iPad's typing in the paragraph goes with it, as on `main`.

@@ -161,6 +161,11 @@ describe("half of an emoji matches nothing by itself", () => {
     expect(kept(`${OTHER}Tomato${OTHER} `, `${PARTY}Tomato${OTHER}e`)).toBe(`${OTHER} `);
   });
 
+  // Else each stretch of the row is looked at again from each emoji in it, and the search has no work left for the rest.
+  test("a long row of one emoji costs the search no more than a row of letters, and what comes after it is found", () => {
+    expect(kept("Buy milk and bread today", "Meat and bread today", SMILE.repeat(300))).toBe("Buy milk");
+  });
+
   test("an undone step whose text is matched unit by unit leaves whole emoji", () => {
     const undone = alike((text) => {
       const scene = page("Alpha", "5", text(`${H}${U}`), "Omega");
