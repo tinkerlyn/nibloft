@@ -2,11 +2,10 @@ import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
-import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { appendDocumentUpdate } from "../../../src/storage";
-import { refuse } from "./fake-server";
-import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
+import { author, paragraphs, type TestPane } from "./session-fixture";
+import { closed, EDITABLE, failing, INCOMPLETE, opened, start as waitingPage, textAt, type Page } from "./waiting-fixture";
 
 /**
  * Typing a strict server refuses on a page where a stored row waits for text the server lost (the README, "Set-aside
@@ -23,103 +22,7 @@ const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
-const EDITABLE = { status: "open", readOnly: null };
-const INCOMPLETE = { status: "open", readOnly: "incomplete" };
-const failing = () => refuse(500, "internal");
-const textAt = (doc: Y.Doc, index: number) => (doc.getXmlFragment(DOCUMENT_FIELD).get(index) as Y.XmlElement).get(0) as Y.XmlText;
-type Browser = ReturnType<typeof author>;
-
-async function start() {
-  const w = await world(cleanup, undefined, { strict: true });
-  const { server, time } = w;
-  const peer = new Y.Doc();
-  writeContent(
-    peer.getXmlFragment(DOCUMENT_FIELD),
-    ["alpha", "second"].map((value) => content.paragraph(null, value)),
-  );
-  server.web("p", Y.encodeStateAsUpdate(peer));
-  peer.destroy();
-  const d = await w.launch();
-  // The rows the server took although it held all of them already.
-  const idle: string[] = [];
-  const handle = server.handle.bind(server);
-  server.handle = (...args) => {
-    const [before, fresh] = [Y.snapshot(server.doc("p")), server.accepted.length];
-    handle(...args);
-    if (Y.equalSnapshots(before, Y.snapshot(server.doc("p")))) idle.push(...server.accepted.slice(fresh).map(({ id }) => id));
-  };
-  const pull = async () => {
-    await time.advance(PROBE_INTERVAL);
-    await d.settle();
-  };
-  return {
-    ...w,
-    d,
-    idle,
-    pull,
-    text: () => paragraphs(server.doc("p")),
-    state: () => d.sessions.session("p")?.state,
-    browser() {
-      const one = author();
-      cleanup.push(async () => one.destroy());
-      one.receive(server.snapshot("p").update);
-      return one;
-    },
-    /** One browser change, saved as one update. */
-    change(one: Browser, run: (doc: Y.Doc) => void) {
-      const vector = Y.encodeStateVector(one.doc);
-      one.doc.transact(() => run(one.doc));
-      server.web("p", Y.encodeStateAsUpdate(one.doc, vector));
-    },
-    /** Everything a browser tab still has, sent when it comes back online. */
-    returns: (one: Browser) => server.web("p", Y.encodeStateAsUpdate(one.doc)),
-    /** The sends work again: the row leaves, and each refusal is answered. */
-    async sends() {
-      w.fault.send = undefined;
-      for (let i = 0; i < 3; i++) {
-        d.drafts.sender.resume();
-        await d.send();
-      }
-    },
-    async rounds(count = 8) {
-      for (let i = 0; i < count; i++) {
-        await pull();
-        d.drafts.sender.resume();
-        await d.send();
-      }
-    },
-    /** The iPad can ask for nothing, or can again. */
-    reads(work: boolean) {
-      w.fault.changes = w.fault.snapshot = work ? undefined : failing;
-    },
-    /** Answers the page's reads, or the sender's, and keeps the replies on their way until the function it returns is called. */
-    holdReplies(of: "page" | "sender" = "page") {
-      const wire = (of === "page" ? d.sessions.options : d.sendContext).wire as { snapshot: (...args: unknown[]) => Promise<unknown> };
-      const { snapshot } = wire;
-      let arrive = () => {};
-      const arrives = new Promise<void>((resolve) => (arrive = resolve));
-      wire.snapshot = async (...args) => {
-        const reply = await snapshot(...args);
-        await arrives;
-        return reply;
-      };
-      return () => {
-        wire.snapshot = snapshot;
-        arrive();
-      };
-    },
-  };
-}
-type Page = Awaited<ReturnType<typeof start>>;
-const opened = async (d: Launch) => {
-  const pane = d.open();
-  await d.settle();
-  return pane;
-};
-const closed = async (d: Launch, pane: TestPane) => {
-  pane.close();
-  await d.settle();
-};
+const start = () => waitingPage(cleanup);
 
 /** The typing is in the recovery text alone, no word shows twice, and the server got nothing it had already. */
 async function recoveredOnce({ d, text, state, server, idle }: Page, pane: TestPane) {
@@ -391,9 +294,9 @@ describe("a page whose first read arrives after the read of a refused round", ()
   });
 
   // The older reply lacks the deletion the page has read by then, which looks like half of a move (`torn`).
-  it("is read-only again when the sender's older reply arrives after its own, until a send works", async () => {
+  it("is read-only again when the sender's older reply arrives after its own, until its next read", async () => {
     const page = await waiting(false);
-    const { time, fault, browser, change, pull, rounds, state } = page;
+    const { fault, browser, change, pull, rounds, state } = page;
     const arrive = await senderReads(page);
     change(browser(), (doc) => textAt(doc, paragraphs(doc).indexOf("extra")).delete(0, "extra".length));
     page.arrive();
@@ -404,8 +307,9 @@ describe("a page whose first read arrives after the read of a refused round", ()
     fault.send = failing;
     await arrive();
     expect(state()).toEqual(INCOMPLETE);
-    await time.advance(3_600_000);
-    expect(state()).toEqual(INCOMPLETE);
+    // The sends still fail, and nothing changes on the server.
+    await pull();
+    expect(state()).toEqual(EDITABLE);
     fault.send = undefined;
     await rounds();
     await recoveredOnce(page, page.pane);
