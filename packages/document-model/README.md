@@ -440,21 +440,33 @@ repair writes the same bytes whether anyone asks or not. No app asks yet.
 | Part | What it holds |
 | --- | --- |
 | `typed` | The units that show what was typed, in the order of the typed text. `inserted: false`: an equal character was already there and shows it, so the typed one got no unit; the range names that character. |
-| `copies` | Units that stand for another unit, each with its source: text that Enter, a join, a list or a block type wrote again, what an undo or a redo brought back, what a `MoveTracker` repair copied. |
+| `copies` | Units that stand for another unit from this edit on, each with its source: text that Enter, a join, a list or a block type wrote again, what an undo or a redo brought back, what a `MoveTracker` repair copied. Where letters repeat, also a unit that was there and took an equal one's place. Read them in order: each names what its source stood for until then. |
 | `gone` | Units a repair deleted only because the unit they are a copy of is gone from the server's state, each with that unit. |
 | `undone` | The copies are an undo's or a redo's. |
 
 **How the units are lined up.** No edit changes the order of the content. So the
 units after an edit are, one by one, the units before it with the typed ones in
 place of those they replaced, and a new unit in the place of an old one is a copy
-of it. Where letters repeat, the inline reconciler can keep an old letter in the
-place of an equal one; the new unit in its old place then stands for what the old
-one stands for now. So where letters repeat, what is told is right letter by letter
-and not place by place: in someone else's "The place", a hard break and "x", type
-"The plan" at the start and press Enter. The typed letters stay in the line with
-"The place", and the new line's "The pla" is told as copies of that person's
-letters. An undo is told by the links Yjs keeps from what it deleted to
-what replaced it. A repair notes its copies and its reasons as it writes.
+of it. An undo is told by the links Yjs keeps from what it deleted to what
+replaced it. A repair notes its copies and its reasons as it writes.
+
+**Where letters repeat**, the inline reconciler can keep an old letter in the place
+of an equal one. What is told follows the place, not the letter. In someone
+else's "The place", a hard break and "x", type "The plan" at the start and press
+Enter. Yjs keeps the typed "The pla" below, deletes the other person's, and writes
+"The plan" again above. So `copies` says first that the new line stands for what
+was typed, then that the typed letters below stand for the other person's. Read
+in order, that is what the page shows. Deleting a selection can do the same: a
+letter that was to go stays, and an equal one goes. Whoever needs the deleted unit
+behind a copy follows the sources on until one that is gone.
+
+- An undo of such an edit gives `undefined`: the letters are what they were again,
+  and no copy can say that. Its redo is told, and the edit's own copies hold again.
+- Text typed over a selection is the exception. A typed letter keeps the unit that
+  was written for it, even where an equal old one stands in its place, so that
+  typing is followed by units of its own. Typed "The pla" over the "The" of "The
+  place" (in a paragraph with a hard break): "The" is told as `inserted: false`,
+  and " pla" by the new units, which stand after the old " pla".
 
 **It checks itself.** The result is `undefined` when a unit does not show what the
 one it stands for shows, when an inserted unit that shows is told twice or not at
@@ -476,7 +488,7 @@ of edits").
 | `kind` | Who wrote the row: `edit` the person, `repair` the tracker, `naming` the sender's naming row, `server` what the server lost and this iPad sends back. |
 | `complete` | Every inserted unit that shows is told, and every typed character. Records may decide something about a page only if all its own rows have a complete one. |
 | `typed` | The units that show the row's typed text, in its order. The lengths add up to the length of that text. "No unit" stands for a character no unit of this row shows: a line break that Enter made, or a letter an equal one shows. "Unknown" stands for text that could not be lined up. |
-| `copies`, `gone` | As above. |
+| `copies`, `gone` | As above, `copies` in order also across merged rows. All of `typed` comes before them. |
 | `moved` | Units whose text is recovery text now. |
 | `back` | The copies an undo or a redo made of what this person typed since the page was opened. |
 
@@ -520,7 +532,9 @@ Sizes, measured: one letter 16 bytes (its update 89), 40 letters typed one by on
 `written.test.ts` has the cases one by one. `written.random.test.ts` compares every
 edit of a random walk with what follows from the characters: in documents where
 every character is another one, what each unit is follows from its character
-alone; in documents of three letters, equal letters change places.
+alone; in documents of three letters, equal letters change places. In both, what the
+copies say is read in order and compared with the character each place must hold,
+through undo and redo.
 `written.moves.test.ts` walks two editors that move each other's text, with a
 tracker: with and without anyone asking, every update and answer is the same, and
 every unit of a repair is told. The iPad's `record.test.ts` and

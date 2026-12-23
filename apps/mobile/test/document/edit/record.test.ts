@@ -107,6 +107,31 @@ describe("what an attempt's record tells", () => {
     expect([page.shown(other.copies), other.back]).toEqual(["three", []]);
   });
 
+  it("equal letters that change places: what was typed is where it shows, until an undo ends that", () => {
+    const page = editor("The placex");
+    page.edit({ type: "insert", at: point(page.ref(0), 9), text: hardBreak });
+    const [typed] = page.edit({ type: "insert", at: point(page.ref(0), 0), text: "The plan" }).record.typed;
+    // The typed "The pla" stays below, as someone else's; the line above is written again, as what was typed.
+    const { record } = page.edit({ type: "split", at: point(page.ref(0), 8) });
+    expect(page.texts()).toEqual(["The plan", `The place${hardBreak}x`]);
+    expect(record.complete).toBe(true);
+    expect(record.copies).toMatchObject([
+      { len: 8, source: { client: OWN, clock: typed!.clock } },
+      { client: OWN, clock: typed!.clock, len: 7, source: { client: 1 } },
+    ]);
+    expect(page.shown(record.copies)).toBe("The planThe pla");
+    // Deleted and brought back, the letters above are the person's and those below are not.
+    for (const [line, back] of [
+      [0, "The"],
+      [1, ""],
+    ] as const) {
+      page.edit({ type: "delete", range: range(page.ref(line), 0, 3) });
+      expect(page.shown(page.edit({ type: "undo" }).record.back)).toBe(back);
+    }
+    expect(page.edit({ type: "undo" }).record).toMatchObject({ complete: false, typed: [] });
+    expect(page.texts()).toEqual([`The planThe place${hardBreak}x`]);
+  });
+
   it("a repair: its kind, and why its deletions are there", () => {
     const written: Written = { typed: [], copies: [], gone: [{ client: OWN, clock: 4, len: 2, source: { client: 1, clock: 9 } }], undone: false };
     expect(recordOf(new Y.Doc(), [written], "", "repair")).toEqual({ ...emptyRecord("repair"), gone: written.gone });
@@ -195,6 +220,15 @@ describe("rows merged into one", () => {
     expect(first.typed).toEqual([units(5, 2), units(NO_UNIT, 1, 0)]);
   });
 
+  it("keep a copy of what an earlier row copied apart from it, so that one range never names what it wrote itself", () => {
+    const own = (at: number, from: number) => ({ ...units(at, 4), source: { client: OWN, clock: from } });
+    const row = (copy: RowRecord["copies"][number]) => ({ record: { ...emptyRecord(), copies: [copy] }, typed: "" });
+    expect(joinRecords([row(own(4, 0)), row(own(8, 4))])!.copies).toEqual([own(4, 0), own(8, 4)]);
+    // Read as a whole, these say the same as one by one.
+    expect(joinRecords([row(own(10, 0)), row(own(14, 4))])!.copies).toEqual([{ ...own(10, 0), len: 8 }]);
+    expect(joinRecords([row(own(0, 2)), row(own(4, 6))])!.copies).toEqual([{ ...own(0, 2), len: 8 }]);
+  });
+
   it("keep their kind only if they agree", () => {
     const row = (kind: (typeof ROW_KINDS)[number]) => ({ record: emptyRecord(kind), typed: "" });
     expect(joinRecords([row("repair"), row("repair")])!.kind).toBe("repair");
@@ -263,12 +297,16 @@ describe("what was typed here", () => {
           here.add({ ...emptyRecord(), typed: [part, { client: 0, clock: r(2) ? NO_UNIT : UNKNOWN, len: 2 }] });
           for (const id of idsOf(part)) plain.add(id);
         } else {
-          const copy = { ...part, clock: 100 * (step + 1), source: { client: part.client, clock: part.clock } };
+          // A new unit, or one that was there and may have been typed here.
+          const copy = { ...part, clock: r(3) ? 100 * (step + 1) : r(40), source: { client: part.client, clock: part.clock } };
           here.add({ ...emptyRecord(), copies: [copy] });
-          for (const [offset, id] of idsOf(part).entries()) if (plain.has(id)) plain.add(idsOf(copy)[offset]!);
+          const typed = idsOf(part).map((id) => plain.has(id));
+          for (const [offset, id] of idsOf(copy).entries()) plain[typed[offset] ? "add" : "delete"](id);
         }
         const asked = { client: 1 + r(2), clock: r(2) ? r(50) : 100 * (1 + r(step + 1)) + r(9), len: 1 + r(20) };
-        const parts = here.partsOf(asked, asked.len).flatMap((found) => idsOf({ client: asked.client, ...found }));
+        const found = here.partsOf(asked, asked.len);
+        expect(found.every(({ len }) => len > 0)).toBe(true);
+        const parts = found.flatMap((part) => idsOf({ client: asked.client, ...part }));
         expect(parts, `seed ${seed}`).toEqual(idsOf(asked).filter((id) => plain.has(id)));
       }
     }

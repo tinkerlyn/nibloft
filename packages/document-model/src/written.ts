@@ -17,7 +17,11 @@ export type TypedRange = UnitRange & { inserted: boolean };
 export type Written = {
   /** The units that show what was typed, in the order of the typed text. */
   typed: TypedRange[];
-  /** Units that stand for a unit this transaction deleted, or that was deleted before it (an undo, a repair). */
+  /**
+   * Units that stand for another unit from now on. Most were inserted, for one this transaction deleted or that was
+   * deleted before it (an undo, a repair). Where letters repeat, one that was there can take an equal one's place and
+   * is told here too. Read them in order: each names what its source stood for until then.
+   */
   copies: CopyRange[];
   /** Units the transaction deleted only because the unit they are a copy of is gone from the server's state. */
   gone: CopyRange[];
@@ -51,6 +55,13 @@ export function repairReport(transaction: Y.Transaction): RepairReport {
   return report;
 }
 
+/**
+ * Per document, the deleted units an equal one that was there stands for (`gone`). An undo that brings one back ends that,
+ * and a redo that deletes what the undo wrote for it (`back`) starts it again.
+ */
+const equalOnes = new WeakMap<Y.Doc, { gone: Set<string>; back: Map<string, Y.ID> }>();
+const keyOf = ({ client, clock }: Id) => `${client}:${clock}`;
+
 const nothing = (): Written => ({ typed: [], copies: [], gone: [], undone: false });
 
 function addCopy(list: CopyRange[], copy: Id, source: Id, len = 1) {
@@ -68,17 +79,20 @@ function addTyped(list: TypedRange[], id: Id, inserted: boolean, len = 1) {
 
 const isTextblock = (type: unknown) => type instanceof Y.XmlElement && !!documentSchema.nodes[type.nodeName]?.isTextblock;
 
-/** Whether an item holds units: text, an embed, or an inline node. Blocks and text nodes hold them inside. */
-function holdsUnits(item: Y.Item): boolean {
-  const { content } = item;
+/**
+ * Whether an item holds units: text, an embed, or an inline node. Blocks and text nodes hold them inside. In a text block
+ * whatever is no text node is a unit, as offsets count it: also a shared type or a value this package never writes there.
+ */
+function holdsUnits({ content, countable, parent, parentSub }: Y.Item): boolean {
   if (content instanceof Y.ContentString || content instanceof Y.ContentEmbed) return true;
-  return content instanceof Y.ContentType && content.type instanceof Y.XmlElement && isTextblock(item.parent);
+  if (!countable || parentSub !== null) return false;
+  return parent instanceof Y.XmlText || (isTextblock(parent) && !(content instanceof Y.ContentType && content.type instanceof Y.XmlText));
 }
 
 /** What each unit of an item shows: its character, or the name of its node. */
 function shownBy({ content }: Y.Item): (offset: number) => string {
   if (content instanceof Y.ContentString) return (offset) => content.str[offset]!;
-  const name = content instanceof Y.ContentType ? `<${(content.type as Y.XmlElement).nodeName}>` : "<embed>";
+  const name = content instanceof Y.ContentType && content.type instanceof Y.XmlElement ? `<${content.type.nodeName}>` : "<embed>";
   return () => name;
 }
 
@@ -122,7 +136,7 @@ function repairWritten({ doc }: Y.Transaction, report: RepairReport): Written {
   // The tracker can reach a copy by two ways, each from the same source.
   const given = new Set<string>();
   for (const { copy, source } of report.gone) {
-    const id = `${copy.client}:${copy.clock}`;
+    const id = keyOf(copy);
     if (!given.has(id)) addCopy(written.gone, copy, source);
     given.add(id);
   }
@@ -135,16 +149,10 @@ type Unit = { client: number; clock: number; shows: string; before: boolean; aft
 type Spans = Map<unknown, { from: number; to: number }>;
 
 /**
- * The units of the top-level blocks the transaction changed, and of the one that holds `also`: those that showed before
- * it or show after it, in document order.
+ * The units that showed before the transaction or show after it, in document order: those of the text block that was
+ * typed in, or else those of the top-level blocks the transaction changed and of the one that holds the removed block.
  */
-function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, also: Type | undefined): { units: Unit[]; spans: Spans } {
-  const touched = new Set<Y.Item>();
-  for (const type of [...transaction.changed.keys(), ...(also ? [also] : [])]) {
-    let item = (type as Type)._item;
-    while (item && item.parent !== fragment) item = (item.parent as Type)._item;
-    if (item) touched.add(item);
-  }
+function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): { units: Unit[]; spans: Spans } {
   // Yjs splits items at the edges of what a transaction deletes, so an item went whole or not at all.
   const showed = (item: Y.Item) =>
     item.id.clock < (transaction.beforeState.get(item.id.client) ?? 0) && (!item.deleted || Y.isDeleted(transaction.deleteSet, item.id));
@@ -166,6 +174,16 @@ function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, also: Type
     }
     if (was) spans.set(type, { from, to: count });
   };
+  if (meaning.kind === "typed" || meaning.kind === "hardBreak") {
+    visit(meaning.block, true, true);
+    return { units, spans };
+  }
+  const touched = new Set<Y.Item>();
+  for (const type of [...transaction.changed.keys(), ...(meaning.kind === "removed" ? [meaning.block] : [])]) {
+    let item = (type as Type)._item;
+    while (item && item.parent !== fragment) item = (item.parent as Type)._item;
+    if (item) touched.add(item);
+  }
   for (let item = fragment._start; item; item = item.right) {
     if (!(item.content instanceof Y.ContentType)) continue;
     const before = showed(item);
@@ -178,11 +196,11 @@ function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, also: Type
 /**
  * What an edit wrote. No edit changes the order of the content, so the units after it are, one by one, the units before
  * it with the typed ones put in place of what they replaced; undefined where they do not show the same. A new unit that
- * takes the place of an old one is a copy of it. An old unit can end up in another one's place, as the inline reconciler
- * keeps equal letters where they are: a new unit in its old place then stands for what that old unit stands for now.
+ * takes the place of an old one is a copy of it. The inline reconciler keeps equal letters where they are, so an old unit
+ * can end up in another one's place. It then stands for that one, and the new unit in its old place for what it was.
  */
 function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): Written | undefined {
-  const { units, spans } = unitsOf(fragment, transaction, meaning.kind === "moved" ? undefined : meaning.block);
+  const { units, spans } = unitsOf(fragment, transaction, meaning);
   const before = units.filter((unit) => unit.before);
   const after = units.filter((unit) => unit.after);
   const typed = meaning.kind === "typed" ? meaning.text.split("") : meaning.kind === "hardBreak" ? ["<hardBreak>"] : [];
@@ -198,38 +216,57 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
   /** The unit before the edit that belongs at a place after it, or the typed one: -1 is the first. */
   const belongs = (place: number) => (place < from ? place : place < from + typed.length ? from - place - 1 : place - typed.length + (to - from));
   /** Where the old units are that ended up in another one's place. */
-  const placeOf = new Map<string, number>();
+  const placeOf = new Map<Unit, number>();
   for (const [place, unit] of after.entries()) {
     const at = belongs(place);
     if (unit.shows !== (at < 0 ? typed[-1 - at] : before[at]!.shows)) return undefined;
-    // One in its own place is never looked up: no new unit has that place.
-    if (unit.before && unit !== before[at]) placeOf.set(`${unit.client}:${unit.clock}`, place);
+    if (unit.before && unit !== before[at]) placeOf.set(unit, place);
   }
   const written = nothing();
   const shown: Unit[] = after.slice(from, from + typed.length);
   const inserted = new Array<boolean>(typed.length).fill(false);
-  for (const [place, unit] of after.entries()) {
-    if (unit.before) continue;
-    // No two old units have one place, and none has a new unit's, so these walks never meet and never return: together
-    // they take at most one step per unit.
+  /** Who stands for whom, by the steps from the new unit: read in this order, each source still stands for what it was. */
+  const steps: [Unit, Unit][][] = [];
+  // From a unit in an old one's place, on to where that old one is now, until one that is gone or a typed one. Each place
+  // belongs to one unit, so these ways never meet and never return: together they take at most one step per unit.
+  const follow = (unit: Unit, place: number) => {
+    const way: [Unit, Unit][] = [];
     let at = belongs(place);
     while (at >= 0) {
-      const next = placeOf.get(`${before[at]!.client}:${before[at]!.clock}`);
+      const source = before[at]!;
+      way.push([way.length ? way[way.length - 1]![1] : unit, source]);
+      const next = placeOf.get(source);
       if (next === undefined) break;
       at = belongs(next);
     }
-    if (at >= 0) addCopy(written.copies, unit, before[at]!);
-    else [shown[-1 - at], inserted[-1 - at]] = [unit, true];
-  }
+    // At a typed one: the new unit is that one's own, and the old ones between stay what they were.
+    if (at < 0) {
+      if (!unit.before) [shown[-1 - at], inserted[-1 - at]] = [unit, true];
+      return;
+    }
+    way.forEach((step, index) => (steps[index] ??= []).push(step));
+    if (!unit.before && way.length === 1) return;
+    const { doc } = transaction;
+    if (!equalOnes.has(doc)) equalOnes.set(doc, { gone: new Set(), back: new Map() });
+    equalOnes.get(doc)!.gone.add(keyOf(way[way.length - 1]![1]));
+  };
+  for (const [place, unit] of after.entries()) if (!unit.before) follow(unit, place);
+  // What was to go and stayed: no new unit is in its place.
+  for (const unit of before.slice(from, to)) if (placeOf.has(unit)) follow(unit, placeOf.get(unit)!);
+  for (const step of steps) for (const [unit, source] of step) addCopy(written.copies, unit, source);
   for (const [index, unit] of shown.entries()) addTyped(written.typed, unit, inserted[index]!);
   return written;
 }
 
-/** What an undo or a redo wrote again: Yjs notes on each item it brings back which one replaced it (`redone`), in the document only. */
+/**
+ * What an undo or a redo wrote again: Yjs notes on each item it brings back which one replaced it (`redone`), in the
+ * document only. Undefined where it brings back a unit an equal one stood for: that one stands for itself again, which
+ * no copy can say.
+ */
 function undoWritten(transaction: Y.Transaction, manager: Y.UndoManager): Written | undefined {
   const step = manager.currStackItem;
-  if (!step) return undefined;
-  const { doc, beforeState } = transaction;
+  if (!step) return nothing();
+  const { doc, beforeState, deleteSet } = transaction;
   const found: { copy: Y.ID; source: Y.ID; len: number }[] = [];
   for (const [client, ranges] of step.deletions.clients) {
     for (const { clock, len } of ranges) {
@@ -238,15 +275,29 @@ function undoWritten(transaction: Y.Transaction, manager: Y.UndoManager): Writte
       }
     }
   }
+  const { gone, back } = equalOnes.get(doc) ?? { gone: new Set<string>(), back: new Map<string, Y.ID>() };
+  for (const [key, id] of back) if (Y.isDeleted(deleteSet, id) && back.delete(key)) gone.add(key);
+  let ended = false;
+  for (const { copy, source, len } of gone.size ? found : []) {
+    for (let offset = 0; offset < len; offset++) {
+      if (!gone.has(keyOf({ client: source.client, clock: source.clock + offset }))) continue;
+      const id = Y.createID(copy.client, copy.clock + offset);
+      back.set(keyOf(id), id);
+      ended = true;
+    }
+  }
+  if (ended) return undefined;
+  if (!found.length) return nothing();
   const written = { ...nothing(), undone: true };
   for (const { copy, source, len } of found.sort((a, b) => a.copy.clock - b.copy.clock)) addCopy(written.copies, copy, source, len);
   return written;
 }
 
-/** Whether what is told is told once, was inserted by this device in the transaction, and leaves out no inserted unit that shows. */
+/** Whether each new unit that is told is told once, was inserted by this device in the transaction, and none that shows is left out. */
 function tellsAll(transaction: Y.Transaction, { typed, copies }: Written): boolean {
   const { clientID } = transaction.doc;
-  const told = [...typed.filter(({ inserted }) => inserted), ...copies].sort((a, b) => a.clock - b.clock);
+  const isNew = ({ client, clock }: Id) => clock >= (transaction.beforeState.get(client) ?? 0);
+  const told = [...typed.filter(({ inserted }) => inserted), ...copies.filter(isNew)].sort((a, b) => a.clock - b.clock);
   let end = transaction.beforeState.get(clientID) ?? 0;
   for (const { client, clock, len } of told) {
     if (client !== clientID || clock < end) return false;
@@ -269,11 +320,12 @@ function tell(fragment: Y.XmlFragment, transaction: Y.Transaction): Written | un
   const meaning = transaction.meta.get(MEANING) as EditMeaning | undefined;
   const report = transaction.meta.get(REPORT) as RepairReport | undefined;
   if (report) return repairWritten(transaction, report);
+  if (transaction.origin instanceof Y.UndoManager) return undoWritten(transaction, transaction.origin);
   const typing = meaning?.kind === "typed" && meaning.text ? meaning : undefined;
   const items = [...insertedUnits(transaction)];
-  // A deletion, a mark, an empty paragraph, who edited one.
-  if (!items.length && !typing) return nothing();
-  if (transaction.origin instanceof Y.UndoManager) return undoWritten(transaction, transaction.origin);
+  const deletes = meaning?.kind === "removed" || (meaning?.kind === "typed" && meaning.length > 0);
+  // A mark, an empty paragraph, who edited one. Of a deletion, only that it took equal letters elsewhere has to be told.
+  if (!items.length && !typing && !deletes) return nothing();
   if (!meaning) return undefined;
   // Typing that deleted nothing, told without looking at the rest of its block: what it inserted is what was typed.
   if (

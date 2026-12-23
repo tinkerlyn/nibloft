@@ -12,7 +12,8 @@ import { idsOf, recordingEditor, shownBy, unitsOf, type Attempt } from "./record
  * hard breaks over ranges, Enter, joins, block types, undo and redo.
  *
  * `different`: every character typed is another one, so what a unit is follows from its character alone. `repeated`: only
- * three letters are typed; there each unit told must show its character, and none may be left out.
+ * three letters are typed; there each unit told must show its character, and none may be left out. Which of two equal
+ * letters stands for which is checked by place in the document model's own walk.
  *
  * NIBLOFT_RECORD_SEEDS (300) and NIBLOFT_RECORD_FIRST_SEED (1) choose the seeds, and print what the run held.
  */
@@ -53,6 +54,8 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
   /** What the records say a unit is: typed, or the unit it stands for. */
   const says = new Map<string, string>();
   const rows: { typed: string; record: RowRecord }[] = [];
+  /** Whether equal letters have changed places so far. */
+  let equal = false;
   const holds = (what: string, value: unknown, expected: unknown) => {
     if (!Object.is(value, expected)) expect(value, `seed ${seed}, ${what}, after ${log.slice(-4).join("; ")}`).toEqual(expected);
   };
@@ -60,8 +63,9 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
   const attempted = ({ edits, updates, typed, record }: Attempt) => {
     log.push(edits.map((edit) => ("text" in edit ? `${edit.type} ${JSON.stringify(edit.text)}` : edit.type)).join(" + "));
     add("attempts");
+    if (edits[0]!.type === "undo" || edits[0]!.type === "redo") add("undone");
     if (edits[0]!.type === "paste" && /[\r\n]/.test(typed)) add("pastes of lines");
-    holds("complete", record.complete, true);
+    const undone = edits[0]!.type === "undo" || edits[0]!.type === "redo";
     const live = unitsOf(editor.context.doc);
     const inserted = new Set<string>();
     for (const item of updates.flatMap((update) => Y.decodeUpdate(update).structs)) {
@@ -71,6 +75,14 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
       for (const [offset, character] of shownBy(item).entries()) shows.set(ids[offset]!, character);
     }
     for (const [id, character] of live) shows.set(id, character);
+    rows.push({ typed, record });
+    if (!record.complete) {
+      // Equal letters that had changed places are back in their own: no copy says that.
+      holds("complete", [undone, equal], [true, true]);
+      add("undone with nothing told");
+      for (const id of inserted) says.set(id, says.get(id) ?? "unknown");
+      return;
+    }
 
     let at = 0;
     for (const range of record.typed) {
@@ -91,34 +103,46 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
     }
     holds("all of the typed text", at, typed.length);
     const back = new Set(record.back.flatMap(idsOf));
+    const stood = new Set<string>();
     for (const copy of record.copies) {
       const sources = idsOf({ ...copy, ...copy.source });
       for (const [offset, id] of idsOf(copy).entries()) {
         const source = sources[offset]!;
         holds("a copy shows what its source does", shows.get(id), shows.get(source));
-        holds("a copy is new and told once", inserted.has(id) && !says.has(id), true);
-        holds("its source went", live.has(source), false);
+        if (!inserted.has(id) || says.has(id)) {
+          // One that was there, or that an earlier step of a paste wrote, in an equal one's place.
+          holds("an edit did it, no undo", undone, false);
+          if (different) holds("what is typed has no equal one", /[\u4e00-\u9fff]/.test(shows.get(id)!), false);
+          stood.add(id);
+          equal = true;
+          continue;
+        }
         says.set(id, source);
         // Every typed character is another one: a copy is of typing if its character was typed.
-        const undone = edits[0]!.type === "undo" || edits[0]!.type === "redo";
-        if (different) holds("back", back.has(id), undone && rootOf(id) === "typed");
+        if (different && rootOf(id) !== "unknown") holds("back", back.has(id), undone && rootOf(id) === "typed");
       }
       add("copied", copy.len);
     }
+    const sources = record.copies.flatMap((copy) => idsOf({ ...copy, ...copy.source }));
+    for (const id of sources) if (live.has(id)) holds("its source went, or stands for another one now", stood.has(id), true);
+    add("in an equal one's place", stood.size);
     add("back", back.size);
     for (const id of inserted) if (live.has(id)) holds("every unit told", says.has(id), true);
     if (different) {
       for (const [id, character] of live) {
         if (!first.has(character)) first.set(character, id);
         const original = first.get(character);
-        if (original && character.length === 1 && character !== hardBreak) holds(`what ${character} is`, rootOf(id), rootOf(original));
+        if (!original || character.length !== 1 || character === hardBreak) continue;
+        // What such an undo brought back is not told.
+        const [is, was] = [rootOf(id), rootOf(original)];
+        if (is !== "unknown" && was !== "unknown") holds(`what ${character} is`, is, was);
       }
     }
     expect(decodeRecord(encodeRecord(record), typed)).toEqual(record);
-    rows.push({ typed, record });
   };
   const rootOf = (id: string) => {
-    for (let next = says.get(id); next && next !== "typed"; next = says.get(id)) id = next;
+    const ends = new Set(["typed", "unknown"]);
+    for (let next = says.get(id); next && !ends.has(next); next = says.get(id)) id = next;
     return says.get(id) ?? id;
   };
 
@@ -193,7 +217,7 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
       [record.typed, record.copies, record.copies.map((copy) => ({ ...copy, ...copy.source })), record.back].map((ranges) => ranges.flatMap(idsOf));
     const each = taken.map(({ record }) => listed(record));
     for (const [list, ids] of listed(joined).entries()) holds("the units of merged rows, in order", ids.join(), each.flatMap((lists) => lists[list]!).join());
-    holds("merged rows decide", recorded([joined]), true);
+    holds("merged rows decide", recorded([joined]), recorded(taken.map(({ record }) => record)));
     expect(decodeRecord(encodeRecord(joined), typed)).toEqual(joined);
     rows.unshift({ typed, record: joined });
     add("merged");

@@ -26,7 +26,13 @@ function editorOf(doc: Y.Doc) {
   return {
     doc,
     history,
-    ref: (index: number) => model.project().blocks[index]!.ref,
+    /** A block of the document, or a block inside it. */
+    ref(index: number, inside?: number) {
+      const block = model.project().blocks[index]!;
+      return inside !== undefined && block.kind === "block" ? block.children[inside]!.ref : block.ref;
+    },
+    ids: () => [...units(doc).keys()],
+    text: () => [...units(doc).values()].join(""),
     /** What an action's transactions wrote, in characters: each range of units, and for a copy what its source shows. */
     told(act: () => unknown) {
       wrote = [];
@@ -42,6 +48,14 @@ function editorOf(doc: Y.Doc) {
             ...(written.undone ? { undone: true } : {}),
           },
       );
+    },
+    /** The copies an edit tells, unit by unit: each unit with the one it stands for. */
+    copied(intent: EditIntent) {
+      wrote = [];
+      this.apply(intent);
+      const { copies } = wrote[0]!;
+      const sources = copies.flatMap((copy) => idsOf({ ...copy, ...copy.source }));
+      return copies.flatMap(idsOf).map((id, at) => [id, sources[at]]);
     },
     apply: (intent: EditIntent) => expect(model.apply(intent, model.project().revision)).toMatchObject({ ok: true }),
   };
@@ -90,24 +104,6 @@ describe("an edit tells", () => {
     expect(page.told(() => page.apply({ type: "splitBlock", block: page.ref(0), offset: 6 }))).toEqual([{ typed: [], copies: ["world"], from: ["1:8"] }]);
   });
 
-  it("known limit: with a hard break in the line, Enter can leave the typed letters below and copy equal ones of someone else's above", () => {
-    const start = replica(base("The placex"), false);
-    start.clientID = 2;
-    const model = bindDocument(start.getXmlFragment(field));
-    model.apply({ type: "insertHardBreak", block: model.project().blocks[0]!.ref, offset: 9 }, model.project().revision);
-    const page = editorOf(start);
-    const theirs = [...units(page.doc)].slice(0, 9).map(([id]) => id);
-    page.apply({ type: "replaceText", range: range(page.ref(0), 0), text: "The plan" });
-    const typed = [...units(page.doc)].slice(0, 8).map(([id]) => id);
-    const [told] = page.told(() => page.apply({ type: "splitBlock", block: page.ref(0), offset: 8 }));
-    // The new line shows "The plan", of which seven letters stand for someone else's; the typed ones show "The pla" below.
-    const [above, below] = [[...units(page.doc)].slice(0, 8), [...units(page.doc)].slice(8, 15)];
-    expect(above.map(([, character]) => character).join("")).toBe("The plan");
-    expect(told).toMatchObject({ typed: [] });
-    expect([told!.from[0], theirs.includes(told!.from[0]!)]).toEqual([theirs[0], true]);
-    expect(below.map(([id]) => id)).toEqual(typed.slice(0, 7));
-  });
-
   it("the line a join writes again, as copies of it", () => {
     const page = editor("one", "two");
     expect(page.told(() => page.apply({ type: "backspaceAtBlockStart", block: page.ref(1) }))).toEqual([{ typed: [], copies: ["two"], from: ["1:7"] }]);
@@ -128,6 +124,111 @@ describe("an edit tells", () => {
     const [again] = page.told(() => page.history.redo());
     expect([again!.copies, again!.undone]).toEqual([["!"], true]);
   });
+});
+
+/** Someone else's paragraph: their text, a hard break or whatever else a paragraph can hold, and four letters. */
+function withNode(text: string, node: unknown = new Y.XmlElement("hardBreak")) {
+  const doc = replica(base(text, "Next"), false);
+  doc.clientID = 2;
+  const end = new Y.XmlText();
+  end.insert(0, "aaaa");
+  (doc.getXmlFragment(field).get(0) as Y.XmlElement).insert(1, [node as Y.XmlElement, end]);
+  return editorOf(doc);
+}
+
+describe("where equal letters change places", () => {
+  /** Units, each with the one it stands for. */
+  const each = (units: string[], sources: string[]) => units.map((id, at) => [id, sources[at]]);
+
+  it("Enter: the new line stands for what was typed, and the typed letters it left below for someone else's", () => {
+    const page = withNode("The place");
+    page.apply({ type: "replaceText", range: range(page.ref(0), 0), text: "The plan" });
+    const before = page.ids();
+    const [typed, theirs] = [before.slice(0, 8), before.slice(8, 17)];
+    const copied = page.copied({ type: "splitBlock", block: page.ref(0), offset: 8 });
+    expect(page.text()).toBe("The planThe place<hardBreak>aaaaNext");
+    const [above, below] = [page.ids().slice(0, 8), page.ids().slice(8, 17)];
+    // "The pla" below is what the person typed: the model kept it there, and deleted "n" and the other "The pla".
+    expect(below).toEqual([...typed.slice(0, 7), ...theirs.slice(7)]);
+    expect(copied).toEqual([...each(above, typed), ...each(typed.slice(0, 7), theirs)]);
+  });
+
+  it("a deletion: the letters that stay stand for the equal ones that went", () => {
+    const page = withNode("The place ");
+    page.apply({ type: "replaceText", range: range(page.ref(0), 10), text: "The plan" });
+    const before = page.ids();
+    const copied = page.copied({ type: "replaceText", range: range(page.ref(0), 0, 10), text: "" });
+    expect(page.text()).toBe("The plan<hardBreak>aaaaNext");
+    expect(page.ids().slice(0, 8)).toEqual([...before.slice(0, 7), before[17]]);
+    expect(copied).toEqual(each(before.slice(0, 7), before.slice(10)));
+  });
+
+  it("a deleted line of a quote that has an equal one under it", () => {
+    const doc = replica(base("Next"), false);
+    const lines = ["milk", "milk"].map((text) => {
+      const [line, node] = [new Y.XmlElement("paragraph"), new Y.XmlText()];
+      node.insert(0, text);
+      line.insert(0, [node]);
+      return line;
+    });
+    const quote = new Y.XmlElement("blockquote");
+    quote.insert(0, lines);
+    doc.getXmlFragment(field).insert(0, [quote]);
+    const page = editorOf(doc);
+    const before = page.ids();
+    const copied = page.copied({ type: "deleteBlock", block: page.ref(0, 0) });
+    expect(page.ids()).toEqual([...before.slice(0, 4), ...before.slice(8)]);
+    expect(copied).toEqual(each(before.slice(0, 4), before.slice(4)));
+  });
+
+  it("but not where text is typed over a selection: a typed letter keeps the unit written for it", () => {
+    const page = withNode("The place");
+    const before = page.ids();
+    const [told] = page.told(() => page.apply({ type: "replaceText", range: range(page.ref(0), 0, 3), text: "The pla" }));
+    expect(page.text()).toBe("The pla place<hardBreak>aaaaNext");
+    expect(told).toEqual({ ...nothing, typed: ["The", " pla"], equal: ["The"] });
+    // Theirs, the new ones, theirs: the new " pla" stands where the old one was.
+    expect(
+      page
+        .ids()
+        .slice(0, 13)
+        .map((id) => before.includes(id)),
+    ).toEqual(
+      [..."The pla"]
+        .map(() => true)
+        .concat(
+          [..." pla"].map(() => false),
+          [true, true],
+        ),
+    );
+  });
+
+  it("an undo ends it, and tells nothing for that; a redo starts it again", () => {
+    const page = withNode("The place");
+    page.apply({ type: "replaceText", range: range(page.ref(0), 0), text: "The plan" });
+    page.apply({ type: "splitBlock", block: page.ref(0), offset: 8 });
+    for (let round = 0; round < 2; round++) {
+      expect(page.told(() => page.history.undo())).toEqual([undefined]);
+      expect(page.told(() => page.history.redo())).toMatchObject([{ copies: ["The plan"], undone: true }]);
+    }
+    expect(page.told(() => page.history.undo())).toEqual([undefined]);
+    // The letters it brought back stand for themselves, so what a later step does with them is told.
+    page.apply({ type: "splitBlock", block: page.ref(0), offset: 15 });
+    expect(page.told(() => page.history.undo())).toMatchObject([{ undone: true }]);
+  });
+});
+
+it.each([
+  ["a map", () => new Y.Map()],
+  ["an array", () => Y.Array.from(["a", "b"])],
+  ["a text of another kind", () => new Y.Text("aa")],
+  ["a fragment", () => new Y.XmlFragment()],
+  ["a plain value", () => "a"],
+])("counts %s in a line as one unit, as its offsets do", (_, make) => {
+  // No editor writes one there. Every letter is the same, so only its place tells which was typed.
+  const page = withNode("aaaa", make());
+  const over = page.told(() => page.apply({ type: "replaceText", range: range(page.ref(0), 7, 8), text: "aa" }));
+  expect(over).toEqual([{ ...nothing, typed: ["aa"] }]);
 });
 
 it("tells the edits of a line that holds every UTF-16 unit a text can, one by one", () => {

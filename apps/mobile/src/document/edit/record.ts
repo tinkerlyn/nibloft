@@ -17,7 +17,11 @@ export type RowRecord = {
    * the write point could not line up.
    */
   typed: UnitRange[];
-  /** Units that stand for another unit: Enter, a join, a block made another one, an undo, a repair. */
+  /**
+   * Units that stand for another unit from this row on: Enter, a join, a block made another one, an undo, a repair. Most
+   * are the row's own; one that was there can take an equal one's place. In order: each names what its source stood for
+   * until then. No range names what it wrote itself, so one can be read as a whole.
+   */
   copies: CopyRange[];
   /** Units the row deletes only because the unit they are a copy of is gone from the server's state. */
   gone: CopyRange[];
@@ -59,7 +63,10 @@ function push(list: UnitRange[], { client, clock, len }: UnitRange) {
 
 function pushCopy(list: CopyRange[], { client, clock, len, source }: CopyRange) {
   const last = list[list.length - 1];
-  if (last && follows(last, { client, clock }) && last.source.client === source.client && last.source.clock + last.len === source.clock) last.len += len;
+  const goesOn = last && follows(last, { client, clock }) && last.source.client === source.client && last.source.clock + last.len === source.clock;
+  // Rows merged into one: what a later one copied can be what an earlier one had written right before.
+  const fromLast = last && source.client === last.client && source.clock < clock && source.clock + len > last.clock;
+  if (goesOn && !fromLast) last.len += len;
   else list.push({ client, clock, len, source: { client: source.client, clock: source.clock } });
 }
 
@@ -70,9 +77,12 @@ export class TypedHere {
 
   add({ typed, copies }: RowRecord) {
     for (const range of typed) if (range.clock >= 0) this.put(range);
-    // A copy of something typed here is typed here too, so nothing has to follow copies later.
+    // A copy of something typed here is typed here too, so nothing has to follow copies later. One that was typed here
+    // and stands for something else now is not.
     for (const { client, clock, len, source } of copies) {
-      for (const part of this.partsOf(source, len)) this.put({ client, clock: clock + part.clock - source.clock, len: part.len });
+      const parts = this.partsOf(source, len);
+      this.cut({ client, clock, len });
+      for (const part of parts) this.put({ client, clock: clock + part.clock - source.clock, len: part.len });
     }
   }
 
@@ -85,6 +95,19 @@ export class TypedHere {
       parts.push({ clock: from, len: Math.min(clock + len, list[at]!.end) - from });
     }
     return parts;
+  }
+
+  private cut({ client, clock, len }: UnitRange) {
+    const list = this.clients.get(client) ?? [];
+    const from = firstReaching(list, clock + 1);
+    let to = from;
+    while (to < list.length && list[to]!.clock < clock + len) to++;
+    if (to === from) return;
+    const rest = [
+      { clock: list[from]!.clock, end: clock },
+      { clock: clock + len, end: list[to - 1]!.end },
+    ];
+    list.splice(from, to - from, ...rest.filter((part) => part.clock < part.end));
   }
 
   private put({ client, clock, len }: UnitRange) {
