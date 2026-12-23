@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { tIn, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
-import { attachments, customIcons, databaseProperties, pages, teams, workspaceOwnership } from "../src/db/schema.js";
+import { attachments, customIcons, databaseProperties, pages, teamMembers, teams, workspaceMembers, workspaceOwnership } from "../src/db/schema.js";
 import type { ProseMirrorNode } from "../src/collab.js";
 import { NotionClient } from "../src/notion/api.js";
 import { patchPolicy, type PolicyScope } from "../src/policy.js";
@@ -518,6 +518,46 @@ describe("Notion import", () => {
     expect(JSON.stringify(content(notes.id))).toContain("Second notes.");
     expect((await tree()).length).toBe(count - 1);
     expect((await boris.get(`/api/pages/${notes.id}`)).json().page.workspaceId).toBe(personal);
+  });
+
+  it("moves a synced block's files into another space only when they fit there", async () => {
+    await runImport();
+    const personal = ws;
+    const home = getPage("Home");
+    const blockId = content(home.id).content!.find((node) => node.type === "syncedBlock")!.attrs!.sourceId as string;
+    const userId = await boris.id();
+    app.db.insert(attachments).values({ id: "synced-file", pageId: blockId, filename: "f", mimeType: "text/plain", size: 500, createdBy: userId }).run();
+    const block = () => app.db.select().from(pages).where(eq(pages.id, blockId)).get()!;
+
+    // The page now lives in a team's space, while its synced block is still where it was.
+    const teamSpace = (await boris.post("/api/workspaces", { name: "Team space" })).json().workspace.id as string;
+    const team = { kind: "team", id: "synced-team" } as const;
+    app.db.insert(teams).values({ id: team.id, name: "Synced team" }).run();
+    app.db.insert(teamMembers).values({ teamId: team.id, userId, role: "owner" }).run();
+    app.db.insert(workspaceOwnership).values({ workspaceId: teamSpace, teamId: team.id }).run();
+    expect((await boris.post(`/api/pages/${home.id}/move`, { workspaceId: teamSpace, parentId: null })).statusCode).toBe(200);
+    app.db.update(pages).set({ workspaceId: personal }).where(eq(pages.id, blockId)).run();
+    const { usedBytes } = storageUsage(app.db, team);
+    patchPolicy(app.db, team, 0, { limits: { storageBytes: usedBytes + 499 } });
+
+    const { job } = await runImport({ refresh: true }, "failed");
+    expect(job).toMatchObject({ ...storageError, errorReason: "pool_limit" });
+    expect(block().workspaceId).toBe(personal);
+    expectUsed(team, usedBytes);
+    // Others who can import into the space see that it failed, not which limit the importer reached.
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    app.db
+      .insert(workspaceMembers)
+      .values({ workspaceId: personal, userId: await alice.id(), role: "editor" })
+      .run();
+    const theirs = (await alice.get(`/api/import/notion?workspaceId=${personal}`)).json();
+    expect(theirs.job).toMatchObject(storageError);
+    expect(theirs.job).not.toHaveProperty("errorReason");
+
+    patchPolicy(app.db, team, 1, { limits: { storageBytes: usedBytes + 500 } });
+    await runImport({ refresh: true });
+    expect(block()).toMatchObject({ workspaceId: teamSpace, parentId: home.id });
+    expectUsed(team, usedBytes + 500);
   });
 
   it("refuses bad tokens and people outside the space", async () => {

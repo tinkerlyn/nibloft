@@ -56,7 +56,7 @@ it("charges legacy attachments to their workspace owner and enforces independent
     patchPolicy(db, instance, 0, { limits: { storageBytes: 15 } });
     patchPolicy(db, account, 0, { limits: { storageBytes: 9 } });
     patchPolicy(db, team, 0, { limits: { storageBytes: 20 } });
-    const reserve = (workspaceId: string, bytes: number) => beginStorageWrite(db, { id: randomUUID(), workspaceId, bytes });
+    const reserve = (workspaceId: string, bytes: number) => beginStorageWrite(db, { id: randomUUID(), workspaceId, accountId: null, bytes });
     expect(storageUsage(db, account)).toEqual({ usedBytes: 6, reservedBytes: 0 });
     expect(storageUsage(db, team)).toEqual({ usedBytes: 4, reservedBytes: 0 });
 
@@ -79,7 +79,7 @@ it("charges legacy attachments to their workspace owner and enforces independent
     const move = () =>
       db.transaction(
         (tx) => {
-          checkStorageTransfer(tx, ["a"], "t");
+          checkStorageTransfer(tx, ["a"], "t", account.id);
           moveSubtreeToSpace(tx, ["a"], "t");
         },
         { behavior: "immediate" },
@@ -103,10 +103,10 @@ it("shares durable reservations across database connections and reclaims abandon
   const other = drizzle(otherClient, { schema });
   try {
     patchPolicy(db, instance, 0, { limits: { storageBytes: 8 } });
-    const reservation = beginStorageWrite(db, { id: "first", workspaceId: null, bytes: 8 });
+    const reservation = beginStorageWrite(db, { id: "first", workspaceId: null, accountId: null, bytes: 8 });
     try {
       expect(storageUsage(other, instance)).toEqual({ usedBytes: 0, reservedBytes: 8 });
-      expect(() => beginStorageWrite(other, { id: "second", workspaceId: null, bytes: 1 })).toThrow(limitError);
+      expect(() => beginStorageWrite(other, { id: "second", workspaceId: null, accountId: null, bytes: 1 })).toThrow(limitError);
       expect(reconcileStorageReservations(other, Date.now() + 2 * 60 * 60_000)).toBe(1);
       expect(storageUsage(db, instance)).toEqual({ usedBytes: 0, reservedBytes: 0 });
     } finally {

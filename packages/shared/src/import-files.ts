@@ -1,4 +1,5 @@
 import type { NotionImportDetail } from "./notion.js";
+import type { StorageLimitReason } from "./storage.js";
 
 /** Extensions the import from files reads as pages, databases or archives; any other file is copied as an attached file. */
 export const FILE_IMPORT_PAGE_EXTENSIONS = [".md", ".markdown", ".txt", ".html", ".htm", ".docx"] as const;
@@ -33,6 +34,8 @@ export interface FileImportJob {
   report: FileImportReport;
   error: string | null;
   errorCode?: string | null;
+  /** With `errorCode: "storage_limit"`: which limit was reached. */
+  errorReason?: StorageLimitReason;
   startedAt: number;
   /** What the import made went to the trash ("Undo the import"). */
   undone: boolean;

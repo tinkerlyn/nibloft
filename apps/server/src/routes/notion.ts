@@ -10,6 +10,7 @@ import { decryptSecret, encryptSecret, secretKey } from "../secrets.js";
 import { requestLocale, withLocale } from "../i18n.js";
 import { NotionClient, NotionError } from "../notion/api.js";
 import { runNotionImport, type ImportJob } from "../notion/importer.js";
+import { storageLimitReason } from "../storage-quota.js";
 
 /** Import of a Notion workspace into a space, run in the background; the browser follows its progress. */
 export const notionRoutes: FastifyPluginAsync = async (app) => {
@@ -18,10 +19,11 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
   // Latest job of each space. Kept in memory: a restart forgets the progress, not what was imported.
   const jobs = new Map<string, ImportJob>();
 
-  const publicJob = (job: ImportJob | undefined) => {
+  const publicJob = (job: ImportJob | undefined, viewerId: string) => {
     if (!job) return null;
-    const { userId: _, ...rest } = job;
-    return rest;
+    const { userId, errorReason, ...rest } = job;
+    // Everyone who can add pages to the space sees the job. Which limit it reached can be about the importer alone.
+    return errorReason && userId === viewerId ? { ...rest, errorReason } : rest;
   };
 
   app.get<{ Querystring: { workspaceId?: string } }>("/", async (req): Promise<NotionImportStatus> => {
@@ -32,7 +34,7 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
     return {
       connected: !!connection,
       lastImportAt: connection?.lastImportAt?.toISOString() ?? null,
-      job: publicJob(jobs.get(workspaceId)),
+      job: publicJob(jobs.get(workspaceId), user.id),
     };
   });
 
@@ -107,9 +109,12 @@ export const notionRoutes: FastifyPluginAsync = async (app) => {
         req.log.error(e, "Notion import failed");
         job.status = "failed";
         job.error = e instanceof NotionError ? `Notion: ${e.message}` : e instanceof Error ? e.message : String(e);
-        if (e instanceof HttpError && e.code === "storage_limit") job.errorCode = e.code;
+        if (e instanceof HttpError && e.code === "storage_limit") {
+          job.errorCode = e.code;
+          job.errorReason = storageLimitReason(e);
+        }
       });
-    return { job: publicJob(job) };
+    return { job: publicJob(job, user.id) };
   });
 
   // Forgets the saved token.

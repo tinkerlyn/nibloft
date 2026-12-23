@@ -66,7 +66,7 @@ it("charges icons and avatars to their uploader and the instance, and logos to t
   expectUsed(instance, png.length * 2);
 
   expect((await admin.delete(`${icons}/${icon.json().icon.id}`)).statusCode).toBe(200);
-  const reservation = beginStorageWrite(app.db, { id: "pending-attachment", workspaceId: null, bytes: png.length });
+  const reservation = beginStorageWrite(app.db, { id: "pending-attachment", workspaceId: null, accountId: null, bytes: png.length });
   try {
     expectDenied(await upload(member, avatar));
   } finally {

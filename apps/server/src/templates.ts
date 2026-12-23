@@ -376,7 +376,7 @@ export async function copyTree(
     const reservation = files.length
       ? beginStorageWrites(
           db,
-          target.workspaceId,
+          { workspaceId: target.workspaceId, accountId: target.userId },
           files.map((f) => ({ id: ids.get(f.id)!, bytes: f.size })),
         )
       : undefined;

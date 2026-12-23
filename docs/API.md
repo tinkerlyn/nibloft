@@ -321,7 +321,8 @@ importing at the root. Typed creation switches and storage limits apply. A viewe
 `404 not_found`.
 
 The POST returns `{ "job": { … } }`. Poll `GET /api/import/files?workspaceId=…` for the caller's latest job and reports of unmapped
-cells. A failed typed archive job has a localized `error` and a machine-readable `errorCode`. Use a session to trash the created
+cells. A failed typed archive job has a localized `error` and a machine-readable `errorCode`. With `storage_limit`,
+`errorReason` can say [which limit was reached](CLIENT-POLICY.md#why-storage-was-refused). Use a session to trash the created
 pages and rows with `POST /api/import/files/:id/undo` while the job remains available. The file and Notion import routes refuse a
 typed destination with `409 page_type_leaf`. Ordinary imports create Documents.
 
@@ -675,8 +676,10 @@ existing permission and policy checks. A page move carrying its existing grants 
 new workspaces in the same team. The server refuses moves across the new team workspace boundary with
 `403 forbidden` after confirming the caller can edit both spaces.
 
-An empty workspace uses no storage. Its team policy and the instance ceiling apply from creation, and
-metered content in all its team-owned workspaces shares the same team storage pool. See
+A team's workspaces are created empty. No request assigns an existing workspace to a team. An empty workspace uses
+no storage. Its team policy and the instance ceiling apply from creation, and
+metered content in all its team-owned workspaces shares the same team storage pool, part of which can be
+[set aside for individual members](#storage-allocations). See
 [client policy discovery](CLIENT-POLICY.md) for refresh, revocation and older-client behavior.
 
 ### Team directory and group sharing
@@ -1059,6 +1062,79 @@ Token totals reflect verified model usage. Unrecorded monthly counters are zero.
 `api.machineCalls` counts separately after responses, including authenticated refusals and replays. The
 instance sums all machine calls. A scoped report counts calls attributed to that resource using the same scope
 rules as the [audit log](#audit). The current response's call is excluded from its own report.
+
+### Storage allocations
+
+A team administrator's integration can set aside part of the team's storage for individual members. Allocations
+are optional and off until the first one is set. They divide the team's one storage pool and never add to it: a
+200 GB pool cannot hold two allocations of 150 GB.
+
+| Request | Permission | Result |
+| --- | --- | --- |
+| `GET /teams/:teamId/storage-allocations` | `policy:read` | `200 { revision, allocations: [{ accountId, bytes }, ...] }` with `ETag: "<revision>"`, sorted by account ID. Revision 0 and an empty list before the first allocation. |
+| `PATCH /teams/:teamId/storage-allocations` | `policy:write` | Send a strong `If-Match: "<revision>"` and `{ allocations: { "<accountId>": bytes \| null }, reason? }`. Success returns 200 with the new list and ETag. |
+| `GET /teams/:teamId/storage-usage` | `usage:read` | `200 { pool, members }`, described below. |
+
+A patch names up to 1,000 members. Bytes are integers from 0 to 9,007,199,254,740,991, and `null` removes an
+allocation. Members left out keep theirs. The whole patch applies or none of it does. `If-Match` follows the
+[policy](#policy) rules, and `Idempotency-Key` is optional. The revision also advances when an allocation ends
+because its member left, so read the list again after a conflict. `reason` and the changed account IDs with
+their bytes appear in the audit details.
+
+| Error | Meaning |
+| --- | --- |
+| `412 storage_allocation_revision_conflict` | The allocations changed since they were read. The body has the current `revision`. |
+| `409 storage_allocation_not_member` | The account in `accountId` is not a member of this team. |
+| `409 storage_pool_required` | Setting or raising an allocation needs a `storageBytes` limit on the team's policy. |
+| `409 storage_allocations_exceed_pool` | Stored bytes, reservations and all unused allocations (`requiredBytes`) would not fit in the pool (`poolBytes`). |
+
+Lowering or removing an allocation is always possible, even below what the member already uses. It frees no stored
+bytes. The pool is the lower of the team's and the instance's `storageBytes`. It can be lowered below what has been
+allocated. Nothing is deleted, and writes that need more space are refused until enough is free.
+
+With at least one allocation in a team:
+
+- A member with an allocation can use up to that amount. Their files use the allocation first and count once in
+  the pool.
+- Everyone else, including guests, shares what is neither used nor set aside. They cannot use up another member's
+  unused allocation.
+- A write over either limit gets the usual `413 storage_limit`, with a
+  [`reason`](CLIENT-POLICY.md#why-storage-was-refused) that tells the two apart where the caller may know it.
+  Reading, editing text, exporting and removing content continue to work.
+- Members see their own allocation and what they can still add in the
+  [workspace's client policy](CLIENT-POLICY.md#your-part-of-a-teams-storage), without anyone else's figures.
+
+Bytes count for the member who added the file or created the drawing, in any workspace the team owns. Sharing or
+moving a page, or editing someone else's drawing, does not change that. Files from guests, former members and
+unknown authors, and files added before a member last joined, count in the pool only. When a member leaves, their
+allocation ends, its unused part becomes available to the team and their files stay counted in the pool. Adding
+the account back starts a new membership without an allocation or its earlier files. Disabling an account doesn't end
+its membership: the allocation stays set aside until the member is removed or the allocation is. Personal workspaces
+and other teams are unaffected.
+
+Pages moved into a team's workspace from outside bring all their files and drawings at once. The whole move is refused
+with `413 storage_limit` when the pool has no room for them, when a member's files would exceed that member's allocation
+or when the rest would use space set aside for others. Whoever moves the page, the files count for the people who added
+them. An ordinary upload still in progress when its page moves gets `404 not_found` and can be sent again. An iPad upload
+is checked against the new workspace before it is published.
+
+```json
+{
+  "pool": { "limitBytes": 10485760, "usedBytes": 3145728, "reservedBytes": 0, "unusedAllocatedBytes": 3145728, "unassignedBytes": 4194304 },
+  "members": [
+    { "accountId": "account_a", "allocationBytes": 5242880, "usedBytes": 2097152, "reservedBytes": 0, "unusedAllocatedBytes": 3145728 },
+    { "accountId": "account_b", "allocationBytes": null, "usedBytes": 1048576, "reservedBytes": 0, "unusedAllocatedBytes": 0 }
+  ]
+}
+```
+
+`unassignedBytes` is what members without an allocation can still add and what can still be allocated.
+`limitBytes` and `unassignedBytes` are `null` when the team has no `storageBytes` limit. Member totals can add up to
+less than the pool's, because some files count in the pool only. `reservedBytes` covers uploads in progress.
+
+A team without a `storageBytes` limit keeps the allocations it has. Each still limits its member, but no space can be
+set aside until the team has a limit again. If the instance limit is also shared with other accounts or teams, their
+use can leave less room than a team's allocations suggest.
 
 ### Accounts and invitations
 

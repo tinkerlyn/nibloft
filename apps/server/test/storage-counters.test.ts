@@ -401,9 +401,8 @@ it("backfills counters on upgrade from 0072 with the totals the old scan reporte
     db.insert(instanceSettings)
       .values({ id: "default", config: { logo: "l.png" }, logoBytes: 12 })
       .run();
-    db.insert(storageReservations)
-      .values({ id: "lease", kind: "write", workspaceId: "team", bytes: 6, expiresAt: now + 60_000 })
-      .run();
+    // Before account_id existed.
+    db.run(sql`INSERT INTO storage_reservations (id, kind, workspace_id, bytes, expires_at) VALUES ('lease', 'write', 'team', 6, ${now + 60_000})`);
     for (const scope of scopes) before.set(scope, scannedUsage(db, scope));
     expect(before.get(instance)!.usedBytes).toBeGreaterThan(0);
   } finally {

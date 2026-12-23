@@ -680,7 +680,7 @@ export class PluginManager {
       await writeStoredAttachment(
         this.db,
         store,
-        { id, workspaceId, bytes: size },
+        { id, workspaceId, accountId: input.userId, bytes: size },
         async () => {
           if ((await store.putFile(id, tmp.file, mimeType)) !== size) throw notFound();
         },

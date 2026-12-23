@@ -386,7 +386,7 @@ export async function importFileInterchange(
       const { workspaceId } = destination(o);
       const reservation = beginStorageWrites(
         o.db,
-        workspaceId,
+        { workspaceId, accountId: o.userId },
         inputs.map(({ attachment }) => ({ id: attachment.id, bytes: attachment.size })),
       );
       const attempted: string[] = [];

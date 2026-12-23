@@ -71,12 +71,12 @@ export function checkPageMove(db: DbLike, userId: string, page: PageMeta, input:
     requireWorkspaceRole(db, userId, page.workspaceId, CAN_CREATE_ROOT_PAGES);
   }
   const ids = crossing ? subtreeIds(db, page.id) : [];
-  return { page, to, crossing, ids };
+  return { userId, page, to, crossing, ids };
 }
 
-export function writePageMove(tx: DbLike, { page, to, crossing, ids }: ReturnType<typeof checkPageMove>, input: Move) {
+export function writePageMove(tx: DbLike, { userId, page, to, crossing, ids }: ReturnType<typeof checkPageMove>, input: Move) {
   if (crossing) {
-    checkStorageTransfer(tx, ids, to);
+    checkStorageTransfer(tx, ids, to, userId);
     moveSubtreeToSpace(tx, ids, to);
   }
   tx.update(pages).set({ parentId: input.parentId }).where(eq(pages.id, page.id)).run();

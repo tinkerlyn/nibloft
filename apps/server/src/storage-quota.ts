@@ -1,14 +1,17 @@
-import { eq, sql, type SQL } from "drizzle-orm";
+import type { StorageLimitReason } from "@nibloft/shared";
+import { and, eq, sql, type SQL } from "drizzle-orm";
 import type { Db, DbLike } from "./db/index.js";
-import { pages } from "./db/schema.js";
+import { pages, teamMembers } from "./db/schema.js";
 import { storageRecounts, storageReservations } from "./db/storage-schema.js";
 import { holdFiles, type FileStore } from "./files.js";
 import { HttpError, notFound } from "./http.js";
 import { policyMessage } from "./policy-messages.js";
 import { readPolicy, workspaceScope, type PolicyScope } from "./policy.js";
+import { allocationRefusal, attributeGrowth, hasStorageAllocations, ownStorage, type StorageChange, type StorageGrowth } from "./storage-allocations.js";
 
 type Usage = { usedBytes: number; reservedBytes: number };
-export type StorageWrite = { id: string; workspaceId: string | null; bytes: number };
+/** `accountId` is the writer, saved as the file's creator: their team allocation is used. Null uses the shared pool only. */
+export type StorageWrite = { id: string; workspaceId: string | null; accountId: string | null; bytes: number };
 /** Counter rows changed by a recount, the bytes they were off by in total, and the net change. */
 export type StorageDrift = { rows: number; bytes: number; netBytes: number };
 
@@ -19,6 +22,19 @@ const RECOUNT_MS = 24 * 60 * 60_000;
 // Keep in step with the storage_counter_surface_item_* triggers in migration 0073.
 const drawingBytes = sql`length(CAST(i.payload AS BLOB)) + coalesce(length(i.data), 0) + 128`;
 const drawingItems = sql`i.payload IS NOT NULL AND i.type NOT IN ('text', 'sticky')`;
+
+/** Same rows as the backfill of storage_member_counters in migration 0085. */
+const memberBytes = sql`
+  SELECT o.workspace_id, e.account_id, c.bytes FROM (
+    SELECT p.workspace_id, a.created_by AS account_id, a.created_at AS at, a.size AS bytes FROM attachments a JOIN pages p ON p.id = a.page_id
+    UNION ALL
+    SELECT p.workspace_id, i.created_by, max(i.created_at, s.created_at), ${drawingBytes}
+    FROM surface_items i JOIN surface_scopes s ON s.pk = i.scope JOIN surface_heads h ON h.pk = i.head JOIN pages p ON p.id = h.page_id
+    WHERE ${drawingItems}
+  ) c JOIN workspaces w ON w.id = c.workspace_id JOIN workspace_ownership o ON o.workspace_id = w.id
+  JOIN team_membership_episodes e ON e.team_id = o.team_id AND e.account_id = c.account_id AND e.removed_at IS NULL
+  WHERE c.at >= e.joined_at
+`;
 
 /**
  * Committed bytes per holder, read from the metadata the storage_counters triggers follow: workspaces hold files and
@@ -112,11 +128,42 @@ export function storageUsage(db: DbLike, scope: PolicyScope): Usage {
   return scopedUsage(db, scope, Date.now());
 }
 
-function assertCapacity(tx: DbLike, workspaceId: string | null, bytes: number) {
+/** Whether someone may know the owner's storage totals: their own account's, or those of a team they belong to. */
+export function seesStorageUsage(db: DbLike, userId: string, owner: PolicyScope): boolean {
+  if (owner.kind === "instance") return false;
+  if (owner.kind === "account") return owner.id === userId;
+  return !!db
+    .select({ teamId: teamMembers.teamId })
+    .from(teamMembers)
+    .where(and(eq(teamMembers.teamId, owner.id), eq(teamMembers.userId, userId)))
+    .get();
+}
+
+/** A member's own allocation and what they can still add, for the client policy (see `ownStorage`). */
+export function memberStorage(db: DbLike, teamId: string, userId: string) {
+  const now = Date.now();
+  return ownStorage(db, teamId, userId, { poolBytes: storagePool(db, teamId), totals: () => scopedUsage(db, { kind: "team", id: teamId }, now), now });
+}
+
+/**
+ * The refusal of a write by `actor`. The reason only goes to people who may see the owner's totals. It is left out as
+ * well when the write would exceed someone else's allocation, which is not the actor's to know.
+ */
+function storageLimit(tx: DbLike, owner: PolicyScope, actor: string | null, reason?: StorageLimitReason) {
+  const known = reason !== undefined && actor !== null && seesStorageUsage(tx, actor, owner);
+  return new HttpError(413, "storage_limit", policyMessage("storage_limit"), known ? { reason } : undefined);
+}
+
+/** The reason carried by a storage refusal, to pass on where the error itself isn't the response. */
+export function storageLimitReason(error: HttpError): StorageLimitReason | undefined {
+  return error.code === "storage_limit" ? (error.data?.reason as StorageLimitReason | undefined) : undefined;
+}
+
+function assertCapacity(tx: DbLike, workspaceId: string | null, accountId: string | null, bytes: number) {
   if (!Number.isSafeInteger(bytes) || bytes < 0) throw new RangeError("Invalid storage reservation size");
   if (bytes === 0) return;
   const owner = workspaceId ? workspaceScope(tx, workspaceId) : instance;
-  assertCapacityForOwner(tx, owner, bytes);
+  assertCapacityForOwner(tx, owner, accountId, bytes, new Map([[accountId, bytes]]));
 }
 
 /** Call before publishing a positive net change to an account's plugin data, in the same write transaction. */
@@ -127,79 +174,116 @@ export function assertAccountStorageCapacity(tx: DbLike, userId: string, bytes: 
 /** Local images use the instance ceiling, and the uploader's account ceiling when applicable. */
 export function assertLocalStorageGrowth(tx: DbLike, userId: string | null, bytes: number): void {
   if (!Number.isSafeInteger(bytes)) throw new RangeError("Invalid storage delta");
-  if (bytes > 0) assertCapacityForOwner(tx, userId === null ? instance : { kind: "account", id: userId }, bytes);
+  if (bytes > 0) assertCapacityForOwner(tx, userId === null ? instance : { kind: "account", id: userId }, userId, bytes, new Map([[userId, bytes]]));
 }
 
-/** Check a positive net change after staging the surface rows, before their transaction can commit. */
-export function checkSurfaceStorageGrowth(tx: DbLike, pageId: string, bytes: number) {
-  if (bytes > 0) assertCapacityForOwner(tx, workspaceScope(tx, pageStorageWorkspace(tx, pageId)), 0);
+/**
+ * Check a positive net change after staging the surface rows, before their transaction can commit. A drawing stays its
+ * creator's when someone else changes it, so one person's part can grow while the page as a whole shrinks.
+ */
+export function checkSurfaceStorageGrowth(tx: DbLike, pageId: string, actor: string, changes: readonly StorageChange[]) {
+  if (!changes.some(({ bytes }) => bytes > 0)) return;
+  const owner = workspaceScope(tx, pageStorageWorkspace(tx, pageId));
+  const growth = owner.kind === "team" && hasStorageAllocations(tx, owner.id) ? attributeGrowth(tx, owner.id, changes) : new Map<string | null, number>();
+  if (changes.reduce((total, { bytes }) => total + bytes, 0) > 0) assertCapacityForOwner(tx, owner, actor, 0, growth);
+  else assertAllocations(tx, owner, actor, growth, false);
 }
 
-function assertCapacityForOwner(tx: DbLike, owner: PolicyScope, pendingBytes: number) {
+/** `growth` says whose bytes they are. With `pendingBytes` at zero, the reservation or rows are already counted. */
+function assertCapacityForOwner(tx: DbLike, owner: PolicyScope, actor: string | null, pendingBytes: number, growth: StorageGrowth) {
   const instanceLimit = readPolicy(tx, instance).limits.storageBytes;
   const ownerLimit = owner.kind !== "instance" ? readPolicy(tx, owner).limits.storageBytes : undefined;
-  if (instanceLimit === undefined && ownerLimit === undefined) return;
   const now = Date.now();
-  if (instanceLimit !== undefined) assertFits(instanceLimit, scopedUsage(tx, instance, now), pendingBytes);
-  if (ownerLimit !== undefined) assertFits(ownerLimit, scopedUsage(tx, owner, now), pendingBytes);
+  if (instanceLimit !== undefined && !fits(instanceLimit, scopedUsage(tx, instance, now), pendingBytes)) throw storageLimit(tx, owner, actor, "instance_limit");
+  if (ownerLimit !== undefined && !fits(ownerLimit, scopedUsage(tx, owner, now), pendingBytes)) throw storageLimit(tx, owner, actor, "pool_limit");
+  assertAllocations(tx, owner, actor, growth, pendingBytes > 0, now);
 }
 
-/** A prepared file already counts as reserved bytes against its workspace and the instance. */
-export function checkWorkspaceStorageCapacity(tx: DbLike, workspaceId: string) {
-  assertCapacityForOwner(tx, workspaceScope(tx, workspaceId), 0);
+/** Applies once an administrator has allocated part of the team's pool to a member. Other owners have no allocations. */
+function assertAllocations(tx: DbLike, owner: PolicyScope, actor: string | null, growth: StorageGrowth, pending: boolean, now = Date.now()) {
+  if (owner.kind !== "team" || !hasStorageAllocations(tx, owner.id)) return;
+  const totals = () => scopedUsage(tx, owner, now);
+  const refusal = allocationRefusal(tx, owner.id, { growth, pending, poolBytes: storagePool(tx, owner.id), totals, now });
+  if (refusal === "reserved") throw storageLimit(tx, owner, actor, "reserved_for_members");
+  if (refusal) throw storageLimit(tx, owner, actor, actor !== null && refusal.exceeded.includes(actor) ? "member_allocation" : undefined);
 }
 
-function assertFits(limit: number, { usedBytes, reservedBytes }: Usage, incoming: number) {
-  if (incoming > limit - usedBytes - reservedBytes) {
-    throw new HttpError(413, "storage_limit", policyMessage("storage_limit"));
-  }
+/** The bytes a team can use at most: its own limit, or the instance's when that is lower. Undefined without a team limit. */
+export function storagePool(db: DbLike, teamId: string): number | undefined {
+  const own = readPolicy(db, { kind: "team", id: teamId }).limits.storageBytes;
+  const ceiling = readPolicy(db, instance).limits.storageBytes;
+  return own === undefined ? undefined : Math.min(own, ceiling ?? own);
 }
 
-/** Reassigning existing files and drawings consumes the destination owner's allowance. Instance usage is stable. */
-export function checkStorageTransfer(tx: DbLike, pageIds: string[], workspaceId: string) {
+/** A prepared file already counts as reserved bytes against its workspace, its uploader and the instance. */
+export function checkWorkspaceStorageCapacity(tx: DbLike, workspaceId: string, accountId: string) {
+  // The size only marks whose bytes these are: they are in the totals already.
+  assertCapacityForOwner(tx, workspaceScope(tx, workspaceId), accountId, 0, new Map([[accountId, 1]]));
+}
+
+const fits = (limit: number, { usedBytes, reservedBytes }: Usage, incoming: number) => incoming <= limit - usedBytes - reservedBytes;
+
+/**
+ * Reassigning existing files and drawings consumes the destination owner's allowance. Instance usage is stable. Moving
+ * doesn't change who made them: in a team they use the allocation of their creator, not of the person moving them.
+ *
+ * Pages are the only way stored bytes change owner: a team workspace is created empty, and no route gives an existing
+ * workspace to a team. One that does has to check everything the workspace holds here first.
+ */
+export function checkStorageTransfer(tx: DbLike, pageIds: string[], workspaceId: string, actor: string) {
   const owner = workspaceScope(tx, workspaceId);
   if (owner.kind === "instance") return;
   const limit = readPolicy(tx, owner).limits.storageBytes;
-  if (limit === undefined) return;
+  const allocated = owner.kind === "team" && hasStorageAllocations(tx, owner.id);
+  if (limit === undefined && !allocated) return;
+  const joined = sql`(SELECT joined_at FROM team_membership_episodes e
+    WHERE e.team_id = ${owner.kind === "team" ? owner.id : null} AND e.account_id = c.account_id AND e.removed_at IS NULL)`;
   const incoming = tx
-    .all<{ workspaceId: string; bytes: number }>(
+    .all<{ workspaceId: string; accountId: string | null; bytes: number }>(
       sql`
     WITH moved AS (
       SELECT id, workspace_id FROM pages
       WHERE id IN (SELECT value FROM json_each(${JSON.stringify(pageIds)})) AND workspace_id <> ${workspaceId}
-    ), bytes_by_workspace(workspace_id, bytes) AS (
-      SELECT p.workspace_id, sum(a.size) FROM moved p JOIN attachments a ON a.page_id = p.id GROUP BY p.workspace_id
+    ), content(workspace_id, account_id, at, bytes) AS (
+      SELECT p.workspace_id, a.created_by, a.created_at, a.size FROM moved p JOIN attachments a ON a.page_id = p.id
       UNION ALL
-      SELECT p.workspace_id, sum(${drawingBytes})
-      FROM moved p JOIN surface_heads h ON h.page_id = p.id JOIN surface_items i ON i.head = h.pk
-      WHERE ${drawingItems} GROUP BY p.workspace_id
+      SELECT p.workspace_id, i.created_by, max(i.created_at, s.created_at), ${drawingBytes}
+      FROM moved p JOIN surface_heads h ON h.page_id = p.id JOIN surface_items i ON i.head = h.pk JOIN surface_scopes s ON s.pk = i.scope
+      WHERE ${drawingItems}
     )
-    SELECT workspace_id AS workspaceId, sum(bytes) AS bytes FROM bytes_by_workspace GROUP BY workspace_id
+    SELECT workspace_id AS workspaceId, CASE WHEN at >= ${joined} THEN account_id END AS accountId, sum(bytes) AS bytes
+    FROM content c GROUP BY 1, 2
   `,
     )
-    .reduce((total, row) => (sameScope(workspaceScope(tx, row.workspaceId), owner) ? total : total + row.bytes), 0);
-  if (incoming) assertFits(limit, scopedUsage(tx, owner, Date.now()), incoming);
+    .filter((row) => !sameScope(workspaceScope(tx, row.workspaceId), owner));
+  const total = incoming.reduce((sum, { bytes }) => sum + bytes, 0);
+  if (!total) return;
+  if (limit !== undefined && !fits(limit, scopedUsage(tx, owner, Date.now()), total)) throw storageLimit(tx, owner, actor, "pool_limit");
+  if (!allocated) return;
+  const growth = new Map<string | null, number>();
+  for (const { accountId, bytes } of incoming) growth.set(accountId, (growth.get(accountId) ?? 0) + bytes);
+  assertAllocations(tx, owner, actor, growth, true);
 }
 
 /** Call inside the same immediate transaction as the staged-upload insert. */
-export function reserveStorage(tx: DbLike, { id, workspaceId, bytes }: StorageWrite, kind: "mobile", expiresAt: number) {
-  assertCapacity(tx, workspaceId, bytes);
-  tx.insert(storageReservations).values({ id, workspaceId, bytes, kind, expiresAt }).run();
+export function reserveStorage(tx: DbLike, { id, workspaceId, accountId, bytes }: StorageWrite, kind: "mobile", expiresAt: number) {
+  assertCapacity(tx, workspaceId, accountId, bytes);
+  tx.insert(storageReservations).values({ id, workspaceId, accountId, bytes, kind, expiresAt }).run();
 }
 
 /** Recheck the live destination in the stage's write transaction before storage and again before publication. */
-export function refreshMobileStorageReservation(tx: DbLike, { id, workspaceId, bytes }: StorageWrite, expiresAt: number) {
+export function refreshMobileStorageReservation(tx: DbLike, { id, workspaceId, accountId, bytes }: StorageWrite, expiresAt: number) {
   const row = tx.select().from(storageReservations).where(eq(storageReservations.id, id)).get();
   if (expiresAt <= Date.now() || (row && (row.kind !== "mobile" || row.bytes !== bytes || row.expiresAt !== expiresAt))) throw notFound();
 
   if (!row) {
     // The explicit row replaces the implicit reservation held by a stage created before migration 0070.
-    tx.insert(storageReservations).values({ id, workspaceId, bytes, kind: "mobile", expiresAt }).run();
-  } else if (row.workspaceId !== workspaceId) {
-    tx.update(storageReservations).set({ workspaceId }).where(eq(storageReservations.id, id)).run();
+    tx.insert(storageReservations).values({ id, workspaceId, accountId, bytes, kind: "mobile", expiresAt }).run();
+  } else if (row.workspaceId !== workspaceId || row.accountId !== accountId) {
+    tx.update(storageReservations).set({ workspaceId, accountId }).where(eq(storageReservations.id, id)).run();
   }
   // The refreshed reservation already counts toward both limits, including after a change of workspace owner.
-  if (bytes > 0) assertCapacityForOwner(tx, workspaceId === null ? instance : workspaceScope(tx, workspaceId), 0);
+  if (bytes > 0) assertCapacityForOwner(tx, workspaceId === null ? instance : workspaceScope(tx, workspaceId), accountId, 0, new Map([[accountId, bytes]]));
 }
 
 export function releaseStorage(db: DbLike, id: string) {
@@ -207,7 +291,7 @@ export function releaseStorage(db: DbLike, id: string) {
 }
 
 /** Consume alongside publishing the final attachment metadata, so no other writer sees the bytes disappear. */
-export function consumeStorage(tx: DbLike, { id, workspaceId, bytes }: StorageWrite) {
+export function consumeStorage(tx: DbLike, { id, workspaceId, bytes }: Omit<StorageWrite, "accountId">) {
   const row = tx.select().from(storageReservations).where(eq(storageReservations.id, id)).get();
   if (!row || row.workspaceId !== workspaceId || row.expiresAt <= Date.now() || bytes > row.bytes) throw notFound();
   releaseStorage(tx, id);
@@ -221,22 +305,27 @@ export function pageStorageWorkspace(db: DbLike, pageId: string): string {
 
 /** Ordinary uploads take a durable lease before publishing bytes. Long writes renew it while in flight. */
 export function beginStorageWrite(db: Db, write: StorageWrite) {
-  return beginStorageWrites(db, write.workspaceId, [write]);
+  return beginStorageWrites(db, write, [write]);
 }
 
 /** Takes the full reservation for an import batch before writing any file from it. */
-export function beginStorageWrites(db: Db, workspaceId: string | null, files: readonly Pick<StorageWrite, "id" | "bytes">[]) {
+export function beginStorageWrites(
+  db: Db,
+  { workspaceId, accountId }: Pick<StorageWrite, "workspaceId" | "accountId">,
+  files: readonly Pick<StorageWrite, "id" | "bytes">[],
+) {
   const expiresAt = Date.now() + WRITE_LEASE_MS;
   db.transaction(
     (tx) => {
       assertCapacity(
         tx,
         workspaceId,
+        accountId,
         files.reduce((total, { bytes }) => total + bytes, 0),
       );
       for (const { id, bytes } of files) {
         if (!Number.isSafeInteger(bytes) || bytes < 0) throw new RangeError("Invalid storage reservation size");
-        tx.insert(storageReservations).values({ id, workspaceId, bytes, kind: "write", expiresAt }).run();
+        tx.insert(storageReservations).values({ id, workspaceId, accountId, bytes, kind: "write", expiresAt }).run();
       }
     },
     { behavior: "immediate" },
@@ -339,6 +428,14 @@ export function recountStorage(db: Db): StorageDrift {
     )
     GROUP BY kind, owner_id HAVING sum(bytes) <> 0
   `);
+  const memberCorrections = db.all<{ workspaceId: string; accountId: string; delta: number }>(sql`
+    SELECT workspace_id AS workspaceId, account_id AS accountId, sum(bytes) AS delta FROM (
+      SELECT workspace_id, account_id, bytes FROM (${memberBytes})
+      UNION ALL
+      SELECT workspace_id, account_id, -bytes FROM storage_member_counters
+    )
+    GROUP BY workspace_id, account_id HAVING sum(bytes) <> 0
+  `);
   db.transaction(
     (tx) => {
       for (const { kind, ownerId, delta } of corrections) {
@@ -355,10 +452,22 @@ export function recountStorage(db: Db): StorageDrift {
         `);
         tx.run(sql`DELETE FROM storage_counters WHERE kind = ${kind} AND owner_id = ${ownerId} AND (bytes = 0 OR NOT ${exists})`);
       }
+      for (const { workspaceId, accountId, delta } of memberCorrections) {
+        // Skipped once the person has left or the workspace changed team: its rows were dropped or rebuilt since.
+        const exists = sql`EXISTS (
+          SELECT 1 FROM workspace_ownership o JOIN team_members m ON m.team_id = o.team_id
+          WHERE o.workspace_id = ${workspaceId} AND m.user_id = ${accountId}
+        )`;
+        tx.run(sql`
+          INSERT INTO storage_member_counters (workspace_id, account_id, bytes) SELECT ${workspaceId}, ${accountId}, ${delta} WHERE ${exists}
+          ON CONFLICT (workspace_id, account_id) DO UPDATE SET bytes = bytes + excluded.bytes
+        `);
+        tx.run(sql`DELETE FROM storage_member_counters WHERE workspace_id = ${workspaceId} AND account_id = ${accountId} AND (bytes = 0 OR NOT ${exists})`);
+      }
     },
     { behavior: "immediate" },
   );
-  return corrections.reduce<StorageDrift>(
+  return [...corrections, ...memberCorrections].reduce<StorageDrift>(
     (drift, { delta }) => ({ rows: drift.rows + 1, bytes: drift.bytes + Math.abs(delta), netBytes: drift.netBytes + delta }),
     { rows: 0, bytes: 0, netBytes: 0 },
   );

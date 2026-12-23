@@ -123,7 +123,7 @@ function coverDraft(app: FastifyInstance, req: FastifyRequest, pageId: string, i
     const result = await writeStoredAttachment(
       db,
       store,
-      { id, workspaceId: original.workspaceId, bytes: file.size },
+      { id, workspaceId: original.workspaceId, accountId: original.userId, bytes: file.size },
       () => put(id),
       (tx) => {
         const current = editor(tx, req, pageId, incarnation);

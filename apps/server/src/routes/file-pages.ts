@@ -145,7 +145,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
       assertConnected();
       const attachment: StoredPdf = { id, filename, mimeType: "application/pdf", pageCount, size, sha256 };
       const workspaceId = checkFileDestination(db, { ...input, userId: user.id });
-      reservation = beginStorageWrite(db, { id, workspaceId, bytes: size });
+      reservation = beginStorageWrite(db, { id, workspaceId, accountId: user.id, bytes: size });
       attemptedPut = true;
       if ((await store.putFile(id, file, attachment.mimeType)) !== size || (await store.size(id)) !== size) {
         throw new HttpError(409, "file_body_unavailable", t("error.fileBodyUnavailable"));

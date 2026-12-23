@@ -21,6 +21,7 @@ import {
   type PropertyConfig,
   type PropertyType,
   type SelectOption,
+  type StorageLimitReason,
 } from "@nibloft/shared";
 import type { Db } from "../db/index.js";
 import { attachments, customIcons, databaseProperties, databaseViews, notionLinks, notionPropertyLinks, pages, users } from "../db/schema.js";
@@ -34,7 +35,7 @@ import { reservedPageId } from "../page-ids.js";
 import { assertDocumentBody, assertMayHaveChildren } from "../page-types.js";
 import { getPageRole, requirePageRole } from "../permissions.js";
 import { getInstanceSettings } from "../settings.js";
-import { writeStoredAttachment } from "../storage-quota.js";
+import { checkStorageTransfer, writeStoredAttachment } from "../storage-quota.js";
 import {
   NotionClient,
   type NotionDatabase,
@@ -47,7 +48,7 @@ import {
 import { blocksToDoc, fileName, plainText, type BlockTree } from "./blocks.js";
 import { FormulaTranslationError, translateFormula } from "./formula.js";
 
-export type ImportJob = NotionImportJob & { userId: string; errorCode?: "storage_limit" };
+export type ImportJob = NotionImportJob & { userId: string; errorCode?: "storage_limit"; errorReason?: StorageLimitReason };
 
 export interface ImportOptions {
   db: Db;
@@ -655,7 +656,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
     await writeStoredAttachment(
       db,
       store,
-      { id, workspaceId: page.workspaceId, bytes: size },
+      { id, workspaceId: page.workspaceId, accountId: o.userId, bytes: size },
       () => store.putBuffer(id, file.data, mimeType),
       (tx) => {
         const { page } = requirePageRole(tx, o.userId, pageId, "editor");
@@ -753,8 +754,16 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
       .from(pages)
       .where(and(eq(pages.id, entry.id), eq(pages.kind, "block")))
       .get();
-    if (exists) db.update(pages).set({ parentId: hostId, workspaceId: host.workspaceId, deletedAt: null }).where(eq(pages.id, entry.id)).run();
-    else db.insert(pages).values({ id: entry.id, workspaceId: host.workspaceId, parentId: hostId, kind: "block", title: "", createdBy: o.userId }).run();
+    if (exists) {
+      db.transaction(
+        (tx) => {
+          // Its page may be in another space by now. Files added to the block since come along.
+          checkStorageTransfer(tx, [entry.id], host.workspaceId, o.userId);
+          tx.update(pages).set({ parentId: hostId, workspaceId: host.workspaceId, deletedAt: null }).where(eq(pages.id, entry.id)).run();
+        },
+        { behavior: "immediate" },
+      );
+    } else db.insert(pages).values({ id: entry.id, workspaceId: host.workspaceId, parentId: hostId, kind: "block", title: "", createdBy: o.userId }).run();
     await writeContent(o.collab, db, entry.id, { type: "doc", content: content.length ? content : [{ type: "paragraph" }] });
     if (!getPageMeta(db, entry.id)) return false;
     db.insert(notionLinks)

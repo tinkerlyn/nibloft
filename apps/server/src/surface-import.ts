@@ -252,6 +252,6 @@ export function importSingleSurface(db: DbLike, target: { userId: string; worksp
     .get();
   insertSurfaceArchive(db, page.id, userId, archive);
   if (kind === "row") assignUniqueIds(db, parentId!);
-  checkSurfaceStorageGrowth(db, page.id, archive.drawingBytes);
+  checkSurfaceStorageGrowth(db, page.id, userId, [{ accountId: userId, at: new Date(), bytes: archive.drawingBytes }]);
   return page;
 }

@@ -90,7 +90,7 @@ it("shares the allowance both ways with uploaded attachments and their outstandi
   const board = await surface();
   const document = await browser.createPage(space, "Files");
   limit(0, inkBytes);
-  const lease = beginStorageWrite(app.db, { id: randomUUID(), workspaceId: space, bytes: attachmentBytes });
+  const lease = beginStorageWrite(app.db, { id: randomUUID(), workspaceId: space, accountId: null, bytes: attachmentBytes });
   const stroke = operation(board, draw(board.pageId));
   try {
     expect(await write(board.pageId, stroke)).toMatchObject([denied]);
@@ -296,7 +296,7 @@ it("pools durable per-account plugin values with drawings and applies independen
   expect(usage().usedBytes).toBe(6);
 
   limit(0, 6 + inkBytes, owner);
-  const lease = beginStorageWrite(app.db, { id: randomUUID(), workspaceId: space, bytes: inkBytes - 1 });
+  const lease = beginStorageWrite(app.db, { id: randomUUID(), workspaceId: space, accountId: null, bytes: inkBytes - 1 });
   const stroke = operation(board, draw(board.pageId));
   try {
     expect(() => app.db.transaction((tx) => assertAccountStorageCapacity(tx, owner.id, 2))).toThrow(expect.objectContaining({ code: "storage_limit" }));

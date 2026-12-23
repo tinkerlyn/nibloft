@@ -586,7 +586,7 @@ export const attachments = sqliteTable(
     // Pages of a PDF, counted the first time the reader asks; null until then or when it can't be counted.
     pageCount: integer("page_count"),
   },
-  (t) => [index("attachments_page_idx").on(t.pageId)],
+  (t) => [index("attachments_page_idx").on(t.pageId), index("attachments_author_idx").on(t.createdBy)],
 );
 
 export const filePageBodies = sqliteTable("file_page_bodies", {

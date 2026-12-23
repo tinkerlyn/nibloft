@@ -322,7 +322,7 @@ export async function importSurfaceWorkspace(
   const published = await holdFiles(
     staged.map(({ row }) => row.id),
     async () => {
-      const reservation = requested.length ? beginStorageWrites(db, workspaceId, requested) : undefined;
+      const reservation = requested.length ? beginStorageWrites(db, { workspaceId, accountId: userId }, requested) : undefined;
       const attempted: string[] = [];
       try {
         for (const { row, disk } of staged) {
@@ -389,7 +389,7 @@ export async function importSurfaceWorkspace(
             }
             if (drawingBytes) consumeStorage(tx, { id: drawingReservation, workspaceId, bytes: drawingBytes });
             const bytes = requested.reduce((total, write) => total + write.bytes, 0);
-            if (bytes) checkSurfaceStorageGrowth(tx, roots[0]!.id, bytes);
+            checkSurfaceStorageGrowth(tx, roots[0]!.id, userId, [{ accountId: userId, at: new Date(), bytes }]);
             for (const node of nodes.values()) if (node.doc) writeInitialContent(tx, node.id, node.doc);
             return report;
           },

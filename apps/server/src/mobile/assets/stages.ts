@@ -169,7 +169,7 @@ export function createAssetStages(app: FastifyInstance) {
       }
       const expiresAt = Math.min(now + STAGE_LIFETIME, isFileCellInput(input) ? fileCellUploadExpiry(input.requestId) : Infinity);
       const stage = { id: randomUUID(), input: JSON.stringify(input), size: input.size, offset: 0, expiresAt };
-      reserveStorage(tx, { id: stage.id, workspaceId, bytes: stage.size }, "mobile", stage.expiresAt);
+      reserveStorage(tx, { id: stage.id, workspaceId, accountId: actor.userId, bytes: stage.size }, "mobile", stage.expiresAt);
       fs.writeFileSync(spool(stage.id), Buffer.alloc(0), { mode: 0o600, flag: "wx" });
       tx.run(sql`
         INSERT INTO mobile_asset_stages (id, user_id, session_id, incarnation, input, size, expires_at)
@@ -254,7 +254,7 @@ export function createAssetStages(app: FastifyInstance) {
       try {
         const workspaceId = checkTarget(tx, actor.userId, target);
         if (stage.offset !== stage.size) throw incomplete(stage.offset);
-        const reservation = { id: stage.id, workspaceId, bytes: stage.size };
+        const reservation = { id: stage.id, workspaceId, accountId: actor.userId, bytes: stage.size };
         refreshMobileStorageReservation(tx, reservation, stage.expiresAt);
         if (!write) return { stage };
         value = tx.transaction((savepoint) => {

@@ -476,7 +476,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
     async () => {
       const reservation = beginStorageWrites(
         db,
-        ws.id,
+        { workspaceId: ws.id, accountId: userId },
         pictures.map(({ id, png }) => ({ id, bytes: png.length })),
       );
       const attempted: string[] = [];

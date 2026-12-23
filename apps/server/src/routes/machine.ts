@@ -40,6 +40,7 @@ import {
 } from "../machine/keys.js";
 import { authorize, idempotencyKeyOf, ifMatchRevision, keyScope, notFound, revisionTag, runWrite, type WriteResult } from "../machine/request.js";
 import { addUsage, periodOf, usageReport } from "../machine/usage.js";
+import { patchStorageAllocations, readStorageAllocations, teamStorageReport } from "../machine/storage-allocations.js";
 import { revokeTeamAccess } from "../machine/team-access.js";
 import { checkTeamRevision, readTeamMembers, teamIfMatch, teamRevisionTag } from "../machine/team-membership.js";
 import {
@@ -787,6 +788,43 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
         details: { owner: input.ownerId ?? null },
       };
     });
+  });
+
+  // Storage set aside for members out of the team's own limit. The same authority as that limit changes it.
+  const allocationPath = "/teams/:teamId/storage-allocations";
+  app.get<{ Params: { teamId: string } }>(allocationPath, async (req, reply) => {
+    check(req, "policy:read", teamResource(req), "storage_allocations.read");
+    const current = readStorageAllocations(app.db, req.params.teamId);
+    reply.header("etag", revisionTag(current.revision));
+    return current;
+  });
+
+  app.patch<{ Params: { teamId: string } }>(allocationPath, async (req, reply) => {
+    const { teamId } = req.params;
+    check(req, "policy:write", teamResource(req), "storage_allocations.updated");
+    const fromRevision = ifMatchRevision(req);
+    return runWrite(app.db, req, reply, (tx) => {
+      const { reason, ...updated } = patchStorageAllocations(tx, teamId, fromRevision, req.body);
+      const { allocations } = req.body as { allocations: Record<string, number | null> };
+      return {
+        status: 200,
+        body: updated,
+        etag: revisionTag(updated.revision),
+        target: { type: "team", id: teamId },
+        details: {
+          fromRevision,
+          toRevision: updated.revision,
+          changed: Object.keys(allocations).length,
+          allocations: Object.entries(allocations).map(([accountId, bytes]) => `${accountId}=${bytes ?? "none"}`),
+          ...(reason !== undefined && { reason }),
+        },
+      };
+    });
+  });
+
+  app.get<{ Params: { teamId: string } }>("/teams/:teamId/storage-usage", async (req) => {
+    check(req, "usage:read", teamResource(req), "storage_usage.read");
+    return teamStorageReport(app.db, req.params.teamId);
   });
 
   // Group automation needs an exact team key. It neither edits account state nor bypasses content sharing.

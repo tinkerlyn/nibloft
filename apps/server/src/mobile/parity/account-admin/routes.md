@@ -382,6 +382,9 @@ The owning area names the device contract, where one exists. For outside routes,
 | `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/policy/effective` | Outside device scope | Legacy route policy | — | Machine key with policy read access to the team. |
 | `PATCH` | `/api/machine/v1/teams/:teamId/policy` | Outside device scope | Legacy route policy | — | Machine key with policy write access to the team. |
 | `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/usage` | Outside device scope | Legacy route policy | — | Machine key with usage read access to the team. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/storage-allocations` | Outside device scope | Legacy route policy | — | Machine key with policy read access to the team. |
+| `PATCH` | `/api/machine/v1/teams/:teamId/storage-allocations` | Outside device scope | Legacy route policy | — | Machine key with policy write access to the team. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/storage-usage` | Outside device scope | Legacy route policy | — | Machine key with usage read access to the team. |
 | `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/audit` | Outside device scope | Legacy route policy | — | Machine key with audit read access to the team. |
 | `POST` | `/api/machine/v1/teams/:teamId/backups` | Outside device scope | Legacy route policy | — | Machine key for this exact team with `backup:run` submits a capture or isolated restore verification. |
 | `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/backups/:jobId` | Outside device scope | Legacy route policy | — | Machine key for this exact team with `backup:read` reads job status. |

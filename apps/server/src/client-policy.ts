@@ -4,32 +4,24 @@ import { browserApprovalBounds } from "./auth/browser-approval.js";
 import { browserSessionCredential, SESSION_COOKIE } from "./auth/sessions.js";
 import { hashToken } from "./auth/tokens.js";
 import type { DbLike } from "./db/index.js";
-import { teamMembers, workspaceMembers } from "./db/schema.js";
+import { workspaceMembers } from "./db/schema.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { notFound, requireUser, unauthorized } from "./http.js";
 import { recheckMobileAccessExpiry, type MobileRouteScope } from "./mobile/access.js";
 import { getWorkspaceRole } from "./permissions.js";
 import { effectivePolicy, readPolicy, workspaceScope, type PolicyScope } from "./policy.js";
-import { storageUsage } from "./storage-quota.js";
+import { memberStorage, seesStorageUsage, storageUsage } from "./storage-quota.js";
 
 const instance = { kind: "instance" } satisfies PolicyScope;
 const serverTimeHeader = "nibloft-server-time";
 const offlineUntilHeader = "nibloft-offline-authorized-until";
 const offlineModeHeader = "nibloft-offline-authorization";
 
-function canSeeStorageUsage(db: DbLike, userId: string, scope: PolicyScope): boolean {
-  if (scope.kind === "instance") return false;
-  if (scope.kind === "account") return scope.id === userId;
-  return !!db
-    .select({ teamId: teamMembers.teamId })
-    .from(teamMembers)
-    .where(and(eq(teamMembers.teamId, scope.id), eq(teamMembers.userId, userId)))
-    .get();
-}
-
 function readClientPolicy(db: DbLike, userId: string, workspaceId?: string) {
   const scope: PolicyScope = workspaceId === undefined ? { kind: "account", id: userId } : workspaceScope(db, workspaceId);
   const { revision, limits, features, pluginAllowlist } = effectivePolicy(db, scope);
+  // Only the caller's own part, and only in a team that has set storage aside for someone.
+  const own = scope.kind === "team" ? memberStorage(db, scope.id, userId) : undefined;
   return {
     scope,
     policy: {
@@ -38,7 +30,8 @@ function readClientPolicy(db: DbLike, userId: string, workspaceId?: string) {
       limits,
       features: guestsAllowed(db) ? features : { ...features, guests: false },
       ...(pluginAllowlist !== undefined && { pluginAllowlist }),
-      storage: canSeeStorageUsage(db, userId, scope) ? storageUsage(db, scope) : null,
+      storage: seesStorageUsage(db, userId, scope) ? storageUsage(db, scope) : null,
+      ...(own && { memberStorage: own }),
     },
   };
 }

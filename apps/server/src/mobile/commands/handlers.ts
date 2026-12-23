@@ -178,7 +178,7 @@ const handlers: Handlers = {
       if (!Array.isArray(submitted) || !submitted.some((file) => file?.id === attachmentId)) throw invalidCommand(t("error.invalidInput"));
       if (upload.committed) return revisions.snapshot(tx, id, fields);
       const current = before?.[propertyId];
-      if (upload.size > 0) checkWorkspaceStorageCapacity(tx, workspaceId);
+      if (upload.size > 0) checkWorkspaceStorageCapacity(tx, workspaceId, actor.userId);
       publishFileCellUpload(tx, upload);
       enqueueEffect(tx, actor, command.id, { type: "row_copy_files" });
       writeValues = { [propertyId]: [...(Array.isArray(current) ? current : []), { id: attachmentId, name: filename }] };

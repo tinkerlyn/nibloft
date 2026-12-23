@@ -12,6 +12,7 @@ import { recheckRequest } from "../request-credentials.js";
 import { requestLocale, withLocale } from "../i18n.js";
 import { ImportLimitError, runFileImport, undoFileImport, type FileImportServerJob } from "../import-files.js";
 import { readContent } from "../collab.js";
+import { storageLimitReason } from "../storage-quota.js";
 
 import type { DbLike } from "../db/index.js";
 import { acceptMobileImport, importUploadDigest } from "../mobile/parity/content-admin/interchange.js";
@@ -178,7 +179,11 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
           if (!(e instanceof ImportLimitError)) req.log.error(e, "File import failed");
           job.status = "failed";
           job.error = e instanceof Error ? e.message : String(e);
-          if (e instanceof HttpError) job.errorCode = e.code;
+          if (e instanceof HttpError) {
+            job.errorCode = e.code;
+            const reason = storageLimitReason(e);
+            if (reason) job.errorReason = reason;
+          }
         })
         .finally(() => {
           fs.rmSync(workDir, { recursive: true, force: true });

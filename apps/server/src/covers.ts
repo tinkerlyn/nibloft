@@ -348,7 +348,7 @@ export async function attachImage(
   return writeStoredAttachment(
     db,
     store,
-    { id, workspaceId, bytes: data.length },
+    { id, workspaceId, accountId: userId, bytes: data.length },
     () => store.putBuffer(id, data, mime),
     (tx) => {
       const { page } = requirePageRole(tx, userId, pageId, "editor");

@@ -57,7 +57,7 @@ export async function prepareFileCellUpload(req: RowRequest) {
       row: requireFileCell(tx, userId, databaseId, rowId, propertyId),
       expiresAt: fileCellUploadExpiry(uploadId),
     }));
-  const { row } = guard(app.db);
+  const { row, userId: owner } = guard(app.db);
   const file = await req.file();
   if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
   const store = fileStore(app.config.dataDir);
@@ -93,7 +93,7 @@ export async function prepareFileCellUpload(req: RowRequest) {
     const replay = () =>
       app.db.transaction((tx) => {
         const live = guard(tx);
-        if (live.row.workspaceId !== row.workspaceId) throw notFound();
+        if (live.row.workspaceId !== row.workspaceId || live.userId !== owner) throw notFound();
         return !!existing(tx, live.userId, live.row.workspaceId);
       });
     if (!replay()) {
@@ -102,13 +102,13 @@ export async function prepareFileCellUpload(req: RowRequest) {
         await writeStoredAttachment(
           app.db,
           store,
-          { id, workspaceId: row.workspaceId, bytes: size },
+          { id, workspaceId: row.workspaceId, accountId: owner, bytes: size },
           async () => {
             if ((await store.putFile(id, tmp.file, mimeType)) !== size) throw notFound();
           },
           (tx) => {
             const live = guard(tx);
-            if (live.row.workspaceId !== row.workspaceId) throw notFound();
+            if (live.row.workspaceId !== row.workspaceId || live.userId !== owner) throw notFound();
             if (existing(tx, live.userId, live.row.workspaceId)) return { value: undefined };
             tx.insert(fileCellUploads)
               .values({
@@ -183,7 +183,7 @@ export async function commitFileCellUploads(req: RowRequest) {
       const { userId, row, pending } = load(tx);
       if (!pending.length) return null;
       if (pending.some((upload) => !available.has(upload.attachmentId))) throw new HttpError(409, "file_upload_unavailable", t("error.fileNotFound"));
-      if (pending.some((upload) => upload.size > 0)) checkWorkspaceStorageCapacity(tx, row.workspaceId);
+      if (pending.some((upload) => upload.size > 0)) checkWorkspaceStorageCapacity(tx, row.workspaceId, userId);
       const before = rowSnapshot(tx, databaseId, rowId);
       const current = before?.[propertyId];
       const files = Array.isArray(current) ? (current as FileValue[]) : [];

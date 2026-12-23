@@ -102,3 +102,5 @@ Newest last. Keep this list up to date with each significant change.
   its local mode (`/api/desktop/*`, `NIBLOFT_DESKTOP_TOKEN`) and the desktop sync between two servers (`/api/sync/*`).
 - 2026-12-20: added native feedback to the web app and server, including moderated suggestions, private bug
   reports, and account notifications through an optional Quackback integration.
+- 2026-12-23: teams can set aside part of their storage for individual members, with each member's own part and the
+  reason for a storage refusal available to clients.

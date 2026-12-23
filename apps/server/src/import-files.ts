@@ -778,7 +778,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         checkPage(db, pageId);
         const reservation = beginStorageWrites(
           db,
-          o.workspaceId,
+          { workspaceId: o.workspaceId, accountId: o.userId },
           batch.map(({ row }) => ({ id: row.id, bytes: row.size })),
         );
         const attempted: string[] = [];

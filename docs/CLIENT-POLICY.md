@@ -12,7 +12,7 @@ page. A missing workspace and one outside the caller's workspace access both ret
 
 Both surfaces return `200 OK` with JSON and `Cache-Control: private, no-store` on a successful read. Each
 successful response includes the five fields below, with no ETag or pagination. A workspace response can
-also include `pluginAllowlist` as described below.
+also include `pluginAllowlist` and `memberStorage` as described below.
 
 ```json
 {
@@ -36,6 +36,7 @@ also include `pluginAllowlist` as described below.
 - `storage` includes the used and reserved bytes for the caller's own account or for a workspace's team when the
   caller also belongs to that team. It is `null` when the totals aren't available to the caller. The instance can
   independently exhaust its pooled capacity, so use the upload response to confirm whether a write can proceed.
+- `memberStorage` is the caller's own part of a team's storage. See [Your part of a team's storage](#your-part-of-a-teams-storage).
 - `pluginAllowlist` is an optional array of installed plugin IDs configured on the workspace's owning team.
   An empty array disables team plugin use and an absent field inherits instance availability. An applicable
   `features.plugins: false` takes precedence. Continue to require each plugin to be enabled on the instance.
@@ -53,8 +54,8 @@ state is independent of the team's list. Logging to a team database checks that 
 on replay. The allowlist does not install plugins or add native plugin support.
 
 Fetch on sign-in, on workspace selection and after reconnect, before replaying affected queued writes. Replace the
-in-memory snapshot on every successful read. Usage, workspace ownership and the guest setting can change without a
-change to the revision pair. The server checks each operation again. Keep each snapshot scoped to the current
+in-memory snapshot on every successful read. Usage, storage allocations, workspace ownership and the guest setting can
+change without a change to the revision pair. The server checks each operation again. Keep each snapshot scoped to the current
 instance, account, session and requested workspace. On an older server without the endpoint, use operation
 responses for policy decisions and existing access checks to establish workspace access.
 
@@ -128,6 +129,76 @@ Web, phone PWA and direct desktop use this route. A device session is refused wi
 iPad and future native phones use the [device catalog](API.md#ipad-catalog) for the visible workspaces. They can confirm
 the account's own workspace with `ownedByCurrentAccount`, described above. The browser responses have no equivalent
 field.
+
+## Your part of a team's storage
+
+A team can [set aside part of its storage for individual members](API.md#storage-allocations). While it has at least
+one allocation, the workspace response for a current member of the owning team includes `memberStorage`:
+
+```json
+{
+  "storage": { "usedBytes": 7340032, "reservedBytes": 0 },
+  "memberStorage": { "allocationBytes": 5242880, "usedBytes": 2097152, "reservedBytes": 1048576, "availableBytes": 2097152 }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `allocationBytes` | The storage set aside for the caller, which is also the most they can use. `null` when they have none and share what isn't set aside for others. `0` is an allocation of nothing. |
+| `usedBytes` | Files and drawings the caller added in any workspace of this team since they last joined it. |
+| `reservedBytes` | The caller's uploads in progress in those workspaces. |
+| `availableBytes` | The largest upload the team's limits still let the caller add, never below `0`. `null` when neither an allocation nor a team limit bounds it. |
+
+`usedBytes` can be higher than `allocationBytes` after an administrator lowers it. Nothing is deleted, and uploads are
+refused until the caller is below it again. `availableBytes` can be less than the caller has left of their own
+allocation when the team's limit was lowered. It doesn't include the instance's own use by others, so an upload that
+seems to fit can still be refused.
+
+The field is absent when the team has no allocations, when the caller isn't a member of the team that owns the workspace
+(including people with access to only a workspace or page), in account responses, for workspaces that no team owns and
+on older servers. Absent means unknown or not applicable, so show nothing about personal limits and keep using
+`storage`. The response never names other members or their allocations. The space kept free for them only shows as a
+lower `availableBytes`.
+
+The figures cover the whole team, so they are the same in each of its workspaces. They change with every upload and
+deletion by the caller, and `availableBytes` also with other members' use, all without a revision change or a live
+event. Read the workspace policy again:
+
+- on workspace selection, when the app returns to the foreground and after reconnect
+- before showing a storage meter or a picker for large files
+- after the caller's upload, import, move between teams or permanent deletion finishes
+- after any `storage_limit` refusal, before offering a retry.
+
+Use `availableBytes` to warn before an upload and never to decide on its own that a write is impossible. The server
+checks each write. Don't keep the figures for offline use: queue the work and handle a refusal when it is sent.
+
+### Why storage was refused
+
+A `413 storage_limit` response can include `reason` next to `error` and `message`:
+
+```json
+{ "error": "storage_limit", "message": "…", "reason": "member_allocation" }
+```
+
+| `reason` | What was reached | What helps |
+|---|---|---|
+| `member_allocation` | The caller's own allocation. | Permanently delete files they added, or ask a team administrator for a larger allocation. |
+| `reserved_for_members` | The team has free space, but this write would need some that is set aside for other members. | Ask a team administrator for an allocation or a larger team limit. |
+| `pool_limit` | The storage limit of the workspace's owner, a team or an account. | Permanently delete files from the owner's workspaces, or raise the owner's limit. |
+| `instance_limit` | The limit of the whole instance. | Contact the instance's administrator. |
+
+If several limits refuse the same write, the widest one is named: the instance, then the owner, then the caller's
+allocation, then the space kept for others.
+
+`reason` is optional. It is left out when the caller can't see the owner's totals (`storage` is `null` for them), when a
+move or an edit is refused because of another member's allocation, and by older servers. Treat a missing or unfamiliar
+value as a plain `storage_limit` and show the server's `message`. The status, code and message are the same with and
+without it.
+
+The same value appears as `reason` on a rejected Notebook or Whiteboard operation, and as `errorReason` next to
+`errorCode` on a failed file or Notion import, there only for the person who started it. Command outcomes on devices
+keep their published shape and carry no reason: after a page move or a Files change is refused, read the workspace
+policy to explain it.
 
 ## Team context and workspace policy
 
@@ -322,7 +393,7 @@ policy refusals. Unavailable anonymous resources return the ordinary unavailable
 | Refusal | Recovery |
 |---|---|
 | `policy_revision_conflict` | On a policy write, fetch the current revision for the target of that write and review the proposed change before retrying. |
-| `storage_limit` (413) | Keep a refused upload available to retry or discard while access permits. Free space or contact an administrator, then retry. Continue permitted text edits, exports and deletions. |
+| `storage_limit` (413) | Keep a refused upload available to retry or discard while access permits. Free space or contact an administrator, then retry. Continue permitted text edits, exports and deletions. An optional `reason` says [which limit was reached](#why-storage-was-refused). |
 | `public_links_off`, `public_forms_off`, `guests_off`, `plugins_off`, `api_off`, `mcp_off`, `ai_off` | Refresh the policy, explain which action was blocked, and recheck permissions before offering another action. |
 | `too_many_requests`, `daily_limit` (429) | Honor `Retry-After` or `retryAfterSeconds` when provided. Policy AI day limits reset at UTC midnight. A plugin's per-person daily limit can use the server's local day and report `member: true`. |
 | 401 | Resolve the credential through the existing session recovery flow. An expired bearer may be refreshed online. Lock affected content if the session has ended or the last confirmed deadline has elapsed. |

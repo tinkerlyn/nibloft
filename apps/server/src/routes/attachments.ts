@@ -63,7 +63,7 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
       const row = await writeStoredAttachment(
         db,
         store,
-        { id, workspaceId, bytes: size },
+        { id, workspaceId, accountId: user.id, bytes: size },
         async () => {
           if ((await store.putFile(id, source, mimeType)) !== size) throw notFound();
         },

@@ -257,7 +257,7 @@ export function copySurface(db: DbLike, source: Pick<Page, "id" | "kind" | "page
     liveItems += rows.length;
     retainedBytes += scope.liveBytes;
   }
-  checkSurfaceStorageGrowth(db, pageId, drawingBytes);
+  checkSurfaceStorageGrowth(db, pageId, actor, [{ accountId: actor, at: now, bytes: drawingBytes }]);
   if (!scopes.length || (original.pageType === "whiteboard" && scopes.length !== 1)) throw new Error("Cannot copy an invalid surface");
   db.update(surfaceHeads)
     .set({
