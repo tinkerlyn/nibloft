@@ -25,7 +25,7 @@ RUN pnpm build \
 FROM node:26-bookworm-slim
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="Nibloft" \
-      org.opencontainers.image.description="Nibloft, a calm study workspace (based on Nootion by Boris Tronquoy)" \
+      org.opencontainers.image.description="Nibloft, an open-source workspace for notes, docs and databases (based on Nootion by Boris Tronquoy)" \
       org.opencontainers.image.source="https://github.com/tinkerlyn/nibloft" \
       org.opencontainers.image.vendor="Tinkerlyn" \
       org.opencontainers.image.licenses="AGPL-3.0-only" \
