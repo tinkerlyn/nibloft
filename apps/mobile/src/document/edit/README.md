@@ -3564,6 +3564,25 @@ editor rows, while no session has read it. The queue stores the bodies of up to 
 (`metadataBatchSize`): with several such pages among them, each adds its own rebuild, so a write could hold the
 replica's only writer for seconds, typing on any page waiting behind it. Not measured, and not timed on an iPad.
 
+The closed-page walk (`closed.random.test.ts`, written in review: six seeds in both modes by default,
+`NIBLOFT_CLOSED_SEED_FROM`, `NIBLOFT_CLOSED_SEEDS` and `NIBLOFT_CLOSED_STRICT` for ranges) types, splits and joins
+offline, closes the page, lets a browser type, join, delete and clear, and stores newer bodies alone or beside a send,
+with lost requests, lost replies and kills. On seeds 1-260 it fails 16 seeds plain and 3 strict, the same as before
+the review's fixes, against 84 and 77 on `main`; on 261-360, 8 and 1 against 35 and 31. No seed shows text twice
+(`main` does in 51, 116 and 343). Each token lost here is lost on `main` in the same seed, but for seed 74, where `main`
+goes another way after losing three earlier tokens. Classified:
+
+- **Sent into a removed node** ([What remains](#what-remains), the first item): typing unsent when the browser deleted
+  or joined away its paragraph or list, sent plain, or with its reply lost, before the newer body was stored. Plain
+  27, 35, 39, 55 (q5x), 72, 85, 139, 140, 174, 177, 228 (q4x), 235, 243 and 258.
+- **Gone with its paragraph**: the iPad's own Backspace moved sent text into a paragraph the browser then deleted
+  without having read the move. 55 (q3x, plain and strict) and 228 (q3x, plain).
+- **Not lost**: 74, both modes. Every character of " q6x" is on the page once; the browser's later " w8x" landed
+  inside it where a rescue had written it again (" q6 w8xx"), so the walk's pattern no longer finds the token.
+- **None of these**: 143, both modes. The body write followed the typing into the browser's copy of a joined
+  paragraph; the browser then deleted the list holding that copy before the follow reached it, and the typing is on
+  no device and not in the recovery text. `main` loses it earlier, at the join's body. Not reduced further.
+
 ### What remains
 
 - **Typing sent into a node the server had deleted.** The iPad's typing that reaches the server after another device
