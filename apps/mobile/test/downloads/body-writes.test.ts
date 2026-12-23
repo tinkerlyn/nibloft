@@ -11,10 +11,12 @@ import { catalog, fixture, page, space } from "./fixtures";
 /**
  * Installed builds store bodies as `main` does (the edit README, "A body stored under unsent rows"): every statement the
  * download queue runs while it stores and refreshes bodies of every page type, with `newId` as the app passes it, is
- * compared, in order, with what the queue ran on `main` (408a674c) in the same scenario, recorded in
- * `body-writes.main.json`. The one statement added is the look for editor rows of a Document body, one per Document
- * body write, which finds none: without editor rows nothing else runs. `NIBLOFT_RECORD_BODY_WRITES=1` writes the file
- * again from the queue it runs on; record it only from `main`'s sources.
+ * compared, in order, with what the queue ran on `main` (506da625) in the same scenario, recorded in
+ * `body-writes.main.json`. The pages are a Document, a File with its original (how a PDF is stored, its asset fetched
+ * in chunks), a notebook, a whiteboard, a database, a database row's Document body, two more Documents stored in the
+ * same write as others, and a page of a type the iPad does not support. The one statement added is the look for editor
+ * rows of a Document body, one per Document body write, which finds none: without editor rows nothing else runs.
+ * `NIBLOFT_RECORD_BODY_WRITES=1` writes the file again from the queue it runs on; record it only from `main`'s sources.
  */
 
 const RECORDED = new URL("./body-writes.main.json", import.meta.url);
@@ -77,6 +79,9 @@ it("stores and refreshes bodies of every page type with the statements the queue
     { ...page("book"), pageType: "notebook" as const },
     { ...page("board"), pageType: "whiteboard" as const },
     { ...page("db"), kind: "database" as const },
+    { ...page("row"), kind: "row" as const, parentId: "db" },
+    page("doc2"),
+    page("doc3"),
     { ...page("other"), pageType: "unsupported-type" as never },
   ];
   await catalog(f.replica, [space(), ...pages]);
@@ -105,8 +110,20 @@ it("stores and refreshes bodies of every page type with the statements the queue
     ["book", 2],
     ["board", 2],
     ["db", 2],
+    ["row", 2],
+    ["doc2", 2],
+    ["doc3", 2],
     ["other", 0],
   ] as const)
     expect(bodyWrites(id), id).toBe(times);
-  expect(looks).toBe(bodyWrites("doc"));
+  const documents = ["doc", "row", "doc2", "doc3"];
+  expect(looks).toBe(documents.reduce((total, id) => total + bodyWrites(id), 0));
+  // Several bodies in one write, Documents among them: the most body writes between a BEGIN and its COMMIT.
+  let most = 0;
+  let inWrite = 0;
+  for (const statement of rest) {
+    if (statement.startsWith("exec BEGIN")) inWrite = 0;
+    else if (statement.startsWith("run UPDATE download_pages SET version = ?, wanted_version = NULL")) most = Math.max(most, ++inWrite);
+  }
+  expect(most).toBeGreaterThan(1);
 });
