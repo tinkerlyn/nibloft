@@ -655,8 +655,8 @@ describe("a line the person joined, when the browser joined it to one the person
  * may be torn; on the other two pages it shows the browser's copy only once it has read again.
  *
  * `further`: the person joined "third" to "second", and that line to "alpha", and typed into "fourth"; the browser joined
- * "third" to "second" only. The browser's copy then is in a line the person's row deletes. `main` leaves it there, and the
- * line is on the server once. The repair copies it to "alpha", as on any page, and the person's own copy stays beside it.
+ * "third" to "second" only. The browser's copy then is in a line the person's row deletes. The repair writes it again behind
+ * "alpha", as on any page, and as that text is this iPad's own, the person's first copy goes: the line shows once.
  */
 describe("a line the person and a browser both joined, on a page that waits", () => {
   type Waits = "a move may be torn" | "a change has no place" | "the page opened with something waiting";
@@ -709,8 +709,8 @@ describe("a line the person and a browser both joined, on a page that waits", ()
     });
     expect(await sendThrough(page, (request, send) => (leaves || request === 1 ? send() : failed(page, send)))).toBe(2);
     expect(state()).toEqual(waiting);
-    expect(times(pane.text(), line)).toBe(2);
-    expect(times(text(), line)).toBe(leaves ? 2 : 1);
+    expect(times(pane.text(), line)).toBe(further ? 1 : 2);
+    expect(times(text(), line)).toBe(leaves && !further ? 2 : 1);
     /** What the page waits for arrives. */
     const whole = () => {
       if (half) return returns(half.mover);
@@ -745,20 +745,13 @@ describe("a line the person and a browser both joined, on a page that waits", ()
     expect(await page.d.recovered()).toBe(" mine");
   });
 
-  async function furtherUp(waits: Waits) {
+  it.each(WAITS)("shows once when the person joined it further up, and the row leaves while the page waits (%s)", async (waits) => {
     const page = await doubled(waits, true, true);
     page.whole();
     await page.rounds();
     await settled(page, page.pane);
     expect(await page.d.recovered()).toBe(" mine");
-    return times(page.text(), "third");
-  }
-  it.fails.each(WAITS)("FAULT: shows once when the person joined it further up, and the row leaves while the page waits (%s)", async (waits) => {
-    expect(await furtherUp(waits)).toBe(1);
-  });
-
-  it.each(WAITS)("is on the server twice then, for good (%s)", async (waits) => {
-    expect(await furtherUp(waits)).toBe(2);
+    expect(times(page.text(), "third")).toBe(1);
   });
 
   /** The page is closed, or the app killed, before a request works; then the page is whole and opened again. */
