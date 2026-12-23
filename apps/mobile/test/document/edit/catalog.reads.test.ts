@@ -375,3 +375,43 @@ describe("a read stored with its repair after a sign-in, then the reconciliation
       });
     }
 });
+
+/**
+ * The page closes while a read's group is written, the read having found that the server lost text this iPad saw: the
+ * closed build journals nothing of what the server lost (`restoreLost` runs only for a build that is still there), and
+ * the build of the page opened again finds the loss from the stored read and sends the text back once.
+ */
+describe("the page closes while a read that found a loss is written", () => {
+  for (const strict of [false, true])
+    it(`nothing the server lost is journaled for the closed build; opened again, it is sent back once${strict ? " (strict)" : ""}`, async () => {
+      const w = await world(cleanup, undefined, { strict });
+      seed(w, [p("Alpha line"), p("Beta line")]);
+      const { d, a } = await opened(w);
+      const backup = w.server.snapshot("p").update;
+      const web = browser(w);
+      web.extend(0, " wbrowser");
+      await w.time.advance(30_000);
+      await d.settle();
+      expect(a.text()).toEqual(["Alpha line wbrowser", "Beta line"]);
+      // The server loses the browser's typing, in the same restore generation.
+      w.server.restore("p", backup);
+      let rows: Awaited<ReturnType<Launch["rows"]>> | undefined;
+      const hit = atTheRead(
+        d,
+        () => a.close(),
+        () => void d.drafts.journal.settled().then(async () => (rows = await d.rows())),
+      );
+      await w.time.advance(30_000);
+      await d.settle();
+      expect(hit()).toBe(true);
+      expect(rows).toEqual([]);
+      // Nothing journaled for the closed build (left open, it journals the lost typing here and sends it back at once).
+      expect((await d.allRows()).filter(({ origin }) => origin === "local")).toEqual([]);
+      expect(blocks(w.server.doc("p"))).toEqual(["Alpha line", "Beta line"]);
+      const b = d.open();
+      await drain(w, d);
+      expect(blocks(w.server.doc("p"))).toEqual(["Alpha line wbrowser", "Beta line"]);
+      expect(b.text()).toEqual(["Alpha line wbrowser", "Beta line"]);
+      expect(await d.rows()).toEqual([]);
+    });
+});
