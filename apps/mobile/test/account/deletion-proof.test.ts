@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, test, vi, type TestAPI } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import { accountKey, type AccountIdentity } from "../../src/connection/types";
 import {
@@ -32,7 +32,13 @@ const marker = (device: Ipad) => device.keychain.get(key)?.deletion;
 const connected = (app: App, identity: AccountIdentity = account) =>
   app.client.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity));
 
-async function signedInWithLockedEdit() {
+interface SignedIn {
+  device: Ipad;
+  app: App;
+}
+const it = test as TestAPI<SignedIn>;
+
+async function signedInWithLockedEdit(): Promise<SignedIn> {
   const device = await ipad();
   device.server.delete = vi.fn(device.server.delete);
   const app = device.launch();
@@ -40,6 +46,11 @@ async function signedInWithLockedEdit() {
   await lockTeamEdit(app, neighbour);
   return { device, app };
 }
+
+// Each test gets its own iPad. Writing two accounts durably is slow on a busy disk, so it isn't part of the test's own time.
+beforeEach<SignedIn>(async (context) => {
+  Object.assign(context, await signedInWithLockedEdit());
+});
 
 /** The account's access is over: it sends nothing, refreshes nothing and offers nothing to open. */
 async function expectNoAccess(device: Ipad, app: App) {
@@ -66,8 +77,7 @@ async function eraseAfterReview(device: Ipad, app: App) {
 }
 
 describe("a confirmed deletion that the catalog can't record", () => {
-  it.each(confirmed)("survives failed saves and restarts after %s", async (_name, hear) => {
-    const { device, app } = await signedInWithLockedEdit();
+  it.for(confirmed)("survives failed saves and restarts after %s", async ([_name, hear], { device, app }) => {
     device.broken.catalog = true;
     await expect(hear(device, app)).rejects.toMatchObject({ code: "session_revoked", details: { endedBecause: "account_deleted" } });
     expect(device.entry(account)).toMatchObject({ status: "active" });
@@ -95,8 +105,7 @@ describe("a confirmed deletion that the catalog can't record", () => {
     await eraseAfterReview(device, third);
   });
 
-  it("refuses the credential while the account is still being ended", async () => {
-    const { device, app } = await signedInWithLockedEdit();
+  it("refuses the credential while the account is still being ended", async ({ device, app }) => {
     let ended!: () => void;
     const ending = new Promise<void>((reached) =>
       app.client.configureAccountRecovery(() => {
@@ -114,8 +123,7 @@ describe("a confirmed deletion that the catalog can't record", () => {
     expect(await heard).toMatchObject({ code: "session_revoked" });
   });
 
-  it("is recorded by a later try in the same run, without asking the server again", async () => {
-    const { device, app } = await signedInWithLockedEdit();
+  it("is recorded by a later try in the same run, without asking the server again", async ({ device, app }) => {
     device.broken.catalog = true;
     await expect(confirmed[0]![1](device, app)).rejects.toBeInstanceOf(ConnectionError);
     expect(connected(app)?.deletionUnsettled).toBe(true);
@@ -129,8 +137,7 @@ describe("a confirmed deletion that the catalog can't record", () => {
     expect(device.keychain.has(key)).toBe(false);
   });
 
-  it("keeps the proof in the Keychain only, and removes the credential after an interruption in between", async () => {
-    const { device, app } = await signedInWithLockedEdit();
+  it("keeps the proof in the Keychain only, and removes the credential after an interruption in between", async ({ device, app }) => {
     device.broken.retire = true;
     await expect(confirmed[0]![1](device, app)).rejects.toBeInstanceOf(ConnectionError);
     expect(device.entry(account)).toMatchObject({ status: "needs_sign_in", deletedElsewhere: true });
@@ -143,8 +150,7 @@ describe("a confirmed deletion that the catalog can't record", () => {
     await eraseAfterReview(device, next);
   });
 
-  it("is kept when the person signs out before it could be recorded", async () => {
-    const { device, app } = await signedInWithLockedEdit();
+  it("is kept when the person signs out before it could be recorded", async ({ device, app }) => {
     device.broken.catalog = true;
     await expect(confirmed[0]![1](device, app)).rejects.toBeInstanceOf(ConnectionError);
     await app.client.signOut(account);
@@ -156,8 +162,7 @@ describe("a confirmed deletion that the catalog can't record", () => {
     await eraseAfterReview(device, next);
   });
 
-  it("is lost, with the access and nothing erased, when the Keychain can't be written either", async () => {
-    const { device, app } = await signedInWithLockedEdit();
+  it("is lost, with the access and nothing erased, when the Keychain can't be written either", async ({ device, app }) => {
     device.broken.catalog = true;
     device.broken.keychain = true;
     await expect(confirmed[0]![1](device, app)).rejects.toBeInstanceOf(ConnectionError);
@@ -183,8 +188,7 @@ describe("another route's report of a deletion", () => {
   ];
 
   /** The report arrives, and the session check that follows is held until `answer` is called. */
-  async function reported() {
-    const { device, app } = await signedInWithLockedEdit();
+  async function reported({ device, app }: SignedIn) {
     let answer!: (answer: Answer) => void;
     const held = new Promise<Answer>((resolve) => (answer = resolve));
     const check = vi.fn<Answer>(async (request) => (await held)(request));
@@ -194,8 +198,8 @@ describe("another route's report of a deletion", () => {
     return { device, app, answer, check };
   }
 
-  it("ends the access before the check answers, and confirms nothing yet", async () => {
-    const { device, app, answer, check } = await reported();
+  it("ends the access before the check answers, and confirms nothing yet", async (context) => {
+    const { device, app, answer, check } = await reported(context);
     await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
     expect(marker(device)).toBe("reported");
     expect(device.entry(account)).toMatchObject({ status: "needs_sign_in" });
@@ -210,8 +214,8 @@ describe("another route's report of a deletion", () => {
   });
 
   describe.each([false, true])("with a restart in between: %s", (restart) => {
-    it.each(inconclusive)("stays open after %s, and is confirmed by a later check", async (_name, reply) => {
-      const { device, app, answer } = await reported();
+    it.for(inconclusive)("stays open after %s, and is confirmed by a later check", async ([_name, reply], context) => {
+      const { device, app, answer } = await reported(context);
       answer(reply);
       expect(await app.client.settleAccountDeletion(account)).toBeGreaterThan(0);
       expect(marker(device)).toBe("reported");
@@ -234,8 +238,8 @@ describe("another route's report of a deletion", () => {
     });
   });
 
-  it("waits as long as the server asks before it checks again", async () => {
-    const { device, app, answer } = await reported();
+  it("waits as long as the server asks before it checks again", async (context) => {
+    const { device, app, answer } = await reported(context);
     answer(inconclusive[1]![1]);
     expect(await app.client.settleAccountDeletion(account)).toBeGreaterThanOrEqual(120_000);
     device.server.session = deletedSession;
@@ -248,8 +252,7 @@ describe("another route's report of a deletion", () => {
     expect(await app.client.confirmsAccountDeletion(account)).toBe(true);
   });
 
-  it("ends the access of a restarted app whose catalog still lists the account as signed in", async () => {
-    const { device, app } = await signedInWithLockedEdit();
+  it("ends the access of a restarted app whose catalog still lists the account as signed in", async ({ device, app }) => {
     device.server.page = deletedSession;
     device.server.session = unanswered;
     device.broken.catalog = true;
@@ -265,13 +268,13 @@ describe("another route's report of a deletion", () => {
     expect(device.entry(account)).toMatchObject({ status: "needs_sign_in" });
   });
 
-  it.each<[string, Answer]>([
+  it.for<[string, Answer]>([
     ["the session still works", signedIn],
     ["the session was only revoked", revokedSession],
     ["the session expired", () => json(401, { error: "session_expired" })],
     ["the access token expired", expiredAccess],
-  ])("is dropped with the credential, which is never refreshed, when %s", async (_name, reply) => {
-    const { device, app, answer } = await reported();
+  ])("is dropped with the credential, which is never refreshed, when %s", async ([_name, reply], context) => {
+    const { device, app, answer } = await reported(context);
     answer(reply);
     expect(await app.client.settleAccountDeletion(account)).toBeUndefined();
     expect(device.keychain.has(key)).toBe(false);
@@ -281,8 +284,8 @@ describe("another route's report of a deletion", () => {
     await expectUnconfirmed(device, app);
   });
 
-  it("can't undo a new sign-in, or end it, with a late answer to the old session", async () => {
-    const { device, app, answer, check } = await reported();
+  it("can't undo a new sign-in, or end it, with a late answer to the old session", async (context) => {
+    const { device, app, answer, check } = await reported(context);
     await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
     device.server.session = signedIn;
     const { profile } = app.client.getSnapshot().profiles[0]!;
@@ -300,8 +303,8 @@ describe("another route's report of a deletion", () => {
     await app.client.checkAccount(account);
   });
 
-  it("is given up by a sign-out, and a late answer changes nothing", async () => {
-    const { device, app, answer, check } = await reported();
+  it("is given up by a sign-out, and a late answer changes nothing", async (context) => {
+    const { device, app, answer, check } = await reported(context);
     await vi.waitFor(() => expect(check).toHaveBeenCalledOnce());
     await app.client.signOut(account);
     expect(device.keychain.has(key)).toBe(false);
