@@ -68,6 +68,8 @@ type Shape = {
   ds: Decoded["ds"];
   /** The text the row inserted and kept. */
   text: string;
+  /** The characters that text stands right after. Text typed where text was deleted stands after the last deleted one. */
+  after: ID[];
 };
 
 function shape(update: Uint8Array): Shape | undefined {
@@ -79,6 +81,7 @@ function shape(update: Uint8Array): Shape | undefined {
   }
   let text = "";
   const refs: ID[] = [];
+  const after: ID[] = [];
   const items = new Map<string, Item>();
   for (const struct of decoded.structs) if (struct instanceof Item) items.set(`${struct.id.client}:${struct.id.clock}`, struct);
   const item = (id: unknown) => (id instanceof ID ? items.get(`${id.client}:${id.clock}`) : undefined);
@@ -92,6 +95,7 @@ function shape(update: Uint8Array): Shape | undefined {
       if (!isDeleted(decoded.ds, createID(client, clock + offset))) value += struct.content.str[offset];
     }
     if (!value) continue;
+    if (struct.origin) after.push(struct.origin);
     // An item with no left neighbour starts a text. When the row created its paragraph after another one, the text
     // starts a new line, as Enter does in a recorded save ("\n" and the line); otherwise it starts the text of a line
     // that was there, which is put on a line of its own after text the row inserted elsewhere.
@@ -104,7 +108,17 @@ function shape(update: Uint8Array): Shape | undefined {
     spans: decoded.structs.map(({ id, length }) => ({ client: id.client, clock: id.clock, end: id.clock + length })),
     ds: decoded.ds,
     text,
+    after,
   };
+}
+
+/** The ranges of a delete set that another does not hold in full, by client. */
+function deletedSince(ds: Decoded["ds"], known: Decoded["ds"]) {
+  return [...ds.clients].flatMap(([client, ranges]) => {
+    const cover = known.clients.get(client) ?? [];
+    const added = ranges.filter(({ clock, len }) => !cover.some((range) => range.clock <= clock && clock + len <= range.clock + range.len));
+    return added.length ? [{ client, ranges: added }] : [];
+  });
 }
 
 /**
@@ -123,11 +137,7 @@ function deletedClients(row: Shape, rows: readonly (Shape | undefined)[]): numbe
       !other.spans.some((span) => row.spans.some((own) => overlaps(span, own))) &&
       row.refs.some((id) => other.spans.some(({ client, clock, end }) => client === id.client && clock <= id.clock && id.clock < end)),
   );
-  const known = mergeDeleteSets(bases.map(({ ds }) => ds));
-  return [...row.ds.clients].flatMap(([client, ranges]) => {
-    const cover = known.clients.get(client) ?? [];
-    return ranges.some(({ clock, len }) => !cover.some((range) => range.clock <= clock && clock + len <= range.clock + range.len)) ? [client] : [];
-  });
+  return deletedSince(row.ds, mergeDeleteSets(bases.map(({ ds }) => ds))).map(({ client }) => client);
 }
 
 /**
@@ -146,8 +156,69 @@ function deletedClients(row: Shape, rows: readonly (Shape | undefined)[]): numbe
  * several rows join without one.
  */
 export function ownRowTexts(rows: readonly Uint8Array[]): string[] {
+  const { shapes, trusted } = trust(rows);
+  return shapes.map((row) => (row?.clients.length === 1 && trusted(row) ? row.text : ""));
+}
+
+/** Whether a row inserted text it kept, whoever wrote it first. A row that cannot be read may have. */
+export function insertsText(row: Uint8Array): boolean {
+  return shape(row)?.text !== "";
+}
+
+/**
+ * Whether an unsent save of a draft deleted text of someone else's, as far as the rows can tell. A letter typed over
+ * the same letter of theirs changes nothing, so it is in no record ("ask Anna" typed over a line that begins with "a"
+ * records "sk Anna"), and such a save looks like one that only deleted. Takes every row of the page this iPad wrote, in
+ * the order written, with what each save recorded.
+ *
+ * A row carries every deletion made before it, so what it deleted itself is what the rows before it do not hold. For
+ * the first unsent row that can also be what others deleted on the page before it was written, which is so on most pages
+ * someone else types on. It counts only when the row shows that it deleted something: it inserted nothing, it inserted
+ * more than was typed (Enter in the middle of a line moves its end), or its text stands right after a deleted character
+ * of theirs. Each can be so of a save that deleted only the person's own text or nothing. The other way round, a first
+ * save that took away the end of their line, or lines of theirs, and put its text elsewhere shows nothing of it: the same
+ * bytes are a note typed below a line someone had shortened before. Text the person already sent, their own or moved,
+ * counts as someone else's: the records of the unsent saves lack a letter typed over the same letter of it as well.
+ */
+export function deletesOthersText(rows: readonly { bytes: Uint8Array; unsent: boolean; typed?: string }[]): boolean {
+  const shapes = rows.map(({ bytes }) => shape(bytes));
+  // What the person already sent counts as someone else's here: a letter typed over the same letter of it is missing too.
+  const own = ownClients(shapes.filter((_, index) => rows[index]!.unsent));
+  const letters = (text: string) => text.replaceAll("\n", "").length;
+  let known = mergeDeleteSets([]);
+  let first = true;
+  for (const [index, row] of shapes.entries()) {
+    if (!row) continue;
+    const { unsent, typed } = rows[index]!;
+    if (unsent) {
+      const theirs = deletedSince(row.ds, known).filter(({ client }) => !own.has(client));
+      const deleted = () =>
+        !row.spans.length ||
+        (typed !== undefined && letters(row.text) > letters(typed)) ||
+        row.after.some((id) => theirs.some(({ client, ranges }) => client === id.client && ranges.some(({ clock, len }) => clock <= id.clock && id.clock < clock + len)));
+      if (theirs.length && (!first || deleted())) return true;
+      first = false;
+    }
+    known = mergeDeleteSets([known, row.ds]);
+  }
+  return false;
+}
+
+/**
+ * Whether each of a page's own rows is known to hold nobody else's text, by the rule of `ownRowTexts`. A row that only
+ * deletes inserts nothing, so it holds none.
+ */
+export function onlyOwnText(rows: readonly Uint8Array[]): boolean[] {
+  const { shapes, trusted } = trust(rows);
+  return shapes.map((row) => !!row && trusted(row));
+}
+
+/** The iPad's own clients: those a row inserts items of alone. */
+const ownClients = (shapes: readonly (Shape | undefined)[]) => new Set(shapes.flatMap((row) => (row?.clients.length === 1 ? row.clients : [])));
+
+function trust(rows: readonly Uint8Array[]) {
   const shapes = rows.map(shape);
-  const own = new Set(shapes.flatMap((row) => (row?.clients.length === 1 ? row.clients : [])));
+  const own = ownClients(shapes);
   const deletes = shapes.map((row) => (row ? deletedClients(row, shapes) : []));
   const untrusted = new Set<number>();
   for (let changed = true; changed;) {
@@ -161,5 +232,5 @@ export function ownRowTexts(rows: readonly Uint8Array[]): string[] {
       }
     });
   }
-  return shapes.map((row) => (row?.clients.length === 1 && own.has(row.clients[0]!) && !untrusted.has(row.clients[0]!) ? row.text : ""));
+  return { shapes, trusted: (row: Shape) => row.clients.every((client) => own.has(client) && !untrusted.has(client)) };
 }

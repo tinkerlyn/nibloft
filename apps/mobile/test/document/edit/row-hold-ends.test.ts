@@ -23,6 +23,9 @@ vi.mock("expo-crypto", () => ({
   },
 }));
 
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 /** Refused as the server refuses a row in the trash and one the account lost alike. */
 async function refuse(d: UnsentRow) {
   d.projection.fault(() => {
@@ -372,7 +375,7 @@ describe("a held row's draft with a plain-text buffer", () => {
       await hold(d);
       expect(await d.held()).toBe(true);
       expect(await stored()).toEqual([buffer, buffer]);
-      expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden" });
+      expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden", missing: true });
       expect((await d.sidebarRecovery()).filter((id) => id === "r1")).toEqual(["r1"]);
       // Later catalogs and batches change nothing.
       await d.publish([database()], { more: true });
@@ -397,7 +400,7 @@ describe("a held row's draft with a plain-text buffer", () => {
     expect(before).toHaveLength(1);
     await d.remove("r1");
     expect(await d.held()).toBe(true);
-    expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden" });
+    expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden", missing: true });
     const listed = [database(), { ...page("r1"), kind: "row", parentId: DB } as PageFrame];
     await d.publish(listed);
     expect(await d.held()).toBe(false);
@@ -417,7 +420,7 @@ describe("a held row's draft with a plain-text buffer", () => {
     await d.publish([]);
     await d.upsert("r1");
     expect(await d.held()).toBe(true);
-    expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden" });
+    expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\n${typing}`, issue: "forbidden", missing: true });
     await d.publish([database()]);
     expect(await d.held()).toBe(false);
     expect(await stored()).toEqual([buffer, buffer]);
@@ -453,7 +456,7 @@ describe("a held row's draft with a plain-text buffer", () => {
       const { d, buffer, stored } = await withBuffer(typed);
       await d.remove("r1");
       expect(await stored()).toEqual([buffer, buffer]);
-      expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden" });
+      expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden", missing: true });
       await release(d);
       // Never an empty offer: the reader shows the buffer, so Copy and Discard are there (LocalDocument.tsx).
       expect(await d.drafts.read("r1")).toMatchObject({ text: buffer, issue: "rich" });

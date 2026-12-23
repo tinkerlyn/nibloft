@@ -25,6 +25,32 @@ export function LocalDocument({ pageId, children, waiting }: { pageId: string; c
 
 type Read = NonNullable<Awaited<ReturnType<DocumentDrafts["read"]>>>;
 
+/**
+ * Why the text is offered, as one text, which VoiceOver reads as one element. Edits whose place is gone are recovered as
+ * the characters typed, and the message says so, as the editor's does (`RecoveredText`). A draft the server refused for
+ * the same reason (not `recovered`) still has all its changes: its message leaves that out. When something the person
+ * typed may not be in the text shown, the message ends by saying so.
+ */
+function message({ issue, recovered, missing }: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
+  return [
+    t(`documentReader.draft.${issue!}`),
+    recovered && issue === "dependencies" && t("mobileDocumentEditor.recoveredNote"),
+    missing && t("documentReader.typedTextMissing"),
+  ].filter(Boolean).join(" ");
+}
+
+/**
+ * Discard's confirmation, which also names what it deletes that the text above does not show: typed text that may be
+ * missing there, and text the server lost that this iPad gives back, as the editor's does.
+ */
+function discardMessage({ server, missing }: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
+  return [
+    t("documentReader.confirmDiscard"),
+    missing && t("documentReader.confirmDiscardMissing"),
+    server && t("mobileDocumentEditor.confirmDiscardServer"),
+  ].filter(Boolean).join(" ");
+}
+
 function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   store: DocumentDrafts; identity: AccountIdentity; pageId: string; children: ReactNode; waiting?: ReactNode;
 }) {
@@ -97,7 +123,8 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
             // Keep the basis of the typed input. save() rebases its Yjs delta on
             // the current replica even when a snapshot changed during the write.
             const current = await store.read(pageId).catch(() => undefined);
-            if (live.current && current?.issue) setDraft({ ...current, text: queued.current });
+            // The field holds all that was typed, so nothing is missing from it.
+            if (live.current && current?.issue) setDraft({ ...current, text: queued.current, missing: undefined });
             retried = true;
             continue;
           }
@@ -130,7 +157,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   // A clock refusal is a wait: typing goes on, the edits are sent once the clocks agree, and Discard is not offered.
   const waiting = draft.issue === "clock";
   const editable = !!draft.base && (!draft.issue || draft.issue === "upgrade" || waiting);
-  const recover = !!draft.issue && (draft.issue !== "rich" || !!draft.text);
+  const recover = !!draft.issue && (draft.issue !== "rich" || !!draft.text || !!draft.missing);
   const action = (label: string, press: () => void) => (
     <Pressable accessibilityRole="button" onPress={press}>
       <Text style={{ color: colors.tint[scheme], paddingVertical: space[2] }}>{label}</Text>
@@ -155,7 +182,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
           submit();
         }}
       />}
-      {draft.issue && <Text style={secondary}>{t(`documentReader.draft.${draft.issue}`)}</Text>}
+      {draft.issue && <Text style={secondary}>{message(draft, t)}</Text>}
       {error && <Text style={secondary}>{t("mobileSidebar.editFailed")}</Text>}
       {(recover || error) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space[3] }}>
         {draft.issue !== "rich" && !draft.recovered && action(t("mobileDiscussion.retry"), () => void store.retry(pageId).then(() => {
@@ -163,9 +190,9 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
           if (queued.current !== undefined) submit();
           else void refresh.current?.();
         }).catch(() => setError(true)))}
-        {/* Nothing to copy (a save that only moved lines records no typing): no Copy. */}
+        {/* Nothing to copy (a save that only moved lines records no typing, or none of it can be shown): no Copy. */}
         {!waiting && !!(queued.current ?? draft.text) && action(t("documentReader.copyDraft"), () => void copyShellText(queued.current ?? draft.text).catch(() => setError(true)))}
-        {!waiting && action(t("documentReader.discardDraft"), () => Alert.alert(t("documentReader.discardDraft"), t("documentReader.confirmDiscard"), [
+        {!waiting && action(t("documentReader.discardDraft"), () => Alert.alert(t("documentReader.discardDraft"), discardMessage(draft, t), [
           { text: t("common.cancel"), style: "cancel" },
           { text: t("documentReader.discardDraft"), style: "destructive", onPress: () => {
             queued.current = undefined;

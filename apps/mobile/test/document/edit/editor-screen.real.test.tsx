@@ -301,6 +301,32 @@ it("when the catalog ends access, clears the native input and the card sheet, an
   expect(await d.recovered()).toBe(` ${OWN}`);
 });
 
+it("asks for the account's editing once each time the slot destroys it, and the page opens in the new one", async () => {
+  const { w, d } = await openWithSheet();
+  let asked = 0;
+  let current = ui.editing!;
+  // The slot's rule: it forgets a destroyed editing first, and makes one when it is asked (`openDocumentEditing`).
+  ui.editing = undefined;
+  ui.editingAgain = async () => {
+    asked++;
+    return current;
+  };
+  for (let round = 1; round <= 3; round++) {
+    const destroyed = current;
+    current = slotEditing(w, d);
+    await act(async () => destroyed.destroy());
+    await settle(w, d);
+    await act(async () => current.sessions.session("p")!.settled());
+    // Once a round, however often the screen drew meanwhile: no opening leads to another.
+    expect(asked).toBe(round);
+    expect(current.sessions.session("p")!.state).toEqual({ status: "open", readOnly: null });
+    expect(destroyed.sessions.session("p")).toBeUndefined();
+    expect(JSON.stringify(input()!.initial)).toContain(OWN);
+  }
+  await act(async () => w.time.advance(60_000));
+  expect(asked).toBe(3);
+});
+
 it("when the slot destroys the account's editing (recovery, sign-out) and scrubs the account, the screen shows none of the page's text", async () => {
   const { w, d } = await openWithSheet();
   const from = ui.delivered.length;

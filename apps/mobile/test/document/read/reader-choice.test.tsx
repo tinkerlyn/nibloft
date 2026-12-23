@@ -183,6 +183,19 @@ it("keeps LocalDocument for a page created on this iPad whose draft has not reti
   expect(recorded("local")).toEqual([]);
 });
 
+it("shows the typing of a row held while its editor is open in LocalDocument, in place of the editor, until the row is back", async () => {
+  await show(checkBuild);
+  expect(recorded("editor")).toHaveLength(1);
+  h.read.mockResolvedValue({ text: "Typed in the row", issue: "forbidden" });
+  await act(async () => h.changed!());
+  expect(recorded("editor")).toEqual([]);
+  expect(recorded("local")).toEqual([expect.objectContaining({ pageId: "p" })]);
+  h.read.mockResolvedValue(undefined);
+  await act(async () => h.changed!());
+  expect(recorded("editor")).toHaveLength(1);
+  expect(recorded("local")).toEqual([]);
+});
+
 it("opens every other editable page in the native editor, never also in LocalDocument", async () => {
   await show(checkBuild);
   expect(h.openEditing).toHaveBeenCalledWith(expect.objectContaining({ issuer: "https://127.0.0.1:4100" }), h.queue);

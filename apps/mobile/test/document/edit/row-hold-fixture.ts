@@ -70,14 +70,12 @@ export async function expectHeld(d: UnsentRow) {
   expect(await scanReplica(d.replica, [SERVER + "r1"])).toEqual([]);
   expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
   expect(await d.recovered("r1")).toBeUndefined();
-  if (d.kind === "draft") {
-    expect(await d.draft()).toBe(0);
-    // The person sees the unsent text in the recovery list and in the reader: their own typing, nothing of the body.
-    expect(await d.sidebarRecovery()).toContain("r1");
-    expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden" });
-  } else {
-    expect(await d.head("r1")).toBe("gone");
-  }
+  if (d.kind === "draft") expect(await d.draft()).toBe(0);
+  else expect(await d.head("r1")).toBe("gone");
+  // The person sees the unsent text in the recovery list, once, and in the reader: their own typing, nothing of the body.
+  expect((await d.sidebarRecovery()).filter((id) => id === "r1")).toEqual(["r1"]);
+  expect(await d.drafts.authored("r1")).toBe(true);
+  expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden" });
   await d.flush();
   expect(d.sent()).toEqual([]);
 }

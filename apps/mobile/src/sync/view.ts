@@ -9,6 +9,7 @@ import { readCatalogState, readFrames } from "./catalog";
 import { readOutbox, targetId, type Entry } from "./outbox";
 import type { Replica } from "../storage";
 import { readTrashHolds, RECOVERED_TEXT } from "../document/edit/access";
+import { hiddenTypingPages } from "../document/edit/rows";
 import type { PageFrame, SpaceFrame } from "./types";
 
 export type PageNode = { page: PageFrame; children: PageNode[] };
@@ -237,9 +238,10 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
     // access to local draft work only, never to the removed page's content.
     // Text recovered from editor rows when access to a page ended or a restore could not place them is listed too,
     // and so is a draft in the trash with unsent text, of this catalog session or an earlier one: the trash keeps its
-    // rows to send if the page is restored.
+    // rows to send if the page is restored. So is typing in the editor rows of a page that cannot be shown
+    // (`hiddenTypingPages`), once, whatever else lists the page.
     const held = (yield* readTrashHolds(tx)).map(({ page_id }) => page_id);
-    const documentRecovery = (yield* tx.all<{ page_id: string }>(
+    const recoverable = (yield* tx.all<{ page_id: string }>(
       `SELECT d.page_id FROM document_drafts d WHERE (d.session = ? OR d.page_id IN (SELECT value FROM json_each(?))) AND d.retired = 0 AND
          (d.blocked = 1 OR EXISTS (SELECT 1 FROM sync_detached_updates x WHERE x.page_id = d.page_id)
           OR ((d.generation <> ? OR d.page_id IN (SELECT value FROM json_each(?))) AND EXISTS (
@@ -248,6 +250,7 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
        UNION SELECT page_id FROM sync_detached_updates WHERE operation_id = ? ORDER BY 1`,
       [catalog.session, JSON.stringify(held), catalog.watermark.incarnation, JSON.stringify(held), RECOVERED_TEXT],
     )).map(({ page_id }) => page_id);
+    const documentRecovery = [...new Set([...recoverable, ...(yield* hiddenTypingPages(tx))])].sort();
     if (!catalog.reset) {
       const trashScope = frames.some((frame) => frame.type === "sidebar" && frame.trash)
         ? JSON.stringify([catalog.session, catalog.watermark.incarnation])

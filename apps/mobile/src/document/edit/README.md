@@ -1010,11 +1010,11 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   again, the hold is released and the `gone` block clears as above: the rows are sent with the same IDs, after
   reconciliation if the generation changed meanwhile. A page listed again as something other than a Document (a
   restore can bring back an older page type) has nothing to send its rows to: access ends for it in the write that
-  releases the hold. While a draft is in the trash with unsent text, the sidebar's recovery list offers it, as it
-  offered a removed draft before. When the trashed page no longer shows in the trash (deleted for good, or the trash
-  emptied), access ends. The trash lists the first 50 trashed pages, and only to readers with full access, so a page
-  it does not confirm counts as removed and access ends at once: the person keeps the typed text rather than rows the
-  iPad may never be able to send. The hold purges the server state the iPad stored for the page (body, remote and
+  releases the hold. While a page is in the trash with unsent text, a draft's or editor rows', the sidebar's recovery
+  list offers it (Typing out of view, below, for editor rows). When the trashed page no longer shows in the trash
+  (deleted for good, or the trash emptied), access ends. The trash lists the first 50 trashed pages, and only to readers
+  with full access, so a page it does not confirm counts as removed and access ends at once: the person keeps the typed
+  text rather than rows the iPad may never be able to send. The hold purges the server state the iPad stored for the page (body, remote and
   acknowledged rows), so a held row typed into text that only that copy held, and that the server lost before the
   page came back, cannot be sent: it becomes recovery text at the third refusal in a row, with the editor open or
   closed (Missing dependencies, above).
@@ -1179,12 +1179,12 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   catalogs after it; restored, it is released, and after the deletion for good it stays held until the scrub.
 
   Every state and event of a row body with unsent work, as `test/document/edit/row-hold-table.test.ts` runs it, one
-  test event per row, every state:
+  test event per row, every state, each for a draft's rows and for editor rows unless the event names one of them:
 
   | Event | Not held | Held, its database listed | Held, its database not listed |
   | --- | --- | --- | --- |
   | A batch lists it as a Document | Nothing changes | Released | Held until a catalog lists its database, which releases it |
-  | A batch lists it as another page type | Nothing changes (see Not yet supported) | Access ends | Access ends |
+  | A batch lists it as another page type | Its rows stay, out of view (see Not yet supported) | Access ends | Access ends |
   | A batch leaves it out | Held | Nothing changes | Nothing changes |
   | Its database's projection refused (403, 404, 410) | Held | Nothing changes | Nothing changes |
   | A batch while the catalog awaits a grant check (`access_changed`): not published | Unreadable until the next batch | Nothing changes | Nothing changes |
@@ -1239,7 +1239,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   | This iPad deletes its database for good | Access ends | Access ends | Still listed◊ | Still listed◊ |
   | This iPad deletes the page above its database for good | Access ends | Access ends | Still listed | Still listed |
   | This iPad deletes its space | Access ends | Access ends | Access ends | Access ends |
-  | Discard | Discarded | Discarded | Discarded | (no draft) |
+  | Discard | Discarded | Discarded | Discarded | Discarded |
   | Its last unsent row acknowledged by a late reply, with or without its draft | Still listed | Still listed | Still listed | Still listed |
   | The account recovery scrub | Access ends† | Access ends† | Access ends† | Access ends† |
 
@@ -1257,9 +1257,11 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   (`row-hold-table.test.ts`, "a row shared directly…"), is held under its own id when the catalog drops it, stays held
   through a catalog whose trash is past its first 50, and is released and sent once when a catalog lists it again.
 
-  After every cell the test checks four invariants: the typing is still sendable or offered once (or the server has
-  it, or the person discarded it); nothing is sent twice; nothing of other people's text is readable for a row its
-  database's projection does not list; and a row readable as a Document is not held, and shows:
+  After every cell the test checks four invariants: the typing is still sendable or offered once, and while the row is
+  held both listed once and shown by the reader, in a draft's rows as in editor rows, and editor typing also while the
+  row is out of view without a hold (or the server has it, or the
+  person discarded it); nothing is sent twice; nothing of other people's text is readable for a row its database's
+  projection does not list; and a row readable as a Document is not held, and shows:
   - right after a release, before its body is downloaded again (the hold deleted it): the draft waits for the body
     with the reader's loading state, offering no text and refusing saves; the earlier typing stays in its unsent
     rows, and is sent once;
@@ -1270,13 +1272,13 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   editable on its rows (row-hold-ends.test.ts).
 
   **The price of the rule.** A row deleted for good on the web or by another device, a row whose database's space this
-  account lost for good, and a row in a database the catalog never lists again stay held until the person discards
-  them or signs out: the typing is listed once in the sidebar's recovery list, and the reader shows it with Retry,
-  Copy and Discard, all along. So does a row whose database the catalog no longer lists when this iPad deletes the page
-  it was under, or its space: the database may have moved, so only deleting the row or the database itself ends it.
-  With no catalog for days, the row stays held the same way. All that time, what is listed below stays on the iPad.
-  The hold is in the replica, so a kill between any two writes changes nothing, and nothing a fetch saw while another
-  write committed matters: only facts end it.
+  account lost for good, and a row in a database the catalog never lists again stay held until the person discards them
+  or signs out: the typing, a draft's or editor rows', is listed once in the sidebar's recovery list, and the reader
+  shows it with Retry, Copy and Discard, all along. So does a row whose database the catalog no longer lists when this
+  iPad deletes the page it was under, or its space: the database may have moved, so only deleting the row or the
+  database itself ends it. With no catalog for days, the row stays held the same way. All that time, what is listed
+  below stays on the iPad. The hold is in the replica, so a kill between any two writes changes nothing, and nothing a
+  fetch saw while another write committed matters: only facts end it.
 
   **What of other people's text stays for a held row**, and why, in the replica's tables and main file:
   - its unsent rows and, for a draft, its acknowledged rows (`document_updates.bytes`). They hold what the person's
@@ -1289,8 +1291,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
     unsent rows, sent once, and is editable with the whole text once the body is back (Body gone, rows kept). A row
     draft that never had a body stays editable on its rows;
   - a draft's plain-text buffer, as it was (`document_drafts.recovery_text`, and its bytes kept for the account export
-    in `sync_detached_updates`): the whole text the person saw, other people's lines included (A held row's buffer,
-    below).
+    in `sync_detached_updates`): the whole text the person saw, other people's lines included (Out of view, below).
 
   Nothing shows any of it while the row cannot be read. Nothing else is kept: the body, remote rows, snapshot and
   search entries go in the write that holds the row, and that write owes a log scrub, so the write-ahead log is
@@ -1311,49 +1312,167 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   (`replaceLocalDocumentUpdates`), and putting a row ahead inserts it before the others are deleted and inserted again
   (`prependLocalDocumentUpdate`, `storage/base/documents.ts`).
 
-  **A held row's buffer.** While a row is held, a draft's unsent text shows in the sidebar's recovery list, and the
-  reader shows `documentReader.draft.forbidden` with Retry, Copy and Discard, and only the text typed into the draft.
-  A hold never cuts or drops a plain-text buffer (`recovery_text`, which holds the whole text the person saw, other
-  people's included) or its bytes kept for the account export (`sync_detached_updates`): while the row is held and
-  cannot be read, the reader shows the buffer only as the text the draft records as typed into it, after its rows'
-  typing (`shownBuffer` with `heldRowBody`), and nothing stored changes. Released, the buffer shows whole again, exactly
-  as it was, with Copy and Discard, as any buffer. It is reduced to the person's typing only when a fact ends the
-  row's access (this iPad deletes it, a batch lists it as another page type, the scrub or signing out), as a catalog
-  page's buffer is when its access ends (`endDraftAccess`): the typing recorded for it is kept as recovery text with
-  its rows' typing, and the buffer and its bytes go. A buffer with no typing recorded (the person only deleted text,
-  or an earlier build wrote it) gives nothing then, by the rule for an earlier build's buffer in "Rows written before
-  migration 604" below, the rule a catalog page's buffer of build 11 ends by ("After the upgrade from build 11").
-  Discard ends the draft at once and deletes them. The price: while the row is held, the buffer stays on disk as it
-  was, possibly with other people's lines; nothing shows it; `main` and v0.2.0 keep it too (they also keep the row's
-  whole body, which the hold deletes); and it can last until Discard or signing out. Unsent editor rows of a held row
-  body show nowhere, as row bodies are not editable yet.
-  Recovery text of a row shows like any page's: in the sidebar's recovery list, and, since the row has no catalog
-  entry, in the reader with `documentReader.draft.gone`, Copy and Discard; the account recovery export offers it too.
+  **Out of view.** One principle: while a page is out of view, the reader shows none of other people's text from its
+  drafts, whoever is asking. A page is out of view (`outOfView` in `rows.ts`) when the reader can show nothing of it:
+  the catalog does not list it, and no current source projection of its database lists it as a Document. That is a page
+  in the trash, a held row, and a row that is not held but cannot be read for now: the account's access is being checked
+  again, the iPad signed in again or another restore generation came, and the row's database has not been fetched since;
+  or its database now lists it as another page type. What its unsent rows hold cannot be shown in place, so the reader
+  offers it with `documentReader.draft.forbidden`, Retry, Copy and Discard, by the two rules below. The sidebar's
+  recovery list has editor typing all that time, and a draft as before: while the trash holds it, once it was refused,
+  or after a restore, and not while its row merely cannot be read for now.
+
+  A page the catalog lists, or a row its projection lists, is in view whatever else is true of it, and the principle
+  does not cover it. When its body cannot be read at the moment (the server was restored, commands were reset, access to
+  a locked page is refused), a refused draft of it still shows the copied part of another person's line. It also shows
+  in pieces, one for each save, and can lack a letter typed over the same letter, and the message does not say so. All
+  three are as on `main` ([Not yet supported](#not-yet-supported)).
+
+  **A draft out of view** shows as the person left it only when its unsent rows are known to hold nobody else's text;
+  otherwise it shows what was typed into it, as an end of access would keep it (`endedAccessText`). Its rows' bytes can
+  carry copies of other people's text, which Enter inside their line makes, and those never show.
+  - Known: every insertion in the unsent rows is the person's own by the rule of `ownRowTexts` (`onlyOwnText` in
+    `typed.ts`), and the rows can be read on their own, or on the draft's acknowledged rows when those are the person's
+    own too (`ownDraftText`). A note made on this iPad that nobody else edited is known, so it shows as it was left,
+    after any text recovered earlier. Words someone else typed inside a line of the person's are left out of it: "Do not
+    call: Buy milk today", where they typed "Do not call: ", shows as "Buy milk today". "Someone else" is any client but
+    this iPad's drafts: text the person typed on the web or on another iPad counts too, so a page also written there is
+    mostly read by the next rule.
+  - Otherwise the reader shows the typing each save recorded, joined. Known limit: that record can be old or incomplete.
+    It keeps text a later save deleted, puts text typed in the middle at the end, and lacks what a save replaced when
+    the change was ambiguous (`addedText`): "Call Anna at 5" changed to "Call Anton tomorrow" below someone else's line
+    shows as "Call Anna at 5", and "Salary 4000", cut to "Salary " and continued as "Salary to discuss", as "Salary
+    4000to discuss". The draft itself is unchanged, and once the row can be read again it shows, and is sent, whole.
+    When nothing can be shown the text is empty and there is no Copy.
+  - A note typed on build 11, whose saves recorded nothing, can lack its start or show empty. Every row carries the
+    deletions made before it, so when the page's text had one by anyone else, the first save may be the one that made it
+    to copy a line, and gives nothing (`trust` in `typed.ts`); the saves after it stand on the first and give their
+    text. "Call Anna at 5 about the contract", typed in two saves below a line with a deleted letter, shows as "out the
+    contract", and in one save as nothing. The missing part cannot be told from a copy, so it is not shown.
+  - The reader says so. When something the person typed may not be in the text (`missing`, `draftTyping` in
+    `access.ts`), its message ends with `documentReader.typedTextMissing`, in the same text, which VoiceOver reads as
+    one element, and Discard's question adds `documentReader.confirmDiscardMissing`, as Discard deletes that part too.
+    An empty text says it too, with Retry and Discard (a buffer has no Retry), so the person knows of typing the reader
+    cannot show. It is said when, of the unsent saves,
+    - one gave no text but inserted some: an ambiguous save, or a row of an earlier build that may be a copy. Also when
+      it only moved a line, which looks the same;
+    - one deleted text of someone else's (`deletesOthersText` in `typed.ts`). A letter typed over the same letter of
+      theirs adds nothing to the page: "ask Anna" typed over a line of theirs that begins with "a" shows as "sk Anna",
+      and the first save looks like one that deleted the rest of their line. Nothing tells the two apart, so it is also
+      said when nothing is missing: after a word of theirs deleted, or Enter in the middle of their line, which deletes
+      its end to move it. A letter lost without a word, beside a Discard that deletes everything, would be worse.
+      Text already sent counts the same way, the person's own ("Meet at noon", sent and then changed to "Move it", shows
+      as "ove it") or theirs that the person had moved, with Enter or by joining two of their lines;
+    - one may have, where the rows cannot tell: each row carries every deletion made before it. That is so when a
+      deletion by someone else reached the iPad between two unsent saves, and for the first unsent save after one, when
+      it types right where they deleted, or deletes or moves the person's own text;
+    - or when there is a plain-text buffer, whose saves are recorded together, unless its text is shown whole.
+
+    It is never said of a draft shown as it was left, nor of a note that only adds text, or deletes only the person's
+    own that was not sent, on a page nobody else deleted anything from; elsewhere only as the third point says.
+
+    Known limit: on a page that also has someone else's text, a letter typed over the same letter is missing and nothing
+    says so in three cases.
+    - The new text contains what it replaces whole, so nothing was deleted: "folder and the keys" pasted over "folder"
+      shows as " and the keys".
+    - The first unsent save replaces part of their line and leaves a letter standing next to it: "00" pasted over "10" in
+      "Call at 10:30" shows as "0".
+    - The first unsent save takes away the end of their line, or whole lines, and puts its text elsewhere, within 400 ms
+      of typing or in one paste. Its row holds the same bytes as a note typed below a line someone else had shortened.
+
+    Only a mark stored with each save could tell, which needs a replica migration. The rule ends here: these cases go
+    with the plain-text drafts when the editor replaces them. While this iPad's own request to trash the page waits, a
+    refused draft used to show whole, other people's text included; it follows the same rule now, so those letters can be
+    missing there too. Each is pinned in `hidden-draft.test.ts` as a "known limit".
+
+    How often: in 600 random histories through the app's store (`hidden-draft.test.ts`, "the same three letters"), 108
+    drafts lacked a letter the person had typed and their field still showed, and 6 of those said nothing. This is no
+    real-life rate: both people type only the letters a, b and c there, so a letter meets the same one far more often
+    than in a real text, and every save is one change at a random place, never a word typed letter by letter.
+  - Two limits, as on `main`. Text in a field that is being typed in when the row becomes held stays whole, other
+    people's lines included, while that save fails, until the page is opened again. And what a save brings back counts
+    as typed: a word of someone else's line deleted and undone, or their line cut and pasted back.
+  - A plain-text buffer (`recovery_text`, the whole text the person saw, other people's included) shows only as the text
+    the draft records as typed into it, after its rows' typing (`shownBuffer`). Being out of view never cuts or drops
+    the buffer or its bytes kept for the account export (`sync_detached_updates`): in view again, it shows whole,
+    exactly as it was, with Copy and Discard.
+  - A page in the trash is no exception, for the person who trashed it or for anyone else: the Trash list offers its
+    title, Restore and Delete and opens no page, the catalog write that finds it there deletes its body
+    (`purgePage`), and the server answers `404` for it. Someone without full access is not shown the page in the trash
+    at all, so for them access ends (Trash, above).
+  - While this iPad's own request to trash the page, a page above it or a row's database waits for its answer, the app
+    shows the page no more, though the catalog still lists it (`trashRequested` in `rows.ts`). A draft the recovery list
+    has for another reason (refused, or a buffer) then shows by the same rule, with its message, and as it was again if
+    the request is refused. The text of a field that can still be edited is never shortened: a save would take what is
+    left out for deleted. The app has no such field open for such a page.
+
+  The buffer is reduced to the person's typing only when a fact ends the row's access (this iPad deletes it, a batch
+  lists it as another page type, the scrub or signing out), as a catalog page's buffer is when its access ends
+  (`endDraftAccess`): the typing recorded for it is kept as recovery text with its rows' typing, and the buffer and its
+  bytes go. A buffer with no typing recorded (the person only deleted text, or an earlier build wrote it) gives nothing
+  then, by the rule for an earlier build's buffer in "Rows written before migration 604" below, the rule a catalog
+  page's buffer of build 11 ends by ("After the upgrade from build 11"). The price: while the row is held, the buffer
+  stays on disk as it was, possibly with other people's lines; nothing shows it; `main` and v0.2.0 keep it too (they
+  also keep the row's whole body, which the hold deletes); and it can last until Discard or signing out.
+
+  Discard ends the draft and deletes its unsent rows, its buffer and the buffer's bytes in one write, which owes a log
+  scrub, so they leave every file. Rows of the draft that were already sent are not unsent text and are not deleted by
+  it: a row's go with what is left of its body, at its database's next batch or refusal (above). They can hold a copy
+  of the end of someone else's line; nothing shows them.
+
+  **Typing out of view.** Unsent editor rows of a page out of view are offered as such a draft is: the sidebar's
+  recovery list has the page once (`hiddenTypingPages`), and the reader, in place of the editor, shows the typed text
+  (`hiddenTyping`). The text is what an end of access would leave (`endedAccessText`): text recovered earlier, each
+  editor row's typed text, and the draft's typing when the page has a draft too, each once and none of the rows' bytes.
+  Nothing marks such a page: its unsent rows and what the iPad can show say it, so it is listed from the write that
+  takes the page out of view, and also after a relaunch or an upgrade, and leaves the list in the write that brings it
+  back. The sidebar refreshes on changes of `document_trash`; where a write changes the list without changing a row the
+  replica reports (a batch that lists a row nothing held, a hold a trigger deletes), the write says so (`relistTyping`).
+  A row's typing is offered the same way while this iPad's own request to trash its database, or a page above it, waits
+  (`trashRequested`): the app shows the database no more, though the catalog lists it until it answers. If the request
+  is refused the list lets go of it. The sender still sends such rows, as the server still takes them. In view again,
+  the rows are sent once and the editor shows them in place; ended by a fact, the same text is recovery text, offered in
+  the same places. Retry sends nothing while the page is out of view. Discard deletes the rows, the recovery text, the
+  head's block and a held row's hold in one write, which owes a log scrub, as the rows can carry copies of other
+  people's text; nothing is sent or offered afterwards, whatever is restored. A page of the catalog's own in the trash
+  keeps its hold until the catalog's purge of the page. When rows that give back text the server lost are among them,
+  Discard deletes those too, and its confirmation says so, as the editor's does
+  (`mobileDocumentEditor.confirmDiscardServer`). Rows that typed nothing (formatting, deletions, moves) are not listed,
+  as an end of access leaves nothing of them; they stay with the page. While a recovery of the account is pending the
+  reader offers none of it, as for a draft; the account recovery export has it.
+
+  Tests: `hidden-draft.test.ts` (drafts, with random histories in which two people type different letters),
+  `row-hold-typing.test.ts` (held rows) and `hidden-typing.test.ts` (the trash, and rows that are not held).
+
+  Recovery text of a row shows like any page's: in the sidebar's recovery list, and in the reader with Copy and Discard,
+  as `documentReader.draft.gone` while the row is out of view and with the reason for a page that is still there when it
+  can be read; the account recovery export offers it too. The row itself is not shown below the text, unlike a page the
+  catalog lists: `AppShell` shows a row of the recovery list only as its text, and says nothing below it.
   On a restore generation, the catalog's write deletes the downloaded body, snapshot, search entries and acknowledged
   and remote rows of every page the previous catalog did not list that holds any (`endRowBodyGeneration`), as its
   purge does for the catalog's own pages, and keeps unsent rows for reconciliation.
-- **Recovery text.** A page's recovery update is its row of `sync_detached_updates` with operation ID
-  `recovered-text`: a fresh Yjs document whose plain paragraphs hold the recovered rows' typed text, joined in
-  sequence order as merging joins it. Text recovered later for the same page follows on a new line; rows recovered
-  whole give text that never starts with an empty line, though the line breaks between rows stay. Typing a strict round
-  moves out of its rows is added as it was typed, a leading line break included, each character once. Rows that typed nothing (formatting, deletions,
-  moves) leave no text. The sidebar's recovery list includes these pages, and the reader shows the text with Copy and
-  Discard and no Retry: `documentReader.draft.gone` when the page left the catalog. When it is still there, the page
-  shows below the text, which says `documentReader.draft.ended` when the draft of a page created on this iPad records
-  that access ended (`access_ended`, set when an access end kept text and cleared by Discard), and
-  `documentReader.draft.dependencies` otherwise: for editor rows, editor rows recovered on a page whose draft retired
-  normally included, and for a draft whose rows could not be placed after signing in again. The account recovery export
-  offers the same: each page's unsent editor and draft rows as one update with operation ID `unsent-text` that holds
-  only their typed text, and the recovery update as stored. No other row is exported as bytes. When a damaged
-  replica's `document_edits`, `document_draft_edits` or `document_drafts` cannot be read in full, the export lists it
-  as unreadable; a row whose typed text was lost gives the text it inserted if it changed nobody else's text, as a
-  draft row written before migration 604 does (see [Drafts made on the iPad](#drafts-made-on-the-ipad)), and nothing
-  otherwise. Without a readable `document_drafts`, no row set aside in `sync_detached_updates` gives text, since any
-  of them could be a plain-text buffer. A replica whose migration ledger shows it never applied migration 602 has no
+- **Recovery text.** A page's recovery update is its row of `sync_detached_updates` with operation ID `recovered-text`:
+  a fresh Yjs document whose plain paragraphs hold the recovered rows' typed text, joined in sequence order as merging
+  joins it. Text recovered later for the same page follows on a new line; rows recovered whole give text that never
+  starts with an empty line, though the line breaks between rows stay. Typing a strict round moves out of its rows is
+  added as it was typed, a leading line break included, each character once. Rows that typed nothing (formatting,
+  deletions, moves) leave no text. The sidebar's recovery list includes these pages, and the reader shows the text with
+  Copy and Discard and no Retry: `documentReader.draft.gone` when the page is out of view (above). Otherwise the page
+  shows below the text (a database row the catalog does not list does not), which says `documentReader.draft.ended` when
+  the draft of a page created on this iPad records that access ended (`access_ended`, set when an access end kept text
+  and cleared by Discard), and `documentReader.draft.dependencies` otherwise: for editor rows, editor rows recovered on
+  a page whose draft retired normally included, and for a draft whose rows could not be placed after signing in again.
+  The account recovery export offers the same: each page's unsent editor and draft rows as one update with operation ID
+  `unsent-text` that holds only their typed text, and the recovery update as stored. No other row is exported as bytes.
+  When a damaged replica's `document_edits`, `document_draft_edits` or `document_drafts` cannot be read in full, the
+  export lists it as unreadable; a row whose typed text was lost gives the text it inserted if it changed nobody else's
+  text, as a draft row written before migration 604 does (see [Drafts made on the iPad](#drafts-made-on-the-ipad)), and
+  nothing otherwise. Without a readable `document_drafts`, no row set aside in `sync_detached_updates` gives text, since
+  any of them could be a plain-text buffer. A replica whose migration ledger shows it never applied migration 602 has no
   journal, and nothing of it is unreadable. The storage layer itself counts the recovery update as unsent work
   (`hasPendingRows` in `storage/recovery.ts`), as it counts unsent Document rows, whatever the features registered, so
-  it never deletes a replica that holds either without the person's choice. A replica opened with a migration list
-  that lacks the sync feature holds none. The quarantine salvage reads the recovery updates too.
+  it never deletes a replica that holds either without the person's choice. A replica opened with a migration list that
+  lacks the sync feature holds none. The quarantine salvage reads the recovery updates too.
 
 Draft rules that differ from the old draft sender:
 
@@ -2063,8 +2182,12 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
   a draft row only by their recorded text. In the same write, a draft whose access ended on the earlier build ends as
   above ([After the upgrade from build 11](#after-the-upgrade-from-build-11)). The write touches nothing else: a draft
   the catalog lists again keeps its rows and stays a draft, and its rows are sent with the IDs and bytes the earlier
-  build would have sent. When every row has its record, the rule for older rows is not run at all, so its cost, which
-  grows with the square of the number of rows, applies only to replicas an earlier build wrote.
+  build would have sent. When every row has its record, the rule for older rows is not run at all for that text. The
+  same reading of the rows, whose cost grows with the square of their number, also tells whether a draft out of view is
+  the person's own (`onlyOwnText` in `ownDraftText`), so it runs on each read of such a draft, whatever build wrote it:
+  41 ms for 1,000 unsent saves and 403 ms for 2,000, measured on a Mac. For a draft that is not, `deletesOthersText`
+  reads them once more, in proportion to their number: 67 ms for 1,000 and 134 ms for 2,000, on a page with 300
+  deletions.
 - **What is lost.** Formatting: drafts are plain text, and so is their recovery text. Text deleted from the server's
   copy is not restored. Text typed and deleted again before it was sent is still offered, as for editor rows. Pasted
   text counts as typed. Of recorded saves, the rule above drops: moved text, the person's own included; everything a
@@ -2118,15 +2241,17 @@ What the reader shows of such drafts:
   command waits, the buffer's text and bytes stay in the replica (`document_drafts.recovery_text` and its row in
   `sync_detached_updates`) until the command is sent or discarded and a catalog write ends the draft. Discard, offered
   with that text, ends the draft at once and deletes them. A page never listed has no buffer and reads as before.
-- **A held row's buffer.** For a database row's draft the trash holds while the row is not readable (`heldRowBody`),
-  the reader shows the buffer only as the text an end of access would keep, as for a buffer out of reach, and nothing
-  stored changes; released, the buffer shows whole again (As built). Discard ends the draft and deletes them.
+- **A buffer out of view.** For a draft whose page the iPad would not show (`draftOutOfView`: in the trash, a held row,
+  or a row not readable for now), the reader shows the buffer only as the text an end of access would keep, as for a
+  buffer out of reach, and nothing stored changes; once the page can be read, the buffer shows whole again (As built).
+  Discard ends the draft and deletes them.
 - **Before the first catalog write after the upgrade**, a draft whose access ended on build 11 reads as that write will
   keep it (`endedDraftText`), with `documentReader.draft.gone`, and as nothing when nothing would be kept. The sidebar's
   recovery list still offers such a draft until that write even when nothing would be kept, and opening it then shows
   nothing.
 - **Right after leaving a space**, before the next catalog confirms a remaining grant, the draft reads as without
-  access, with `documentReader.draft.forbidden` and Retry, as on build 11, its buffer shown as above.
+  access, with `documentReader.draft.forbidden` and Retry, as on build 11. It is out of view, so it shows as it was left
+  when it holds nobody else's text, and otherwise only as the typing recorded, its buffer as above.
 - The reader never decodes the bytes of rows an earlier build set aside, only their typed text by the rule above, and
   it shows a buffer out of reach only as the text its saves recorded, which for a buffer build 11 kept is nothing.
 
@@ -2169,6 +2294,12 @@ describer's labels and the cards' readings; the slot closes it when the account 
   a pane shows the page (the shell unmounts panes that leave the screen). The pane's snapshot goes to the native input
   once it is mounted, deliveries after it in order. When the state leaves `open`, the input is cleared and the read view
   shows instead; when it comes back, the input takes the new snapshot. JavaScript handles no keys.
+  A session that leaves `open` keeps nothing of the page within reach: its document is destroyed, but a destroyed
+  `Y.Doc` still holds its text, so `DocumentEditing` forgets it in the same state change, pane open or not, and `card`
+  reads nothing from a destroyed document. A session that opens again builds a new document, which registers itself
+  before the state becomes `open`. When the account's slot is closed or replaced, the screen asks for the slot's editing
+  once per close and mounts the page in the new one (`EditablePage`); the slot never hands out a destroyed one, so this
+  cannot loop.
 - **Banner.** One plain banner above the text for each read-only reason, announced to VoiceOver. Its message is one
   element labelled "Page status: …", read once; its actions follow as buttons of their own. The page stays readable
   and selectable behind it.
@@ -2197,7 +2328,12 @@ describer's labels and the cards' readings; the slot closes it when the account 
   has the drafts' Discard. `discardEdits` throws for such a page rather than report a discard it did not make.
 - **Recovered typing.** Text that typing could not place (missing dependencies, or access that ended) is offered above
   the editor with Copy and Discard (confirmed), and `mobileDocumentEditor.recoveredNote` says that only the typed
-  characters are kept. A reason the screen does not know reads `mobileDocumentEditor.recovered.other`.
+  characters are kept. A reason the screen does not know reads `mobileDocumentEditor.recovered.other`. Where
+  `LocalDocument` offers recovery text (the drafts of installed builds), `documentReader.draft.dependencies` is followed
+  by the same note, in the same text element, so VoiceOver reads both as one: "These edits couldn’t be placed because
+  the part of the page they were made in is no longer there. Only the characters you typed are offered here. Other
+  changes made in those edits, such as deleted text and formatting, weren’t kept." A draft the server refused
+  for that reason, whose changes are all still there to retry, shows the message without the note.
 - **Cards.** A card's View opens its block in a sheet, drawn by the read view's `DocumentBlock` from the editing
   document (`readCard` in `describe.ts`), titled with the card's name (`cardName`).
 - **Header.** The page's cover and title stay above the editor, and a full row's properties sit above it in a scroll
@@ -2334,7 +2470,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are recovery text; no old ID is sent; a browser opening the page afresh writes nothing. | `access` | Pass |
 | Locked page, page moved to the trash and restored | The editor turns read-only and refuses typing; in the trash the session ends and the trash hold keeps the rows; after unlocking and restoring the same IDs and bytes are sent. | `access` | Pass |
 | Access ends with the page open and unsent typing: the device session revoked in the browser (`401`), sign-out on the iPad, the account deleted in the browser, the account deleted on the iPad | The pane shows nothing, has no view to type into, and nothing delivered after the end holds the page's text; no server text (the owner's, a card's, the browser's, the iPad's sent edit) in any table, file or write-ahead log, decoded or raw, each first shown findable; the iPad's typing only as recovery text, and none at all after a deletion on the iPad, whose replica is gone; no request afterwards; the editing reads no card from memory. | `endings` | Pass |
-| The same with the space deleted | As above. | `endings` | Pinned (the card) |
+| The same with the space deleted (the account's slot stays) | As above, and no card is read from the ended session's document. | `endings` | Pass |
 | The iPad's member made a viewer, then an editor again | The page stays readable, read-only, its card too; typing is refused; nothing is sent while a viewer, and the typing stays unsent, not recovery text; as an editor it is sent once and shows once on every side. | `endings` | Pass |
 | A replica restored from a device backup, the browser typing meanwhile; sync acknowledges the restore | Read-only (`restored`) and nothing sent however long it waits; once acknowledged the session reopens, the row is sent once, and both pieces of typing show once on every side. | `editing` | Pass |
 | The app moves to the background with unsent typing; the browser types; back to the foreground | Sent once on the way to the background; no request while there; the foreground probe pulls the browser's typing; every token once. | `editing` | Pass |
@@ -2364,7 +2500,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | Strict updates: the iPad deletes a paragraph the browser typed into, no move | Delete wins, through the counted fallback (decided). | `strict` | Pass |
 | Strict updates: a hard break typed into a paragraph the browser joins away | Named and lost; the text once (decided). | `strict` | Pass |
 | Strict updates: an Enter every three seconds for two minutes, inside the typing just made, in the middle of a paragraph the server holds, and both without strict | Every update strict and none refused; reads before a send only for Enter in text the server holds; at most 30 requests in any minute. | `strict` | Pass |
-| The faults in the table below | The correct behaviour, as stated there. | `faults`, `families.web`, `parity`, `endings` | Pinned |
+| The faults in the table below | The correct behaviour, as stated there. | `faults`, `families.web`, `parity` | Pinned |
 
 **Fixtures per block family.** Web-authored fixtures are the model's own (`test/document/fixtures/editor-families.json`,
 written by the web's real extensions): the browser writes each through its editor, and the iPad's display must equal
@@ -2405,7 +2541,6 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
 | A paragraph between two bulleted lists made a bullet | The iPad joins the list above only; the web joins both. | The iPad joins both too. | `convertToList` in `edits.ts`: joining the list below as well recreates its items, a move this change leaves out. |
 | The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders, with strict updates | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Decided: shared behaviour with the web, kept pinned (see [Known differences from the web](#known-differences-from-the-web)). Strict updates change nothing here: nothing is hidden. | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
-| The space is deleted while the iPad has the page open (access ends, the slot stays) | `DocumentEditing.card` still returns a card's block, with its text, from the destroyed editing document. The screen cannot reach it: the input that asks for it is gone and the card sheet closes. | No card is read once the session left `open`. | `card` checks that a session exists, not that it is open, and the ended session keeps existing while its pane is open; `documents` keeps the destroyed document's getter until the pane closes. |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
 the files named) and reverted afterwards; every one turned at least one scenario red. A pinned fault whose observation
@@ -2435,6 +2570,7 @@ breaks or deletes it leaves the clause unguarded.
 | The recovery update also keeps the unsent rows' Yjs bytes | `document/edit/access.ts` | 2: revoke with an unsent Enter, the write-ahead log after a revoke |
 | The account recovery's scrub keeps downloaded bodies, search entries and acknowledged rows | `account/recovery/flow.ts` | 3 of `endings`: revoke (`401`), sign-out, account deleted in the browser |
 | The editing keeps destroyed documents and reads cards from them | `document/edit/editing.ts` | 4 of `endings`: revoke, sign-out, both account deletions |
+| The editing keeps the document of a session that ended while its pane is open, and reads cards from it | `document/edit/editing.ts` | 1 of `endings`, one test: the space deleted; 8 tests of `editing.test.ts` |
 | A viewer's session opens editable | `document/edit/session.ts` | 1 of `endings`, one test: made a viewer |
 | The sender sends nothing when the app moves to the background | `send.ts` | 1 of `editing`, one test: background |
 | The sender ignores discovery's Document updates | `send.ts` | 1 of `editing`, one test: discovery without updates |
@@ -3479,18 +3615,48 @@ Four rules hold for all steps:
     (`endDeletedRowBodies` reads the draft's `database_id`), as on `main`. Its typing is offered once; nothing is lost.
     While the catalog lists the row itself, a recorded database ends nothing (above);
 - A row body that stops being a Document while the row stays in its database keeps its Document rows until its access
-  ends otherwise, unless the row is held: a held row listed as another page type ends. So does a draft of a row the
+  ends otherwise, unless the row is held: a held row listed as another page type ends. Until then its typing is out of
+  view, and offered as such. So does a draft of a row the
   catalog lists itself when a catalog lists it as another page type, as on `main`: the draft is neither held nor
   retired and its unsent row stays, while editor rows become recovery text.
+- **Why typing was recovered, to fix before the Document editor is switched on.** Editor typing that became recovery text
+  because access to its page ended is explained, once access is back, as typing whose place in the page is gone
+  (`documentReader.draft.dependencies` with the note, or the editor's own), which is not why. A draft records it
+  (`document_drafts.access_ended`); a page without a draft has nowhere to: `sync_detached_updates` holds the text alone.
+  It needs the reason stored with the recovery text, which is a replica migration: one flag on the page's
+  `recovered-text` row, set when `endDocumentAccess` writes it and not when a placement does, read where the reader now
+  reads `access_ended`. Pinned in `recovered-reason.test.ts`,
+  "FAULT: is explained by the access that ended, for editor typing".
+- **A draft on a sent repair row, to fix before the Document editor is switched on.** A draft out of view is read on its
+  acknowledged rows when they are the person's own (As built). A row that gives back text the server lost keeps no mark
+  once it is acknowledged, and one that holds a single other person's insertions looks like the person's. A row whose
+  draft is still unsent on top of it, then held, would show that person's text. Only an editing session writes such
+  rows, so no installed build has one. It needs the mark kept until the draft retires, in the sender's
+  acknowledgement. Pinned in `hidden-draft.test.ts`, "FAULT: shows only the typing of a draft on a sent row ...".
+- **A refused draft of a page in view whose body cannot be read, to fix before the Document editor is switched on.** The
+  principle for a page out of view does not reach a page the catalog still lists. When its body cannot be read at the
+  moment (the server was restored, commands were reset, access to a locked page is refused), the reader shows the unsent
+  rows' whole text (`recoverText`), with the copy of the end of another person's line that Enter in the middle of it
+  made, and without saying that a letter typed over the same letter can be missing. `main` shows the same. Pinned in
+  `hidden-draft.test.ts`, "FAULT: shows none of someone else's line in a refused draft of a page that is locked".
+- **A held row with nothing unsent but text the server lost, to settle before the Document editor is switched on.** Its
+  rows hold nothing the person typed, so nothing lists the row and nothing says that this iPad has the only copy of
+  that text. It is given back when the row is restored, and goes when a fact ends the hold. Listing it needs a decision
+  on what to show, and a text for it. Pinned as it is in `hidden-typing.test.ts`, "is listed nowhere when it has nothing
+  else unsent ...". See also lost state and Discard, below.
+- What an end of access keeps of a draft is the typing its saves recorded, also when the draft holds nobody else's text
+  and showed as it was left until then: a note that read "Call Anton tomorrow" while its row was held can become "Call
+  Anna at 5" when this iPad deletes the row for good. `main` keeps the same text.
+- Typing the recovery list does not follow at once:
+  - when a late reply acknowledges a held row's last unsent row, the triggers of migration 606 release the hold, and
+    the replica reports no change for what a trigger deletes: the row can stay in the list until the sidebar next
+    refreshes, and opening it shows nothing. A held draft does the same;
+  - when a database's projection is dropped on its own (the database is no longer followed, or its rows are evicted) and
+    no catalog changes, a row of it with unsent editor rows is listed from the sidebar's next refresh. The reader offers
+    its typing at once.
 - Before a database row's body becomes editable on the iPad:
   - rows written in a race after their frame was deleted (an editor row saved as the batch that drops the row
     commits) are not recorded in `document_row_sources`, so no later write ends their access;
-  - **must be fixed before the editor is switched on:** unsent editor rows of a held row body are listed nowhere
-    while held (not in the sidebar's recovery list, not by the reader), and a hold no fact ends keeps them until the
-    account recovery scrub: the typing is held where the person cannot see it. A row the catalog listed itself, open in
-    the editor and dropped from the recents with its database's projection not listing it, gets there. Pinned as a
-    failing test in `row-hold-table.test.ts` ("FAULT: the typing held in its unsent editor rows shows in the sidebar's
-    recovery list");
   - no test pins down which catalog's watermark a hold records. A catalog write that holds a row passes its own
     (`endRowBodies` in `replaceCatalog` and `applyChanges`); two mutants that leave it out, so that the hold takes the
     stored catalog's, the one before it, pass every test. With that, an editor row's `gone` block could lift one
@@ -3606,10 +3772,6 @@ Four rules hold for all steps:
   or after a fallback, the join sent before the iPad's next read and both deletions still hide the typing on every
   side with no recovery text, as on `main` ([What a fallback can lose](#strict-updates)). The browser's Enter in the
   same place is under [Known differences from the web](#known-differences-from-the-web).
-- Forgetting an ended session's editing document. While the pane of a session that ended stays open (the space
-  deleted, the page removed by the catalog), `DocumentEditing` keeps the destroyed document, and `card` still reads a
-  card's text from it. Nothing on screen asks for it (the input is gone and the card sheet closes), but the text stays
-  reachable in memory until the pane closes (pinned in `endings`).
 - Merging a paragraph's two text nodes. Two devices that type into an empty paragraph at once leave it with two; the
   web merges them at its next render (y-tiptap's `mergeNextYText`, on the device that made the second), the iPad's
   model never does. Its edits no longer delete a text node (Enter empties one), and typing that lands in a node the
@@ -3767,12 +3929,6 @@ Four rules hold for all steps:
   the lost text back later, for example a second iPad that had it while the server lost it, the typing is recovery
   text already: offered once, but no longer in its place. A blocked page could instead ask the person (Retry, or keep
   the typing as recovery text), which belongs to the editor screen.
-- Saying what recovery text leaves out. When rows nothing can place become recovery text, only their typed characters
-  are offered; deletions, Enter and formatting made in those rows are undone without notice, and
-  `documentReader.draft.dependencies` says only that the part of the page the edits were made in is no longer there. It
-  no longer says the server is missing content, since the usual cause is that someone deleted that part. The message must
-  say that the other changes in those edits were not kept. That is new text in five languages, and it belongs to the
-  editor screen.
 - **Keeping what only replaced bodies hold past the end of a build: to fix before the Document editor is switched on.**
   A build keeps the bodies it replaced in memory only, so signing in again, closing the editor, a relaunch, or the
   reload after a failed journal write drops them. When that happens after a newer body replaced one that held text the
@@ -3784,9 +3940,9 @@ Four rules hold for all steps:
   that such rows are set aside, the covered ones behind them go too (Body refresh under [The session as
   built](#the-session-as-built)). Seeds 1042 and 21127 of the walk in which the browser moves words lose typing that way
   that `main` keeps. Pinned in `known-losses.test.ts`, "FAULT: is still on the iPad when the page was closed before the
-  next read". Keeping it needs the bodies stored, or what they add journaled when the build ends. Discard, once a screen
-  offers it for editor pages, deletes a lost-state row with the person's rows, and nothing journals that text again
-  until typing in it is refused.
+  next read". Keeping it needs the bodies stored, or what they add journaled when the build ends. Discard deletes a
+  lost-state row with the person's rows, which its confirmation says in the editor and in the reader, and nothing
+  journals that text again until typing in it is refused.
 - Server state the server lost that is larger than one row (128 KiB). The session notices it but does not send it;
   rows that depend on it reach the sender's repair for `document_dependencies_missing`, which can block the page as
   `dependencies`.

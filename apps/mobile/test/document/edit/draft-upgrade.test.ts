@@ -18,6 +18,10 @@ vi.mock("expo-crypto", () => ({
     return bytes;
   },
 }));
+
+// Each test builds a device with a database of its own, a second or more each, and longer on a busy machine.
+vi.setConfig({ testTimeout: 20_000 });
+
 // A kill inside the catalog write, after it settled the drafts and before it commits.
 const kill = vi.hoisted(() => ({ armed: false }));
 vi.mock("../../../src/document/edit/access", async (original) => {
@@ -539,7 +543,7 @@ describe("a draft out of reach while its create command waits, after the upgrade
     const before = await unsent(d, id);
     // Leaving the space hides its pages until the next catalog confirms a remaining grant (here a grant on the page).
     await removeConfirmedSpace(d.replica, "w", d.generation(), 1_800_000_000_000, "leave");
-    expect(await d.drafts.read(id)).toEqual({ text: "Unsent mine", issue: "forbidden" });
+    expect(await d.drafts.read(id)).toEqual({ text: "Unsent mine", issue: "forbidden", missing: true });
     expect(await draftRow(d, id)).toMatchObject({ retired: 0, recovery_text: `Mine\n${BOB}\nUnsent mine\nTyped into the buffer` });
     await d.publish([page(id)]);
     expect(await draftRow(d, id)).toMatchObject({ retired: 0, recovery_text: `Mine\n${BOB}\nUnsent mine\nTyped into the buffer` });
