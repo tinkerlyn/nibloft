@@ -217,6 +217,24 @@ describe("the iPad pasted text that holds a character no text should (from a PDF
       });
 });
 
+describe("the browser hid a line the iPad had pasted, and wrote a new one that shares its longest stretch and holds an odd character", () => {
+  for (const [name, mark] of [
+    ["a hyphen", "-"],
+    ["U+FFFE", "\uFFFE"],
+    ["U+FFFF", "\uFFFF"],
+  ] as const)
+    it(`${name}: what the new line does not show of the hidden one stays`, async () => {
+      const s = await scene();
+      const { d, sends } = await joined(s, true, "9 Call the dentist");
+      s.browser.type(3, `Call the dentist ${mark}5`);
+      s.browser.split(3, "Omega".length);
+      s.browser.join(1, 2);
+      sends();
+      await finish(s, d);
+      expect(s.shown()).toEqual(["Alpha9 ", "Omega", `Call the dentist ${mark}5`]);
+    });
+});
+
 // The server lost the browser's typing, and the iPad gave it back in a row that carries server state (`restoreLost`). Once
 // that is acknowledged, a build replays the row as one of the iPad's own, so the browser's client counts as own there.
 describe("a page opened again after a row of the iPad's gave the browser's lost typing back to the server", () => {

@@ -1,7 +1,7 @@
-import { afterEach, describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import { DOCUMENT_EDIT_ORIGIN } from "../src/index";
-import { agree, apply, base, blocks, field, ipad, pull, ref, replica, send, typeAt } from "./moves-fixture";
+import { agree, apply, base, blocks, everyUnitBut, field, ipad, pull, ref, replica, send, typeAt, within } from "./moves-fixture";
 
 /**
  * When an own copy settles, and when it stays (`MoveTracker`'s `keepUnseen`; the README, "Moves and their repair").
@@ -404,17 +404,44 @@ describe("a copy whose text the server may show nowhere stays", () => {
     }
   });
 
+  // The texts compared mark each unit that is matched already. When U+FFFF and U+FFFE were the marks, whatever a page held,
+  // the text that stays here went beside one of the two, and stayed beside a hyphen.
+  test.each<[string, (mark: string) => { source: string; other: string; typed: string; written: string }, (mark: string) => string]>([
+    [
+      "a short hidden line stays, though the browser typed its letters after a line it moved",
+      (mark) => ({ source: `${mark}Milk`, other: "Call the dentist", typed: "Milk", written: "one more" }),
+      (mark) => `${mark}Milk`,
+    ],
+    [
+      "one letter after the hidden line stays, though a new line ends with it",
+      (mark) => ({ source: "Call the dentist 5", other: "Call the dentist", typed: "", written: `Call the dentist ${mark}5` }),
+      () => "5",
+    ],
+    [
+      "a space before it stays too, though the new line has one left over",
+      (mark) => ({ source: "9 Call the dentist", other: "one more", typed: "", written: `Call the dentist ${mark}5` }),
+      () => "9 ",
+    ],
+  ])("one character of the text counts for one, U+FFFE and U+FFFF too: %s", (_, texts, left) => {
+    for (const mark of ["-", "\uFFFE", "\uFFFF"]) {
+      const { source, other, typed, written } = texts(mark);
+      const scenario = scene({
+        source,
+        removed: "the iPad",
+        body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph(other)]),
+        browser: (web) => {
+          join(web, 3, 4);
+          if (typed) typeAt(web, 3, 5 + other.length, typed);
+          web.getXmlFragment(field).insert(4, [paragraph(written)]);
+          join(web, 1, 2);
+        },
+      });
+      expect(finish(scenario)).toEqual([`Alpha${left(mark)}`, `Omega${other}${typed}`, written]);
+    }
+  });
+
   // The repair compares texts joined with two characters none of them holds. A page can hold every one there is.
   describe("the browser moved the text and wrote every UTF-16 code unit there is elsewhere, but for", () => {
-    const all = Array.from({ length: 0x10000 }, (_, code) => code);
-    /** One paragraph's text of them: the surrogates in pairs, as emoji are, since Yjs keeps no half of one. */
-    const everyUnitBut = (missing: readonly number[]) => {
-      const units = all.filter((code) => (code < 0xd800 || code > 0xdfff) && !missing.includes(code));
-      for (let pair = 0; pair < 0x400; pair++) units.push(0xd800 + pair, 0xdc00 + pair);
-      return units.map((code) => String.fromCharCode(code)).join("");
-    };
-    afterEach(() => void vi.restoreAllMocks());
-
     test.each<[string, number[], boolean]>([
       ["none: nothing can stand between the texts, so nothing counts as seen, and the copy stays", [], true],
       ["one, U+0000: the two are never the same character, so the copy stays", [0], true],
@@ -422,7 +449,6 @@ describe("a copy whose text the server may show nowhere stays", () => {
       ["two: these stand between the texts, and the copy settles", [0, 1], false],
     ])("%s", (_, missing, stays) => {
       const every = everyUnitBut(missing);
-      expect([every.length, new Set(every.split("")).size]).toEqual([0x10000 - missing.length, 0x10000 - missing.length]);
       const scenario = scene({
         source: sentence,
         browser: (web) => {
@@ -431,17 +457,7 @@ describe("a copy whose text the server may show nowhere stays", () => {
           join(web, 1, 2);
         },
       });
-      // A search without end would hang the run and no timeout of the test could stop it: past two rounds it throws here.
-      const real = String.fromCharCode;
-      let asked = 0;
-      const search = vi.spyOn(String, "fromCharCode").mockImplementation((...codes) => {
-        if (++asked > 0x20000) throw new Error("the search for a free character goes on past every one");
-        return real(...codes);
-      });
-      const started = performance.now();
-      pull(scenario.device, scenario.server);
-      expect(performance.now() - started).toBeLessThan(20_000);
-      search.mockRestore();
+      within(20_000, () => pull(scenario.device, scenario.server));
       const shown = finish(scenario).map((text) => (text === every ? "every character" : text));
       expect(shown).toEqual(["Alpha", `ab${sentence}${stays ? sentence : ""}`, "every character"]);
     }, 60_000);
@@ -945,45 +961,6 @@ describe("LIMITS of the rule", () => {
     // `blocks` leaves the mentions out. Wanted: "Beta Buy milk @Anna at 5", all of it.
     expect(finish({ server, web, device })).toEqual(["Alpha", "Beta Buy milk ", "Omega", "Meet  at 5"]);
     expect([1, 3].map((block) => names(server, block))).toEqual([["Anna"], ["Ben"]]);
-  });
-
-  // `matchRuns` marks a character that is matched already with U+FFFF among the deleted ones and U+FFFE among the shown
-  // ones, and a text can hold these two. Both ways lose text; the same with a hyphen in its place does not.
-  test.each<[string, string, (mark: string) => { source: string; after: string; written: string }, string, string]>([
-    [
-      "the t of a moved line stands for itself and for the U+FFFE before a short hidden one, which goes with it",
-      "\uFFFE",
-      (mark) => ({ source: `${mark}Milk`, after: "Milk", written: "one more" }),
-      "-Milk",
-      "",
-    ],
-    [
-      "a U+FFFF in a new line stands for a space that is matched already, so the one letter after it counts as shared",
-      "\uFFFF",
-      (mark) => ({ source: "Call the dentist 5", after: "", written: `Call the dentist ${mark}5` }),
-      "5",
-      "",
-    ],
-  ])("LIMIT: one character counts for two: %s", (_, mark, texts, kept, left) => {
-    for (const [character, stays] of [
-      ["-", kept],
-      [mark, left],
-    ] as const) {
-      const { source, after, written } = texts(character);
-      const other = "Call the dentist";
-      const scenario = scene({
-        source,
-        removed: "the iPad",
-        body: (doc) => doc.getXmlFragment(field).insert(4, [paragraph(other)]),
-        browser: (web) => {
-          join(web, 3, 4);
-          if (after) typeAt(web, 3, 5 + other.length, after);
-          web.getXmlFragment(field).insert(4, [paragraph(written)]);
-          join(web, 1, 2);
-        },
-      });
-      expect(finish(scenario)).toEqual([`Alpha${stays}`, `Omega${other}${after}`, written]);
-    }
   });
 
   test("LIMIT: the iPad joined two similar lines, the browser hid the one and typed in the other: they are paired crosswise, which tears the hidden one, though no character is lost", () => {

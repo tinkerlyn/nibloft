@@ -390,6 +390,12 @@ carry. The rest stays for good, as text twice is better than text lost, and
 still there. A mention or a hard break is never looked for, so its copy stays.
 `moves.settle.test.ts` pins the rule and names its limits.
 
+A page can hold any character, U+FFFE and U+FFFF too. In the texts it compares,
+the tracker marks what is matched already, and the gap between two texts, with
+two characters that none of them holds, so no character of a page is taken for
+such a mark. Texts that leave fewer than two characters free are not compared:
+nothing is matched then (`moves.characters.test.ts`).
+
 Each repair transaction stays within a journal row (96 KiB, estimated); text
 beyond that goes in the next transaction of the same repair.
 

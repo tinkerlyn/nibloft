@@ -2728,13 +2728,16 @@ a guess about what another device saw.
     stretch of 8 as well (then each such match counts, any piece of 2 characters or more, wherever in the two it lies):
     "Buy eggs and butter", newly written, is not "Buy milk and bread" moved. The two halves of an emoji are decided as
     one.
-  - The texts are compared with two characters between them that none of them holds, since a page can hold any. U+FFFE
+  - What stands between the texts compared, and for each character that is matched already, are two characters that none
+    of them holds, since a page can hold any. That goes for every comparison the tracker makes, also where it infers a
+    move (`absentCharacters`): with U+FFFF and U+FFFE there, whatever the texts hold, one character counts for two
+    beside them, and hidden text goes that should stay, or unsent typing goes with a paragraph that was moved. U+FFFE
     comes with text taken from a PDF: PDFium, the PDF engine of Chrome and other programs, writes it for a hyphen that
     splits a word at a line's end and for a glyph it has no character for
     ([`cpdf_textpage.cpp`](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/core/fpdftext/cpdf_textpage.cpp)),
     and while Chrome's viewer drops it when it copies, another program need not; for U+FFFF no such source was found. A
-    page that holds every character there is, or all but one, leaves none to put between: nothing counts as seen then,
-    and the copies stay.
+    page that holds every character there is, or all but one, leaves none to put there: nothing counts as seen then, so
+    the copies stay, and no move is inferred from such texts. Pinned in the model's `moves.characters.test.ts` as well.
   - Text moved from elsewhere stands for its own source, not for a similar line the iPad joined. So what the server
     deleted anywhere on the page in that window is looked for too, and the longest stretches come first: moved text
     shares no longer one with a similar line than with its source, also when the browser typed into it. Shorter text is
@@ -3135,7 +3138,8 @@ search, for one, now fails 10 of the model's tests.
 off (`VITEST_FS_MODULE_CACHE=0`): the model's `test/moves*` files (`model`, 223 tests), the web's
 `documentModelMoves.test.ts` (`web`) and `settle.test.ts` (`app`), with one test that fails for it. A suite not named
 passes with the mutation. The structural walk's tests (`walk`, at their default size) ran with 13 of them: they fail
-for the three that name it here and for the last one below.
+for the three that name it here and for the last one below. The ten rows from "U+FFFF and U+FFFE stand for what is no
+text" on were run on the code that takes two free characters for every comparison (`model` 271 tests, no walk).
 
 | Taken out or changed | Failing | For one |
 | --- | --- | --- |
@@ -3168,13 +3172,16 @@ for the three that name it here and for the last one below.
 | What a longer stretch left of a shorter one is dropped | model 2 | "text of which the end is shown once for two paragraphs ..." |
 | The copies of a repair decided whole, not by the character | model 18, app 4 | "... that half stays, the shown half settles" |
 | Half of an emoji decided alone | model 1 | "half of an emoji is never left behind ..." |
-| U+FFFF and U+FFFE stand between the texts compared, whatever these hold | model 5, app 2 | "U+FFFE in the text ...", and the paste of one in `settle.test.ts` |
-| One character stands between both | model 29, web 1, app 4 | "... that half stays, the shown half settles" |
-| One is taken that only the deleted text lacks, or only the shown one | model 4, 1, app 2 for the second | "U+FFFF in the text ...", "U+FFFE in the text ..." |
-| The search for them does not end at the last character | model 3 | "the browser moved the text and wrote every UTF-16 code unit there is elsewhere ..." |
-| With fewer than two free the comparison goes on | model 3 | the same |
-| With one free it stands for both | model 2 | the same, all but one |
-| Two are free, and the search gives up before them | model 1 | the same, all but two |
+| U+FFFF and U+FFFE stand for what is no text, whatever the texts hold | model 24, app 3 | "U+FFFE in the text ...", "one character of the text counts for one ...", and the paste of one in `settle.test.ts` |
+| The same in one place alone: the stretches of 8 and more, two texts compared, what one insertion wrote, or text the iPad moved before | model 2, 4, 7, 1, app 2, 1, 1 for the first three | the same, and "in a text the iPad joined into another, which the browser still had ..." |
+| The same between the texts searched for a whole one: a deleted one, a written one, or a deleted one in what one insertion wrote | model 2, 1, 1 | "in a short text of a save that writes 1,500 lines ..." |
+| One character stands for both sides | model 30, web 1, app 4 | "... that half stays, the shown half settles" |
+| Where text is looked for, one is taken that only the deleted text lacks, or only the shown one | model 4, 1, app 2 for the second | "U+FFFF in the text ...", "U+FFFE in the text ..." |
+| Where a move is inferred, one is taken that the written text holds, the deleted one, or one the iPad moved before | model 10, 4, 1, app 1 for the first | "in the written text alone ...", "in a deleted text alone ...", "in a text the iPad joined into another ..." |
+| The search for them does not end at the last character | model 9, by a time limit | "a text holds every UTF-16 code unit but none ..." |
+| With fewer than two free the comparison goes on | model 9 | the same |
+| With one free it stands for both | model 6 | the same, all but one |
+| Two are free, and the search gives up before them, or looks at as many characters as the texts have, not two more | model 3, 2 | the same, all but two; "U+FFFF and nothing else in it ..." |
 | The window from the start of the document | model 9, app 2 | "the page already held the same text when the iPad opened it ..." |
 | The window from the start of the item it begins in | model 1 | "the browser typed on where it had written the same text before ..." |
 | The window always from the body the tracker opened on | model 3 | the same |
@@ -3254,9 +3261,6 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   - text before or after a mention or a hard break, as a whole run is a text node's and not the paragraph's: beside a
     new "Meet @Ben at 5", the hidden "Buy milk @Anna at 5" loses its " at 5". The cure would be that a whole equal run
     under 8 characters vouches only when it is the paragraph's whole content;
-  - text beside a U+FFFE or U+FFFF, where one character can count for two, since `matchRuns` marks with these two what
-    is matched already: "Milk" after a U+FFFE goes when the browser moves a line elsewhere and types "Milk" at its end,
-    while "-Milk" stays;
   - a similar line it had cut in an earlier read and pasted in this one: its source is deleted before the window, so it
     stands for the hidden line, and "AlphaAnna" is left of "Call the dentist about Anna".
 

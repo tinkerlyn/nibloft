@@ -88,3 +88,17 @@ export function agree(...docs: Y.Doc[]) {
   for (const other of rest) expect(other).toEqual(first);
   return first;
 }
+
+type RunInNewContext = (code: string, context: object, options: { timeout: number }) => void;
+const { getBuiltinModule } = (globalThis as typeof globalThis & { process: { getBuiltinModule: (name: string) => { runInNewContext: RunInNewContext } } })
+  .process;
+/** Runs `act`, stopped with an error after `ms`: a loop without end would hang the run, as no timeout of a test stops one. */
+export const within = (ms: number, act: () => void) => getBuiltinModule("node:vm").runInNewContext("act()", { act }, { timeout: ms });
+
+/** Every UTF-16 code unit there is but `missing`, once each, as one text: the surrogates in pairs, as emoji are, since Yjs keeps no half of one. */
+export function everyUnitBut(missing: readonly number[]) {
+  const units = Array.from({ length: 0x10000 }, (_, code) => code).filter((code) => (code < 0xd800 || code > 0xdfff) && !missing.includes(code));
+  for (let pair = 0; pair < 0x400; pair++) units.push(0xd800 + pair, 0xdc00 + pair);
+  expect(new Set(units).size).toBe(0x10000 - missing.length);
+  return units.map((code) => String.fromCharCode(code)).join("");
+}
