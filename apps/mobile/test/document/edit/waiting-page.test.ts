@@ -776,7 +776,7 @@ describe("a line the person and a browser both joined, on a page that waits", ()
   }
   const AGAIN = WAITS.flatMap((waits) => (["closed", "killed"] as const).map((how) => [waits, how] as const));
 
-  // `main` has it only where a move may be torn, and on any page killed between the read and the repair.
+  // `main` has it too: at times where a move may be torn, and on every such page that has read the browser's change by itself.
   it.fails.each(AGAIN)("FAULT: shows once when the page is opened again before the row leaves (%s; %s)", async (waits, how) => {
     expect(await again(waits, how)).toBe(1);
   });
