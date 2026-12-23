@@ -4624,7 +4624,7 @@ export const es: Catalogue = {
   "mobileDocumentEditor.incomplete": "Parte de esta página aún no ha llegado, así que es de solo lectura hasta que llegue.",
   "mobileDocumentEditor.restored": "Este iPad se restauró desde una copia de seguridad, así que la página es de solo lectura hasta que se sincronice con el servidor.",
   "mobileDocumentEditor.tooLargePage": "Esta página es demasiado grande para editarla en iPad. Puedes leerla aquí y editarla en la web.",
-  "mobileDocumentEditor.tooLargeUnsent": "Esta página es demasiado grande para cargarla completa, así que tus cambios aún no se han enviado. Siguen en este iPad y se enviarán automáticamente cuando alguien acorte la página en la web.",
+  "mobileDocumentEditor.tooLargeUnsent": "Esta página es demasiado grande para cargarla completa, así que tus cambios aún no se han enviado. Siguen en este iPad, que volverá a intentar enviarlos cuando alguien acorte la página en la web.",
   "mobileDocumentEditor.ended": "Esta página ya no se puede editar en este iPad.",
   "mobileDocumentEditor.reconciling": "Primero se están cotejando con el servidor cambios anteriores de esta página. Se podrá editar cuando termine.",
   "mobileDocumentEditor.discard": "Descartar cambios",
