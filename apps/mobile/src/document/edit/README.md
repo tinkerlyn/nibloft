@@ -1705,8 +1705,11 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
     after the iPad copied it there; on a page that does not wait it stays on `main` too. What becomes of the copy is
     pinned in `waiting-page.test.ts`, and counted in a walk of the tracker alone ([The loss walks](#the-loss-walks)).
   - **When it does not run**: when the page took other server state while the read was under way. That can be newer, and
-    words a browser deleted or moved since would come back from the older one. The sender's next round reads again. Nor
-    on a page that is view-only as well, which `incomplete` hides.
+    words a browser deleted or moved since would come back from the older one. After a strict refusal the sender's next
+    round reads again. A page with `known` that takes edits is repaired against that instead. On one that opened
+    incomplete, a request without `strict` takes the rows along unrepaired, as on `main`: a browser's words in a line
+    the person joined are lost then, unless that request fails, for the next one reads again. Nor does it run on a page
+    that is view-only as well, which `incomplete` hides.
   - **What that read costs.** Until it works the page's rows wait, those the server would take too. The server does not
     answer a page over 4 MiB whole, so there they wait until the page is smaller, and the person is told (Edits that
     wait for a smaller page under [The screen](#the-screen)). While a move may be torn, each of the sender's reads makes
@@ -2077,8 +2080,9 @@ The next slice mounts the session in a screen. What the screen has to handle:
 - **`waiting-page.test.ts`**: the same on a page that waits after its first read, or that opened with something waiting
   in its body. Refused typing is recovery text, or stays on the page alone when a browser moved it, and a browser's
   words in a line the person joined are kept: while a change has no place on the page, on the server or on the page
-  alone; while a move may be torn, with the rest coming back before the sends are over; and once the page takes edits
-  again, with plain sends too. Then what the repair must not do: take the person's copy of a text the server shows
+  alone; while a move may be torn, with the rest coming back before the sends are over; once the page takes edits
+  again, with plain sends too; when it waits a second time; and when it reads something else during the sender's read,
+  with a known fault. Then what the repair must not do: take the person's copy of a text the server shows
   nowhere else, whether the server lost its deletion or waits itself, the browser's copy was collected, or the iPad has
   hidden it; take the copy of a line both joined, which the server can lose; go by a read that is older than the page;
   or write on a page that became view-only during the read. Last, what becomes of a line that shows twice for it, sent,
@@ -2271,6 +2275,11 @@ that waits". With `NIBLOFT_LOSS_JOINS=1` the person now and then joins a line to
 lines too, often the same ones; this again is for comparing. It is no proof of the two rules either: on seeds
 200001-200600 with all three variables and strict sends, with some 500 joins on the iPad and 1,060 in the browser, the
 code from before the two rules loses no more lines, but for two seeds that differ from run to run (200391 and 200561).
+Beside `main`, typing is lost in 95 of these seeds where it was in 106. In 200101 and 200199 a browser's word is there,
+but inside another word, as above. In 200523 a line is there twice that is there once on `main` (What shows twice for
+it, in Set-aside rows). The two versions take the same steps in 591 of the seeds. In 200270 they part over typing that
+`main` has lost by then, and in 200325 over whether the page takes a word; after that, two confirmed words are lost here
+in the one, and one is lost and one is there twice in the other, and `main` loses another.
 
 **The tracker on a page that waits.** `moves.waits.random.test.ts` in the model walks the tracker alone: the iPad moves,
 splits and deletes lines, then only reads, up to three times, while three browsers do the same, and then is whole. It is
@@ -5032,10 +5041,13 @@ Four rules hold for all steps:
   read completes the page. What the server lost by then shows on the iPad, the page takes edits, and nothing sends it
   until the page is opened again, which does. Nothing is lost, and `main` does the same. The closed loss walk ends there
   in 5 of 3,680 seeds (510066, 510074, 510076 and 510625 with plain sends, 530353 with strict ones). The sender's reads
-  work there all the same: the iPad's moves are repaired against each of them. Taking the page's first read for that
-  record was tried. Such pages then send lost state, with the faults rows of lost state have: in 600 seeds of the third
-  walk with `NIBLOFT_LOSS_WAITS=1`, from 80001 on, moved text showed twice in two seeds only with it (80116 and 80148),
-  on a read-only page, and typing was gone in one (80117, with `NIBLOFT_LOSS_READS=1` too).
+  work there all the same: the iPad's moves are repaired against each of them, unless the page read something else
+  meanwhile. A request without `strict` then leaves unrepaired, and a browser's words in a line the person joined are
+  lost, as on `main` with every such request. Pinned in `waiting-page.test.ts`, "FAULT: keeps them when that request is
+  sent without `strict` and works". Taking the page's first read for that record was tried. Such pages then send lost
+  state, with the faults rows of lost state have: in 600 seeds of the third walk with `NIBLOFT_LOSS_WAITS=1`, from
+  80001 on, moved text showed twice in two seeds only with it (80116 and 80148), on a read-only page, and typing was
+  gone in one (80117, with `NIBLOFT_LOSS_READS=1` too).
 - **Typing merged with typing nothing can place becomes recovery text with it** (decided). The merge joins a build's
   undispatched rows before the first send, so typing in text the server holds (` x` at the end of a paragraph) and later
   typing into text no copy holds (` typed`) become one row, and at the third refusal the whole row becomes recovery

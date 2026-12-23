@@ -412,6 +412,66 @@ describe("a page opened with something of the server's waiting", () => {
     await settled(page, pane);
     expect(text().join("|")).toContain("second theirs");
   });
+
+  // It has not been opened again since: but for the sender's reads it does not know what the server holds.
+  it("keeps a browser's words in a line the person joined when the page waits again", async () => {
+    const page = await open(true);
+    const { server, d, pull, browser, sends, rounds, text, state, pane, arrives } = page;
+    arrives();
+    await pull();
+    const second = pane.view!.blocks[pane.text().indexOf("second")]!.ref;
+    expect(pane.edit({ type: "joinBackward", at: { block: second, offset: 0 } }).status).toBe("applied");
+    await d.settle();
+    const clean = server.snapshot("p").update;
+    lateWord(page).word();
+    await pull();
+    server.restore("p", clean);
+    expect(state()).toEqual(INCOMPLETE);
+    typeBehind(page, browser(), "second", " theirs");
+    await sends();
+    await rounds();
+    expect(text().join("|")).toContain("second theirs");
+  });
+
+  /** The page reads something else while the sender's read is under way: it does not repair against that read. */
+  async function readsMeanwhile(strict: boolean, fails: boolean) {
+    const page = await open(strict);
+    const { d, fault, time, pull, browser, holdReplies, rounds, text, state, pane, arrives } = page;
+    arrives();
+    await pull();
+    const second = pane.view!.blocks[pane.text().indexOf("second")]!.ref;
+    expect(pane.edit({ type: "joinBackward", at: { block: second, offset: 0 } }).status).toBe("applied");
+    await d.settle();
+    typeBehind(page, browser(), "second", " theirs");
+    const arrive = holdReplies("sender");
+    fault.send = undefined;
+    d.drafts.sender.resume();
+    const sending = d.send();
+    await time.quiet();
+    typeBehind(page, browser(), "late word", " more");
+    await pull();
+    expect(pane.text().join("|")).toContain("late word more");
+    expect(state()).toEqual(EDITABLE);
+    if (fails) fault.send = failing;
+    arrive();
+    await sending;
+    await d.settle();
+    fault.send = undefined;
+    d.drafts.sender.resume();
+    await d.send();
+    await rounds();
+    return text().join("|");
+  }
+  it.each([
+    [true, false],
+    [true, true],
+    [false, true],
+  ])("keeps them too when the page reads something else meanwhile (strict sends: %s; the request after it fails: %s)", async (strict, fails) => {
+    expect(await readsMeanwhile(strict, fails)).toContain("second theirs");
+  });
+  it.fails("FAULT: keeps them when that request is sent without `strict` and works", async () => {
+    expect(await readsMeanwhile(false, false)).toContain("second theirs");
+  });
 });
 
 /**
