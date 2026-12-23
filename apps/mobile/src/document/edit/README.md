@@ -3496,7 +3496,9 @@ under unsent rows](#a-body-stored-under-unsent-rows)).
    none it rebuilds editable, as `main`'s session stays editable after a read it failed to store. Either way the page
    shows the replica again, without the read, and the next read brings it back. Resolved `false`, the read before a
    send stores nothing for the sender, and a strict round whose read did not reach the editing document writes
-   nothing, as before.
+   nothing, as before. Any other send then lets the page's rows go as they are, an unsent join without the repair the
+   read called for, which can lose a browser's words where `main` keeps them ([Not yet supported](#not-yet-supported),
+   "One failed write of a read can cost a browser's words").
 6. Once stored, and only while the build that read is still there, what the server lost is journaled from the replica
    (`restoreLost`), as on `main`, unless a move may be torn as the read left the page: then nothing the server lost is
    sent. The check of the build is `main`'s after its write. Here the apply comes before the write, so the check guards
@@ -3549,7 +3551,13 @@ of the browser's words more, as seed 301 shows text twice: both versions lose it
 case of [Not yet supported](#not-yet-supported), the first item. 347 showed a list item's text twice because the page,
 opened waiting for the read left out, was never repaired again; it passes since the session builds such a page again
 once it is whole (step 5). 354 shows one twice too: a rescue stored with its read, then the page built again before the
-browser joins the text once more (the same item).
+browser joins the text once more (the same item). On seeds 361-408 in the third review, plain sends fail 21 seeds here
+and 33 on `main`, strict sends 7 and 7. Three end worse here, in both modes, each replayed with the same steps on both
+versions. 371 shows two of the browser's words twice, where `main` in those steps puts the person's typing inside a
+browser's word, or loses it when the words are unlike: the same item's kind (a sign-in, a repair and a further change
+to the same text). 375 shows one word twice, and `main` another; the same steps without the sign-in end alike. 408
+loses nothing, but the person's typing lands inside a browser's word: the move tracker pairs short pieces of the walk's
+look-alike tokens, `main` does the same after a sign-in in other steps, and that code is not in this change.
 
 #### A body stored under unsent rows
 
@@ -3569,14 +3577,18 @@ session holds, or whose session has not read it yet:
    and the sender), a repair over a row (128 KiB) or nothing to repair writes no row. What the rule for rows set aside
    gives up: on such a page typing the browser joined away neither follows the join nor becomes recovery text (step 2
    builds the page too, and waits for the row), so it is lost once sent, as on `main`, in both modes and whether the
-   page opens before the send or not. Nothing repairs it later: the session's build replays the join from its body and
-   never follows or settles, its own recovery (`holdsPlaceless`) waits for the row too, the sender repairs nothing on
-   such a page, and the row stays until a body covers it, a new restore generation, the end of access, the trash or
-   signing out, when the join is long in the stored body.
-   Without the rule the typing follows the browser's copy and is kept; it stays because the follow and a settle come
-   from one repair, and it is the rule of pull request 74 that a page with a row set aside repairs nothing, which no
-   test tells apart today ([Storing a read](#storing-a-read)). Pinned in `session.moves.test.ts`, "FAULT: with a row
-   set aside, the typing the browser joined away ...", four cases.
+   page opens before the send or not. While the row stays set aside nothing repairs it later: the session's build
+   replays the join from its body and never follows or settles, its own recovery (`holdsPlaceless`) waits for the row
+   too, the sender repairs nothing on such a page, and the row stays until a body covers it, a new restore generation,
+   the end of access, the trash or signing out, when the join is long in the stored body. When the row finds its
+   place, in the newer body itself or in a read while the page is open before the send, the typing is recovered: of 54
+   cases built in the third review (three changes of the browser's; the page closed, opened before the send or open
+   throughout; the row staying aside or finding its place; both modes) the typing is kept once in 24 here and in 6 on
+   `main`, and in none does `main` keep what this change loses. Without the rule the typing follows the browser's copy
+   and is kept; it stays because the follow and a settle come from one repair, and on a page where half of a move may
+   wait a settle can take a paragraph from every device, the rule of pull request 74 ([Storing a
+   read](#storing-a-read), `torn-repairs.test.ts`). Pinned in `session.moves.test.ts`, "FAULT: with a row set aside,
+   the typing the browser joined away ...", four cases.
 2. **Typing whose place is gone becomes recovery text.** Then, in the same write (`recoverPlaceless`): units of text
    the page's unsent editor rows inserted that a build from the newer body and the rows holds only as collected
    placeholders, that no stored row deletes and that the server never held. A unit the server holds (sent, its reply
@@ -3925,14 +3937,30 @@ Four rules hold for all steps:
   a sign-in during the read's write, a read that releases a repair, and a restore or a further change to the same text
   before the repair is sent. Without the sign-in, `main` loses the same paragraph and shows the same words twice, as
   this change does; storing the read with its repair does not cause it, it lets the fault without a sign-in happen with
-  one. The first case is the next item's fault, which step D of [Records of edits](#records-of-edits) cures (a row
-  placed in another restore generation stops deleting a copy whose source is alive there); seed 301 is one of the
+  one. The first case is the fault of "Repair rows across a restore lose text" below, which step D of [Records of
+  edits](#records-of-edits) cures (a row placed in another restore generation stops deleting a copy whose source is
+  alive there); seed 301 is one of the
   catalog walk's faults without a sign-in (it loses a word and shows two twice there, on `main` too), not classified
   further, and so is seed 351, which loses a browser's word in both modes as both versions do without the sign-in.
   Seed 354 of the same walk is of this kind, and shows a list item's text twice in both modes: a read is stored with the
   rescue it called for, the page is built again, and the browser then joins the text on once more. The settle takes the
   iPad's first copy, not the rescued one. Closed and opened, or killed, at that point, both versions do the same without
-  a sign-in; the sign-in builds the page again too, and `main` with it has stored no rescue.
+  a sign-in; the sign-in builds the page again too, and `main` with it has stored no rescue. Seed 371 is of this kind
+  too: two of the browser's words show twice after a sign-in, a repair and a further change to the same text
+  ([Storing a read](#storing-a-read), the catalog walk).
+- **One failed write of a read can cost a browser's words: to fix before the Document editor is switched on**
+  (accepted in review as a known exception; worse than `main`). The iPad has an unsent join of a paragraph a browser
+  typed into. The read that brings the browser's typing is applied and repaired, and the write of its group fails once
+  (a disk error at that write): the page shows the replica again, without the read, and the read before the send lets
+  the rows go as they are ([Storing a read](#storing-a-read), step 5). The join leaves without the repair the read
+  called for, and the browser's words in the joined paragraph are on no device. When the person typed beside that text
+  meanwhile, the page is `failed` too, and that typing, queued behind the group, is neither sent nor recovery text,
+  where `main` keeps it. Of 8 cases (the page's read failing with the sender's read behind it, or the sender's read
+  failing alone; the person typing or not; both modes) 6 lose the browser's words here and 2 on `main`. When the
+  typing's own write fails instead, `main` loses them in both modes and this change in neither. Both versions have the
+  weakness, the sender's rule that rows go as they are when the read before them could not be stored. The cure: after
+  a failed write of a read's group, the page's own rows are not sent without the repair. Pinned in
+  `read-write-fails.test.ts`, "FAULT: ...", six cases.
 - **Repair rows across a restore lose text: to fix before the Document editor is switched on.** A naming row and a
   settle row are worked out against the server's state of one restore generation. When a restore to a new generation
   brings back the source of a copy one of them names, the iPad's move deletes the source again and the row deletes the
