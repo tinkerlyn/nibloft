@@ -1,0 +1,104 @@
+import * as Y from "yjs";
+import { DOCUMENT_FIELD, type Block, type BlockRef, type EditIntent, type UnitRange } from "../src/index";
+
+/** Random walks for what an edit wrote (`writtenBy`): their numbers, the units of a document and the edits to pick from. */
+
+export type Pick = (below: number) => number;
+export function random(seed: number): Pick {
+  let state = Math.imul(seed, 0x9e3779b1);
+  return (below) => {
+    state = (state + 0x6d2b79f5) | 0;
+    let value = Math.imul(state ^ (state >>> 15), 1 | state);
+    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
+    return ((value ^ (value >>> 14)) >>> 0) % below;
+  };
+}
+
+export const idOf = (client: number, clock: number) => `${client}:${clock}`;
+/** Every ID a range names, in order. */
+export const idsOf = ({ client, clock, len }: UnitRange) => Array.from({ length: len }, (_, k) => idOf(client, clock + k));
+
+const INLINE = new Set(["hardBreak", "mathInline", "dateMention"]);
+/** The units of a document in document order, by ID, each with what it shows; with `all`, the deleted ones too. */
+export function units(doc: Y.Doc, all = false): Map<string, string> {
+  const found = new Map<string, string>();
+  const visit = (type: { _start: Y.Item | null }) => {
+    for (let item = type._start; item; item = item.right) {
+      if (item.deleted && !all) continue;
+      const { client, clock } = item.id;
+      if (item.content instanceof Y.ContentString) for (let k = 0; k < item.length; k++) found.set(idOf(client, clock + k), item.content.str[k]!);
+      else if (item.content instanceof Y.ContentType) {
+        const node = item.content.type;
+        if (node instanceof Y.XmlElement && INLINE.has(node.nodeName)) found.set(idOf(client, clock), `<${node.nodeName}>`);
+        else visit(node);
+      }
+    }
+  };
+  visit(doc.getXmlFragment(DOCUMENT_FIELD));
+  return found;
+}
+
+export type TextBlock = Extract<Block, { kind: "text-block" }>;
+/** Every block of a projection, in document order. */
+export function flat(blocks: readonly Block[]): Block[] {
+  return blocks.flatMap((block) => [block, ...(block.kind === "block" ? flat(block.children) : [])]);
+}
+export const isText = (block: Block): block is TextBlock => block.kind === "text-block";
+export const range = (block: BlockRef, from: number, to = from) => ({ from: { block, offset: from }, to: { block, offset: to } });
+
+/** A random edit of a document's blocks, and what it types. */
+export function anyEdit(
+  blocks: readonly Block[],
+  r: Pick,
+  token: (size: number) => string,
+): { intent: EditIntent; typed: string } | "undo" | "redo" | undefined {
+  const all = flat(blocks);
+  const texts = all.filter(isText);
+  const block = texts[r(texts.length || 1)];
+  if (!block) return undefined;
+  const at = r(block.length + 1);
+  const to = Math.min(block.length, at + r(4));
+  const next = texts[texts.indexOf(block) + 1] ?? block;
+  const items = all.filter((entry) => entry.kind === "block" && (entry.name === "listItem" || entry.name === "taskItem"));
+  const item = items[r(items.length || 1)]?.ref ?? block.ref;
+  const { ref } = block;
+  const typed = token(1 + r(3));
+  const moving = (intent: EditIntent) => ({ intent, typed: "" });
+  switch (r(20)) {
+    case 0:
+    case 1:
+    case 2:
+      return { intent: { type: "replaceText", range: range(ref, at), text: typed }, typed };
+    case 3:
+      return { intent: { type: "replaceText", range: range(ref, at, to), text: typed }, typed };
+    case 4:
+      return moving({ type: "replaceText", range: range(ref, at, to), text: "" });
+    case 5:
+    case 6:
+      return moving({ type: "splitBlock", block: ref, offset: at });
+    case 7:
+      return { intent: { type: "insertHardBreak", block: ref, offset: at }, typed: "<hardBreak>" };
+    case 8:
+    case 9:
+      return moving({ type: "backspaceAtBlockStart", block: ref });
+    case 10:
+      return moving({ type: "joinBlocks", block: ref, next: next.ref });
+    case 11:
+      return moving({ type: "setBlockType", block: ref, blockType: r(2) ? "heading" : "paragraph" });
+    case 12:
+      return moving({ type: "convertToList", block: ref, listType: (["bulletList", "orderedList", "taskList"] as const)[r(3)]! });
+    case 13:
+      return moving({ type: "toggleMark", range: range(ref, at, to), mark: "bold" });
+    case 14:
+      return moving({ type: "insertBlock", blockType: r(2) ? "paragraph" : "horizontalRule" });
+    case 15:
+      return moving({ type: "deleteBlock", block: all[r(all.length)]!.ref });
+    case 16:
+      return moving({ type: r(2) ? "indentListItem" : "outdentListItem", block: item });
+    case 17:
+    case 18:
+      return "undo";
+    default:
+      return "redo";
+  }
+}

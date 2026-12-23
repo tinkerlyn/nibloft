@@ -413,6 +413,113 @@ the tracker; its tests use the model with it. The iPad's editor README, "Edits
 that move text", gives the rules, what they cost, what they cover and what
 remains.
 
+## What an edit wrote
+
+`writtenBy(fragment, transaction)` tells what an own transaction wrote, unit by
+unit. A unit is one UTF-16 unit of text, an embed or an inline node such as a
+hard break. The edit itself tells it, and nothing is found by comparing text with
+what was typed. Ask in the document's `afterTransaction` event: Yjs has merged
+and collected nothing yet then. Asking changes nothing, and an edit, an undo or a
+repair writes the same bytes whether anyone asks or not. No app asks yet.
+
+| Part | What it holds |
+| --- | --- |
+| `typed` | The units that show what was typed, in the order of the typed text. `inserted: false`: an equal character was already there and shows it, so the typed one got no unit; the range names that character. |
+| `copies` | Units that stand for another unit, each with its source: text that Enter, a join, a list or a block type wrote again, what an undo or a redo brought back, what a `MoveTracker` repair copied. |
+| `gone` | Units a repair deleted only because the unit they are a copy of is gone from the server's state, each with that unit. |
+| `undone` | The copies are an undo's or a redo's. |
+
+**How the units are lined up.** No edit changes the order of the content. So the
+units after an edit are, one by one, the units before it with the typed ones in
+place of those they replaced, and a new unit in the place of an old one is a copy
+of it. Where letters repeat, the inline reconciler can keep an old letter in the
+place of an equal one; the new unit in its old place then stands for what the old
+one stands for now. So where letters repeat, what is told is right letter by letter
+and not place by place: in someone else's "The place", a hard break and "x", type
+"The plan" at the start and press Enter. The typed letters stay in the line with
+"The place", and the new line's "The pla" is told as copies of that person's
+letters. An undo is told by the links Yjs keeps from what it deleted to
+what replaced it. A repair notes its copies and its reasons as it writes.
+
+**It checks itself.** The result is `undefined` when a unit does not show what the
+one it stands for shows, when an inserted unit that shows is told twice or not at
+all, and for a transaction that no edit, undo or repair of this package made. An
+error in the telling gives `undefined` too: it never reaches the edit.
+
+Typing that deletes nothing is told without looking at the rest of its block. Any
+other edit reads the top-level blocks it changed, once.
+
+### The record of a journal row
+
+The iPad's `record.ts` turns what the transactions of one edit wrote into a
+record for the journal row that stores the edit. It holds IDs and no text.
+Nothing writes one to disk or reads one yet (the iPad's editor README, "Records
+of edits").
+
+| Field | What it means |
+| --- | --- |
+| `kind` | Who wrote the row: `edit` the person, `repair` the tracker, `naming` the sender's naming row, `server` what the server lost and this iPad sends back. |
+| `complete` | Every inserted unit that shows is told, and every typed character. Records may decide something about a page only if all its own rows have a complete one. |
+| `typed` | The units that show the row's typed text, in its order. The lengths add up to the length of that text. "No unit" stands for a character no unit of this row shows: a line break that Enter made, or a letter an equal one shows. "Unknown" stands for text that could not be lined up. |
+| `copies`, `gone` | As above. |
+| `moved` | Units whose text is recovery text now. |
+| `back` | The copies an undo or a redo made of what this person typed since the page was opened. |
+
+A record checks itself as well. If the units it was given do not show exactly the
+typed text, that text is written as "unknown" and the record is not complete.
+Rows that are merged join their lists in row order, as they join their typed text;
+a row without a record adds "unknown" of its length and makes the result
+incomplete. The kind stays if all agree and is `edit` otherwise. A naming row
+merged with another kind also makes the result incomplete, as nothing would say
+any more that the sender wrote it.
+
+**Stored form, version 1.** Numbers are unsigned, 7 bits to a byte, the lowest
+first, with the high bit set on every byte but the last; none is above 2^53 - 1.
+
+| Bytes | Content |
+| --- | --- |
+| 1 | The version, 1 |
+| 1 | The kind (0 `edit`, 1 `repair`, 2 `naming`, 3 `server`) times 2, plus 1 if complete |
+| number, numbers | How many Yjs clients the record names, then each client |
+| five lists | `typed`, `copies`, `gone`, `moved`, `back`: each the number of its ranges, then the ranges |
+
+A range is its length (at least 1) and its first unit. In `typed`, 0 in place of
+a unit means "no unit" and 1 "unknown". Every other unit is the index of its
+client plus 2, then the distance `d` of its clock from the end of the last range
+stored for that client (from 0 for the first one): `2d`, or `-2d - 1` for a
+distance below zero. A range in `copies` or `gone` goes on with the first unit it
+stands for, stored the same way.
+
+Reading gives "no record", never an error, for another version, more than 64 KiB,
+bytes missing or left over, a number or a client that cannot be, more than 2^20
+units, "unknown" text in a complete record, and lengths that do not add up to the
+row's typed text. Each step of reading takes a byte, so it ends within the length
+of the bytes. A record over 64 KiB or 2^20 units is not written.
+
+Sizes, measured: one letter 16 bytes (its update 89), 40 letters typed one by one
+19 (440), a pasted line of 5,000 characters 17 (5,089), a paste of 100 lines 512
+(16,263), Enter in the middle of 2,000 characters 27 (1,198).
+
+### Its tests
+
+`written.test.ts` has the cases one by one. `written.random.test.ts` compares every
+edit of a random walk with what follows from the characters: in documents where
+every character is another one, what each unit is follows from its character
+alone; in documents of three letters, equal letters change places.
+`written.moves.test.ts` walks two editors that move each other's text, with a
+tracker: with and without anyone asking, every update and answer is the same, and
+every unit of a repair is told. The iPad's `record.test.ts` and
+`record.random.test.ts` do the same for records, the latter through the editor's
+controller.
+
+| Variable | Default | |
+| --- | --- | --- |
+| `WRITTEN_SEEDS`, `WRITTEN_FIRST_SEED` | 300, 1 | Seeds of `written.random.test.ts`, each in both kinds of document |
+| `WRITTEN_MOVES_SEEDS`, `WRITTEN_MOVES_FIRST_SEED` | 150, 1 | Seeds of `written.moves.test.ts` |
+| `NIBLOFT_RECORD_SEEDS`, `NIBLOFT_RECORD_FIRST_SEED` | 300, 1 | Seeds of the iPad's `record.random.test.ts`, each in both kinds of typing |
+
+Setting the number of seeds also prints what the run held.
+
 ## Coverage and extending the model
 
 Supported families include paragraphs, headings, bullet/ordered/task lists and

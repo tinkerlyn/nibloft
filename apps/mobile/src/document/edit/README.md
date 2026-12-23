@@ -3350,6 +3350,37 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   default; its other losses with the option on are typing sent before the iPad stored a read with the join (the first
   item of this list), which the walk counts (`sentIntoJoined`).
 
+## Records of edits
+
+> **Planned, and only prepared so far.** `record.ts` exists with its tests. No other code uses it: nothing writes a
+> record to disk and nothing reads one, so the editor behaves as it did before.
+
+Several faults in this document have one cause: the iPad has to tell its own typing from text that an edit only
+moved, and it does so by comparing text. Equal words and letters are then taken for each other. A record keeps what the
+edit itself knew: which units of a journal row show what was typed, which are copies and of what, and why a repair
+deleted something. The [document model's README](../../../../../packages/document-model/README.md#what-an-edit-wrote)
+gives the fields, the stored form and the tests.
+
+What decides by records comes in steps, and until its own step everything decides as today. All but G need A; C comes
+after B, and E after D.
+
+| Step | What it adds | What still remains after it |
+| --- | --- | --- |
+| A | The record: the model tells it and `record.ts` builds it (this part is here). Then migration 608 stores it with each row (`document_updates.written`), and adds the mark on recovery text that access had ended (`sync_detached_updates.ended`) | Nothing reads it |
+| B | The move tracker replays the iPad's own rows by their records | Another device's moves are still recognised by comparing text: its rows have no records. Sent rows lose their record when a newer body covers them |
+| C | The naming plan of a strict send, and with it recovery text, follow records instead of looking typing up by its text | Hard breaks and embeds are followed, but recovery text holds text only. Someone else's text that this iPad moved into a paragraph another device deleted still sends the batch back to a plain send. Typing deleted after a plain send stays lost |
+| D | A row placed in another restore generation stops deleting a copy whose source is alive there | A second copy of recovery text after a third refusal, until E |
+| E | A deletion stays with the copy that belongs to it when the sender gives up on a row, and a new naming row follows a third refusal | A request still on its way after the read that decided. Text whose paragraph someone else deleted since. Embeds and hard breaks |
+| F | A draft's check that text is the person's own, and the reason shown with recovery text | Drafts write no records, so `typed.ts` goes on deciding for them |
+| G | A move torn by the sender's repair of another device's row: its deletions wait until the text has arrived | Needs no record. An unrelated deletion in the same row waits too |
+
+Two rules hold for all steps:
+
+- **All or none per page.** Records decide only if every own row of the page has a complete one. In the prototype, batches
+  where some rows had no record lost typing that today's rules keep.
+- **An undo after a relaunch does not exist**, so a record says what an undo brought back (`back`) only for typing since
+  the page was opened. Rows already written keep theirs.
+
 ## Known differences from the web
 
 - Deleting a selection removes exactly the selected characters. The web writes the change through a text diff, which

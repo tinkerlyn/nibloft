@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { repairReport } from "./written";
 
 /**
  * Moves and their repair. Yjs cannot move an item: an edit that changes a paragraph's shape deletes items and inserts
@@ -1782,6 +1783,7 @@ export class MoveTracker {
       }
       this.doc.transact((transaction) => {
         for (const rescue of rescues) wrote = this.write(transaction, rescue) || wrote;
+        noteGone(transaction, settles, copies);
         wrote = deleteUnits(this.doc, settles) || wrote;
       }, DOCUMENT_REPAIR_ORIGIN);
       settles = [];
@@ -1798,7 +1800,8 @@ export class MoveTracker {
         else this.keptCopies.add(copy.client, copy.clock, 1);
       }
       if (shown.length && transactions < MAX_REPAIR_TRANSACTIONS)
-        this.doc.transact(() => {
+        this.doc.transact((transaction) => {
+          noteGone(transaction, shown, copies);
           wrote = deleteUnits(this.doc, shown) || wrote;
         }, DOCUMENT_REPAIR_ORIGIN);
     }
@@ -2118,6 +2121,11 @@ export class MoveTracker {
     });
   }
 
+  /** The clock this document's next own item gets. */
+  private nextClock() {
+    return Y.getState(this.doc.store, this.doc.clientID);
+  }
+
   private write(transaction: Y.Transaction, rescue: Rescue): boolean {
     if (rescue.anchor.node) return this.recreate(transaction, rescue.anchor.node, rescue.pieces);
     const unit = itemAt(this.doc, rescue.anchor.id);
@@ -2141,6 +2149,7 @@ export class MoveTracker {
       if (anchorType instanceof Y.XmlText) textTarget = { type: anchorType, index: after ? anchorType.length : 0 };
     }
     for (const piece of rescue.pieces) {
+      const from = this.nextClock();
       let copied = false;
       if (textTarget && piece.text !== undefined) {
         textTarget.type.insert(textTarget.index, piece.text, piece.attributes);
@@ -2157,6 +2166,7 @@ export class MoveTracker {
       }
       if (!copied) continue;
       wrote = true;
+      repairReport(transaction).copied.push({ from, to: this.nextClock(), sources: sourcesOf(piece) });
       // Listed as deleted by this repair, which they already are: replayed, the repair shows the piece, and what a
       // node copy holds, was copied.
       markCopied(transaction, piece.id, piece.len);
@@ -2182,7 +2192,9 @@ export class MoveTracker {
     }
     let index = 0;
     for (const piece of texts) {
+      const from = this.nextClock();
       text.insert(index, piece.text!, piece.attributes);
+      repairReport(transaction).copied.push({ from, to: this.nextClock(), sources: sourcesOf(piece) });
       index += piece.text!.length;
       markCopied(transaction, piece.id, piece.len);
     }
@@ -2206,6 +2218,17 @@ type RescuedPiece = {
   attributes: Record<string, unknown>;
 };
 type Rescue = { anchor: Anchor; pieces: RescuedPiece[] };
+
+/** What a rescued piece is a copy of, for the repair's report (written.ts): its own units, or its node and what that holds. */
+const sourcesOf = ({ id: { client, clock }, len, node, copied = [] }: RescuedPiece) => (node ? [{ client, clock }, ...copied] : [{ client, clock, len }]);
+
+/** Notes the copies a repair settles, each with the unit whose being gone is the reason (written.ts). */
+function noteGone(transaction: Y.Transaction, settles: readonly Y.ID[], copies: readonly SettledCopy[]) {
+  if (!settles.length) return;
+  const settling = new Set(settles);
+  const { gone } = repairReport(transaction);
+  for (const settled of copies) if (settling.has(settled.copy)) gone.push(settled);
+}
 
 /** An upper estimate of the update bytes a rescued piece writes: three per UTF-16 unit, its formatting and an item's overhead. */
 function estimatedBytes(piece: RescuedPiece): number {
