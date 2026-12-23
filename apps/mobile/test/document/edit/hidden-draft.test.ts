@@ -241,13 +241,21 @@ describe("typing that may be missing from the text shown", () => {
     }
   }, 20_000);
 
-  it("the person's own typing corrected after it was sent: the unsent part shows, and nothing is said to be missing", async () => {
+  it("the person's own typing corrected after it was sent: the unsent part shows, and it says that some may be missing", async () => {
     const { d, draft, whole } = await noted(1);
     await d.flush();
     expect(d.server.text("r1")).toContain(NOTE);
     await draft.save(whole.replace("at 5", "at 6"));
     await d.remove("r1");
-    expect(await draft.read()).toEqual({ text: "6", issue: "forbidden" });
+    expect(await draft.read()).toEqual({ text: "6", issue: "forbidden", missing: true });
+  });
+
+  it("the person's own sent line typed over, a letter shared with it: it is missing, and it says so", async () => {
+    const { d, draft, whole } = await noted(1);
+    await d.flush();
+    await draft.save(whole.replace(NOTE, NOTE.slice(0, 1)), whole.replace(NOTE, `${NOTE.slice(0, 1)}xyz`));
+    await d.remove("r1");
+    expect(await draft.read()).toEqual({ text: "xyz", issue: "forbidden", missing: true });
   });
 
   // Known limit (README, "A draft out of view"): the first unsent save took the end of their line away and put its text

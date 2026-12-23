@@ -359,9 +359,9 @@ describe("whether an unsent save deleted text of someone else's", () => {
     expect(deletesOthersText([...start, ...saves(shortened, ...added.map((text) => `Mine\nBob kbobfirst kqbobsecond${text}`)).rows])).toBe(false);
   });
 
-  it("is not so for a correction of what the person had already sent, nor after a sent save that deleted their text", () => {
+  it("is so for a correction of what the person had already sent, not after a sent save that deleted their text", () => {
     const first = saves(base, `Mine\n${BOB}\nnotte`);
-    expect(deletesOthersText([...start, ...sent(first.rows), ...saves(first.state, `Mine\n${BOB}\nnote`).rows])).toBe(false);
+    expect(deletesOthersText([...start, ...sent(first.rows), ...saves(first.state, `Mine\n${BOB}\nnote`).rows])).toBe(true);
     const cut = saves(base, "Mine\nB");
     expect(deletesOthersText([...start, ...sent(cut.rows), ...saves(cut.state, "Mine\nBen called").rows])).toBe(false);
   });
@@ -377,7 +377,7 @@ describe("whether an unsent save deleted text of someone else's", () => {
     expect(deletesOthersText([...start, ...sent(note.rows), ...saves(later, "Mine\nBob kbobfirst kqbobsecond\nnot").rows])).toBe(true);
   });
 
-  // Known limits (README, "A draft out of view"): the two on the side of saying nothing.
+  // Known limit (README, "A draft out of view"), on the side of saying nothing.
   it("is not known of a first save that put its text elsewhere, whose row is the same as a note's below a line shortened before", () => {
     const replaced = "Mine\nBob kq\nlamp";
     const { rows } = saves(base, replaced);
@@ -396,9 +396,9 @@ describe("whether an unsent save deleted text of someone else's", () => {
     expect(same(shorten(base, "Bob kq".length, BOB.length - "Bob kq".length).state)).toEqual(same(base));
   });
 
-  it("is not known of their text the person had moved and sent, which counts as the person's from then on", () => {
+  it("is so for their text the person had moved and sent", () => {
     const moved = saves(base, "Mine\nBob kqbobfirst \nkqbobsecond");
-    expect(deletesOthersText([...start, ...sent(moved.rows), ...saves(moved.state, "Mine\nBob kqbobfirst \nk", "Mine\nBob kqbobfirst \nkeep").rows])).toBe(false);
+    expect(deletesOthersText([...start, ...sent(moved.rows), ...saves(moved.state, "Mine\nBob kqbobfirst \nk", "Mine\nBob kqbobfirst \nkeep").rows])).toBe(true);
   });
 
   it("passes over a row that cannot be read", () => {

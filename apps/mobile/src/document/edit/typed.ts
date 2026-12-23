@@ -177,12 +177,13 @@ export function insertsText(row: Uint8Array): boolean {
  * more than was typed (Enter in the middle of a line moves its end), or its text stands right after a deleted character
  * of theirs. Each can be so of a save that deleted only the person's own text or nothing. The other way round, a first
  * save that took away the end of their line, or lines of theirs, and put its text elsewhere shows nothing of it: the same
- * bytes are a note typed below a line someone had shortened before. Text of theirs that a sent save moved counts as the
- * person's.
+ * bytes are a note typed below a line someone had shortened before. Text the person already sent, their own or moved,
+ * counts as someone else's: the records of the unsent saves lack a letter typed over the same letter of it as well.
  */
 export function deletesOthersText(rows: readonly { bytes: Uint8Array; unsent: boolean; typed?: string }[]): boolean {
   const shapes = rows.map(({ bytes }) => shape(bytes));
-  const own = ownClients(shapes);
+  // What the person already sent counts as someone else's here: a letter typed over the same letter of it is missing too.
+  const own = ownClients(shapes.filter((_, index) => rows[index]!.unsent));
   const letters = (text: string) => text.replaceAll("\n", "").length;
   let known = mergeDeleteSets([]);
   let first = true;
