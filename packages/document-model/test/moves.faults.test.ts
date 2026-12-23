@@ -51,8 +51,8 @@ function finish({ server, web, device }: ReturnType<typeof page>) {
 /**
  * Joining a line that holds a mention or a hard break into the page's first one, the iPad keeps the second paragraph and
  * writes the first one's text into it, as the web does. So the iPad has no copy of the second line, and nothing to keep
- * when the browser moves that line where the server shows it nowhere. That the first line goes with it is a loss of its
- * own, with or without the move (the editor README, "What remains").
+ * when the browser moves that line where the server shows it nowhere. The first line, which only the join took away,
+ * shows again (`moves.putback.test.ts`).
  */
 describe("the browser moves a line with a mention into one that is gone already, while the iPad joins it into the one above", () => {
   const line: Child[] = ["Meet ", { node: "userMention" }, " at five"];
@@ -94,8 +94,67 @@ describe("the browser moves a line with a mention into one that is gone already,
     expect(moved({ joins: false })).toEqual(["Alpha", "Omega"]);
   });
 
-  test("FAULT: into the page's first line, both lines are lost", () => {
+  test("FAULT: into the page's first line, the moved line is lost; the first one shows again", () => {
     // Wanted: ["AlphaMeet @ at five", "Omega"].
-    expect(moved({ joins: true })).toEqual(["Omega"]);
+    expect(moved({ joins: true })).toEqual(["Alpha", "Omega"]);
+  });
+});
+
+/**
+ * The iPad joined a line with a hard break into the one above, unsent, and the browser writes that one anew, as a
+ * heading or in a quote, or joins it further up. The joined text follows, but not the break where it stood: text goes
+ * into the text the browser wrote, each piece right after the last character of the line above, and a break beside it.
+ */
+describe("the browser writes a line anew that the iPad joined one with a hard break into", () => {
+  const shownIn = (node: Y.XmlElement | Y.XmlFragment): string =>
+    node
+      .toArray()
+      .map((child) => (child instanceof Y.XmlText ? child.toString() : (child as Y.XmlElement).nodeName === "hardBreak" ? "@" : shownIn(child as Y.XmlElement)))
+      .join("");
+  function rewritten(act: (page: Y.XmlFragment) => void) {
+    const scene = page(paragraph("Title"), paragraph("Alpha"), paragraph("Beta", { node: "hardBreak" }, "2nd"), paragraph("Omega"));
+    joinUp(scene, 2);
+    scene.web.transact(() => act(scene.web.getXmlFragment(field)));
+    send(scene.web, scene.server);
+    finish(scene);
+    expect(blocksOf(scene.device.doc)).toEqual(blocksOf(scene.server));
+    return blocksOf(scene.server);
+  }
+  const blocksOf = (doc: Y.Doc) =>
+    doc
+      .getXmlFragment(field)
+      .toArray()
+      .map((block) => shownIn(block as Y.XmlElement));
+
+  test("FAULT: as a heading, its two parts change places", () => {
+    // Wanted: ["Title", "AlphaBeta@2nd", "Omega"].
+    const heading = (fragment: Y.XmlFragment) => {
+      const node = new Y.XmlElement("heading");
+      node.insert(0, [new Y.XmlText("Alpha")]);
+      fragment.delete(1, 1);
+      fragment.insert(1, [node]);
+    };
+    expect(rewritten(heading)).toEqual(["Title", "Alpha2ndBeta@", "Omega"]);
+  });
+
+  test("FAULT: in a quote, the same", () => {
+    // Wanted: ["Title", "AlphaBeta@2nd", "Omega"].
+    const quote = (fragment: Y.XmlFragment) => {
+      const node = new Y.XmlElement("blockquote");
+      node.insert(0, [paragraph("Alpha")]);
+      fragment.delete(1, 1);
+      fragment.insert(1, [node]);
+    };
+    expect(rewritten(quote)).toEqual(["Title", "Alpha2ndBeta@", "Omega"]);
+  });
+
+  test("FAULT: joined into the line above, the same, and the break is lost", () => {
+    // Wanted: ["TitleAlphaBeta@2nd", "Omega"].
+    const join = (fragment: Y.XmlFragment) => {
+      const title = (fragment.get(0) as Y.XmlElement).get(0) as Y.XmlText;
+      title.insert(title.length, "Alpha");
+      fragment.delete(1, 1);
+    };
+    expect(rewritten(join)).toEqual(["TitleAlpha2ndBeta", "Omega"]);
   });
 });

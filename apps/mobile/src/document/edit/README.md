@@ -696,16 +696,19 @@ list a client twice; an embed in live text is refused by the projection after th
 replacement, deletion, Enter and Backspace joins, in one unsent row or several, some of it sent before; the browser then
 removes or joins away paragraphs before the send, as it lands and before the resend, with lost replies, kills and
 relaunches. Every character typed is unique, and so is every one someone else wrote. It asserts that typing ends on the
-page or in the recovery text, unless the browser took it from the server, never on both, and that the recovery text
-holds only what the person typed or pasted. In seeds 1-90, 1001-1165 and 2001-2100, 8 lose typing (35, 48, 1017, 1043,
-1161, 2019, 2046, 2055), all recorded under [Not yet supported](#not-yet-supported) and pinned; before the plan looked
-typing up in the order it was typed, 90 did. In 3001-3200, 4001-4100 and 6001-6200, 15 do (3047, 3076, 3081, 3082, 3130,
-3133, 3197, 4013, 4032, 6014, 6043, 6090, 6110, 6174, 6189), for the reasons recorded there, and 141 did; all 15 are
-among those 141. In 20001-20300 and 21001-21200, 14 do (20058, 20108, 20115, 20179, 20192, 20268, 20273, 20289, 21019,
-21036, 21038, 21042, 21181, 21195), for the same reasons, and 141 did, those 14 among them. No seed breaks anything
-else. Unique characters cannot show one letter taken for an equal one: the
-other two test files do. `NIBLOFT_TYPING_SEED`, `NIBLOFT_TYPING_SEED_FROM` and `NIBLOFT_TYPING_SEEDS` choose the seeds
-(20 from 1 by default, with the 8 pinned ones), and `NIBLOFT_TYPING_SHOW=1` prints each.
+page or in the recovery text, unless the browser took it from the server, never on both but for one known fault, and
+that the recovery text holds only what the person typed or pasted. In seeds 1-90, 1001-1165 and 2001-2100, 4 lose typing
+(1043, 1161, 2019, 2055), all recorded under [Not yet supported](#not-yet-supported) and pinned; before the plan looked
+typing up in the order it was typed, 90 did. In 3001-3200, 4001-4100 and 6001-6200, 12 do (3076, 3081, 3082, 3130, 3133,
+3197, 4013, 4032, 6014, 6043, 6090, 6189), for the reasons recorded there, and 141 did, those 12 among them. In
+20001-20300 and 21001-21200, 11 do (20115, 20179, 20192, 20268, 20273, 20289, 21019, 21036, 21042, 21181, 21195), for
+the same reasons, and 141 did, those 11 among them. Before the iPad put a joined line back ("A line put back", under
+[As built](#as-built)), 10 more did (35, 48, 1017, 2046, 3047, 6110, 6174, 20058, 20108, 21038). The known fault, typing
+that such a line shows and the recovery text holds too ("Shown and recovered", under [What remains](#what-remains)), is
+in 9 of these seeds (48, 2046, 2081, 3010, 4025, 6119, 20056, 20058, 21127); the first 3 are pinned, with 104029. No
+seed breaks anything else. Unique characters cannot show one letter taken for an equal one: the other two test files do.
+`NIBLOFT_TYPING_SEED`, `NIBLOFT_TYPING_SEED_FROM` and `NIBLOFT_TYPING_SEEDS` choose the seeds (20 from 1 by default,
+with the 8 pinned ones), and `NIBLOFT_TYPING_SHOW=1` prints each.
 
 **Mutations of the lookup in typed text.** Each taken out or changed on its own, on the finished code, with Vitest's
 module cache off, run on `strict.test.ts` and `send.strict.typing.test.ts`:
@@ -2737,6 +2740,8 @@ written before the code.
      the server may show nowhere").
    - *Follow*: the iPad's own typing, not yet acknowledged, that ended inside a node another device moved, where a copy
      of that node's content is found, is copied after that device's copy of the unit before it.
+   - *Put back*: a paragraph the iPad joined into another one, unsent, is written again where another device deletes that
+     other one. The server still shows it, and only the join takes it away ("A line put back", under As built).
    A rescued or followed item is also listed in the repair's delete set (it is deleted already, so this changes
    nothing anywhere), which makes the repair a move of that item: after a relaunch, the replayed row shows it was done.
 4. **When.** After every snapshot or newer body the open session applies, and after each build. And before sending:
@@ -2975,6 +2980,42 @@ a guess about what another device saw.
   the copy and the text is nowhere, even if the rebuild itself settles nothing (tried with a probe). "After a relaunch
   between the read that kept it and the send", in `settle.test.ts`, holds whatever the order of the rows, and fails if
   a relaunch loses the text.
+- **A line put back** (`putBack`). The iPad joins "Beta" into "Alpha", unsent, and the browser deletes "Alpha", which on
+  the iPad holds both. The browser never saw the joined text, and the server still shows "Beta", which only the join
+  takes away: on `main`, once the join arrives, "Beta" is nowhere, though nobody deleted it. Any join can lose a line
+  this way, not only one around a hard break. Now the repair writes the line again, right after the node it stands for.
+  - *What makes it sure.* An own transaction deleted the paragraph, the server does not hold that transaction and still
+    shows the paragraph. The copy the transaction made of it went with a node another device deleted, while the server
+    did not hold the copy (`goneWith`), so nobody else has seen it. Nothing of the paragraph shows through a copy: where
+    the browser moved or rewrote "Alpha", the joined text follows that, as before. And at least four characters of the
+    line are left, or all of a shorter one. Otherwise nothing is written. A join the server acknowledged, or that the
+    read shows it has, is never such a transaction; one sent without an answer is, until a read shows it.
+  - *What it shows*: what the server shows of the line, with its kind, its attributes and its formatting, and with what
+    other devices wrote into it; not what the person deleted of it, before the join or after. What the person typed into
+    it before the join comes with it, unless the page was downloaded again first. Several joined lines come back in their
+    order. A list item or quote that held only the line comes back with it.
+  - *Afterwards* its copies are a move like any other. Where another device deletes or moves the paragraph after all,
+    before the join arrives, they settle, and the line they leave empty goes (`dropLines`). Once the server holds the
+    join, the line stays.
+  - *After a relaunch* the journal's rows say it all: a line put back was written right after a node that its row lists
+    as deleted. Where the page was downloaded again in between, the server has collected the line and the join's copy,
+    so there is nothing on the page to compare with. What the rows wrote is compared instead: the join's row holds the
+    text of the copy that went. One stored row can hold several edits, and a line deleted in one has letters in common
+    with a line joined in another, so a line counts there only when all of its text was copied and all the row wrote
+    beside it is known (`movedWhole`).
+  - *With [strict updates](#strict-updates)* the batch goes in the plain way after one refusal, as on `main` for the same
+    join: the naming plan finds the join's copy deleted while its source, which the batch deletes too, still shows on the
+    server (`copy-of-live`). It does not look for a later copy of that source, the line put back. The page ends right.
+  - *Cost.* Nothing until another device's deletion takes unsent text of the iPad's with it. Then each own move is looked
+    at once (at most `MAX_PAIRS`, twice), and each line up to `MAX_REPAIR_BYTES` and `MAX_REPAIR_TRANSACTIONS`. Replaying
+    a row costs a pass over what it wrote. What is kept: the lines put back, until the server holds their join; the
+    moves of a replayed row whose copies are gone (`goneMoves`, at most `MAX_PAIRS`); two sets of ranges, with the bound
+    of the other copies. Measured on a busy Mac beside `main`: one join on a page of 5,000 lines 0.6 ms instead of 0.1;
+    400 lines joined into one and put back 60 to 100 ms instead of 7 to 10; a build that replays their row, 85 KB, 80 to
+    120 ms instead of 1 to 9.
+  - Pinned in the model's `moves.putback.test.ts`, through the session, the sender and a relaunch in `settle.test.ts`,
+    and with the web's binding in `documentModelMoves.test.ts`. What it leaves wrong is under
+    [What remains](#what-remains).
 - **A refused edit.** When the editing context rebuilds its document after refusing an edit (an attempt holding
   unknown content, a diverged undo step), the tracker forgets what it recorded beyond the rebuilt document. A move
   kept from it would never reach the server, so the sender would read before every send for the rest of the build, and
@@ -3530,15 +3571,46 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
 - **Text moved between two reads.** Text another device types and moves between two reads of the iPad reaches the iPad
   only as the copy (the server collected the original), so nothing beside it can follow it; where that typing is most
   of what moved, the copy is no move, and the iPad's typing in the paragraph goes with it, as on `main`.
-- **A join around a hard break into the page's first paragraph.** Joining a paragraph with a hard break (or another
-  inline node) into the one before keeps the second paragraph and writes the first one's text into it, the web's choice.
-  When another device removes the second paragraph, or joins it away, before it reads that join, the first one's text
-  goes with it, though nobody deleted it: "Alpha", then "Beta line", a hard break and "second line" end as "Omega"
-  alone. With another paragraph before the first it is not lost. No settle takes part, and `main` does the same. Against
-  a server with strict updates the naming plan cannot account for the text: the batch falls back to a plain send, with
-  no recovery text. Two browsers lose it the same way. Found while this rule was designed; pinned, not fixed, in
-  `settle.test.ts` and in the web's `documentModelMoves.test.ts`. When the browser joins the second paragraph into one
-  that is gone on the server, the second one's text goes as well ([Not yet supported](#not-yet-supported)).
+- **A joined line that another editor deletes, between two browsers.** Joining a paragraph with a hard break (or another
+  inline node) into the one before can keep the second paragraph and write the first one's text into it: y-tiptap's
+  `updateYFragment` keeps the paragraph whose inline node it finds again. It keeps the first one where at least two other
+  blocks stay as they were and one of them follows the pair, and always where the lines are plain text or the first one
+  has such a node too. The iPad does what the web does, which the tests of both require. Whichever paragraph is kept, an
+  editor that deletes it before it reads the join deletes the other line's text too: "Alpha", then "Beta line", a hard
+  break and "second line", end as "Omega" alone. The iPad puts its line back ("A line put back", under
+  [As built](#as-built)); the web has no move tracker, so two browsers still lose it. Pinned in the web's
+  `documentModelMoves.test.ts`. When the browser joins the second paragraph into one that is gone on the server, that
+  one's text goes on the iPad as well ([Not yet supported](#not-yet-supported)).
+- **A line put back where it should not be, or not put back.** Each is pinned in `moves.putback.test.ts` as a LIMIT or
+  among the tests named there:
+  - *Twice.* The browser moves or rewrites the line without having read that it was joined, and saves too late for the
+    iPad to read it before it sends the join and the line put back: both show, as after any move the iPad sent. The save
+    can also arrive while the iPad sends, between its last read and the server's answer. The same where the page is
+    downloaded again and the line put back was joined, split or typed in since. On 144,000 made-up scenes beside `main`,
+    18,212 lose fewer lines and 1 loses one more; a line shows twice in 109 fewer and in 116 more, and in 28 of those
+    `main` ends right (25 of the first kind, 3 of the second). In the typing walk, where the browser often acts while the
+    iPad sends, 10 of 7,355 seeds end so.
+  - *Though someone deleted it.* The browser deletes the line without having read that it was joined, and that too is
+    saved too late for the iPad to read it before it sends: the line put back stays, as any copy the iPad sent. So it
+    can where the person typed into the line put back or joined it on, where the page is downloaded again, and where
+    the browser wrote something and removed it again, which could be a copy of anything ("A copy whose text the server
+    may show nowhere"). In the same scenes a deleted line shows again in 539 more and in 257 fewer; in 134 of those 539
+    `main` ends right, at least 58 of them of the first kind. In the typing walk 32 of 7,355 seeds end so, all of the
+    first kind.
+  - *Shown and recovered.* With strict updates, what the person typed into the line before joining it comes back with the
+    line and is also kept as recovery text: the naming plan (`planNames`) sees it in the join's deleted copy and not in
+    the line put back. On `main` the line is lost and that text is recovery text alone. In the typing walk 52 of 7,355
+    seeds end so. In one (104029) the plan also counts those letters twice, takes them for written again, and no longer
+    finds other typing in the same paragraph, which is lost; `main` recovers it. The plan would have to follow a source
+    to its last copy that shows, and leave the gone one out of both. Pinned in `settle.test.ts` and in the typing walk.
+  - *Not put back*, so lost as on `main`: a line over a journal row's 96 KiB; one whose list item or quote holds
+    something else the server shows; one whose surrounding node is gone from the server; fewer than four characters left
+    of a longer one. What the person typed into the joined text after the join goes with the deleted line, as before.
+  - *Where the rows were stored as one and the page was downloaded again*: a hard break or mention can be missing from
+    the line; a line joined together with one that the browser moved or deleted can be lost, as on `main`; of two lines
+    with the same text, one can be missing. With a second download, a part the browser deleted, or a line the person
+    emptied, can come back, and a line of which the person deleted a part in the middle shows once more, whole; what the
+    person typed into a line before joining it goes when the browser deletes that line, as on `main`.
 - **A new paragraph in a quote that a browser writes anew with a heading in it.** The iPad presses Enter at the end of a
   quote's paragraph and types, unsent; the browser writes the quote anew and turns that paragraph into a heading. The
   page ends with the browser's quote alone, on `main` too. A node pairs only with a copy of the same name (`nodePairs`):
@@ -3769,7 +3841,7 @@ Four rules hold for all steps:
     trash hold before the next catalog write is taken for a row's, as for the draft above.
 - Five things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
   built: the first two found in the second review, the third with the rule for copies the server may show nowhere, the
-  last two in the review of the two characters that no text holds:
+  fourth in the review of the two characters that no text holds, the last with the rule for a line put back:
   - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before
     the repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the
     browser deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild
@@ -3796,13 +3868,18 @@ Four rules hold for all steps:
   - **A line with a mention, joined into the page's first line, is lost when the browser moves it into a line that is
     gone.** The iPad deletes a line, which is sent, and joins "Meet @Anna" below it into "Alpha", the page's first line,
     unsent. The browser, which has read neither, presses Backspace at the start of "Meet @Anna", so its text goes into the
-    deleted line. Both lines are gone on every device. That "Alpha" goes is the join around a hard break above ([What
-    remains](#what-remains)): the iPad keeps the second paragraph and writes "Alpha" into it. The second line is lost for
-    another reason: the browser's copy was collected on arrival, and the iPad has no copy of its own to leave, as the
-    paragraph the browser deleted is the one it kept. With another paragraph before "Alpha" the iPad keeps the first one
-    and copies the second, and nothing is lost. Without the iPad's join the second line goes too, as between two
-    browsers. Reproduced with the web's binding, for a mention and for a hard break. Pinned in `moves.faults.test.ts`,
-    "the browser moves a line with a mention into one that is gone already ...".
+    deleted line. "Meet @Anna" is gone on every device; "Alpha", whose text the iPad wrote into the paragraph the browser
+    deleted, is put back. The browser's copy was collected on arrival, and the iPad has no copy of its own to leave, as
+    the paragraph the browser deleted is the one it kept ([What remains](#what-remains)). With another paragraph before
+    "Alpha", and one after the line, the iPad keeps the first one and copies the second, and nothing is lost. Without the
+    iPad's join the line goes too, as between two browsers. Reproduced with the web's binding, for a mention and for a
+    hard break. Pinned in `moves.faults.test.ts`, "the browser moves a line with a mention into one that is gone
+    already ...".
+  - **A joined line with a hard break or a mention, out of order.** The iPad joins "Beta", a hard break and "2nd" into
+    "Alpha", unsent, and the browser makes "Alpha" a heading, quotes it or joins it further up. The joined text follows,
+    each part right after "Alpha": "Alpha2ndBeta" and then the break, or no break where the browser joined the line up.
+    As on `main`. Nothing is lost but that break, so no line is put back. Pinned in `moves.faults.test.ts`, "the browser
+    writes a line anew that the iPad joined one with a hard break into".
 - Text cut in one save and pasted in a later one into a paragraph gone on the server, while the iPad moved it ([What
   remains](#what-remains)): lost, as on `main`, and nothing the iPad reads tells it. A later improvement, not designed
   further: the server, which decodes every update it takes, notes the text another device wrote into something already
@@ -3820,8 +3897,8 @@ Four rules hold for all steps:
     for one). The sender merges those edits into one row, and the tracker sees no move inside a row: the copy is one
     insertion, " two one", that nobody typed in that order. Typing in order, moved the same way, is found; so is typing
     out of order moved after it was dispatched, as the move is then in another row. Pinned in `strict.test.ts`, "FAULT:
-    moved by the same row before it was sent ...", and in the typing walk (seeds 35, 48, 1017, 1161, 2019 and 2046). The
-    cure would be to look inside the row for the text the copy was made from;
+    moved by the same row before it was sent ...", and in the typing walk (seeds 1161 and 2019). The cure would be to
+    look inside the row for the text the copy was made from;
   - typing in more than one go, in order or not, in a row that also shows one of its letters written again by an undo or
     a copy the tracker did not infer: nothing tells which of the two was typed. " one" in one paragraph, " two" in
     another, " three" in the first again, beside someone else's "here" deleted and brought back, is lost for its "e".

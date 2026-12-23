@@ -73,6 +73,12 @@ async function scene(options: { strict?: boolean } = {}) {
 }
 type Scene = Awaited<ReturnType<typeof scene>>;
 
+/** Only the sender waits; the session reads. Returns what lets it send again. */
+function waits(d: Launch) {
+  const online = d.sendContext.online;
+  d.sendContext.online = () => false;
+  return () => void (d.sendContext.online = online);
+}
 const joinInto = (a: TestPane, index: number) => a.edit({ type: "joinBackward", at: { block: a.view!.blocks[index]!.ref, offset: 0 } });
 /**
  * The page open on the iPad with "ab" emptied and removed by Backspace there and on the server, then "XYZ" joined into
@@ -100,13 +106,11 @@ async function joined({ w, browser, shown }: Scene, removes = true, pasted?: str
     await w.time.advance(PROBE_INTERVAL);
     await d.settle();
   }
-  // Only the sender waits; the session reads.
-  const online = d.sendContext.online;
-  d.sendContext.online = () => false;
+  const sends = waits(d);
   expect(joinInto(a, removes ? 1 : 2).status).toBe("applied");
   await d.settle();
   expect(a.text()).toEqual(removes ? [`Alpha${text}`, "Omega"] : ["Alpha", `ab${text}`, "Omega"]);
-  return { d, a, sends: () => void (d.sendContext.online = online) };
+  return { d, a, sends };
 }
 
 /** Sends and reads until nothing waits. */
@@ -348,35 +352,99 @@ describe("a copy the tracker kept, whose new paragraph the browser removes befor
   });
 });
 
-// Known and not fixed here (the README, "What remains"): no settle takes part in it, and two browsers do the same
-// (apps/web/test/documentModelMoves.test.ts).
-describe("a join into the page's first paragraph of one with a hard break, which the browser deletes before it reads the join", () => {
-  for (const strict of [false, true])
-    it(`${strict ? "with" : "without"} strict updates: the first paragraph's text, which nobody deleted, goes too, without recovery text`, async () => {
-      const w = await world(cleanup, undefined, { strict });
-      const seed = new Y.Doc();
-      const body = seed.getXmlFragment(DOCUMENT_FIELD);
-      writeContent(
-        body,
-        ["Alpha", "Beta line", "Omega"].map((value) => content.paragraph(null, value)),
-      );
-      const after = new Y.XmlText();
-      after.insert(0, "second line");
-      (body.get(1) as Y.XmlElement).insert(1, [new Y.XmlElement("hardBreak"), after]);
-      w.server.web("p", Y.encodeStateAsUpdate(seed));
-      const d = await w.launch();
-      await d.download();
-      const a = d.open();
-      await d.settle();
-      expect(joinInto(a, 1).status).toBe("applied");
+// The rule itself is the model's (packages/document-model/test/moves.putback.test.ts); here it goes through the session,
+// the journal and the sender, however the page meets the browser's deletion.
+describe("the browser deletes the paragraph the iPad's join kept, before it reads the join: the other one is put back", () => {
+  /** The iPad joins `lines[at]`, with `typed` at its end, into the line before it, unsent; `deletes` is the browser's. */
+  async function joinedUnsent(strict: boolean, lines: string[], at: number, { more, typed }: { more?: (body: Y.XmlFragment) => void; typed?: string } = {}) {
+    const w = await world(cleanup, undefined, { strict });
+    const seed = new Y.Doc();
+    cleanup.push(async () => seed.destroy());
+    const body = seed.getXmlFragment(DOCUMENT_FIELD);
+    writeContent(
+      body,
+      lines.map((value) => content.paragraph(null, value)),
+    );
+    more?.(body);
+    w.server.web("p", Y.encodeStateAsUpdate(seed));
+    const d = await w.launch();
+    await d.download();
+    const a = d.open();
+    await d.settle();
+    const sends = waits(d);
+    if (typed) a.type(typed, at);
+    expect(joinInto(a, at).status).toBe("applied");
+    await d.settle();
+    const deletes = (index: number) => {
       const before = Y.encodeStateVector(seed);
-      body.delete(1, 1);
+      body.delete(index, 1);
       w.server.web("p", Y.encodeStateAsUpdate(seed, before));
-      seed.destroy();
-      await finish({ w }, d);
-      // Wanted: ["Alpha", "Omega"].
-      expect(a.text()).toEqual(["Omega"]);
-      expect(paragraphs(w.server.doc("p"))).toEqual(["Omega"]);
-      expect(await d.recovered()).toBeUndefined();
+    };
+    return { w, d, a, sends, deletes, shown: () => paragraphs(w.server.doc("p")) };
+  }
+  const reads = async ({ w }: { w: Scene["w"] }, d: Launch) => {
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+  };
+
+  for (const strict of [false, true]) {
+    const updates = strict ? "with strict updates" : "without strict updates";
+    // Joining paragraphs around a hard break, the web's editor keeps the second one; so does the iPad.
+    it(`${updates}: the page's first paragraph, joined by one with a hard break`, async () => {
+      const s = await joinedUnsent(strict, ["Alpha", "Beta line", "Omega"], 1, {
+        more: (body) => {
+          const after = new Y.XmlText();
+          after.insert(0, "second line");
+          (body.get(1) as Y.XmlElement).insert(1, [new Y.XmlElement("hardBreak"), after]);
+        },
+      });
+      s.deletes(1);
+      s.sends();
+      await finish(s, s.d);
+      expect(s.a.text()).toEqual(["Alpha", "Omega"]);
+      expect(s.shown()).toEqual(["Alpha", "Omega"]);
+      expect(await s.d.recovered()).toBeUndefined();
     });
+
+    // LIMIT with strict updates: the naming plan finds the text in the join's deleted copy, and does not see the line put back.
+    it(`${updates}: what the person typed into the line before they joined it comes back with it${strict ? ", and is recovery text too" : ""}`, async () => {
+      const s = await joinedUnsent(strict, ["Title", "Alpha", "Beta", "Omega"], 2, { typed: " and more" });
+      s.deletes(1);
+      s.sends();
+      await finish(s, s.d);
+      expect(s.a.text()).toEqual(["Title", "Beta and more", "Omega"]);
+      expect(s.shown()).toEqual(["Title", "Beta and more", "Omega"]);
+      expect(await s.d.recovered()).toBe(strict ? " and more" : undefined);
+    });
+
+    for (const how of ["open", "closed", "closed, and downloaded again", "killed after the read", "killed after the read, and downloaded again"])
+      it(`${updates}, the page ${how}: once, where it was`, async () => {
+        const s = await joinedUnsent(strict, ["Title", "Alpha", "Beta", "Omega"], 2);
+        let { d, a } = s;
+        if (how.startsWith("closed")) {
+          a.close();
+          await d.settle();
+          s.deletes(1);
+          if (how.includes("downloaded")) await d.download();
+        } else {
+          s.deletes(1);
+          await reads(s, d);
+          expect(a.text()).toEqual(["Title", "Beta", "Omega"]);
+        }
+        if (how.startsWith("killed")) {
+          d.kill();
+          d = await s.w.launch();
+          if (how.includes("downloaded")) await d.download();
+          a = d.open();
+          await d.settle();
+          expect(a.text()).toEqual(["Title", "Beta", "Omega"]);
+        } else s.sends();
+        await finish(s, d);
+        expect(s.shown()).toEqual(["Title", "Beta", "Omega"]);
+        expect(await d.recovered()).toBeUndefined();
+        expect(await d.rows()).toEqual([]);
+        // The naming plan does not know the put-back line, so the batch goes in the plain way, as it did without one.
+        if (strict && how === "open") expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, fallbacks: { unaccounted: 1 } });
+      });
+  }
 });

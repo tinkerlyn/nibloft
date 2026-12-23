@@ -371,6 +371,16 @@ server does not hold yet, deleted with a node another device moved, follows
 that device's copy; and an own copy of text the server deleted meanwhile goes.
 Own text the server holds never follows, since another device could see it.
 
+It also puts a line back that only this device's join removed. The device joins
+"Beta" into "Alpha", unsent, and another device deletes "Alpha": the server
+still shows "Beta", and once the join arrives it would show nowhere, though
+nobody deleted it. The line is written again only where the server does not hold
+the join, still shows the line, and nothing of it shows through a copy. If the
+server then deletes the line before the join arrives, what was put back goes.
+After a relaunch the replayed rows tell which lines were put back, and what a
+copy held that the server has collected. `moves.putback.test.ts` pins the rule
+and names its limits.
+
 An own copy does not always go. That the server deleted the source says another
 device moved the text or deleted it, not that its copy shows: written into a
 node already gone on the server, that copy is collected at once, and an update
@@ -409,9 +419,11 @@ thresholds as any other, and is lost where any other is: also in some places
 where the code before kept it, only because it miscounted text after an emoji
 (the iPad's editor README, "What remains").
 
-`moves.faults.test.ts` pins the fault that is open: a line with a mention or a
-hard break, joined into the page's first one, is lost when a peer moves it into
-a line that is gone (the iPad's editor README, "Not yet supported").
+`moves.faults.test.ts` pins the faults that are open (the iPad's editor README,
+"Not yet supported"). A line with a mention or a hard break, joined into the
+page's first one, is lost when a peer moves it into a line that is gone. And
+where a peer makes the line above a heading, quotes it or joins it further up,
+the parts of such a joined line change places.
 
 Each repair transaction stays within a journal row (96 KiB, estimated); text
 beyond that goes in the next transaction of the same repair.
