@@ -1116,13 +1116,15 @@ export class DocumentSession {
    * group. The group is admitted as any row of typing is (`record`): while the page is a Document this account may read
    * and the build's head exists. Refused, it breaks the chain as any row does, and the session rebuilds from the
    * replica. The read itself is stored only while `edited`'s session and generation are still the catalog's (`current`),
-   * as on `main`. When the catalog moved on as the group was written (signed in again, or the server restored), the read
-   * is left out and the session rebuilds, as the editing document holds a read the replica does not; the typing queued
-   * behind it is kept for the reconciliation, as on `main`. Within the same restore generation the server still holds
-   * what the read brought, so its repair is kept too: the iPad's own clocks stay without a gap, and a settle stays with
-   * the move it settles. After a restore the server may not hold it, so the repair goes with the read. A failed write
-   * rejects every row queued behind it too: when typing was among them, the session is `failed` as for any failed write
-   * of typing (`stop`); otherwise only the read and its repair were lost, which the next read brings again, and the
+   * as on `main`. When the catalog moved on as the group was written (signed in again, or the server restored), the
+   * session rebuilds, and the typing queued behind the group is kept for the reconciliation, as on `main`. A repair is
+   * stored only together with the read it was made against: stored alone, a further change to the same text, or the
+   * server losing what the read brought, finds it without its source. So after a sign-in, within the same restore
+   * generation and while no editor row of another generation waits, a read that released a repair is stored with it,
+   * and one that released none is left out, as on `main`. The other generation's row is a precaution no case tried tells
+   * apart. After a restore the read, and so its repair, is another server's: both are left out. A failed write rejects
+   * every row queued behind it too: when typing was among them, the session is `failed` as for any failed write of
+   * typing (`stop`); otherwise only the read and its repair were lost, which the next read brings again, and the
    * rebuilt session stays editable, as one whose read failed on `main` does. Resolves with whether the read was stored.
    */
   private recordRead(edited: Target, updates: readonly Uint8Array[], read: (tx: WriteTransaction) => Task<void>): Promise<boolean> {
