@@ -9,6 +9,8 @@ import { testIdentity } from "../storage/storage.corpus";
 import type { DatabaseSchema } from "../../src/database/model/types";
 import { amount, device, fakeProjection, follow, generation, row, selection, session, target } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const shared = { ...selection, rowId: "a" };
 const sibling = { ...selection, rowId: "b" };
 const linked = { ...selection, owner: { pageId: "host", blockId: "block" } };

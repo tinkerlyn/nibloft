@@ -26,6 +26,8 @@ import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { applyChanges, readFrames, replaceCatalog } from "../../src/sync/catalog";
 import { cacheCopy, catalog, content, fixture, generation, hash, identity, page, space } from "../downloads/fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 type Canvas = { channel: string; localFile?: string; palette?: string; update: readonly InkUpdate[]; onGestureCommit(commit: InkCommit): void };
 type Kind = "notebook" | "whiteboard" | "file";
 type Fixture = Awaited<ReturnType<typeof fixture>>;

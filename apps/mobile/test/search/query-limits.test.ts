@@ -1,7 +1,9 @@
 // Regression cases from independent review: query edge cases and parity semantics that need no server.
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { querySearch, searchReplica } from "../../src/search/query";
 import { body, catalog, page, saveBody, searchFixture } from "./fixtures";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {

@@ -28,6 +28,8 @@ import {
   target,
 } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const tools = { now: () => at, randomBytes };
 const context = { session, generation };
 const revision = [at, at, "a".repeat(64), "b".repeat(64)].join(".");

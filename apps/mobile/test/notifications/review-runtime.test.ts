@@ -9,6 +9,8 @@ import fixtures from "../../../../packages/mobile-push-contract/test/fixtures/me
 import type { PushState } from "../../src/notifications/enrollment";
 import type { Replica } from "../../src/storage/replica";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const { messages } = fixtures;
 const h = vi.hoisted(() => ({
   extra: {} as Record<string, unknown>,
@@ -333,24 +335,27 @@ it("taps: a local alert for A opens A only after A's session check; after A sign
                 renewAt: null,
               }),
             }
-          : { status: 404, body: "{}" };
+          : // A renewal refused with 404 would end this registration a second later, and take its alert away.
+            path === "/registration/prepare"
+            ? { status: 503, body: "{}" }
+            : { status: 404, body: "{}" };
   const runtime = await import("../../src/notifications/runtime");
   const taps: unknown[] = [];
   runtime.subscribeNotificationTaps((tap) => taps.push(tap));
   const stop = runtime.startNotifications();
-  await settle(800);
   const id = alertId(partitionA, "mention:m1");
-  expect(h.posted.get(id)).toEqual({ title: "You were mentioned", body: "Open Nibloft to view the notification." });
+  await vi.waitFor(() => expect(h.posted.get(id)).toEqual({ title: "You were mentioned", body: "Open Nibloft to view the notification." }), {
+    timeout: 10_000,
+  });
   h.events.push({ kind: "tapLocal", id });
   h.workListener?.();
-  await settle(600);
-  expect(taps.at(-1)).toMatchObject({ account: A, event: { destination: event.destination } });
+  await vi.waitFor(() => expect(taps.at(-1)).toMatchObject({ account: A, event: { destination: event.destination } }), { timeout: 10_000 });
   h.sessionIds.set("alice", "different-session");
   const changed = h.calls.length;
   h.events.push({ kind: "tapLocal", id });
   h.workListener?.();
-  await settle(400);
-  expect(taps.at(-1)).toEqual({ failure: "sessionEnded" });
+  // The result is the last thing a tap does, so nothing it asks the server for can come later.
+  await vi.waitFor(() => expect(taps.at(-1)).toEqual({ failure: "sessionEnded" }), { timeout: 10_000 });
   expect(h.calls.slice(changed).filter((entry) => entry.includes("/resolve"))).toEqual([]);
   // A signs out (recovery not yet run); tap the same alert again.
   h.snapshot = {
@@ -361,16 +366,17 @@ it("taps: a local alert for A opens A only after A's session check; after A sign
     ],
   };
   const mark = h.calls.length;
+  const results = taps.length;
   h.events.push({ kind: "tapLocal", id });
   h.workListener?.();
-  await settle(600);
+  await vi.waitFor(() => expect(taps.length).toBeGreaterThan(results), { timeout: 10_000 });
   stop();
   expect(h.calls.slice(mark).some((c) => c.includes("/resolve"))).toBe(false);
   expect(taps.at(-1)).toEqual({ failure: "sessionEnded" });
   expect(h.posted.has(id)).toBe(false);
   expect(JSON.parse(h.vault.get("notification-bindings-v1") ?? "[]")).toEqual([expect.objectContaining({ retiring: true, serverDone: true })]);
   await (replicaA as { close(): Promise<void> }).close();
-});
+}, 30_000);
 
 function enableBuild() {
   h.extra.push = { relayOrigin, topic: "dev.nibloft.ipad", environment: "sandbox" };

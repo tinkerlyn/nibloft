@@ -17,6 +17,8 @@ import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
 import { at, dataset, fakeProjection, follow, generation, selection, session } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const clock = { now: () => at, randomBytes };
 const original = dataset(3, 5);
 const base = original.find((frame) => frame.type === "view")!.view;

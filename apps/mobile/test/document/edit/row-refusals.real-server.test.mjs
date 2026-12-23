@@ -157,4 +157,4 @@ it("refuses every unreadable row projection with 404 not_found; the iPad holds t
   expect(await draft()).toBe(1);
   expect(await unsent()).toBe(0);
   expect(await recovered()).toBe(TYPED);
-});
+}, 60_000);

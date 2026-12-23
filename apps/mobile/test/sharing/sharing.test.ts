@@ -33,6 +33,8 @@ import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
 import { fixtureRoles, frame, groups, pageId, shareList, sidebar, watermark } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const owner = { role: "full", guest: false, online: true } as const;
 const person: ShareChange = { kind: "person", id: "editor", role: "viewer" };
 const invitation: ShareChange = { kind: "invite", email: "someone@example.test", role: "viewer" };

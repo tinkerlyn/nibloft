@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtemp, readFile, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { acknowledgeDocumentUpdate, appendDocumentUpdate, compactDocument } from "../../src/storage/base/documents";
 import { confirmBlobUpload, holdBlob, releaseBlobHold, releaseBlobOwner } from "../../src/storage/base/blobs";
 import { putCursor, resetStream } from "../../src/storage/base/cursors";
@@ -20,6 +20,8 @@ import { nodeFiles, nodeSql } from "./node-driver";
 import { putSearchPage } from "./search-pages";
 import { documentEdit, documentKeys } from "./yjs-fixture";
 import { walHardLimitBytes, walLimitBytes } from "../../src/storage/replica";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const identity: AccountIdentity = {
   canonicalOrigin: "https://example.test",

@@ -37,6 +37,12 @@ const readState = (replica: Awaited<ReturnType<typeof fixture>>["replica"]) =>
 const readEdges = (replica: Awaited<ReturnType<typeof fixture>>["replica"]) =>
   replica.read<{ id: string; source: string; target: string }>("SELECT id, source, target FROM library_links ORDER BY id");
 
+/** Waits for the stream's work in the database, which is real: the fake clock neither drives it nor waits for it. */
+async function until(done: () => unknown) {
+  const end = performance.now() + 10_000;
+  while (!(await done()) && performance.now() < end) await new Promise((resolve) => setImmediate(resolve));
+}
+
 async function scenario(
   run: (f: Awaited<ReturnType<typeof fixture>>, start: (page: LinkTransport["page"], supported?: () => boolean) => LibraryLinkSync) => Promise<void>,
 ) {
@@ -260,6 +266,8 @@ it("rejects a reply for a removed page when an initial pull keeps the same phase
   await scenario(async ({ replica }, start) => {
     await catalog(replica, ["a", "b", "c"].map(treePage));
     vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    const timers = vi.spyOn(globalThis, "setTimeout");
+    const set = (wait: number) => timers.mock.calls.filter(([, ms]) => ms === wait).length;
     const next = Promise.withResolvers<MobileLibraryLinksPage>();
     const steps = vi
       .fn<LinkTransport["page"]>()
@@ -267,7 +275,10 @@ it("rejects a reply for a removed page when an initial pull keeps the same phase
       .mockReturnValueOnce(next.promise)
       .mockResolvedValueOnce(reply(3));
     start(steps);
-    await vi.advanceTimersByTimeAsync(5);
+    await vi.advanceTimersByTimeAsync(1);
+    await until(() => set(0) > 1);
+    await vi.advanceTimersByTimeAsync(4);
+    await until(() => steps.mock.calls.length > 1);
     expect(steps).toHaveBeenCalledTimes(2);
     const pending = await readState(replica);
     expect(pending).toMatchObject([{ phase: "initial", cursor: JSON.stringify(cursor(1)) }]);
@@ -275,10 +286,13 @@ it("rejects a reply for a removed page when an initial pull keeps the same phase
     await catalog(replica, ["b", "c"].map(treePage), "2");
     expect(await readState(replica)).toEqual(pending);
     next.resolve(reply(2, { changes: [edge(2, "a", "b")] }));
+    // The stream refuses the reply and sets a timer to ask again.
+    await until(() => set(100) > 0);
     await vi.advanceTimersByTimeAsync(1);
     expect(await readEdges(replica)).toEqual([{ id: edge(1, "c", "b").link.id, source: "c", target: "b" }]);
     expect(await readState(replica)).toEqual(pending);
     await vi.advanceTimersByTimeAsync(100);
+    await until(async () => (await readState(replica))[0]?.phase === "ready");
     expect(steps.mock.calls[2]?.[0]).toEqual(cursor(1));
     expect(await readState(replica)).toMatchObject([{ phase: "ready", cursor: JSON.stringify(cursor(3)) }]);
   });

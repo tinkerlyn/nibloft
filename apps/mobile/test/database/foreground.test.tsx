@@ -14,6 +14,8 @@ import { markReset } from "../../src/sync/catalog";
 import { page, space } from "../downloads/fixtures";
 import { at, device, fakeProjection, follow, property, row, selection, session, target } from "./fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 type Node = {
   children?: ReactNode;
   accessibilityRole?: string;

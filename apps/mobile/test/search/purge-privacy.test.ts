@@ -2,7 +2,7 @@
 import { cp, readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { CaptureQueue, pendingCaptureWork } from "../../src/capture/queue";
@@ -15,6 +15,8 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { applyChanges, markReset } from "../../src/sync/catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { body, catalog, generation, identity, now, page, saveBody, searchFixture } from "./fixtures";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {

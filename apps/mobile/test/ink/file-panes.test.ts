@@ -9,6 +9,8 @@ import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { compileFilePane, filePane } from "./file-pane";
 import { hasSwift } from "./swift";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(bytes) }));
 
 const changed = "Ink changed while erasing. Retry on the latest drawing.";

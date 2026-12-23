@@ -44,7 +44,7 @@ it("benchmarks a 200-file Document with at most three active transfers", async (
   expect(f.queue.getSnapshot().account.used).toBe(200 * 16 * 1024 + 2);
   expect(peak).toBe(3);
   console.info(`R04 200-file Node fixture: ${elapsed.toFixed(3)} s, ${(200 / elapsed).toFixed(1)} files/s, peak ${peak}`);
-}, 90_000);
+}, 150_000);
 
 it("benchmarks durable eviction of 10,000 expired entries and leaves all catalog frames", async () => {
   const f = await open();

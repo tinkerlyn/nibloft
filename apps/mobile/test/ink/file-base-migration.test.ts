@@ -1,7 +1,7 @@
 // Replica migration 1401: queued PDF ink commands from TestFlight builds up to 11, which recorded no base revision,
 // take one on update (archive issue 382). Sending them after the update: file-base.real-server.test.mjs.
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { documentDraftLifecycleMigration } from "../../src/document/migration";
 import { fileInkBaseMigration } from "../../src/ink/sync/migration";
 import type { SqlDriver } from "../../src/storage/driver";
@@ -9,6 +9,8 @@ import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {

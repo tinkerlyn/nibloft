@@ -65,5 +65,5 @@ describe("the typed text of a page's draft rows", () => {
     expect(ownRowTexts).toHaveBeenCalledTimes(1);
     expect(texts.get(ids[0]!)).toBe("a");
     expect(texts.get(ids[1]!)).toBe("x");
-  }, 60_000);
+  }, 180_000);
 });

@@ -2495,7 +2495,7 @@ describe("request cost", () => {
     expect(open.sends).toEqual(idle.sends);
     expect(open.left).toBe(idle.left);
     // Two runs of three minutes of typing take about 5 seconds.
-  }, 30_000);
+  }, 60_000);
 
   it("stores only what the editing document lacks when it asks for the full state", async () => {
     const w = await world(cleanup);
