@@ -10,6 +10,7 @@ import { loadConfig } from "../../src/config.js";
 import { openDb } from "../../src/db/index.js";
 import type { MailSender } from "../../src/mail.js";
 import { makeCertificates } from "./certificates.js";
+import { checkHosts, type InteropHosts } from "./hosts.js";
 import { confineOutbound } from "./outbound.js";
 
 export const APP_ORIGIN = "https://shared.signup.test";
@@ -17,8 +18,7 @@ export const ISSUER_ORIGIN = "https://id.console.example.test";
 /** What discovery reports. Simulated: the code under test is this checkout, not that release. */
 export const SIMULATED_VERSION = "0.2.0";
 
-const APP_HOST = new URL(APP_ORIGIN).hostname;
-const ISSUER_HOST = new URL(ISSUER_ORIGIN).hostname;
+const DEFAULT_HOSTS: InteropHosts = { appHost: new URL(APP_ORIGIN).hostname, issuerHost: new URL(ISSUER_ORIGIN).hostname };
 const REPOSITORY = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../../..");
 /** The longest path a Unix socket can have on macOS (Linux allows 107). */
 const MAX_SOCKET_PATH = 103;
@@ -90,12 +90,12 @@ async function readBody(req: IncomingMessage): Promise<Buffer | null> {
 }
 
 /** Hands a request received over TLS to the app, as a reverse proxy on the same machine would, and sends back its answer. */
-async function bridge(app: FastifyInstance, req: IncomingMessage, res: ServerResponse) {
+async function bridge(app: FastifyInstance, appHost: string, req: IncomingMessage, res: ServerResponse) {
   const refuse = (status: number, error: string) => {
     if (!res.headersSent) res.writeHead(status, { "content-type": "application/json", connection: "close" });
     res.end(JSON.stringify({ error }));
   };
-  if (![APP_HOST, `${APP_HOST}:443`].includes(req.headers.host?.toLowerCase() ?? "")) return refuse(421, "fixture_wrong_host");
+  if (![appHost, `${appHost}:443`].includes(req.headers.host?.toLowerCase() ?? "")) return refuse(421, "fixture_wrong_host");
   const payload = await readBody(req);
   if (!payload) return refuse(413, "fixture_body_too_large");
   const headers = { ...req.headers };
@@ -121,10 +121,12 @@ let running = false;
 
 /**
  * The real server on a new, empty database, behind HTTPS on a private Unix socket. See README.md. It changes this
- * process (fetch, connections, NIBLOFT_VERSION) until closed, so there is one at a time.
+ * process (fetch, connections, NIBLOFT_VERSION) until closed, so there is one at a time. `hosts` replaces both names.
  */
-export async function startInterop(dir: string): Promise<Interop> {
+export async function startInterop(dir: string, hosts: InteropHosts = DEFAULT_HOSTS): Promise<Interop> {
   if (running) throw new Error("One interoperability fixture at a time in a process.");
+  const { appHost, issuerHost } = checkHosts(hosts);
+  const [appOrigin, issuerOrigin] = [`https://${appHost}`, `https://${issuerHost}`];
   const root = checkFolder(dir);
   running = true;
   const undo: (() => unknown)[] = [() => (running = false)];
@@ -147,7 +149,7 @@ export async function startInterop(dir: string): Promise<Interop> {
   };
   try {
     const tls = own("tls");
-    makeCertificates(tls, { app: APP_HOST, issuer: ISSUER_HOST });
+    makeCertificates(tls, { app: appHost, issuer: issuerHost });
     const dataDir = own("data");
     const paths: InteropPaths = {
       appSocket: own("app.sock"),
@@ -166,14 +168,14 @@ export async function startInterop(dir: string): Promise<Interop> {
       else process.env.NIBLOFT_VERSION = version;
     });
     const ca = fs.readFileSync(paths.ca, "utf8");
-    undo.push(confineOutbound({ issuerOrigin: ISSUER_ORIGIN, issuerSocket: paths.issuerSocket, ownSocket: paths.appSocket, ca }));
+    undo.push(confineOutbound({ issuerOrigin, issuerSocket: paths.issuerSocket, ownSocket: paths.appSocket, ca }));
 
     const db = openDb(path.join(dataDir, "nibloft.db"));
     undo.push(() => db.$client.close());
     // Only these settings: nothing comes from the environment of whoever runs it.
     const config = loadConfig({
       APP_SECRET: randomBytes(32).toString("hex"),
-      APP_URL: APP_ORIGIN,
+      APP_URL: appOrigin,
       DATA_DIR: dataDir,
       NODE_ENV: "production",
       SSO_STRICT_LINKING: "true",
@@ -186,7 +188,7 @@ export async function startInterop(dir: string): Promise<Interop> {
 
     const server = https.createServer(
       { cert: fs.readFileSync(path.join(tls, "app.crt")), key: fs.readFileSync(path.join(tls, "app.key")), minVersion: "TLSv1.2" },
-      (req, res) => void bridge(app, req, res).catch(() => res.destroy()),
+      (req, res) => void bridge(app, appHost, req, res).catch(() => res.destroy()),
     );
     server.on("upgrade", (_req, socket) => socket.destroy());
     await new Promise<void>((resolve, reject) => server.once("error", reject).listen(paths.appSocket, resolve));
@@ -197,7 +199,7 @@ export async function startInterop(dir: string): Promise<Interop> {
     });
     fs.chmodSync(paths.appSocket, 0o600);
 
-    const ready = { pid: process.pid, appOrigin: APP_ORIGIN, issuerOrigin: ISSUER_ORIGIN, simulatedVersion: SIMULATED_VERSION, ...paths };
+    const ready = { pid: process.pid, appOrigin, issuerOrigin, simulatedVersion: SIMULATED_VERSION, ...paths };
     writeWhole(own("ready.json"), ready);
     return { paths, close };
   } catch (err) {

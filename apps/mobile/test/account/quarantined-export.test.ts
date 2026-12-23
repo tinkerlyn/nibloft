@@ -107,27 +107,26 @@ describe("a set-aside copy beside an empty one", () => {
     expect(result.mock.calls).toEqual([["exported"]]);
   });
 
-  it("says that the set-aside copy's own locked or damaged work is missing from its export", async () => {
-    for (const damaged of [false, true]) {
-      const f = await besideEmptyCopy(async (app) => {
-        await drawOn(await app.open(account), "own-board");
-        if (!damaged) return lockTeamEdit(app, account);
-        await (
-          await app.open(account)
-        ).write(function* (tx) {
-          yield* tx.run({ table: "surface_ink_ops" }, "INSERT INTO surface_ink_ops VALUES (8, 'damaged', 'own-board', '[broken', NULL, 'queued', NULL, 4)");
-        });
+  it.each(["locked", "damaged"] as const)("says that the set-aside copy's own %s work is missing from its export", async (work) => {
+    const damaged = work === "damaged";
+    const f = await besideEmptyCopy(async (app) => {
+      await drawOn(await app.open(account), "own-board");
+      if (!damaged) return lockTeamEdit(app, account);
+      await (
+        await app.open(account)
+      ).write(function* (tx) {
+        yield* tx.run({ table: "surface_ink_ops" }, "INSERT INTO surface_ink_ops VALUES (8, 'damaged', 'own-board', '[broken', NULL, 'queued', NULL, 4)");
       });
-      await f.app.quit();
-      await f.device.files.remove(f.active);
-      const recovery = launch(f.device).recovery(account);
-      const share = vi.fn(async (_content: string) => true);
-      const result = vi.fn();
-      await recovery.exportBeforeDeletion(share, String, result);
-      expect(body(share.mock.calls[0]![0])).toMatchObject({ surfaceInkOps: [{ page_id: "own-board" }], unreadable: damaged ? ["surface_ink_ops"] : [] });
-      expect(share.mock.calls[0]![0]).not.toContain("team-page");
-      expect(result.mock.calls).toEqual([["incomplete"]]);
-    }
+    });
+    await f.app.quit();
+    await f.device.files.remove(f.active);
+    const recovery = launch(f.device).recovery(account);
+    const share = vi.fn(async (_content: string) => true);
+    const result = vi.fn();
+    await recovery.exportBeforeDeletion(share, String, result);
+    expect(body(share.mock.calls[0]![0])).toMatchObject({ surfaceInkOps: [{ page_id: "own-board" }], unreadable: damaged ? ["surface_ink_ops"] : [] });
+    expect(share.mock.calls[0]![0]).not.toContain("team-page");
+    expect(result.mock.calls).toEqual([["incomplete"]]);
   });
 });
 

@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
+import { spawn, spawnSync } from "node:child_process";
+import { createHash, randomBytes, X509Certificate } from "node:crypto";
 import dgram from "node:dgram";
 import dns from "node:dns";
 import fs from "node:fs";
@@ -11,6 +12,7 @@ import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { outboundRequest } from "../../src/net.js";
 import { makeCertificates } from "./certificates.js";
+import { parseArguments, type InteropHosts } from "./hosts.js";
 import { APP_ORIGIN, ISSUER_ORIGIN, startInterop, type Interop } from "./server.js";
 
 // Each test starts a server on a new database: a second or two, more on a busy machine.
@@ -95,16 +97,16 @@ async function stopIssuer() {
   issuer = undefined;
 }
 
-const discovery = (changes: object = {}) => ({
-  issuer: ISSUER_ORIGIN,
-  authorization_endpoint: `${ISSUER_ORIGIN}/authorize`,
-  token_endpoint: `${ISSUER_ORIGIN}/token`,
-  jwks_uri: `${ISSUER_ORIGIN}/keys`,
+const discovery = (changes: object = {}, origin = ISSUER_ORIGIN) => ({
+  issuer: origin,
+  authorization_endpoint: `${origin}/authorize`,
+  token_endpoint: `${origin}/token`,
+  jwks_uri: `${origin}/keys`,
   ...changes,
 });
 
 /** Issues one code, for the sign-in Nibloft asked for in `authorizeUrl`. */
-async function realIssuer() {
+async function realIssuer(origin = ISSUER_ORIGIN) {
   const { publicKey, privateKey } = await generateKeyPair("ES256");
   const jwk = { ...(await exportJWK(publicKey)), kid: "k1", alg: "ES256", use: "sig" };
   const seen: string[] = [];
@@ -112,7 +114,7 @@ async function realIssuer() {
   await startIssuer(async (req, res) => {
     seen.push(`${req.method} ${req.headers.host}${req.url}`);
     const json = (status: number, body: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (req.url === "/.well-known/openid-configuration") return json(200, discovery());
+    if (req.url === "/.well-known/openid-configuration") return json(200, discovery({}, origin));
     if (req.url === "/keys") return json(200, { keys: [jwk] });
     let raw = "";
     for await (const chunk of req) raw += chunk;
@@ -123,7 +125,7 @@ async function realIssuer() {
     if (form.get("code") !== grant.code || form.get("client_secret") !== CLIENT.secret || challenge !== grant.challenge)
       return json(400, { error: "invalid_grant" });
     const claims = { nonce: grant.nonce, email: "admin@example.test", email_verified: true, auth_time: Math.floor(Date.now() / 1000) };
-    const token = new SignJWT(claims).setProtectedHeader({ alg: "ES256", kid: "k1" }).setIssuer(ISSUER_ORIGIN).setAudience(CLIENT.id).setSubject("Subject-1");
+    const token = new SignJWT(claims).setProtectedHeader({ alg: "ES256", kid: "k1" }).setIssuer(origin).setAudience(CLIENT.id).setSubject("Subject-1");
     json(200, { token_type: "Bearer", access_token: "unused", id_token: await token.setIssuedAt().setExpirationTime("5m").sign(privateKey) });
   });
   return {
@@ -553,4 +555,194 @@ it("deletes what it made and gives the process its network back", async () => {
   // A closed fixture leaves room for the next one.
   fixture = await startInterop(dir);
   expect((await call("GET", "/api/setup")).json().needsSetup).toBe(true);
+});
+
+// Two names with a parent domain in common, unlike the usual ones.
+const HOSTS: InteropHosts = { appHost: "notes.example.test", issuerHost: "id.example.test" };
+const HOST_OPTIONS = ["--app-host", HOSTS.appHost, "--issuer-host", HOSTS.issuerHost];
+const LONGEST = `${"a".repeat(59)}.test`;
+const BAD_HOSTS = [
+  "",
+  "test",
+  ".test",
+  "notes..test",
+  "notes.test.",
+  "Notes.test",
+  "nötes.test",
+  "xn--a.test",
+  "-notes.test",
+  "notes-.test",
+  "my_notes.test",
+  "*.example.test",
+  "notes.test:443",
+  "https://notes.test",
+  "notes.test/",
+  "user@notes.test",
+  "notes.example",
+  "notes.test.example.com",
+  "localhost",
+  "127.0.0.1",
+  "[::1]",
+  " notes.test",
+  "notes.test\n",
+  "notes.test\0",
+  "notes.test,DNS:elsewhere.test",
+  "notes.test\nsubjectAltName = DNS:elsewhere.test",
+  `${"a".repeat(64)}.test`,
+  `a${LONGEST}`,
+];
+
+it("answers to two other names, and only those, when it is started with them", async () => {
+  await fixture!.close();
+  fixture = await startInterop(dir, HOSTS);
+  const [appOrigin, issuerOrigin] = ["https://notes.example.test", "https://id.example.test"];
+  expect(JSON.parse(fs.readFileSync(path.join(dir, "ready.json"), "utf8"))).toEqual({
+    pid: process.pid,
+    appOrigin,
+    issuerOrigin,
+    simulatedVersion: "0.2.0",
+    ...fixture.paths,
+  });
+  const certificate = (name: string) => new X509Certificate(fs.readFileSync(path.join(path.dirname(fixture!.paths.ca), name)));
+  expect([certificate("app.crt").subjectAltName, certificate("issuer.crt").subjectAltName]).toEqual(["DNS:notes.example.test", "DNS:id.example.test"]);
+
+  // The usual names are strangers now, for TLS and for Host alike.
+  await expect(call("GET", "/api/health")).rejects.toMatchObject({ code: "ERR_TLS_CERT_ALTNAME_INVALID" });
+  expect((await call("GET", "/api/health", { servername: HOSTS.appHost })).status).toBe(421);
+  const ask = (method: string, url: string, opts: { headers?: Record<string, string>; body?: unknown } = {}) =>
+    call(method, url, { ...opts, servername: HOSTS.appHost, headers: { host: HOSTS.appHost, ...opts.headers } });
+  expect((await ask("GET", "/api/health", { headers: { host: HOSTS.issuerHost } })).status).toBe(421);
+
+  const created = await ask("POST", "/api/setup", { body: { name: "Admin", email: "admin@example.test", password: PASSWORD, locale: "en" } });
+  expect(created.status, created.body.toString()).toBe(200);
+  const cookie = created.headers["set-cookie"]!.find((c) => c.startsWith("nibloft_session="))!;
+  expect(cookie).not.toMatch(/domain=/i);
+  const headers = { cookie: cookie.split(";")[0]!, origin: appOrigin };
+  expect((await ask("PUT", "/api/admin/settings", { headers: { ...headers, origin: APP_ORIGIN }, body: {} })).json().error).toBe("bad_origin");
+  // Passkeys stay on the server's own name: the parent domain is only for the client to use.
+  expect((await ask("GET", "/api/auth/passkeys", { headers })).json()).toMatchObject({ available: true, origin: appOrigin });
+  const passkey = await ask("POST", "/api/auth/passkeys/options", { headers, body: { password: PASSWORD } });
+  expect(passkey.json().options.rp.id).toBe(HOSTS.appHost);
+
+  const provider = await realIssuer(issuerOrigin);
+  const sso = { label: "Test issuer", issuer: issuerOrigin, clientId: CLIENT.id, clientSecret: CLIENT.secret, linkByEmail: true };
+  const saved = await ask("PUT", "/api/admin/sso", { headers, body: sso });
+  expect(saved.json().settings).toMatchObject({ linkByEmail: false, redirectUri: `${appOrigin}/api/auth/sso/callback` });
+  const start = await ask("GET", "/api/auth/sso/start");
+  expect(new URL(start.headers.location!).origin).toBe(issuerOrigin);
+  const state = start.headers["set-cookie"]![0]!.split(";")[0]!;
+  const refused = await ask("GET", provider.authorize(start.headers.location!), { headers: { cookie: state } });
+  expect(refused.headers.location).toBe("/login?sso_error=not_linked");
+
+  const { revision } = (await ask("GET", "/api/auth/sso/link", { headers })).json().provider;
+  const link = await ask("POST", "/api/auth/sso/link/start", { headers, body: { password: PASSWORD, revision } });
+  const back = await ask("GET", provider.authorize(link.json().url), { headers });
+  expect(back.headers.location).toBe("/account/security?ssoLink=review");
+  const { review } = (await ask("GET", "/api/auth/sso/link", { headers })).json();
+  expect(review).toMatchObject({ issuer: issuerOrigin, subject: "Subject-1" });
+  expect(new Set(provider.seen)).toEqual(
+    new Set(["GET id.example.test/.well-known/openid-configuration", "POST id.example.test/token", "GET id.example.test/keys"]),
+  );
+  for (const origin of [ISSUER_ORIGIN, appOrigin, "https://example.test", `${issuerOrigin}:8443`]) {
+    await expect(fetch(`${origin}/.well-known/openid-configuration`), origin).rejects.toThrow(/refused by the interoperability fixture/);
+  }
+});
+
+it("refuses other names before it makes anything", async () => {
+  await fixture!.close();
+  const good = "id.example.test";
+  const refused = [
+    ...BAD_HOSTS.flatMap((host) => [
+      { appHost: host, issuerHost: good },
+      { appHost: good, issuerHost: host },
+    ]),
+    { appHost: good, issuerHost: good },
+    { appHost: good },
+    { issuerHost: good },
+    { appHost: undefined, issuerHost: undefined },
+    { appHost: [HOSTS.appHost], issuerHost: good },
+    { ...HOSTS, port: 8443 },
+    {},
+  ];
+  for (const hosts of refused) {
+    await expect(startInterop(dir, hosts as InteropHosts), JSON.stringify(hosts)).rejects.toThrow("two different lower-case host names under .test");
+  }
+  expect(fs.readdirSync(dir)).toEqual([]);
+  expect(globalThis.fetch).toBe(nativeFetch);
+  // The longest name still makes a certificate, and a refusal leaves room for the next start.
+  fixture = await startInterop(dir, { appHost: LONGEST, issuerHost: good });
+  expect((await call("GET", "/api/health", { servername: LONGEST, headers: { host: LONGEST } })).status).toBe(200);
+});
+
+it("reads the folder, then both names or neither, from the command line", () => {
+  expect(parseArguments(["folder"])).toEqual({ dir: "folder" });
+  expect(parseArguments(["./-folder"])).toEqual({ dir: "./-folder" });
+  expect(parseArguments(["folder", ...HOST_OPTIONS])).toEqual({ dir: "folder", hosts: HOSTS });
+  expect(parseArguments(["folder", ...HOST_OPTIONS.slice(2), ...HOST_OPTIONS.slice(0, 2)])).toEqual({ dir: "folder", hosts: HOSTS });
+  for (const args of [
+    [],
+    [""],
+    ["-h"],
+    ["--"],
+    ["--app-host"],
+    [`--app-host=${HOSTS.appHost}`],
+    ["--unknown", ...HOST_OPTIONS],
+    ["folder", ""],
+    ["folder", "another"],
+    ["folder", "--app-host"],
+    ["folder", "--app-host", HOSTS.appHost],
+    ["folder", "--issuer-host", HOSTS.issuerHost],
+    ["folder", "--app-host", HOSTS.appHost, "--issuer-host"],
+    ["folder", "--app-host", HOSTS.appHost, "--app-host", HOSTS.issuerHost],
+    ["folder", "--app-host", HOSTS.appHost, "--port", "8443"],
+    ["folder", `--app-host=${HOSTS.appHost}`, `--issuer-host=${HOSTS.issuerHost}`],
+    ["folder", ...HOST_OPTIONS, "another"],
+    ["folder", ...HOST_OPTIONS, "--app-host", HOSTS.appHost],
+    [...HOST_OPTIONS, "folder"],
+  ]) {
+    expect(() => parseArguments(args), JSON.stringify(args)).toThrow("Usage: ");
+  }
+  for (const host of [...BAD_HOSTS, HOSTS.issuerHost]) {
+    expect(() => parseArguments(["folder", "--app-host", host, "--issuer-host", HOSTS.issuerHost]), JSON.stringify(host)).toThrow("under .test");
+  }
+});
+
+const COMMAND = ["--import", "tsx", "test/interop/run.ts"];
+const SERVER_FOLDER = path.join(import.meta.dirname, "../..");
+
+it.each([
+  { names: "its usual names", options: [], appOrigin: APP_ORIGIN, issuerOrigin: ISSUER_ORIGIN },
+  { names: "two other names", options: HOST_OPTIONS, appOrigin: "https://notes.example.test", issuerOrigin: "https://id.example.test" },
+])("runs as a command under $names until it is told to stop", async ({ options, appOrigin, issuerOrigin }) => {
+  // In the emptied folder itself: one inside it can be too deep for a socket.
+  await fixture!.close();
+  const ready = path.join(dir, "ready.json");
+  const child = spawn(process.execPath, [...COMMAND, dir, ...options], { cwd: SERVER_FOLDER, stdio: ["ignore", "ignore", "pipe"] });
+  let errors = "";
+  child.stderr.on("data", (chunk: Buffer) => (errors += chunk));
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  try {
+    await vi.waitFor(() => expect(fs.existsSync(ready), errors).toBe(true), { timeout: 20_000, interval: 100 });
+    expect(JSON.parse(fs.readFileSync(ready, "utf8"))).toMatchObject({ pid: child.pid, appOrigin, issuerOrigin });
+  } finally {
+    // Waited for even after a failure, so that no process outlives its folder.
+    child.kill("SIGTERM");
+    await exited;
+  }
+  expect(await exited, errors).toBe(0);
+  expect(fs.readdirSync(dir)).toEqual([]);
+});
+
+it("exits with status 2 and an empty folder when the command is given wrong arguments", async () => {
+  await fixture!.close();
+  for (const [args, message] of [
+    [["--app-host"], "Usage: "],
+    [[dir, ...HOST_OPTIONS.slice(0, 2)], "Usage: "],
+    [[dir, "--app-host", "*.example.test", "--issuer-host", HOSTS.issuerHost], "under .test"],
+  ] as const) {
+    const run = spawnSync(process.execPath, [...COMMAND, ...args], { cwd: SERVER_FOLDER, encoding: "utf8", timeout: 20_000 });
+    expect([run.status, run.stdout]).toEqual([2, ""]);
+    expect(run.stderr).toContain(message);
+    expect(fs.readdirSync(dir)).toEqual([]);
+  }
 });

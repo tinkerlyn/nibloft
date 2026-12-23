@@ -31,8 +31,30 @@ deletes what it made in the folder and exits with status 0. A failed start delet
 One left behind stops by itself after an hour. After a crash or `SIGKILL`, delete the folder. Use a new folder, or an
 emptied one, for each run.
 
-It prints that it is ready, that it stopped or why it failed. Requests aren't logged. The only argument is the folder,
-and its environment is ignored apart from `PATH`.
+It prints that it is ready, that it stopped or why it failed. Requests aren't logged. The only arguments are the folder
+and, if needed, [two host names](#other-host-names). Its environment is ignored apart from `PATH`.
+
+## Other host names
+
+The server is `shared.signup.test` and the issuer `id.console.example.test`, which have no parent domain in common. A
+client that needs one, for example because a passkey only works on its own domain and the names below it, can choose
+both names at the start:
+
+```sh
+node --import tsx test/interop/run.ts "$dir" --app-host notes.example.test --issuer-host id.example.test
+```
+
+They then replace the usual names everywhere: in the certificates, `ready.json`, the `Host` the server accepts, its
+links and redirect address, and the only issuer it can reach. Read them from `ready.json`, and use them instead of the
+usual ones in the rest of this page. The usual names are refused in such a run. Nothing else changes: both sides still
+listen on their private sockets, without a port, and no name is looked up or added to the system.
+
+Give both or neither, once each, after the folder. They have to be two different names under `.test`, in lower-case
+ASCII (`xn--` for other scripts), of 64 characters at most, without a scheme, port, wildcard or final dot. Anything
+else exits with status 2 before a file is made.
+
+Nibloft's own passkeys belong to the server's full name (`notes.example.test` here), not to the parent domain: the
+issuer can't use them, and its passkeys aren't Nibloft's. This is what a real deployment does too.
 
 ## The folder
 
