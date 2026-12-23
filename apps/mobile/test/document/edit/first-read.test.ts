@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { appendDocumentUpdate } from "../../../src/storage";
 import { refuse } from "./fake-server";
 import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
 
@@ -47,8 +48,6 @@ async function start() {
     handle(...args);
     if (Y.equalSnapshots(before, Y.snapshot(server.doc("p")))) idle.push(...server.accepted.slice(fresh).map(({ id }) => id));
   };
-  const { wire } = d.sessions.options;
-  const { snapshot } = wire;
   const pull = async () => {
     await time.advance(PROBE_INTERVAL);
     await d.settle();
@@ -93,8 +92,10 @@ async function start() {
     reads(work: boolean) {
       w.fault.changes = w.fault.snapshot = work ? undefined : failing;
     },
-    /** Answers the page's reads and keeps the replies on their way until the function it returns is called. */
-    holdReplies() {
+    /** Answers the page's reads, or the sender's, and keeps the replies on their way until the function it returns is called. */
+    holdReplies(of: "page" | "sender" = "page") {
+      const wire = (of === "page" ? d.sessions.options : d.sendContext).wire as { snapshot: (...args: unknown[]) => Promise<unknown> };
+      const { snapshot } = wire;
       let arrive = () => {};
       const arrives = new Promise<void>((resolve) => (arrive = resolve));
       wire.snapshot = async (...args) => {
@@ -352,6 +353,65 @@ describe("a page whose first read arrives after the read of a refused round", ()
     expect(page.text()).toEqual(["second kept", "extra", "newer"]);
   });
 
+  /** The row is refused, and the sender's read is answered and on its way. */
+  async function senderReads(page: Awaited<ReturnType<typeof waiting>>) {
+    const { d, fault, time } = page;
+    const arrive = page.holdReplies("sender");
+    const asked = page.log.length;
+    fault.send = undefined;
+    d.drafts.sender.resume();
+    const sending = d.drafts.sender.flush(d.sendContext);
+    await time.quiet();
+    expect(page.log.slice(asked).map(({ kind }) => kind)).toEqual(["send"]);
+    return async () => {
+      arrive();
+      await sending;
+      await time.quiet();
+    };
+  }
+
+  // Closed and opened again meanwhile, the page is built without that read, as an ordinary page is too.
+  it("shows the typing beside the recovery text when it opens again during the sender's read, until a read works", async () => {
+    const page = await waiting(false);
+    const { d, time, reads, rounds } = page;
+    reads(false);
+    const arrive = await senderReads(page);
+    page.pane.close();
+    const pane = d.open();
+    await time.quiet();
+    await arrive();
+    await time.advance(60_000);
+    expect(await d.recovered()).toBe(" mine");
+    expect(pane.text()[0]).toBe("alpha mine");
+    page.arrive();
+    reads(true);
+    await rounds();
+    await recoveredOnce(page, pane);
+    expect(page.text()).toEqual(["second kept", "extra"]);
+  });
+
+  // The older reply lacks the deletion the page has read by then, which looks like half of a move (`torn`).
+  it("is read-only again when the sender's older reply arrives after its own, until a send works", async () => {
+    const page = await waiting(false);
+    const { time, fault, browser, change, pull, rounds, state } = page;
+    const arrive = await senderReads(page);
+    change(browser(), (doc) => textAt(doc, paragraphs(doc).indexOf("extra")).delete(0, "extra".length));
+    page.arrive();
+    await pull();
+    await pull();
+    expect(page.pane.text()).not.toContain("extra");
+    expect(state()).toEqual(EDITABLE);
+    fault.send = failing;
+    await arrive();
+    expect(state()).toEqual(INCOMPLETE);
+    await time.advance(3_600_000);
+    expect(state()).toEqual(INCOMPLETE);
+    fault.send = undefined;
+    await rounds();
+    await recoveredOnce(page, page.pane);
+    expect(page.text()).toEqual(["second kept", ""]);
+  });
+
   it("does the same as an ordinary page whose later read is overtaken", async () => {
     const page = await start();
     const { server, time, fault, d, browser, change, sends, rounds, holdReplies } = page;
@@ -374,5 +434,227 @@ describe("a page whose first read arrives after the read of a refused round", ()
     page.idle.length = 0;
     await recoveredOnce(page, pane);
     expect(page.text()).toEqual(["second", "newer"]);
+  });
+});
+
+/**
+ * The round after a refusal also repairs the iPad's moves against the read it took, as on a page that takes edits: typing
+ * a browser moved follows the browser's copy, and what a browser typed into a line the person joined away is copied.
+ */
+describe("the repair before the page's first read", () => {
+  /** A row waits, `edit` is unsent, and the page is closed. */
+  async function unsent(edit: (pane: TestPane) => { status: string }) {
+    const page = await start();
+    const { server, fault, d, pull, browser, change, reads } = page;
+    const [other, before] = [browser(), server.snapshot("p").update];
+    server.web("p", other.append("unsaved"));
+    await d.download();
+    let pane = await opened(d);
+    change(other, (doc) => textAt(doc, paragraphs(doc).indexOf("unsaved")).insert("unsaved".length, " more"));
+    await pull();
+    reads(false);
+    server.restore("p", before);
+    server.receipts.clear();
+    await d.download();
+    await closed(d, pane);
+    reads(true);
+    pane = await opened(d);
+    await pull();
+    fault.send = failing;
+    expect(edit(pane).status).toBe("applied");
+    await d.settle();
+    await closed(d, pane);
+    return page;
+  }
+
+  it.each([false, true])("keeps typing a browser moved on the page alone (a request after the refusal fails: %s)", async (fails) => {
+    const page = await unsent((pane) => pane.type(" mine", 1));
+    const { fault, d, browser, change, reads, rounds, text } = page;
+    change(browser(), (doc) => {
+      textAt(doc, 0).insert("alpha".length, " second");
+      doc.getXmlFragment(DOCUMENT_FIELD).delete(1, 1);
+    });
+    reads(false);
+    const pane = await opened(d);
+    let requests = 0;
+    fault.send = () => (++requests === 2 && fails ? failing() : undefined);
+    d.drafts.sender.resume();
+    await d.send();
+    expect(page.state()).toEqual(INCOMPLETE);
+    reads(true);
+    await rounds();
+    expect(text()).toEqual(["alpha second mine"]);
+    expect(pane.text()).toEqual(text());
+    expect(await d.recovered()).toBeUndefined();
+    expect(page.state()).toEqual(EDITABLE);
+  });
+
+  it("keeps the next request strict, so that a browser's word on its way into a line the person joined is not hidden", async () => {
+    const page = await unsent((pane) => pane.edit({ type: "joinBackward", at: { block: pane.view!.blocks[1]!.ref, offset: 0 } }));
+    const { fault, d, server, browser, change, reads, rounds, text } = page;
+    const web = browser();
+    change(web, (doc) => textAt(doc, 1).insert("second".length, " theirs"));
+    reads(false);
+    const pane = await opened(d);
+    const strict: boolean[] = [];
+    fault.send = (_, __, one) => {
+      if (strict.push(one) === 2) change(web, (doc) => textAt(doc, 1).insert("second theirs".length, " later"));
+      return undefined;
+    };
+    d.drafts.sender.resume();
+    await d.send();
+    reads(true);
+    await rounds();
+    expect(strict).not.toContain(false);
+    expect(server.text("p")).toContain("theirs later");
+    expect(text()).toEqual(["alphasecond theirs later"]);
+    expect(pane.text()).toEqual(text());
+  });
+});
+
+/** The same, whenever the page's first read comes, and beside an ordinary page, whose rounds repair on `main` too. */
+describe("the repair of a refused round, beside an ordinary page", () => {
+  /** `edit` is unsent and the page is closed. `waits`: a stored row waits, so that it opens not read. */
+  async function unsent(waits: boolean, edit: (pane: TestPane) => { status: string }) {
+    const page = await start();
+    const { server, fault, d, pull, browser, change, reads } = page;
+    if (waits) {
+      const [other, before] = [browser(), server.snapshot("p").update];
+      server.web("p", other.append("unsaved"));
+      await d.download();
+      const pane = await opened(d);
+      change(other, (doc) => textAt(doc, paragraphs(doc).indexOf("unsaved")).insert("unsaved".length, " more"));
+      await pull();
+      reads(false);
+      server.restore("p", before);
+      server.receipts.clear();
+      await d.download();
+      await closed(d, pane);
+      reads(true);
+    } else await d.download();
+    fault.send = failing;
+    const pane = await opened(d);
+    await pull();
+    expect(edit(pane).status).toBe("applied");
+    await d.settle();
+    await closed(d, pane);
+    return page;
+  }
+  const joined = (doc: Y.Doc) => {
+    textAt(doc, 0).insert("alpha".length, " second");
+    doc.getXmlFragment(DOCUMENT_FIELD).delete(1, 1);
+  };
+  /** Opens the page with its first read as `first` says; the function it returns lets that read arrive or work. */
+  async function open({ d, time, reads, holdReplies }: Page, first: string) {
+    const arrive = first === "is slow" ? holdReplies() : () => {};
+    reads(first !== "fails");
+    const pane = d.open();
+    if (first === "works") await d.settle();
+    else await time.quiet();
+    return {
+      pane,
+      firstRead() {
+        reads(true);
+        arrive();
+      },
+    };
+  }
+
+  it.each([
+    [true, "is slow"],
+    [true, "works"],
+    [false, "fails"],
+    [false, "is slow"],
+    [false, "works"],
+  ])("keeps typing a browser moved on the page alone (a stored row waits: %s; the first read %s)", async (waits, first) => {
+    const page = await unsent(waits, (pane) => pane.type(" mine", 1));
+    page.change(page.browser(), joined);
+    const { pane, firstRead } = await open(page, first);
+    await page.sends();
+    firstRead();
+    await page.rounds();
+    expect(page.text()).toEqual(["alpha second mine"]);
+    expect(pane.text()).toEqual(page.text());
+    expect(await page.d.recovered()).toBeUndefined();
+  });
+
+  it.each([
+    [true, "is slow"],
+    [false, "is slow"],
+    [false, "fails"],
+  ])("shows that typing once when the request after the refusal fails (a stored row waits: %s; the first read %s)", async (waits, first) => {
+    const page = await unsent(waits, (pane) => pane.type(" mine", 1));
+    page.change(page.browser(), joined);
+    const { pane, firstRead } = await open(page, first);
+    let requests = 0;
+    page.fault.send = () => (++requests === 2 ? failing() : undefined);
+    page.d.drafts.sender.resume();
+    await page.d.send();
+    firstRead();
+    await page.rounds();
+    expect(page.text()).toEqual(["alpha second mine"]);
+    expect(pane.text()).toEqual(page.text());
+    expect(await page.d.recovered()).toBeUndefined();
+  });
+
+  // The browser types " later" as the second request leaves; an ordinary page reads before its first and needs no second.
+  it.each([
+    [true, "before the second request"],
+    [true, "after the sends"],
+    [false, "before the second request"],
+    [false, "after the sends"],
+    [false, "once the sends are over, having failed"],
+  ])("keeps a browser's words in a line the person joined (a stored row waits: %s; the first read arrives %s)", async (waits, when) => {
+    const page = await unsent(waits, (pane) => pane.edit({ type: "joinBackward", at: { block: pane.view!.blocks[1]!.ref, offset: 0 } }));
+    const { d, fault, browser, change, pull, rounds, state, text } = page;
+    const web = browser();
+    change(web, (doc) => textAt(doc, 1).insert("second".length, " theirs"));
+    const { pane, firstRead } = await open(page, when.endsWith("failed") ? "fails" : "is slow");
+    const { wire } = d.sendContext;
+    const { send } = wire;
+    let requests = 0;
+    wire.send = async (...args) => {
+      if (++requests === 2) {
+        if (when === "before the second request") {
+          firstRead();
+          await pull();
+          expect(state()).toEqual(EDITABLE);
+        }
+        change(web, (doc) => textAt(doc, 1).insert("second theirs".length, " later"));
+      }
+      return send(...args);
+    };
+    fault.send = undefined;
+    d.drafts.sender.resume();
+    await d.send();
+    wire.send = send;
+    firstRead();
+    await rounds();
+    expect(requests > 1).toBe(waits);
+    expect(text()).toEqual([`alphasecond theirs${waits ? " later" : ""}`]);
+    expect(pane.text()).toEqual(text());
+  });
+
+  // As a kill leaves it between storing a read and the row its repair makes.
+  it("does not repair when it only opens, before any read", async () => {
+    const page = await unsent(true, (pane) => pane.edit({ type: "joinBackward", at: { block: pane.view!.blocks[1]!.ref, offset: 0 } }));
+    const { d, time, reads, rounds, text } = page;
+    const web = page.browser();
+    const vector = Y.encodeStateVector(web.doc);
+    page.change(web, (doc) => textAt(doc, 1).insert("second".length, " theirs"));
+    const bytes = Y.encodeStateAsUpdate(web.doc, vector);
+    await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: page.newId(), bytes, origin: "remote" }));
+    const rows = await d.rows();
+    reads(false);
+    const pane = await opened(d);
+    await time.advance(60_000);
+    expect(await d.rows()).toEqual(rows);
+    expect(pane.text()[0]).toBe("alphasecond");
+    reads(true);
+    page.fault.send = undefined;
+    await rounds();
+    expect(text()).toEqual(["alphasecond theirs"]);
+    expect(pane.text()).toEqual(text());
+    expect(await d.rows()).toEqual([]);
   });
 });
