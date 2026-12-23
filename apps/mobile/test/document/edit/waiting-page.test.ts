@@ -484,3 +484,95 @@ describe("a line the person and a browser both joined, when the server loses the
     expect(await d.recovered()).toBe(" mine");
   });
 });
+
+/**
+ * Unsent: the person joined "second" to "alpha". A browser typed " theirs" behind "second", which the page has read (`seen`) or
+ * not. The sender's read is answered and on its way when something changes.
+ */
+describe("the sender's read arrives late on a page that waits", () => {
+  async function unsentJoin(torn: boolean, seen = true) {
+    const page = await start(cleanup);
+    const { server, fault, d, time, log, pull, browser, holdReplies, state } = page;
+    server.web("p", browser().append("third"));
+    let pane: TestPane;
+    let bravo: Uint8Array | undefined;
+    if (torn) ({ pane, bravo } = await halfMove(page));
+    else {
+      await d.download();
+      pane = await opened(d);
+      fault.send = failing;
+    }
+    expect(joinSecond(pane).status).toBe("applied");
+    await d.settle();
+    if (bravo) server.web("p", bravo);
+    const clean = server.snapshot("p").update;
+    if (!torn) lateWord(page).word();
+    await pull();
+    if (!torn) server.restore("p", clean);
+    expect(state()).toEqual(INCOMPLETE);
+    const web = browser();
+    typeBehind(page, web, "second", " theirs");
+    if (seen) await pull();
+    const arrive = holdReplies("sender");
+    fault.send = undefined;
+    d.drafts.sender.resume();
+    const sending = d.send();
+    await time.quiet();
+    return {
+      ...page,
+      pane,
+      web,
+      /** The page's own next read. Its requests are limited: polls until one leaves. */
+      async read() {
+        const count = () => log.filter(({ kind }) => kind === "snapshot").length;
+        const before = count();
+        for (let i = 0; i < 12 && count() === before; i++) await pull();
+        expect(count()).toBeGreaterThan(before);
+      },
+      async arrives() {
+        arrive();
+        await sending;
+        await d.settle();
+      },
+    };
+  }
+
+  // The page's own read brings that a browser deleted the word again, or moved it. The sender's older reply still shows it.
+  it.each([
+    [true, false],
+    [true, true],
+    [false, false],
+    [false, true],
+  ])("a word deleted since does not come back, nor one moved show twice (torn: %s, moved: %s)", async (torn, moved) => {
+    const page = await unsentJoin(torn);
+    page.change(page.web, (doc) => {
+      lineOf(doc, "second").delete("second".length, " theirs".length);
+      if (moved) lineOf(doc, "third").insert("third".length, " theirs");
+    });
+    await page.read();
+    await page.arrives();
+    await page.rounds();
+    expect(page.text().slice(0, 2)).toEqual(["alphasecond", moved ? "third theirs" : "third"]);
+  });
+
+  // The page's own read brings another browser's word, and repairs nothing while the page waits.
+  it.each([true, false])("the browser's words in the joined line are kept when the page read something else since (torn: %s)", async (torn) => {
+    const page = await unsentJoin(torn, false);
+    typeBehind(page, page.browser(), "third", " more");
+    await page.read();
+    await page.arrives();
+    await page.rounds();
+    expect(page.text().slice(0, 2)).toEqual(["alphasecond theirs", "third more"]);
+  });
+
+  // The page is `incomplete`, which hides that it is view-only as well.
+  it("writes nothing when the page became view-only meanwhile", async () => {
+    const page = await unsentJoin(true);
+    await page.d.publish({ frames: [{ ...frame("p"), role: "viewer" } as ReturnType<typeof frame>] });
+    await page.time.quiet();
+    expect(page.state()).toEqual(INCOMPLETE);
+    const rows = await page.d.rows();
+    await page.arrives();
+    expect(await page.d.rows()).toEqual(rows);
+  });
+});

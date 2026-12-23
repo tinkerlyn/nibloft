@@ -1599,6 +1599,9 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
     device moved or deleted (`settle` in `MoveTracker.repair`). A page deletes that copy because it notices when the
     server loses the other one, and sends it back (`restoreLost`). A page that waits, or that has no `known`, does not:
     the text would be gone from every device. A line both joined shows twice there instead.
+  - **When it does not run**: when the page took other server state while the read was under way. That can be newer, and
+    words a browser deleted or moved since would come back from the older one. The sender's next round reads again. Nor
+    on a page that is view-only as well, which `incomplete` hides.
   - **What that read costs.** Until it works the page's rows wait, those the server would take too. The server does not
     answer a page over 4 MiB whole, so there they wait until the page is smaller, and the person is not told ([Not yet
     supported](#not-yet-supported)). While a move may be torn, each of the sender's reads makes the page's next poll
