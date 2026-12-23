@@ -31,6 +31,24 @@ export type LossLine = {
   whileClosed?: { server: string; recovered: string; requests: number };
 };
 
+/**
+ * One seed of the walk in which the browser moves words (`loss-moves.random.test.ts`), which looks for faults on its way
+ * and names them itself: a word gone that the server showed, typing neither on the server nor in the recovery text at
+ * the end, a word twice, a word on the server that the person had deleted (`back`), a word of the server's that a page
+ * taking edits does not show (`hidden`), rows unsent, the page read-only before the other tabs come back, and still
+ * after that (`stuck`).
+ */
+export type MovesLine = {
+  seed: number;
+  strict: boolean;
+  steps: string[];
+  /** The server's and the iPad's page at every check. */
+  checks: string[];
+  server: string;
+  recovered: string;
+  verdict: Record<"lost" | "lostTyping" | "twice" | "back" | "hidden" | "left" | "readOnly" | "stuck", string[]>;
+};
+
 /** Words of the first page (s…), of the browser (w…) and of the iPad (i…); each is written once in a seed. */
 const WORD = /[swi]\d{3}/g;
 
@@ -79,3 +97,23 @@ export function judge(line: LossLine) {
   };
 }
 export type Verdict = ReturnType<typeof judge>;
+
+/**
+ * What `loss-compare.mjs` counts of a seed, by kind. The walk in which the browser moves words has judged itself. For
+ * the other two it is what `judge` finds and two kinds they do not assert, since every version has seeds with them:
+ *
+ * - `lost`: words the person saw last, the browser's and what the server itself lost included, that are neither on the
+ *   server nor in the recovery text, without the ones the browser deleted;
+ * - `back`: words on the server at the end that somebody had deleted: the browser, or the person, who then saw the first
+ *   page's words, their own typing or a browser's word they deleted no more before the loss.
+ */
+export function faults(line: LossLine | MovesLine): Record<string, string[]> {
+  if ("verdict" in line) return line.verdict;
+  const [server, recovered, shown] = [words(line.server), words(line.recovered), words(line.shown)];
+  const unseen = (word: string) => !shown.has(word) && (!word.startsWith("w") || line.steps.includes(`delete word ${word} applied`));
+  return {
+    lost: [...shown.keys()].filter((word) => !server.has(word) && !recovered.has(word) && !line.webDeleted.includes(word)),
+    ...judge(line),
+    back: [...server.keys()].filter((word) => line.webDeleted.includes(word) || (unseen(word) && !recovered.has(word))),
+  };
+}

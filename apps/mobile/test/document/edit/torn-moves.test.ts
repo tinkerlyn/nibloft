@@ -387,59 +387,55 @@ it.each([false, true])("text moved out of a lost paragraph is sent, and shows on
   expect(editable(d)).toBe(true);
 });
 
-// Known fault (the README, "Not yet supported"), on `main` too and to fix before the editor is switched on: the person had
-// typed into the lost paragraph, the server refuses that row, and the sender's repair (`storedBeyond`) sends what the
-// iPad's stored copy holds beyond the server's, the deletion without the insertion that waits.
+// The person had typed into the lost paragraph and the server refuses that row: the sender's repair (`storedBeyond`) sends
+// what the iPad's stored copy holds beyond the server's, without a deletion that can be half of the move.
 for (const strict of [false, true]) {
   for (const open of [false, true]) {
-    it.fails(
-      `FAULT: text moved into a lost paragraph stays when typing there is refused (strict ${strict}, editor ${open ? "opened again" : "closed"})`,
-      async () => {
-        const w = await world(cleanup, undefined, { strict });
-        const peer = new Y.Doc();
-        writeContent(peer.getXmlFragment(DOCUMENT_FIELD), [p("alpha"), p("bravo")]);
-        w.server.web("p", Y.encodeStateAsUpdate(peer));
-        peer.destroy();
-        const d = await w.launch();
-        await d.download();
-        const pane = d.open();
-        await d.settle();
-        const before = w.server.snapshot("p").update;
-        const web = author();
-        cleanup.push(async () => web.destroy());
-        web.receive(before);
-        w.server.web("p", web.append("unsaved"));
-        await d.download();
-        await d.settle();
-        const vector = Y.encodeStateVector(web.doc);
-        web.doc.transact(() => {
-          textAt(web.doc, 1).delete(0, "bravo".length);
-          textAt(web.doc, 2).insert("unsaved".length, " bravo");
-        });
-        w.server.web("p", Y.encodeStateAsUpdate(web.doc, vector));
+    it(`text moved into a lost paragraph stays when typing there is refused (strict ${strict}, editor ${open ? "opened again" : "closed"})`, async () => {
+      const w = await world(cleanup, undefined, { strict });
+      const peer = new Y.Doc();
+      writeContent(peer.getXmlFragment(DOCUMENT_FIELD), [p("alpha"), p("bravo")]);
+      w.server.web("p", Y.encodeStateAsUpdate(peer));
+      peer.destroy();
+      const d = await w.launch();
+      await d.download();
+      const pane = d.open();
+      await d.settle();
+      const before = w.server.snapshot("p").update;
+      const web = author();
+      cleanup.push(async () => web.destroy());
+      web.receive(before);
+      w.server.web("p", web.append("unsaved"));
+      await d.download();
+      await d.settle();
+      const vector = Y.encodeStateVector(web.doc);
+      web.doc.transact(() => {
+        textAt(web.doc, 1).delete(0, "bravo".length);
+        textAt(web.doc, 2).insert("unsaved".length, " bravo");
+      });
+      w.server.web("p", Y.encodeStateAsUpdate(web.doc, vector));
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      expect(pane.text()).toEqual(["alpha", "", "unsaved bravo"]);
+      // Typed, and not sent before the server loses the paragraph.
+      w.fault.changes = w.fault.snapshot = w.fault.send = failing;
+      expect(pane.insert(2, 0, "mine ").status).toBe("applied");
+      await d.settle();
+      w.server.restore("p", before);
+      await d.download();
+      await d.settle();
+      pane.close();
+      await d.settle();
+      w.fault.changes = w.fault.snapshot = w.fault.send = undefined;
+      if (open) d.open();
+      for (let i = 0; i < 8; i++) {
+        await d.send();
         await w.time.advance(PROBE_INTERVAL);
         await d.settle();
-        expect(pane.text()).toEqual(["alpha", "", "unsaved bravo"]);
-        // Typed, and not sent before the server loses the paragraph.
-        w.fault.changes = w.fault.snapshot = w.fault.send = failing;
-        expect(pane.insert(2, 0, "mine ").status).toBe("applied");
-        await d.settle();
-        w.server.restore("p", before);
-        await d.download();
-        await d.settle();
-        pane.close();
-        await d.settle();
-        w.fault.changes = w.fault.snapshot = w.fault.send = undefined;
-        if (open) d.open();
-        for (let i = 0; i < 8; i++) {
-          await d.send();
-          await w.time.advance(PROBE_INTERVAL);
-          await d.settle();
-        }
-        expect(await d.rows()).toEqual([]);
-        expect(await d.recovered()).toBe("mine ");
-        expect(text(w)).toEqual(["alpha", "bravo"]);
-      },
-    );
+      }
+      expect(await d.rows()).toEqual([]);
+      expect(await d.recovered()).toBe("mine ");
+      expect(text(w)).toEqual(["alpha", "bravo"]);
+    });
   }
 }

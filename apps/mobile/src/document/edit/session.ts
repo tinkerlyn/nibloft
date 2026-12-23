@@ -8,7 +8,7 @@ import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import type { DocumentDrafts } from "../drafts";
 import type { Delivery, EditBatch, InputEvent, Snapshot } from "../input/protocol";
-import { storedBeyond } from "./access";
+import { storedBeyond, withoutHeldDeletions } from "./access";
 import { createEditingContext, type EditingContext } from "./context";
 import { DocumentController, type ControllerOptions } from "./controller";
 import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit } from "./journal";
@@ -981,7 +981,8 @@ export class DocumentSession {
     const aside = this.aside.length;
     await this.storeServerState(epoch, edited, snapshot, whole, () => {
       // A row set aside that this read gave its place back is compared with the server's state by the next one.
-      this.verify = this.aside.length < aside;
+      // So is a deletion that only a newer body than this reply brought: the server can hold it by now.
+      this.verify = this.aside.length < aside || (this.torn && sequenceValue(snapshot.sequence) < sequenceValue(this.sequence));
       this.unread = false;
       this.pulledAcknowledged = Math.max(this.pulledAcknowledged, acknowledged);
     });
@@ -1110,7 +1111,12 @@ export class DocumentSession {
     await this.loading?.catch(() => undefined);
     const { tracker, known, edited } = this;
     const epoch = this.epoch;
-    if (!tracker || !known || !edited || this.closed || this.value.status !== "open" || this.readOnlyReason() !== null) return;
+    if (!tracker || !known || !edited || this.closed || this.value.status !== "open") return;
+    // A page that is read-only only because a move may be torn takes the read after a refusal: typed before that, and
+    // refused, its text becomes recovery text as on any other page.
+    const torn = !!options.full && this.torn && !this.unread && !pending(this.context!.doc);
+    const readOnly = this.readOnlyReason();
+    if (readOnly !== null && !(torn && readOnly === "incomplete")) return;
     const sender = this.registry.options.drafts.sender;
     if (!options.full) {
       if (!(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
@@ -1156,6 +1162,9 @@ export class DocumentSession {
       // Rows set aside wait here too, and take nothing from what the server lost besides them.
       if (this.aside.length) dropWaiting(doc);
       if (!pending(doc)) missing = Y.encodeStateAsUpdate(doc, stateVector);
+      // The server holds every deletion of the stored copy now, or nothing would be sent (`torn`). It can lose one before
+      // this row leaves, and the row would then send it without the insertion that waits.
+      if (missing && this.aside.length) missing = withoutHeldDeletions(missing, server.sv);
       if (missing && held(server, stored.unsent, missing)) missing = undefined;
     } catch {
       missing = undefined;

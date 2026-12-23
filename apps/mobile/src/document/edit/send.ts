@@ -1035,9 +1035,10 @@ export class DocumentSender {
     });
     if (!found || this.moveRepairs.has(id)) return;
     const { plan, rows } = found;
-    const { doc, tracker, known, broken } = openTracked(found.body, rows);
+    const { doc, tracker, known, broken, aside } = openTracked(found.body, rows);
     try {
-      if (broken || !known || pending(doc)) return;
+      // Rows set aside can be half of a move: nothing is repaired on such a document, as in the session (`torn`).
+      if (broken || !known || pending(doc) || aside.length) return;
       if (!full && !(strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
       const vector = encodeStateVector(doc);
       const snapshot = await read(plan.generation, !full && vector.length <= VECTOR_LIMIT ? vector : undefined);

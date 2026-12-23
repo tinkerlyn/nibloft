@@ -38,7 +38,8 @@ import { paragraphs, world, type Launch, type TestPane } from "./session-fixture
 
 const env = process.env;
 
-function random(seed: number) {
+/** A stream of random numbers that a seed decides. */
+export function random(seed: number) {
   let state = seed >>> 0;
   const next = () => {
     state = (state + 0x6d2b79f5) >>> 0;

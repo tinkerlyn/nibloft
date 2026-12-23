@@ -1,4 +1,4 @@
-import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, snapshot, snapshotContainsUpdate } from "yjs";
+import { applyUpdate, createSnapshot, decodeUpdate, Doc, encodeSnapshot, encodeStateAsUpdate, encodeStateVector, snapshot, snapshotContainsUpdate } from "yjs";
 import { readableDocument } from "../../downloads/store";
 import { acknowledgeDocumentUpdate, type ReadTransaction, type Task, type UnsentWorkRegistration, type WriteTransaction } from "../../storage";
 import { storageTransaction } from "../../storage/transaction";
@@ -669,6 +669,33 @@ export function* knownServerState(tx: ReadTransaction, pageId: string, body: Uin
 }
 
 /**
+ * `update` without the deletions of items below `held`, the state vector of who gets it. A deletion of text the server
+ * has can be half of a move whose insertion waits, and must not go without it. What the update deletes of its own items
+ * stays: that text would show again.
+ */
+export function withoutHeldDeletions(update: Uint8Array, held: Map<number, number>): Uint8Array {
+  const { ds } = decodeUpdate(update);
+  // An update ends with its delete set. A snapshot is a delete set and a state vector, which is one byte when empty.
+  const encoded = () => encodeSnapshot(createSnapshot(ds, new Map())).subarray(0, -1);
+  const items = update.subarray(0, update.length - encoded().length);
+  for (const [client, ranges] of [...ds.clients]) {
+    const from = held.get(client) ?? 0;
+    const own = ranges
+      .filter(({ clock, len }) => clock + len > from)
+      .map(({ clock, len }) => ({ clock: Math.max(clock, from), len: Math.min(len, clock + len - from) }));
+    if (own.length) ds.clients.set(client, own);
+    else ds.clients.delete(client);
+  }
+  const deletions = encoded();
+  const result = new Uint8Array(items.length + deletions.length);
+  result.set(items);
+  result.set(deletions, items.length);
+  return result;
+}
+
+const waits = ({ store }: Doc) => !!(store.pendingStructs || store.pendingDs);
+
+/**
  * What the server state this iPad stored of a page holds beyond `server`, as one update, or undefined when it adds
  * nothing: the readable downloaded body, when there is one, and the remote and acknowledged rows, with `kept` (bodies
  * that only an editing session still holds, its `replaced`). Only what integrates on `server` goes, and a part that
@@ -698,9 +725,12 @@ export function* storedBeyond(tx: ReadTransaction, pageId: string, server: Uint8
     // Only what integrates on `server`: a part that builds on what neither the server nor the stored copy holds would
     // be refused in every round and journaled again in the next.
     applyUpdate(serverDoc, missing);
+    // While any part waits, a deletion can be half of a move: what the server shows stays.
+    const torn = waits(doc) || waits(serverDoc);
     serverDoc.store.pendingStructs = null;
     serverDoc.store.pendingDs = null;
-    const placeable = encodeStateAsUpdate(serverDoc, vector);
+    const whole = encodeStateAsUpdate(serverDoc, vector);
+    const placeable = torn ? withoutHeldDeletions(whole, known.sv) : whole;
     return snapshotContainsUpdate(known, placeable) ? undefined : placeable;
   } catch {
     return undefined;

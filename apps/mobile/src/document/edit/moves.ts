@@ -46,6 +46,18 @@ function setAside(doc: Y.Doc, body: Uint8Array | undefined, rows: readonly Store
   return rows.filter(({ bytes }) => waits(bytes));
 }
 
+/** What `update` deletes of the items `doc` holds. */
+function deletedIn(doc: Y.Doc, update: Uint8Array): Y.Snapshot["ds"] {
+  const { ds } = Y.decodeUpdate(update);
+  for (const [client, ranges] of [...ds.clients]) {
+    const end = Y.getState(doc.store, client);
+    const held = ranges.filter(({ clock }) => clock < end).map(({ clock, len }) => ({ clock, len: Math.min(len, end - clock) }));
+    if (held.length) ds.clients.set(client, held);
+    else ds.clients.delete(client);
+  }
+  return ds;
+}
+
 /**
  * Builds a page's document from its body and stored rows, as the editing session and the sender's repair before a
  * send both do (the README, "Edits that move text"). The document keeps deleted content (`gc: false`): a move is a
@@ -83,6 +95,12 @@ export function openTracked(body: Uint8Array | undefined, rows: readonly StoredR
     tracker.serverHolds(opened.known.sv, opened.known.ds);
     for (const row of rows) if (!row.acknowledged) apply(row);
     opened.aside = setAside(doc, body, rows);
+    // `known` was taken before the unsent rows: a set-aside row can delete text of theirs too, which the server had taken
+    // without this iPad hearing of it. Known, so that the session sees half of a move there as well (`torn`).
+    if (opened.aside.length) {
+      const deleted = opened.aside.map(({ bytes }) => deletedIn(doc, bytes));
+      opened.known = Y.createSnapshot(Y.mergeDeleteSets([opened.known.ds, ...deleted]), opened.known.sv);
+    }
   } catch {
     opened.broken = true;
   }
