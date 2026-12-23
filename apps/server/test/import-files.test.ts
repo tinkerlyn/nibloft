@@ -192,12 +192,14 @@ async function checkPausedImport(
   resume: () => void,
   change: () => Promise<void>,
   restoreReadAccess?: () => Promise<void>,
+  /** Given when `change` waits for it too, and nothing in between can take its place. */
+  ended?: Promise<void>,
 ) {
   try {
     expect(response<{ job: FileImportJob }>(await started).job.status).toBe("running");
     await change();
   } finally {
-    const completion = nextImportCompletion(app);
+    const completion = ended ?? nextImportCompletion(app);
     resume();
     await completion;
   }
@@ -259,19 +261,24 @@ describe("import publication authorization", () => {
     let resume!: () => void;
     const gate = new Promise<void>((resolve) => (resume = resolve));
     let stagedId: string | undefined;
+    let staged!: () => void;
+    const stored = new Promise<void>((resolve) => (staged = resolve));
     vi.spyOn(store, "putBuffer").mockImplementationOnce(async (...args) => {
       const size = await put(...args);
       stagedId = args[0];
+      staged();
       await gate;
       return size;
     });
     let shellId = "";
+    const ended = nextImportCompletion(app);
     await checkPausedImport(
       f,
       f.start("pending.html", data, parentId),
       resume,
       async () => {
-        await expect.poll(async () => (stagedId ? "staged" : (await f.poll()).errorCode)).toBe("staged");
+        await Promise.race([stored, ended]);
+        expect(stagedId ? "staged" : (await f.poll()).errorCode).toBe("staged");
         expect(f.usage()).toEqual({ usedBytes: 0, reservedBytes: PNG.length });
         expect((await boris.get(`/api/attachments/${stagedId}`)).statusCode).toBe(404);
         shellId = app.db.select().from(pages).where(eq(pages.parentId, parentId)).get()!.id;
@@ -293,6 +300,7 @@ describe("import publication authorization", () => {
             response(await boris.post(`/api/pages/${parentId}/move`, { workspaceId: f.workspaceId, parentId: null }));
           }
         : undefined,
+      ended,
     );
     for (const reader of [boris, f.member]) {
       expect(response<{ markdown: string }>(await reader.get(`/api/pages/${shellId}/content`)).markdown).not.toContain(secretText);
@@ -311,19 +319,25 @@ describe("import publication authorization", () => {
     let resume!: () => void;
     const gate = new Promise<void>((resolve) => (resume = resolve));
     let stagedId: string | undefined;
+    let staged!: () => void;
+    const stored = new Promise<void>((resolve) => (staged = resolve));
     vi.spyOn(store, "putFile").mockImplementationOnce(async (...args) => {
       const size = await put(...args);
       stagedId = args[0];
+      staged();
       await gate;
       return size;
     });
-    await checkPausedImport(f, f.start("pending.zip", archive), resume, async () => {
-      await expect.poll(async () => (stagedId ? "staged" : (await f.poll()).errorCode)).toBe("staged");
+    const ended = nextImportCompletion(app);
+    const change = async () => {
+      await Promise.race([stored, ended]);
+      expect(stagedId ? "staged" : (await f.poll()).errorCode).toBe("staged");
       expect(f.usage()).toEqual({ usedBytes: 0, reservedBytes: PDF.length });
       await f.remove();
       await f.join();
       response(await f.grant("viewer"));
-    });
+    };
+    await checkPausedImport(f, f.start("pending.zip", archive), resume, change, undefined, ended);
     expect(app.db.select().from(pages).where(eq(pages.workspaceId, f.workspaceId)).all()).toEqual([]);
     expect(app.db.select().from(surfaceHeads).all()).toEqual([]);
     expect(await store.size(stagedId!)).toBeNull();
