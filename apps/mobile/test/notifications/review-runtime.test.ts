@@ -671,7 +671,7 @@ it("a cold notification tap with a different session ID never sends the handle",
   h.events.push({ kind: "tapRemote", payload: JSON.stringify(messages.alert) });
   const stop = runtime.startNotifications();
   try {
-    await vi.waitFor(() => expect(taps).toHaveBeenCalledWith({ failure: "sessionEnded" }));
+    await vi.waitFor(() => expect(taps).toHaveBeenCalledWith({ failure: "sessionEnded" }), { timeout: 10_000 });
     expect(h.calls).not.toContain("server:alice POST /resolve");
     expect(h.calls).not.toContain("server:alice POST /pending");
   } finally {

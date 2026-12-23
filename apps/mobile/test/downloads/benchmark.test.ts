@@ -24,11 +24,20 @@ it("benchmarks a 200-file Document with at most three active transfers", async (
   });
   let active = 0;
   let peak = 0;
+  let started = 0;
+  let release = () => {};
+  const threeStarted = new Promise<void>((resolve) => (release = resolve));
   const f = await open({
     wire: {
       manifest: async () => files,
       async chunk(_input, asset) {
         peak = Math.max(peak, ++active);
+        started++;
+        // The first three wait for each other, as on a busy machine they do not all start within 2 ms. If fewer than
+        // three ever start, they go on after a while and the peak says so.
+        if (started === 1) setTimeout(release, 10_000);
+        if (started === 3) release();
+        if (started <= 3) await threeStarted;
         await new Promise((resolve) => setTimeout(resolve, 2));
         active--;
         return { bytes: files[Number(asset.id)]!.data, restart: false };
