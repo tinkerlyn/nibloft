@@ -552,6 +552,22 @@ describe("typing out of order at one place, in a paragraph someone deleted: once
     expect(result.typed.get("row-0")).toBe(" see that matter");
   });
 
+  it("typing in order whose last letter was deleted and brought back: a word that stays keeps its letters in typed text", () => {
+    // " on" is in typed text as shown. In the order of the clocks its "n" was written last, and would come out of " no".
+    const { seed, ipad, browser } = scene("Alpha", "Beta");
+    browser.edit((f) => f.delete(1, 1));
+    const updates: Uint8Array[] = [];
+    ipad.doc.on("update", (update: Uint8Array) => updates.push(update));
+    const manager = new Y.UndoManager(ipad.doc.getXmlFragment(DOCUMENT_FIELD), { trackedOrigins: new Set([null]), captureTimeout: 0 });
+    rowOf(ipad, [[1, 4, " on"], [1, 6, 1]]);
+    manager.undo();
+    manager.destroy();
+    rowOf(ipad, [[0, 5, " no"]]);
+    const result = plan(seed, [{ bytes: Y.mergeUpdates(updates), typed: " on no" }], stateOf(browser.doc));
+    expect(result).toMatchObject({ recovered: " on", unaccounted: [], taken: true });
+    expect(result.typed.get("row-0")).toBe(" no");
+  });
+
   it("a longer text typed in order is not taken apart for the letters of an earlier paragraph's typing out of order", () => {
     // " to one" in "Beta" is not in typed text as shown, " see one go to it" in "Gamma" is. "fly", which an undo wrote
     // again there, keeps the row's typing from being found at once.

@@ -283,6 +283,83 @@ describe("someone else's word, deleted and brought back here, stays out of the r
     });
   }
 
+  /** The iPad killed and opened again, offline: what it wrote before stays in a row of its own. */
+  async function relaunched(s: Started): Promise<Started> {
+    await s.d.settle();
+    s.d.kill();
+    const d = await s.w.launch({ online: () => false });
+    const a = d.open();
+    await d.settle();
+    ends(d);
+    return { w: s.w, d, a };
+  }
+
+  it("deleted and brought back in one go with a letter typed after it", async () => {
+    // The line "cat" joined up and sent, "s" typed after it, " cats" typed and deleted elsewhere: the undo writes "cats" in
+    // one piece, someone else's word and the person's letter.
+    const s = await start([p("Alpha"), p("feed "), p("cat")], (a) => {
+      ok(a.insert(1, 5, "!"));
+      ok(a.remove(1, 5, 6));
+      join(a, 2);
+    });
+    ok(s.a.insert(1, 8, "s"));
+    keys(s.a, 0, 5, " cats");
+    ok(s.a.remove(0, 5, 10));
+    ends(s.d);
+    ok(s.a.remove(1, 5, 9));
+    ok(s.a.undo());
+    ok(s.a.insert(1, 5, "big "));
+    expect(s.a.text()).toEqual(["Alpha", "feed big cats"]);
+    remove(s, 1);
+    expect((await sent(s)).recovered.join("\n")).not.toContain("cat");
+  });
+
+  it("its line joined up before a relaunch, then the word deleted and brought back", async () => {
+    const before = await start([p("Alpha"), p("Meet at "), p("noon")]);
+    join(before.a, 2);
+    const s = await relaunched(before);
+    cut(s.a);
+    ok(s.a.undo());
+    typing(s.a, 1, 8);
+    remove(s, 1, 2);
+    expect(await sent(s)).toEqual({ recovered: [], page: ["Alpha!"], unaccounted: 1 });
+  });
+
+  it("moved into a new line of a quote before a relaunch, then deleted and brought back", async () => {
+    const before = await start([p("Alpha"), node("blockquote", {}, p("Meet noon"))]);
+    ok(before.a.edit({ type: "split", at: { block: before.a.view!.blocks[1]!.ref, offset: 5 } }));
+    const s = await relaunched(before);
+    ok(s.a.remove(2, 0, 4));
+    ok(s.a.undo());
+    typing(s.a, 2, 0);
+    remove(s, 1);
+    expect(await sent(s)).toEqual({ recovered: [], page: ["Alpha!"], unaccounted: 1 });
+  });
+
+  it("moved by Enter and back by Backspace in one row, with typing in between and nothing undone", async () => {
+    const s = await start([p("Alpha"), p("Meet noon")]);
+    ok(s.a.edit({ type: "split", at: { block: s.a.view!.blocks[1]!.ref, offset: 5 } }));
+    keys(s.a, 1, 5, "at ");
+    keys(s.a, 0, 5, " noon");
+    ok(s.a.remove(0, 5, 10));
+    join(s.a, 2);
+    keys(s.a, 1, 8, "about ");
+    expect(s.a.text()).toEqual(["Alpha", "Meet at about noon"]);
+    remove(s, 1);
+    expect((await sent(s)).recovered.join("\n")).not.toContain("noon");
+  });
+
+  it("its line joined to the one before, with typing inside it, when the person typed the same words in a line that stays", async () => {
+    // The tracker gives the source of " at noon" to the one typed in "Alpha": the join's own copy of it has none.
+    const s = await start([p("Alpha"), p("Lunch "), p("with Anna at noon")]);
+    ok(s.a.insert(0, 5, " at noon"));
+    join(s.a, 2);
+    ok(s.a.insert(1, 15, " tomorrow"));
+    expect(s.a.text()).toEqual(["Alpha at noon", "Lunch with Anna tomorrow at noon"]);
+    remove(s, 1, 2);
+    expect(await sent(s)).toEqual({ recovered: [], page: ["Alpha at noon"], unaccounted: 1 });
+  });
+
   it.fails("FAULT: alone in its place, when the person typed the same word elsewhere in the row", async () => {
     // The README, "Finding typing in typed text": "noon" is in typed text in one piece, and the lookup as the page showed it
     // asks for no more. It also takes "noon" from the typed text of the words that stay.

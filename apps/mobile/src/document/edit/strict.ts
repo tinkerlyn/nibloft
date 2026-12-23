@@ -498,10 +498,33 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
         }
       }
     });
-    const again = writtenAgain(doc, structs, (id) => {
+    const others = (id: Y.ID) => {
       const row = rowOf(id);
       return inServer(id) || row === undefined || !rows[row]!.own;
-    });
+    };
+    const again = writtenAgain(doc, structs, others);
+    // Text the tracker copied, and what stands beside such copies in one insertion with no source of its own: Enter and a
+    // join write a line again in one go, so that is a copy too, whose source the tracker gave to equal text typed elsewhere.
+    const copied = new Set<string>();
+    const unpaired = new Set<string>();
+    for (const { id, length } of structs.flat()) {
+      const units = Array.from({ length }, (_, offset) => Y.createID(id.client, id.clock + offset));
+      const sources = units.map((unit) => copiedFrom(unit));
+      if (!sources.some(Boolean)) continue;
+      sources.forEach((source, offset) => (source ? copied.add(key(source)) : unpaired.add(key(units[offset]!))));
+    }
+    // Characters the batch deleted from text it did not type, with no copy the tracker knows: an undo, or Enter and a join in
+    // one row, may have written them again anywhere in it.
+    const removed = new Set<string>();
+    for (const [client, ranges] of check.named.clients) {
+      for (const { clock, len } of ranges) {
+        for (let at = clock; at < clock + len; at++) {
+          const id = Y.createID(client, at);
+          const item = copied.has(key(id)) ? undefined : itemAt(doc, id);
+          if (item?.content instanceof Y.ContentString && (others(id) || again.has(key(id)) || rootOf(id).source)) removed.add(item.content.str[at - item.id.clock]!);
+        }
+      }
+    }
     const byRow = new Map<number, TypedRun[]>();
     for (const run of runs) byRow.set(run.row, [...(byRow.get(run.row) ?? []), run]);
     for (const [row, list] of byRow) {
@@ -510,12 +533,13 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
       for (let at = 0; at < entered.length; at++) tally(times, entered[at]!);
       // A row that shows a character more often than the person typed it wrote some of them again itself (an undo's
       // rewrite, a copy the tracker missed), and nothing tells which: typed text then proves nothing about them.
-      // Text that may be an undo's rewrite must also have been written no more often than typed, or what the person typed
-      // and deleted again would stand in for it.
+      // Text that may be someone else's, written again, must also have been written no more often than typed, or what the
+      // person typed and deleted again would stand in for it.
       const provable = (units: TypedRun["units"]) =>
         units.every(({ root, text }) => {
           const entries = times.get(text) ?? 0;
-          return (shows[row]!.get(text) ?? 0) <= entries && (!again.has(key(root)) || (wrote[row]!.get(text) ?? 0) <= entries);
+          if (unpaired.has(key(root)) || (shows[row]!.get(text) ?? 0) > entries) return false;
+          return !(again.has(key(root)) || removed.has(text)) || (wrote[row]!.get(text) ?? 0) <= entries;
         });
       // Each run as the page showed it first: what this finds, typing out of order elsewhere must not take apart.
       let left = entered;
