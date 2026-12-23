@@ -393,10 +393,14 @@ still there. A mention or a hard break is never looked for, so its copy stays.
 A page can hold any character, U+FFFE and U+FFFF too. In the texts it compares,
 the tracker marks what is matched already, and the gap between two texts, with
 two characters that none of them holds, so no character of a page is taken for
-such a mark. Texts that leave fewer than two characters free are not compared,
-and it goes as without the tracker: a copy about to settle stays, what a peer
-typed into text this device moved is lost, and so is this device's unsent typing
-in text a peer moved (`moves.characters.test.ts`).
+such a mark. An embed, a text node and a node of each name have one of their own
+there too, a usual one unless a text holds it: with fixed ones a character typed
+as text, such as one of an icon font, was taken for a node that moved
+(`moves.standins.test.ts`). Texts that leave too few characters free (fewer than
+two, and one more for each kind of node among them) are not compared, and it
+goes as without the tracker: a copy about to settle stays, what a peer typed
+into text this device moved is lost, and so is this device's unsent typing in
+text a peer moved (`moves.characters.test.ts`).
 
 It marks and counts by the UTF-16 code unit, as Yjs does, so an emoji is two, and
 half of an emoji makes no match (`moves.emoji.test.ts`,
@@ -405,11 +409,9 @@ thresholds as any other, and is lost where any other is: also in some places
 where the code before kept it, only because it miscounted text after an emoji
 (the iPad's editor README, "What remains").
 
-`moves.faults.test.ts` pins the faults that are open. Typed text that equals the
-character a node is compared by (U+E000 for the text node of every line) is taken
-for that node, and a line with a mention or a hard break, joined into the page's
-first one, is lost when a peer moves it into a line that is gone. Both can lose
-text (the iPad's editor README, "Not yet supported").
+`moves.faults.test.ts` pins the fault that is open: a line with a mention or a
+hard break, joined into the page's first one, is lost when a peer moves it into
+a line that is gone (the iPad's editor README, "Not yet supported").
 
 Each repair transaction stays within a journal row (96 KiB, estimated); text
 beyond that goes in the next transaction of the same repair.
