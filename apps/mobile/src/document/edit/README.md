@@ -2736,8 +2736,12 @@ a guess about what another device saw.
     splits a word at a line's end and for a glyph it has no character for
     ([`cpdf_textpage.cpp`](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/core/fpdftext/cpdf_textpage.cpp)),
     and while Chrome's viewer drops it when it copies, another program need not; for U+FFFF no such source was found. A
-    page that holds every character there is, or all but one, leaves none to put there: nothing counts as seen then, so
-    the copies stay, and no move is inferred from such texts. Pinned in the model's `moves.characters.test.ts` as well.
+    page that holds every character there is, or all but one, leaves none to put there. Nothing is matched then, and it
+    goes as without the tracker: a copy about to settle stays, so its text can show twice and none is lost; what another
+    device typed into text the iPad moved is lost, and text both moved shows twice; and the iPad's unsent typing in text
+    another device moved goes with it. With U+FFFF and U+FFFE there whatever the texts hold, the tracker still found
+    such moves, whether one character was free or none, beside the false matches above. It takes the texts of one save
+    that hold 65,535 of the 65,536 code units between them. Pinned in the model's `moves.characters.test.ts` as well.
   - Text moved from elsewhere stands for its own source, not for a similar line the iPad joined. So what the server
     deleted anywhere on the page in that window is looked for too, and the longest stretches come first: moved text
     shares no longer one with a similar line than with its source, also when the browser typed into it. Shorter text is
@@ -3309,7 +3313,11 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   alone. With another paragraph before the first it is not lost. No settle takes part, and `main` does the same. Against
   a server with strict updates the naming plan cannot account for the text: the batch falls back to a plain send, with
   no recovery text. Two browsers lose it the same way. Found while this rule was designed; pinned, not fixed, in
-  `settle.test.ts` and in the web's `documentModelMoves.test.ts`.
+  `settle.test.ts` and in the web's `documentModelMoves.test.ts`. When the browser joins the second paragraph into one
+  that is gone on the server, the second one's text goes as well ([Not yet supported](#not-yet-supported)).
+- **Text with an emoji, and a character that stands for a node.** What the tracker matched already is marked in the
+  wrong place after an emoji, and some characters of the private use area, typed as text, are taken for a node that
+  moved. Both can lose text; to fix before the editor is switched on ([Not yet supported](#not-yet-supported)).
 - **No session open.** A repair larger than a row (`UPDATE_LIMIT`) is not made: the sender stores neither it nor its
   read and sends as before, so what another device typed into the moved part goes, as it did before this change.
 - **Access ending before the read** that would repair: own typing the server dropped inside a paragraph the browser
@@ -3492,8 +3500,9 @@ Two rules hold for all steps:
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Three things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on,
-  the first two found in the second review, the third with the rule for copies the server may show nowhere, none built:
+- Six things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
+  built: the first two found in the second review, the third with the rule for copies the server may show nowhere, the
+  last three in the review of the two characters that no text holds:
   - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before
     the repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the
     browser deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild
@@ -3517,6 +3526,34 @@ Two rules hold for all steps:
     copies were left. It does not need to: it can name such a copy only where the server's state shows its characters,
     by the rule a settle goes by, and move the rest into the recovery text. That text has to come from the document,
     since the iPad copied it and may never have typed it, so no row's typed text holds it.
+  - **Text with an emoji can be lost or show twice.** Where the tracker compares texts, it marks what is matched already
+    (`masked` in `packages/document-model/src/moves.ts`). It goes through the text by the character and looks each one up
+    by its place in UTF-16 code units, and an emoji is one character of two units: after it every mark lies one place too
+    far along. So what is matched counts again, and what is not is passed over. Unsent typing is lost: the page holds
+    "Milk 😀 5", the person types " iPad" after it, and the browser writes "Milk" and "Milk 5 😀" in its place in one
+    save. So is a character of a hidden line: "Call the dentist😀5😀" beside a new "😀 Call the dentist 😀😀 5" keeps no
+    "5". And text shows twice: of a hidden "😀 Milk 😀" beside a new "😀😀 Milk 5" and a "Milk" moved, a "😀" stays. It
+    takes an emoji in text that is matched in part and compared again. In 20,219 made-up everyday scenes with an emoji,
+    measured in the review, 34 end differently when the marks go by the code unit: 9 keep text that is lost now, 14 no
+    longer show it twice, and 11 put it elsewhere. Pinned in the model's `moves.faults.test.ts`, "the text holds an
+    emoji".
+  - **A typed character that stands for a node is lost.** The tracker compares one character per unit, and what is no
+    text has one as well (`keysOf`): U+E000 the text node that every line has, U+E100 and up the other nodes by name (a
+    hard break, a mention), U+FFFC an embed. The same character typed as text is taken for such a node, moved. The iPad
+    deletes a plain line and types U+E000 in one step, unsent, and the browser deletes that line too: the character is
+    gone. It takes no embed. A U+FFFC that the browser writes alone also counts as an embed that moved, so unsent typing
+    follows it. One character is lost, never a line. Icon fonts use U+E000 and up; the iPad refuses U+FFFC as input.
+    Pinned in `moves.faults.test.ts`, "a typed character is the one that stands for a node".
+  - **A line with a mention, joined into the page's first line, is lost when the browser moves it into a line that is
+    gone.** The iPad deletes a line, which is sent, and joins "Meet @Anna" below it into "Alpha", the page's first line,
+    unsent. The browser, which has read neither, presses Backspace at the start of "Meet @Anna", so its text goes into the
+    deleted line. Both lines are gone on every device. That "Alpha" goes is the join around a hard break above ([What
+    remains](#what-remains)): the iPad keeps the second paragraph and writes "Alpha" into it. The second line is lost for
+    another reason: the browser's copy was collected on arrival, and the iPad has no copy of its own to leave, as the
+    paragraph the browser deleted is the one it kept. With another paragraph before "Alpha" the iPad keeps the first one
+    and copies the second, and nothing is lost. Without the iPad's join the second line goes too, as between two
+    browsers. Reproduced with the web's binding, for a mention and for a hard break. Pinned in `moves.faults.test.ts`,
+    "the browser moves a line with a mention into one that is gone already ...".
 - Text cut in one save and pasted in a later one into a paragraph gone on the server, while the iPad moved it ([What
   remains](#what-remains)): lost, as on `main`, and nothing the iPad reads tells it. A later improvement, not designed
   further: the server, which decodes every update it takes, notes the text another device wrote into something already

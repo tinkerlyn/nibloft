@@ -113,7 +113,9 @@ describe.each([
   });
 });
 
-// A page can hold every UTF-16 code unit there is. Nothing is left then that could stand for what is no text.
+// A page can hold every UTF-16 code unit there is. Nothing is left then that could stand for what is no text, and it goes
+// as without the tracker: what someone typed into moved text is lost, and text that two devices moved shows twice. For a
+// copy that is about to settle it is safe: it stays (moves.settle.test.ts, "every UTF-16 code unit").
 describe.each<[string, number[], boolean]>([
   ["none: nothing is matched", [], false],
   ["one, U+0000: the two sides would match in it, so nothing is", [0], false],
@@ -136,5 +138,37 @@ describe.each<[string, number[], boolean]>([
     within(20_000, () => expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true }));
     expect(names(shown(device.doc).map((text) => text.replace("Alpha", "")))).toEqual(["every one"]);
     expect(!!device.tracker.copiedFrom(Y.createID(device.doc.clientID, 0))).toBe(found);
+  }, 60_000);
+
+  /** The iPad joined it into "Alpha", unsent; the browser, which has not read that, does something with the line it is in. */
+  function joinedMeanwhile(browser: (web: Y.Doc) => void) {
+    const seed = new Y.Doc();
+    seed.clientID = 1;
+    seed.getXmlFragment(field).insert(0, ["Alpha", every, "Omega"].map(paragraph));
+    const origin = Y.encodeStateAsUpdate(seed);
+    const [server, web] = [replica(origin), replica(origin)];
+    web.clientID = 20;
+    const device = ipad(origin);
+    pull(device, server);
+    expect(apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) })).toMatchObject({ ok: true });
+    web.transact(() => browser(web));
+    send(web, server);
+    within(20_000, () => pull(device, server));
+    send(device.doc, server);
+    expect(shown(server)).toEqual(shown(device.doc));
+    return shown(server).map((text) => text.replaceAll(every, "[every one]"));
+  }
+
+  test(`the iPad joins it into another while the browser types at its end: what the browser typed is ${found ? "kept" : "lost"}`, () => {
+    const left = joinedMeanwhile((web) => textAt(web, 1).insert(every.length, " web"));
+    expect(left).toEqual([`Alpha[every one]${found ? " web" : ""}`, "Omega"]);
+  }, 60_000);
+
+  test(`the iPad and the browser both join it into the one above: it shows ${found ? "once" : "twice"}`, () => {
+    const left = joinedMeanwhile((web) => {
+      textAt(web, 0).insert(5, every);
+      web.getXmlFragment(field).delete(1, 1);
+    });
+    expect(left).toEqual([`Alpha[every one]${found ? "" : "[every one]"}`, "Omega"]);
   }, 60_000);
 });
