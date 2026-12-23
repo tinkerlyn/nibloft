@@ -55,6 +55,13 @@ const MAX_UNITS = 200_000;
 const MAX_WORK = 4_000_000;
 /** Own transactions: the largest pair of stretches (units times units) compared for units shared with a few between. */
 const MAX_NEAR = 250_000;
+/**
+ * A copy about to settle: the fewest characters of a stretch of text the server shows that count as its text seen there
+ * (`seenUnits`). By accident a stretch of 8 occurs in 0.6 % of cases in 200 new characters of prose, one of 4 in 7 %.
+ */
+const MIN_SEEN = 8;
+/** The stretches looked for first, in text that repeats short ones (indented code, a table). */
+const LONG_SEEN = 64;
 const MAX_CHAIN = 32;
 const MAX_MOVES = 2_000;
 /**
@@ -426,6 +433,23 @@ function findWhole(needles: readonly Run[], hay: readonly Run[], work: Work, acc
   }
 }
 
+/** The match, once its units are marked as taken. */
+function taken(match: Match): Match {
+  const { from, at, to, into, len } = match;
+  for (let k = 0; k < len; k++) {
+    from.used[at + k] = 1;
+    to.used[into + k] = 1;
+    const origin = to.origin?.[into + k];
+    if (origin) {
+      origin[0].used[origin[1]] = 1;
+      origin[0].taken++;
+    }
+  }
+  from.taken += len;
+  to.taken += len;
+  return match;
+}
+
 /**
  * Matches deleted runs to inserted runs. A pair is considered only when the deleted run lies in a node the transaction
  * deleted or the inserted run in a node it created: text replaced within one live text node is never a move.
@@ -439,6 +463,7 @@ function findWhole(needles: readonly Run[], hay: readonly Run[], work: Work, acc
  * in clock order (`clockRuns`); each match is extended over text deleted here already (`already`) where the copy
  * holds the same text beside it, and the text own moves deleted already (`moved`) is matched against inserted runs a
  * match lies in. Matches of `evidence` units only count toward coverage (`realStretches` drops them). Matching stops once `MAX_WORK` is spent and keeps what it found.
+ * `found` are matches made before, whose units are taken.
  */
 function matchRuns(
   deleted: readonly Run[],
@@ -446,24 +471,12 @@ function matchRuns(
   strict: boolean,
   moved: readonly Run[] = [],
   already?: Map<Y.Item, Uint8Array>,
+  found: readonly Match[] = [],
 ): Match[] {
   const work = new Work();
-  const matches: Match[] = [];
+  const matches: Match[] = [...found];
   const eligible = (from: Run, to: Run) => from.tagged || to.tagged;
-  const take = (from: Run, at: number, to: Run, into: number, len: number) => {
-    for (let k = 0; k < len; k++) {
-      from.used[at + k] = 1;
-      to.used[into + k] = 1;
-      const origin = to.origin?.[into + k];
-      if (origin) {
-        origin[0].used[origin[1]] = 1;
-        origin[0].taken++;
-      }
-    }
-    from.taken += len;
-    to.taken += len;
-    matches.push({ from, at, to, into, len });
-  };
+  const take = (from: Run, at: number, to: Run, into: number, len: number) => void matches.push(taken({ from, at, to, into, len }));
   const byKey = new Map<string, Run[]>();
   for (const run of inserted) {
     let list = byKey.get(run.key);
@@ -610,6 +623,133 @@ function covering(matches: readonly Match[]): Match[] {
     });
   }
   return kept;
+}
+
+type Shared = { a: number; b: number; len: number };
+
+/** The hash of each stretch of `size` characters of a text, by where it starts, for `sharedStretches`. */
+function stretchHashes(text: string, size: number): Int32Array {
+  const hashes = new Int32Array(Math.max(0, text.length - size + 1));
+  let top = 1;
+  for (let k = 1; k < size; k++) top = Math.imul(top, 0x01000193);
+  let hash = 0;
+  for (let k = 0; k < text.length; k++) {
+    if (k >= size) hash = (hash - Math.imul(text.charCodeAt(k - size), top)) | 0;
+    hash = (Math.imul(hash, 0x01000193) + text.charCodeAt(k)) | 0;
+    if (k >= size - 1) hashes[k - size + 1] = hash;
+  }
+  return hashes;
+}
+
+/**
+ * The stretches of at least `least` characters two texts share, each as long as it goes, found through an index of the
+ * second one's: the time grows with the texts, not with their product, unless a stretch repeats in both. Stops when the
+ * work is spent (a character of a stretch found costs one), with what it found.
+ */
+function sharedStretches(a: string, b: string, least: number, work: Work): Shared[] {
+  const found: Shared[] = [];
+  if (a.length < least || b.length < least) return found;
+  const [of, wanted] = [stretchHashes(b, least), stretchHashes(a, least)];
+  const mask = 2 ** Math.min(20, 32 - Math.clz32(of.length)) - 1;
+  // Each bucket lists where its stretches start in `b`, in order: the first one, then from each one the next.
+  const first = new Int32Array(mask + 1).fill(-1);
+  const next = new Int32Array(of.length);
+  for (let at = of.length - 1; at >= 0; at--) {
+    next[at] = first[of[at]! & mask]!;
+    first[of[at]! & mask] = at;
+  }
+  for (let at = 0; at < wanted.length; at++) {
+    for (let into = first[wanted[at]! & mask]!; into >= 0; into = next[into]!) {
+      // Part of one that started before it, whose length is spent already.
+      if (at > 0 && into > 0 && a[at - 1] === b[into - 1]) continue;
+      let len = 0;
+      while (at + len < a.length && a[at + len] === b[into + len]) len++;
+      if (!work.spend(len)) return found;
+      if (len >= least) found.push({ a: at, b: into, len });
+    }
+  }
+  return found;
+}
+
+/**
+ * The characters of deleted runs that the server shows elsewhere, in `shown`: in a stretch of at least `MIN_SEEN`
+ * characters the two share, the longest first and, of equal ones, that of the earlier deleted run; else in a match by
+ * the standard for another replica's moves (`matchRuns`) that takes the deleted run whole, where such matches cover
+ * more than half of the shown run, or that lies beside such a stretch of the same two. Short stretches alone stand for
+ * nothing: "Buy eggs and butter" is not "Buy milk and bread" moved. Each shown character stands for one deleted
+ * character, so a phrase that repeats in a paragraph of which one half is shown does not stand for its twin in the
+ * other half; and text moved from elsewhere stands for its own source, not for a similar one, also when it was typed
+ * into: no other shares a longer stretch of what moved. Only characters are looked for, as `shown` holds nothing else:
+ * an embed or a node is never seen. What is left when the work is spent counts as not seen. `others`, which `deleted`
+ * holds as well, is what was deleted elsewhere: no copy of it is in question.
+ */
+function seenUnits(deleted: readonly Run[], others: readonly Run[], shown: readonly Run[]): Set<Unit> {
+  const matches: Match[] = [];
+  // Once the search has spent its work, what it found still counts.
+  const work = new Work();
+  // The runs one after the other: a character between two runs and a unit taken match nothing.
+  type Place = { run: Run; at: number };
+  const line = (runs: readonly Run[]) => runs.flatMap((run): (Place | undefined)[] => [...run.units.map((_, at) => ({ run, at })), undefined]);
+  const [ours, theirs] = [line(deleted), line(shown)];
+  // What stands there in the texts compared: two characters that neither side holds, as text can hold any, U+FFFE too.
+  const held = [...deleted, ...shown].map((run) => run.key).join("");
+  const unused: string[] = [];
+  for (let code = 0xffff; code >= 0 && unused.length < 2; code--) if (!held.includes(String.fromCharCode(code))) unused.push(String.fromCharCode(code));
+  if (unused.length < 2) return new Set();
+  const text = (places: readonly (Place | undefined)[], none: string) =>
+    places.map((place) => (place && !place.run.used[place.at] ? place.run.key[place.at]! : none)).join("");
+  for (const least of [LONG_SEEN, MIN_SEEN]) {
+    const byLength: Shared[][] = [];
+    const add = (stretch: Shared) => (byLength[stretch.len] ??= []).push(stretch);
+    for (const stretch of sharedStretches(text(ours, unused[0]!), text(theirs, unused[1]!), least, work)) add(stretch);
+    for (let len = byLength.length - 1; len >= least; len--) {
+      for (const { a, b } of byLength[len] ?? []) {
+        const [from, to] = [ours[a]!, theirs[b]!];
+        // What was taken before is as long or longer: of this stretch an end may be gone, or both, never the middle.
+        const gone = (k: number) => from.run.used[from.at + k] || to.run.used[to.at + k];
+        let [start, end] = [0, len];
+        while (start < end && gone(start)) start++;
+        while (start < end && gone(end - 1)) end--;
+        if (end - start === len) matches.push(taken({ from: from.run, at: from.at, to: to.run, into: to.at, len }));
+        // The rest has its turn among those of its length, if that is long enough.
+        else add({ a: a + start, b: b + start, len: end - start });
+      }
+    }
+  }
+  // Then short text, by the standard for moves, what was deleted elsewhere first: typed into, such text is found whole no
+  // more, while a short source may be, inside it. What does not count as its move is free again.
+  const moved = new Set([...matches, ...matchRuns(others, shown, true, [], undefined, matches)]);
+  for (const run of [...deleted, ...shown]) {
+    run.used.fill(0);
+    run.taken = 0;
+  }
+  const known = [...moved].map(taken);
+  // Of a source: a run found whole, or what lies beside a long stretch of the same two.
+  const long = new Map<Run, Set<Run>>();
+  for (const { from, to } of matches) long.set(from, (long.get(from) ?? new Set()).add(to));
+  const found = new Set([...known, ...matchRuns(deleted, shown, true, [], undefined, known)]);
+  // A source found whole is most of the text it lies in, along with what else was moved there: not a word of a new line,
+  // which an item of its own holds where it was typed later or is bold.
+  const place = ({ to, into }: Match) => to.origin?.[into]?.[0] ?? to;
+  const share = new Map<Run, number>();
+  for (const match of found) share.set(place(match), (share.get(place(match)) ?? 0) + match.len);
+  const counts = (match: Match) =>
+    match.len === match.from.units.length ? 2 * share.get(place(match))! > place(match).units.length : !!long.get(match.from)?.has(place(match));
+  const seen = new Set<Unit>();
+  for (const { from, at, len } of [...matches, ...[...found].filter(counts)])
+    for (let k = 0; k < len; k++) seen.add(from.units[at + k]!);
+  return wholeCharacters(deleted, seen);
+}
+
+/** Without the halves of surrogate pairs whose other half was not seen: deleting one alone breaks the character. */
+function wholeCharacters(runs: readonly Run[], seen: Set<Unit>): Set<Unit> {
+  for (const { units, key } of runs)
+    for (let k = 1; k < units.length; k++) {
+      if (!isHighSurrogate(key.charCodeAt(k - 1)) || seen.has(units[k - 1]!) === seen.has(units[k]!)) continue;
+      seen.delete(units[k - 1]!);
+      seen.delete(units[k]!);
+    }
+  return seen;
 }
 
 type Segment = { run: Run; start: number; end: number };
@@ -889,8 +1029,11 @@ export class MoveTracker {
    * server did not hold): what was typed into them went with them, unless a copy covering most of them carries it.
    */
   private readonly deletedWithText = new IdSet();
-  /** What the server had deleted at the last read or build (`serverHolds`). */
+  /** What the server had deleted at the last read or build (`serverHolds`), and the state vector it held then. */
   private serverDeletes?: DeleteSet;
+  private serverVector?: Map<number, number>;
+  /** The first state vector known: of the body this replica opened on. */
+  private openedVector?: Map<number, number>;
   /** Own units an undo or redo wrote again, to the unit each wrote again (Yjs notes only the other way, `redone`). */
   private readonly rewrittenFrom = new MappingIndex();
   /** Own element nodes another replica's deletion took, by item ID: which items they held then, for their copy. */
@@ -907,12 +1050,19 @@ export class MoveTracker {
    * deletion reaches the server; or other text. Not knowing, the copy stays, as without the tracker.
    */
   private readonly keptCopies = new IdSet();
+  /**
+   * Own copies a settle left because another replica's units arrived collected and the copy's text was not seen: the
+   * other copy may be among them, where the server shows it to nobody (`keepUnseen`).
+   */
+  private readonly unseenCopies = new IdSet();
   private changes = 0;
   private readonly listener = (transaction: Y.Transaction) => this.observe(transaction);
 
   constructor(doc: Y.Doc, { own = [] }: MoveTrackerOptions = {}) {
     for (const client of own) this.own.add(client);
     this.attach(doc);
+    const clients = [...doc.store.clients.keys()];
+    if (clients.length) this.openedVector = new Map(clients.map((client) => [client, Y.getState(doc.store, client)]));
   }
 
   /** Follows a document that replaced the tracked one with the same items (a rebuilt editing document). */
@@ -971,11 +1121,15 @@ export class MoveTracker {
 
   /**
    * Notes what the server holds (`stateVector`, a read's): before a build's or a read's server state is applied, and
-   * by `repair`. Own units below it are held: delete wins for them. With `deleteSet`, what it had deleted then.
+   * by `repair`. Own units below it are held: delete wins for them. With `deleteSet`, what it had deleted then: after a
+   * build, while a read's goes to `repair`, which looks at what changed since the last one.
    */
   serverHolds(stateVector: Map<number, number>, deleteSet?: DeleteSet) {
     for (const [client, clock] of stateVector) if (clock > (this.held.get(client) ?? 0)) this.held.set(client, clock);
-    if (deleteSet) this.serverDeletes = deleteSet;
+    if (!deleteSet) return;
+    this.serverDeletes = deleteSet;
+    this.serverVector = stateVector;
+    this.openedVector ??= stateVector;
   }
 
   /**
@@ -1048,6 +1202,23 @@ export class MoveTracker {
       this.sources = { moves, length: moves.length, first: moves[0], last: moves[moves.length - 1], map };
     }
     return this.sources!.map.get(keyOf(copy.client, copy.clock));
+  }
+
+  /**
+   * Whether the unit is an own copy a settle left, for good, as its text may be shown nowhere else (`unseenCopies`),
+   * and its text is still there: the copy itself, or where a later own move took it. That later copy is not listed:
+   * `copiedFrom` leads back to the one left. Read only.
+   */
+  leftUnseen(copy: Y.ID): boolean {
+    if (!this.unseenCopies.has(copy)) return false;
+    const chain = [copy];
+    for (let step = 0; chain.length && step < MAX_CHAIN; step++) {
+      const current = chain.shift()!;
+      if (itemAt(this.doc, current)?.item.deleted === false) return true;
+      // A later copy that was left too is listed itself.
+      chain.push(...this.copiesOf(current).filter((id) => !this.unseenCopies.has(id)));
+    }
+    return false;
   }
 
   /** `copiedFrom`'s lookup, rebuilt once the own moves changed. */
@@ -1584,8 +1755,11 @@ export class MoveTracker {
    * journal row (`MAX_REPAIR_BYTES`). Returns whether it wrote anything.
    */
   repair(server: Y.Snapshot): boolean {
+    const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
     this.serverHolds(server.sv, server.ds);
-    const settled = this.settledCopies(server);
+    const copies = this.settledCopies(server);
+    this.keepUnseen(copies, server, deletes, vector);
+    const settled = copies.flatMap(({ copy }) => (this.unseenCopies.has(copy) ? [] : [copy]));
     let settles = this.planSettles(settled);
     // A copy whose text the server may show only hidden here settles once a rescue shows that text (`keptCopies`).
     const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server) : new Map<string, Y.ID[]>();
@@ -1629,6 +1803,92 @@ export class MoveTracker {
         }, DOCUMENT_REPAIR_ORIGIN);
     }
     return wrote;
+  }
+
+  /**
+   * Keeps, for good, the copies about to settle whose text may be shown nowhere else (`unseenCopies`). The server's
+   * deletion of a source says that another replica moved the text or deleted it, not that its copy shows: written into
+   * a node already gone on the server, that copy is collected at once, and a read says of it only that so many units of
+   * that replica are gone. So once a unit of another replica arrived collected since the state the server was last known
+   * to hold (`deletes`, `vector`; for a source deleted there already, since this replica opened), a copy settles only
+   * where its source's character is seen in the text that arrived since and the server shows (`seenUnits`). With nothing
+   * collected nothing is hidden, and nothing is compared.
+   */
+  private keepUnseen(copies: readonly SettledCopy[], server: Y.Snapshot, deletes: DeleteSet | undefined, vector: Map<number, number> | undefined) {
+    for (const recent of [true, false]) {
+      const group = copies.filter(({ source }) => recent === !(deletes && Y.isDeleted(deletes, source)));
+      if (!group.length) continue;
+      const { collected, pieces } = this.arrivedSince(recent ? vector : this.openedVector);
+      if (!collected) continue;
+      const seen = this.seenSources(group, server, recent ? deletes : undefined, pieces);
+      for (const { copy, source } of group) if (!seen.has(source)) this.unseenCopies.add(copy.client, copy.clock, 1);
+    }
+  }
+
+  /**
+   * What other replicas wrote past a state vector: the items, and whether any unit arrived collected. One of a client
+   * counted as own counts too: a row that gave back what the server lost holds another replica's units (`own`).
+   */
+  private arrivedSince(vector: Map<number, number> | undefined): { collected: boolean; pieces: Piece[] } {
+    const pieces: Piece[] = [];
+    let collected = false;
+    for (const [client, list] of this.doc.store.clients) {
+      const structs = list as (Y.Item | Y.GC)[];
+      const start = vector?.get(client) ?? 0;
+      if (start >= Y.getState(this.doc.store, client)) continue;
+      for (let index = Y.findIndexSS(structs as never, start); index < structs.length; index++) {
+        const struct = structs[index]!;
+        if (!(struct instanceof Y.Item)) collected = true;
+        else if (!this.own.has(client)) pieces.push({ item: struct, from: Math.max(0, start - struct.id.clock), to: struct.length });
+      }
+    }
+    return { collected, pieces };
+  }
+
+  /** The sources of some copies whose character is seen in the text of `pieces` that the server shows (`seenUnits`). */
+  private seenSources(copies: readonly SettledCopy[], server: Y.Snapshot, deletes: DeleteSet | undefined, pieces: readonly Piece[]): IdSet {
+    const sources = new IdSet();
+    const parents = new Set<Y.AbstractType<unknown>>();
+    for (const { source } of copies) {
+      const parent = itemAt(this.doc, source)?.item.parent;
+      if (parent instanceof Y.AbstractType) parents.add(parent);
+    }
+    // What the server deleted along with the sources, which reads as they did.
+    const deleted: Unit[] = [];
+    for (const parent of parents)
+      for (let item = parent._start; item && deleted.length <= MAX_UNITS; item = item.right) {
+        if (!item.countable) continue;
+        for (let offset = 0; offset < item.length; offset++) {
+          const id = Y.createID(item.id.client, item.id.clock + offset);
+          if (Y.isDeleted(server.ds, id) && !(deletes && Y.isDeleted(deletes, id))) deleted.push({ item, offset });
+        }
+      }
+    // What the server deleted elsewhere in the same window: text of it shown again stands for it, not for a source.
+    const others: Unit[] = [];
+    for (const [client, ranges] of rangesOf(server.ds))
+      for (const { item, from, to } of itemsIn(this.doc, client, ranges)) {
+        if (!(item.content instanceof Y.ContentString) || !(item.parent instanceof Y.AbstractType) || parents.has(item.parent)) continue;
+        for (let offset = from; offset < to && others.length <= MAX_UNITS; offset++) {
+          const id = Y.createID(client, item.id.clock + offset);
+          if (!(deletes && Y.isDeleted(deletes, id))) others.push({ item, offset });
+        }
+      }
+    const shown: Unit[] = [];
+    for (const { item, from, to } of pieces) {
+      if (!(item.content instanceof Y.ContentString)) continue;
+      for (let offset = from; offset < to; offset++) if (visibleIn(server, Y.createID(item.id.client, item.id.clock + offset))) shown.push({ item, offset });
+    }
+    if (deleted.length + others.length + shown.length > MAX_UNITS) return sources;
+    const arrived = new Set(pieces.map(({ item }) => item));
+    const gone = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => Y.isDeleted(server.ds, holder.id));
+    const elsewhere = runsOf(others, gone);
+    const seen = seenUnits(
+      [...elsewhere, ...runsOf(deleted, gone)],
+      elsewhere,
+      runsOf(shown, (parent) => under(parent, (holder) => arrived.has(holder))),
+    );
+    for (const { item, offset } of seen) sources.add(item.id.client, item.id.clock + offset, 1);
+    return sources;
   }
 
   /**
@@ -1820,10 +2080,10 @@ export class MoveTracker {
   /**
    * Own copies whose source the server has deleted, by another replica's move or a deletion, while the move has not
    * reached it, with the copies later own moves made of them (Enter in a joined paragraph, undoing a join) and what an
-   * own redo wrote again of them; not the copies a settle left (`keptCopies`), nor those made of them.
+   * own redo wrote again of them; not the copies a settle left (`keptCopies`, `unseenCopies`), nor those made of them.
    */
-  private settledCopies(server: Y.Snapshot): Y.ID[] {
-    const ids: Y.ID[] = [];
+  private settledCopies(server: Y.Snapshot): SettledCopy[] {
+    const copies: SettledCopy[] = [];
     for (const move of this.moves) {
       if (move.end <= (server.sv.get(move.client) ?? 0)) continue;
       for (const { source, copy, settles, cause } of move.pairs) {
@@ -1833,17 +2093,21 @@ export class MoveTracker {
         const chain: Y.ID[] = [copy];
         for (let step = 0; chain.length && step < MAX_CHAIN; step++) {
           const current = chain.shift()!;
-          if (this.keptCopies.has(current)) continue;
-          ids.push(current);
-          const next = this.ownIndex.get(current.client, current.clock);
-          if (next) chain.push(next);
-          // A copy an own undo deleted and its redo wrote again (Yjs notes it, `redone`) is the same copy.
-          const unit = itemAt(this.doc, current);
-          if (unit?.item.deleted && unit.item.redone) chain.push(Y.createID(unit.item.redone.client, unit.item.redone.clock + unit.offset));
+          if (this.keptCopies.has(current) || this.unseenCopies.has(current)) continue;
+          copies.push({ copy: current, source });
+          chain.push(...this.copiesOf(current));
         }
       }
     }
-    return ids;
+    return copies;
+  }
+
+  /** The copies made of a unit: a later own move's, and what an own redo wrote again of one an undo deleted (`redone`). */
+  private copiesOf(id: Y.ID): Y.ID[] {
+    const moved = this.ownIndex.get(id.client, id.clock);
+    const unit = itemAt(this.doc, id);
+    const redone = unit?.item.deleted ? unit.item.redone : null;
+    return [...(moved ? [moved] : []), ...(redone ? [Y.createID(redone.client, redone.clock + unit!.offset)] : [])];
   }
 
   /** The settled copies still shown, text only: a copied node can hold what the person typed into it since. */
@@ -1927,6 +2191,8 @@ export class MoveTracker {
 }
 
 type Piece = { item: Y.Item; from: number; to: number };
+/** An own copy whose source the server deleted: the copy of that source, or of a copy of it. */
+type SettledCopy = { copy: Y.ID; source: Y.ID };
 /** A unit whose copy the rescue goes beside, or a removed paragraph or text node it makes again (`node`). */
 type Anchor = { id: Y.ID; after: boolean; node?: Y.Item };
 type RescuedPiece = {
@@ -2090,7 +2356,10 @@ function cloneVisible(
   return undefined;
 }
 
-/** Deletes the given live text units, grouped by parent, from the end. */
+/**
+ * Deletes the given live text units, grouped by parent, from the end. Neighbours go in one call: each call has Yjs walk
+ * what is deleted beside it for formatting, so a long paragraph deleted by the character takes seconds.
+ */
 function deleteUnits(doc: Y.Doc, ids: readonly Y.ID[]): boolean {
   const byParent = new Map<Y.AbstractType<unknown>, Unit[]>();
   for (const id of ids) {
@@ -2110,8 +2379,11 @@ function deleteUnits(doc: Y.Doc, ids: readonly Y.ID[]): boolean {
       if (!item.deleted && item.countable) index += item.length;
     }
     const positions = [...new Set(list.map(({ item, offset }) => indexes.get(item)! + offset))].sort((a, b) => b - a);
-    for (const position of positions) {
-      (parent as Y.XmlText).delete(position, 1);
+    for (let k = 0; k < positions.length;) {
+      const end = positions[k]!;
+      let start = end;
+      while (positions[++k] === start - 1) start--;
+      (parent as Y.XmlText).delete(start, end - start + 1);
       wrote = true;
     }
   }

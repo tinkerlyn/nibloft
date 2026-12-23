@@ -183,3 +183,107 @@ describe("typing on the iPad into a text node the browser merges away", () => {
     });
   }
 });
+
+describe("the paragraph the browser joins text into is gone on the server: the browser's copy arrives collected", () => {
+  /** "Alpha", "ab", the source, "Omega". The iPad joins the source into the paragraph before it; so does the browser, or it deletes it. */
+  function scene(source: PMNode, removed: boolean) {
+    const origin = serialized(docOf(p("Alpha"), p("ab"), source, p("Omega")), 1);
+    const server = clone(origin, 2);
+    const webDoc = clone(origin, 3);
+    const view = webPeer(webDoc);
+    const ipad = ipadOf(origin);
+    read(ipad, server);
+    const ref = (index: number) => ipad.model.project().blocks[index]!.ref;
+    if (removed) {
+      expect(apply(ipad.model, { type: "deleteBlock", block: ref(1) })).toMatchObject({ ok: true });
+      send(ipad.doc, server);
+      read(ipad, server);
+    }
+    const at = removed ? 1 : 2;
+    expect(apply(ipad.model, { type: "joinBlocks", block: ref(at - 1), next: ref(at) })).toMatchObject({ ok: true });
+    const start = endOf(view.state, 1) + 1;
+    return {
+      server,
+      view,
+      ipad,
+      join: () => view.dispatch(view.state.tr.join(start)),
+      remove: () => view.dispatch(view.state.tr.delete(start, start + view.state.doc.child(2).nodeSize)),
+      /** Typed into the last paragraph and that paragraph deleted, unread: the server collects the typing. */
+      collect: () => {
+        view.dispatch(view.state.tr.insertText(" tmp", endOf(view.state, 3)));
+        view.dispatch(view.state.tr.delete(endOf(view.state, 2) + 1, view.state.doc.content.size));
+      },
+      finish: () => {
+        send(webDoc, server);
+        const shown = textOf(server);
+        read(ipad, server);
+        send(ipad.doc, server);
+        send(server, webDoc);
+        const end = agree(view, server, ipad);
+        view.destroy();
+        return { shown, end };
+      },
+    };
+  }
+  const bold = schema.node("paragraph", null, [schema.text("Beta "), schema.text("bold", [schema.marks.bold!.create()]), schema.text(" line")]);
+
+  for (const [name, source, text] of [
+    ["three letters", p("XYZ"), "XYZ"],
+    ["a sentence with a bold word", bold, "Beta bold line"],
+  ] as const) {
+    test(`${name}: the iPad had removed that paragraph, the server shows the text nowhere, and the iPad's copy stays`, () => {
+      const { join, finish } = scene(source, true);
+      join();
+      expect(finish()).toEqual({ shown: ["Alpha", "Omega"], end: [`Alpha${text}`, "Omega"] });
+    });
+
+    test(`${name}: joined into a paragraph that is there, while other text of the browser arrives collected: once, in the browser's`, () => {
+      const { join, collect, finish } = scene(source, false);
+      collect();
+      join();
+      expect(finish()).toEqual({ shown: ["Alpha", `ab${text}`], end: ["Alpha", `ab${text}`] });
+    });
+
+    test(`${name}: the browser deletes the paragraph and nothing arrives collected: delete wins`, () => {
+      const { remove, finish } = scene(source, false);
+      remove();
+      expect(finish()).toEqual({ shown: ["Alpha", "ab", "Omega"], end: ["Alpha", "ab", "Omega"] });
+    });
+  }
+});
+
+// Known and not fixed (the editor README, "What remains"): no settle takes part in it. Joining paragraphs around a hard
+// break, y-tiptap keeps the second one and writes the first one's text into it; so does the iPad, as the web does.
+describe("a join into the page's first paragraph of one with a hard break, which another editor removes before it reads the join", () => {
+  const source = schema.node("paragraph", null, [schema.text("Beta line"), schema.node("hardBreak"), schema.text("second line")]);
+
+  for (const joiner of ["another browser", "the iPad"] as const) {
+    test(`joined by ${joiner}: the first paragraph's text, which nobody deleted, goes too`, () => {
+      const origin = serialized(docOf(p("Alpha"), source, p("Omega")), 1);
+      const server = clone(origin, 2);
+      const removingDoc = clone(origin, 3);
+      const removing = webPeer(removingDoc);
+      const joined = joiner === "the iPad" ? ipadOf(origin) : undefined;
+      const joiningDoc = joined?.doc ?? clone(origin, 4);
+      const joining = joined ? undefined : webPeer(joiningDoc);
+      const between = endOf(removing.state, 0) + 1;
+      if (joined) {
+        read(joined, server);
+        const [first, second] = joined.model.project().blocks;
+        expect(apply(joined.model, { type: "joinBlocks", block: first!.ref, next: second!.ref })).toMatchObject({ ok: true });
+      } else joining!.dispatch(joining!.state.tr.join(between));
+      expect(textOf(joiningDoc)).toEqual(["AlphaBeta linesecond line", "Omega"]);
+      removing.dispatch(removing.state.tr.delete(between, between + removing.state.doc.child(1).nodeSize));
+      expect(textOf(removingDoc)).toEqual(["Alpha", "Omega"]);
+      send(removingDoc, server);
+      if (joined) read(joined, server);
+      else send(server, joiningDoc);
+      send(joiningDoc, server);
+      send(server, removingDoc);
+      // Wanted: ["Alpha", "Omega"].
+      expect([server, joiningDoc, removingDoc].map(textOf)).toEqual([["Omega"], ["Omega"], ["Omega"]]);
+      joining?.destroy();
+      removing.destroy();
+    });
+  }
+});
