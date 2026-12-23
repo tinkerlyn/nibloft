@@ -2313,15 +2313,18 @@ export class MoveTracker {
    * vector, so an own move the server took without this replica hearing back looks like another replica's deletion, and
    * the only copy of the text would go, for everyone. With `null` nothing goes; the next read decides it, and it needs
    * the text of other replicas that no line shows here (`candidates`): without it, it takes the copy that is left.
+   *
+   * `settle: false` keeps this replica's copies of text the server deleted meanwhile: for a caller that could not send
+   * such a copy back should the server lose what replaced it.
    */
-  repair(server: Y.Snapshot, moment: Y.Snapshot | null = server): boolean {
+  repair(server: Y.Snapshot, moment: Y.Snapshot | null = server, { settle = true }: { settle?: boolean } = {}): boolean {
     const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
     this.serverHolds(server.sv, server.ds);
     this.collected.clear();
     const copies = moment ? this.settledCopies(server, moment) : [];
-    this.keepUnseen(copies, server, deletes, vector);
+    if (settle) this.keepUnseen(copies, server, deletes, vector);
     const settled = copies.flatMap(({ copy }) => (this.unseenCopies.has(copy) ? [] : [copy]));
-    let settles = this.planSettles(settled);
+    let settles = settle ? this.planSettles(settled) : [];
     // A copy whose text the server may show only hidden here settles once a rescue shows that text (`keptCopies`).
     const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server, copies) : new Map<string, Y.ID[]>();
     const unsure = hidden.size ? settles.filter((copy) => hidden.has(keyOf(copy.client, copy.clock))) : [];

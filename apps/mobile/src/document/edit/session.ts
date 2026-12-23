@@ -1279,7 +1279,9 @@ export class DocumentSession {
     const server = readOnly === null ? (known ?? read) : readOnly === "incomplete" ? read : undefined;
     if (!tracker || !server || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
     try {
-      tracker.repair(server, moment ?? null);
+      // An own copy goes only on a page that would notice the server losing the other one, and send it back
+      // (`restoreLost`): deleted here before that, the text would be gone from every device.
+      tracker.repair(server, moment ?? null, { settle: !!known && !this.torn && !pending(context.doc) });
     } catch {
       // Nothing is lost by a repair that did not run: the next read or build tries again.
     }

@@ -1680,6 +1680,10 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
     that shows: a repair that takes the text for deleted would delete the copy as well. For the same reason nothing is
     repaired while the server's own state waits for text the iPad has not got either: it can hold the deletion of a move
     and not its insertion yet, and it refuses every send until then (`document_dependencies_missing`).
+  - **What it leaves** on such a page, and on one that opened incomplete, is the iPad's own copy of a text that another
+    device moved or deleted (`settle` in `MoveTracker.repair`). A page deletes that copy because it notices when the
+    server loses the other one, and sends it back (`restoreLost`). A page that waits, or that has no `known`, does not:
+    the text would be gone from every device. A line both joined shows twice there instead.
   - **What that read costs.** Until it works the page's rows wait, those the server would take too. The server does not
     answer a page over 4 MiB whole, so there they wait until the page is smaller, and the person is told (Edits that
     wait for a smaller page under [The screen](#the-screen)). While a move may be torn, each of the sender's reads makes

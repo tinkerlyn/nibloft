@@ -413,3 +413,74 @@ describe("a page opened with something of the server's waiting", () => {
     expect(text().join("|")).toContain("second theirs");
   });
 });
+
+/**
+ * Unsent: the person joined "second" to "alpha" and typed " mine" into "third". One browser joined "second" to "alpha" as
+ * well, another deleted "third", so that a strict send is refused. The server loses the first browser's join, which it had
+ * not saved. A page that waits cannot send that join back: without the person's copy "second" would be gone on the server.
+ */
+describe("a line the person and a browser both joined, when the server loses the browser's join", () => {
+  type Waits = "a move may be torn" | "a change has no place" | "the page opened with something waiting";
+  it.each([
+    ["a move may be torn", true],
+    ["a move may be torn", false],
+    ["a change has no place", true],
+    ["a change has no place", false],
+    ["the page opened with something waiting", true],
+    ["the page opened with something waiting", false],
+  ] as [Waits, boolean][])("stays on the server (%s; lost before the next request: %s)", async (waits, before) => {
+    const page = await start(cleanup);
+    const { server, fault, d, pull, browser, change, rounds, state, text } = page;
+    server.web("p", browser().append("third"));
+    let pane: TestPane;
+    let bravo: Uint8Array | undefined;
+    if (waits === "a move may be torn") ({ pane, bravo } = await halfMove(page));
+    else {
+      const { arrives, word } = lateWord(page);
+      if (waits === "the page opened with something waiting") word();
+      await d.download();
+      pane = await opened(d);
+      if (waits === "the page opened with something waiting") {
+        await pull();
+        arrives();
+        await pull();
+      }
+      fault.send = failing;
+    }
+    expect(state()).toEqual(EDITABLE);
+    const second = pane.view!.blocks[pane.text().indexOf("second")]!.ref;
+    expect(pane.edit({ type: "joinBackward", at: { block: second, offset: 0 } }).status).toBe("applied");
+    expect(pane.type(" mine", pane.text().indexOf("third")).status).toBe("applied");
+    await d.settle();
+    if (bravo) {
+      server.web("p", bravo);
+      await pull();
+    } else if (waits === "a change has no place") {
+      const clean = server.snapshot("p").update;
+      lateWord(page).word();
+      await pull();
+      server.restore("p", clean);
+    }
+    expect(state()).toEqual(waits === "the page opened with something waiting" ? EDITABLE : INCOMPLETE);
+    change(browser(), (doc) => doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf("third"), 1));
+    const kept = server.snapshot("p").update;
+    const sent = server.accepted.length;
+    change(browser(), (doc) => {
+      const [first, second] = [paragraphs(doc).findIndex((line) => line.startsWith("alpha")), paragraphs(doc).indexOf("second")];
+      textAt(doc, first).insert("alpha".length, " second");
+      doc.getXmlFragment(DOCUMENT_FIELD).delete(second, 1);
+    });
+    const lose = () => {
+      server.restore("p", kept);
+      for (const { update } of server.accepted.slice(sent)) server.web("p", Buffer.from(update, "base64url"));
+    };
+    await sendThrough(page, async (request, send) => {
+      if (before && request === 2) lose();
+      return send();
+    });
+    if (!before) lose();
+    await rounds();
+    expect(text().join("|")).toContain("second");
+    expect(await d.recovered()).toBe(" mine");
+  });
+});
