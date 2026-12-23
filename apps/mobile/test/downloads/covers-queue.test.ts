@@ -2,6 +2,8 @@ import { afterEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { fixture, generation } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const roots: string[] = [];
 afterEach(async () => {
   vi.restoreAllMocks();

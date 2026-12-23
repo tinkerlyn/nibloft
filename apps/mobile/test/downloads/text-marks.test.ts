@@ -10,6 +10,8 @@ import { downloadWire } from "../../src/downloads/wire";
 import { FileInkSync, type AnnotationTransport } from "../../src/ink/sync/annotations";
 import { catalog, fixture, generation, hash, identity, page, space } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array<ArrayBuffer>) => globalThis.crypto.getRandomValues(bytes) }));
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {

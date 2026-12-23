@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { DatabaseReplica } from "../../../src/database/model/replica";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { mobileDatabaseFrameKey } from "../../../src/reuse/database";
@@ -10,6 +10,8 @@ import { refuse } from "./fake-server";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { database, DB, rowFrames, schema } from "./row-fixture";
 import { author, paragraphs, world } from "./session-fixture";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {

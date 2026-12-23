@@ -10,6 +10,8 @@ import { appendDocumentUpdate } from "../../../src/storage";
 import { refuse } from "./fake-server";
 import { author, paragraphs, world } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * The single conditions behind set-aside rows (the README, "Set-aside rows"): which deletions leave the iPad while
  * something waits, and when the server's state is read. `torn-moves.test.ts` and `torn-again.test.ts` have the cases

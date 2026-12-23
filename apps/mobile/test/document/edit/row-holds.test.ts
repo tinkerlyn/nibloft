@@ -13,6 +13,8 @@ import { scanReplica } from "./replica-scan";
 import { database, DB, SERVER } from "./row-fixture";
 import { expectEnded, expectHeld, expectHeldAfterWebDelete, expectSentAfterRestore, publishOn, unsentRow } from "./row-hold-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
     bytes.set(randomBytes(bytes.length));

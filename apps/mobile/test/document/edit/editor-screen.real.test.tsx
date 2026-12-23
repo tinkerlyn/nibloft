@@ -13,6 +13,8 @@ import type { DownloadQueue } from "../../../src/downloads/queue";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { world, type Launch, type World } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * The editor screen over a real session: `DocumentReader`, `EditablePage`, `DocumentEditor`, `DocumentEditing`, the
  * session, the drafts, the download queue and the replica are the app's own; the native views are recorded, not drawn,

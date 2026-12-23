@@ -27,6 +27,8 @@ import { follow, makeWindow, shownEntry, updatePane } from "../../src/tabs/model
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { testIdentity } from "../storage/storage.corpus";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const generation = "a".repeat(32);
 const workspaceId = "workspace";
 const pageId = "page";

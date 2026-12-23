@@ -11,6 +11,8 @@ import { amount, fakeProjection, property, row, selection } from "../database/fi
 import { nodeSql } from "../storage/node-driver";
 import { cacheCopy, catalog, fixture, generation, hash, now, page, space } from "./fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const database = { ...page(selection.databaseId), kind: "database" as const };
 const report = { ...page("report"), kind: "row" as const, parentId: database.id };
 const scope = { ...selection, rowId: report.id };

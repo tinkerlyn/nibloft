@@ -8,6 +8,8 @@ import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { refuse } from "./fake-server";
 import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * Moves whose insertion waits in a row set aside (the README, "Set-aside rows"), where the deletion is of the person's
  * own typing, the server loses state twice, typing was accepted before the page became read-only, or a read is older

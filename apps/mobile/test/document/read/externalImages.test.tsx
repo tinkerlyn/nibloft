@@ -12,6 +12,8 @@ import { tIn } from "../../../src/reuse/i18n";
 import type { SyncEngine } from "../../../src/sync";
 import { catalog, fixture, page, space } from "../../downloads/fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 type Host = {
   children?: ReactNode;
   accessibilityRole?: string;

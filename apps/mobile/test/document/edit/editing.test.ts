@@ -15,6 +15,8 @@ import { refuse } from "./fake-server";
 import { author, occurrences, paragraphs, RESTORED, world, type Launch, type World } from "./session-fixture";
 import { ViewModel } from "./view";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
     bytes.set(randomBytes(bytes.length));

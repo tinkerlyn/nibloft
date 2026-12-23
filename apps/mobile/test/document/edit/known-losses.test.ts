@@ -7,6 +7,8 @@ import { DOCUMENT_FIELD, MoveTracker } from "../../../src/reuse/document";
 import { refuse } from "./fake-server";
 import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 /**
  * What the sender and the journal still get wrong after the server lost text, found by the loss walks and shrunk (the
  * README, "Not yet supported"). Each FAULT fails at its last expectations; the test beside it shows that everything

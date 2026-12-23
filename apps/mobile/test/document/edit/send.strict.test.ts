@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { apiError } from "../../../src/connection/errors";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
@@ -8,6 +8,8 @@ import { content, writeContent, type ContentNode } from "../../../src/document/i
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { refuse } from "./fake-server";
 import { author, paragraphs, world, type Launch, type TestPane, type World } from "./session-fixture";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 /**
  * Strict Document updates on the iPad (the README, "Sending and refusals"), through the session, the sender, the

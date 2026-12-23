@@ -8,6 +8,8 @@ import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { uuid7 } from "../../../src/sync/outbox";
 import { catalog, fixture, page, space } from "../../downloads/fixtures";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
     bytes.set(randomBytes(bytes.length));

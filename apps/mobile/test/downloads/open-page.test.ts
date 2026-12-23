@@ -1,8 +1,10 @@
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { refreshAfter } from "../../src/downloads/model";
 import { appendDocumentUpdate } from "../../src/storage";
 import { catalog, fixture, page, space } from "./fixtures";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 it("loads an open page on reconnect, reuses it offline, and refreshes it without a pin", async () => {
   const root = makeTestTempDir("nibloft-open-page-");
