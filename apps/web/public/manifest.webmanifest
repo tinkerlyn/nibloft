@@ -1,7 +1,7 @@
 {
   "name": "Nibloft",
   "short_name": "Nibloft",
-  "description": "A calm study workspace.",
+  "description": "A workspace for notes, docs and databases.",
   "id": "/",
   "start_url": "/",
   "scope": "/",

@@ -1,10 +1,12 @@
 # Nibloft
 
-A calm study workspace: notes, pages and databases in one quiet place, at [app.nibloft.com](https://app.nibloft.com).
+An open-source workspace for notes, docs and databases, and an alternative to Notion that you can host yourself or use at
+[app.nibloft.com](https://app.nibloft.com). It is for teams and work groups, for personal knowledge management, and for
+students.
 
 > **Status: early baseline.** Nibloft 0.1.0 is a fork of [Nootion](https://github.com/btronquo/Nootion), taken at
-> commit `1b2888a` on 2026-12-02 and renamed. It does what Nootion does today; the study-specific work comes next.
-> Expect rough edges, and changes between versions without migration paths until 1.0.
+> commit `1b2888a` on 2026-12-02 and renamed. Expect rough edges, and changes between versions without migration
+> paths until 1.0.
 
 ## What it is
 
