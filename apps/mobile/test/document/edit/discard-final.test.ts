@@ -5,6 +5,7 @@ import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DatabaseReplica } from "../../../src/database/model/replica";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { compactDocument } from "../../../src/storage";
 import { markReset } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
 import { fakeProjection, selection } from "../../database/fixture";
@@ -45,21 +46,27 @@ const startOf = (texts: string[]) => {
   return update;
 };
 
-/** Page `id`, open in the editor, whose paragraph from a browser the server lost; its row that gives it back is unsent. */
-async function lostText(id: string, pages: PageFrame[], launch: Parameters<World["launch"]>[0] = {}) {
+/**
+ * Page `id`, open in the editor, whose paragraph from a browser the server lost; its row that gives it back is unsent.
+ * The iPad has the paragraph a second time in a row it read, or, with `inBody`, in the body it downloaded.
+ */
+async function lostText(id: string, pages: PageFrame[], launch: Parameters<World["launch"]>[0] = {}, inBody = false) {
   const w = await world(cleanup, pages);
   const before = startOf(["alpha"]);
-  w.server.restore(id, before);
+  const browser = author();
+  browser.receive(before);
+  const after = Y.mergeUpdates([before, browser.append(LOST)]);
+  browser.destroy();
+  w.server.restore(id, inBody ? after : before);
   const d = await w.launch(launch);
   if (!launch.realQueue) await d.download(id);
   const pane = d.open(id);
   await d.settle();
-  const browser = author();
-  browser.receive(before);
-  w.server.restore(id, Y.mergeUpdates([before, browser.append(LOST)]));
-  browser.destroy();
+  w.server.restore(id, after);
   await w.time.advance(PROBE_INTERVAL);
   await d.settle();
+  const read = await d.replica.read<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ?", [id]);
+  expect(read.some(({ bytes }) => Buffer.from(bytes).includes(LOST))).toBe(!inBody);
   expect(pane.text()).toEqual(["alpha", LOST]);
   w.fault.send = () => refuse(500, "internal");
   w.server.restore(id, before);
@@ -82,21 +89,26 @@ async function run(w: World, d: Launch) {
 const sentText = (w: World) => w.sent.some(({ update }) => Buffer.from(update).includes(LOST));
 
 describe("the editor's Discard", () => {
-  it.each(["the screen builds the session again, as it does", "the page is closed and opened again", "the app is killed and starts again"])(
-    "does not let text the server lost come back: %s",
-    async (then) => {
-      const made = await lostText("p", [page("p")], { realQueue: true });
+  it.each([
+    "the screen builds the session again, as it does",
+    "the page stays open, and its session builds itself again",
+    "the page is closed and opened again",
+    "the app is killed and starts again",
+  ].flatMap((then) => [[then, "a row it read"] as const, [then, "the downloaded body"] as const]))(
+    "does not let text the server lost come back: %s; the iPad had it in %s",
+    async (then, where) => {
+      const made = await lostText("p", [page("p")], { realQueue: true }, where === "the downloaded body");
       const { w } = made;
       let { d, pane } = made;
       pane.type(MINE, 0);
       await d.settle();
       await d.drafts.discardEdits("p");
       if (then.startsWith("the screen")) d.sessions.session("p")!.retry();
-      else if (then.startsWith("the page")) {
+      else if (then.startsWith("the page is")) {
         pane.close();
         await d.settle();
         pane = d.open("p");
-      } else {
+      } else if (then.startsWith("the app")) {
         d.kill();
         d = await w.launch({ realQueue: true });
         pane = d.open("p");
@@ -114,6 +126,15 @@ describe("the editor's Discard", () => {
       expect(paragraphs(w.server.doc("p"))).toEqual(["alpha and on"]);
     },
   );
+
+  it("leaves the text in no snapshot of the page either", async () => {
+    const { w, d, pane } = await lostText("p", [page("p")]);
+    pane.close();
+    await d.settle();
+    await d.replica.write((tx) => compactDocument(tx, "p"));
+    await d.drafts.discardEdits("p");
+    expect(await scanFiles(d.replica, w.root, [LOST])).toEqual([]);
+  });
 
   it("does not send a deletion again that the server lost and this iPad was giving back", async () => {
     const w = await world(cleanup, [page("p")]);
@@ -143,11 +164,13 @@ describe("the editor's Discard", () => {
     expect(pane.text()).toEqual(["alpha", "beta"]);
   });
 
-  it("offline, shows the page again once its body can be downloaded, and gives nothing back then", async () => {
+  it("offline, shows the page again once its body can be downloaded, gives nothing back then, and still keeps it offline if it did", async () => {
     let online = true;
     const { w, d, pane } = await lostText("p", [page("p")], { realQueue: true, online: () => online });
+    await d.replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind, id) VALUES ('page', 'p')"));
     online = false;
     await d.drafts.discardEdits("p");
+    expect(await d.replica.read("SELECT id, dormant_at FROM download_pins")).toEqual([{ id: "p", dormant_at: null }]);
     d.sessions.session("p")!.retry();
     await d.settle();
     expect(d.sessions.session("p")!.state).toMatchObject({ status: "waiting" });
@@ -179,6 +202,15 @@ describe("the editor's Discard", () => {
 
 describe("the recovery list's Discard", () => {
   const recent = { ...page("r1"), kind: "row", parentId: DB } as PageFrame;
+  /** The row leaves the recently used pages, which the catalog lists: only its database shows it. */
+  const onlyInDatabase = async (w: World, d: Launch) => {
+    const projection = fakeProjection([schema, ...rowFrames(["r1"])]);
+    projection.generation(w.server.generation);
+    const model = new DatabaseReplica(d.replica, { ...projection.transport, session: async () => w.catalog.session });
+    await model.follow(selection);
+    expect(await model.refresh(selection)).toBe("current");
+    await d.publish({ frames: [database()] });
+  };
 
   it.each(["access is checked again", "this iPad's request to trash the database is refused"])(
     "of typing does not let the text the server lost beside it come back: %s",
@@ -188,13 +220,7 @@ describe("the recovery list's Discard", () => {
       await d.settle();
       pane.close();
       await d.settle();
-      const projection = fakeProjection([schema, ...rowFrames(["r1"])]);
-      projection.generation(w.server.generation);
-      const model = new DatabaseReplica(d.replica, { ...projection.transport, session: async () => w.catalog.session });
-      await model.follow(selection);
-      expect(await model.refresh(selection)).toBe("current");
-      // The row is no longer among the recently used pages the catalog lists: only its database shows it.
-      await d.publish({ frames: [database()] });
+      await onlyInDatabase(w, d);
       let refused = async (): Promise<unknown> => undefined;
       if (how === "access is checked again") await d.replica.write((tx) => markReset(tx, "grants_changed"));
       else refused = await requestTrash({ replica: d.replica, session: () => w.catalog.session, generation: () => w.catalog.generation }, DB);
@@ -213,6 +239,26 @@ describe("the recovery list's Discard", () => {
       expect(sentText(w)).toBe(false);
     },
   );
+
+  it("of typing alone keeps the page's body on the iPad", async () => {
+    const w = await world(cleanup, [database(), recent]);
+    w.server.restore("r1", startOf(["alpha"]));
+    const d = await w.launch();
+    await d.download("r1");
+    const pane = d.open("r1");
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    pane.type(MINE);
+    await d.settle();
+    pane.close();
+    await d.settle();
+    await onlyInDatabase(w, d);
+    await d.replica.write((tx) => markReset(tx, "grants_changed"));
+    expect(await d.drafts.read("r1")).toEqual({ text: MINE, issue: "forbidden", edits: true });
+    await d.drafts.discard("r1");
+    expect(await d.rows("r1")).toEqual([]);
+    expect(await d.replica.read("SELECT body IS NOT NULL AS body FROM download_pages WHERE page_id = 'r1'")).toEqual([{ body: 1 }]);
+  });
 
   // Held, such a page keeps the rows the server took, which its draft is edited on.
   it.each(["with a downloaded body", "without one"])("of a page created on this iPad does not let its own sent text come back that the server lost, %s", async (body) => {

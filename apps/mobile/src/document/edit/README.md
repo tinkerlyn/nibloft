@@ -486,7 +486,8 @@ dispatch.
 
 A refused batch changes nothing on the server, and Yjs ignores items it already has, so a row given a new ID after a
 refusal cannot duplicate content. Discard deletes the page's unacknowledged rows and rebuilds the editing document
-from the body.
+from the body; when some of those rows gave back what the server lost, the body goes too and is downloaded again
+(Discard is final, under [As built](#as-built)).
 
 #### Strict updates
 
@@ -1436,14 +1437,26 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   the same places. Retry sends nothing while the page is out of view. Discard deletes the rows, the recovery text, the
   head's block and a held row's hold in one write, which owes a log scrub, as the rows can carry copies of other
   people's text; nothing is sent or offered afterwards, whatever is restored. A page of the catalog's own in the trash
-  keeps its hold until the catalog's purge of the page. When rows that give back text the server lost are among them,
-  Discard deletes those too, and its confirmation says so, as the editor's does
+  keeps its hold until the catalog's purge of the page. Its question is the editor's
+  (`mobileDocumentEditor.confirmDiscard`, by `edits` in `DraftRead`), as the rows can hold more than the typing shown:
+  an image, formatting, a deletion. When rows that give back text the server lost are among them, Discard deletes those
+  too, with what the iPad stored of the page (Discard is final, below), and the question says so, as the editor's does
   (`mobileDocumentEditor.confirmDiscardServer`). Rows that typed nothing (formatting, deletions, moves) are not listed,
   as an end of access leaves nothing of them; they stay with the page. While a recovery of the account is pending the
   reader offers none of it, as for a draft; the account recovery export has it.
 
+  **Discard is final.** Nothing Discard deleted is sent afterwards, whichever Discard it was: the editor's
+  (`discardEdits`) or the recovery list's (`discard`). A row that gives back what the server lost
+  (`document_edits.server`) is a second copy: the first is in what the iPad stored of the page, the downloaded body or
+  rows the server took, and the next editing session would find it there and not on the server, and send it again
+  (`restoreLost`). So when such rows are among those deleted, the same write deletes that copy too (`dropStoredPage`):
+  the snapshot, the acknowledged rows, the downloaded body with its attachments and search entries, and the page's head,
+  so that an open session builds itself again (`headHeld`) and nothing of the old build is stored. The page is then
+  downloaded again, as the server has it. Without such rows the body stays. Every Discard owes a log scrub.
+
   Tests: `hidden-draft.test.ts` (drafts, with random histories in which two people type different letters),
-  `row-hold-typing.test.ts` (held rows) and `hidden-typing.test.ts` (the trash, and rows that are not held).
+  `row-hold-typing.test.ts` (held rows), `hidden-typing.test.ts` (the trash, and rows that are not held) and
+  `discard-final.test.ts` (both Discards, with the editor's own session before and after).
 
   Recovery text of a row shows like any page's: in the sidebar's recovery list, and in the reader with Copy and Discard,
   as `documentReader.draft.gone` while the row is out of view and with the reason for a page that is still there when it
@@ -1761,15 +1774,15 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   the build ends; while one holds text the server lacks, nothing else on the iPad may hold it. What ends a build, and
   why each is right: the third refusal's recovery deletes the head and rebuilds, but it runs only in a round whose
   repair, those bodies included, added nothing, so they hold nothing beyond the server and the dispatched server-state
-  rows. Retry clears the block and keeps the head, and the build with it. Discard (`discardDocumentEdits`, on no screen
-  for editor pages yet) deletes the unsent rows, server-state rows among them, and keeps the head, so the build keeps
-  its bodies. A lost-state row it deletes is not journaled again by a pull, which counts what the server lost as sent
-  once it journaled it; only the repair of a later refusal sends that text, so until typing in it is refused, the editor
-  shows text the server lacks, and the end of the build drops it. Access ending deletes the head and the rows: nothing
-  can be sent to the page any more, and the person typed none of that text. Reconciliation after a restore deletes the
-  head too: the bodies are server state of the old generation, which the restore replaced, and a loss in the new
-  generation sends only what it lost. Signing in again, closing the editor, a relaunch, and the reload after a failed
-  journal write end the build too, and with it what only its bodies held (see [Not yet supported](#not-yet-supported)).
+  rows. Retry clears the block and keeps the head, and the build with it. Discard deletes the unsent rows. With
+  server-state rows among them it deletes the head and what the iPad stored of the page too, so the build ends and its
+  bodies go: the person was asked, and nothing brings that text back (Discard is final, under [As built](#as-built)).
+  Without, it keeps the head, and the screen builds the session again (`session.retry()`): the bodies held nothing the
+  iPad was giving back. Access ending deletes the head and the rows: nothing can be sent to the page any more, and the
+  person typed none of that text. Reconciliation after a restore deletes the head too: the bodies are server state of
+  the old generation, which the restore replaced, and a loss in the new generation sends only what it lost. Signing in
+  again, closing the editor, a relaunch, and the reload after a failed journal write end the build too, and with it what
+  only its bodies held (see [Not yet supported](#not-yet-supported)).
 - **Refused as no Document.** After `409 unsupported_page_type` the sender ends access for the page's editor rows,
   asks for a catalog refresh and records the catalog watermark it was refused in (`sender.unsupportedIn`). While the
   iPad still holds that catalog, the session opens the page `unsupported`, with no document and no edits, so nothing
@@ -2357,9 +2370,11 @@ describer's labels and the cards' readings; the slot closes it when the account 
   A refused keystroke (a refused acknowledgment or the input's `refused` event) shows `mobileDocumentEditor.refused.*`
   for five seconds and is announced. Discard runs `DocumentDrafts.discardEdits` and then `session.retry()`: the editing
   build still holds the discarded items until it rebuilds, so later typing would otherwise build on items the server
-  never receives. A page created on this iPad whose draft has not retired (a recovered draft whose access ended on an
-  earlier build) is offered no Discard here: its rows follow the drafts' rules, and the recovered text above the editor
-  has the drafts' Discard. `discardEdits` throws for such a page rather than report a discard it did not make.
+  never receives. When rows giving back what the server lost were among them, the page's stored copy goes in the same
+  write (Discard is final, above): the editor shows the page loading until it is downloaded again. A page created on
+  this iPad whose draft has not retired (a recovered draft whose access ended on an earlier build) is offered no Discard
+  here: its rows follow the drafts' rules, and the recovered text above the editor has the drafts' Discard.
+  `discardEdits` throws for such a page rather than report a discard it did not make.
 - **Recovered typing.** Text that typing could not place (missing dependencies, or access that ended) is offered above
   the editor with Copy and Discard (confirmed), and `mobileDocumentEditor.recoveredNote` says that only the typed
   characters are kept. A reason the screen does not know reads `mobileDocumentEditor.recovered.other`. Where
@@ -4040,9 +4055,12 @@ Four rules hold for all steps:
   that such rows are set aside, the covered ones behind them go too (Body refresh under [The session as
   built](#the-session-as-built)). Seeds 1042 and 21127 of the walk in which the browser moves words lose typing that way
   that `main` keeps. Pinned in `known-losses.test.ts`, "FAULT: is still on the iPad when the page was closed before the
-  next read". Keeping it needs the bodies stored, or what they add journaled when the build ends. Discard deletes a
-  lost-state row with the person's rows, which its confirmation says in the editor and in the reader, and nothing
-  journals that text again until typing in it is refused.
+  next read". Keeping it needs the bodies stored, or what they add journaled when the build ends.
+- What Discard's question does not say when rows giving back text the server lost go with the rest:
+  - the page is downloaded again, so offline it cannot be read until the iPad is online;
+  - the stored copy it deletes can hold text the server lost after the last read, which the session has not noticed yet,
+    and this iPad may have the only copy. The same is true of text it notices while the question is open;
+  - a deletion the server lost is given back as well, and stops being sent; the question speaks of text only.
 - Server state the server lost that is larger than one row (128 KiB). The session notices it but does not send it;
   rows that depend on it reach the sender's repair for `document_dependencies_missing`, which can block the page as
   `dependencies`.
