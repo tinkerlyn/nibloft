@@ -249,8 +249,9 @@ from the web".
 ## Not yet claimed by any pull request
 
 The pull requests open on 24 December 2026 that change the editor are 78, 91, 92, 98, 100, 101, 102, 103, 105, 106 and 108.
-Going by their descriptions, **none is meant to cure any of the faults above.** Nothing was tried on their branches: whoever
-merges one runs `test:mixed` on top of it, and a pin that turns red says which fault changed.
+Going by their descriptions, **none is meant to cure any of the faults above.** 78, 98, 101, 102, 103 and 105 came to `main`
+together with these tests, and with them every pin still fails as it did before. Nothing was tried on the branches of the
+others: whoever merges one runs `test:mixed` on top of it, and a pin that turns red says which fault changed.
 
 | Fault                                                                                                    | Pins                             | Where a cure would have to be                                                                                                | The nearest pull request, and why it is not this                                                                                                                    |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
