@@ -4111,7 +4111,7 @@ goes another way after losing three earlier tokens. Classified:
 - **A body an open session applies** is stored by the queue's write, and the session's repair follows in a write of
   its own (`refreshBody`), as on `main`: a kill between the two, or that write failing twice, leaves the newer body
   without what it called for, and no later build makes it. A settle left out shows moved text twice; a rescue left out
-  loses text ([Not yet supported](#not-yet-supported), "A newer body an open session applies"). Closing the page between the two does the
+  can lose text ([Not yet supported](#not-yet-supported), "A newer body an open session applies"). Closing the page between the two does the
   same: a join the browser made too shows "Beta line" twice, in both modes (`bodies.close.test.ts`, 24 cases: 4 fail
   here and 10 on `main`, the 4 among them; the other two are typing in a paragraph the browser deleted, the item
   above). A body stored between the session's read
@@ -4240,15 +4240,17 @@ Four rules hold for all steps:
   does the same). The download queue stores the body, and the session's repair is journaled in a later write: a kill
   between the two, or that write failing twice, leaves the body without the repair. The next build turns typing whose
   place is gone into recovery text instead of following it, and makes no settle the body called for: the copy stays. It
-  makes no rescue either, so text can be lost from every device: the iPad joins "Beta line" into "Mid line", a browser
-  joins Mid into "Alpha line", and the body with that join is stored under the open page. Without the repair the page
-  shows Beta nowhere, the next read ends the wait, the iPad's join leaves, and Beta is gone. And text can show twice where
-  `main` shows it once: a browser joins Beta into Mid, and the iPad had joined both into Alpha. The repair copies the
-  browser's Beta and takes the iPad's own copy away; without it, the build after Retry makes the copy alone. On `main`
-  the rows leave at once, and the next read settles them; here they wait for that build. This takes two failed writes
-  in a row, and is accepted knowingly: of 48 small cases of a join both made (which line it goes to, no, one or two
-  failed writes, the sender at work or not, the browser typing on or not, both modes) 4 end worse than on the sources
-  before the rows waited, and 12 better. So does any body with the browser's join that is stored between the two
+  makes no rescue either. A joined line is kept all the same, in another place: the iPad joins "Beta line" into "Mid
+  line", a browser joins Mid into "Alpha line", and the body with that join is stored under the open page. The repair
+  would have kept Beta inside the joined line; without it the next build puts Beta back as a line of its own ("A line put
+  back", under [Edits that move text](#edits-that-move-text)). Before that rule Beta was on no device. And text can show
+  twice where `main` shows it once: a browser joins Beta into Mid, and the iPad had joined both into Alpha. The repair
+  copies the browser's Beta and takes the iPad's own copy away; without it, the build after Retry makes the copy alone.
+  On `main` the rows leave at once, and the next read settles them; here they wait for that build. This takes two failed
+  writes in a row, and is accepted knowingly: of 48 small cases of a join both made (which line it goes to, no, one or
+  two failed writes, the sender at work or not, the browser typing on or not, both modes) 4 end worse than on the
+  sources before the rows waited, and 12 better. (Counted before a line could be put back, and not measured again
+  since.) So does any body with the browser's join that is stored between the two
   failures or while the page waits for Retry, also one whose state a failed read had brought already
   (`read-write-second.test.ts`, which counts these runs apart). Typing whose place such a body takes away can be lost
   as well: a build of the open page makes it recovery text, the sender does not. When the repair's write has failed
@@ -4256,7 +4258,7 @@ Four rules hold for all steps:
   row leaves as it is and the typing is on no device, as before the rows waited (`read-write-placeless.test.ts`,
   "FAULT: ...", four cases). The cure for all of it is the repair and the recovery text in the write that stores the
   body, as for a page no session holds ([A body stored under unsent rows](#a-body-stored-under-unsent-rows)). Pinned in
-  `read-write-body.test.ts`, "FAULT: ...", six cases.
+  `read-write-body.test.ts`, "FAULT: ...", two cases: the text shown twice, in both modes.
 - **A read-only build** (the page in the trash, a failed write of typing, a sender's block) that holds an own move of
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
