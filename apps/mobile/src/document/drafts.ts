@@ -71,15 +71,34 @@ const watched = new Set([...authority, "document_updates", "sync_detached_update
 const access = new Set([documentEditHolds, "sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
 const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" ? "rejected" : refusal);
 
+type Changed = { table: string; key?: string };
+/** A commit that locks or releases the page's edits. */
+const holdsChanged = (id: string) => ({ table, key }: Changed) => table === documentEditHolds && (key === undefined || key === id);
+/** A commit after which the catalog awaits a grant check, so that access to a shared page is not known (`accessUnknown`). */
+const checksAccess = ({ table, key }: Changed) => table === "sync_catalog" && key === "reset";
+
+function* context(tx: ReadTransaction, id: string) {
+  return (yield* accessUnknown(tx, id)) ? undefined : yield* keptDraft(tx, id);
+}
+
 // A draft of an earlier catalog session that the trash holds is offered too: its rows are reconciled before anything is
 // sent, once the page is restored, and become recovery text if it is deleted for good.
-function* context(tx: ReadTransaction, id: string) {
+function* keptDraft(tx: ReadTransaction, id: string) {
   const catalog = yield* readCatalogState(tx);
   if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) return;
   const [draft] = yield* tx.all<Draft>("SELECT * FROM document_drafts WHERE page_id = ?", [id]);
   if (!draft) return;
   if (draft.session !== catalog.session && !(yield* readTrashHolds(tx)).some(({ page_id }) => page_id === id)) return;
   return { draft, catalog };
+}
+
+/**
+ * The draft that takes a save which a grant check overtook (`accessUnknown`): what was typed before the check began is
+ * stored as any save is, as locked as the rest of the draft, so that it does not go with the open page or the app.
+ */
+function* overtakenDraft(tx: ReadTransaction, id: string) {
+  const kept = (yield* accessUnknown(tx, id)) ? yield* keptDraft(tx, id) : undefined;
+  if (kept && !kept.draft.retired && kept.draft.generation === kept.catalog.watermark.incarnation) return kept;
 }
 
 function* confirmed(tx: ReadTransaction, id: string, database: string | null): Task<boolean | undefined> {
@@ -202,7 +221,7 @@ function* recoverText(tx: ReadTransaction, id: string, createId: string) {
  */
 function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
   const catalog = yield* readCatalogState(tx);
-  if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) return;
+  if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id)) || (yield* accessUnknown(tx, id))) return;
   const text = yield* readRecoveredText(tx, id);
   if (text === undefined) return;
   if (yield* outOfView(tx, id)) return { text, issue: "gone", recovered: true };
@@ -339,6 +358,17 @@ export class DocumentDrafts {
   }
 
   /**
+   * Whether `authored` and `read` say nothing of this page because access to it is not known: its edits are locked, or
+   * the catalog awaits a grant check. A page open then looks again as that changes (`subscribe`).
+   */
+  async locked(id: string) {
+    if (!this.available()) return false;
+    return this.replica.readSnapshot(function* (tx) {
+      return (yield* documentEditsHeld(tx, id)) || (yield* accessUnknown(tx, id));
+    });
+  }
+
+  /**
    * Calls `ended` once, when the page stops being a Document this account may read in `edited`'s catalog session and
    * restore generation: removed or moved to the trash, no longer a Document, a new generation or session, or the
    * account's recovery. An editing session closes and destroys its in-memory document then. Journaled rows under
@@ -390,7 +420,7 @@ export class DocumentDrafts {
   }
 
   subscribe = (id: string, read: (accessChanged?: boolean) => void) => this.replica.subscribe(({ changes }) => {
-    if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === id))) {
+    if (changes.some(holdsChanged(id)) || changes.some(checksAccess)) {
       read(true);
       return;
     }
@@ -412,13 +442,16 @@ export class DocumentDrafts {
     };
   }
 
+  /** Nothing when a lock arrives while the read runs; a grant check that begins then has it read again, as it may be the account's own page. */
   async read(id: string): Promise<DraftRead | undefined> {
     const { available, supported } = this;
     if (!available()) return;
     const mayRetire = () => !this.mounted.has(id);
     let accessChanged = false;
+    let checked = false;
     const stop = this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === id))) accessChanged = true;
+      if (changes.some(holdsChanged(id))) accessChanged = true;
+      if (changes.some(checksAccess)) checked = true;
     });
     try {
       const replica = this.replica;
@@ -429,6 +462,7 @@ export class DocumentDrafts {
         if (!deadline()) return;
         return { value: yield* inspect(tx, id, supported(), mayRetire()), deadline };
       });
+      if (checked && !accessChanged) return this.read(id);
       if (accessChanged || !available() || !result?.deadline() || !result.value) return;
       const { value, deadline } = result;
       if (!("retire" in value)) return value;
@@ -442,6 +476,7 @@ export class DocumentDrafts {
         yield* tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET retired = 1 WHERE page_id = ?", [id]);
         return undefined;
       });
+      if (checked && !accessChanged) return this.read(id);
       return !accessChanged && available() && deadline() ? settled : undefined;
     } finally {
       stop();
@@ -456,7 +491,7 @@ export class DocumentDrafts {
         if (!available()) throw new ConnectionError("cancelled");
       };
       allowed();
-      const access = yield* draftAccess(tx, id);
+      const access = (yield* draftAccess(tx, id)) ?? (base && (yield* overtakenDraft(tx, id)));
       if (!access) throw new ConnectionError("forbidden");
       const deadline = yield* documentDeadlineGuard(tx, replica, id, access.draft.session, false);
       if (!deadline()) throw new ConnectionError("forbidden");
@@ -577,24 +612,27 @@ export class DocumentDrafts {
   }
 
   /**
-   * A read for the editor screen, under the checks `read` makes: nothing while the page's edits are locked, the account
-   * is in recovery or its policy deadline has passed, nor when a lock arrived while the read ran.
+   * A read for the editor screen, under the checks `read` makes: nothing while the page's edits are locked or access to
+   * it is not known, the account is in recovery or its policy deadline has passed, nor when a lock came while it ran.
    */
   private async readEditor<T>(id: string, work: (tx: ReadTransaction) => Task<T>): Promise<T | undefined> {
     if (!this.available()) return;
     let accessChanged = false;
+    let checked = false;
     const stop = this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === id))) accessChanged = true;
+      if (changes.some(holdsChanged(id))) accessChanged = true;
+      if (changes.some(checksAccess)) checked = true;
     });
     try {
       const replica = this.replica;
       const result = await replica.readSnapshot(function* (tx) {
         const catalog = yield* readCatalogState(tx);
-        if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id))) return;
+        if (!catalog || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, id)) || (yield* accessUnknown(tx, id))) return;
         const deadline = yield* documentDeadlineGuard(tx, replica, id, catalog.session, false);
         if (!deadline()) return;
         return { value: yield* work(tx), deadline };
       });
+      if (checked && !accessChanged) return this.readEditor(id, work);
       return !accessChanged && this.available() && result?.deadline() ? result.value : undefined;
     } finally {
       stop();
@@ -629,9 +667,9 @@ export class DocumentDrafts {
     return !!rows?.some(({ server }) => server);
   }
 
-  /** Calls `read` when an editor page's head changes (its block, or the head itself), its draft does, or its edits are locked or unlocked. */
+  /** Calls `read` when an editor page's head changes (its block, or the head itself), its draft does, or its edits are locked or unlocked, by the catalog too. */
   subscribeEditor = (id: string, read: () => void) => this.replica.subscribe(({ changes }) => {
-    if (changes.some(({ table, key }) => (table === "document_heads" || table === "document_drafts" || table === documentEditHolds) && (key === undefined || key === id))) read();
+    if (changes.some(({ table, key }) => table === "sync_catalog" || (table === "document_heads" || table === "document_drafts" || table === documentEditHolds) && (key === undefined || key === id))) read();
   });
 
   /**

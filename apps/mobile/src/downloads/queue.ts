@@ -2,7 +2,7 @@ import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefus
 import { canDisplayPdf, pdfCanvases, rememberPdf } from "../ink/sync/fileCheckpoint";
 import { inkGrant, inkInvalidated } from "../ink/sync/cache";
 import { cellDraftRetention } from "../database/draftRetention";
-import { readShownDocument, ShownCache } from "../document/edit/shown";
+import { readShownDocument, ShownCache, type ShownDocument } from "../document/edit/shown";
 import { indexableDocument } from "../search/document";
 import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
 import { ConnectionError } from "../connection/errors";
@@ -246,6 +246,11 @@ export class DownloadQueue {
   private lastProgress = -Infinity;
   private statusListeners = new Set<() => void>();
   private documentAccessVersions = new Map<string, number>();
+  /**
+   * Pages last read with their unsent rows, or without them while the catalog awaits a grant check. A reader reads the
+   * first again as a check begins, and the second as a catalog is written.
+   */
+  private readonly unsentRead = new Map<string, "shown" | "withheld">();
 
   documentAccessVersion(pageId: string) {
     return this.documentAccessVersions.get(pageId) ?? 0;
@@ -273,6 +278,16 @@ export class DownloadQueue {
         if (table === documentEditHolds && key) {
           this.documentAccessVersions.set(key, this.documentAccessVersion(key) + 1);
           documentAccessChanged = true;
+        }
+        if (table === "sync_catalog") {
+          const checking = key === "reset";
+          if (checking) this.shown.drop();
+          for (const [page, unsent] of this.unsentRead) {
+            if (checking !== (unsent === "shown")) continue;
+            this.unsentRead.delete(page);
+            this.documentAccessVersions.set(page, this.documentAccessVersion(page) + 1);
+            documentAccessChanged = true;
+          }
         }
         // A layered read holds page text: it goes with the rows or body it came from, and with the page's access.
         if (table === "document_updates" || table === "document_edits" || table === documentEditHolds) this.shown.drop(key);
@@ -1990,13 +2005,15 @@ export class DownloadQueue {
    * reads with them layered on, as the editor showed it (`readShownDocument`); `version` stays the body's, for card
    * previews, and caches of parsed blocks compare `shown`.
    */
-  async readDocument(pageId: string, pluginCandidate = false) {
+  async readDocument(pageId: string, pluginCandidate = false): Promise<ShownDocument | null> {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return null;
     // Taken before the read: a drop while it runs keeps what it layered out of the cache.
     const shown = this.shown.reader();
     let accessChanged = false;
+    let checked = false;
     const stop = this.replica.subscribe(({ changes }) => {
       if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === pageId))) accessChanged = true;
+      if (changes.some(({ table }) => table === "sync_catalog")) checked = true;
     });
     try {
       const replica = this.replica;
@@ -2008,7 +2025,13 @@ export class DownloadQueue {
         const document = yield* readShownDocument(tx, pageId, pluginCandidate ? "AND instr(p.body, CAST('plugin_' AS BLOB)) > 0" : "", shown);
         return { document, deadline };
       });
-      return this.accountAllowed() && !replica.restoredFromBackup && !accessChanged && result?.deadline() ? (result.document ?? null) : null;
+      const document = result?.document;
+      const unsent = document?.withheld ? "withheld" : document && document.shown !== document.version ? "shown" : undefined;
+      // A grant check that began or ended meanwhile decides whether the unsent rows are shown (`accessUnknown`).
+      if (unsent && checked && !accessChanged) return this.readDocument(pageId, pluginCandidate);
+      if (unsent) this.unsentRead.set(pageId, unsent);
+      else if (document) this.unsentRead.delete(pageId);
+      return this.accountAllowed() && !replica.restoredFromBackup && !accessChanged && result?.deadline() ? (document ?? null) : null;
     } finally {
       stop();
     }

@@ -61,6 +61,7 @@ async function fixture() {
   const sent = [];
   const snapshots = [];
   let hook;
+  let outage;
   let catalog = { profiles: [], accounts: [] };
   const tokens = new Map();
   const client = new ConnectionClient({
@@ -81,6 +82,7 @@ async function fixture() {
     },
     transport: async (request) => {
       const path = new URL(request.url).pathname;
+      if (outage?.(path)) throw new ConnectionError("offline");
       if (path.endsWith("/documents/snapshot")) snapshots.push(new URL(request.url).searchParams.get("id"));
       if (!path.endsWith("/documents/updates")) return local.transport(request);
       const body = JSON.parse(request.body);
@@ -277,6 +279,10 @@ async function fixture() {
     serverText,
     setHook: (value) => {
       hook = value;
+    },
+    /** Requests to the paths `value` picks do not reach the server, while it is set. */
+    setOutage: (value) => {
+      outage = value;
     },
     advance: (ms) => {
       offset += ms;
@@ -1255,6 +1261,65 @@ it("resumes the original draft update after a fresh editor grant", async () => {
   expect(f.sent.at(-1).updates.map(({ id: operationId }) => operationId)).toEqual(kept.map(({ id: operationId }) => operationId));
   expect(f.serverText(id)).toContain("qzxserverword here and mine");
   expect(await ipad.recovered(id)).toBeUndefined();
+}, 90_000);
+
+it("keeps a shared page's draft locked while the list that would prove its grant cannot be read, and offers and sends it once when it can", async () => {
+  const f = await fixture();
+  let ipad = await f.device();
+  const other = await f.page(ipad, "Another page of the space");
+  const id = await sentDraft(f, ipad);
+  const listed = () => ipad.replica.read("SELECT key FROM sync_frames WHERE key = ?", [`page:${other}`]);
+  expect(await listed()).toHaveLength(1);
+  const typed = "Draft line one\nTyped on the iPad";
+  const base = await ipad.drafts.save(id, typed, (await ipad.drafts.read(id)).base);
+  const requests = f.sent.length;
+
+  // Another page leaves the space, which has the iPad read its whole list again, and that request fails.
+  ok(await f.browser.delete(`/api/pages/${other}`));
+  f.setOutage((path) => path.endsWith("/catalog/snapshot"));
+  f.advance(61_000);
+  await ipad.engine.sync();
+  expect(await listed()).toEqual([]);
+  expect((await ipad.catalogState()).reset).toBe("access_changed");
+  // The words typed as it did are stored with the rest.
+  await ipad.drafts.save(id, `${typed} and more`, base);
+  const unsent = async () => (await ipad.rows(id)).filter(({ acknowledged }) => !acknowledged);
+  const kept = await unsent();
+  expect(kept).toHaveLength(2);
+  const holds = () => ipad.replica.read("SELECT page_id FROM document_edit_holds");
+  const expectLocked = async () => {
+    expect(await ipad.drafts.authored(id)).toBe(false);
+    expect(await ipad.drafts.read(id)).toBeUndefined();
+    await expect(ipad.drafts.discard(id)).rejects.toMatchObject({ code: "forbidden" });
+    expect((await ipad.engine.readSidebarSnapshot()).tree.documentRecovery ?? []).toEqual([]);
+    f.advance(61_000);
+    await ipad.engine.sync();
+    await ipad.flush();
+    expect(f.sent).toHaveLength(requests);
+    expect(await unsent()).toEqual(kept);
+  };
+  await expectLocked();
+  expect(await holds()).toEqual([]);
+  // Started again, the iPad has no confirmed policy either, so the edits are locked until the server's exact proof.
+  await ipad.close();
+  ipad = await f.device();
+  await expectLocked();
+  expect(await holds()).toEqual([{ page_id: id }]);
+
+  f.setOutage(undefined);
+  f.advance(61_000);
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  expect(await holds()).toEqual([]);
+  expect(await ipad.drafts.authored(id)).toBe(true);
+  expect(await unsent()).toEqual(kept);
+  const release = ipad.drafts.retain(id);
+  await ipad.flush();
+  await ipad.flush();
+  expect(f.sent.slice(requests).flatMap(ids)).toEqual(kept.map(({ id: operationId }) => operationId));
+  expect(f.serverText(id)).toBe("<paragraph>Draft line one</paragraph><paragraph>Typed on the iPad and more</paragraph>");
+  await ipad.download(id);
+  expect(await ipad.drafts.read(id)).toMatchObject({ text: `${typed} and more`, issue: undefined });
+  await release();
 }, 90_000);
 
 it("opens a replica the previous schema and the old sender wrote, and sends only what the old sender would have sent", async () => {

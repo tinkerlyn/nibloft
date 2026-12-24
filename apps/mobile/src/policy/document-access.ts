@@ -145,6 +145,13 @@ export type HeldPersonalWork = {
   origin?: string;
 };
 
+/** Whether all of the page's unsent work is text already isolated from the account's own pages. No fence locks it either. */
+export function* onlyPersonalRecovery(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if (!(yield* supportsDocumentHolds(tx))) return false;
+  const [work] = yield* tx.all<{ personal: number | null }>(`SELECT min(personal) AS personal FROM (${pendingDocumentWork}) WHERE page_id = ?`, [pageId]);
+  return work?.personal === 1;
+}
+
 /** What this iPad recorded about held work typed in the account's own workspaces. Work of unknown origin has no entry. */
 export function* readHeldPersonalWork(tx: ReadTransaction, session: string, generation: string): Task<Map<string, HeldPersonalWork>> {
   const rows = yield* tx.all<{ page_id: string; recovered: number; origin: string | null }>(

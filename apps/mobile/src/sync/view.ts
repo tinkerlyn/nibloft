@@ -10,7 +10,7 @@ import { readCatalogState, readFrames } from "./catalog";
 import { readOutbox, targetId, type Entry } from "./outbox";
 import type { Replica } from "../storage";
 import { readTrashHolds, RECOVERED_TEXT } from "../document/edit/access";
-import { hiddenTypingPages } from "../document/edit/rows";
+import { accessUnknown, hiddenTypingPages } from "../document/edit/rows";
 import type { PageFrame, SpaceFrame } from "./types";
 
 export type PageNode = { page: PageFrame; children: PageNode[] };
@@ -251,6 +251,8 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
        UNION SELECT page_id FROM sync_detached_updates WHERE operation_id = ? AND ${visibleDocumentEdits("sync_detached_updates.page_id")} ORDER BY 1`,
       [catalog.session, JSON.stringify(held), catalog.watermark.incarnation, JSON.stringify(held), RECOVERED_TEXT],
     )).map(({ page_id }) => page_id);
+    // A shared page's is kept but not listed while the catalog awaits a grant check (`accessUnknown`).
+    if (catalog.reset) for (const id of recoverable.splice(0)) if (!(yield* accessUnknown(tx, id))) recoverable.push(id);
     const documentRecovery = [...new Set([...recoverable, ...(yield* hiddenTypingPages(tx))])].sort();
     if (!catalog.reset) {
       const trashScope = frames.some((frame) => frame.type === "sidebar" && frame.trash)

@@ -3,13 +3,15 @@ import { documentBodySelection, readableDocument } from "../../downloads/store";
 import { supportsDocumentHolds } from "../../policy/document-access";
 import type { ReadTransaction, Task } from "../../storage";
 import { readCatalogState } from "../../sync/catalog";
+import { accessUnknown } from "./rows";
 
 /**
  * A downloaded Document as a reader shows it. `version` is the body's own version, for everything that compares
  * versions (card previews, `canPreview`); `shown` names what is shown, for caches of parsed blocks, and equals
- * `version` unless editor rows are layered on the body.
+ * `version` unless editor rows are layered on the body. `withheld`: the page has such rows, left out while its access is
+ * checked again (`accessUnknown`).
  */
-export type ShownDocument = { body: Uint8Array; version: string; shown: string };
+export type ShownDocument = { body: Uint8Array; version: string; shown: string; withheld?: true };
 
 /**
  * The last layered result of a few pages (`readShownDocument`), so that a read whose rows did not change costs one
@@ -132,7 +134,8 @@ function* hasTable(tx: ReadTransaction, name: string): Task<boolean> {
  * and remote rows), so that the next reader view never shows older text than the editor just showed while the edits
  * are unsent (offline, or before the body catches up). A page with a `document_edits` row of another session or
  * generation is shown as its body: the session reconciles it first, and its rows wait for that. Rows that do not
- * integrate are left out. A page without editor rows reads as its body alone, as before the editor; a database row's
+ * integrate are left out, and so are all of a page whose access is being checked again (`accessUnknown`), where unsent
+ * typing counts as locked. A page without editor rows reads as its body alone, as before the editor; a database row's
  * body has none (the session refuses it). `condition` narrows the body's query; `cache` keeps the layered result of a
  * few pages (`ShownCache.reader`).
  */
@@ -155,6 +158,7 @@ export function* readShownDocument(tx: ReadTransaction, pageId: string, conditio
   if (!edits.length) return plain;
   const stale = yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? AND (session <> ? OR generation <> ?) LIMIT 1", [pageId, ...target]);
   if (stale.length) return plain;
+  if (yield* accessUnknown(tx, pageId)) return { ...plain, withheld: true };
   const ids = (yield* tx.all<{ operation_id: string }>("SELECT operation_id FROM document_updates WHERE page_id = ? ORDER BY sequence", [pageId])).map(
     ({ operation_id }) => operation_id,
   );

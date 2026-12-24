@@ -1,5 +1,5 @@
 import { readableRows } from "../../downloads/store";
-import { confirmsPersonalDocument, documentEditsHeld, documentWorkspaceInCatalog, fenceRefusedDocument } from "../../policy/document-access";
+import { confirmsPersonalDocument, documentEditsHeld, documentWorkspaceInCatalog, fenceRefusedDocument, onlyPersonalRecovery } from "../../policy/document-access";
 import type { MobileCatalogEntry, MobileCatalogWatermark } from "../../reuse/contracts";
 import { purgePageData, type ReadTransaction, type Task, type WriteTransaction } from "../../storage";
 import { storageTransaction } from "../../storage/transaction";
@@ -11,10 +11,12 @@ import {
   endDraftAccess,
   endedAccessText,
   holdTrashedDocument,
+  readRecoveredText,
   readTrashHolds,
   releaseTrashHold,
   serverStateRows,
   unsentEditorRows,
+  unsentWork,
 } from "./access";
 
 /**
@@ -112,13 +114,29 @@ export function* trashRequested(tx: ReadTransaction): Task<ReadonlySet<string>> 
 }
 
 /**
+ * Whether recovery text is all that is left of page `pageId`, and the catalog lists neither the page nor its database.
+ * A catalog write that drops a shared page locks such text with it (`fenceCatalogDocuments`), so text that is not
+ * locked is of a page this iPad deleted for good since, itself or with its space, which no grant check can change.
+ */
+function* deletedHere(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if ((yield* unsentWork(tx, pageId)) || (yield* readRecoveredText(tx, pageId)) === undefined) return false;
+  const database = yield* rowDatabase(tx, pageId);
+  return !(yield* tx.all("SELECT 1 FROM sync_frames WHERE key IN ('page:' || ?, 'page:' || ?)", [pageId, database])).length;
+}
+
+/**
  * Whether the catalog awaits a grant check, which can end access to a shared space, and page `pageId` is not known to be
- * the account's own: by its workspace, by its database's, or as a held row, as another row is locked instead of held
- * (`endAbsentRow`).
+ * the account's own: by its workspace, by its database's, as a held row, as another row is locked instead of held
+ * (`endAbsentRow`), or because all that is left of it is text isolated from a page of the account's own; nor deleted by
+ * this iPad (`deletedHere`). Its unsent work then counts as locked, though no lock is stored (`document_edit_holds`): it
+ * is kept as it is, and not shown, copied, sent or discarded, until the next whole catalog clears the reset, or locks
+ * it. The reset is stored, so a relaunch changes nothing. A request that fails sets no reset: offline, a page stays as
+ * it was.
  */
 export function* accessUnknown(tx: ReadTransaction, pageId: string): Task<boolean> {
   if (!(yield* readCatalogState(tx))?.reset) return false;
   if ((yield* readTrashHolds(tx)).some(({ page_id, database_id }) => page_id === pageId && database_id !== null)) return false;
+  if ((yield* onlyPersonalRecovery(tx, pageId)) || (yield* deletedHere(tx, pageId))) return false;
   return !(yield* confirmsPersonalDocument(tx, pageId)) && !(yield* confirmsPersonalDocument(tx, yield* rowDatabase(tx, pageId)));
 }
 

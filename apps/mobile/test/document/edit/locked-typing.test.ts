@@ -1,12 +1,14 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
-import { RECOVERED_TEXT } from "../../../src/document/edit/access";
+import { RECOVERED_TEXT, recoveryUpdate, storeDetachedText } from "../../../src/document/edit/access";
+import { readShownDocument } from "../../../src/document/edit/shown";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import type { Replica } from "../../../src/storage";
-import { markReset, replaceCatalog } from "../../../src/sync/catalog";
+import { markReset, removeConfirmedSpace, replaceCatalog } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
 import { readSidebarSnapshot } from "../../../src/sync/view";
 import { identity, page, space } from "../../downloads/fixtures";
@@ -257,6 +259,225 @@ it("locks a shared page's draft in the trash with its plain-text buffer, which t
   expect(before).toMatchObject({ rows: [expect.anything()], draft: [{ retired: 0, recovery_text: `theirs\n${TYPED}` }] });
   await publish(d, { team: false });
   await expectLocked(d, "p", before);
+});
+
+/**
+ * While the catalog awaits a grant check nothing is locked (`document_edit_holds`), yet nobody knows whether the account
+ * may still see the shared page: its unsent work is kept as it is and offered nowhere, whatever form it has.
+ */
+describe("a shared page's unsent work while access is checked again, though nothing locks it", () => {
+  const recheck = ({ replica }: Pick<Device, "replica">, reason = "access_changed") => replica.write((tx) => markReset(tx, reason));
+  const frames = [database(), page("p")];
+
+  /** Shared page `p` and the account's own `mine`, in view, each with a draft typed into and unsent. */
+  async function bothDrafts() {
+    const d = await rowsDevice([], { team: true });
+    await publish(d, { frames });
+    const team = await draftRow(d, "p", null);
+    const own = await draftRow(d, "mine", null);
+    await team.save(TYPED);
+    await own.save(MINE);
+    return { d, team, own };
+  }
+  type Drafts = Awaited<ReturnType<typeof bothDrafts>>["d"];
+  const setDraft = (d: Drafts, change: string, values: string[] = []) =>
+    d.replica.write((tx) => tx.run({ table: "document_drafts", key: "p" }, `UPDATE document_drafts SET ${change} WHERE page_id = 'p'`, values));
+
+  /** The app started again on the replica as it is. */
+  async function relaunch(d: Drafts) {
+    await d.replica.close();
+    const replica = await d.manager.open(identity);
+    cleanup.push(() => replica.close().catch(() => undefined));
+    const drafts = new DocumentDrafts(replica, () => true, d.newId, () => true, () => START);
+    return { ...d, replica, drafts };
+  }
+
+  const forms: [string, (d: Drafts) => Promise<unknown>, object][] = [
+    ["a draft still to be sent", async () => undefined, { text: TYPED, issue: undefined }],
+    ["a draft the server refused", (d) => setDraft(d, "blocked = 1, refusal = 'rejected'"), { text: TYPED, issue: "rejected" }],
+    ["a draft's plain-text buffer", (d) => setDraft(d, "recovery_text = ?", [`theirs\n${TYPED}`]), { text: `theirs\n${TYPED}`, issue: "rich" }],
+    [
+      "recovery text",
+      (d) =>
+        d.replica.write(function* (tx) {
+          yield* tx.run({ table: "document_drafts", key: "p" }, "UPDATE document_drafts SET retired = 1 WHERE page_id = 'p'");
+          yield* storeDetachedText(tx, "p", RECOVERED_TEXT, recoveryUpdate(TYPED), false);
+        }),
+      { text: TYPED, recovered: true },
+    ],
+  ];
+  it.each(forms)("offers %s nowhere, through a relaunch, and as before once a fresh catalog proves the grant", async (_form, prepare, offer) => {
+    const { d } = await bothDrafts();
+    await prepare(d);
+    const listed = await listedIn(d.replica);
+    expect(await d.drafts.read("p")).toMatchObject(offer);
+    const before = await kept(d.replica, "p");
+
+    await recheck(d);
+    expect(await d.replica.read("SELECT 1 FROM document_edit_holds")).toEqual([]);
+    await expectNotOffered(d, "p", before);
+    await d.flush();
+    expect(sentTo(d, "p")).toEqual([]);
+    const again = await relaunch(d);
+    await expectNotOffered(again, "p", before);
+
+    await publish(again, { frames });
+    expect(await again.drafts.authored("p")).toBe(true);
+    expect(await again.drafts.read("p")).toMatchObject(offer);
+    expect(await listedIn(again.replica)).toEqual(listed);
+    expect(await kept(again.replica, "p")).toEqual(before);
+  });
+
+  it.each(["access_changed", "cursor_pruned", "snapshot_unavailable", "generation_changed"])("hides the draft whatever made the catalog unusable (%s)", async (reason) => {
+    const { d } = await bothDrafts();
+    const before = await kept(d.replica, "p");
+    await recheck(d, reason);
+    await expectNotOffered(d, "p", before);
+  });
+
+  it("locks it when the check finds the grant gone, until an exact grant", async () => {
+    const { d } = await bothDrafts();
+    const before = await kept(d.replica, "p");
+    await recheck(d);
+    await publish(d, { team: false });
+    await expectLocked(d, "p", before);
+    await publish(d, { frames });
+    await expectLocked(d, "p", before);
+    await recheckDocumentGrant(d.replica, page("p"));
+    expect(await d.drafts.read("p")).toMatchObject({ text: TYPED });
+  });
+
+  it("keeps the account's own draft in sight, to copy and discard", async () => {
+    const { d, own } = await bothDrafts();
+    await recheck(d);
+    expect(await own.read()).toEqual({ text: MINE, issue: "forbidden" });
+    await d.drafts.discard("mine");
+    expect(await kept(d.replica, "mine")).toMatchObject({ rows: [], typed: [], draft: [{ retired: 1 }] });
+  });
+
+  it("keeps text recovered from the account's own page in sight, though the page is gone", async () => {
+    const { d } = await bothDrafts();
+    await d.drafts.discard("mine");
+    await d.replica.write((tx) => storeDetachedText(tx, "mine", RECOVERED_TEXT, recoveryUpdate(MINE), true));
+    await d.replica.write((tx) => tx.run({ table: "sync_frames", key: "page:mine" }, "DELETE FROM sync_frames WHERE key = 'page:mine'"));
+    await recheck(d);
+    expect(await d.drafts.read("mine")).toMatchObject({ text: MINE, recovered: true });
+    expect(await listedIn(d.replica)).toEqual(["mine"]);
+    await d.drafts.discard("mine");
+    expect(await d.drafts.read("mine")).toBeUndefined();
+  });
+
+  it("still offers what was typed in a space this iPad deleted, and hides a database row's recovery text while the row's database is listed", async () => {
+    const { d } = await bothDrafts();
+    await removeConfirmedSpace(d.replica, "w", d.generation(), START);
+    expect((await d.replica.read<{ reset: string }>("SELECT reset FROM sync_catalog"))[0]!.reset).toBe("access_changed");
+    expect(await d.drafts.read("p")).toMatchObject({ text: TYPED, recovered: true });
+    expect(await listedIn(d.replica)).toContain("p");
+    await d.drafts.discard("p");
+    expect(await d.drafts.read("p")).toBeUndefined();
+
+    // The same text of a row whose database the catalog lists: the check can still take that away.
+    const other = await unsentRow("editor", true);
+    await other.drafts.discardEdits("r1");
+    await other.replica.write((tx) => storeDetachedText(tx, "r1", RECOVERED_TEXT, recoveryUpdate(TYPED), false));
+    expect(await other.drafts.read("r1")).toMatchObject({ text: TYPED, recovered: true });
+    const before = await kept(other.replica, "r1");
+    await recheck(other);
+    await expectNotOffered(other, "r1", before);
+  });
+
+  it("gives nothing to a read that the check overtakes, and still answers for the account's own page", async () => {
+    const { d } = await bothDrafts();
+    const { replica } = d;
+    const snapshot = replica.readSnapshot.bind(replica);
+    const overtaken = (id: string) => {
+      vi.spyOn(replica, "readSnapshot").mockImplementationOnce(async (work) => {
+        const value = await snapshot(work);
+        await recheck(d);
+        return value;
+      });
+      return d.drafts.read(id);
+    };
+    expect(await overtaken("p")).toBeUndefined();
+    await publish(d, { frames });
+    expect(await overtaken("mine")).toMatchObject({ text: MINE });
+  });
+
+  it("stores what was typed before the check began, as locked as the rest, and sends it once the grant is proven", async () => {
+    const { d, team, own } = await bothDrafts();
+    const { base } = (await team.read())!;
+    const ownBase = (await own.read())!.base;
+    await recheck(d);
+    await d.drafts.save("p", `${TYPED} and more`, base);
+    const before = await kept(d.replica, "p");
+    expect(before.rows).toHaveLength(2);
+    expect((before.saves as { typed: string }[]).map(({ typed }) => typed).sort()).toEqual([" and more", TYPED]);
+    await expectNotOffered(d, "p", before);
+    // Without the text it was typed on, or on a page known to be the account's own, a save is refused as before.
+    await expect(d.drafts.save("p", "Typed on nothing")).rejects.toMatchObject({ code: "forbidden" });
+    await expect(d.drafts.save("mine", `${MINE} and more`, ownBase)).rejects.toMatchObject({ code: "forbidden" });
+    await d.flush();
+    expect(sentTo(d, "p")).toEqual([]);
+
+    await publish(d, { frames });
+    expect(await team.read()).toMatchObject({ text: `${TYPED} and more`, issue: undefined });
+    await d.flush();
+    expect(sentTo(d, "p")).toEqual((before.rows as { operation_id: string }[]).map(({ operation_id }) => operation_id));
+    expect(d.server.text("p")).toBe(`<paragraph>${TYPED} and more</paragraph>`);
+  });
+
+  it("locks what was typed before the check began with the rest when the grant is gone", async () => {
+    const { d, team } = await bothDrafts();
+    const { base } = (await team.read())!;
+    await recheck(d);
+    await d.drafts.save("p", `${TYPED} and more`, base);
+    const before = await kept(d.replica, "p");
+    await publish(d, { team: false });
+    await expectLocked(d, "p", before);
+    await expect(d.drafts.save("p", `${TYPED} and more still`, base)).rejects.toMatchObject({ code: "forbidden" });
+  });
+
+  it("leaves offline work alone while no check is under way: the draft is edited, kept through a relaunch and discarded", async () => {
+    const { d, team } = await bothDrafts();
+    d.refuseWith(() => new ConnectionError("offline"));
+    await d.flush();
+    await team.save(`${TYPED} offline`);
+    const again = await relaunch(d);
+    expect(await again.drafts.authored("p")).toBe(true);
+    expect(await again.drafts.read("p")).toMatchObject({ text: `${TYPED} offline`, issue: undefined, base: expect.anything() });
+    await again.drafts.discard("p");
+    expect(await kept(again.replica, "p")).toMatchObject({ rows: [], typed: [], saves: [], draft: [{ retired: 1 }] });
+  });
+
+  it("leaves unsent editor typing out of the page the reader shows, and out of Copy, until the grant is proven", async () => {
+    const d = await device([page("p")], { team: true });
+    await publish(d, { frames: [page("p")] });
+    for (const [id, typed] of [["p", TYPED], ["mine", MINE]] as const) {
+      const theirs = author();
+      d.server.web(id, theirs.append("theirs"));
+      await d.download(d.server.snapshot(id).update, id);
+      await d.type(theirs.append(typed), typed, id);
+    }
+    await d.drafts.journal.settled();
+    const shown = async (id: string) => {
+      const value = await d.replica.readSnapshot((tx) => readShownDocument(tx, id));
+      const doc = new Y.Doc();
+      Y.applyUpdate(doc, value!.body);
+      const text = doc.getXmlFragment(DOCUMENT_FIELD).toString();
+      doc.destroy();
+      return text;
+    };
+    const both = async () => ({ shown: await shown("p"), copy: await d.drafts.editorTyped("p"), block: await d.drafts.editorBlock("p") });
+    const before = await both();
+    expect(before.shown).toContain(TYPED);
+    expect(before.copy).toBe(TYPED);
+    await recheck(d);
+    expect(await both()).toEqual({ shown: "<paragraph>theirs</paragraph>", copy: undefined, block: undefined });
+    expect(await shown("mine")).toContain(MINE);
+    expect(await d.drafts.editorTyped("mine")).toBe(MINE);
+    await publish(d, { frames: [page("p")] });
+    expect(await both()).toEqual(before);
+  });
 });
 
 describe("typing on a shared page that has not had its first read", () => {

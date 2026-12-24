@@ -1027,9 +1027,16 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   rows, head, snapshot, search entries). `readPlan`, `readPendingRows` and `readRecoveredText` give nothing for it, and
   `queue`, Discard, a strict round and Copy refuse or give nothing, so it is not shown, copied, exported, discarded or
   sent. Nor do the recovery list and the reader offer its typing as that of a page out of view (below): `hiddenTyping`
-  and the draft reads beside it give nothing. While the catalog awaits a grant check, which locks nothing by itself,
-  `hiddenTyping` and Discard serve only pages known to be the account's own. A read or a send that was under way when
-  the lock came drops its result.
+  and the draft reads beside it give nothing. A read or a send that was under way when the lock came drops its result.
+  While the catalog awaits a grant check (`sync_catalog.reset`), which locks nothing by itself, the unsent work of a
+  page not known to be the account's own counts as locked too (`accessUnknown`), in every form: a draft, its plain-text
+  buffer, recovery text and editor rows. The recovery list leaves the page out, the reads, Copy, Retry and Discard give
+  or do nothing, and the read view shows the downloaded body without the unsent rows (`withheld`). Nothing is changed or
+  deleted, and an open page shows it all again once a catalog has been written; one that drops the page's grant locks
+  it. What `LocalDocument` typed before the check began is still stored (`overtakenDraft`), so that it is not lost with
+  the open page, and is as locked as the rest. The reset is stored, so a relaunch or a failed request does not end it,
+  and being offline does not begin it. Recovery text of a page this iPad deleted for good, itself or with its space, is
+  offered during a check as before it: that the page is gone is known (`deletedHere`).
   `SyncEngine.recheckHeldDocuments` alone releases a lock, on the server's exact proof for the page. The rules, and
   which work counts as the person's own, are in [Client policy](../../../../../docs/CLIENT-POLICY.md).
   An edit is the person's own only by the record it left when it was typed (`document_personal_origins`,
@@ -1337,7 +1344,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   drafts, whoever is asking. A page is out of view (`outOfView` in `rows.ts`) when the reader can show nothing of it:
   the catalog does not list it, and no current source projection of its database lists it as a Document. That is a page
   in the trash, a held row, and a row that is not held but cannot be read for now: the account's access is being checked
-  again, the iPad signed in again or another restore generation came, and the row's database has not been fetched since;
+  again (then only a page of the account's own is offered: Access lost, above), the iPad signed in again or another restore generation came, and the row's database has not been fetched since;
   or its database now lists it as another page type. What its unsent rows hold cannot be shown in place, so the reader
   offers it with `documentReader.draft.forbidden`, Retry, Copy and Discard, by the two rules below. The sidebar's
   recovery list has editor typing all that time, and a draft as before: while the trash holds it, once it was refused,
