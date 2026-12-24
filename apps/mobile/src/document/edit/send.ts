@@ -37,7 +37,7 @@ import {
   type JournalEntry,
   type PendingRow,
 } from "./journal";
-import { recoverPlaceless } from "./bodies";
+import { recoverPlaceless, storedServerState } from "./bodies";
 import { adds, covers, mayMove, openInOrder, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
 import { namingGuard, planNames, type BatchRow, type NamingPlan } from "./strict";
 
@@ -143,9 +143,10 @@ export class RepairUnstored extends Error {
 /**
  * `strict`: the page's next request is strict, so the read is only for an own move of text the server holds
  * (`MoveTracker.heldMoveUnsettled`): strict mode refuses the rest. `full`: a strict send was refused; the server's full
- * state is read whatever the moves, stored and repaired against, and returned.
+ * state is read whatever the moves, stored and repaired against, and returned. `behind`: the request is not strict and a
+ * newer body of the page waits (`newerBodyWaits`): the read is made whatever the rows hold.
  */
-export type MoveRepairOptions = { strict?: boolean; full?: boolean };
+export type MoveRepairOptions = { strict?: boolean; full?: boolean; behind?: boolean };
 
 /** Why a batch went without `strict` (`DocumentSender.strictCounts`). */
 export type StrictFallback = "refusals" | "units" | "unaccounted" | "guard" | "size" | "read" | "invalid";
@@ -399,6 +400,25 @@ export function classifyRefusal(error: ConnectionError): Action {
   // A 413 without the server's code, from a proxy for example.
   if (status === 413) return "smaller";
   return "transient";
+}
+
+/** Whether a read that failed this way can succeed later: rows that need it wait for it. */
+function readsLater(error: unknown): boolean {
+  if (!(error instanceof ConnectionError)) return false;
+  return ["stop", "throttled", "unreachable", "slow", "transient"].includes(classifyRefusal(error));
+}
+
+/**
+ * The iPad knows of a newer version of the page than the one it stored: its download is on the way, or the write that
+ * was to store it with the repair it calls for failed, or the app ended in it. Stored knowledge (`wanted_version`), so it
+ * outlasts the session and the app. Until that body is stored, the page's own rows can only be told from what another
+ * device deleted or joined away by reading the server.
+ */
+function* newerBodyWaits(tx: ReadTransaction, pageId: string): Task<boolean> {
+  const found = yield* tx.all("SELECT 1 FROM download_pages WHERE page_id = ? AND version IS NOT NULL AND wanted_version IS NOT NULL AND wanted_version <> version", [
+    pageId,
+  ]);
+  return found.length > 0;
 }
 
 /** Milliseconds encoded in a UUIDv7. */
@@ -1025,6 +1045,10 @@ export class DocumentSender {
    * attempt, and the request budget makes the page wait (the outcome returned). A repair that was made and could not be
    * stored keeps the rows until it is (`RepairUnstored`). Any other failure, of the read or the repair, lets the rows go
    * as they are: the update route's answer, a refusal included, decides as it did before.
+   *
+   * While a newer body of the page waits (`newerBodyWaits`), a request that is not strict reads first whatever its rows
+   * hold, and the rows wait for a read that can succeed later: such a server takes typing into a line it no longer shows,
+   * and nobody sees that typing again. A strict server refuses it, and the round after that keeps it.
    */
   private async repairMoves(id: string, state: PageState, context: SendContext): Promise<Outcome | undefined> {
     const snapshot = context.wire.snapshot;
@@ -1042,12 +1066,14 @@ export class DocumentSender {
     // the plain rule reads for it.
     const unconfirmed = async () => (await this.replica.readSnapshot((tx) => readPendingRows(tx, id))).some((row) => row.edit && row.dispatched);
     const strict = !!context.strict?.() && !this.strictOff && !state.plainThrough && !(await unconfirmed());
+    const behind = !strict && (await this.replica.readSnapshot((tx) => newerBodyWaits(tx, id)));
     try {
       const session = this.moveRepairs.get(id);
-      await (session ? session.repair(id, read, { strict }) : this.repairStored(id, read, { strict }));
+      await (session ? session.repair(id, read, { strict, behind }) : this.repairStored(id, read, { strict, behind }));
     } catch (error) {
       if (waiting) return "done";
       if (error instanceof ContextChanged || error instanceof RepairUnstored) throw error;
+      if (behind && readsLater(error)) throw new RepairUnstored(error);
     }
     return undefined;
   }
@@ -1056,17 +1082,20 @@ export class DocumentSender {
    * The repair before a send while no session has the page open, on the document a session would build from the
    * replica. When it reads, what the server holds beyond the replica and the repair are stored in one write, as a
    * remote row and an editor row with no typed text, provided the page's rows did not change meanwhile and no session
-   * opened the page. A page created on this iPad has no other replica's edits until it is sent, so it is left out.
+   * opened the page. A page created on this iPad has no other replica's edits until it is sent, so it is left out. With
+   * `behind`, the same write turns typing whose place the server no longer has into recovery text, as the newer body
+   * would have (`followBody`).
    */
   private async repairStored(id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>, options: MoveRepairOptions = {}) {
     const { policy, newId, available } = this.options;
-    const { strict = false, full = false } = options;
+    const { strict = false, full = false, behind = false } = options;
+    const always = full || behind;
     const found = await this.replica.readSnapshot(function* (tx) {
       const plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length || plan.draft || !plan.writable || isBlocked(plan)) return;
       const rows = yield* readStoredRows(tx, id);
       // Decided from the rows first: the document is built only when an unsent row may move text or need a read.
-      if (!full && !rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes, strict))) return;
+      if (!always && !rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes, strict))) return;
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
       if (!downloaded) return;
       return { plan, body: downloaded.body, rows };
@@ -1077,7 +1106,7 @@ export class DocumentSender {
     try {
       // Rows set aside can be half of a move: nothing is repaired on such a document, as in the session (`torn`).
       if (broken || !known || pending(doc) || aside.length) return;
-      if (!full && !(strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
+      if (!always && !(strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
       const vector = encodeStateVector(doc);
       const snapshot = await read(plan.generation, !full && vector.length <= VECTOR_LIMIT ? vector : undefined);
       // Stored as what the document lacks of the reply, whether the server answered with all it holds or the rest.
@@ -1100,8 +1129,9 @@ export class DocumentSender {
         doc.off("update", record);
       }
       const repair = repaired.length ? mergeUpdates(repaired) : undefined;
+      const recovers = behind && !(repair && repair.length > UPDATE_LIMIT);
       // Larger than a row: not repaired (the README, "Edits that move text").
-      if ((!store && !repair) || (repair && repair.length > UPDATE_LIMIT)) return;
+      if ((!store && !repair && !recovers) || (repair && repair.length > UPDATE_LIMIT)) return;
       const sequences = rows.map(({ sequence }) => sequence);
       const remote = newId();
       const operationId = newId();
@@ -1118,9 +1148,12 @@ export class DocumentSender {
         });
         if (store) yield* appendDocumentUpdate(tx, { pageId: id, operationId: remote, bytes: update, origin: "remote" });
         if (repair) yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: repair, typed: "", operationId });
+        if (!recovers) return;
+        const held = yield* storedServerState(tx, id, plan);
+        if (held) yield* recoverPlaceless(tx, id, held, newId, undefined, found.body);
       });
       await written.catch((error: unknown) => {
-        throw repair && !(error instanceof ConnectionError || error instanceof ContextChanged) ? new RepairUnstored(error) : error;
+        throw (repair || recovers) && !(error instanceof ConnectionError || error instanceof ContextChanged) ? new RepairUnstored(error) : error;
       });
     } finally {
       tracker.destroy();
