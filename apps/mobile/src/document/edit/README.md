@@ -4206,6 +4206,12 @@ Four rules hold for all steps:
   as above, the typing no longer needs the body in most places, and the journal could write it alone when the body fails
   for good, as it does for other pages; the page need not become `failed` then. Not built. Pinned in
   `body-disk.typing.test.ts`, "FAULT: is kept" and "FAULT: takes no typing with it that was stored before ...".
+- **What was typed right after a body was stored with an error for an answer, to fix before the Document editor is
+  switched on.** The page takes the write for failed and tries it once more. The second try writes the repair's row
+  again, which is there already (`document_edits.operation_id` is unique), so it fails, and the typing behind it is lost
+  as in the item above: in 288 of 324 cases, all but the 36 in which the iPad's own words become recovery text. The body
+  itself is stored. The cure is a second try that recognises its own rows. Not built. Pinned in
+  `body-disk.typing.test.ts`, "typing on the page right after its newer body was stored with an error for an answer".
 - **Recovery text that cannot be stored behind a read before a send, to fix before the Document editor is switched on.**
   On a server without strict updates, with a newer body waiting and the page open, the sender's read is stored in one
   write and the recovery text it calls for in the next (`moveRepair`). When only the second fails, the read counts as
