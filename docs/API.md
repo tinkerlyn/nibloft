@@ -734,6 +734,42 @@ which keeps every message in a file, or point `smtp.host` and `smtp.port` at a m
 On an iPad, an administrator's device session can also send the `PUT`, after approving that exact request in the
 browser. A change that needs the password again is already refused when asking for the approval: see [step-up](../apps/server/src/mobile/parity/account-admin/README.md#step-up).
 
+### Plugin administration
+
+An administrator's session lists the installed plugins, and turns one on or off or changes its settings. A
+[personal token](#tokens) can't.
+
+`GET /api/admin/plugins` returns `200 { "plugins": [Plugin, …], "broken": […] }`. A `Plugin` has `id`, `name`, `version`,
+`description`, `author`, `homepage`, `builtin`, `enabled`, `error` (why it didn't start, or `null`), `settings` (the
+fields it declares) and `values`. A password in `values` is only ever `{ "set": true }` or `{ "set": false }`. `broken`
+lists the folders that couldn't be read as a plugin.
+
+`PATCH /api/admin/plugins/:id` changes one:
+
+```json
+{ "enabled": true, "values": { "dailyLimit": 20 } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Optional. Leave it out to keep the plugin as it is. |
+| `values` | Optional. Values by setting key: a string of up to 5,000 characters, a number or `true`/`false`, as the setting's type asks. `null` goes back to the default, and clears a password. Keys left out keep their value. |
+
+It returns `200 { "plugin": Plugin }`, and the plugin restarts with the new settings at once. One that doesn't start
+still answers 200, with the reason in `error`. The activity log records the change as `settings.changed`, with the names
+of the fields sent and no values. Teams can leave out plugins of their own in their [policy](#policy).
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_input` | The body has another shape. |
+| 400 | `invalid_setting` | The plugin has no such setting, or the value doesn't fit it. |
+| 403 | `forbidden` | Not an administrator. |
+| 404 | `not_found` | No such plugin. |
+| 409 | `setting_managed` | The server's [AI provider](#the-assistant-through-the-provider) takes the place of this setting. |
+
+On an iPad, an administrator's device session can list the plugins, and send the `PATCH` after approving that exact
+request in the browser, as for the e-mail settings above.
+
 ## Desktop app sign-in
 
 These two endpoints are the desktop app's sign-in through the system browser ([DESKTOP.md](DESKTOP.md#signing-in)),
@@ -944,7 +980,8 @@ mode, the bounds, and any supplied rate and maximum before asking for explicit c
 publish `customerRate: { id, perMillion: { input, cachedInput, output } }` and a quoted maximum. Treat these
 as provider display values. Use the returned `quoteId`, opaque `confirmation` and exact input after the user
 confirms. A changed input, expired quote, changed session credential before confirmation, or changed grant requires
-a fresh quote and a new confirmation. Account and team policy ceilings count requests per UTC day. The server
+a fresh quote and a new confirmation. The grant is the person's own:
+[what changes it](#what-changes-a-grant) leaves out other people and unrelated settings. Account and team policy ceilings count requests per UTC day. The server
 commits the admission and quote ID in the same transaction before sending the request.
 
 After a lost response or a 202, check the same quote's status with the originating live session. A registered
@@ -1042,7 +1079,8 @@ leaves, or their access ends, the instance closes the connection. That ends the 
 
 An assertion for a chat request stays verifiable while its call is open, for at most 10 minutes and never past the
 session's own deadline. Each callback reads the session, page access, team membership, groups and policy again. Any
-change since the start returns 404, and the provider must then stop sending text. After any other failure of the callback
+[change to the person's own grant](#what-changes-a-grant) since the start returns 404, and the provider must then stop
+sending text. A change to a colleague's membership or to an unrelated setting doesn't. After any other failure of the callback
 it may go on only until the last `expiresAt`. `expiresAt` in the reply is at most 45
 seconds after `observedAt`, as for every other operation: verify again before that, for example every 10 seconds. The
 assertion ends with its call. The instance also checks access itself, before the first text and at least every 5 seconds
@@ -1230,7 +1268,7 @@ Team policies accept an optional top-level `pluginAllowlist` array of distinct i
 array replaces the previous list in full. An empty array disallows every plugin on that team's resources.
 Use `null` to inherit instance availability and omit the field to preserve the stored list. Invalid,
 duplicate or uninstalled IDs and use of the field on instance or account patches return `400 invalid_input`.
-Installed plugins can be listed by an instance administrator under `GET /api/admin/plugins`.
+Installed plugins can be listed by an instance administrator under [`GET /api/admin/plugins`](#plugin-administration).
 Stored and effective team responses include the sorted array when configured and omit the field when
 inherited. The other policy responses keep their original shape. An applicable `features.plugins: false`
 wins over the list, and every listed plugin still needs to be enabled and available on the instance.
@@ -1416,7 +1454,8 @@ whitespace. The server stores it in lowercase. The API sends an email link on in
 [accepts it](#accepting-an-account-invitation) with a password they choose or through single sign-on. The API
 returns only invitation metadata. An existing account
 returns `409 email_taken`, and disabled mail returns `409 mail_unavailable`. A `201` confirms the invitation
-record was created, regardless of subsequent mail delivery. An idempotent replay does not resend mail.
+record was created, regardless of mail delivery: the email can arrive after the `201`, or not at all, and the answer
+doesn't tell. An idempotent replay does not resend mail.
 
 Disabling an account ends its browser and device sessions and pending sign-in challenges and triggers an
 access recheck for live editing. Personal and app tokens are refused while the account is disabled. Restore
@@ -1541,7 +1580,7 @@ Machine activity records the action and status without the supplied identity val
 | `GET`, `POST /teams/:teamId/member-approvals`, `GET`, `DELETE …/:approvalId` and `POST …/evidence` | See [Approval of new members](#approval-of-new-members). |
 | `DELETE /teams/:teamId/members/:accountId` | `204` with an empty body. Without a membership, withdraws the account's waiting addition. If there is neither, 404. |
 | `GET /teams/:teamId/invitations` | `200 { invitations: [{ id, email, role, status: "pending", createdAt, expiresAt }, ...] }`. Unexpired pending records, oldest first by creation time and ID. |
-| `POST /teams/:teamId/invitations` | `{ email, role? }` → `201 { id, email, role, status: "pending", expiresAt }`. If the address already has an unexpired pending record, updates its role and returns 200 with the same ID and expiry. |
+| `POST /teams/:teamId/invitations` | `{ email, role? }` → `201 { id, email, role, status: "pending", expiresAt }`. If the address already has an unexpired pending record, updates its role and returns 200 with the same ID and expiry. A [member who proved the address](#invitations-of-people-who-already-joined) returns `409 already_member`. |
 | `DELETE /teams/:teamId/invitations/:invitationId` | `204` with an empty body. An absent, expired, non-pending or other team's invitation returns 404. |
 
 These reads return a strong, opaque team `ETag` of the form `"team-<32 lowercase hexadecimal digits>"`. The
@@ -1582,6 +1621,27 @@ Team invitation roles are `admin` and `member` (default). Send a valid address o
 surrounding whitespace. The server stores it in lowercase. Invitations expire seven days after creation. Issuing
 one after its predecessor expires creates a new ID. Legacy invitations receive the remainder of their original
 seven days. The machine endpoint records the offer for the [recipient's inbox](#accepting-team-invitations).
+
+#### Invitations of people who already joined
+
+An open invitation ends as soon as the person it went to is a member of that team, however they joined: with a member
+PUT, an activation, or any other way. It becomes `revoked` in the transaction that adds them, so the roster, the pending
+invitation list, the capacity and the team `ETag` all change at once. It isn't `accepted`, as the person agreed to nothing.
+
+- **Role.** They keep the role they were added with, also when the invitation offered a higher one. Nobody is promoted
+  by an offer they didn't accept. The activity log keeps what was offered, and a member PUT can give them that role. An
+  invitation offers nothing but a role, so no workspace, group or second place is lost or gained.
+- **Whose address it is.** Only the [mailbox proof](#accepting-team-invitations) that accepting needs counts, whatever
+  the case of the address. `emailVerified` alone doesn't: it can be set by an administrator or a directory. Until a
+  member proves the address, an invitation to it stays open, as it may be meant for someone else. It ends when they
+  confirm it, also when they move to that address later. Removing a member revokes an invitation to their address in
+  either case.
+- **Who counts as a member.** Everyone in the roster, also while their account is disabled or they wait to return.
+  Someone who waits for an addition, or whose account isn't activated, isn't a member yet, so their invitation stays.
+- **Afterwards.** Invitations of other teams are left alone. Inviting a member who proved the address returns
+  `409 already_member`. Once they have left, they can be invited again, and that new invitation is open.
+
+An upgrade ends the invitations that were still open for such members in the same way, without an activity entry.
 
 Removing a member revokes access to workspaces explicitly owned by that team. The same transaction removes
 their direct workspace and page grants and all assignments to that team’s groups. It disables access through instance groups and foreign-workspace page
@@ -2042,7 +2102,10 @@ if one was used. [Approvals](#approval-of-new-members) are `member.approved` and
 Reading [who waits twice](#someone-who-waits-twice) is `member_capacity.overlaps_read` with the action `members:match`,
 without what it answered. A refused attempt is `request.refused`, with the action the key lacks if that was the reason.
 An acceptance that
-has to wait is `team_invitation.waiting` in the instance's activity log, once per version of the offer.
+has to wait is `team_invitation.waiting` in the instance's activity log, once per version of the offer. An invitation
+that ended because its person [joined another way](#invitations-of-people-who-already-joined) is `team_invitation.closed`
+there, with the offered `role` and the `memberRole` they have. The machine log's `member.added` or `member.activated` then
+names it as `closedInvitationId`, with the `offeredRole`.
 Requests rejected before machine authentication, including an invalid key, have no machine audit entry.
 Reads of the machine log can themselves add entries. Keep secrets out of key names, idempotency keys
 and reason text. The log stores request metadata and selected facts. Retention follows the instance's
@@ -2158,6 +2221,7 @@ Use the status and code for handling, and treat message text as display text.
 | 404 | `not_found` | Missing or unavailable resource. The response cannot establish that the object never existed or that access was revoked. |
 | 409 | `email_taken`, `invitation_pending`, `mail_unavailable`, `sso_only`, `team_owner_protected`, `last_owner`, `guest_not_allowed`, `account_disabled` | State conflicts described by the applicable routes. |
 | 409 | `team_member_limit`, `team_request_ended` | The team is full or approves new members first, or a retried request to join it no longer waits. See [Member limit](#member-limit). |
+| 409 | `already_member` | The team invitation is for someone who [already belongs to the team](#invitations-of-people-who-already-joined). |
 | 409 | `team_approval_off` | The team doesn't ask for [approvals](#approval-of-new-members). |
 | 412 | `policy_revision_conflict` | Stale policy write. Body includes the current `revision`. |
 | 412 | `team_revision_conflict` | Stale membership, invitation or group write. Read the team's latest state and ETag. |
@@ -2183,10 +2247,40 @@ ID, the provider operation's page ID (`X-AI-Resource` for a chat request) and th
 
 A 200 response contains `instanceId`, `actorId`, `sessionRevision`, `resourceId`, `owner: { kind, id }`,
 `memberId`, `membershipRevision`, `groupIds`, `permissionRevision`, `observedAt` and `expiresAt`.
-The revisions are opaque. The team membership revision identifies the current membership episode, and
+The revisions are opaque. `membershipRevision` identifies the current team membership: it is the `episodeId` that the
+[reconciliation view of the roster](#teams-and-membership) has for the member. `permissionRevision` is 64 hexadecimal digits that
+stand for [this person's access to this page](#what-changes-a-grant). Compare it with an earlier one for the same person
+and page, and with nothing else. An upgrade or a restore can change it once.
 `groupIds` is the full group set in the owning team. For personal scope the membership revision is null and
 the group list is empty. The response exposes only grant metadata. It carries no page content, email addresses,
 raw session IDs, session cookies, device bearers, or credential digests.
+
+#### What changes a grant
+
+`permissionRevision` changes when something changes that decides whether this person may read this page, and who is
+charged for it. A change that is undone counts too, so equal values mean that nothing happened in between:
+
+- their role on the page, any grant to them, and any grant to one of their instance groups or of their groups in the team
+  that owns the page's space, also a grant on another page
+- the groups they are in
+- their membership of that team: joining, leaving, their role in it, and whether they have or
+  [wait for](#member-limit) a place
+- their account being disabled, enabled, or made a guest or an administrator
+- where the page is: moved, put in the trash or restored, itself or a page above it
+- who owns the space, and whether it is open to people outside the team
+- a restore of the server's database
+
+The server also ends a quote, an assertion and an open answer when one of these changes:
+
+- the session or the exact credential that started it
+- whether AI is allowed: `features.ai`, or an `aiRequestsPerDay` of 0, for the instance or for the account or team that is
+  charged. Another daily limit applies when a request is admitted, and never ends one that was
+- for the Assistant only, whether `features.plugins` or the team's `pluginAllowlist` rules it out, for the instance, for
+  the account or team that is charged, or for the person's own account
+
+Nothing else does. Other people joining, leaving or changing roles, their groups and profiles, invitations, approvals,
+the member limit and every other limit and switch leave a grant as it is. They can still change the team `ETag` and the
+policy `revision`, which aren't part of it.
 
 For a registered device, `sessionRevision` identifies the verified device session and stays stable when its bearer
 refreshes. A new `/status` assertion from that same live session can match the provider's original quote binding
@@ -2200,7 +2294,7 @@ Already finished local receipts remain available to their originating live sessi
 stay unresolved if the provider recorded the earlier value and requires an exact match for status. Keep the
 original admission and quote ID when checking status.
 
-The instance rechecks the exact session, page access, owning scope, policy and the relevant grant revisions on
+The instance rechecks the exact session and [everything that decides the grant](#what-changes-a-grant) on
 every callback. The assertion lasts at most 45 seconds, or up to 10 minutes for an open
 [chat request](#long-answers-and-assertions), ends as soon as its provider call completes and is limited by the original
 session's deadline. A stale, expired or mismatched assertion returns 404. Revoking the

@@ -15,7 +15,7 @@ import { hashToken } from "../src/auth/tokens.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { aiProviderRequests, auditEvents, plugins, workspaceOwnership } from "../src/db/schema.js";
-import { patchPolicy } from "../src/policy.js";
+import { patchPolicy, readPolicy, type PolicyScope } from "../src/policy.js";
 import { periodUsage } from "../src/usage-limits.js";
 import { insertUser } from "../src/users.js";
 import { Client, setupAdmin } from "./helpers.js";
@@ -202,13 +202,13 @@ async function fixture(own?: Parameters<typeof server>[0]) {
       );
   }
   /** Over a real connection, so that text can be read as it comes and the person can leave. */
-  async function live(requestId: string, signal?: AbortSignal, who: { cookie: string } = owner) {
+  async function live(requestId: string, signal?: AbortSignal, who: { cookie: string } = owner, pageId = page) {
     const { app } = s;
     if (!app.server.listening) await app.listen({ host: "127.0.0.1", port: 0 });
     return fetch(`http://127.0.0.1:${(app.server.address() as AddressInfo).port}${A}/run`, {
       method: "POST",
       headers: { "content-type": "application/json", cookie: who.cookie },
-      body: JSON.stringify({ action: "summarize", text: passage, pageId: page, ...confirmed({ requestId }) }),
+      body: JSON.stringify({ action: "summarize", text: passage, pageId, ...confirmed({ requestId }) }),
       signal,
     });
   }
@@ -557,6 +557,185 @@ it.each(["share", "session", "policy"])("stops an answer when access ends in the
   // The page's owner is charged, not the person who asked, and the request stays counted.
   expect(f.usageOf().requests).toBe(1);
   expect(f.usageOf(bea.id).requests).toBe(0);
+});
+
+/** Bea, a member of a team, reading an answer on a page of its space that is open to a group she is in. */
+async function teamAnswer() {
+  const f = await fixture();
+  const verify = await f.verifier();
+  const actions = ["accounts:write", "teams:write", "members:write"];
+  const { secret } = (await f.admin.post("/api/admin/machine-keys", { name: "Teams", scope: { kind: "instance" }, actions })).json();
+  const machine = async (method: string, url: string, body?: unknown) => {
+    const reply = await new Client(f.app).request(method, `/api/machine/v1${url}`, body, bearer(secret));
+    expect(reply.statusCode, `${method} ${url} ${reply.body}`).toBeLessThan(300);
+    return reply;
+  };
+  const as = async (method: string, url: string, body?: unknown) => {
+    const reply = await f.owner.request(method, url, body);
+    expect(reply.statusCode, `${method} ${url} ${reply.body}`).toBeLessThan(300);
+    return reply;
+  };
+  const newTeam = async (name: string) => (await machine("POST", "/teams", { name, ownerId: f.ownerId })).json().team.id as string;
+  const newSpace = async (teamId: string) => (await as("POST", `/api/teams/${teamId}/workspaces`, { name: "Team space" })).json().workspace.id as string;
+  const newGroup = async (teamId: string) => (await as("POST", `/api/teams/${teamId}/groups`, { name: `Group ${randomUUID()}` })).json().group.id as string;
+  const [team, otherTeam] = [await newTeam("Team"), await newTeam("Other team")];
+  const [space, otherSpace] = [await newSpace(team), await newSpace(otherTeam)];
+  const page = await f.createPage(space);
+  const [bea, cleo] = [f.member("Bea"), f.member("Cleo")];
+  const [group, otherGroup] = [await newGroup(team), await newGroup(otherTeam)];
+  const sql = (statement: string, ...values: unknown[]) => {
+    const { changes } = f.app.db.$client.prepare(statement).run(...values);
+    expect(changes, statement).toBeGreaterThan(0);
+  };
+  const join = (teamId: string, userId: string, role = "member") => machine("PUT", `/teams/${teamId}/members/${userId}`, { role });
+  const leave = (teamId: string, userId: string) => machine("DELETE", `/teams/${teamId}/members/${userId}`);
+  const enter = (groupId: string, userId: string) => sql("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)", groupId, userId);
+  const policy = (scope: PolicyScope, patch: object) => {
+    patchPolicy(f.app.db, scope, readPolicy(f.app.db, scope).revision, patch, () => true);
+  };
+  for (const id of [team, otherTeam]) await join(id, bea.id);
+  enter(group, bea.id);
+  enter(otherGroup, bea.id);
+  sql("INSERT INTO workspace_group_members (workspace_id, group_id, role) VALUES (?, ?, 'editor')", space, group);
+
+  let call!: Call;
+  let stream!: ReturnType<typeof streamed>;
+  f.state.chat = (c) => {
+    call = c;
+    stream = streamed(c.signal);
+    stream.text("First. ");
+    return stream.response;
+  };
+  const requestId = randomUUID();
+  const body = (await f.live(requestId, undefined, bea, page)).body!;
+  const reader = body.pipeThrough(new TextDecoderStream()).getReader();
+  expect(lines((await reader.read()).value!)).toEqual([{ text: "First. " }]);
+  const status = async () => (await verify(call)).statusCode;
+  expect(await status()).toBe(200);
+  const rest = async () => {
+    let text = "";
+    for (let part = await reader.read(); !part.done; part = await reader.read()) text += part.value;
+    return lines(text);
+  };
+  const ids = { team, otherTeam, space, otherSpace, page, group, otherGroup, bea: bea.id, cleo: cleo.id, owner: f.ownerId };
+  // The shared server goes on with the next test, so what it set for the whole instance has to go again.
+  cleanups.push(async () => {
+    policy({ kind: "instance" }, { limits: { aiRequestsPerDay: null, storageBytes: null }, features: { ai: null, plugins: null, publicLinks: null } });
+  });
+  return { ...ids, f, bearer: bea, stream, status, rest, sql, machine, as, join, leave, enter, policy, newGroup };
+}
+type TeamAnswer = Awaited<ReturnType<typeof teamAnswer>>;
+
+it("goes on with an answer while other people's membership and unrelated settings of the team change", async () => {
+  const t = await teamAnswer();
+  const team = { kind: "team", id: t.team } as const;
+  const unrelated: [string, () => unknown][] = [
+    ["a colleague joins", () => t.join(t.team, t.cleo)],
+    ["a colleague gets another role", () => t.join(t.team, t.cleo, "admin")],
+    ["a colleague's account is disabled", () => t.sql("UPDATE users SET disabled = 1, name = 'Cleo C' WHERE id = ?", t.cleo)],
+    ["a colleague's account is enabled", () => t.sql("UPDATE users SET disabled = 0 WHERE id = ?", t.cleo)],
+    ["a colleague waits for a place", () => t.sql("UPDATE team_members SET waiting_id = 'w', waiting_since = 1 WHERE user_id = ?", t.cleo)],
+    ["a colleague returns", () => t.sql("UPDATE team_members SET waiting_id = NULL, waiting_since = NULL WHERE user_id = ?", t.cleo)],
+    ["a colleague enters the same group", () => t.enter(t.group, t.cleo)],
+    ["a group is made and renamed", async () => t.sql("UPDATE groups SET name = 'Renamed' WHERE id = ?", await t.newGroup(t.team))],
+    [
+      "a colleague gets a grant of their own",
+      () => t.sql("INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'viewer')", t.space, t.cleo),
+    ],
+    ["a colleague leaves", () => t.leave(t.team, t.cleo)],
+    ["someone is invited", () => t.machine("POST", `/teams/${t.team}/invitations`, { email: "someone@example.test" })],
+    ["the member limit changes", () => t.policy(team, { limits: { activeMembers: 20 } })],
+    ["new members need an approval", () => t.policy(team, { features: { memberApproval: true } })],
+    [
+      "other limits and switches of the team change",
+      () => t.policy(team, { limits: { storageBytes: 10 ** 9, historyDays: 3 }, features: { publicLinks: false } }),
+    ],
+    ["the daily limit changes and the switch is set to what it was", () => t.policy(team, { limits: { aiRequestsPerDay: 50 }, features: { ai: true } })],
+    ["plugins other than the Assistant are left out", () => t.policy(team, { pluginAllowlist: ["assistant"] })],
+    ["other settings of the instance change", () => t.policy({ kind: "instance" }, { limits: { storageBytes: 10 ** 10 }, features: { publicLinks: false } })],
+    ["AI is off for another team", () => t.policy({ kind: "team", id: t.otherTeam }, { features: { ai: false } })],
+    ["AI is off for the person's own pages", () => t.policy({ kind: "account", id: t.bea }, { features: { ai: false } })],
+    ["the role in another team changes", () => t.join(t.otherTeam, t.bea, "admin")],
+    [
+      "a group of another team gets a grant there",
+      () => t.sql("INSERT INTO workspace_group_members (workspace_id, group_id, role) VALUES (?, ?, 'viewer')", t.otherSpace, t.otherGroup),
+    ],
+    ["the person changes their name", () => t.sql("UPDATE users SET name = 'Bea B' WHERE id = ?", t.bea)],
+    ["a page elsewhere in the space is made and deleted", async () => t.as("DELETE", `/api/pages/${await t.f.createPage(t.space)}`)],
+  ];
+  for (const [name, change] of unrelated) {
+    await change();
+    expect(await t.status(), name).toBe(200);
+  }
+  t.f.clock.time += 5_000;
+  t.stream.text("Second.");
+  t.stream.finish();
+  expect(await t.rest()).toEqual([{ text: "Second." }, { end: "complete" }]);
+});
+
+const back = (change: (t: TeamAnswer) => unknown, undo: (t: TeamAnswer) => unknown) => async (t: TeamAnswer) => {
+  await change(t);
+  await undo(t);
+};
+const settings = (scope: (t: TeamAnswer) => PolicyScope, patch: object) => (t: TeamAnswer) => t.policy(scope(t), patch);
+const theTeam = (t: TeamAnswer): PolicyScope => ({ kind: "team", id: t.team });
+const everyone = (): PolicyScope => ({ kind: "instance" });
+const themselves = (t: TeamAnswer): PolicyScope => ({ kind: "account", id: t.bea });
+const role = (name: string) => (t: TeamAnswer) => t.join(t.team, t.bea, name);
+const on = { features: { ai: true, plugins: true }, limits: { aiRequestsPerDay: null } };
+
+it.each<[string, (t: TeamAnswer) => unknown]>([
+  ["they are removed from the team", (t) => t.leave(t.team, t.bea)],
+  [
+    "they are removed, and join again with the same access",
+    back((t) => t.sql("DELETE FROM team_members WHERE user_id = ? AND team_id = ?", t.bea, t.team), role("member")),
+  ],
+  ["their team role changes, and changes back", back(role("admin"), role("member"))],
+  [
+    "they lose their place in the team, and get it back",
+    back(
+      (t) => t.sql("UPDATE team_members SET waiting_id = 'w', waiting_since = 1 WHERE user_id = ? AND team_id = ?", t.bea, t.team),
+      (t) => t.sql("UPDATE team_members SET waiting_id = NULL, waiting_since = NULL WHERE user_id = ? AND team_id = ?", t.bea, t.team),
+    ),
+  ],
+  ["they leave the group", (t) => t.sql("DELETE FROM group_members WHERE group_id = ? AND user_id = ?", t.group, t.bea)],
+  ["the group is deleted", (t) => t.sql("DELETE FROM groups WHERE id = ?", t.group)],
+  [
+    "the group's grant is lowered, and raised again",
+    back(
+      (t) => t.sql("UPDATE workspace_group_members SET role = 'viewer' WHERE group_id = ?", t.group),
+      (t) => t.sql("UPDATE workspace_group_members SET role = 'editor' WHERE group_id = ?", t.group),
+    ),
+  ],
+  ["the group's grant is removed", (t) => t.sql("DELETE FROM workspace_group_members WHERE group_id = ?", t.group)],
+  [
+    "the page goes to the trash, and comes back",
+    back(
+      (t) => t.as("DELETE", `/api/pages/${t.page}`),
+      (t) => t.as("POST", `/api/pages/${t.page}/restore`),
+    ),
+  ],
+  ["the page moves below another one", async (t) => t.sql("UPDATE pages SET parent_id = ? WHERE id = ?", await t.f.createPage(t.space), t.page)],
+  ["the space goes to another team of theirs", (t) => t.sql("UPDATE workspace_ownership SET team_id = ? WHERE workspace_id = ?", t.otherTeam, t.space)],
+  ["AI is switched off for the team", settings(theTeam, { features: { ai: false } })],
+  ["AI is switched off for the team, and on again", back(settings(theTeam, { features: { ai: false } }), settings(theTeam, on))],
+  ["AI is switched off for the instance", settings(everyone, { features: { ai: false } })],
+  ["AI is switched off for the instance, and on again", back(settings(everyone, { features: { ai: false } }), settings(everyone, on))],
+  ["the team may make no requests at all", settings(theTeam, { limits: { aiRequestsPerDay: 0 } })],
+  ["plugins are off for the team", settings(theTeam, { features: { plugins: false } })],
+  ["plugins are off for the instance, and on again", back(settings(everyone, { features: { plugins: false } }), settings(everyone, on))],
+  ["plugins are off for their account", settings(themselves, { features: { plugins: false } })],
+  ["the team leaves out the Assistant", settings(theTeam, { pluginAllowlist: ["kanban"] })],
+  ["the team left out the Assistant for a moment", back(settings(theTeam, { pluginAllowlist: [] }), settings(theTeam, { pluginAllowlist: null }))],
+  ["their account is disabled", (t) => t.machine("POST", `/accounts/${t.bea}/disable`)],
+  ["their session ends", (t) => t.bearer.post("/api/auth/logout")],
+])("stops an answer in a team when %s", async (_name, change) => {
+  const t = await teamAnswer();
+  await change(t);
+  expect(await t.status()).toBe(404);
+  t.f.clock.time += 5_000;
+  t.stream.text("Not for them.");
+  expect(await t.rest()).toEqual([expect.objectContaining({ end: "incomplete", code: "access-ended" })]);
 });
 
 it("hangs up on the provider when the person leaves, then asks for the outcome", async () => {

@@ -8,7 +8,7 @@ import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/passwor
 import { sharedPasswordAttempts } from "../auth/password-attempts.js";
 import { browserSessionCredential, deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
-import { emailChanges, users } from "../db/schema.js";
+import { emailChanges, teamMembers, users } from "../db/schema.js";
 import { HttpError, parseBody, requireUser, unauthorized } from "../http.js";
 import { assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
 import { imageExtension } from "../images.js";
@@ -24,6 +24,7 @@ import { mobileProfileInput } from "../mobile/parity/account-admin/inputs.js";
 import { normalizeSidebar } from "../mobile/parity/account-admin/preferences.js";
 import { audit } from "../audit.js";
 import { clientPolicyRoutes } from "../client-policy.js";
+import { endMemberInvitation } from "../team-invitations.js";
 import { browserTeamInvitationRoutes } from "./team-invitations.js";
 import { browserTeamDiscoveryRoutes } from "./team-discovery.js";
 
@@ -187,7 +188,12 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
         revokeAccountLinks(tx, user.id);
         tx.update(users).set({ email: pending.email, emailVerified: true }).where(eq(users.id, user.id)).run();
       }
-      verifyAccountMailbox(tx, user.id, pending.email);
+      const { email } = pending;
+      const now = new Date();
+      for (const member of tx.select().from(teamMembers).where(eq(teamMembers.userId, user.id)).all()) {
+        endMemberInvitation(tx, req, { ...member, email }, now);
+      }
+      verifyAccountMailbox(tx, user.id, email);
       return pending;
     }, { behavior: "immediate" });
     audit(

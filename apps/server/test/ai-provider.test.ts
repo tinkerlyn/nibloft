@@ -423,6 +423,42 @@ it("binds team grants to the exact team, membership episode, groups, and current
   expect(f.calls.map((call) => call.path)).toEqual(["/v1/models", "/v1/quotes"]);
 });
 
+it("keeps a quote for a person whose own rights didn't change, and not once theirs did", async () => {
+  const f = await fixture();
+  const { app, owner, ownerId } = f;
+  const key = await f.issue(["teams:write", "members:write"]);
+  const machine = async (method: string, url: string, body: object) => {
+    const response = await new Client(app).request(method, `/api/machine/v1/teams${url}`, body, bearer(key.secret));
+    expect(response.statusCode, response.body).toBeLessThan(300);
+    return response.json();
+  };
+  const colleague = app.db.transaction((tx) =>
+    insertUser(tx, { name: "Fixture colleague", email: "colleague@example.test", role: "member", locale: "en", passwordHash: "fixture" }),
+  );
+  const { team } = await machine("POST", "", { name: "Fixture team", ownerId });
+  const space = await owner.post(`/api/teams/${team.id}/workspaces`, { name: "Fixture space" });
+  const resourceId = await owner.createPage(space.json().workspace.id, "Team document");
+  const quote = async () => result(await f.browser("quotes", { resourceId, model, input }), 201) as Quote;
+  const scope = { kind: "team", id: team.id } as const;
+
+  const prepared = await quote();
+  await machine("PUT", `/${team.id}/members/${colleague.id}`, { role: "member" });
+  await machine("PUT", `/${team.id}/members/${colleague.id}`, { role: "admin" });
+  // Plugins only concern requests that come through the Assistant.
+  patchPolicy(app.db, scope, 0, { limits: { activeMembers: 10, aiRequestsPerDay: 5 }, features: { plugins: false } });
+  patchPolicy(app.db, { kind: "instance" }, 0, { limits: { storageBytes: 1_000_000_000 } });
+  expect(result(await f.browser("requests", confirmationOf(resourceId, prepared)), 200)).toMatchObject({ answer });
+
+  const stopped = await quote();
+  patchPolicy(app.db, scope, 1, { features: { ai: false } });
+  patchPolicy(app.db, scope, 2, { features: { ai: null } });
+  result(await f.browser("requests", confirmationOf(resourceId, stopped)), 409, "stale_quote");
+  // The new daily limit counts where the request is admitted.
+  const last = await quote();
+  patchPolicy(app.db, scope, 3, { limits: { aiRequestsPerDay: 1 } });
+  result(await f.browser("requests", confirmationOf(resourceId, last)), 429, "daily_limit");
+});
+
 it("keeps a provider-bound device receipt recoverable across bearer refresh without accepting stale credentials or quotes", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   const today = new Date();

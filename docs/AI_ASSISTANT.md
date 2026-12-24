@@ -56,6 +56,10 @@ While it is on:
 - An answer that ends early is marked **Unfinished answer**, with the reason: no credits, a budget reached, a model that
   is not available, a refused key, ended access, the limit of 10 minutes, or a lost connection. Below it stands whether the
   request was charged. As long as that is open, **Check again** asks for it without sending the text again.
+- "Ended access" means the person's own: they left the team or its groups, their role or a grant changed, the page was
+  moved or deleted, the space got another owner, AI or the Assistant was switched off for them, or their session ended.
+  Access is checked at least every 5 seconds while text arrives. What changes for a colleague, or in a setting that has
+  nothing to do with it, never ends an answer. The API guide has [the whole list](API.md#what-changes-a-grant).
 - **Stop** ends the text. The provider may already have done the work, so the request may still be charged.
 - The server records an ID, the page, the owner, the limits and the tokens of each request, never the text or the answer.
 

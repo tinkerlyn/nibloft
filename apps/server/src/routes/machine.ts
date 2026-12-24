@@ -7,6 +7,7 @@ import { AI_ASSERTION_PATH, aiBody } from "../ai/routes.js";
 import { AI_BODY_LIMIT, assertionInput } from "../ai/provider.js";
 import type { AiService } from "../ai/service.js";
 import { audit } from "../audit.js";
+import { hasVerifiedMailbox } from "../auth/account-mailbox.js";
 import { hashPassword } from "../auth/password.js";
 import { deleteUserSessions } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
@@ -63,7 +64,7 @@ import {
   teamGroupNameInput,
   type TeamGroupResult,
 } from "../team-groups.js";
-import { addressedTeamInvitation, expireTeamInvitations, openTeamInvitation } from "../team-invitations.js";
+import { addressedTeamInvitation, endMemberInvitation, expireTeamInvitations, openTeamInvitation } from "../team-invitations.js";
 import {
   admission,
   approvalEvidence,
@@ -1026,6 +1027,14 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
   const memberPath = "/teams/:teamId/members/:accountId";
   const memberRow = (teamId: string, accountId: string) => and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, accountId));
   const toMember = ({ id, name, email }: Person, role: WaitingEntry["role"]) => ({ member: { accountId: id, name, email, role } });
+  /** Adds someone new. Their open invitation, if any, ends with it, and the details for the activity log tell what it offered. */
+  function join(tx: DbLike, req: FastifyRequest, teamId: string, { id: userId }: Person, role: "admin" | "member", now: Date) {
+    const user = tx.select().from(users).where(eq(users.id, userId)).get()!;
+    const member = { teamId, userId, role };
+    const ended = hasVerifiedMailbox(tx, user) ? endMemberInvitation(tx, req, { ...member, email: user.email }, now, machineActor(req)) : undefined;
+    tx.insert(teamMembers).values(member).run();
+    return ended && { closedInvitationId: ended.id, offeredRole: ended.role };
+  }
   /** Live editing and sync only learn about changed access when told. */
   const accessChanged = (accountId: string) => {
     app.collab.revalidateUser(accountId);
@@ -1068,11 +1077,11 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       }
       if (current?.waitingId) returnWaitingMember(tx, teamId, accountId, role);
       else if (current) tx.update(teamMembers).set({ role }).where(memberRow(teamId, accountId)).run();
-      else tx.insert(teamMembers).values({ teamId, userId: accountId, role }).run();
+      const closed = current ? undefined : join(tx, req, teamId, person, role, now);
       if (approval) recordActivation(tx, approval, now);
       returned = !!current?.waitingId;
       const event = returned ? "member.activated" : current ? "member.role_changed" : "member.added";
-      return { status: current ? 200 : 201, body: toMember(person, role), target, details, event };
+      return { status: current ? 200 : 201, body: toMember(person, role), target, details: { ...details, ...closed }, event };
     });
     if (returned) accessChanged(accountId);
     return response;
@@ -1109,13 +1118,13 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       const { refused, approval } = admission(tx, teamId, { accountId, role, waitingId }, now);
       if (refused) throw joinRefused(refused, {});
       if (current) returnWaitingMember(tx, teamId, accountId, role);
-      else tx.insert(teamMembers).values({ teamId, userId: accountId, role }).run();
+      const closed = addition && join(tx, req, teamId, person, addition.role, now);
       if (approval) recordActivation(tx, approval, now);
       return {
         status: 200,
         body: toMember(person, role),
         target: { type: "account", id: accountId },
-        details: { role, kind: current ? "membership" : "addition", waitingId, ...(approval && { approvalId: approval.id }) },
+        details: { role, kind: current ? "membership" : "addition", waitingId, ...(approval && { approvalId: approval.id }), ...closed },
       };
     });
     if (!req.machine!.replayed) accessChanged(accountId);
@@ -1160,13 +1169,18 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
 
   /**
    * Records a pending invitation to the team. The same address invited twice keeps one pending invitation (its role
-   * updated). How the invitation reaches the person is up to the team's own flow: no link or secret is returned.
+   * updated). How the invitation reaches the person is up to the team's own flow: no link or secret is returned. Someone
+   * known to be a member already can't accept one, so none is made.
    */
   app.post<{ Params: { teamId: string } }>("/teams/:teamId/invitations", async (req, reply) => {
     const { teamId } = req.params;
     check(req, "members:write", { kind: "team", id: teamId }, "member.invited");
     const input = parseBody(inviteMemberInput, req.body);
     return writeTeam(req, reply, (tx, now) => {
+      const person = findUserByEmail(tx, input.email);
+      if (person && hasVerifiedMailbox(tx, person) && tx.select().from(teamMembers).where(memberRow(teamId, person.id)).get()) {
+        throw new HttpError(409, "already_member", t("error.invalidInput"));
+      }
       const pending = tx
         .select()
         .from(teamInvitations)

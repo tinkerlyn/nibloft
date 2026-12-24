@@ -685,6 +685,34 @@ describe("accepting an invitation to a full team", () => {
     check(await put(id), 201);
     expect(await capacity()).toMatchObject({ active: 2, waiting: [] });
   });
+
+  it("ends the invitation once they are in, by an addition that was activated, and not while they wait or are staged", async () => {
+    const open = async () => check(await call("GET", invitesUrl()), 200).invitations.length;
+    check(await accept(guest), 409);
+    check(await put(id), 409);
+    expect(await open()).toBe(1);
+    const addition = (await capacity()).waiting.find(({ kind }) => kind === "addition")!;
+    await setLimit(2);
+    const { etag } = await capacity();
+    const activated = await activate(addition, { etag });
+    check(activated, 200);
+    expect(await open()).toBe(0);
+    // One person, one place, and one revision for all of it.
+    const after = await capacity();
+    expect(after).toMatchObject({ active: 2, available: 0, waiting: [], etag: etagOf(activated) });
+    expect(after.etag).not.toBe(etag);
+    check(await accept(guest), 404, "not_found");
+    const [record] = machineEvents("member.activated");
+    expect(record?.details).toMatchObject({ kind: "addition", closedInvitationId: offer.id, offeredRole: "admin" });
+
+    // A member who is disabled, or waits to return, is still a member: nothing opens again, and a place stays one place.
+    app.db.update(users).set({ disabled: true }).where(eq(users.id, id)).run();
+    check(await put(person("filler")), 201);
+    app.db.update(users).set({ disabled: false }).where(eq(users.id, id)).run();
+    expect(await capacity()).toMatchObject({ active: 2, waiting: [{ kind: "membership", accountId: id }] });
+    expect(await open()).toBe(0);
+    check(await invite("member"), 409, "already_member");
+  });
 });
 
 describe("a member whose account returns to a full team", () => {
