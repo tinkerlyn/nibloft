@@ -3759,6 +3759,7 @@ recovery text are stored in one write, or none of them is. The download queue ha
    ([Storing a read](#storing-a-read), step 5): a read that is stored ends the wait, and the queue tries the body again
    after its backoff. With typing behind the body in the failed write, that typing was never stored: the page is
    `failed`, as after any failed write of typing, until Retry or until it is closed.
+   Typing on another page caught in that write is stored by a write of its own.
 5. **While a body is on its way,** the session's own read waits for it (`storing`), since what the read lacks is worked
    out against the replica, and a second body waits too.
 6. **Pages whose session does not repair** (the page in the trash, `failed`, a sender's block, no right to edit, a page
