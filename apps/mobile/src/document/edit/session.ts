@@ -1076,7 +1076,9 @@ export class DocumentSession {
       this.updateIncomplete();
       // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
       if (server && this.known) this.known = lost && !this.torn ? server : union(this.known, server);
-      this.repairMoves(epoch, edited, sender, server);
+      // A reply that shows that the server lost something says nothing of who deleted what: what a session sends back
+      // (`restoreLost`) brings this iPad's own deletions to a server that lacks the join that made them.
+      this.repairMoves(epoch, edited, sender, lost ? undefined : server);
     } finally {
       this.reading = undefined;
     }

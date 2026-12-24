@@ -3586,7 +3586,9 @@ Pinned in `unheard-rows.test.ts` and, for the tracker alone, `moves.putback.test
    torn page").
 2. The reply becomes what the editing document lacks (a full snapshot as `Y.diffUpdate` against its state vector) and is
    compared with what the iPad knew the server held (`lost`). When this build replaced bodies, what the server holds
-   again of them is read from the replica (`regained`), as on `main`.
+   again of them is read from the replica (`regained`), as on `main`. A reply that shows a loss takes no copy away, here
+   or with the page closed (`repairStored`): it is no `moment`. The iPad sends back what was lost with every deletion it
+   knows of, its own join's too, so the server can hold those before it holds the join again.
 3. In one turn, nothing awaited in between, the steps `main` takes after its write since rows are set aside, in its
    order: the tracker learns what the server holds (`serverHolds`); the reply is applied with `SESSION_REMOTE_ORIGIN`,
    and rows set aside are tried again (`placeAside`); the page is marked as one where a move may be torn when rows are

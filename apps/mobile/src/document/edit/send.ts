@@ -38,7 +38,7 @@ import {
   type PendingRow,
 } from "./journal";
 import { recoverPlaceless } from "./bodies";
-import { adds, mayMove, openInOrder, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
+import { adds, covers, mayMove, openInOrder, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
 import { namingGuard, planNames, type BatchRow, type NamingPlan } from "./strict";
 
 /** Server limits: 16 updates and 256 KiB of decoded updates per request. */
@@ -1094,7 +1094,8 @@ export class DocumentSender {
       };
       doc.on("update", record);
       try {
-        tracker.repair(server);
+        // Own copies go only for what this reply says, and not when it shows that the server lost something, as in the session.
+        tracker.repair(server, covers(server, known) ? server : null);
       } finally {
         doc.off("update", record);
       }

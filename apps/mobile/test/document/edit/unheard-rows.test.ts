@@ -30,6 +30,10 @@ type Case = {
   killed: boolean;
   /** The browser moves the line as the iPad sends, unread by it, and deletes its own copy once it sees both. */
   moves?: boolean;
+  /** While the page is closed, the server goes back to its state from before the join, in the same restore generation. */
+  back?: boolean;
+  /** Opened again, the page sends once; the person joins the last line too and closes it, and the sender goes on alone. */
+  joinsAgain?: boolean;
 };
 
 /** Each line as text, a mention as "@". */
@@ -42,7 +46,7 @@ function shown(doc: Y.Doc): string[] {
   return doc.getXmlFragment(DOCUMENT_FIELD).toArray().map(text);
 }
 
-async function run(strict: boolean, { browser, lost, older, killed, moves = false }: Case) {
+async function run(strict: boolean, { browser, lost, older, killed, moves = false, back = false, joinsAgain = false }: Case) {
   const w = await world(cleanup, undefined, { strict });
   const [seed, web] = [new Y.Doc(), author(2)];
   cleanup.push(async () => [seed, web].forEach((doc) => doc.destroy()));
@@ -141,6 +145,7 @@ async function run(strict: boolean, { browser, lost, older, killed, moves = fals
     await d.settle();
   };
   if (older === "while closed") await storeOlder();
+  if (back) w.server.restore("p", fetched.update);
   a = d.open();
   await d.settle();
   if (older === "while open") await storeOlder();
@@ -149,14 +154,23 @@ async function run(strict: boolean, { browser, lost, older, killed, moves = fals
   expect(opened.slice(0, -1)).toEqual(expected);
 
   online = sends = true;
+  if (joinsAgain) {
+    d.drafts.sender.resume();
+    await d.send();
+    expect(a.edit({ type: "joinBackward", at: { block: a.view!.blocks.at(-1)!.ref, offset: 0 } }).status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+  }
   for (let i = 0; i < 4; i++) {
     d.drafts.sender.resume();
     await d.send();
     await read();
   }
-  expect(shown(w.server.doc("p"))).toEqual([...expected, "Omega later"]);
+  const end = joinsAgain ? [...expected.slice(0, -1), `${expected.at(-1)}Omega later`] : [...expected, "Omega later"];
+  expect(shown(w.server.doc("p"))).toEqual(end);
   const stored = await d.stored();
-  expect(shown(stored)).toEqual([...expected, "Omega later"]);
+  expect(shown(stored)).toEqual(end);
   stored.destroy();
   expect(await d.recovered()).toBeUndefined();
   expect(await d.rows()).toEqual([]);
@@ -173,6 +187,16 @@ const cases: Case[] = (["types into Beta", "deletes Alpha", "deletes Alpha, a me
 
 describe.each([false, true])("rows the server took without the iPad hearing back (strict: %s)", { timeout: 30_000 }, (strict) => {
   it.each(cases)("the browser $browser; $lost is lost; an older body stored: $older; killed: $killed", (how) => run(strict, how));
+});
+
+// The iPad then sends back what the server lost, with every deletion it knows of, also its own join's, and the server says
+// so in the next reply while it still lacks the join.
+describe.each([false, true])("the server goes back to before the join (strict: %s)", { timeout: 30_000 }, (strict) => {
+  const back = cases.filter(({ older, lost }) => older === "never" && lost === "the reply");
+  it.each(back)("the browser $browser; killed: $killed", (how) => run(strict, { ...how, back: true }));
+  it.each(back)("the browser $browser; killed: $killed; the person joins another line and closes the page", (how) =>
+    run(strict, { ...how, back: true, joinsAgain: true }),
+  );
 });
 
 // The older body says that the browser moved the line, and not that the server took the iPad's: the copy deleted since
