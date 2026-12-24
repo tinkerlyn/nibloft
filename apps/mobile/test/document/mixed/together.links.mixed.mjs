@@ -6,7 +6,7 @@ import { pinnedFault } from "./expect.mjs";
 import { at, whole } from "./families.mjs";
 import { mixedWorld, paragraph, PROBE_INTERVAL } from "./harness.mjs";
 import { merged, shown } from "./model.mjs";
-import { applied, atOnce, expectSame, onIpad, ORDERS } from "./together.mjs";
+import { applied, atOnce, BROWSER_FIRST, expectSame, onIpad, ORDERS } from "./together.mjs";
 import { waitUntil } from "./wait.mjs";
 
 // Links the server wrote. The editors write six attributes with a link. The server's converters wrote four, and the API
@@ -230,6 +230,33 @@ for (const step of ["undo", "redo"])
       });
     },
   );
+
+/** The browser's commands that write a line again as another block, and how the iPad shows the block. */
+const retypes = {
+  heading: ["heading1", (tab) => tab.command("setNode", "heading", { level: 1 })],
+  list: ["bullet @0 •", (tab) => tab.command("toggleBulletList")],
+};
+// The other order is the fault of any text pinned in together.moves ("another block type, while the other side types"):
+// the browser has not read the word, and its copy of the line is without it.
+it(`a word the iPad types in a link keeps the link when the browser makes the line a heading or a list, however the link is stored: ${BROWSER_FIRST}`, async () => {
+  const lines = FORMS.flatMap((form) => Object.keys(retypes).map((name) => ({ k: `${form}${name}`, form, name })));
+  const world = await linkPage(lines);
+  const { pane, tab } = world;
+  await atOnce(world, BROWSER_FIRST, {
+    onIpad: () => {
+      for (const { k } of lines) applied(ipadEdits.inside(pane, k));
+    },
+    onWeb: async () => {
+      for (const { k, name } of lines) {
+        await tab.selectText(`one-${k}`, `two-${k}`);
+        expect(await retypes[name][1](tab)).toBe(true);
+      }
+    },
+  });
+  const ends = merged(shown(pane.blocks())).filter((text) => text.includes("one-"));
+  expect(ends).toEqual(lines.map(({ k, name }) => `${retypes[name][0]}: start-${k} ${linked(`one-${k} pad-${k} two-${k}`)} end-${k}`));
+  await expectSame(world, shown(pane.blocks()), { once: lines.flatMap(({ k }) => [...kept(k), `pad-${k}`]) });
+});
 
 /** What the browser types in a line, inside the link or not, and the line it leaves, here without a link. */
 const typing = {
