@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
-import { agree, apply, field, ipad, pull, ref, replica, send } from "./moves-fixture";
+import { agree, apply, blocks, field, ipad, pull, ref, replica, send } from "./moves-fixture";
 
 /**
  * Faults of the `MoveTracker` that are known and open, each to fix before the iPad's Document editor is switched on (the
@@ -156,5 +156,105 @@ describe("the browser writes a line anew that the iPad joined one with a hard br
       fragment.delete(1, 1);
     };
     expect(rewritten(join)).toEqual(["TitleAlpha2ndBeta", "Omega"]);
+  });
+});
+
+/**
+ * The iPad joins a line with a hard break into the one above and presses Enter at the same place, unsent; the browser,
+ * which has read neither, makes the same join. The parts of the line follow the browser's text one by one, and the break
+ * goes its own way. Nobody deleted anything.
+ */
+describe("the iPad joins a line with a hard break up and presses Enter there again, and the browser made the same join", () => {
+  const beta = () => paragraph("Beta", { node: "hardBreak" }, "2nd");
+  const lines = (doc: Y.Doc) =>
+    doc
+      .getXmlFragment(field)
+      .toArray()
+      .map((block) =>
+        (block as Y.XmlElement)
+          .toArray()
+          .map((child) => (child instanceof Y.XmlText ? child.toString() : "@"))
+          .join(""),
+      );
+  function both(gamma: boolean) {
+    const more = gamma ? [paragraph("Gamma", { node: "hardBreak" }, "3rd")] : [];
+    const scene = page(paragraph("Alpha"), beta(), ...more, paragraph("Omega"));
+    if (gamma) joinUp(scene, 2);
+    joinUp(scene, 1);
+    expect(apply(scene.device.model, { type: "splitBlock", block: ref(scene.device, 0), offset: 5 })).toMatchObject({ ok: true });
+    expect(lines(scene.device.doc)).toEqual(["Alpha", gamma ? "Beta@2ndGamma@3rd" : "Beta@2nd", "Omega"]);
+    scene.web.transact(() => {
+      const fragment = scene.web.getXmlFragment(field);
+      const alpha = fragment.get(0) as Y.XmlElement;
+      (alpha.get(0) as Y.XmlText).insert(5, "Beta");
+      alpha.insert(1, nodesOf([{ node: "hardBreak" }, "2nd"]));
+      fragment.delete(1, 1);
+    });
+    send(scene.web, scene.server);
+    finish(scene);
+    expect(lines(scene.device.doc)).toEqual(lines(scene.server));
+    return lines(scene.server);
+  }
+
+  test("FAULT: the line stays joined, its two parts change places, and the break is lost", () => {
+    // Wanted: ["Alpha", "Beta@2nd", "Omega"], or the join without the Enter.
+    expect(both(false)).toEqual(["Alpha2ndBeta", "Omega"]);
+  });
+
+  test("FAULT: with another such line joined to it first, the parts of both are out of order, and both breaks are lost", () => {
+    // Wanted: ["Alpha", "Beta@2ndGamma@3rd", "Omega"].
+    expect(both(true)).toEqual(["Alpha2ndGammaBeta3rd", "Omega"]);
+  });
+});
+
+/**
+ * The iPad joins a line into the one above and types before it, unsent. The browser writes both lines anew, the joined
+ * one as a heading, and the iPad reads that: its copies settle. Then the person joins the heading up. After a relaunch
+ * the rows are read again, and the text of the line is in two of them.
+ */
+describe("the person joins a line up again that the browser wrote anew, and the page is opened again", () => {
+  function opened(again: boolean) {
+    const scene = page(paragraph("Title"), paragraph("Alpha"), paragraph("Beta line"), paragraph("Omega"));
+    const { server, web, device } = scene;
+    const origin = Y.encodeStateAsUpdate(web);
+    joinUp(scene, 2);
+    const start = { block: ref(device, 1), offset: 0 };
+    expect(apply(device.model, { type: "replaceText", range: { from: start, to: start }, text: "typed " })).toMatchObject({ ok: true });
+    web.transact(() => {
+      const fragment = web.getXmlFragment(field);
+      const heading = new Y.XmlElement("heading");
+      heading.insert(0, nodesOf(["Beta line"]));
+      fragment.delete(2, 1);
+      fragment.insert(2, [heading]);
+    });
+    web.transact(() => {
+      const fragment = web.getXmlFragment(field);
+      fragment.delete(1, 1);
+      fragment.insert(1, [paragraph("Alpha")]);
+    });
+    send(web, server);
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["Title", "typed Alpha", "Beta line", "Omega"]);
+    joinUp(scene, 2);
+    expect(blocks(device.doc)).toEqual(["Title", "typed AlphaBeta line", "Omega"]);
+    if (!again) return finish(scene);
+    const next = ipad(origin);
+    const known = Y.snapshot(next.doc);
+    next.tracker.serverHolds(known.sv, known.ds);
+    Y.applyUpdate(next.doc, Y.encodeStateAsUpdate(server));
+    const read = Y.snapshot(next.doc);
+    next.tracker.serverHolds(read.sv, read.ds);
+    for (const row of device.written) next.tracker.replay(row, () => Y.applyUpdate(next.doc, row));
+    next.tracker.repair(read);
+    return finish({ ...scene, device: next });
+  }
+
+  test("while it stays open the line shows once", () => {
+    expect(opened(false)).toEqual(["Title", "typed AlphaBeta line", "Omega"]);
+  });
+
+  test("FAULT: opened again, it shows twice", () => {
+    // Wanted: ["Title", "typed AlphaBeta line", "Omega"].
+    expect(opened(true)).toEqual(["Title", "typed AlphaBeta lineBeta line", "Omega"]);
   });
 });

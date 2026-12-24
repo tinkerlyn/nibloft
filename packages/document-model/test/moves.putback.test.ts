@@ -567,6 +567,17 @@ describe("the browser changes the line after it was put back, before the join re
     }
   });
 
+  test("it deletes it, and the person had deleted the line put back: nothing else goes", () => {
+    for (const below of [["Omega", "Psi"], ["Omega"], []]) {
+      const scene = crossed(["Title", "Alpha", "Beta", ...below], 2);
+      pull(scene.device, scene.server);
+      expect(apply(scene.device.model, { type: "deleteBlock", block: ref(scene.device, 1) })).toMatchObject({ ok: true });
+      cut(scene.web, 1);
+      send(scene.web, scene.server);
+      expect(finish(scene)).toEqual(["Title", ...below]);
+    }
+  });
+
   test("it deletes it, and the person joined a line with a mention into it: that one stays", () => {
     const scene = crossed(["Title", "Alpha", "Beta", line(mention), "Omega", "Psi"], 2);
     pull(scene.device, scene.server);
@@ -1743,6 +1754,20 @@ test("the browser writes a line put back anew, and the person joins that one up,
   }
 });
 
+test("a line the person deleted a part of and then joined, in one row, opened again: it goes with the line the browser deletes", () => {
+  for (const oneRow of [false, true]) {
+    const scene = page("Title", "Alpha", "Beta line", "Omega");
+    write(scene.device, 2, 0, 2, "");
+    joinUp(scene.device, 2);
+    expect(shown(scene.device.doc)).toEqual(["Title", "Alphata line", "Omega"]);
+    const rows = oneRow ? [Y.mergeUpdates(scene.device.written)] : scene.device.written;
+    const next = relaunch(scene, scene.origin, [], rows);
+    cut(next.web, 2);
+    send(next.web, next.server);
+    expect({ oneRow, shown: finish(next) }).toEqual({ oneRow, shown: ["Title", "Alpha", "Omega"] });
+  }
+});
+
 test("the repair says what it copied: each unit of the line, and none left out", () => {
   const scene = crossed(["Title", "Alpha", line("Meet ", mention, " at five"), "Omega", "Psi"], 2);
   const fragment = scene.device.doc.getXmlFragment(field);
@@ -1760,4 +1785,120 @@ test("the repair says what it copied: each unit of the line, and none left out",
     [6, 1],
     [8, 1],
   ]);
+});
+
+test("Enter before a mention, and what stands before it joined up, is no line put back either: the mention stays", () => {
+  for (const oneRow of [false, true]) {
+    const scene = page("Title", "Alpha", line("first part", mention), "Omega", "Psi");
+    expect(apply(scene.device.model, { type: "splitBlock", block: ref(scene.device, 2), offset: 10 })).toMatchObject({ ok: true });
+    joinUp(scene.device, 2);
+    expect(shown(scene.device.doc)).toEqual(["Title", "Alphafirst part", "@", "Omega", "Psi"]);
+    cut(scene.server, 3);
+    scene.web.transact(() => {
+      typeAt(scene.web, 3, 0, "first part");
+      node(scene.web, 3).insert(1, [build({ name: "userMention", attributes: mention.attributes, children: [] })]);
+      cut(scene.web, 2);
+    });
+    send(scene.web, scene.server);
+    const rows = oneRow ? [Y.mergeUpdates(scene.device.written)] : scene.device.written;
+    expect(finish(relaunch(scene, scene.origin, [], rows))).toEqual(["Title", "Alphafirst part", "@", "Psi"]);
+  }
+});
+
+test("Enter in a line, taken back and pressed again, and the first part joined up, all stored as one row: no line put back either", () => {
+  const scene = page("Title", "Alpha", "first part second part", "Omega", "Psi");
+  const enter = () => expect(apply(scene.device.model, { type: "splitBlock", block: ref(scene.device, 2), offset: 11 })).toMatchObject({ ok: true });
+  enter();
+  joinUp(scene.device, 3);
+  enter();
+  joinUp(scene.device, 2);
+  cut(scene.server, 3);
+  scene.web.transact(() => {
+    typeAt(scene.web, 3, 0, "first part second part");
+    cut(scene.web, 2);
+  });
+  send(scene.web, scene.server);
+  expect(finish(relaunch(scene, scene.origin, [], [Y.mergeUpdates(scene.device.written)]))).toEqual(["Title", "Alphafirst part ", "second part", "Psi"]);
+});
+
+describe("the row that holds a line put back holds what the person did with it as well", () => {
+  /** The page is downloaded, the iPad puts the line back, the person goes on, and the iPad is killed: one row for each launch. */
+  function putBack(...more: string[]) {
+    const scene = crossed(["Zero", "Alpha", "Gone", "Beta line", ...more, "Omega"], 3);
+    const joined = scene.device.written.splice(0);
+    const next = relaunch(scene, Y.encodeStateAsUpdate(scene.server), [], joined);
+    expect(shown(next.device.doc)).toEqual(["Zero", "Alpha", "Beta line", ...more, "Omega"]);
+    const killed = () => relaunch(next, Y.encodeStateAsUpdate(next.server), [], [...joined, Y.mergeUpdates(next.device.written)]);
+    return { ...next, killed };
+  }
+
+  test("joined into another line, which the browser deletes later: it shows again", () => {
+    const scene = putBack();
+    joinUp(scene.device, 2);
+    const next = scene.killed();
+    expect(shown(next.device.doc)).toEqual(["Zero", "AlphaBeta line", "Omega"]);
+    cut(next.web, 1);
+    send(next.web, next.server);
+    expect(finish(next)).toEqual(["Zero", "Beta line", "Omega"]);
+  });
+
+  test("joined on into a line that the browser had deleted as well: it shows", () => {
+    const scene = putBack();
+    cut(scene.web, 0);
+    send(scene.web, scene.server);
+    joinUp(scene.device, 2);
+    joinUp(scene.device, 1);
+    expect(shown(scene.device.doc)).toEqual(["ZeroAlphaBeta line", "Omega"]);
+    expect(finish(scene.killed())).toEqual(["Alpha", "Beta line", "Omega"]);
+  });
+
+  test("another line joined into it, and all of it deleted: neither comes back", () => {
+    const scene = putBack("Gamma and more");
+    joinUp(scene.device, 3);
+    expect(shown(scene.device.doc)).toEqual(["Zero", "Alpha", "Beta lineGamma and more", "Omega"]);
+    expect(apply(scene.device.model, { type: "deleteBlock", block: ref(scene.device, 2) })).toMatchObject({ ok: true });
+    expect(finish(scene.killed())).toEqual(["Zero", "Alpha", "Omega"]);
+  });
+});
+
+describe("undo and redo around a joined line", () => {
+  function undoing(lines = ["Title", "Alpha", "Beta line", "Omega"]) {
+    const scene = page(...lines);
+    const history = new Y.UndoManager(scene.device.doc.getXmlFragment(field), { trackedOrigins: new Set([DOCUMENT_EDIT_ORIGIN]), captureTimeout: 0 });
+    joinUp(scene.device, 2);
+    return { scene, history };
+  }
+  const browserDeletes = (scene: Scene) => {
+    cut(scene.web, 1);
+    send(scene.web, scene.server);
+  };
+
+  test("LIMIT: a join undone and done again: the line is lost as without the rule, and put back only where the page is opened again", () => {
+    for (const again of [false, true]) {
+      const { scene, history } = undoing();
+      history.undo();
+      history.redo();
+      expect(shown(scene.device.doc)).toEqual(["Title", "AlphaBeta line", "Omega"]);
+      browserDeletes(scene);
+      expect(finish(again ? relaunch(scene, scene.origin) : scene)).toEqual(again ? ["Title", "Beta line", "Omega"] : ["Title", "Omega"]);
+    }
+  });
+
+  test("LIMIT: joined words that the person deleted and brought back with undo are lost, as without the rule", () => {
+    const { scene, history } = undoing();
+    write(scene.device, 1, 5, 14, "");
+    history.undo();
+    expect(shown(scene.device.doc)).toEqual(["Title", "AlphaBeta line", "Omega"]);
+    browserDeletes(scene);
+    expect(finish(scene)).toEqual(["Title", "Omega"]);
+  });
+
+  test("LIMIT: the join undone after the line was put back shows it twice (the iPad's editor refuses that step)", () => {
+    const { scene, history } = undoing();
+    browserDeletes(scene);
+    pull(scene.device, scene.server);
+    expect(shown(scene.device.doc)).toEqual(["Title", "Beta line", "Omega"]);
+    history.undo();
+    expect(finish(scene)).toEqual(["Title", "Beta line", "Beta line", "Omega"]);
+  });
 });

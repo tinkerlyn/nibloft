@@ -331,7 +331,8 @@ The web tests hold the rule. `documentModelAtomParity/joinReplaceFuzz.test.ts` c
 range each request names. It accepts a peer's mark that only the web keeps when the two ranges, computed from what each
 side deleted, differ as above and the mark covered nothing but characters the request names; every other loss fails.
 `ambiguousDelete.test.ts` beside it pins the examples and what is not accepted. The second difference is not accepted
-either: a sweep over seed 62094 reports it, and the tests named `KNOWN:` pin today's outcome.
+either: a sweep over seed 62094 or 910442 reports it (`replaceText:concurrent`), and the tests named `KNOWN:` pin today's
+outcome.
 
 ### Known limitations
 
