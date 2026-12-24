@@ -2986,10 +2986,12 @@ a guess about what another device saw.
   this way, not only one around a hard break. Now the repair writes the line again, right after the node it stands for.
   - *What makes it sure.* An own transaction deleted the paragraph, the server does not hold that transaction and still
     shows the paragraph. The copy the transaction made of it went with a node another device deleted, while the server
-    did not hold the copy (`goneWith`), so nobody else has seen it. Nothing of the paragraph shows through a copy: where
-    the browser moved or rewrote "Alpha", the joined text follows that, as before. And at least four characters of the
-    line are left, or all of a shorter one. Otherwise nothing is written. A join the server acknowledged, or that the
-    read shows it has, is never such a transaction; one sent without an answer is, until a read shows it.
+    did not hold the copy (`goneWith`), so nobody else has seen it. What others wrote into the line is no reason alone:
+    where the person deleted the joined line, it goes with that line, as without the rule. Nothing of the paragraph
+    shows through a copy: where the browser moved or rewrote "Alpha", the joined text follows that, as before. And at
+    least four characters of the line are left, or all of a shorter one. Otherwise nothing is written. A join the
+    server acknowledged, or that the read shows it has, is never such a transaction; one sent without an answer is,
+    until a read shows it.
   - *What it shows*: what the server shows of the line, with its kind, its attributes and its formatting, and with what
     other devices wrote into it; not what the person deleted of it, before the join or after. What the person typed into
     it before the join comes with it, unless the page was downloaded again first. Several joined lines come back in their

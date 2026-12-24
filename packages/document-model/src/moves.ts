@@ -2408,7 +2408,7 @@ export class MoveTracker {
     if (!causeOf(paragraph)) return undefined;
     const shown = new IdSet();
     const ends: Y.ID[] = [];
-    let [bytes, visible] = [0, 0];
+    let [bytes, visible, went] = [0, 0, false];
     const attributes = (node: Y.Item) => 64 + JSON.stringify(attributesOn((node.content as Y.ContentType).type as Y.XmlElement, server)).length;
     /** Takes what is to be shown of an item; false when some of it shows already. */
     const take = (item: Y.Item): boolean => {
@@ -2419,9 +2419,11 @@ export class MoveTracker {
         const end = lastCopy(id);
         if (end !== id && itemAt(this.doc, end)?.item.deleted === false) return false;
         if (this.doubtful.has(id)) continue;
-        if (!gone.has(end) && !arrived(id)) continue;
+        const here = gone.has(end);
+        if (!here && !arrived(id)) continue;
         // An own copy the server does not hold stands for its source, which has a line of its own.
         if (this.unheld(id.client, id.clock) && (this.copiedFrom(id) || this.unsure.has(id))) continue;
+        went ||= here;
         ends.push(end);
         shown.add(id.client, id.clock, 1);
         bytes += 4;
@@ -2447,7 +2449,8 @@ export class MoveTracker {
       bytes += formats;
     }
     // A few letters of a line can be left where the person took the rest of it on: an edit keeps what two lines share.
-    if (shown.empty || ends.length < Math.min(visible, MIN_PARTIAL)) return undefined;
+    // What others wrote into it is no reason alone: its own text can be gone because the person deleted it.
+    if (!went || ends.length < Math.min(visible, MIN_PARTIAL)) return undefined;
     // Up to the outermost node that went with it, each holding nothing else the server shows.
     let node = paragraph;
     for (;;) {

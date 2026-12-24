@@ -406,6 +406,31 @@ describe("nothing is put back", () => {
     }
   });
 
+  test("where the person deleted the joined line, and what they typed elsewhere went with a line the browser deleted", () => {
+    const deleted = (joins: number, ...lines: string[]) => {
+      const scene = page(...lines);
+      for (let count = 0; count < joins; count++) joinUp(scene.device, 2);
+      expect(apply(scene.device.model, { type: "deleteBlock", block: ref(scene.device, 1) })).toMatchObject({ ok: true });
+      write(scene.device, 2, 3, 3, " x");
+      expect(shown(scene.device.doc)).toEqual(["Title", "Omega", "Psi x"]);
+      return scene;
+    };
+    // What the browser wrote into the line that the person deleted shows nowhere, but nothing of the person's went with it.
+    for (const later of [false, true]) {
+      const scene = deleted(1, "Title", "Alpha", "Beta line", "Omega", "Psi");
+      typeAt(scene.web, 2, 9, " by Anna");
+      cut(scene.web, 4);
+      send(scene.web, scene.server);
+      expect(finish(later ? relaunch(scene, scene.origin, [Y.encodeStateAsUpdate(scene.server)]) : scene)).toEqual(["Title", "Omega"]);
+    }
+    // The browser joined the same two lines: "Gamma line" is the person's own deletion, not only the browser's text.
+    const scene = deleted(2, "Title", "Alpha", "Beta line", "Gamma line", "Omega", "Psi");
+    joinInWeb(scene.web, 3, "Gamma line");
+    cut(scene.web, 4);
+    send(scene.web, scene.server);
+    expect(finish(scene)).toEqual(["Title", "Omega"]);
+  });
+
   test("where the server had the join, acknowledged or not: the browser saw the line it deleted", () => {
     for (const heard of [true, false]) {
       const scene = page("Title", "Alpha", "Beta", "Omega");
