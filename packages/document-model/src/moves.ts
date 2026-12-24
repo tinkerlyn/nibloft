@@ -2380,7 +2380,9 @@ export class MoveTracker {
     const arrived = (id: Y.ID) => this.candidates.has(id);
     const moved = ({ client, clock }: Y.ID) => !!this.otherIndex.get(client, clock);
     for (const { anchor } of rescues) {
-      const line = anchor.node && this.goneLine(anchor.node, server, lastCopy, this.goneWith, arrived);
+      // A text node made again in a paragraph that still shows (`besideText`) is no line.
+      if (!anchor.node || (anchor.node.content as Y.ContentType).type instanceof Y.XmlText) continue;
+      const line = this.goneLine(anchor.node, server, lastCopy, this.goneWith, arrived);
       if (!line) continue;
       const paragraphAt = (id: Y.ID) => {
         const unit = itemAt(this.doc, id);

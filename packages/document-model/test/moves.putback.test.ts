@@ -1337,6 +1337,31 @@ describe("the join and the line put back are stored as one row: the page was dow
 });
 
 describe("the browser writes where the iPad deleted, while a line is put back", () => {
+  test("into the text of a line the iPad had typed and undone: that text stays, and the repair does the rest", () => {
+    // The undo step took back typing in an empty line, which the server has, and a word deleted in another line.
+    for (const later of [false, true]) {
+      const scene = page("Title", { children: [] }, "Alpha beta", "Omega", "Psi", "Rho", "End");
+      const { device, server, web } = scene;
+      const history = new Y.UndoManager(device.doc.getXmlFragment(field), { trackedOrigins: new Set([DOCUMENT_EDIT_ORIGIN]), captureTimeout: 60_000 });
+      write(device, 1, 0, 0, "draft");
+      device.written.forEach((row) => device.tracker.acknowledged(row));
+      send(device.doc, server);
+      send(server, web);
+      pull(device, server);
+      const held = Y.encodeStateAsUpdate(server);
+      device.written.length = 0;
+      write(device, 2, 5, 10, "");
+      history.undo();
+      expect(shown(device.doc)).toEqual(["Title", "", "Alpha beta", "Omega", "Psi", "Rho", "End"]);
+      joinUp(device, 5);
+      typeAt(web, 1, 5, " by Anna");
+      cut(web, 4);
+      send(web, server);
+      const next = later ? relaunch(scene, held, [Y.encodeStateAsUpdate(server)]) : scene;
+      expect(finish(next)).toEqual(["Title", " by Anna", "Alpha beta", "Omega", "Rho", "End"]);
+    }
+  });
+
   /** "Beta" put back after a join, "Gone" deleted by the person, unsent. */
   function scene() {
     const made = page("Title", "Alpha", "Beta and more", "Gone", "Omega");
