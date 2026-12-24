@@ -3919,7 +3919,8 @@ goes another way after losing three earlier tokens. Classified:
   the browser types in a link stored without all six attributes: a word the iPad typed at its end stands just after the
   link. In 24,000 random runs of an iPad and a browser beside such a link, a linked letter ends plain in 570; in 12,000
   of two iPads, in 175. Beside a link stored in full it is 454 and 168. In 4 and 2 of the runs the plain letter still
-  stands inside the link. `apps/web/test/documentModelLinks/compare.test.ts` counts them again.
+  stands inside the link. This was counted before the repair put whole lines back, and not again since;
+  `apps/web/test/documentModelLinks/compare.test.ts` counts it.
 - **Two iPads** that both read before either move reaches the server both keep their copies: text shows twice, never
   disappears.
 - **A copy whose source the server deleted goes**: an Enter whose moved half the browser rewrote at the same moment
