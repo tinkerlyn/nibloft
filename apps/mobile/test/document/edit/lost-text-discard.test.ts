@@ -104,7 +104,7 @@ it.each(["access is checked again", "this iPad's request to trash the database w
     let refused = async (): Promise<unknown> => undefined;
     if (how === "access is checked again") await d.replica.write((tx) => markReset(tx, "grants_changed"));
     else refused = await requestTrash({ replica: d.replica, session: () => w.catalog.session, generation: () => w.catalog.generation }, DB);
-    // Discard would leave that body, and the next session would send the text back from it.
+    // The page may only be out of view for now.
     expect(await listed(d)).toEqual([]);
     expect(await d.drafts.read("r1")).toBeUndefined();
     await d.drafts.discard("r1");
