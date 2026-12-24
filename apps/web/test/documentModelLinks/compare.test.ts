@@ -13,7 +13,8 @@ vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, document
 /*
  * How links end with this checkout's document model beside another commit's. Off unless asked for:
  *
- *   NIBLOFT_LINK_AGAINST=main pnpm --filter @nibloft/web exec vitest run test/documentModelLinks/compare.test.ts
+ *   NIBLOFT_LINK_AGAINST=main pnpm --filter @nibloft/web exec \
+ *     vitest run test/documentModelLinks/compare.test.ts --silent=false
  *
  * prints the totals of the table and of 48,000 seeds of each random kind, a quarter of them of two browsers and left
  * out; about five minutes. NIBLOFT_LINK_SEEDS=0-1000 takes other seeds, `-t table` one part alone, and

@@ -230,7 +230,7 @@ export function read(doc: Y.Doc): Seen {
       for (const { insert, attributes } of child.toDelta() as { insert: string; attributes?: { link?: Link } }[]) {
         const { href, target, rel, title, icon } = attributes?.link ? inFull(attributes.link) : {};
         const link = attributes?.link
-          ? [href, target === "_blank" ? "" : target, rel === REL ? "" : rel, title, icon].map((value) => value ?? "").join(" ")
+          ? [href, target === "_blank" ? "" : `target=${target}`, rel === REL ? "" : `rel=${rel}`, title ?? "", icon ?? ""].join(" ")
           : "";
         for (const character of insert) seen.push([character, link.trimEnd()]);
       }
