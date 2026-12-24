@@ -691,8 +691,6 @@ export class DocumentDrafts {
     if (!available()) throw new ConnectionError("cancelled");
     await this.replica.write(function* (tx) {
       if (yield* unretiredDraft(tx, id)) throw new Error("A page created on this iPad is discarded through its draft.");
-      // As the drafts' Discard: no file keeps the rows deleted here, which can carry copies of other people's text.
-      yield* oweLogScrub(tx);
       guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
       // The rows can carry copies of other people's text, as in `discard`: no file keeps them.
       yield* oweLogScrub(tx);
