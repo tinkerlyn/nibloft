@@ -64,7 +64,7 @@ type DraftRead = {
    * deletion), which `text` does not show and Discard's confirmation then covers.
    */
   edits?: true;
-  /** Unsent rows that give back text the server lost are among those Discard deletes, which its confirmation then says. */
+  /** Discard also takes what this iPad stored of the page (`discardsStoredPage`), which its confirmation then says. */
   server?: true;
   /**
    * The page's body is to be downloaded again (`partial`): the reader shows the page loading, offers no text and takes
@@ -352,8 +352,8 @@ function* discardsStoredPage(tx: ReadTransaction, id: string): Task<boolean> {
 }
 
 /**
- * In Discard's write, after it deleted unsent rows of the page that gave back what the server lost: what this iPad
- * stored of the page goes too, the downloaded body and the rows the server took. What the server lost is in there a
+ * In Discard's write, after it deleted the page's unsent rows, when `discardsStoredPage` said so before: what this iPad
+ * stored of the page goes too, the downloaded body and the rows the server took. What was discarded can be in there a
  * second time, and the next editing session would find it missing on the server and send it (`restoreLost`). The page's
  * head goes with them, so that an open session builds itself again (`headHeld`). The page is downloaded again, as the
  * server has it.
@@ -656,7 +656,8 @@ export class DocumentDrafts {
 
   /**
    * Discard for an editor page under a sender block: deletes its unsent rows, server-state rows among them, and clears
-   * the block; the head stays. The screen then reopens the session, which rebuilds the editing document without them.
+   * the block; the head stays, unless what the iPad stored of the page goes too (`dropStoredPage`). The screen then
+   * reopens the session, which rebuilds the editing document without them.
    * A page created on this iPad whose draft has not retired keeps the drafts' Discard: the screen offers none for it,
    * and this throws rather than report a discard it did not make.
    */
