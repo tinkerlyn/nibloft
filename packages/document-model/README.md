@@ -77,7 +77,8 @@ conversion path belongs on the native read side.
   matches the real binding in a synthetic overlap test. Future or noncanonical
   wire marks remain protected under the current schema.
 - A mark can be stored with fewer attributes than its schema has: links
-  written by a server's converters or through its API. ProseMirror reads the
+  written by a server's converters or through its API, and those the web's
+  editor wrote before a link had an icon (0.2.0). ProseMirror reads the
   missing ones as their defaults, so the same mark has two stored forms.
   Text typed inside a mark, or put in place of a part of it, takes the form
   stored beside it, and text that stays keeps its own. Two forms side by side
