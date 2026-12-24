@@ -1,11 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { ConnectionError } from "../../../src/connection/errors";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { refuse } from "./fake-server";
-import { author, paragraphs, world } from "./session-fixture";
+import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.set(randomBytes(bytes.length)), bytes) }));
 
@@ -51,9 +52,9 @@ async function start(strict: boolean, lines: string[]) {
     server.web("p", update);
   };
   server.web("p", browser().append("extra"));
-  const d = await w.launch();
+  let d: Launch = await w.launch();
   await d.download();
-  const pane = d.open();
+  let pane: TestPane = d.open();
   await d.settle();
   fault.send = fault.senderSnapshot = () => refuse(500, "internal");
   const read = async () => {
@@ -63,6 +64,7 @@ async function start(strict: boolean, lines: string[]) {
   await read();
   return {
     server,
+    fault,
     browser,
     save,
     read,
@@ -84,16 +86,49 @@ async function start(strict: boolean, lines: string[]) {
       kept.destroy();
       return () => server.restore("p", whole);
     },
+    /** The server takes what waits, and the iPad does not hear back. */
+    unheard: async () => {
+      fault.senderSnapshot = undefined;
+      fault.send = () => "lose";
+      d.drafts.sender.resume();
+      await d.send().catch(() => undefined);
+      fault.send = fault.senderSnapshot = () => refuse(500, "internal");
+    },
+    /** The sends work, and the iPad reads, `count` times. */
+    async passes(count: number) {
+      for (let i = 0; i < count; i++) {
+        d.drafts.sender.resume();
+        await d.send();
+        await read();
+      }
+    },
     download: async () => {
       await d.download();
       await d.settle();
     },
+    close: async () => {
+      pane.close();
+      await d.settle();
+    },
+    reopen: async (killed: boolean) => {
+      if (killed) {
+        d.kill();
+        d = await w.launch();
+      } else {
+        pane.close();
+        await d.settle();
+      }
+      pane = d.open();
+      await d.settle();
+    },
     /**
-     * The sends work again, until nothing waits. Then the server, the replica and the page show the same lines.
+     * The sends work again, until nothing waits; a closed page is opened after that, and gives back "extra". Then the
+     * server, the replica and the page show the same lines.
      */
     async ends(expected: string[]) {
       fault.send = fault.senderSnapshot = undefined;
       for (let i = 0; i < 8; i++) {
+        if (i === 4 && !d.sessions.session("p")) pane = d.open();
         d.drafts.sender.resume();
         await d.send();
         await read();
@@ -158,5 +193,84 @@ describe.each([false, true])("a read that shows a loss while the iPad's join wai
     page.save((doc) => remove(doc, ""), saw);
     await page.read();
     await page.ends(["alpha", "mine", "third", "extra"]);
+  });
+});
+
+/**
+ * What still goes wrong after such a loss (the README, "Not yet supported"), each beside a passing test of how it ends
+ * today.
+ */
+describe.each([false, true])("after a read that shows a loss, known faults (strict: %s)", { timeout: 30_000 }, (strict) => {
+  /** The person joins "second" to "alpha", a browser makes the same join, and the server loses "extra". */
+  async function bothJoined(how: "stays open" | "is closed" | "is killed" | "was closed before the read") {
+    const page = await start(strict, ["alpha", "second", "third"]);
+    await page.join("second");
+    if (how === "was closed before the read") await page.close();
+    page.save((doc) => {
+      textAt(doc, "alpha").insert(5, "second");
+      remove(doc, "second");
+    });
+    page.lose();
+    if (how !== "was closed before the read") await page.read();
+    if (how === "is closed" || how === "is killed") await page.reopen(how === "is killed");
+    return page;
+  }
+
+  it("a line that a browser joined too shows once when the page stays open", async () => {
+    await (await bothJoined("stays open")).ends(["alphasecond", "third", "extra"]);
+  });
+
+  describe.each(["is closed", "is killed", "was closed before the read"] as const)("a line that a browser joined too, and the page %s", (how) => {
+    it.fails("FAULT: it shows once", async () => {
+      await (await bothJoined(how)).ends(["alphasecond", "third", "extra"]);
+    });
+
+    it("it shows twice, and nothing is lost", async () => {
+      await (await bothJoined(how)).ends(["alphasecondsecond", "third", "extra"]);
+    });
+  });
+
+  /**
+   * The server takes the person's join, and the iPad does not hear back; then the server loses the join, with a browser's
+   * " more" and "extra". After a timeout the rows go one per request. What the server lost goes back first, and `reaches`
+   * says whether the join's own request does.
+   */
+  async function oneByOne(reaches: boolean) {
+    const page = await start(strict, ["alpha", "second", "third"]);
+    const failing = page.fault.send;
+    // Typing that builds on what the server is going to lose, in a request that fails: the join is a row of its own.
+    expect(page.pane().type(" mine", page.text().indexOf("extra")).status).toBe("applied");
+    await page.launch().settle();
+    await page.passes(1);
+    await page.join("second");
+    const join = (await page.launch().rows()).at(-1)!.bytes;
+    await page.unheard();
+    page.save((doc) => textAt(doc, "third").insert(5, " more"));
+    await page.read();
+    expect(page.text()).toEqual(["alphasecond", "third more", "extra mine"]);
+    page.lose(1);
+    page.fault.senderSnapshot = undefined;
+    page.fault.send = () => new ConnectionError("timeout", { delivery: "unknown" });
+    await page.passes(1);
+    page.fault.send = (pageId, updates, ...rest) =>
+      !reaches && updates.some(({ update }) => Buffer.from(update, "base64url").equals(join)) ? failing!(pageId, updates, ...rest) : undefined;
+    await page.passes(8);
+    return page;
+  }
+
+  it.fails("FAULT: a joined line stays when the edits go one by one and the join's request fails", async () => {
+    const page = await oneByOne(false);
+    expect(paragraphs(page.server.doc("p"))).toEqual(["alpha", "second", "third more", "extra mine"]);
+    await page.ends(["alphasecond", "third more", "extra mine"]);
+  });
+
+  it("the joined line is gone for everyone then", async () => {
+    const page = await oneByOne(false);
+    expect(paragraphs(page.server.doc("p"))).toEqual(["alpha", "third more", "extra mine"]);
+    await page.ends(["alpha", "third more", "extra mine"]);
+  });
+
+  it("the joined line stays when the join's request goes through", async () => {
+    await (await oneByOne(true)).ends(["alphasecond", "third more", "extra mine"]);
   });
 });

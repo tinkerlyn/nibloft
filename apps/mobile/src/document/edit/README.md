@@ -1970,12 +1970,12 @@ The next slice mounts the session in a screen. What the screen has to handle:
   reply arriving; where the server loses the deletion as well, after the iPad wrote its row of lost state; where typing
   from before is refused by a strict server; and where a read is older than the body downloaded meanwhile.
 - **`known-losses.test.ts`**: what still goes wrong, as expected failures (`FAULT:`), each beside a passing test of the
-  same steps: moved text sent as deleted, a word behind text the iPad moved, in the page and in the tracker alone, a
-  deletion the sender's repair leaves out, typing that only a replaced body holds, a refusal while a move may be torn,
-  typing a strict server refuses: where the page was downloaded again, where a change of the server's has no place on it
-  and where a journal write failed, and on a server put back to an older backup what it lost when the stored copy builds
-  on a row not sent yet, and a word typed into a line that a browser had deleted. Each has its entry under [Not yet
-  supported](#not-yet-supported). Where the page is too large to read, the typing waits and the person is told.
+  same steps: moved text sent as deleted, a word behind text the iPad moved, a deletion the sender's repair leaves out,
+  typing that only a replaced body holds, a refusal while a move may be torn, typing a strict server refuses: where the
+  page was downloaded again, where a change of the server's has no place on it and where a journal write failed, and on
+  a server put back to an older backup what it lost when the stored copy builds on a row not sent yet, and a word typed
+  into a line that a browser had deleted. Each has its entry under [Not yet supported](#not-yet-supported). Where the
+  page is too large to read, the typing waits and the person is told.
 - **`opened-again.pages.test.ts`** and **`merged-rows.pages.test.ts`**: whole pages with unsent edits that a browser
   changed too, left open, closed, or killed, also as the read is stored, and opened again or sent while closed, with
   strict updates and without. The first: a line the person joined that a browser joined too, moved elsewhere, typed into
@@ -1984,6 +1984,10 @@ The next slice mounts the session in a screen. What the screen has to handle:
   lines that a browser joined with lines the person had deleted; and lines that it moved into such a line. What still
   goes wrong in the last two is pinned beside it (`FAULT:`), with its entries under [Not yet
   supported](#not-yet-supported). The second: rows that a failed send, or a new sign-in, merged into one.
+- **`loss-reads.test.ts`**: a read or a downloaded body that shows that the server lost something, while the person's
+  join waits: a browser joined the line into one the person had deleted, the server loses that join as well and has it
+  back, and typing in a line a browser emptied. What still goes wrong after such a loss is pinned there too (`FAULT:`),
+  with its entries under [Not yet supported](#not-yet-supported).
 - **`large-page.test.ts`**: that message (Edits that wait for a smaller page under [The screen](#the-screen)): while a
   row waits, on an editable page, before old edits are matched with the server and after the trash gave the page back;
   through a relaunch and offline; once, however often the sender tries; not when the server takes the edits, when the
@@ -4565,6 +4569,25 @@ Four rules hold for all steps:
   server holds first and keeps both; not where its rows are sent while it is closed, without strict updates. Pinned in
   `opened-again.pages.test.ts`, "FAULT: a line that nobody deleted stays" and "FAULT: the person's own typing in another
   line that the browser moved stays".
+- **A line that the person and a browser both joined shows twice, for everyone, when the server lost something else and
+  the page closes before the next read** (a rare known fault). The person joins "second" to "alpha", unsent, and a
+  browser does the same. The server loses something that has nothing to do with it, and a read shows both. Such a read
+  takes no copy away ([Storing a read](#storing-a-read)), so "second" stands there twice. A page that stays open puts
+  that right at its next read. A page closed before that, or an app killed, does not: opened again, it sends the line
+  twice, and no later read takes one away. It is the same when the page was closed before that read. Nothing is lost.
+  Pinned in `loss-reads.test.ts`, "FAULT: it shows once".
+- **A joined line goes when the server loses the join and the edits then leave one per request** (a rare known fault).
+  The person joins "second" to "alpha", the server takes that, and the iPad does not hear back. The server then loses
+  the join and a browser's words with it. After a timeout the sender sends one row per request. What the server lost
+  goes back first, with the join's deletion of "second" but without the joined text. When the join's own request fails
+  after that, the next read finds "second" deleted on the server and takes the iPad's copy away, which is the last one.
+  The line is gone for everyone. When that request goes through, the line stays. Pinned in `loss-reads.test.ts`, "FAULT:
+  a joined line stays when the edits go one by one and the join's request fails".
+- **A joined line goes when one read brings two joins of a browser's** (a rare known fault; no fault of the server is
+  needed). The person deletes "Gone" and joins "Beta" to "Alpha", unsent. A browser that has not read that joins "Beta"
+  to "Gone", and then "Alpha" to "Title". When the page reads both at once, "Beta" is gone for everyone. When it reads
+  one after the other, the line follows, as "TitleAlphaBeta". It was so before the rule for a lost reply too. Pinned in
+  `moves.faults.test.ts`, "FAULT: read together, the line is lost".
 - Text cut in one save and pasted in a later one into a paragraph gone on the server, while the iPad moved it ([What
   remains](#what-remains)): lost, as on `main`, and nothing the iPad reads tells it. A later improvement, not designed
   further: the server, which decodes every update it takes, notes the text another device wrote into something already
