@@ -4242,7 +4242,9 @@ Four rules hold for all steps:
   iPad's first copy, not the rescued one. Closed and opened, or killed, at that point, both versions do the same without
   a sign-in; the sign-in builds the page again too, and `main` with it has stored no rescue. Seed 371 is of this kind
   too: two of the browser's words show twice after a sign-in, a repair and a further change to the same text
-  ([Storing a read](#storing-a-read), the catalog walk), and so are seeds 413 and 419.
+  ([Storing a read](#storing-a-read), the catalog walk), and so are seeds 413 and 419. That was found before a line could
+  be put back and before rows waited for a repair. With both, and a build that takes no copy away, 371 and 419 still show
+  the text twice in both modes; 301, 354 and 413 end right, and 351 keeps the browser's words, two of which `main` loses.
 - **Repair rows across a restore lose text: to fix before the Document editor is switched on.** A naming row and a
   settle row are worked out against the server's state of one restore generation. When a restore to a new generation
   brings back the source of a copy one of them names, the iPad's move deletes the source again and the row deletes the
