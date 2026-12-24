@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { jsonPageTypeSchema } from "./page-types.js";
 import type { WorkspaceRole } from "./workspaces.js";
+import type { ViewType } from "./views.js";
 import { coverCreditSchema, type CoverCredit } from "./covers.js";
 
 /**
@@ -98,6 +99,10 @@ export interface PublicLinkInfo {
   token: string;
   includeSubpages: boolean;
   url: string;
+  /** Every row and column of the databases is published, not only what the published views show. */
+  wholeDatabases: boolean;
+  /** The databases the link reaches, with their views. */
+  databases: PublicLinkDatabase[];
   /** Visitors type a password first. The password itself is never sent back. */
   hasPassword: boolean;
   /** When the link stops working (ISO), or null for never. */
@@ -228,8 +233,24 @@ export interface PendingGuest {
   expiresAt: string;
 }
 
-/** Turns the link on or changes it. Left out, `includeSubpages` keeps its value (on for a new link). */
-export const publicLinkInput = publicLinkProtectionInput.extend({ includeSubpages: z.boolean().optional() });
+/** A database a public link reaches: `published` says which of its own views visitors get. */
+export interface PublicLinkDatabase {
+  id: string;
+  title: string;
+  icon: string | null;
+  views: { id: string; name: string; type: ViewType; published: boolean }[];
+}
+
+/**
+ * Turns the link on or changes it. Fields left out keep their value. For a new link: `includeSubpages` is on,
+ * `wholeDatabases` off, and a link to a database publishes its first view. `views` chooses the views published, by
+ * database id; databases it doesn't name keep theirs.
+ */
+export const publicLinkInput = publicLinkProtectionInput.extend({
+  includeSubpages: z.boolean().optional(),
+  wholeDatabases: z.boolean().optional(),
+  views: z.record(z.string().min(1).max(64), z.array(z.string().min(1).max(64)).max(200)).optional(),
+});
 export const publicLinkUnlockInput = z.object({ password: z.string().min(1).max(PUBLIC_LINK_PASSWORD_MAX) });
 
 /** A synced block, as one of the pages it is shown in sees it (GET /api/synced-blocks/:id). */

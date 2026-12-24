@@ -62,6 +62,8 @@ it("keeps the public page password, expiry, link scope and origin checks indepen
   expect(link).toEqual({
     token: expect.any(String),
     url: `http://localhost:3000/p/${link.token}`,
+    wholeDatabases: false,
+    databases: [],
     includeSubpages: false,
     hasPassword: true,
     expiresAt,

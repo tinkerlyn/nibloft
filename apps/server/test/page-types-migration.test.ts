@@ -95,7 +95,9 @@ it("upgrades the populated pre-type SQLite schema without changing any existing 
       const sqlite = migrated.$client;
       expect(sqlite.pragma("integrity_check", { simple: true })).toBe("ok");
       expect(sqlite.pragma("foreign_key_check")).toEqual([]);
-      expect(capture(sqlite, columns)).toEqual(before);
+      // Links made before a link could choose the views it publishes: no choice made, and not whole databases.
+      const links = (before as Record<string, unknown[]>).public_links!.map((link) => ({ ...(link as object), views: "{}", whole_databases: 0 }));
+      expect(capture(sqlite, columns)).toEqual({ ...before, public_links: links });
       const types = sqlite.prepare("SELECT page_type FROM pages").pluck().all();
       expect(types).toEqual(pageData.map(() => null));
       expect(sqlite.prepare("SELECT COUNT(*) FROM file_page_bodies").pluck().get()).toBe(0);

@@ -477,6 +477,13 @@
       "when": 1797794782941,
       "tag": "0069_native_feedback",
       "breakpoints": true
+    },
+    {
+      "idx": 70,
+      "version": "6",
+      "when": 1798108238036,
+      "tag": "0070_public_link_views",
+      "breakpoints": true
     }
   ]
 }

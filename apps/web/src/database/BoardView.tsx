@@ -2,19 +2,18 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Plus } from "lucide-react";
 import {
-  canGroupBy,
   canMoveBetweenGroups,
   groupRows,
   newRowValues,
   moveToGroup,
   type CellValue,
   type DatabaseData,
-  type DatabaseProperty,
   type DatabaseRow,
   type DatabaseViewInfo,
   type RowGroup,
   type ViewContext,
   orderedColumns,
+  boardGroupProp,
 } from "@nibloft/shared";
 import { Cell } from "./Cell";
 import { OptionChip } from "./OptionPicker";
@@ -30,14 +29,6 @@ import { GroupDropLine, GroupGrip, GroupHeader, groupValues, saveGroupOrder, use
 const CARDS_BATCH = 50;
 
 export const isEmpty = (v: CellValue | undefined) => v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && !v.length);
-
-/** Picks the column a board is split by: the chosen one, or else the first select / checkbox / person column. */
-export function boardGroupProp(data: DatabaseData, view: DatabaseViewInfo): DatabaseProperty | undefined {
-  const chosen = data.properties.find((p) => p.id === view.config.groupBy && canGroupBy(p.type));
-  return (
-    chosen ?? data.properties.find((p) => p.type === "status") ?? data.properties.find((p) => p.type === "select") ?? data.properties.find((p) => ["multi_select", "person", "checkbox"].includes(p.type))
-  );
-}
 
 /**
  * Kanban: one column per value of a property; cards move between columns by drag and drop. Grouped ("sub-groups"),

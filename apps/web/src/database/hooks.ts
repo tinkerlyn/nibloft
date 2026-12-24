@@ -227,6 +227,15 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
 
 const VIEW_KEY = "nibloft-view-";
 
+/** The view last shown for a database in this browser, if any. */
+export function rememberedView(databaseId: string): string | null {
+  try {
+    return localStorage.getItem(VIEW_KEY + databaseId);
+  } catch {
+    return null;
+  }
+}
+
 /** The view shown for a database, remembered per browser. */
 export function useActiveView(databaseId: string, views: DatabaseViewInfo[], linkId?: string) {
   const storageKey = VIEW_KEY + databaseId + (linkId ? `-${linkId}` : "");
