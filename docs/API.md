@@ -938,19 +938,19 @@ Issue a separate key per integration with the scopes and actions it needs.
 | `accounts:identity-check` | instance, account | Verify a supplied sign-in identity against a known account and the current SSO configuration. |
 | `teams:write` | instance | Create a team. |
 | `members:read` | instance, team | List a team's members and pending invitations. |
-| `members:write` | instance, team | Add members, change roles, remove members, create and revoke team invitations. |
+| `members:write` | instance, team | Add members, change roles, remove members, create and revoke team invitations. It doesn't include [approving new members](#approval-of-new-members). |
 | `groups:read` | team | List group names and assignments in the exact team. |
 | `groups:write` | team | Create, rename and delete team groups and manage their assignments. |
 | `policy:read` | instance, team, account | Read stored and effective policy. |
-| `policy:write` | instance, team, account | Raise or lower limits and change feature switches within the key's scope, subject to instance ceilings. |
+| `policy:write` | instance, team, account | Raise or lower limits and change feature switches within the key's scope, subject to instance ceilings. With a key of the exact team, also [approve new members](#approval-of-new-members). |
 | `usage:read` | instance, team, account | Read storage, people and usage counters. |
 | `backup:read` | instance, team, account | Read a backup job's status and evidence in the key's exact scope. |
 | `backup:run` | instance, team, account | Submit a capture or isolated restore verification for a preconfigured destination in the key's exact scope. |
 | `audit:read` | instance, team, account | Read machine activity for that resource. |
 | `ai:verify-actor` | instance | Verify an active, page-bound assertion from the configured text inference adapter. |
 
-An instance key reaches resources enabled for its actions. Group actions require an exact team key. Backup
-actions require the exact scope, including for instance keys. A team
+An instance key reaches resources enabled for its actions. Group actions and approvals of new members require an
+exact team key. Backup actions require the exact scope, including for instance keys. A team
 or account key reaches only the exact team or account it was
 issued for, including when it holds `policy:write`. Select `policy:write` explicitly when issuing a key.
 Already-issued keys keep their actions, including on rotation. Team and account roles do not grant this action
@@ -978,11 +978,14 @@ Omit a property to preserve it and send `null` on a property to remove it. Unkno
 | Object | Property names | Accepted values |
 | --- | --- | --- |
 | `limits` | `storageBytes`, `historyDays`, `apiCallsPerMinute`, `mcpCallsPerMinute`, `aiRequestsPerDay`, and on teams `activeMembers` | Integer 0–9,007,199,254,740,991 or `null`. Zero is a configured value. |
-| `features` | `publicLinks`, `publicForms`, `guests`, `api`, `mcp`, `ai`, `plugins`, `personalBackups` | Boolean or `null`. |
+| `features` | `publicLinks`, `publicForms`, `guests`, `api`, `mcp`, `ai`, `plugins`, `personalBackups`, and on teams `memberApproval` | Boolean or `null`. |
 
 `limits.activeMembers` is the most active members a team may have. It belongs to team policies only: sending it, even
 as `null`, in an instance or account patch returns `400 invalid_input`. There is no limit unless one is set. See
 [Member limit](#member-limit).
+
+`features.memberApproval: true` asks for an approval before anyone becomes active in the team. It belongs to team
+policies only in the same way, and is off unless set. See [Approval of new members](#approval-of-new-members).
 
 Team policies accept an optional top-level `pluginAllowlist` array of distinct installed manifest IDs. The
 array replaces the previous list in full. An empty array disallows every plugin on that team's resources.
@@ -1293,24 +1296,28 @@ Machine activity records the action and status without the supplied identity val
 | `POST /teams` | `{ name, ownerId? }` → `201 { team: { id, name, createdAt } }`. Name is trimmed to 1–100 characters. `ownerId`, if supplied, is a 1–64 character ID of an enabled account with a non-guest role. |
 | `GET /teams/:teamId/members` | `200 { members: [{ accountId, name, email, disabled, role, joinedAt }, ...] }`. Sorted by join time then account ID. Roles are `owner`, `admin` and `member`. A member who [waits for a place](#member-limit) also has `waiting: true`. |
 | `GET /teams/:teamId/member-capacity` | `200 { limit, active, available, waiting }`. See [Member limit](#member-limit). |
-| `PUT /teams/:teamId/members/:accountId` | `{ role: "admin" \| "member" }` → `201` for an addition or `200` for an update, with `{ member: { accountId, name, email, role } }`. In a full team, `409 team_member_limit` for someone who isn't active yet. |
+| `PUT /teams/:teamId/members/:accountId` | `{ role: "admin" \| "member" }` → `201` for an addition or `200` for an update, with `{ member: { accountId, name, email, role } }`. In a full team, or one that [approves new members](#approval-of-new-members), `409 team_member_limit` for someone who isn't active yet. |
 | `POST /teams/:teamId/members/:accountId/activate` | `{ waitingId }` → `200 { member: { accountId, name, email, role } }`. Gives a free place to one waiting request. |
+| `GET`, `POST /teams/:teamId/member-approvals`, `GET`, `DELETE …/:approvalId` and `POST …/evidence` | See [Approval of new members](#approval-of-new-members). |
 | `DELETE /teams/:teamId/members/:accountId` | `204` with an empty body. Without a membership, withdraws the account's waiting addition. If there is neither, 404. |
 | `GET /teams/:teamId/invitations` | `200 { invitations: [{ id, email, role, status: "pending", createdAt, expiresAt }, ...] }`. Unexpired pending records, oldest first by creation time and ID. |
 | `POST /teams/:teamId/invitations` | `{ email, role? }` → `201 { id, email, role, status: "pending", expiresAt }`. If the address already has an unexpired pending record, updates its role and returns 200 with the same ID and expiry. |
 | `DELETE /teams/:teamId/invitations/:invitationId` | `204` with an empty body. An absent, expired, non-pending or other team's invitation returns 404. |
 
 These reads return a strong, opaque team `ETag` of the form `"team-<32 lowercase hexadecimal digits>"`. The
-roster, its reconciliation view, the pending invitation list and the member capacity share one revision. When combining separate reads,
+roster, its reconciliation view, the pending invitation list, the member capacity and the approvals share one revision.
+When combining separate reads,
 use the results only if their ETags match. Otherwise, read again. They represent the same snapshot at the matching
 revision. The tag is scoped to the team. Membership changes, relevant account-profile changes and changes to the
-pending set, including expiry and acceptance, advance the revision. So do changes to the member limit and to who waits
-for a place.
+pending set, including expiry and acceptance, advance the revision. So do changes to the member limit, to who waits
+for a place, and to approvals and whether the team asks for them. A restore that changes the
+[sync incarnation](DEPLOYMENT.md#restoring-sync-generations) changes the revision of every team.
 
 Send the exact team ETag as `If-Match` on member PUT and DELETE and invitation POST and DELETE. A single strong
 team tag is accepted. A malformed tag, list, wildcard or weak tag returns `400 invalid_if_match`. A stale tag
 returns `412 team_revision_conflict` without applying the mutation. Fetch the current state and review the change
-before retrying. Existing clients can omit `If-Match` for an unconditional write, except for activation. Successful team creation and
+before retrying. Existing clients can omit `If-Match` for an unconditional write, except for activation and
+approvals. Successful team creation and
 membership or invitation writes return the committed team ETag, including on 204 responses. Idempotent replay
 returns the original response and ETag, which may be older than the current revision. A write that leaves the
 team state identical can return the same tag.
@@ -1364,7 +1371,7 @@ The [team draft recovery flow](#team-draft-recovery) uses a separate owner decis
 ### Member limit
 
 A team can have a limit on its active members. Set it with `limits.activeMembers` in the [team's policy](#policy).
-Without one, nothing in this section applies.
+Without one, nothing in this section applies, unless the team [approves new members](#approval-of-new-members).
 
 An active member is someone with a membership whose account is enabled and isn't a guest. Each person counts once per
 team, however many of its workspaces they use. Guests, disabled accounts, pending invitations and people who wait
@@ -1459,6 +1466,162 @@ wants the member added now. The kept request advances the revision, so a retry w
 An older server answers 404 to `member-capacity` for a team whose roster it returns, and `400 invalid_input` to the
 policy key.
 
+### Approval of new members
+
+A team whose members are managed by another system can ask for an approval before anyone becomes active. Turn it on with
+`features.memberApproval: true` in the [team's policy](#policy). It works with or without a member limit. While it is
+off, which is the default, nothing in this section applies.
+
+While it is on, everyone who isn't active yet waits as described under [Member limit](#member-limit), even with places
+free: people added with the member PUT, invited people who accept, and members whose account is enabled again or stops
+being a guest, however that happens (this API, the administration or SCIM). Existing active members keep their access and
+can change role. Turning it on or off makes nobody active and ends all unused approvals.
+
+The refusal is `409 team_member_limit`, as for a full team, so that existing clients handle it. In the machine API it has
+`"reason": "approval_required"`, and no `reason` when the team is full. An invited person only gets another `message`.
+Asking again, with or without the same `Idempotency-Key`, and the activation route are refused the same way until exactly
+that request is approved.
+
+| Request | Input and success response |
+| --- | --- |
+| `GET /teams/:teamId/member-approvals` | `members:read` → `200 { required, approvals: [Approval, ...] }`. Approvals that can still be used, oldest first. |
+| `GET /teams/:teamId/member-approvals/:approvalId` | `members:read` → `200 { approval: Approval }`. One that can still be used, or that was used. |
+| `POST /teams/:teamId/member-approvals` | `policy:write` → `201 { approval: Approval }`. |
+| `DELETE /teams/:teamId/member-approvals/:approvalId` | `policy:write` → `204`. Takes back an unused approval. The request keeps waiting. |
+| `POST /teams/:teamId/member-approvals/evidence` | `policy:write` → `200 { evidence }`. What became of an approval [whose answer was lost](#when-the-answer-to-an-approval-is-lost). |
+
+All of them return the team `ETag`. Those with `policy:write` need a key issued for exactly this team: an instance key
+gets `404 not_found`. Approving and taking back also need `If-Match`, and approving an `Idempotency-Key`. Give the key
+that adds members only `members:write` and the one that approves them only `policy:write`: a key that holds both can do
+both.
+
+Copy the request to approve from the `waiting` list of the [member capacity](#member-limit), with its `ETag`:
+
+```http
+POST /api/machine/v1/teams/team_a/member-approvals HTTP/1.1
+Authorization: Bearer <machine-key>
+Content-Type: application/json
+If-Match: "team-0123456789abcdef0123456789abcdef"
+Idempotency-Key: approve-1
+
+{"waitingId":"…","accountId":"…","role":"member","validMinutes":60}
+```
+
+Send `accountId` for an `addition` or a `membership` and `invitationId` for an `invitation`. `validMinutes` is an integer
+from 1 to 1440 and defaults to 60. An approval never lasts longer than the request or the invitation.
+
+```json
+{
+  "approval": {
+    "id": "…", "waitingId": "…", "kind": "addition", "role": "member", "accountId": "…",
+    "approvedAt": "2026-01-05T12:00:00.000Z", "expiresAt": "2026-01-05T13:00:00.000Z",
+    "activatedAt": null, "episodeId": null
+  }
+}
+```
+
+An approval makes nobody active. It lets that request through once, and the person, the role, the approval and the limit
+are checked again in the transaction that does it:
+
+- For an `addition` or a `membership`, use the activation route or send the member PUT again (`members:write`).
+- For an `invitation`, the person who accepted before accepts again, online and in their own session, with the current
+  offer and a confirmed mailbox. Until they join, the approval names the `invitationId` only.
+
+Every change that gives a request a new `waitingId` leaves its approval behind: another role, a request withdrawn and made
+again, another return of the account, a changed offer, or another account accepting. Read the capacity and approve again.
+
+An approved person holds a place until they join or the approval ends, once per person. A team with a limit therefore
+never gets more approvals than it has places, but `available` in the capacity doesn't subtract them. Approving the same
+request again replaces its earlier approval. If the limit was lowered in the meantime, joining is refused as for any
+full team.
+
+| Refusal | Meaning |
+| --- | --- |
+| `428 precondition_required`, `428 idempotency_key_required` | `If-Match` or `Idempotency-Key` is missing. |
+| `412 team_revision_conflict` | The team changed. Read the capacity again and review the request. |
+| `404 not_found` | The request no longer waits, or the account, invitation or role isn't the one it has. For GET and DELETE, the approval ended. DELETE also answers this for a used one. |
+| `409 team_member_limit` | No place is left for another approval. |
+| `409 team_approval_off` | The team doesn't ask for approvals. |
+| `422 idempotency_key_reused` | An approval was already given with this `Idempotency-Key`, and this isn't a [replay](#writes-retries-and-errors) of it. |
+
+Replaying a POST returns the first answer and approves nothing again, so read the approval to see whether it still counts.
+An approval outlives the key that gave it. If that key shouldn't have been used, revoke the open approvals too.
+
+When someone becomes active with an approval, it gets `activatedAt`, the server's time of that moment, and `episodeId`,
+the [membership episode](#teams-and-membership) that became active. For a returning member that episode started earlier.
+A used approval stays readable by its `id` after the person leaves or their account is deleted, and goes with the team.
+Keep the `id` from the POST. The [audit log](#audit) also names it as `approvalId`.
+
+**After a restore**, the instance has the members, waiting requests, policy and used approvals of the backup. It can't
+know what happened later: who joined or left, which approvals were given or used, or that approvals were turned on.
+Approvals that were open in the backup no longer count, provided that the restore changed the
+[sync incarnation](DEPLOYMENT.md#restoring-sync-generations). The team's `ETag` is then a new one, so that a POST from
+before the restore can't approve again. Approve with new references only, because the instance doesn't know which ones it
+lost. Before anyone is added again, read the policy, then compare the roster and the approvals you know with the instance.
+
+An older server answers 404 to `member-approvals` for a team whose roster it returns, and `400 invalid_input` to the
+policy key.
+
+#### When the answer to an approval is lost
+
+A 404 for an approval doesn't say whether it ran out, was taken back, never existed or was lost in a restore, so it proves
+nothing. The key that gave an approval can ask what became of it, even if the `201` with its `id` never arrived:
+
+```http
+POST /api/machine/v1/teams/team_a/member-approvals/evidence HTTP/1.1
+Authorization: Bearer <machine-key>
+Content-Type: application/json
+
+{"reference":"approve-1","waitingId":"…","accountId":"…","role":"member","validMinutes":60}
+```
+
+`reference` is the `Idempotency-Key` of the approval. The other fields are those of its body. There is no `If-Match` or
+`Idempotency-Key` here. Asking changes nothing about an approval that can still be used, but it records an end that is
+due, which can advance the team `ETag`.
+
+```json
+{
+  "evidence": {
+    "outcome": "used", "approvalId": "…", "approvedAt": "2026-01-05T12:00:00.000Z",
+    "activatedAt": "2026-01-05T12:04:00.000Z", "episodeId": "…"
+  }
+}
+```
+
+| `outcome` | Other fields | Meaning |
+| --- | --- | --- |
+| `used` | `approvalId`, `approvedAt`, `activatedAt`, `episodeId` | Someone became active with it, at that time and in that membership episode. This is final. It stays after they leave or their account is deleted. |
+| `unused` | `approvalId`, `approvedAt`, `reason`, `endedAt` | Nobody became active with it, and nobody can anymore. This is final, and known for 90 days. `reason` is `expired`, `revoked`, `superseded` by another approval of the same request, or `ended` for a request that no longer waits or approvals being turned on or off. |
+| `open` | `approvalId`, `approvedAt`, `expiresAt` | It can still be used. Take it back, or ask again after `expiresAt`. |
+| `unknown` | None | This server can't tell. |
+
+`endedAt` is when the server recorded the end. It does so when the team's members, invitations, capacity or approvals are
+next read or changed here, so an approval that ran out can have an `endedAt` later than its `expiresAt`. The 90 days count
+from `endedAt`.
+
+**Only `unused` proves that an approval wasn't used.** An `unknown`, an outcome you don't know, a 404 or any other error
+doesn't. `unused` is about this approval alone: the same person can be a member another way, so read the roster for that.
+The evidence names nobody, and doesn't show which account an invited person has.
+
+The outcome is `unknown` when:
+
+- no approval was given with this reference, because the POST never arrived or was refused
+- the reference belongs to a different body or another key. Keys that were [rotated](#machine-keys) from one another
+  count as the same one. A key issued separately doesn't, so rotate a key whose approvals still matter instead of
+  replacing it
+- the sync incarnation changed after the approval, as in a restore. Only `used` stays known then
+- its `endedAt` is more than 90 days ago
+
+If the POST may never have arrived, send it again unchanged, with the same key and `If-Match`. It approves once at most: a
+`201` is the original answer or the first approval. A refusal leaves the outcome unknown, and then a person has to compare
+the roster and its removals with what was approved.
+
+A reference stands for one approval. After the 24 hours in which a repeated POST is replayed, or from a rotated key, the
+same reference gets `422 idempotency_key_reused`. Use a new random one for every approval.
+
+The server can't notice a restore that leaves the incarnation as it was. Evidence can then say `open` or `unused` about an
+approval that was used after the backup.
+
 ### Machine team groups
 
 Use `/api/machine/v1/teams/:teamId` with a machine bearer issued for that exact team. Use `groups:read` to
@@ -1519,9 +1682,10 @@ or invalid `If-Match` returns `428 precondition_required` or `400 invalid_if_mat
 `412 invitation_revision_conflict`. Refresh the inbox and ask for fresh consent. A missing, expired, revoked,
 consumed or ineligible offer returns `404 not_found`, including when the account already belongs to that team.
 These refusals also cover invitations addressed to another person. If the team has reached its
-[member limit](#member-limit), a valid acceptance returns `409 team_member_limit` with only `error` and `message`. The
-offer stays open with the same `etag`, and the team's administration can see that the person waits. Nothing happens by
-itself when there is a place: the person has to accept again. Send acceptance online and keep it out of the
+[member limit](#member-limit) or [approves new members](#approval-of-new-members), a valid acceptance returns
+`409 team_member_limit` with only `error` and `message`. The offer stays open with the same `etag`, and the team's
+administration can see that the person waits. Nothing happens by itself when there is a place or an approval: the person
+has to accept again. Send acceptance online and keep it out of the
 offline replay queue. Responses use `Cache-Control: private, no-store`.
 
 The successful request returns `201 { membership: { teamId, role, episodeId, joinedAt } }`. The membership,
@@ -1572,7 +1736,9 @@ registered template. Writes record an activity line in their transaction. Other 
 are logged after the response, including `request.refused` and replay events such as `policy.updated.replayed`.
 Around the [member limit](#member-limit), a kept addition or changed request is `member.waiting` with status 409, a
 repeated one `request.refused`, a withdrawn one `member.request_withdrawn`, and a granted one `member.activated`, or
-`member.added` when it came through the PUT. Their details name the `waitingId` where there is one. An acceptance that
+`member.added` when it came through the PUT. Their details name the `waitingId` where there is one, and the `approvalId`
+if one was used. [Approvals](#approval-of-new-members) are `member.approved` and `member.approval_revoked`.
+An acceptance that
 has to wait is `team_invitation.waiting` in the instance's activity log, once per version of the offer.
 Requests rejected before machine authentication, including an invalid key, have no machine audit entry.
 Reads of the machine log can themselves add entries. Keep secrets out of key names, idempotency keys
@@ -1658,8 +1824,17 @@ scoped to the current machine key ID. For 24 hours after a successful write, a m
 stored status, body and any ETag with `Idempotent-Replayed: true`. A member PUT refused by the
 [member limit](#adding-a-member-to-a-full-team) is tried again instead. The fingerprint uses the method, route,
 parsed path and query parameters, and parsed JSON body. Preserve the request's field order on retries.
-Policy writes and conditional team writes validate `If-Match` before replay. The fingerprint excludes that header. A different
-fingerprint for the same key returns `422 idempotency_key_reused`.
+The fingerprint excludes `If-Match`. A different fingerprint for the same key returns `422 idempotency_key_reused`.
+
+Policy writes and conditional team writes, whether PATCH, POST, PUT or DELETE, check `If-Match` in two steps:
+
+1. Its form, before looking for a stored answer. A repeat without a required `If-Match` gets
+   `428 precondition_required`, and one with a malformed tag `400 invalid_if_match`.
+2. Whether it is still current, only if there is no stored answer. A repeat with the original tag is therefore replayed
+   although the first write made that tag stale. The same tag with a new `Idempotency-Key` gets the `412`.
+
+A replayed DELETE is `204` again, with an empty body, the original `ETag` and `Cache-Control: no-store`. The key of an
+[approval of a new member](#when-the-answer-to-an-approval-is-lost) stays taken after the 24 hours.
 
 Authorization, rate limits and checks that run before the write transaction still apply to replays. For example,
 account invitations require mail configuration even on replay, and a self-revoked key fails authentication.
@@ -1679,12 +1854,13 @@ Use the status and code for handling, and treat message text as display text.
 | 403 | `machine_action_not_allowed`, `machine_admin_protected`, `bad_origin` | Refused by action, administrator protection or origin checks. |
 | 404 | `not_found` | Missing or unavailable resource. The response cannot establish that the object never existed or that access was revoked. |
 | 409 | `email_taken`, `invitation_pending`, `mail_unavailable`, `sso_only`, `team_owner_protected`, `last_owner`, `guest_not_allowed`, `account_disabled` | State conflicts described by the applicable routes. |
-| 409 | `team_member_limit`, `team_request_ended` | The team is full, or a retried request to join it no longer waits. See [Member limit](#member-limit). |
+| 409 | `team_member_limit`, `team_request_ended` | The team is full or approves new members first, or a retried request to join it no longer waits. See [Member limit](#member-limit). |
+| 409 | `team_approval_off` | The team doesn't ask for [approvals](#approval-of-new-members). |
 | 412 | `policy_revision_conflict` | Stale policy write. Body includes the current `revision`. |
 | 412 | `team_revision_conflict` | Stale membership, invitation or group write. Read the team's latest state and ETag. |
-| 422 | `idempotency_key_reused` | Stored receipt for a different request. |
-| 428 | `precondition_required` | Policy or machine group write, or member activation, without `If-Match`. |
-| 428 | `idempotency_key_required` | Member activation, staged account write or backup request without `Idempotency-Key`. |
+| 422 | `idempotency_key_reused` | Stored receipt for a different request, or an approval was already given with this key. |
+| 428 | `precondition_required` | Policy or machine group write, member activation or approval change, without `If-Match`. |
+| 428 | `idempotency_key_required` | Member activation or approval, staged account write or backup request without `Idempotency-Key`. |
 | 429 | `too_many_requests` | Machine key's request rate exceeded. Use `Retry-After: 60` (seconds). |
 | 500 | `internal` | Unhandled server error. |
 

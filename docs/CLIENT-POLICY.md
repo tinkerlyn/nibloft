@@ -29,7 +29,7 @@ also include `pluginAllowlist` and `memberStorage` as described below.
   An unset field is omitted. An explicit `0` or `false` is meaningful. Omitted fields defer to the server's
   baseline settings and feature setup. The instance-wide guest setting can also set `features.guests` to `false`.
   A feature still requires its usual permissions and configuration. A team's member limit is left out, because how
-  many members a team has or may have is only for its administration.
+  many members a team has or may have is only for its administration. So is whether it approves new members.
 - `revision` is the resource owner's stored policy revision. `instanceRevision` tracks the ceiling independently.
   Both are integers, and zero represents an unset policy. An explicitly assigned account or team owns a
   workspace's policy. Legacy workspaces use the creator if still a direct owner, else the oldest direct owner
@@ -395,7 +395,7 @@ policy refusals. Unavailable anonymous resources return the ordinary unavailable
 |---|---|
 | `policy_revision_conflict` | On a policy write, fetch the current revision for the target of that write and review the proposed change before retrying. |
 | `storage_limit` (413) | Keep a refused upload available to retry or discard while access permits. Free space or contact an administrator, then retry. Continue permitted text edits, exports and deletions. An optional `reason` says [which limit was reached](#why-storage-was-refused). |
-| `team_member_limit` (409) | The team has no place for another member. See [When a team is full](#when-a-team-is-full). |
+| `team_member_limit` (409) | The team has no place for another member, or approves new members first. See [When a team is full](#when-a-team-is-full). |
 | `public_links_off`, `public_forms_off`, `guests_off`, `plugins_off`, `api_off`, `mcp_off`, `ai_off` | Refresh the policy, explain which action was blocked, and recheck permissions before offering another action. |
 | `too_many_requests`, `daily_limit` (429) | Honor `Retry-After` or `retryAfterSeconds` when provided. Policy AI day limits reset at UTC midnight. A plugin's per-person daily limit can use the server's local day and report `member: true`. |
 | 401 | Resolve the credential through the existing session recovery flow. An expired bearer may be refreshed online. Lock affected content if the session has ended or the last confirmed deadline has elapsed. |
@@ -418,6 +418,10 @@ A team can have a [limit on active members](API.md#member-limit). Accepting an i
 `409 team_member_limit` with `error` and `message` only. Show the server's message and keep the invitation in the inbox.
 It stays valid with the same `etag` until it expires, changes or is revoked. Offer to accept again as an explicit
 action. Don't retry in the background or queue the acceptance offline, and don't show the person as a member.
+
+A team can also [approve new members](API.md#approval-of-new-members) before they join. The answer has the same code and
+fields, and only its message differs, so show the server's message instead of a fixed text about a full team. An approval
+doesn't accept for the person: they accept again themselves, online.
 
 A member whose account was disabled and enabled again can also wait for a place. Their sign-in, personal spaces and
 other teams work as usual. The full team is missing from team discovery, and its workspaces, pages and policy answer

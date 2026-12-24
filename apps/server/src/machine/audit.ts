@@ -1,6 +1,7 @@
 import { and, desc, eq, gt, lt, not, or, type SQL } from "drizzle-orm";
 import type { DbLike } from "../db/index.js";
 import { machineAudit, machineIdempotency } from "../db/machine-schema.js";
+import { teamApprovalReceipts } from "../db/schema.js";
 import { timeOrderedId } from "../audit.js";
 import { getInstanceSettings } from "../settings.js";
 import type { Db } from "../db/index.js";
@@ -134,10 +135,16 @@ export function currentReceipt(now = Date.now()) {
   return or(gt(createdAt, new Date(now - 86_400_000)), and(eq(state, "waiting"), gt(createdAt, new Date(now - 30 * 86_400_000))))!;
 }
 
+/** How long it can be asked why an approval of a new member ended unused. That one was used stays known as long as the team. */
+const ENDED_APPROVAL_RETENTION_MS = 90 * 86_400_000;
+
 /** Old lines follow the activity log's retention (Administration › Activity log); see currentReceipt for stored answers. */
 export function purgeMachineData(db: Db, now = Date.now()): void {
   db.delete(machineIdempotency)
     .where(not(currentReceipt(now)))
+    .run();
+  db.delete(teamApprovalReceipts)
+    .where(lt(teamApprovalReceipts.endedAt, new Date(now - ENDED_APPROVAL_RETENTION_MS)))
     .run();
   const days = getInstanceSettings(db).auditRetentionDays;
   if (days) {

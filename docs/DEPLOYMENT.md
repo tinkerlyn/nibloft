@@ -191,6 +191,10 @@ before the first checkpoint. Verify that the authenticated `GET /api/capabilitie
 `surfaceSync.incarnation`. Remove the variable from the service configuration and resume client access after
 startup succeeds. Leaving it set rotates the incarnation on every boot.
 
+The rotation also gives every team a new `ETag` in the machine API and ends open approvals of new members. What became of
+earlier approvals is only known if they were used before the backup. Without the rotation, a restored copy can report an
+approval as unused that was used after the backup was made. See [Approval of new members](API.md#approval-of-new-members).
+
 ## Environment variables
 
 | Variable | Required | Description |

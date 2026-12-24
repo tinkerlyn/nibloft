@@ -4,8 +4,10 @@ import os from "node:os";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { bytesToBase64, encodeStroke } from "@nibloft/surface";
+import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
-import { afterEach, expect, it, vi } from "vitest";
+import { drizzle } from "drizzle-orm/better-sqlite3";
+import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import yauzl from "yauzl";
 import { openDb } from "../src/db/index.js";
 import {
@@ -30,27 +32,60 @@ import { getInstanceSettings, saveInstanceSettings } from "../src/settings.js";
 import { importSingleSurface, parseSurfaceArchive, readSurfaceArchive } from "../src/surface-import.js";
 import type { ProseMirrorNode } from "../src/collab.js";
 
-const roots: string[] = [];
-const databases: ReturnType<typeof openDb>[] = [];
+const FIXTURE_PREFIX = "nibloft-test-scoped-";
+type FixtureDb = ReturnType<typeof openDb>;
+type Fixture = Awaited<ReturnType<typeof prepareFixture>>;
+const prepared: Fixture[] = [];
+const used: Fixture[] = [];
+async function discard(fixtures: Fixture[]) {
+  const discarded = fixtures.splice(0);
+  for (const { db } of discarded) db.$client.close();
+  await Promise.all(discarded.map(({ root }) => fs.rm(root, { force: true, recursive: true })));
+}
+// Migrating a database on disk can take seconds, so it happens outside the tests' own time limit, one per hook. A test
+// uses at most two, and an unused one is kept for the next test. Each is migrated from scratch: a copied file would
+// repeat its instance ID.
+for (const count of [1, 2])
+  beforeEach(async () => {
+    if (prepared.length < count) prepared.push(await prepareFixture());
+  });
 afterEach(async () => {
   vi.restoreAllMocks();
-  for (const db of databases.splice(0)) db.$client.close();
-  await Promise.all(roots.splice(0).map((root) => fs.rm(root, { force: true, recursive: true })));
+  await discard(used);
 });
+afterAll(() => discard(prepared));
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const text = (value: string): ProseMirrorNode => ({ type: "paragraph", content: [{ type: "text", text: value }] });
 const node = (type: string, attrs: Record<string, unknown>): ProseMirrorNode => ({ type, attrs });
 const document = (...content: ProseMirrorNode[]) => ({ type: "doc", content });
 
 async function fixture() {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), "nibloft-test-scoped-"));
-  roots.push(root);
-  const dataDir = path.join(root, "data");
-  const scratch = path.join(root, "scratch");
-  await fs.mkdir(path.join(dataDir, "uploads"), { recursive: true });
-  await fs.mkdir(scratch, { mode: 0o700 });
-  const db = openDb(path.join(dataDir, "fixture.sqlite"));
-  databases.push(db);
+  const next = prepared.shift() ?? (await prepareFixture());
+  used.push(next);
+  return next;
+}
+
+async function prepareFixture(open: (file: string) => FixtureDb = openDb) {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), FIXTURE_PREFIX));
+  let db: FixtureDb | undefined;
+  try {
+    const dataDir = path.join(root, "data");
+    const scratch = path.join(root, "scratch");
+    await fs.mkdir(path.join(dataDir, "uploads"), { recursive: true });
+    await fs.mkdir(scratch, { mode: 0o700 });
+    db = open(path.join(dataDir, "fixture.sqlite"));
+    return fillFixture(db, root, dataDir, scratch);
+  } catch (error) {
+    // No hook knows about a fixture that was never finished.
+    db?.$client.close();
+    await fs.rm(root, { force: true, recursive: true });
+    throw error;
+  }
+}
+
+function fillFixture(db: FixtureDb, root: string, dataDir: string, scratch: string) {
+  // Setup rows share one commit, as each commit waits for the disk.
+  db.$client.exec("BEGIN");
   const owner = randomUUID();
   const other = randomUUID();
   for (const id of [owner, other])
@@ -77,6 +112,7 @@ async function fixture() {
   const teamSpace = makeSpace("Focused team", team);
   const foreignSpace = makeSpace("Other team", otherTeam);
   const shared = makeSpace("Ordinary account-owned shared space");
+  db.$client.exec("COMMIT");
   const addPage = (workspaceId: string, title: string, values: Partial<typeof pages.$inferInsert> = {}) => {
     const page = db
       .insert(pages)
@@ -106,6 +142,7 @@ async function fixture() {
     },
   });
   return {
+    root,
     db,
     dataDir,
     scratch,
@@ -144,6 +181,18 @@ async function archiveContents(directory: string) {
   for (const name of archive) for (const [member, bytes] of await zipMembers(path.join(directory, name))) values.push(member, bytes.toString());
   return values.join("\n");
 }
+
+it("leaves no folder or open database behind when a fixture can't be prepared", async () => {
+  const folders = async () => (await fs.readdir(os.tmpdir())).filter((name) => name.startsWith(FIXTURE_PREFIX)).sort();
+  const before = await folders();
+  // Without migrations there is no table to fill.
+  const empty = drizzle(new Database(":memory:")) as unknown as FixtureDb;
+  await expect(prepareFixture(() => empty)).rejects.toThrow();
+  expect(empty.$client.open).toBe(false);
+  vi.spyOn(fs, "mkdir").mockRejectedValueOnce(new Error("no folder"));
+  await expect(prepareFixture()).rejects.toThrow("no folder");
+  expect(await folders()).toEqual(before);
+});
 
 it("selects ownership independently of a team admin's visibility and constrains transclusions, files and linked databases", async () => {
   const f = await fixture();
@@ -341,6 +390,7 @@ it("pins bucket reads, rejects interrupted transfers and rechecks data and autho
 
 it.each(["surface", "mixed"] as const)("round-trips a scoped %s ZIP with verified original files", async (format) => {
   const f = await fixture();
+  f.db.$client.exec("BEGIN");
   const root = f.addPage(f.teamSpace, "Transport root");
   saveInstanceSettings(f.db, { ...getInstanceSettings(f.db), pageTypes: { notebook: true, whiteboard: true, file: true } });
   const ink = bytesToBase64(
@@ -399,6 +449,7 @@ it.each(["surface", "mixed"] as const)("round-trips a scoped %s ZIP with verifie
   const fileRow = f.addPage(f.teamSpace, "A row", { parentId: database, kind: "row", pageType: "file", props: { [number]: 7 } });
   const rowOriginal = await f.addFile(fileRow, await fs.readFile(new URL("./fixtures/scan.pdf", import.meta.url)), "original.pdf", "application/pdf");
   f.db.insert(filePageBodies).values({ pageId: fileRow, attachmentId: rowOriginal.file }).run();
+  f.db.$client.exec("COMMIT");
   const captured = await captureScopedBackup(f.source, f.teamScope, f.scratch, f.work(f.teamScope));
   try {
     expect(await verifyScopedBackup(captured.directory, f.teamScope, captured.verification)).toMatchObject({

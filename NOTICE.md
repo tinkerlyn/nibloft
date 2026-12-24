@@ -106,3 +106,7 @@ Newest last. Keep this list up to date with each significant change.
   reason for a storage refusal available to clients.
 - 2026-12-23: a team can have a limit on its active members, off by default, with people who wait for a place visible
   to its administration through the machine API.
+- 2026-12-23: a team can ask for each new active member to be approved, off by default. The approvals and who became
+  active with them are visible to its administration through the machine API.
+- 2026-12-24: whoever approves new members through the machine API can find out what became of an approval, also without
+  having received the answer to it.

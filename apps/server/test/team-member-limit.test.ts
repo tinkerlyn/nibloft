@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
+import fs from "node:fs";
 import path from "node:path";
 import { LOCALES, mobileCatalogSnapshotSchema, tIn } from "@nibloft/shared";
-import { and, eq, like } from "drizzle-orm";
+import { and, eq, like, sql } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
@@ -18,6 +20,7 @@ import {
   machineIdempotency,
   pagePermissions,
   pages,
+  teamApprovalReceipts,
   teamMemberRequests,
   teamMembers,
   teams,
@@ -42,8 +45,16 @@ const memberUrl = (id: string, teamId = "team") => `${M}/teams/${teamId}/members
 const capacityUrl = (teamId = "team") => `${M}/teams/${teamId}/member-capacity`;
 const policyUrl = (teamId = "team") => `${M}/teams/${teamId}/policy`;
 const invitesUrl = (teamId = "team") => `${M}/teams/${teamId}/invitations`;
+const approvalsUrl = `${M}/teams/team/member-approvals`;
+const evidenceUrl = `${approvalsUrl}/evidence`;
 
 type Entry = { kind: string; id: string; accountId?: string; invitationId?: string; role: string; since: string; expiresAt: string | null };
+type Approval = Record<"id" | "waitingId" | "kind" | "role" | "approvedAt" | "expiresAt", string> & {
+  accountId?: string;
+  invitationId?: string;
+  activatedAt: string | null;
+  episodeId: string | null;
+};
 type Capacity = { limit: number | null; active: number; available: number | null; waiting: Entry[] };
 
 let app: FastifyInstance;
@@ -59,7 +70,10 @@ async function openApp() {
     DEMO_PAGE: "false",
     UPDATE_CHECK: "false",
   });
-  return buildApp({ db: openDb(path.join(tempDir, "team.sqlite")), config, mailSender: async () => {} });
+  const db = openDb(path.join(tempDir, "team.sqlite"));
+  // These tests make hundreds of small commits. Waiting for the disk after each only matters if the computer loses power.
+  db.$client.pragma("synchronous = OFF");
+  return buildApp({ db, config, mailSender: async () => {} });
 }
 
 async function closeApp() {
@@ -81,8 +95,10 @@ afterEach(async () => {
   removeTestTempDirSync(tempDir);
 });
 
-async function key(scope: { kind: "instance" } | { kind: "team"; id: string }) {
-  const actions = ["members:read", "members:write", "policy:read", "policy:write", ...(scope.kind === "instance" ? ["accounts:write"] : [])];
+async function key(
+  scope: { kind: "instance" } | { kind: "team"; id: string },
+  actions = ["members:read", "members:write", "policy:read", "policy:write", ...(scope.kind === "instance" ? ["accounts:write"] : [])],
+) {
   const issued = await admin.post("/api/admin/machine-keys", { name: "Fixture", scope, actions });
   expect(issued.statusCode, issued.body).toBe(200);
   return bearer(issued.json().secret);
@@ -105,11 +121,13 @@ async function capacity(teamId?: string): Promise<Capacity & { etag: string }> {
   return { ...check(response, 200), etag: etagOf(response) };
 }
 
-async function setLimit(activeMembers: number | null, teamId = "team") {
+async function setPolicy(patch: object, teamId = "team") {
   const policy = await call("GET", policyUrl(teamId));
   check(policy, 200);
-  check(await call("PATCH", policyUrl(teamId), { limits: { activeMembers } }, { "if-match": etagOf(policy) }), 200);
+  check(await call("PATCH", policyUrl(teamId), patch, { "if-match": etagOf(policy) }), 200);
 }
+const setLimit = (activeMembers: number | null, teamId?: string) => setPolicy({ limits: { activeMembers } }, teamId);
+const askForApproval = (memberApproval: boolean | null = true) => setPolicy({ features: { memberApproval } });
 
 /** Approves a waiting request the way a console does: with the snapshot it has just read. */
 async function activate(entry: Pick<Entry, "id"> & { accountId?: string }, extra: { etag?: string; key?: string; teamId?: string } = {}) {
@@ -117,6 +135,22 @@ async function activate(entry: Pick<Entry, "id"> & { accountId?: string }, extra
   const headers = { "if-match": etag, ...keyed(extra.key ?? `activate-${entry.id}`) };
   return call("POST", `${memberUrl(entry.accountId!, extra.teamId)}/activate`, { waitingId: entry.id }, headers);
 }
+
+async function openApprovals(): Promise<{ required: boolean; approvals: Approval[]; etag: string }> {
+  const response = await call("GET", approvalsUrl);
+  return { ...check(response, 200), etag: etagOf(response) };
+}
+
+/** Approves a waiting request with the team's own key, which can't add members. */
+async function approve(entry: Entry, extra: object = {}, headers: Record<string, string> = {}) {
+  const approver = await key({ kind: "team", id: "team" }, ["policy:write"]);
+  const body = { ...approvalOf(entry), ...extra };
+  return call("POST", approvalsUrl, body, { ...approver, "if-match": (await capacity()).etag, ...keyed(randomUUID()), ...headers });
+}
+
+const approvalOf = ({ id: waitingId, role, accountId, invitationId }: Entry) => ({ waitingId, role, ...(invitationId ? { invitationId } : { accountId }) });
+
+const readApproval = async (id: string): Promise<Approval> => check(await call("GET", `${approvalsUrl}/${id}`), 200).approval;
 
 function person(id: string, values: Partial<typeof users.$inferInsert> = {}) {
   const email = `${id}@example.test`;
@@ -493,6 +527,137 @@ describe("accepting an invitation to a full team", () => {
     expect((await capacity()).waiting).toEqual([]);
   });
 
+  it("joins with their own acceptance once approved, and never by the approval alone", async () => {
+    await setLimit(null);
+    await askForApproval();
+    const refused = check(await accept(guest), 409);
+    expect(refused).toEqual({ error: "team_member_limit", message: tIn("en", "policy.teamMemberApproval") });
+    const [entry] = (await capacity()).waiting;
+    expect(entry).toMatchObject({ kind: "invitation", invitationId: offer.id, role: "admin" });
+    check(await accept(guest), 409);
+    expect((await capacity()).waiting).toEqual([entry]);
+
+    check(await approve(entry!, { role: "member" }), 404, "not_found");
+    check(await approve({ ...entry!, invitationId: "another" }), 404, "not_found");
+    check(await approve({ ...entry!, invitationId: undefined, accountId: id }), 404, "not_found");
+    const { approval } = check(await approve(entry!), 201);
+    expect(approval).toMatchObject({ kind: "invitation", invitationId: offer.id, waitingId: entry!.id, activatedAt: null, episodeId: null });
+    expect(approval).not.toHaveProperty("accountId");
+    expect(isMember(id)).toBe(false);
+    expect(await readOffer()).toEqual(offer);
+
+    // It is for their acceptance only: not for a direct addition, another person, or an address no longer confirmed.
+    expect(check(await put(id, "admin"), 409)).toMatchObject({ reason: "approval_required", waiting: { kind: "addition" } });
+    check(await accept(signedIn(person("stranger"))), 404, "not_found");
+    check(await guest.post(`${browserInbox}/accept`, { invitationId: offer.id, consent: false }, { "if-match": offer.etag }), 400);
+    const { membership } = check(await accept(guest), 201);
+    expect(await readApproval(approval.id)).toEqual({
+      ...approval,
+      accountId: id,
+      activatedAt: membership.joinedAt,
+      episodeId: membership.episodeId,
+    });
+    expect(await capacity()).toMatchObject({ active: 2, waiting: [] });
+    check(await accept(guest), 404, "not_found");
+  });
+
+  it("tells the approver what became of the approval without naming the person, and never lets one that ran out through", async () => {
+    await setLimit(null);
+    await askForApproval();
+    check(await accept(guest), 409);
+    const [entry] = (await capacity()).waiting;
+    const writer = await key({ kind: "team", id: "team" }, ["policy:write"]);
+    const ask = async (reference: string) => {
+      const response = await call("POST", evidenceUrl, { reference, ...approvalOf(entry!) }, writer);
+      expect(response.body).not.toContain(id);
+      return check(response, 200).evidence;
+    };
+    const short = check(await approve(entry!, {}, { ...writer, ...keyed("ran-out") }), 201).approval as Approval;
+    expect(await ask("ran-out")).toMatchObject({ outcome: "open", approvalId: short.id });
+
+    // The person's own route doesn't tidy up after the approval, but refuses it all the same.
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(short.expiresAt) });
+    check(await accept(guest), 409, "team_member_limit");
+    expect(isMember(id)).toBe(false);
+    expect(await ask("ran-out")).toMatchObject({ outcome: "unused", reason: "expired", approvalId: short.id });
+
+    const { approval } = check(await approve(entry!, {}, { ...writer, ...keyed("joined") }), 201);
+    const { membership } = check(await accept(guest), 201);
+    expect(await ask("joined")).toEqual({
+      outcome: "used",
+      approvalId: approval.id,
+      approvedAt: approval.approvedAt,
+      activatedAt: membership.joinedAt,
+      episodeId: membership.episodeId,
+    });
+    expect(await ask("ran-out")).toMatchObject({ outcome: "unused", reason: "expired" });
+  });
+
+  it("agrees with whichever came first when the approval is taken back while they accept", async () => {
+    await setLimit(null);
+    await askForApproval();
+    check(await accept(guest), 409);
+    const [entry] = (await capacity()).waiting;
+    const writer = await key({ kind: "team", id: "team" }, ["policy:write"]);
+    const { approval } = check(await approve(entry!, {}, { ...writer, ...keyed("race") }), 201);
+    const headers = { ...writer, "if-match": (await openApprovals()).etag };
+    const [revocation, acceptance] = await Promise.all([call("DELETE", `${approvalsUrl}/${approval.id}`, undefined, headers), accept(guest)]);
+    const { evidence } = check(await call("POST", evidenceUrl, { reference: "race", ...approvalOf(entry!) }, writer), 200);
+    expect([
+      [204, 409, "unused"],
+      [412, 201, "used"],
+    ]).toContainEqual([revocation.statusCode, acceptance.statusCode, evidence.outcome]);
+    expect(isMember(id)).toBe(evidence.outcome === "used");
+  });
+
+  it("holds one place for someone approved twice, and ends the other approval when they join", async () => {
+    await askForApproval();
+    await setLimit(2);
+    const other = person("other");
+    check(await accept(guest), 409);
+    for (const account of [id, other]) check(await put(account), 409);
+    const { waiting } = await capacity();
+    const invitation = waiting.find(({ kind }) => kind === "invitation")!;
+    const addition = waiting.find(({ accountId }) => accountId === id)!;
+    const writer = await key({ kind: "team", id: "team" }, ["policy:write"]);
+    check(await approve(invitation, {}, { ...writer, ...keyed("invitation") }), 201);
+    check(await approve(addition, {}, { ...writer, ...keyed("addition") }), 201);
+    const stranger = waiting.find(({ accountId }) => accountId === other)!;
+    check(await approve(stranger), 409, "team_member_limit");
+
+    check(await accept(guest), 201);
+    const ask = async (reference: string, entry: Entry) => check(await call("POST", evidenceUrl, { reference, ...approvalOf(entry) }, writer), 200).evidence;
+    expect(await ask("invitation", invitation)).toMatchObject({ outcome: "used" });
+    expect(await ask("addition", addition)).toMatchObject({ outcome: "unused", reason: "ended" });
+    expect((await openApprovals()).approvals).toEqual([]);
+    check(await approve(stranger), 409, "team_member_limit");
+    expect(await capacity()).toMatchObject({ active: 2, waiting: [stranger] });
+    expect(isMember(other)).toBe(false);
+  });
+
+  it("needs a new approval when the offer changes or the address moves", async () => {
+    await askForApproval();
+    await setLimit(5);
+    check(await accept(guest), 409);
+    const first = (await capacity()).waiting[0]!;
+    const { approval } = check(await approve(first), 201);
+    check(await invite("member"), 200);
+    check(await accept(guest), 412, "invitation_revision_conflict");
+    offer = await readOffer();
+    check(await accept(guest), 409, "team_member_limit");
+    check(await call("GET", `${approvalsUrl}/${approval.id}`), 404, "not_found");
+    check(await approve(first), 404, "not_found");
+
+    check(await approve((await capacity()).waiting[0]!), 201);
+    check(await admin.patch(`/api/admin/users/${id}`, { email: "moved@example.test" }), 200);
+    check(await accept(guest), 404, "not_found");
+    check(await admin.patch(`/api/admin/users/${id}`, { email: "invited@example.test" }), 200);
+    check(await accept(guest), 404, "not_found");
+    await verifyMailbox(guest, id, "invited");
+    check(await accept(guest), 409, "team_member_limit");
+    expect(isMember(id)).toBe(false);
+  });
+
   it("ends the wait when the person is added directly", async () => {
     check(await accept(guest), 409);
     check(await put(id), 409);
@@ -572,6 +737,34 @@ describe("a member whose account returns to a full team", () => {
     check(await browser.get("/api/teams/team/directory"), 404);
     expect(check(await activate(now.waiting[0]!, { key: "second" }), 200).member.role).toBe("admin");
     check(await browser.get("/api/teams/team/directory"), 200);
+  });
+
+  it.each(returns)("waits for an approval after %s enables it, without any limit", async (_name, run, record) => {
+    app.db.insert(teamMembers).values({ teamId: "team", userId: member, role: "admin" }).run();
+    check(await put(filler), 201);
+    await askForApproval();
+    app.db.update(users).set({ disabled: true }).where(eq(users.id, member)).run();
+    check(await run(), 200);
+    record(["team"]);
+    const [entry] = (await capacity()).waiting;
+    expect(entry).toMatchObject({ kind: "membership", accountId: member, role: "admin", expiresAt: null });
+    const browser = signedIn(member);
+    check(await browser.get("/api/teams/team/directory"), 404);
+    check(await browser.get("/api/workspaces"), 200);
+
+    expect(check(await activate(entry!, { key: "early" }), 409, "team_member_limit").reason).toBe("approval_required");
+    const { approval } = check(await approve(entry!), 201);
+    check(await browser.get("/api/teams/team/directory"), 404);
+    check(await activate(entry!, { key: "approved" }), 200);
+    check(await browser.get("/api/teams/team/directory"), 200);
+
+    // The membership is the one they had. When it became active again is in the approval.
+    const roster = check(await call("GET", `${M}/teams/team/members?view=reconciliation`), 200).members;
+    const { episodeId, joinedAt } = roster.find((row: { accountId: string }) => row.accountId === member);
+    const used = await readApproval(approval.id);
+    expect(used).toMatchObject({ kind: "membership", accountId: member, episodeId });
+    expect(Date.parse(used.activatedAt!)).toBeGreaterThanOrEqual(Date.parse(used.approvedAt));
+    expect(Date.parse(used.activatedAt!)).toBeGreaterThan(Date.parse(joinedAt));
   });
 
   it("waits when a guest is promoted, and returns at once when there is a place", async () => {
@@ -729,6 +922,523 @@ describe("a member whose account returns to a full team", () => {
     app.db.delete(users).where(eq(users.id, member)).run();
     expect((await capacity()).waiting).toEqual([]);
     expect(app.db.select().from(teamMemberRequests).all()).toEqual([]);
+  });
+});
+
+describe("a team that approves new members", () => {
+  let first: string;
+  let late: string;
+  const entryOf = async (id: string) => (await capacity()).waiting.find(({ accountId }) => accountId === id)!;
+  const unapproved = async (response: Promise<LightMyRequestResponse>) =>
+    expect(check(await response, 409, "team_member_limit")).toMatchObject({ reason: "approval_required" });
+  beforeEach(async () => {
+    first = person("first");
+    late = person("late");
+    check(await put(first), 201);
+  });
+
+  it("is set in the team's policy only, keeps its members, and changes nobody when switched", async () => {
+    for (const resource of ["instance", `accounts/${first}`]) {
+      check(await call("PATCH", `${M}/${resource}/policy`, { features: { memberApproval: true } }, { "if-match": '"0"' }), 400, "invalid_input");
+    }
+    const before = await capacity();
+    expect(await openApprovals()).toEqual({ required: false, approvals: [], etag: before.etag });
+    await askForApproval();
+    const now = await capacity();
+    expect(now).toEqual({ limit: null, active: 1, available: null, waiting: [], etag: expect.any(String) });
+    expect(now.etag).not.toBe(before.etag);
+    expect(check(await call("GET", `${policyUrl()}/effective`), 200).features).toEqual({ memberApproval: true });
+    expect(await openApprovals()).toEqual({ required: true, approvals: [], etag: now.etag });
+    check(await put(first, "admin"), 200);
+    app.db.insert(workspaces).values({ id: "space", name: "Space", kind: "shared" }).run();
+    app.db.insert(workspaceOwnership).values({ workspaceId: "space", teamId: "team", teamGrantsOnly: true }).run();
+    app.db.insert(workspaceMembers).values({ workspaceId: "space", userId: first, role: "owner" }).run();
+    expect(check(await signedIn(first).get("/api/auth/workspaces/space/policy"), 200).features).toEqual({});
+
+    const refused = check(await put(late, "member", { "accept-language": "de" }), 409);
+    expect(refused).toEqual({
+      error: "team_member_limit",
+      message: tIn("de", "policy.teamMemberApproval"),
+      reason: "approval_required",
+      waiting: await entryOf(late),
+    });
+    expect(new Set(LOCALES.map((locale) => tIn(locale, "policy.teamMemberApproval"))).size).toBe(LOCALES.length);
+    expect(check(await signedIn(late).get("/api/auth/me/teams"), 200)).toEqual({ teams: [] });
+
+    check(await approve(await entryOf(late)), 201);
+    const approved = await openApprovals();
+    await askForApproval(null);
+    expect(isMember(late)).toBe(false);
+    expect(await openApprovals()).toEqual({ required: false, approvals: [], etag: expect.not.stringMatching(approved.etag) });
+    check(await approve(await entryOf(late)), 409, "team_approval_off");
+    // The approval from before doesn't come back, and without the switch asking again is enough.
+    await askForApproval();
+    await unapproved(put(late));
+    await askForApproval(false);
+    check(await put(late), 201);
+  });
+
+  it("needs the approval of someone else than whoever adds members", async () => {
+    await askForApproval();
+    await unapproved(put(late, "member", keyed("add")));
+    await unapproved(put(late, "member", keyed("add")));
+    await unapproved(put(late));
+    const entry = await entryOf(late);
+    await unapproved(activate(entry));
+    const adder = await key({ kind: "team", id: "team" }, ["members:read", "members:write"]);
+    check(await approve(entry, {}, adder), 403, "machine_action_not_allowed");
+    check(await approve(entry, {}, auth), 404, "not_found");
+    check(await approve(entry, {}, await key({ kind: "team", id: "other" })), 404, "not_found");
+
+    const approver = await key({ kind: "team", id: "team" }, ["policy:write"]);
+    const { etag } = await capacity();
+    const body = { waitingId: entry.id, accountId: late, role: "member" };
+    check(await call("POST", approvalsUrl, body, { ...approver, ...keyed("k") }), 428, "precondition_required");
+    check(await call("POST", approvalsUrl, body, { ...approver, "if-match": etag }), 428, "idempotency_key_required");
+    for (const wrong of [{ validMinutes: 0 }, { validMinutes: 1441 }, { invitationId: "both" }, { role: "guest" }]) {
+      check(await approve(entry, wrong), 400, "invalid_input");
+    }
+    for (const wrong of [{ accountId: first }, { role: "admin" }, { waitingId: "another" }]) check(await approve(entry, wrong), 404, "not_found");
+    check(await put(person("third")), 409);
+    check(await approve(entry, {}, { "if-match": etag }), 412, "team_revision_conflict");
+    expect((await openApprovals()).approvals).toEqual([]);
+    expect(machineEvents("member.approved")).toEqual([]);
+  });
+
+  it("lets exactly the approved request through once, and keeps the evidence after the member left", async () => {
+    await askForApproval();
+    await unapproved(put(late, "member", keyed("add")));
+    const entry = await entryOf(late);
+    const given = await approve(entry, {}, keyed("approve"));
+    const { approval }: { approval: Approval } = check(given, 201);
+    expect(approval).toEqual({
+      id: opaque,
+      waitingId: entry.id,
+      kind: "addition",
+      role: "member",
+      accountId: late,
+      approvedAt: expect.any(String),
+      expiresAt: expect.any(String),
+      activatedAt: null,
+      episodeId: null,
+    });
+    expect(Date.parse(approval.expiresAt) - Date.parse(approval.approvedAt)).toBe(3_600_000);
+    expect(await openApprovals()).toEqual({ required: true, approvals: [approval], etag: etagOf(given) });
+    expect(await capacity()).toMatchObject({ active: 1, waiting: [entry] });
+    expect(isMember(late)).toBe(false);
+
+    check(await put(late, "member", keyed("add")), 201);
+    const roster = `${M}/teams/team/members?view=reconciliation`;
+    const { episodeId, joinedAt } = check(await call("GET", roster), 200).members.find((row: { accountId: string }) => row.accountId === late);
+    const used = { ...approval, activatedAt: joinedAt, episodeId };
+    expect(await readApproval(approval.id)).toEqual(used);
+    expect((await openApprovals()).approvals).toEqual([]);
+    expect(machineEvents("member.approved").map(({ targetId, status, details }) => [targetId, status, details?.approvalId])).toEqual([
+      [late, 201, approval.id],
+    ]);
+    expect(machineEvents("member.added").at(-1)?.details).toMatchObject({ waitingId: entry.id, approvalId: approval.id });
+
+    check(await call("DELETE", memberUrl(late)), 204);
+    expect(await readApproval(approval.id)).toEqual(used);
+    expect(check(await call("GET", roster), 200).removals).toMatchObject([{ episodeId }]);
+    // Neither the approval, its replay nor the old request adds them again.
+    await unapproved(put(late));
+    expect((await entryOf(late)).id).not.toBe(entry.id);
+    check(await put(late, "member", keyed("add")), 201);
+    expect(isMember(late)).toBe(false);
+    check(await approve(entry), 404, "not_found");
+    await unapproved(put(late));
+  });
+
+  it("ends an approval with its request, its time, a revocation or a restored copy", async () => {
+    await askForApproval();
+    const waitAgain = async () => {
+      check(await put(late), 409);
+      const entry = await entryOf(late);
+      return { entry, approval: check(await approve(entry), 201).approval as Approval };
+    };
+    const gone = async ({ id }: Approval) => {
+      expect((await openApprovals()).approvals).toEqual([]);
+      check(await call("GET", `${approvalsUrl}/${id}`), 404, "not_found");
+      expect(isMember(late)).toBe(false);
+    };
+    // Withdrawn, then replaced by another role.
+    const withdrawn = await waitAgain();
+    check(await call("DELETE", memberUrl(late)), 204);
+    await gone(withdrawn.approval);
+    const replaced = await waitAgain();
+    await unapproved(put(late, "admin"));
+    await gone(replaced.approval);
+    await unapproved(put(late));
+
+    const revoked = await waitAgain();
+    const approver = await key({ kind: "team", id: "team" }, ["policy:write"]);
+    const revoke = async (headers: Record<string, string>) => call("DELETE", `${approvalsUrl}/${revoked.approval.id}`, undefined, headers);
+    const { etag } = await openApprovals();
+    check(await revoke({ "if-match": etag }), 404, "not_found");
+    check(await revoke(approver), 428, "precondition_required");
+    check(await revoke({ ...approver, "if-match": (await openApprovals()).etag }), 204);
+    check(await revoke({ ...approver, "if-match": etag }), 412, "team_revision_conflict");
+    await gone(revoked.approval);
+    expect(await entryOf(late)).toEqual(revoked.entry);
+    expect(machineEvents("member.approval_revoked").map(({ details }) => details?.approvalId)).toEqual([revoked.approval.id]);
+    await unapproved(put(late));
+
+    const restored = await waitAgain();
+    app.db.run(sql`UPDATE sync_instance SET incarnation = lower(hex(randomblob(16))) WHERE id = 1`);
+    await unapproved(put(late));
+    await gone(restored.approval);
+
+    const expired = await waitAgain();
+    const before = await openApprovals();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(expired.approval.expiresAt) });
+    const after = await openApprovals();
+    expect(after).toMatchObject({ approvals: [] });
+    expect(after.etag).not.toBe(before.etag);
+    await unapproved(put(late));
+    await gone(expired.approval);
+    // Never longer than the request itself.
+    vi.setSystemTime(Date.parse(expired.entry.expiresAt!) - 600_000);
+    expect(check(await approve(expired.entry, { validMinutes: 1440 }), 201).approval.expiresAt).toBe(expired.entry.expiresAt);
+  });
+
+  it("never approves more people than there are places, and checks the limit again when they join", async () => {
+    await askForApproval();
+    await setLimit(2);
+    const third = person("third");
+    await unapproved(put(late));
+    await unapproved(put(third));
+    const { approval } = check(await approve(await entryOf(late)), 201);
+    // The capacity stays as it is. A new approval of the same request replaces the first and takes no other place.
+    expect(await capacity()).toMatchObject({ limit: 2, active: 1, available: 1 });
+    check(await approve(await entryOf(third)), 409, "team_member_limit");
+    const renewed = check(await approve(await entryOf(late)), 201).approval;
+    expect((await openApprovals()).approvals).toEqual([renewed]);
+    check(await call("GET", `${approvalsUrl}/${approval.id}`), 404, "not_found");
+    check(await activate(await entryOf(late)), 200);
+    expect(await capacity()).toMatchObject({ active: 2, available: 0 });
+    check(await approve(await entryOf(third)), 409, "team_member_limit");
+
+    await setLimit(3);
+    expect(isMember(third)).toBe(false);
+    await unapproved(put(third));
+    check(await approve(await entryOf(third)), 201);
+    await setLimit(2);
+    const full = check(await put(third), 409);
+    expect(full).toEqual({ error: "team_member_limit", message: tIn("en", "policy.teamMemberLimit"), waiting: await entryOf(third) });
+    await setLimit(3);
+    expect(isMember(third)).toBe(false);
+    check(await put(third), 201);
+    expect(await capacity()).toMatchObject({ active: 3, available: 0, waiting: [] });
+  });
+
+  it("is shown in the policy of that team only", async () => {
+    await setPolicy({ limits: { activeMembers: 5 }, features: { memberApproval: true } });
+    const settings = async (resource: string) => {
+      const { limits, features } = check(await call("GET", `${M}/${resource}`), 200);
+      return { limits, features };
+    };
+    for (const view of ["policy", "policy/effective"]) {
+      expect(await settings(`teams/team/${view}`)).toEqual({ limits: { activeMembers: 5 }, features: { memberApproval: true } });
+      for (const resource of ["instance", `accounts/${first}`, "teams/other"]) {
+        expect(await settings(`${resource}/${view}`)).toEqual({ limits: {}, features: {} });
+      }
+    }
+  });
+
+  it("replays a repeated PATCH, POST or DELETE whatever the revision is now, but not without a well-formed If-Match", async () => {
+    const approver = await key({ kind: "team", id: "team" }, ["policy:write"]);
+    const send = (method: string, url: string, body: object | undefined, reference: string, etag?: string) =>
+      call(method, url, body, { ...approver, ...keyed(reference), ...(etag && { "if-match": etag }) });
+    /** `etag` is current for the first call only: the write itself makes it stale. */
+    const repeat = async (method: string, url: string, body: object | undefined, etag: string, status: number, conflict: string) => {
+      const done = await send(method, url, body, `${method}-1`, etag);
+      check(done, status);
+      expect([done.headers["idempotent-replayed"], done.headers["cache-control"]]).toEqual([undefined, "no-store"]);
+      const again = await send(method, url, body, `${method}-1`, etag);
+      expect([again.statusCode, again.body, etagOf(again)]).toEqual([status, done.body, etagOf(done)]);
+      expect([again.headers["idempotent-replayed"], again.headers["cache-control"]]).toEqual(["true", "no-store"]);
+      for (const [reference, tag, refusal, error] of [
+        [`${method}-2`, etag, 412, conflict],
+        [`${method}-1`, undefined, 428, "precondition_required"],
+        [`${method}-1`, `W/${etag}`, 400, "invalid_if_match"],
+      ] as const) {
+        const refused = await send(method, url, body, reference, tag);
+        check(refused, refusal, error);
+        expect(refused.headers["cache-control"]).toBe("no-store");
+      }
+      return done;
+    };
+
+    await repeat("PATCH", policyUrl(), { features: { memberApproval: true } }, '"0"', 200, "policy_revision_conflict");
+    await unapproved(put(late));
+    const request = approvalOf(await entryOf(late));
+    const { etag } = await capacity();
+    const given = await repeat("POST", approvalsUrl, request, etag, 201, "team_revision_conflict");
+    const open = await openApprovals();
+    expect(open.approvals).toEqual([given.json().approval]);
+    const revoked = await repeat("DELETE", `${approvalsUrl}/${open.approvals[0]!.id}`, undefined, open.etag, 204, "team_revision_conflict");
+    expect(revoked.body).toBe("");
+
+    // The first answer again, although that approval has ended since. Nothing is approved a second time.
+    expect((await send("POST", approvalsUrl, request, "POST-1", etag)).body).toBe(given.body);
+    expect((await openApprovals()).approvals).toEqual([]);
+    expect(["member.approved", "member.approval_revoked"].map((event) => machineEvents(event).length)).toEqual([1, 1]);
+    await unapproved(put(late));
+  });
+
+  describe("whose answer to an approval got lost", () => {
+    let writer: Record<string, string>;
+    const wait = async (role = "member") => {
+      await unapproved(put(late, role));
+      return entryOf(late);
+    };
+    /** Approves a request with the caller's own reference, and returns the question they can still ask without the answer. */
+    const issue = async (reference: string, entry: Entry, extra: object = {}) => {
+      const request = { ...approvalOf(entry), ...extra };
+      const response = await call("POST", approvalsUrl, request, { ...writer, ...keyed(reference), "if-match": (await capacity()).etag });
+      return { question: { reference, ...request }, approval: check(response, 201).approval as Approval };
+    };
+    const ask = async (question: object, headers = writer) => check(await call("POST", evidenceUrl, question, headers), 200).evidence;
+    beforeEach(async () => {
+      writer = await key({ kind: "team", id: "team" }, ["policy:write"]);
+      await askForApproval();
+    });
+
+    it("tells that it was used, when and in which membership, also once the person and their account are gone", async () => {
+      const { question, approval } = await issue("reference-1", await wait());
+      const { id: approvalId, approvedAt, expiresAt } = approval;
+      const response = await call("POST", evidenceUrl, question, writer);
+      expect(check(response, 200)).toEqual({ evidence: { outcome: "open", approvalId, approvedAt, expiresAt } });
+      expect(response.headers["cache-control"]).toBe("no-store");
+      expect(etagOf(response)).toBe((await openApprovals()).etag);
+
+      check(await put(late), 201);
+      const { activatedAt, episodeId } = await readApproval(approvalId);
+      const used = { outcome: "used", approvalId, approvedAt, activatedAt, episodeId };
+      expect(await ask(question)).toEqual(used);
+      check(await call("DELETE", memberUrl(late)), 204);
+      const lines = machineEvents("member_approval.evidence_read");
+      expect(lines.length).toBeGreaterThan(0);
+      expect(JSON.stringify(lines)).not.toContain(question.reference);
+
+      app.db.delete(users).where(eq(users.id, late)).run();
+      await askForApproval(false);
+      purgeMachineData(app.db, Date.now() + 400 * DAY);
+      app.db.run(sql`UPDATE sync_instance SET incarnation = lower(hex(randomblob(16))) WHERE id = 1`);
+      expect(await ask(question)).toEqual(used);
+    });
+
+    it("tells why it ended unused, and only when nothing can use it anymore", async () => {
+      const ended = async ({ question, approval }: Awaited<ReturnType<typeof issue>>, reason: string) => {
+        const evidence = await ask(question);
+        expect(evidence).toEqual({ outcome: "unused", approvalId: approval.id, approvedAt: approval.approvedAt, reason, endedAt: expect.any(String) });
+        check(await call("GET", `${approvalsUrl}/${approval.id}`), 404, "not_found");
+        expect(await ask(question)).toEqual(evidence);
+      };
+      const revoked = await issue("revoked", await wait());
+      const { etag } = await openApprovals();
+      check(await call("DELETE", `${approvalsUrl}/${revoked.approval.id}`, undefined, { ...writer, "if-match": etag }), 204);
+      await ended(revoked, "revoked");
+
+      const superseded = await issue("superseded", await wait());
+      const withdrawn = await issue("withdrawn", await entryOf(late));
+      await ended(superseded, "superseded");
+      expect(await ask(withdrawn.question)).toMatchObject({ outcome: "open" });
+      check(await call("DELETE", memberUrl(late)), 204);
+      await ended(withdrawn, "ended");
+
+      const replaced = await issue("replaced", await wait());
+      const switched = await issue("switched", await wait("admin"));
+      await ended(replaced, "ended");
+      await askForApproval(false);
+      await ended(switched, "ended");
+      await askForApproval();
+
+      const expired = await issue("expired", await wait("admin"), { validMinutes: 1 });
+      const end = Date.parse(expired.approval.expiresAt);
+      vi.useFakeTimers({ toFake: ["Date"], now: end - 1 });
+      expect(await ask(expired.question)).toMatchObject({ outcome: "open" });
+      vi.setSystemTime(end);
+      await ended(expired, "expired");
+      // A clock that goes back brings nothing back.
+      vi.setSystemTime(end - 30_000);
+      await ended(expired, "expired");
+      const url = `${memberUrl(late)}/activate`;
+      const current = { "if-match": (await capacity()).etag, ...keyed("late") };
+      await unapproved(call("POST", url, { waitingId: expired.question.waitingId }, current));
+      await unapproved(put(late, "admin"));
+      expect(isMember(late)).toBe(false);
+
+      purgeMachineData(app.db, end + 91 * DAY);
+      expect(await ask(expired.question)).toEqual({ outcome: "unknown" });
+      expect(app.db.select().from(teamApprovalReceipts).all()).toEqual([]);
+    });
+
+    it("counts the 90 days from when the end was recorded, not from when the approval ran out", async () => {
+      const { question, approval } = await issue("late", await wait());
+      // Nobody asked about the team in the meantime.
+      const asked = Date.parse(approval.expiresAt) + 100 * DAY;
+      vi.useFakeTimers({ toFake: ["Date"], now: asked });
+      purgeMachineData(app.db);
+      const evidence = await ask(question);
+      expect(evidence).toMatchObject({ outcome: "unused", reason: "expired", endedAt: new Date(asked).toISOString() });
+      purgeMachineData(app.db, asked + 90 * DAY);
+      expect(await ask(question)).toEqual(evidence);
+      purgeMachineData(app.db, asked + 90 * DAY + 1);
+      expect(await ask(question)).toEqual({ outcome: "unknown" });
+    });
+
+    it("agrees with whichever came first when it is revoked and used at once", async () => {
+      const { question, approval } = await issue("race", await wait());
+      const headers = { ...writer, "if-match": (await openApprovals()).etag };
+      const [revocation, addition] = await Promise.all([call("DELETE", `${approvalsUrl}/${approval.id}`, undefined, headers), put(late)]);
+      const { outcome } = await ask(question);
+      expect([
+        [204, 409, "unused"],
+        [412, 201, "used"],
+      ]).toContainEqual([revocation.statusCode, addition.statusCode, outcome]);
+      expect(isMember(late)).toBe(outcome === "used");
+    });
+
+    it("tells when a returning member became active again, not when they first joined", async () => {
+      for (const disabled of [true, false]) app.db.update(users).set({ disabled }).where(eq(users.id, first)).run();
+      const entry = await entryOf(first);
+      const { question, approval } = await issue("return", entry);
+      expect(approval).toEqual({
+        id: opaque,
+        waitingId: entry.id,
+        kind: "membership",
+        role: "member",
+        accountId: first,
+        approvedAt: expect.any(String),
+        expiresAt: expect.any(String),
+        activatedAt: null,
+        episodeId: null,
+      });
+      check(await activate(entry), 200);
+      const { members } = check(await call("GET", `${M}/teams/team/members?view=reconciliation`), 200);
+      const { episodeId, joinedAt } = members.find((row: { accountId: string }) => row.accountId === first);
+      const evidence = await ask(question);
+      expect(evidence).toMatchObject({ outcome: "used", approvalId: approval.id, episodeId });
+      expect(Date.parse(evidence.activatedAt)).toBeGreaterThanOrEqual(Date.parse(approval.approvedAt));
+      expect(Date.parse(evidence.activatedAt)).toBeGreaterThan(Date.parse(joinedAt));
+    });
+
+    it("says unknown, never unused, about anything but exactly that approval, and only to the key that gave it", async () => {
+      const entry = await wait();
+      const unknown = { outcome: "unknown" };
+      expect(await ask({ reference: "never-sent", ...approvalOf(entry) })).toEqual(unknown);
+      check(await approve(entry, { role: "admin" }, { ...writer, ...keyed("refused") }), 404, "not_found");
+      expect(await ask({ reference: "refused", ...approvalOf(entry), role: "admin" })).toEqual(unknown);
+
+      const { question, approval } = await issue("mine", entry);
+      const { etag } = await openApprovals();
+      check(await call("DELETE", `${approvalsUrl}/${approval.id}`, undefined, { ...writer, "if-match": etag }), 204);
+      // The default is part of the request, sent or not.
+      expect(await ask({ ...question, validMinutes: 60 })).toMatchObject({ outcome: "unused", reason: "revoked" });
+      for (const other of [{ reference: "yours" }, { waitingId: "other" }, { accountId: first }, { role: "admin" }, { validMinutes: 5 }]) {
+        expect(await ask({ ...question, ...other })).toEqual(unknown);
+      }
+      expect(await ask({ reference: "mine", waitingId: entry.id, role: "member", invitationId: late })).toEqual(unknown);
+      expect(await ask(question, await key({ kind: "team", id: "team" }))).toEqual(unknown);
+
+      for (const wrong of [{ reference: undefined }, { reference: "not valid" }, { invitationId: "both" }, { keyId: "extra" }]) {
+        check(await call("POST", evidenceUrl, { ...question, ...wrong }, writer), 400, "invalid_input");
+      }
+      const reader = await key({ kind: "team", id: "team" }, ["members:read", "members:write", "policy:read"]);
+      check(await call("POST", evidenceUrl, question, reader), 403, "machine_action_not_allowed");
+      check(await call("POST", evidenceUrl, question), 404, "not_found");
+      check(await call("POST", evidenceUrl, question, await key({ kind: "team", id: "other" })), 404, "not_found");
+
+      // After a restore, neither what had ended nor what was still open proves anything.
+      const open = await issue("open", entry);
+      app.db.run(sql`UPDATE sync_instance SET incarnation = lower(hex(randomblob(16))) WHERE id = 1`);
+      for (const asked of [question, open.question]) expect(await ask(asked)).toEqual(unknown);
+      app.db.delete(machineIdempotency).run();
+      check(await approve(entry, {}, { ...writer, ...keyed("mine") }), 422, "idempotency_key_reused");
+    });
+
+    it("keeps one reference for one approval after the stored answer is gone and the key is rotated", async () => {
+      const entry = await wait();
+      const { question, approval } = await issue("once", entry);
+      app.db.delete(machineIdempotency).run();
+      check(await approve(entry, {}, { ...writer, ...keyed("once") }), 422, "idempotency_key_reused");
+
+      const { id } = check(await call("GET", `${M}/instance`, undefined, writer), 200).key;
+      const rotated = bearer(check(await admin.post(`/api/admin/machine-keys/${id}/rotate`, { overlapMinutes: 0 }), 200).secret);
+      check(await call("POST", evidenceUrl, question, writer), 401, "machine_key_invalid");
+      check(await approve(entry, {}, { ...rotated, ...keyed("once") }), 422, "idempotency_key_reused");
+      expect(await ask(question, rotated)).toMatchObject({ outcome: "open", approvalId: approval.id });
+      expect((await openApprovals()).approvals).toEqual([approval]);
+
+      // Someone else's key has its own references.
+      const other = await key({ kind: "team", id: "team" }, ["policy:write"]);
+      const second = check(await approve(entry, {}, { ...other, ...keyed("once") }), 201).approval;
+      expect(await ask(question, other)).toMatchObject({ outcome: "open", approvalId: second.id });
+      expect(await ask(question, rotated)).toMatchObject({ outcome: "unused", reason: "superseded", approvalId: approval.id });
+    });
+
+    /** Goes back to a copy of the database made before `meanwhile`, as a restore does: with another sync incarnation. */
+    const restoreAfter = async (meanwhile: () => Promise<void>) => {
+      const file = path.join(tempDir, "team.sqlite");
+      const copy = path.join(tempDir, "copy.sqlite");
+      await app.db.$client.backup(copy);
+      await meanwhile();
+      await closeApp();
+      for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(file + suffix, { force: true });
+      fs.renameSync(copy, file);
+      vi.stubEnv("NIBLOFT_ROTATE_SYNC_INCARNATION", "1");
+      try {
+        app = await openApp();
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    };
+
+    it("knows after a restore only what was used before the backup", async () => {
+      const spent = await issue("spent", await wait());
+      check(await put(late), 201);
+      const used = await ask(spent.question);
+      check(await call("DELETE", memberUrl(late)), 204);
+      const revoked = await issue("revoked", await wait());
+      const revocation = { ...writer, "if-match": (await openApprovals()).etag };
+      check(await call("DELETE", `${approvalsUrl}/${revoked.approval.id}`, undefined, revocation), 204);
+
+      await restoreAfter(async () => expect(await ask(revoked.question)).toMatchObject({ outcome: "unused", reason: "revoked" }));
+      expect(await ask(revoked.question)).toEqual({ outcome: "unknown" });
+      expect(await ask(spent.question)).toEqual(used);
+    });
+
+    it("refuses after a restore what was sent before it, and doesn't know what became of it", async () => {
+      const entry = await wait();
+      const { etag } = await capacity();
+      const resend = () => call("POST", approvalsUrl, approvalOf(entry), { ...writer, ...keyed("lost"), "if-match": etag });
+      const lost = { reference: "lost", ...approvalOf(entry) };
+      await restoreAfter(async () => {
+        check(await resend(), 201);
+        check(await put(late), 201);
+        expect(await ask(lost)).toMatchObject({ outcome: "used" });
+      });
+      // The team is as it was when this was sent, except for its revision. The person joined with it, which nobody here knows.
+      check(await resend(), 412, "team_revision_conflict");
+      expect((await capacity()).waiting).toEqual([entry]);
+      expect(isMember(late)).toBe(false);
+      expect(await ask(lost)).toEqual({ outcome: "unknown" });
+      await unapproved(put(late));
+      const { question } = await issue("after", entry);
+      expect(await ask(question)).toMatchObject({ outcome: "open" });
+    });
+  });
+
+  it("holds against writes that don't go through a route", async () => {
+    await askForApproval();
+    const insert = () => app.db.insert(teamMembers).values({ teamId: "team", userId: late, role: "member" }).run();
+    expect(insert).toThrow(/team member approval required/);
+    for (const disabled of [true, false]) app.db.update(users).set({ disabled }).where(eq(users.id, first)).run();
+    const release = () => app.db.update(teamMembers).set({ waitingId: null, waitingSince: null }).where(eq(teamMembers.userId, first)).run();
+    expect(release).toThrow(/team member approval required/);
+    expect(await capacity()).toMatchObject({ active: 0, waiting: [{ kind: "membership", accountId: first }] });
   });
 });
 

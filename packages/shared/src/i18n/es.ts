@@ -1559,6 +1559,7 @@ export const es: Catalogue = {
   "policy.revisionConflict": "La política ha cambiado. Carga la política actual, revisa tus cambios y vuelve a intentarlo.",
   "policy.storageLimit": "El límite de almacenamiento impide añadir archivos. Libera espacio o pide ayuda a un administrador y vuelve a intentarlo. Puedes seguir editando texto, exportando y eliminando contenido si tienes permiso.",
   "policy.teamMemberLimit": "Este equipo está completo, así que nadie puede unirse por ahora. Pide al administrador del equipo que haga sitio y vuelve a intentarlo.",
+  "policy.teamMemberApproval": "Los nuevos miembros de este equipo necesitan aprobación previa. Tu solicitud está pendiente. Vuelve a intentarlo cuando el administrador del equipo la haya aprobado.",
   "policy.teamRequestEnded": "Esta solicitud ha terminado o ya se ha respondido. Comprueba los miembros del equipo y envía una nueva solicitud si aún la necesitas.",
   "policy.publicLinksOff": "Los enlaces públicos están desactivados. Comparte con personas concretas si tienes permiso o consulta a un administrador.",
   "policy.publicFormsOff": "Los formularios públicos están desactivados. Pide a un administrador que los active antes de publicar.",

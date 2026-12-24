@@ -27,6 +27,7 @@ const featurePatch = z.strictObject({
   ai: feature,
   plugins: feature,
   personalBackups: feature,
+  memberApproval: feature,
 });
 const policyPatch = z.strictObject({
   limits: limitPatch.optional(),
@@ -82,9 +83,10 @@ const invalidInput = () => new HttpError(400, "invalid_input", t("error.invalidI
 export function patchPolicy(db: DbLike, scope: PolicyScope, expectedRevision: number, patch: unknown, isInstalled?: (id: string) => boolean): Policy {
   const parsed = policyPatch.safeParse(patch);
   if (!parsed.success || !Number.isSafeInteger(expectedRevision) || expectedRevision < 0) throw invalidInput();
-  const { pluginAllowlist } = parsed.data;
-  // Both only mean something for a team. A team's member limit is its own: the instance has no ceiling for it.
-  if ((pluginAllowlist !== undefined || parsed.data.limits?.activeMembers !== undefined) && scope.kind !== "team") throw invalidInput();
+  const { pluginAllowlist, limits, features } = parsed.data;
+  // These only mean something for a team, and are its own: the instance has no ceiling for a team's members.
+  const teamOnly = [pluginAllowlist, limits?.activeMembers, features?.memberApproval];
+  if (scope.kind !== "team" && teamOnly.some((value) => value !== undefined)) throw invalidInput();
   if (pluginAllowlist && (new Set(pluginAllowlist).size !== pluginAllowlist.length || pluginAllowlist.some((id) => !isInstalled?.(id)))) {
     throw invalidInput();
   }

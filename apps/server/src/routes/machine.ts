@@ -33,12 +33,23 @@ import {
   issueMachineKey,
   issueMachineKeyInput,
   listMachineKeys,
+  machineWriterId,
   revokeMachineKey,
   rotateMachineKey,
   rotateMachineKeyInput,
   toKeyInfo,
 } from "../machine/keys.js";
-import { authorize, idempotencyKeyOf, ifMatchRevision, keyScope, notFound, revisionTag, runWrite, type WriteResult } from "../machine/request.js";
+import {
+  authorize,
+  IDEMPOTENCY_KEY,
+  idempotencyKeyOf,
+  ifMatchRevision,
+  keyScope,
+  notFound,
+  revisionTag,
+  runWrite,
+  type WriteResult,
+} from "../machine/request.js";
 import { addUsage, periodOf, usageReport } from "../machine/usage.js";
 import { patchStorageAllocations, readStorageAllocations, teamStorageReport } from "../machine/storage-allocations.js";
 import { revokeTeamAccess } from "../machine/team-access.js";
@@ -54,16 +65,24 @@ import {
 } from "../team-groups.js";
 import { addressedTeamInvitation, expireTeamInvitations, openTeamInvitation } from "../team-invitations.js";
 import {
+  admission,
+  approvalEvidence,
+  approveRequest,
   expireMemberRequests,
+  joinRefused,
   keepMemberRequest,
+  memberApprovals,
   memberCapacity,
   memberRequest,
   membershipEntry,
+  readApproval,
+  recordActivation,
   returnWaitingMember,
-  teamFull,
-  teamIsFull,
+  revokeApproval,
   teamsWaitedFor,
+  toApproval,
   withdrawMemberRequest,
+  type Admission,
   type WaitingEntry,
 } from "../team-places.js";
 
@@ -170,7 +189,15 @@ const activateAccountInput = z.strictObject({ policyRevision: z.int().nonnegativ
 const inviteAccountInput = z.strictObject({ email: z.email().trim().toLowerCase().max(254), role: z.literal("member").default("member") });
 const createTeamInput = z.strictObject({ name: z.string().trim().min(1).max(100), ownerId: z.string().min(1).max(64).optional() });
 const memberInput = z.strictObject({ role: z.enum(["admin", "member"]) });
-const activateMemberInput = z.strictObject({ waitingId: z.string().min(1).max(64) });
+const idInput = z.string().min(1).max(64);
+const activateMemberInput = z.strictObject({ waitingId: idInput });
+const approvalFields = { waitingId: idInput, role: z.enum(["owner", "admin", "member"]), validMinutes: z.int().min(1).max(1440).default(60) };
+const approveMemberInput = z.union([z.strictObject({ ...approvalFields, accountId: idInput }), z.strictObject({ ...approvalFields, invitationId: idInput })]);
+const evidenceFields = { ...approvalFields, reference: z.string().regex(IDEMPOTENCY_KEY) };
+const approvalEvidenceInput = z.union([
+  z.strictObject({ ...evidenceFields, accountId: idInput }),
+  z.strictObject({ ...evidenceFields, invitationId: idInput }),
+]);
 const inviteMemberInput = z.strictObject({ email: z.email().trim().toLowerCase().max(254), role: z.enum(["admin", "member"]).default("member") });
 
 /** Counts requests per key over a sliding minute; false once the limit is reached. */
@@ -466,7 +493,9 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
   };
 
   const requireCreationKey = (req: FastifyRequest) => {
-    if (!idempotencyKeyOf(req)) throw new HttpError(428, "idempotency_key_required", t("error.creationKey"));
+    const reference = idempotencyKeyOf(req);
+    if (!reference) throw new HttpError(428, "idempotency_key_required", t("error.creationKey"));
+    return reference;
   };
 
   const requirePasswordRecovery = () => {
@@ -754,18 +783,20 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
 
   type TeamRequest = FastifyRequest<{ Params: { teamId: string } }>;
   const teamResource = (req: TeamRequest) => ({ kind: "team" as const, id: req.params.teamId });
-  const recheckTeam = (tx: DbLike, req: TeamRequest, action: "members:read" | "members:write" | "groups:read" | "groups:write", event: string) => {
+  type TeamAction = "members:read" | "members:write" | "groups:read" | "groups:write" | "policy:write";
+  const recheckTeam = (tx: DbLike, req: TeamRequest, action: TeamAction, event: string) => {
     const key = requestKey(req, tx);
     if (!key || key.id !== req.machine!.key.id) throw new HttpError(401, "machine_key_invalid", t("error.badToken"));
     req.machine!.key = key;
-    if (action.startsWith("groups:") && key.scopeKind !== "team") throw notFound();
+    // Groups and approvals are for the exact team's own key.
+    if (!action.startsWith("members:") && key.scopeKind !== "team") throw notFound();
     authorize(tx, req, action, teamResource(req), event);
   };
 
-  const readTeam = (req: TeamRequest, reply: FastifyReply, event: string, read: (tx: DbLike, now: Date) => unknown) =>
+  const readTeam = (req: TeamRequest, reply: FastifyReply, event: string, read: (tx: DbLike, now: Date) => unknown, action: TeamAction = "members:read") =>
     app.db.transaction(
       (tx) => {
-        recheckTeam(tx, req, "members:read", event);
+        recheckTeam(tx, req, action, event);
         const { teamId } = req.params;
         const now = new Date();
         expireTeamInvitations(tx, eq(teamInvitations.teamId, teamId), now);
@@ -777,7 +808,12 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       { behavior: "immediate" },
     );
 
-  const writeTeam = (req: TeamRequest, reply: FastifyReply, write: (tx: DbLike, now: Date, waitingFor?: string) => WriteResult) => {
+  const writeTeam = (
+    req: TeamRequest,
+    reply: FastifyReply,
+    write: (tx: DbLike, now: Date, waitingFor?: string) => WriteResult,
+    action: TeamAction = "members:write",
+  ) => {
     const { teamId } = req.params;
     const event = req.machine!.event;
     const expected = teamIfMatch(req);
@@ -792,7 +828,7 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
         checkTeamRevision(tx, teamId, expected);
         return { ...write(tx, now, waitingFor), etag: teamRevisionTag(tx, teamId) };
       },
-      (tx) => recheckTeam(tx, req, "members:write", event),
+      (tx) => recheckTeam(tx, req, action, event),
     );
   };
 
@@ -920,6 +956,66 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
     return readTeam(req, reply, "member_capacity.read", (tx, now) => memberCapacity(tx, req.params.teamId, now));
   });
 
+  // Approvals of waiting requests, in teams whose policy asks for them (docs/API.md › Approval of new members).
+  const approvalPath = "/teams/:teamId/member-approvals";
+  type ApprovalRequest = FastifyRequest<{ Params: { teamId: string; approvalId: string } }>;
+  app.get<{ Params: { teamId: string } }>(approvalPath, async (req, reply) => {
+    return readTeam(req, reply, "member_approvals.list", (tx, now) => memberApprovals(tx, req.params.teamId, now));
+  });
+  app.get(`${approvalPath}/:approvalId`, async (req: ApprovalRequest, reply) => {
+    const { teamId, approvalId } = req.params;
+    return readTeam(req, reply, "member_approval.read", (tx, now) => ({ approval: toApproval(readApproval(tx, teamId, approvalId, now)) }));
+  });
+
+  // The authority is the one that sets the policy, so adding members doesn't include it.
+  const requireApprover = (req: TeamRequest, event: string) => {
+    recheckTeam(app.db, req, "policy:write", event);
+    if (!teamIfMatch(req)) throw new HttpError(428, "precondition_required", t("error.invalidInput"));
+  };
+
+  /** Approves one waiting request. This makes nobody active: the member routes or the invited person do. */
+  app.post<{ Params: { teamId: string } }>(approvalPath, async (req, reply) => {
+    requireApprover(req, "member.approved");
+    const reference = requireCreationKey(req);
+    const input = parseBody(approveMemberInput, req.body);
+    const write = (tx: DbLike, now: Date): WriteResult => {
+      const writerId = machineWriterId(tx, req.machine!.key);
+      const approval = approveRequest(tx, req.params.teamId, { writerId, reference, input }, now);
+      const { id, kind, waitingId, role, invitationId, accountId, expiresAt } = approval;
+      return {
+        status: 201,
+        body: { approval: toApproval(approval) },
+        target: invitationId ? { type: "team_invitation", id: invitationId } : { type: "account", id: accountId },
+        details: { approvalId: id, kind, waitingId, role, expiresAt: expiresAt.toISOString() },
+      };
+    };
+    return writeTeam(req, reply, write, "policy:write");
+  });
+
+  /**
+   * What became of an approval whose answer never arrived, for the key that gave it. It is a POST so that the reference and
+   * the IDs stay out of URLs and logs, and gives nobody's identity: only the approval's ID, its times and the episode.
+   */
+  app.post<{ Params: { teamId: string } }>(`${approvalPath}/evidence`, async (req, reply) => {
+    const read = (tx: DbLike, now: Date) => {
+      const { reference, ...input } = parseBody(approvalEvidenceInput, req.body);
+      const writerId = machineWriterId(tx, req.machine!.key);
+      return { evidence: approvalEvidence(tx, req.params.teamId, { writerId, reference, input }, now) };
+    };
+    return readTeam(req, reply, "member_approval.evidence_read", read, "policy:write");
+  });
+
+  app.delete(`${approvalPath}/:approvalId`, async (req: ApprovalRequest, reply) => {
+    const { teamId, approvalId } = req.params;
+    requireApprover(req, "member.approval_revoked");
+    const write = (tx: DbLike, now: Date): WriteResult => {
+      const { accountId, invitationId, waitingId } = revokeApproval(tx, teamId, approvalId, now);
+      const target = invitationId ? { type: "team_invitation", id: invitationId } : { type: "account", id: accountId };
+      return { status: 204, target, details: { approvalId, waitingId } };
+    };
+    return writeTeam(req, reply, write, "policy:write");
+  });
+
   type MemberRequest = FastifyRequest<{ Params: { teamId: string; accountId: string } }>;
   const memberPath = "/teams/:teamId/members/:accountId";
   const memberRow = (teamId: string, accountId: string) => and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, accountId));
@@ -932,7 +1028,8 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
 
   /**
    * Adds someone with an account here, or changes their role. Owners are set when a team is made, never here. In a full
-   * team, a new member isn't added: the request is kept and refused, and asking again adds them once there is a place.
+   * team, or one that approves new members, a new member isn't added: the request is kept and refused, and asking again
+   * adds them once there is a place or an approval.
    */
   app.put(memberPath, async (req: MemberRequest, reply) => {
     const { teamId, accountId } = req.params;
@@ -947,11 +1044,13 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       const person = memberCandidate(tx, accountId);
       if (current?.role === "owner") throw new HttpError(409, "team_owner_protected", t("error.lastOwner"));
       const target = { type: "account", id: accountId };
-      const details = { role, from: current?.role ?? null, ...(waitingId && { waitingId }) };
+      // Whoever is active already only changes role.
+      const { refused, approval }: Admission = current?.waitingId === null ? {} : admission(tx, teamId, { accountId, role, waitingId }, now);
+      const details = { role, from: current?.role ?? null, ...(waitingId && { waitingId }), ...(approval && { approvalId: approval.id }) };
 
-      if ((!current || current.waitingId !== null) && teamIsFull(tx, teamId)) {
+      if (refused) {
         const kept = current ? keepWaitingMember(tx, current, role) : keepMemberRequest(tx, teamId, accountId, role, now);
-        const { statusCode, code, message, data } = teamFull({ waiting: kept.entry });
+        const { statusCode, code, message, data } = joinRefused(refused, { waiting: kept.entry });
         return {
           status: statusCode,
           body: { ...data, error: code, message },
@@ -964,6 +1063,7 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       if (current?.waitingId) returnWaitingMember(tx, teamId, accountId, role);
       else if (current) tx.update(teamMembers).set({ role }).where(memberRow(teamId, accountId)).run();
       else tx.insert(teamMembers).values({ teamId, userId: accountId, role }).run();
+      if (approval) recordActivation(tx, approval, now);
       returned = !!current?.waitingId;
       const event = returned ? "member.activated" : current ? "member.role_changed" : "member.added";
       return { status: current ? 200 : 201, body: toMember(person, role), target, details, event };
@@ -999,15 +1099,17 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       const addition = current ? undefined : memberRequest(tx, teamId, accountId, now);
       if ((current ? current.waitingId : addition?.id) !== waitingId) throw notFound();
       const person = memberCandidate(tx, accountId);
-      if (teamIsFull(tx, teamId)) throw teamFull();
       const { role } = (current ?? addition)!;
+      const { refused, approval } = admission(tx, teamId, { accountId, role, waitingId }, now);
+      if (refused) throw joinRefused(refused, {});
       if (current) returnWaitingMember(tx, teamId, accountId, role);
       else tx.insert(teamMembers).values({ teamId, userId: accountId, role }).run();
+      if (approval) recordActivation(tx, approval, now);
       return {
         status: 200,
         body: toMember(person, role),
         target: { type: "account", id: accountId },
-        details: { role, kind: current ? "membership" : "addition", waitingId },
+        details: { role, kind: current ? "membership" : "addition", waitingId, ...(approval && { approvalId: approval.id }) },
       };
     });
     if (!req.machine!.replayed) accessChanged(accountId);

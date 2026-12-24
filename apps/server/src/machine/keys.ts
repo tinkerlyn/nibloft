@@ -141,6 +141,17 @@ export function rotateMachineKey(db: DbLike, adminId: string, id: string, input:
   });
 }
 
+/** The key that a line of rotations started with. A rotated key is the same writer as the ones before it. */
+export function machineWriterId(db: DbLike, key: MachineKeyRow): string {
+  let first = key;
+  while (first.rotatedFrom) {
+    const previous: MachineKeyRow | undefined = db.select().from(machineKeys).where(eq(machineKeys.id, first.rotatedFrom)).get();
+    if (!previous) break;
+    first = previous;
+  }
+  return first.id;
+}
+
 /** Ends a key at once. `by` is the administrator's id, or "self" when the key revoked itself. */
 export function revokeMachineKey(db: DbLike, id: string, by: string, now = new Date()): MachineKeyRow | null {
   return (

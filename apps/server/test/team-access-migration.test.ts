@@ -249,3 +249,63 @@ it("keeps every member and grant of 0085 without a limit, whatever a policy alre
     expect(sqlite.pragma("foreign_key_check")).toEqual([]);
   });
 });
+
+it("keeps the members, waits and limits of 0086 where no approval is asked for", () => {
+  withMigrationPrefix("0086_team_member_limit", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash, role, disabled) VALUES
+        ('member', 'Member', 'member@example.test', 'unused', 'member', 0),
+        ('away', 'Away', 'away@example.test', 'unused', 'member', 1);
+      INSERT INTO teams (id, name) VALUES ('full', 'Full'), ('open', 'Open');
+      INSERT INTO policies (scope_key, team_id, revision, limits, features) VALUES ('team:full', 'full', 1, '{"activeMembers":1}', '{"guests":false}');
+      INSERT INTO team_members (team_id, user_id, role) VALUES ('full', 'member', 'owner'), ('full', 'away', 'member'), ('open', 'away', 'member');
+      INSERT INTO team_invitations (id, team_id, email, role, waiting_id, waiting_since) VALUES ('offer', 'full', 'x@example.test', 'member', 'wait', 1);
+    `);
+    const state = () => sqlite.prepare("SELECT team_id, user_id, role, waiting_id FROM team_members ORDER BY team_id, user_id").all();
+    const revisions = () => sqlite.prepare("SELECT * FROM team_revisions ORDER BY team_id").all();
+    const before = [state(), revisions()];
+    upgrade();
+    expect([state(), revisions()]).toEqual(before);
+    expect(sqlite.prepare("SELECT waiting_id, waiting_account_id FROM team_invitations").get()).toEqual({ waiting_id: "wait", waiting_account_id: null });
+    sqlite.exec("UPDATE users SET disabled = 0 WHERE id = 'away'");
+    expect(sqlite.prepare("SELECT team_id FROM team_members WHERE waiting_id IS NOT NULL").pluck().all()).toEqual(["full"]);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});
+
+it("keeps the approvals of 0087, and ends a receipt with its approval however that is removed", () => {
+  withMigrationPrefix("0087_team_member_approval", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO teams (id, name) VALUES ('team', 'Team'), ('other', 'Other');
+      INSERT INTO policies (scope_key, team_id, revision, limits, features) VALUES ('team:team', 'team', 1, '{}', '{"memberApproval":true}');
+      INSERT INTO team_member_approvals (id, team_id, kind, waiting_id, account_id, role, incarnation, approved_at, expires_at, activated_at, episode_id) VALUES
+        ('open', 'team', 'addition', 'a', 'one', 'member', 'now', 1, 9, NULL, NULL), ('used', 'team', 'addition', 'b', 'two', 'member', 'now', 1, 9, 2, 'x');
+    `);
+    const approvals = () => sqlite.prepare("SELECT * FROM team_member_approvals ORDER BY id").all();
+    const revisions = () => sqlite.prepare("SELECT revision FROM team_revisions ORDER BY team_id").pluck().all();
+    const before = [approvals(), revisions()];
+    upgrade();
+    expect([approvals(), revisions()]).toEqual(before);
+    expect(sqlite.prepare("SELECT * FROM team_approval_receipts").all()).toEqual([]);
+
+    sqlite.exec(`
+      INSERT INTO team_approval_receipts (approval_id, team_id, writer_id, reference_hash, request_hash, incarnation, approved_at)
+      VALUES ('open', 'team', 'key', '1', 'x', 'now', 1), ('used', 'team', 'key', '2', 'x', 'now', 1);
+      UPDATE policies SET features = '{}' WHERE team_id = 'team';
+    `);
+    const receipts = () => sqlite.prepare("SELECT approval_id, end_reason, ended_at > 0 AS ended FROM team_approval_receipts ORDER BY approval_id").all();
+    expect(receipts()).toEqual([
+      { approval_id: "open", end_reason: "ended", ended: 1 },
+      { approval_id: "used", end_reason: null, ended: null },
+    ]);
+
+    const [first, second] = revisions();
+    sqlite.exec("UPDATE sync_instance SET incarnation = incarnation");
+    expect(revisions()).toEqual([first, second]);
+    sqlite.exec("UPDATE sync_instance SET incarnation = 'restored'");
+    expect(new Set([first, second, ...revisions()]).size).toBe(4);
+    sqlite.exec("DELETE FROM teams WHERE id = 'team'");
+    expect(receipts()).toEqual([]);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});

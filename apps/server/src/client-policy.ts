@@ -19,9 +19,10 @@ const offlineModeHeader = "nibloft-offline-authorization";
 
 function readClientPolicy(db: DbLike, userId: string, workspaceId?: string) {
   const scope: PolicyScope = workspaceId === undefined ? { kind: "account", id: userId } : workspaceScope(db, workspaceId);
-  const { revision, limits: allLimits, features, pluginAllowlist } = effectivePolicy(db, scope);
-  // How many people the team may have is for its administration, through the machine API.
-  const { activeMembers: _, ...limits } = allLimits;
+  const { revision, limits: allLimits, features: allFeatures, pluginAllowlist } = effectivePolicy(db, scope);
+  // How many people the team may have and whether it approves them is for its administration, through the machine API.
+  const { activeMembers: _limit, ...limits } = allLimits;
+  const { memberApproval: _approval, ...features } = allFeatures;
   // Only the caller's own part, and only in a team that has set storage aside for someone.
   const own = scope.kind === "team" ? memberStorage(db, scope.id, userId) : undefined;
   return {

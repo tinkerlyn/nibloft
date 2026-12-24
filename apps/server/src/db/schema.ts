@@ -265,6 +265,8 @@ export const teamInvitations = sqliteTable(
     // Set together when the person accepted while the team was full. A changed or closed offer clears them.
     waitingId: text("waiting_id"),
     waitingSince: integer("waiting_since", { mode: "timestamp_ms" }),
+    // Whose acceptance waits. It only means something together with waitingId.
+    waitingAccountId: text("waiting_account_id"),
   },
   (t) => [
     index("team_invitations_team_idx").on(t.teamId),
@@ -296,6 +298,69 @@ export const teamMemberRequests = sqliteTable(
     uniqueIndex("team_member_requests_account_idx").on(t.teamId, t.accountId),
     index("team_member_requests_user_idx").on(t.accountId),
     check("team_member_requests_role", sql`${t.role} IN ('admin', 'member')`),
+  ],
+);
+
+/**
+ * Approvals of waiting requests, in teams whose policy asks for them (team-places.ts). Each lets exactly one request through
+ * until it expires. A used one stays as the record of who became active when, without references, so it outlives the account.
+ */
+export const teamMemberApprovals = sqliteTable(
+  "team_member_approvals",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["addition", "membership", "invitation"] }).notNull(),
+    waitingId: text("waiting_id").notNull(),
+    accountId: text("account_id").notNull(),
+    invitationId: text("invitation_id"),
+    role: text("role", { enum: ["owner", "admin", "member"] }).notNull(),
+    // The sync incarnation it was given in: a restored copy of the database starts another one, where it doesn't count.
+    incarnation: text("incarnation").notNull(),
+    approvedAt: integer("approved_at", { mode: "timestamp_ms" }).notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    // Set together when it is used. The episode is the membership that became active.
+    activatedAt: integer("activated_at", { mode: "timestamp_ms" }),
+    episodeId: text("episode_id"),
+  },
+  (t) => [
+    uniqueIndex("team_member_approvals_waiting_idx").on(t.waitingId),
+    index("team_member_approvals_unused_idx")
+      .on(t.teamId)
+      .where(sql`${t.activatedAt} IS NULL`),
+    check("team_member_approvals_kind", sql`${t.kind} IN ('addition', 'membership', 'invitation')`),
+    check("team_member_approvals_role", sql`${t.role} IN ('owner', 'admin', 'member')`),
+  ],
+);
+
+/**
+ * Lets whoever gave an approval find out what became of it by their own reference, when the answer with its ID got lost
+ * (team-places.ts). Holds hashes, opaque IDs and times only. An approval that ends unused is deleted, so nothing can use it
+ * anymore, and its receipt gets the end. One without an end is open or was used: the approval itself says which.
+ */
+export const teamApprovalReceipts = sqliteTable(
+  "team_approval_receipts",
+  {
+    approvalId: text("approval_id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    // The first key of the rotations that led to the one it was given with.
+    writerId: text("writer_id").notNull(),
+    // SHA-256 of the Idempotency-Key and of what was asked for with it.
+    referenceHash: text("reference_hash").notNull(),
+    requestHash: text("request_hash").notNull(),
+    // As in the approval: a restored copy can't tell what happened after it was made.
+    incarnation: text("incarnation").notNull(),
+    approvedAt: integer("approved_at", { mode: "timestamp_ms" }).notNull(),
+    endedAt: integer("ended_at", { mode: "timestamp_ms" }),
+    endReason: text("end_reason", { enum: ["expired", "revoked", "superseded", "ended"] }),
+  },
+  (t) => [
+    uniqueIndex("team_approval_receipts_reference_idx").on(t.teamId, t.writerId, t.referenceHash),
+    check("team_approval_receipts_end", sql`(${t.endedAt} IS NULL) = (${t.endReason} IS NULL)`),
   ],
 );
 

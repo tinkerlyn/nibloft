@@ -596,6 +596,20 @@
       "when": 1798054638970,
       "tag": "0086_team_member_limit",
       "breakpoints": true
+    },
+    {
+      "idx": 87,
+      "version": "6",
+      "when": 1798061852178,
+      "tag": "0087_team_member_approval",
+      "breakpoints": true
+    },
+    {
+      "idx": 88,
+      "version": "6",
+      "when": 1798076990770,
+      "tag": "0088_team_approval_receipts",
+      "breakpoints": true
     }
   ]
 }

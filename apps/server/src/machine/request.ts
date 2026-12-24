@@ -62,7 +62,7 @@ export function authorize(db: DbLike, req: FastifyRequest, action: MachineAction
   return ctx;
 }
 
-const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{1,128}$/;
+export const IDEMPOTENCY_KEY = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** The Idempotency-Key header, if sent; refused when malformed. */
 export function idempotencyKeyOf(req: FastifyRequest): string | null {

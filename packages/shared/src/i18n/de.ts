@@ -1566,6 +1566,7 @@ export const de: Catalogue = {
   "policy.revisionConflict": "Die Richtlinie wurde geändert. Lade die aktuelle Richtlinie neu, prüfe deine Änderungen und versuche es erneut.",
   "policy.storageLimit": "Das Speicherlimit verhindert neue Dateien. Gib Speicherplatz frei oder bitte einen Administrator um Hilfe und versuche es erneut. Mit den nötigen Berechtigungen kannst du weiterhin Text bearbeiten, Inhalte exportieren und löschen.",
   "policy.teamMemberLimit": "Dieses Team ist voll, deshalb kann im Moment niemand beitreten. Bitte die Administration des Teams, Platz zu schaffen, und versuche es dann erneut.",
+  "policy.teamMemberApproval": "Neue Mitglieder dieses Teams brauchen zuerst eine Genehmigung. Deine Anfrage wartet. Versuche es erneut, sobald die Administration des Teams sie genehmigt hat.",
   "policy.teamRequestEnded": "Diese Anfrage ist beendet oder wurde bereits beantwortet. Prüfe die Mitglieder des Teams und sende bei Bedarf eine neue Anfrage.",
   "policy.publicLinksOff": "Öffentliche Links sind deaktiviert. Teile Inhalte mit bestimmten Personen, wenn du dazu berechtigt bist, oder frage einen Administrator.",
   "policy.publicFormsOff": "Öffentliche Formulare sind deaktiviert. Bitte einen Administrator, sie vor der Veröffentlichung zu aktivieren.",
