@@ -1634,8 +1634,8 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   the chain the same way, but the session does not turn `failed`: whatever reaches it first, the refusal or the
   session's own read of the purge, it rebuilds from the replica, which then shows the page `ended`, `unsupported`,
   `waiting` or open again. `failed` is only for a write that failed, which `retry()` answers. A write that holds a
-  read's group is tried once more first, with the rows behind it. When it fails again with no typing behind the group,
-  the session rebuilds editable instead: only server state was lost, which the next read brings again. Meanwhile the
+  read's group or a repair is tried once more first, with the rows behind it. When it fails again with a read's group
+  and no typing behind it, the session rebuilds editable instead: only server state was lost, which the next read brings again. Meanwhile the
   page's rows wait ([Storing a read](#storing-a-read), step 5).
 - **The head marks what a build stands on.** Every write that turns a page's rows into recovery text, renumbers
   them or deletes rows the editing document built on deletes its head in the same commit: access ending
@@ -3502,7 +3502,8 @@ under unsent rows](#a-body-stored-under-unsent-rows)).
    as after any failed write of typing; with none it rebuilds editable, as `main`'s session stays editable after a read
    it failed to store. Either way the page shows the replica again, without the read, and the next read brings it back.
    A write refused because the account's slot closed or recovery holds the replica (`ConnectionError`) is not tried
-   again.
+   again. A repair outside a read's group, which a stored body or a build called for, is written once more the same way
+   (`Waiter.repair`); failed again, the page is `failed`.
 
    **While a repair is not stored, no row of the page leaves.** The server would apply the move the repair belongs to,
    an unsent join for example, and take the source of another person's words with it; the next read could not make the
@@ -3512,8 +3513,12 @@ under unsent rows](#a-body-stored-under-unsent-rows)).
    (`record`). The sender asks for it at the last check before a request leaves (`dispatchCheck`), and before it plans
    one the session waits for the write and, when that failed, reads the page again whatever its moves say
    (`repairBeforeSend`). When the read or its write fails again, the sender backs the page off (`RepairUnstored`); the
-   other pages go on. A `failed` page takes no read, so its rows wait for Retry or until the page closes. A page with no
-   body, as after a restore until the new one is downloaded (`waiting`), has nothing to make a repair from, and its rows
+   other pages go on. A `failed` page takes no read (`holdsReads`), so its rows wait for Retry or until the page closes;
+   either, or a read that is stored, ends the backoff too (`resumePage`), or the rows would wait it out, up to a minute.
+   A page the sender stopped (`locked`, `forbidden`, `gone`) takes no read either: the session says nothing about its
+   mark there, or the sender could never end the block, and the sender holds the rows itself between the block's end and
+   the session's next read (`prepare`). A page too large to read sends nothing while it is open and a mark stands;
+   closing it sends its rows. A page with no body, as after a restore until the new one is downloaded (`waiting`), has nothing to make a repair from, and its rows
    go as before (`holdsRows`). With no session, the sender writes read and repair itself (`repairStored`), and a failed
    write holds that attempt back the same way: the next one builds the page from the replica and reads again. So does an
    answer to the sender's read that finds the page closed or built again: what it called for was not made, and the next
@@ -3528,6 +3533,8 @@ under unsent rows](#a-body-stored-under-unsent-rows)).
    typing, and closed, in both modes; `read-write-fails.test.ts` pins the single cases. What stays as it was: a read
    before a send that fails on its own, with no repair lost, still lets the rows go, as does a repair the tracker could
    not make or one over a row (128 KiB); a strict round whose read did not reach the editing document writes nothing.
+   And a read ends the mark of a repair a stored body called for, though it cannot always make that repair again
+   ([Not yet supported](#not-yet-supported), "A newer body an open session applies").
 6. Once stored, and only while the build that read is still there, what the server lost is journaled from the replica
    (`restoreLost`), as on `main`, unless a move may be torn as the read left the page: then nothing the server lost is
    sent. The check of the build is `main`'s after its write. Here the apply comes before the write, so the check guards
@@ -3892,8 +3899,9 @@ goes another way after losing three earlier tokens. Classified:
   page would stay read-only. A cure stores what the settle needs with the read, or lets a build settle against reads
   it replays. Pinned in `torn-reads.test.ts`, "FAULT: killed after that read ..."; the same without the kill passes.
 - **A body an open session applies** is stored by the queue's write, and the session's repair follows in a write of
-  its own (`refreshBody`), as on `main`: a kill between the two leaves the newer body without the settle it called
-  for, and the relaunch's build never settles, so moved text can show twice. Closing the page between the two does the
+  its own (`refreshBody`), as on `main`: a kill between the two, or that write failing twice, leaves the newer body
+  without what it called for, and no later build makes it. A settle left out shows moved text twice; a rescue left out
+  loses text ([Not yet supported](#not-yet-supported), "A newer body an open session applies"). Closing the page between the two does the
   same: a join the browser made too shows "Beta line" twice, in both modes (`bodies.close.test.ts`, 24 cases: 4 fail
   here and 10 on `main`, the 4 among them; the other two are typing in a paragraph the browser deleted, the item
   above). A body stored between the session's read
@@ -4018,10 +4026,18 @@ Four rules hold for all steps:
   stored without a repair, and a build replays them before the iPad's own moves, so no build settles against them:
   the iPad's copy of text another device deleted stays, and a person sees that text again, once, on every device, as on
   `main`.
-- **A newer body an open session applies** (`refreshBody`) is stored by the download queue, and the session's repair
-  is journaled in a later write: a kill between the two leaves the body without the repair. The next build turns
-  typing whose place is gone into recovery text instead of following it, and makes no settle the body called for: the
-  copy stays, as on `main`.
+- **A newer body an open session applies: to fix before the Document editor is switched on** (`refreshBody`; `main`
+  does the same). The download queue stores the body, and the session's repair is journaled in a later write: a kill
+  between the two, or that write failing twice, leaves the body without the repair. The next build turns typing whose
+  place is gone into recovery text instead of following it, and makes no settle the body called for: the copy stays. It
+  makes no rescue either, so text can be lost from every device: the iPad joins "Beta line" into "Mid line", a browser
+  joins Mid into "Alpha line", and the body with that join is stored under the open page. Without the repair the page
+  shows Beta nowhere, the next read ends the wait, the iPad's join leaves, and Beta is gone. And text can show twice where
+  `main` shows it once: a browser joins Beta into Mid, and the iPad had joined both into Alpha. The repair copies the
+  browser's Beta and takes the iPad's own copy away; without it, the build after Retry makes the copy alone. On `main`
+  the rows leave at once, and the next read settles them; here they wait for that build. The cure is the repair in
+  the write that stores the body, as for a page no session holds ([A body stored under unsent
+  rows](#a-body-stored-under-unsent-rows)). Pinned in `read-write-body.test.ts`, "FAULT: ...", six cases.
 - **A read-only build** (the page in the trash, a failed write of typing, a sender's block) that holds an own move of
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
@@ -4402,7 +4418,8 @@ Four rules hold for all steps:
   that such rows are set aside, the covered ones behind them go too (Body refresh under [The session as
   built](#the-session-as-built)). Seeds 1042 and 21127 of the walk in which the browser moves words lose typing that way
   that `main` keeps. Pinned in `known-losses.test.ts`, "FAULT: is still on the iPad when the page was closed before the
-  next read". Keeping it needs the bodies stored, or what they add journaled when the build ends. Discard deletes a
+  next read". Keeping it needs the bodies stored, or what they add journaled when the build ends; a prototype
+  stored what the newer body lacks as a remote row at once, in `refreshBody`, when nothing on the page waits. Discard deletes a
   lost-state row with the person's rows, which its confirmation says in the editor and in the reader, and nothing
   journals that text again until typing in it is refused.
 - Server state the server lost that is larger than one row (128 KiB). The session notices it but does not send it;

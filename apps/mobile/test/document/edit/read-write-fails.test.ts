@@ -345,6 +345,29 @@ for (const strict of [false, true]) {
       await kept(w, d, a, ["Alpha", "Beta line", "Gamma", "wone"]);
     });
 
+    it("the page's own read calls for it between the last check of a request and the request, and its write fails twice: the request does not leave", async () => {
+      const { w, d, a, type } = await joined(strict);
+      const replica = d.replica as unknown as { prepareDispatch: (...args: unknown[]) => Promise<unknown> };
+      const prepare = replica.prepareDispatch.bind(replica);
+      let seen: { armed: boolean; failed: number } | undefined;
+      let page = "";
+      replica.prepareDispatch = async (...args: unknown[]) => {
+        const guard = await prepare(...args);
+        if (seen) return guard;
+        type(1, " wtwo");
+        seen = failRepair(d, 2, () => d.setOnline(() => false));
+        await w.time.advance(PROBE_INTERVAL);
+        return (start: () => Promise<unknown>) => (guard as (start: () => Promise<unknown>) => Promise<unknown>)(start).finally(() => (page = onServer(w)));
+      };
+      online(d, true);
+      await d.send();
+      expect(seen).toEqual({ armed: true, failed: 2 });
+      expect(page).toBe("Alpha line|Beta line wone wtwo|Gamma line");
+      online(d, true);
+      await rounds(w, d);
+      await kept(w, d, a, ["Alpha", "Beta line", "Gamma", "wone", "wtwo"]);
+    });
+
     for (const reload of [false, true])
       it(`a body stored under the open page calls for it, and its write fails twice${reload ? ", as does the reload's" : ""}: the join waits for Retry, and the browser's words are kept`, async () => {
         const { w, d, a } = await joined(strict);

@@ -207,6 +207,15 @@ describe("journal queue", () => {
       expect(writes()).toBe(4);
     });
 
+    it("queued behind typing whose write fails is written with it once more", async () => {
+      // The typing's write leaves in the turn it is queued, before the read's group joins the queue.
+      const { drafts, queueRead, read, repair, typed, stored, writes } = await group([disk]);
+      const typing = drafts.journal.queue(entry(typed, "typed"));
+      expect(await outcomes(typing, queueRead())).toEqual(["fulfilled", "fulfilled"]);
+      expect(writes()).toBeGreaterThan(1);
+      expect((await stored()).map(({ bytes }) => Buffer.from(bytes))).toEqual([typed, read, repair].map((bytes) => Buffer.from(bytes)));
+    });
+
     it("has a second try of its own when the group before it needed one", async () => {
       let next: Promise<void> | undefined;
       // Queued as the second try of the first is written: the same run of the queue writes it next.
