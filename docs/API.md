@@ -1032,7 +1032,7 @@ A refusal is any status from 400 up with `{ "error": { "message", "type", "code"
 request was already on its way to the model. These codes have a text of their own: `insufficient-credits`, `budget`,
 `request-rate`, `route-unavailable`, `disabled`, `key-invalid`, `key-exhausted`, `model-cap`, `too-large`, `not-found`,
 `busy`, `duplicate-request` and `unresolved`. Any other code is shown as a general refusal. Messages from the provider
-are never shown or logged.
+are never shown or logged. `duplicate-request` carries no `request_id`: the ID belongs to the first request.
 
 The instance waits up to 2 minutes for the reply and for each next event, and up to 10 minutes for the whole answer. A
 provider that needs longer to begin can send SSE comment lines, which count as a sign of life. When the person stops or
@@ -1042,7 +1042,8 @@ leaves, or their access ends, the instance closes the connection. That ends the 
 
 An assertion for a chat request stays verifiable while its call is open, for at most 10 minutes and never past the
 session's own deadline. Each callback reads the session, page access, team membership, groups and policy again. Any
-change since the start returns 404, and the provider must then stop sending text. `expiresAt` in the reply is at most 45
+change since the start returns 404, and the provider must then stop sending text. After any other failure of the callback
+it may go on only until the last `expiresAt`. `expiresAt` in the reply is at most 45
 seconds after `observedAt`, as for every other operation: verify again before that, for example every 10 seconds. The
 assertion ends with its call. The instance also checks access itself, before the first text and at least every 5 seconds
 while text arrives.
@@ -1055,12 +1056,13 @@ Assistant's own limit per person. It never repeats a request and never sends it 
 
 | What the instance sees | What it does |
 | --- | --- |
-| `[DONE]` with usage within the bounds | Adds the tokens once |
+| `[DONE]` with usage within the bounds: `prompt_tokens` at most the model's `contextTokens`, `completion_tokens` at most `max_tokens`, cached tokens at most the prompt tokens | Adds the tokens once |
 | A refusal without `request_id`, or no connection at all | Gives the request back |
 | `duplicate-request`, a refusal with `request_id`, an `error` event, a cut stream, any other reply, `[DONE]` without valid usage, or a person who left | Asks `/v1/status` with a new assertion and the same ID |
 
 `/v1/status` answers as it does for quotes. `settled` with valid usage adds the tokens once, `canceled` gives the request
-back, and anything else leaves it counted. While the server runs it asks again after 5 seconds, 30 seconds and 3 minutes.
+back, and anything else leaves it counted. That includes a 404 for a request whose refusal was lost on the way: it was
+never charged, but it uses up one of that day's requests. While the server runs it asks again after 5 seconds, 30 seconds and 3 minutes.
 It also asks when the same session opens the Assistant on that page again, so that a restart loses nothing. Every
 assertion needs the original session and current access to the page. If either is gone, the request stays counted.
 

@@ -20,6 +20,9 @@ import { storageUsage } from "../src/storage-quota.js";
 import { Client, inviteUser, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
+// These tests start several servers each, on databases of their own.
+vi.setConfig({ testTimeout: 30_000 });
+
 const bytes = Buffer.from("file-cell draft bytes");
 const filename = "uncommitted-evidence.txt";
 const instance = { kind: "instance" } as const;

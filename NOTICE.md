@@ -117,3 +117,6 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-24: the built-in Assistant, inherited from Nootion, can use the server's metered AI provider in place of its own
   provider settings (off by default), with the rate and limit shown before sending and the outcome after an unfinished
   answer.
+- 2026-12-24: a personal backup includes every space the account owns, shared ones too, and scoped backups keep the text
+  inside columns. Self-hosted servers can send account and team backups to S3 or WebDAV destinations listed in a file
+  (off by default).

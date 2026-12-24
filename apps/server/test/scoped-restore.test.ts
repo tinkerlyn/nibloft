@@ -36,6 +36,9 @@ import { getInstanceSettings } from "../src/settings.js";
 import { importSingleSurface, parseSurfaceArchive } from "../src/surface-import.js";
 import { SURFACE_ASSET_MANIFEST } from "../src/surface-workspace-assets.js";
 
+// Each test runs whole servers for its capture and its drill, several of them for more than one.
+vi.setConfig({ testTimeout: 30_000 });
+
 const roots: string[] = [];
 const dbs: ReturnType<typeof openDb>[] = [];
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
