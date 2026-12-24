@@ -131,6 +131,23 @@ test("a link the iPad split with Enter and joined again beside an equation can b
       }
 });
 
+test("a link stored in full stays off when an iPad or a browser takes it off while another browser types in its line", () => {
+  for (const [form, link] of both.filter(([form]) => form.startsWith("in full")))
+    for (const remover of ["iPad", "browser"])
+      for (const removalFirst of [true, false])
+        for (const [needle, expected] of [
+          ["one", "start onew two end"],
+          [" end", "start one two endw"],
+        ] as const) {
+          const { page, server, web } = setUp(link);
+          const other = remover === "iPad" ? new IPad(page, 20) : new Browser(page, 20);
+          other.unlink(0, other.link(0)!);
+          typeAfter(web, needle, "w");
+          settle(server, removalFirst ? [other, web] : [web, other]);
+          expect(show(read(server)), `${form}, ${remover}`).toEqual([expected, "below"]);
+        }
+});
+
 // The iPad editor's README, Known faults: "The iPad takes a link off that an earlier server wrote while the browser types
 // in its line". The mixed suite pins the first key; this holds what the README says of the next ones. If it fails, the
 // outcome changed: update the README with it.
