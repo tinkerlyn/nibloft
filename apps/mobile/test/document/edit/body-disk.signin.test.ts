@@ -9,8 +9,8 @@ vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.s
  * Another sign-in and a newer body, on a page with an unsent change (the edit README, "Not yet supported", "A line joined
  * here and by another device"): before the body with a working disk, or as the first or the second write of the page's
  * content fails, so between the two tries of one that carries the body. The body is then stored without the repair an
- * unsent join needs: the joined line shows twice, or is lost. Those cases are pinned as `FAULT:` tests, each with what
- * is wrong; typing is kept in all of them.
+ * unsent join needs: a line joined on both sides shows twice. Those cases are pinned as `FAULT:` tests, each with what is
+ * wrong; typing is kept in all of them, and so is a line joined into one the browser joined away ("A line put back").
  */
 const cleanup: Cleanup = [];
 afterEach(async () => {
@@ -55,13 +55,12 @@ async function run({ scene, strict, when, page }: Case) {
 const FAULTS: Partial<Record<SceneName, string>> = {
   "the same join": "twice beta1",
   "two joins, the browser makes the first": "twice beta1",
-  "a join into a line joined away": "lost beta1",
 };
 /** On a page closed all along the join is sent as it is; an open one repaired it before a sign-in that found no second write. */
 const faultOf = ({ scene, when, page }: Case) => (page === "closed" || (page === "open" && when === "as the second write fails") ? undefined : FAULTS[scene]);
 
 const cases = [false, true].flatMap((strict) =>
-  [...(Object.keys(FAULTS) as SceneName[]), "typing, its line joined away" as const, "typing, its line deleted" as const].flatMap((scene) =>
+  ([...Object.keys(FAULTS), "a join into a line joined away", "typing, its line joined away", "typing, its line deleted"] as SceneName[]).flatMap((scene) =>
     WHEN.flatMap((when) => PAGES.map((page): Case => ({ scene, strict, when, page }))),
   ),
 );

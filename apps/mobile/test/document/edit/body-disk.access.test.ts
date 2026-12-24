@@ -27,12 +27,12 @@ type Case = { scene: SceneName; strict: boolean; what: "ends" | "trash"; back: b
 /**
  * What is wrong when the page comes back from the trash with an unsent join and the browser's change to the joined lines
  * reaches the iPad only then: the body it was made on went with the purge, so nothing follows the join (the edit README,
- * "Not yet supported"). A strict server refuses the join when the line has new text in it, and the text is kept.
+ * "Not yet supported"). Without strict updates only: a strict server refuses the join, and the text is kept.
  */
-const FAULTS: Partial<Record<SceneName, { strict: boolean; wrong: string[] }>> = {
-  "a join into a line joined away": { strict: true, wrong: ["lost beta1"] },
-  "a join, the browser types in the line": { strict: false, wrong: ["lost web1"] },
-  "typing and a join, the browser types and joins there": { strict: false, wrong: ["lost beta1", "lost web1"] },
+const FAULTS: Partial<Record<SceneName, string[]>> = {
+  "a join into a line joined away": ["lost beta1"],
+  "a join, the browser types in the line": ["lost web1"],
+  "typing and a join, the browser types and joins there": ["lost beta1", "lost web1"],
 };
 
 async function run({ scene, strict, what, back, after, fails, two, types }: Case, recorded = true) {
@@ -75,7 +75,7 @@ async function run({ scene, strict, what, back, after, fails, two, types }: Case
   const pane = d.open();
   await goOn(w, d, 6);
   const end = await judge(w, d, own, others, pane);
-  const fault = what === "trash" && !stored && (!strict || FAULTS[scene]?.strict) ? FAULTS[scene]?.wrong : undefined;
+  const fault = what === "trash" && !stored && !strict ? FAULTS[scene] : undefined;
   if (fault && recorded) return { ...end, wrong: end.wrong.join() === fault.join() ? wrong : [...wrong, `not ${fault.join(", ")}`, ...end.wrong] };
   return { ...end, wrong: [...wrong, ...end.wrong] };
 }
@@ -103,10 +103,10 @@ describe.each(["ends", "trash"] as const)("access %s while newer bodies are stor
 });
 
 describe("a page with an unsent join goes to the trash, and the browser's change to those lines is stored only once it is back", () => {
-  for (const [scene, { strict }] of Object.entries(FAULTS) as [SceneName, { strict: boolean }][])
-    for (const mode of strict ? [false, true] : [false])
-      it.fails(`FAULT: ${scene}: every word is there once${mode ? " (strict)" : ""}`, async () => {
-        const { wrong } = await run({ scene, strict: mode, what: "trash", back: true, after: 0, fails: 0, two: false, types: false }, false);
-        expect(wrong).toEqual([]);
-      });
+  const wrong = async (scene: SceneName, strict: boolean) =>
+    (await run({ scene, strict, what: "trash", back: true, after: 0, fails: 0, two: false, types: false }, false)).wrong;
+  for (const scene of Object.keys(FAULTS) as SceneName[]) {
+    it.fails(`FAULT: ${scene}: every word is there once`, async () => expect(await wrong(scene, false)).toEqual([]));
+    it(`${scene}: every word is there once (strict)`, async () => expect(await wrong(scene, true)).toEqual([]));
+  }
 });

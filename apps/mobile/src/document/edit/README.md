@@ -3992,7 +3992,7 @@ stored; now it shows one that may not be:
   Nothing is lost in 324 cases. The message with the recovery text is not true for all of it (Not yet supported).
 
 Another sign-in between the two tries is no worse than before: the body's write leaves itself out, and a line joined on
-both sides can show twice or be lost, as with a working disk (Not yet supported).
+both sides can show twice, as with a working disk (Not yet supported).
 
 The `body-disk` tests, written in review, fail the write at its commit with the real download queue (`disk-fault.ts`,
 `body-scenes.ts`): `body-disk.test.ts` (typing, closing, a sign-in, another body or a kill between the tries, the page
@@ -4378,8 +4378,9 @@ Four rules hold for all steps:
   typing is in the recovery text exactly once".
 - **A line joined on the iPad is lost when the page goes to the trash and comes back, and a browser changed that line
   meanwhile.** The body the unsent join was made on goes with the purge too, but what the join moved is not typing, so
-  it does not become recovery text. With the iPad's Beta joined into Mid: a browser that joins Mid into Alpha loses
-  Beta, in both modes; words a browser typed in Beta are lost on a server without strict updates; with both, both are.
+  it does not become recovery text. With the iPad's Beta joined into Mid, on a server without strict updates: a browser
+  that joins Mid into Alpha loses Beta; words a browser typed in Beta are lost, and a line it joined into Beta goes with
+  them. A strict server refuses the join, and all of it is kept.
   Right when the iPad had stored the newer body before the page went. `main` does the same. Pinned in
   `body-disk.access.test.ts`, "FAULT: a join ..." and "FAULT: typing and a join ...".
 - **Settles due when server state is stored first, or on `regained`** (accepted in review). A row the sender stores
@@ -4387,15 +4388,15 @@ Four rules hold for all steps:
   stored without a repair, and a build replays them before the iPad's own moves, so no build settles against them:
   the iPad's copy of text another device deleted stays, and a person sees that text again, once, on every device, as on
   `main`.
-- **A line joined here and by another device shows twice or is lost, when the newer body with that join is stored after
-  signing in again and before the sender placed the page's rows in the new session.** Twice when both joined the same
-  line; lost when the browser joined away the line the iPad joined into. Nothing repairs rows of an earlier session
+- **A line joined here and by another device shows twice, when the newer body with that join is stored after signing in
+  again and before the sender placed the page's rows in the new session.** Nothing repairs rows of an earlier session
   against a body (`followBody`, `storeBody`), page open or closed, with a working disk too, and `main` does the same.
   The body's write leaves itself out when the sign-in falls between its failed first try and its second, and the queue
   then stores the body that way: 4 of the 2,868 runs of `read-write-second.test.ts`, recorded there. Of 90 cases of a
-  sign-in around a body, 20 show the line twice and 10 lose it; typing is kept in all. Pinned in
-  `body-disk.signin.test.ts`, "FAULT: ...: twice beta1" and "FAULT: ...: lost beta1". The cure is a rule of its own:
-  with the restore generation unchanged, make the repair in the session of the rows, before they are placed.
+  sign-in around a body, 20 show the line twice; typing is kept in all. A line joined into one the browser joined away
+  was lost in 10 of them before the iPad put such a line back ("A line put back", under [As built](#as-built)). Pinned in
+  `body-disk.signin.test.ts`, "FAULT: ...: twice beta1". The cure is a rule of its own: with the restore generation
+  unchanged, make the repair in the session of the rows, before they are placed.
 - **A read-only build** (the page in the trash, a failed write of typing, a sender's block) that holds an own move of
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
