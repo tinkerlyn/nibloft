@@ -495,6 +495,90 @@ describe("public links", () => {
       expect((await anon.get(address)).body).not.toContain("portail");
     });
 
+    describe("with a linked view inside", () => {
+      const databaseBlock = (pageId: string, linkId: string): ProseMirrorNode => ({ type: "databaseBlock", attrs: { pageId, linkId } });
+
+      /** A database whose own view shows nothing, and a linked view in a block of the team's that shows the row. */
+      async function linkedView() {
+        const page = await alice.createPage(aliceSpace, "Vitrine");
+        const db = (await alice.post("/api/databases", { workspaceId: aliceSpace, parentId: page, title: "Ventes" })).json().database as DatabaseData;
+        const row = (await alice.post(`/api/databases/${db.id}/rows`, { values: { [db.properties[0]!.id]: "Contrat" } })).json().row.id as string;
+        const nothing = { filters: [{ propertyId: db.properties[0]!.id, operator: "empty" as const }] };
+        app.db.update(databaseViews).set({ config: nothing }).where(eq(databaseViews.id, db.views[0]!.id)).run();
+        const space = await teamSpace();
+        const source = await block(alice, await alice.createPage(space, "Bureau"), databaseBlock(db.id, "b1"));
+        await write(page, databaseBlock(db.id, "b1"), synced(source));
+        const place = async (owner: string, name: string) => {
+          const res = await alice.post(`/api/databases/${db.id}/views`, { name, type: "table", owner: { pageId: owner, blockId: "b1" } });
+          expect(res.statusCode, res.body).toBe(200);
+          return res.json().view.id as string;
+        };
+        const { token } = (await alice.put(`/api/pages/${page}/public-link`, {})).json().link as PublicLinkInfo;
+        const pageAddress = `/api/public/${token}/pages/${page}`;
+        const shownBlocks = async () =>
+          ((await anon.get(pageAddress)).json().page.content.content as ProseMirrorNode[]).filter((n) => n.type === "databaseBlock").map((n) => n.attrs!.linkId as string);
+        const views = async (linkId: string, owner = page) => {
+          const res = await anon.get(`/api/public/${token}/databases/${db.id}?page=${owner}&block=${linkId}`);
+          expect(res.statusCode, res.body).toBe(200);
+          return { database: res.json().database as DatabaseData, headers: res.headers, body: res.body };
+        };
+        return { page, db, row, space, source, place, token, pageAddress, shownBlocks, views };
+      }
+
+      it("publishes neither the view nor rows once the team turns links off, and is no longer kept once it speaks of them", async () => {
+        const v = await linkedView();
+        // The page's own block shows the row, so that it is published whatever the team decides about its block.
+        await v.place(v.page, "De la page");
+        const theirs = await v.place(v.source, "De l'équipe");
+        const [, copy] = await v.shownBlocks();
+        const names = async () => (await v.views(copy!)).database.views.map((view) => view.name);
+        expect(await names()).toEqual(["De l'équipe"]);
+        expect((await v.views(copy!)).database.rows.map((r) => r.id)).toEqual([v.row]);
+        expect((await v.views(copy!)).headers["cache-control"]).toBeUndefined();
+
+        setFeatures(v.space, { publicLinks: true });
+        const kept = await v.views(copy!);
+        expect(kept.database.views.map((view) => view.name)).toEqual(["De l'équipe"]);
+        expect(kept.headers["cache-control"]).toBe("private, no-store");
+
+        setFeatures(v.space, { publicLinks: false });
+        expect(await v.shownBlocks()).toEqual(["b1"]);
+        // By the name it had, and by the block's own page: the same answer as for a block that doesn't exist.
+        const missing = await v.views("no-such-block");
+        expect(missing.body).not.toContain(theirs);
+        for (const answer of [await v.views(copy!), await v.views("b1", v.source)]) {
+          expect(answer.body).toBe(missing.body);
+          expect(answer.headers["cache-control"]).toBe(missing.headers["cache-control"]);
+        }
+        expect(missing.headers["cache-control"]).toBeUndefined();
+
+        setFeatures(v.space, { publicLinks: null });
+        expect(await names()).toEqual(["De l'équipe"]);
+      });
+
+      it("makes no row public elsewhere, even in old data where the team's block sits below the public page", async () => {
+        const v = await linkedView();
+        await v.place(v.source, "De l'équipe");
+        await write(v.page, synced(v.source));
+        app.db.update(pages).set({ parentId: v.page }).where(eq(pages.id, v.source)).run();
+        const [copy] = await v.shownBlocks();
+        const file = await attached(v.row, await alice.id());
+        const row = [`/api/public/${v.token}/pages/${v.row}`, `/api/public/${v.token}/attachments/${file}`];
+        const rows = async () => (await v.views(copy!)).database.rows.map((r) => r.id);
+        // The block is part of what the link publishes: its view makes the row public.
+        for (const url of row) expect((await anon.get(url)).statusCode, url).toBe(200);
+        expect(await rows()).toEqual([v.row]);
+
+        setFeatures(v.space, { publicLinks: false });
+        for (const url of row) expect((await anon.get(url)).statusCode, url).toBe(404);
+        expect(await rows()).toEqual([]);
+        expect((await anon.get(v.pageAddress)).body).not.toContain(v.row);
+
+        setFeatures(v.space, { publicLinks: null });
+        for (const url of row) expect((await anon.get(url)).statusCode, url).toBe(200);
+      });
+    });
+
     it("asks for each space's policy once, however many blocks it holds", async () => {
       const space = await teamSpace();
       setFeatures(space, { publicLinks: true });

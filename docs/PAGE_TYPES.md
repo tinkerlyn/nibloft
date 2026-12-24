@@ -288,8 +288,9 @@ are excluded. Published typed frames return `pageType` and `content: null`.
 #### What a link publishes of a database
 
 `GET /api/public/:token/databases/:id` returns the rows and columns of the published views, worked out on the server.
-Add `?page=…&block=…` for the views of a linked view on a published page. With `wholeDatabases`, it returns every row
-and column. Otherwise:
+Add `?page=…&block=…` for the views of a linked view on a published page: `block` is the `linkId` of its block in the
+content that `GET /api/public/:token/pages/:pageId` gives, also for a block that comes from a synced block.
+With `wholeDatabases`, it returns every row and column. Otherwise:
 
 - A new link to a database publishes its first view unless `views` names others. Databases reached through a page publish
   all their own views until a choice is made for them. Linked views in published pages are published with the page.
@@ -297,7 +298,14 @@ and column. Otherwise:
   the pages under it, its files and its surface.
 - A column of a row is published when one of the views showing that row shows it. Columns a view uses to group its rows, or
   to place them on a calendar or timeline, count as shown. A file kept only in an unpublished column gives `404 not_found`.
+- Linked views count while their block is in the page, or in a synced block that a published page shows. On a row's page,
+  and in a synced block made outside what the link publishes, they show published rows and columns only.
 - Views come without their filters and sorts. `rowIds` gives each view's rows in order.
+- A filter whose column or option was deleted, or whose column has a type its condition doesn't fit, lets no row through.
+- Select options come only when a sent cell has them, or a board shows a column for each. `groupOrder` and
+  `collapsedGroups` name only the groups sent. The error of a formula comes without its text.
+- `position` is counted among what is sent, and is 0 for a row's page. `updatedAt` is empty for a row's page, and
+  `createdAt` and `updatedAt` for rows: columns tell these.
 - Filters see what the person who made the link sees, and "me" is that person. Dates such as "today" follow the server's
   time zone.
 - Relations, rollups and formulas count published rows only. A computed column that is published gives its result even when
@@ -319,7 +327,8 @@ work. The person who published the page does not matter. While the effective val
   surfaces and unlock. Status, body and `Cache-Control: private, no-store` are the same as for a missing or revoked
   link, so a visitor can't tell that a policy is the reason. This is checked before expiry and password.
 - Content of that workspace shown on a public page of another one, through a synced block, is left out in the same way
-  as a block that doesn't exist or that the link's author can't read. The rest of the page stays public.
+  as a block that doesn't exist or that the link's author can't read. Linked views inside it are left out with it and
+  make no rows public. The rest of the page stays public.
 - A database of that workspace that sits below a public page of another one is left out too: it answers `404 not_found`,
   relations to it are empty, and `link.databases` doesn't list it. Its views aren't marked as public in the app.
 - Signed-in access through page permissions is unchanged. Public forms have their own switch, `publicForms`, which

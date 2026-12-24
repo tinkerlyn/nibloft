@@ -10,8 +10,7 @@ import type { ProseMirrorNode } from "../collab.js";
 import { HttpError, notFound, parseBody } from "../http.js";
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
-import { getChain, isTrashed, roleFromChain } from "../permissions.js";
-import { inlineSyncedBlocks } from "../synced-blocks.js";
+import { getChain, isTrashed } from "../permissions.js";
 import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
 import { featureSetting, noStoreWhileManaged, publicUnavailable } from "../sharing-policy.js";
@@ -21,7 +20,6 @@ import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js"
 import { listProperties } from "../databases.js";
 import { publicationOf, spaceAllows, type PublicLink } from "../public-views.js";
 import {
-  atLeast,
   calendarDateProp,
   calendarSources,
   linkCards,
@@ -40,6 +38,10 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   const markManaged = noStoreWhileManaged(app);
 
+  /** What each link publishes, worked out once per request (`find` reads the link anew for each). */
+  const publications = new WeakMap<PublicLink, ReturnType<typeof publicationOf>>();
+  const publication = (link: PublicLink) => publications.get(link)!;
+
   const find = (req: FastifyRequest, reply: FastifyReply, token: string) => {
     const link = db.select().from(publicLinks).where(eq(publicLinks.token, token)).get();
     if (!link) throw publicUnavailable(req, markManaged);
@@ -55,6 +57,11 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       markManaged(req);
     }
     if (setting === false) throw publicUnavailable(req, markManaged);
+    // Synced blocks can come from a space with a policy of its own: see syncedPublished in public-views.ts.
+    publications.set(
+      link,
+      publicationOf(db, link, publicRow, () => markManaged(req)),
+    );
     return link;
   };
 
@@ -79,13 +86,6 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 
-  /** What each link publishes, worked out once per request (`find` reads the link anew for each). */
-  const publications = new WeakMap<PublicLink, ReturnType<typeof publicationOf>>();
-  const publication = (link: PublicLink) => {
-    let known = publications.get(link);
-    if (!known) publications.set(link, (known = publicationOf(db, link, publicRow)));
-    return known;
-  };
   const inScope = (link: PublicLink, pageId: string) => publication(link).inScope(pageId);
 
   const surfaceRate = surfaceRateLimit(120);
@@ -330,35 +330,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return walk(root);
   };
 
-  /**
-   * Synced blocks are published with the page that shows them when their content is part of what the link publishes,
-   * or when whoever made the link can read it: someone who can edit the page can't publish content they can't see.
-   * Neither is enough where the owner of the space the content lives in has turned public links off: it is then left out
-   * like content that can't be read. `managed` is called when published content comes from a space whose policy speaks
-   * of public links, as for the link itself (see find). For one answer: each block and each space is looked up once.
-   */
-  const syncedPublished = (link: PublicLink, managed: () => void) => {
-    const settings = new Map<string, boolean | undefined>();
-    const verdicts = new Map<string, boolean>();
-    const decide = (id: string) => {
-      const chain = getChain(db, id);
-      if (!chain.length || isTrashed(chain)) return false;
-      const { workspaceId } = chain[0]!;
-      if (!settings.has(workspaceId)) settings.set(workspaceId, featureSetting(db, workspaceId, "publicLinks"));
-      const setting = settings.get(workspaceId);
-      if (setting === false) return false;
-      if (!inScope(link, id) && !(link.createdBy && atLeast(roleFromChain(db, link.createdBy, chain), "viewer"))) return false;
-      if (setting !== undefined) managed();
-      return true;
-    };
-    return (id: string) => {
-      let verdict = verdicts.get(id);
-      if (verdict === undefined) verdicts.set(id, (verdict = decide(id)));
-      return verdict;
-    };
-  };
-
-  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, managed: () => void) => {
+  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect) => {
     // Properties the page doesn't show are not sent.
     const row = p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null;
     const filePage = resolvePageType(p.kind, p.pageType) === "file";
@@ -380,17 +352,19 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           url: `/api/public/${link.token}/pages/${p.id}/file`,
         }
       : undefined;
+    // Of a row, its place among the others and when it changed are not published: the latter is a column's business.
+    const quiet = p.kind === "row" && !link.wholeDatabases;
     return {
       ...toSummary(p),
-      updatedAt: p.updatedAt.toISOString(),
+      ...(quiet && { position: 0 }),
+      updatedAt: quiet ? "" : p.updatedAt.toISOString(),
       description: p.description,
       fullWidth: p.fullWidth,
       propertiesView: p.propertiesView,
       cover: publicCover(link, p.cover, filePage),
       coverPosition: p.coverPosition,
       coverCredit: p.coverCredit ?? null,
-      content:
-        !isTypedPage(p) && p.contentJson ? sanitize(link, inlineSyncedBlocks(db, p.contentJson as ProseMirrorNode, syncedPublished(link, managed))) : null,
+      content: !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null,
       row,
       ...(body && { body }),
     };
@@ -404,7 +378,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           .filter((page) => spaceAllows(db, root, page))
           .map(toSummary)
       : [];
-    return { root: { ...toSummary(root), parentId: null }, pages: subpages };
+    return { root: { ...toSummary(root), parentId: null, position: 0 }, pages: subpages };
   });
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId", async (req, reply) => {
@@ -413,7 +387,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const page = db.select().from(pages).where(eq(pages.id, req.params.pageId)).get();
     if (!page) throw notFound();
     if (resolvePageType(page.kind, page.pageType) === "file") reply.header("cache-control", "private, no-store");
-    return { page: await publicPage(link, page, () => markManaged(req)) };
+    return { page: await publicPage(link, page) };
   });
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/file", async (req, reply) => {
