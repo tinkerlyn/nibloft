@@ -360,3 +360,60 @@ describe("the recovery list's Discard", () => {
     expect(sentText(w)).toBe(false);
   });
 });
+
+/**
+ * The answer for the reader when a page created on this iPad, whose draft has not retired, is emptied: the person deletes
+ * its only words, and someone else made the same deletion. The server lost nothing, and no row gives anything back. But
+ * Discard would take the stored copy, which `server` says, and there is no text, and the reader takes the two together
+ * for a page with only text the server lost (`onlyServerText` in LocalDocument.tsx). The README, "Not yet supported".
+ */
+describe.each([
+  ["and nothing is refused", false],
+  ["and the server refuses the deletion", true],
+] as const)("a page created on this iPad that the person emptied as someone else did, %s", (_name, refused) => {
+  async function emptied() {
+    const w = await world(cleanup, [page("p")]);
+    const before = startOf(["beta"]);
+    w.server.restore("p", before);
+    const d = await w.launch();
+    await d.download();
+    await d.replica.write((tx) =>
+      tx.run({ table: "document_drafts", key: "p" }, "INSERT INTO document_drafts(page_id, create_id, session, generation) VALUES ('p', 'create', ?, ?)", [
+        w.catalog.session,
+        w.catalog.generation,
+      ]),
+    );
+    const release = d.drafts.retain("p");
+    const pane = d.open();
+    await d.settle();
+    w.fault.send = () => (refused ? refuse(400, "invalid_input") : refuse(500, "internal"));
+    pane.remove(0, 0, 4);
+    await d.settle();
+    const browser = author();
+    browser.receive(before);
+    ((browser.doc.getXmlFragment(DOCUMENT_FIELD).get(0) as Y.XmlElement).get(0) as Y.XmlText).delete(0, 4);
+    w.server.restore("p", browser.state());
+    browser.destroy();
+    if (refused) {
+      await d.send();
+      await d.settle();
+    }
+    pane.close();
+    await release();
+    await d.settle();
+    await d.download();
+    return d;
+  }
+
+  it("holds the person's deletion alone, and Discard would take the stored copy", async () => {
+    const d = await emptied();
+    expect(await d.rows()).toMatchObject([{ typed: "", server: false }]);
+    expect(await d.drafts.read("p")).toMatchObject({ text: "", edits: true, ...(refused && { issue: "rejected" }) });
+  });
+
+  it.fails("FAULT: is not told as a page with only text the server lost", async () => {
+    const d = await emptied();
+    const read = await d.drafts.read("p");
+    expect({ text: read?.text, server: read?.server }).not.toEqual({ text: "", server: true });
+  });
+});

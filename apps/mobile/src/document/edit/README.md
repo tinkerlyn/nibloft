@@ -4342,6 +4342,15 @@ Four rules hold for all steps:
 
   The sidebar's status also counts each such page as "1 change couldn't be saved" until Discard or the page's return,
   though the change is not the person's and nothing failed.
+- **The reader takes an emptied page for one whose text the server lost: to fix before the Document editor is switched
+  on.** On a page created on this iPad whose draft has not retired, the person deletes the only words, and someone else
+  makes the same deletion. The server lost nothing. But Discard would take the stored copy (`server`), and there is no
+  text, and the reader takes the two together for a page with only text the server lost (`onlyServerText` in
+  `LocalDocument.tsx`). While nothing is refused, it then shows no text field and no message; once the server refused the
+  deletion, it says that this iPad still has text the server lost, which is not true, and offers only Discard. `server`
+  has two meanings there, and the cure is a mark of its own for the second. The iPad's answer to the reader is pinned in
+  `discard-final.test.ts`, "FAULT: is not told as a page with only text the server lost"; what the screen shows for it is
+  from the code.
 - What the reader says of such a page, and does not say:
   - it is listed for text alone, so an image or a divider that only this iPad still has is told of nowhere; signing out
     asks about it, and it is given back when the page returns;
