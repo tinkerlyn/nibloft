@@ -12,6 +12,7 @@ import type { MobileCatalogEntry } from "../../src/reuse/contracts";
 import { appendDocumentUpdate, compactDocument } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
+import { documentEditHoldMigration } from "../../src/sync/migrations";
 import { SyncEngine, type SyncTransport } from "../../src/sync";
 import { applyChanges, base64url, replaceCatalog } from "../../src/sync/catalog";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
@@ -169,11 +170,14 @@ it("locks only the expired workspace and removes its cached body while the accou
   expect(await (await open()).read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: page.id }]);
 });
 
+/** The migrations of a replica from before edits were locked. */
+const beforeHolds = replicaMigrations.slice(0, replicaMigrations.indexOf(documentEditHoldMigration));
+
 it("fences an older replica's detached recovery bytes when their grant is absent at upgrade", async () => {
   const root = await mkdtemp(join(tmpdir(), "nibloft-legacy-document-hold-"));
   roots.push(root);
   const files = nodeFiles(root);
-  const old = await new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, -1)).open(testIdentity);
+  const old = await new ReplicaManager(nodeSql, files, beforeHolds).open(testIdentity);
   stores.push(old);
   await replaceCatalog(old, session, watermark(retained), retained, 1_000);
   const bytes = recoveryUpdate("Previously detached text");
@@ -200,7 +204,7 @@ it("releases an older recovery scrub only when the original generation and a fre
   const root = await mkdtemp(join(tmpdir(), "nibloft-scrubbed-document-hold-"));
   roots.push(root);
   const files = nodeFiles(root);
-  const old = await new ReplicaManager(nodeSql, files, replicaMigrations.slice(0, -1)).open(testIdentity);
+  const old = await new ReplicaManager(nodeSql, files, beforeHolds).open(testIdentity);
   stores.push(old);
   const disputed = { ...page, id: "disputed-page" };
   const bytes = recoveryUpdate("Queued before the scrub");

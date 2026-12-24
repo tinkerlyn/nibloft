@@ -1,4 +1,5 @@
 import type { Migration } from "../../storage";
+import { documentEditHolds } from "../../policy/document-access";
 
 const surfaceJournal = "surface_ink_ops";
 const fileJournal = "file_ink_commands";
@@ -53,5 +54,49 @@ export const teamInkDraftMigration: Migration = {
       `CREATE TRIGGER team_ink_file_target_${event} AFTER ${event} ON file_ink_reads BEGIN ${fileChanged}; END`,
       `CREATE TRIGGER team_ink_surface_target_${event} AFTER ${event} ON surface_ink_heads BEGIN ${surfaceChanged}; END`,
     ]),
+  ],
+};
+
+/** Which recovery scope each unsent Document edit was typed under, and the batch a request froze it into. */
+export const documentBindings = "team_document_edits";
+/** The batches of edits a team owner is asked about. They hold no text. */
+export const documentBatches = "team_document_batches";
+
+const unbind = (when: string) => `DELETE FROM ${documentBindings} WHERE ${when}`;
+
+/**
+ * A binding lasts as long as its edit is what was typed. One that is changed, sent or deleted loses it; one that only gets
+ * a new ID keeps it, unless it is frozen. A frozen batch counts its edits, so one that lost any is no batch any more.
+ * Rows are also deleted and inserted again as they are, to change their order (`prependLocalDocumentUpdate`): that ends a
+ * frozen batch only. When a lock ends, what was asked under it goes; the next removal takes a new decision.
+ */
+export const teamDocumentDraftMigration: Migration = {
+  owner: "Surface",
+  id: 704,
+  statements: [
+    `CREATE TABLE ${documentBatches} (
+      draft_ref TEXT PRIMARY KEY, page_id TEXT NOT NULL, scope_id TEXT NOT NULL,
+      edits INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0 CHECK (used IN (0, 1)), UNIQUE(page_id, scope_id)
+    ) STRICT`,
+    `CREATE TABLE ${documentBindings} (
+      operation_id TEXT PRIMARY KEY, page_id TEXT NOT NULL, account_id TEXT NOT NULL, instance_id TEXT NOT NULL,
+      team_id TEXT NOT NULL, workspace_id TEXT NOT NULL, scope_id TEXT NOT NULL, generation TEXT NOT NULL, draft_ref TEXT
+    ) STRICT`,
+    `CREATE INDEX team_document_edits_page ON ${documentBindings}(page_id)`,
+    `CREATE TRIGGER team_document_edit_removed AFTER DELETE ON document_edits BEGIN ${unbind("operation_id = OLD.operation_id")}; END`,
+    `CREATE TRIGGER team_document_edit_changed AFTER UPDATE OF typed, page_id, generation ON document_edits
+     WHEN NEW.typed IS NOT OLD.typed OR NEW.page_id IS NOT OLD.page_id OR NEW.generation IS NOT OLD.generation
+     BEGIN ${unbind("operation_id IN (OLD.operation_id, NEW.operation_id)")}; END`,
+    `CREATE TRIGGER team_document_edit_renumbered AFTER UPDATE OF operation_id ON document_edits WHEN NEW.operation_id IS NOT OLD.operation_id BEGIN
+      UPDATE ${documentBindings} SET operation_id = NEW.operation_id WHERE operation_id = OLD.operation_id AND draft_ref IS NULL;
+      ${unbind("operation_id = OLD.operation_id")}; END`,
+    `CREATE TRIGGER team_document_bytes_changed AFTER UPDATE OF bytes, origin, page_id ON document_updates
+     WHEN NEW.bytes IS NOT OLD.bytes OR NEW.origin IS NOT OLD.origin OR NEW.page_id IS NOT OLD.page_id
+     BEGIN ${unbind("operation_id = OLD.operation_id")}; END`,
+    `CREATE TRIGGER team_document_bytes_removed AFTER DELETE ON document_updates BEGIN
+      ${unbind("operation_id = OLD.operation_id AND draft_ref IS NOT NULL")}; END`,
+    `CREATE TRIGGER team_document_lock_ended AFTER DELETE ON ${documentEditHolds} BEGIN
+      DELETE FROM ${documentBatches} WHERE page_id = OLD.page_id;
+      UPDATE ${documentBindings} SET draft_ref = NULL WHERE page_id = OLD.page_id; END`,
   ],
 };

@@ -29,7 +29,7 @@ import { replicaMigrations } from "../../../src/storage/migrations";
 import { readCatalogState } from "../../../src/sync/catalog";
 import { documentEditHoldMigration } from "../../../src/sync/migrations";
 import { uuid7 } from "../../../src/sync/outbox";
-import { teamInkDraftMigration } from "../../../src/teams/recovery/migration";
+import { teamDocumentDraftMigration, teamInkDraftMigration } from "../../../src/teams/recovery/migration";
 import { catalog, generation, identity, page, space } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer } from "./fake-server";
@@ -428,6 +428,7 @@ describe("journal rows", () => {
       documentDraftBodyMigration,
       teamInkDraftMigration,
       documentEditHoldMigration,
+      teamDocumentDraftMigration,
     ]);
     const device = await legacyDevice(before);
     const e = editor();
