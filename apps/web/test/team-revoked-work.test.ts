@@ -200,7 +200,8 @@ function browserCollab(server: TestApp, client: Client) {
     // injectWS supplies a number. The real HTTP parser supplies a string, which ws requires.
     req.headers["sec-websocket-version"] = String(req.headers["sec-websocket-version"]);
   });
-  type WebSocket = Awaited<ReturnType<TestApp["injectWS"]>>;
+  // The answer of injectWS is typed as the browser's WebSocket here, where the DOM types are loaded. It is the one of ws.
+  type WebSocket = Parameters<NonNullable<NonNullable<Parameters<TestApp["injectWS"]>[2]>["onInit"]>>[0];
   const connect = vi.fn(function (url: string) {
     let socket: WebSocket | undefined;
     void server.injectWS(
