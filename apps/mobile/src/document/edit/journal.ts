@@ -344,6 +344,8 @@ export type JournalRead = (tx: WriteTransaction) => Task<boolean>;
 type Waiter = {
   pageId: string;
   read?: JournalRead;
+  /** A repair a stored body or a build called for: the server state it was made against is stored, and no later read makes it again. */
+  repair?: boolean;
   entries: (JournalEntry & { operationId: string })[];
   admit?: JournalAdmit;
   resolve: () => void;
@@ -354,6 +356,9 @@ type Waiter = {
  * Queues the session's local updates. Each call issues its write in the same turn, so rows commit in call order.
  * Calls made while a write is in flight join the next write. A failed write rejects its entries and every entry
  * queued behind it, because later updates can depend on the lost ones; the session then rebuilds from the replica.
+ * With a read's group (`queueRead`) or a repair among them, all of them are written once more first, under the same IDs
+ * and in the same order: the typing behind it is not lost for a read that could not be stored (the README, "Storing a
+ * read", step 5).
  */
 export class DocumentJournal {
   private queued: Waiter[] = [];
@@ -364,11 +369,14 @@ export class DocumentJournal {
     private options: { newId: () => string; available?: () => boolean; written?: (pageIds: string[]) => void },
   ) {}
 
-  /** Resolves with the row's operation ID once it has committed; `admit` can refuse the row in that write. */
-  queue(entry: JournalEntry, admit?: JournalAdmit): Promise<string> {
+  /**
+   * Resolves with the row's operation ID once it has committed; `admit` can refuse the row in that write. `repair`: the
+   * row is a repair outside a read's group, and a failed write is tried once more for it too.
+   */
+  queue(entry: JournalEntry, admit?: JournalAdmit, repair = false): Promise<string> {
     const operationId = this.options.newId();
     return new Promise<string>((resolve, reject) => {
-      this.queued.push({ pageId: entry.pageId, entries: [{ ...entry, operationId }], admit, resolve: () => resolve(operationId), reject });
+      this.queued.push({ pageId: entry.pageId, entries: [{ ...entry, operationId }], admit, repair, resolve: () => resolve(operationId), reject });
       this.writing ??= this.drain();
     });
   }
@@ -394,6 +402,7 @@ export class DocumentJournal {
 
   private async drain() {
     const available = this.options.available ?? (() => true);
+    let again = false;
     while (this.queued.length) {
       const batch = this.queued.splice(0);
       const refused = new Set<Waiter>();
@@ -417,9 +426,14 @@ export class DocumentJournal {
           });
         });
       } catch (error) {
-        for (const waiter of [...batch, ...this.queued.splice(0)]) waiter.reject(error);
+        const failed = [...batch, ...this.queued.splice(0)];
+        // A `ConnectionError` is the account's: its slot closed, or recovery holds the replica.
+        again = !again && !(error instanceof ConnectionError) && failed.some(({ read, repair }) => read || repair);
+        if (again) this.queued = failed;
+        else for (const waiter of failed) waiter.reject(error);
         continue;
       }
+      again = false;
       for (const waiter of batch) {
         if (refused.has(waiter)) waiter.reject(new ConnectionError("forbidden"));
         else waiter.resolve();

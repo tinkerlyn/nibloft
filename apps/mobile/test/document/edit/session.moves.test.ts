@@ -1099,6 +1099,20 @@ describe("a kill between a read and the settle it leads to", { timeout: 30_000 }
     cleanup.push(async () => void (journal.queueRead = queueRead));
   }
 
+  /** Fails the replica's next `count` writes from the moment the returned function is called. */
+  function failingWrites(d: Launch) {
+    const replica = d.replica as unknown as { write: (task: unknown) => Promise<unknown> };
+    const write = replica.write.bind(replica);
+    let left = 0;
+    replica.write = (task: unknown) => {
+      if (!left) return write(task);
+      left--;
+      return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
+    };
+    cleanup.push(async () => void (replica.write = write));
+    return (count: number) => void (left = count);
+  }
+
   const origins = async (d: Launch) => (await d.allRows()).map(({ origin }) => origin);
 
   /** A relaunch, offline first: the page as the replica holds it; then online, its reads and its sends. */
@@ -1233,21 +1247,13 @@ describe("a kill between a read and the settle it leads to", { timeout: 30_000 }
       once(w, ["Alpha"], b.text());
     });
 
-    it(`the browser ${what}; the group's write fails after the read was applied: the session rebuilds from the replica, editable, then a relaunch reads and settles`, async () => {
+    it(`the browser ${what}; the group's write fails after the read was applied, and fails again: the session rebuilds from the replica, editable, then a relaunch reads and settles`, async () => {
       const { w, d, a } = await joined(act);
       const head = await d.head();
-      const replica = d.replica as unknown as { write: (task: unknown) => Promise<unknown> };
-      const write = replica.write.bind(replica);
-      let armed = false;
-      replica.write = (task: unknown) => {
-        if (!armed) return write(task);
-        armed = false;
-        return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
-      };
-      cleanup.push(async () => void (replica.write = write));
+      const failNext = failingWrites(d);
       // Offline from the failure on: the rebuilt session reads nothing before the relaunch.
       onGroup(d, () => {
-        armed = true;
+        failNext(2);
         d.setOnline(() => false);
       });
       await w.time.advance(PROBE_INTERVAL);
@@ -1266,19 +1272,34 @@ describe("a kill between a read and the settle it leads to", { timeout: 30_000 }
       once(w, ["Alpha"], b.text());
     });
 
-    it(`the browser ${what}; the group's write fails with typing queued behind it: the session is failed, as for any failed write of typing`, async () => {
+    it(`the browser ${what}; the group's write fails once, with typing queued behind it: the read, its settle and the typing are stored at the second try, and the page shows them throughout`, async () => {
       const { w, d, a } = await joined(act);
-      const replica = d.replica as unknown as { write: (task: unknown) => Promise<unknown> };
-      const write = replica.write.bind(replica);
-      let armed = false;
-      replica.write = (task: unknown) => {
-        if (!armed) return write(task);
-        armed = false;
-        return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
-      };
-      cleanup.push(async () => void (replica.write = write));
+      const failNext = failingWrites(d);
       onGroup(d, () => {
-        armed = true;
+        failNext(1);
+        d.setOnline(() => false);
+        queueMicrotask(() => void a.type(" more"));
+      });
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+      const more = after.map((line) => `${line} more`);
+      expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
+      expect(a.text()).toEqual(more);
+      expect(await origins(d)).toEqual([...stored, "local"]);
+      d.kill();
+      const { next, b, opened } = await relaunch(w);
+      expect(opened).toEqual(more);
+      expect(b.text()).toEqual(more);
+      expect(text(w)).toEqual(more);
+      expect(await next.rows()).toEqual([]);
+      once(w, ["Alpha", "more"], b.text());
+    });
+
+    it(`the browser ${what}; the group's write fails with typing queued behind it, and fails again: the session is failed, as for any failed write of typing`, async () => {
+      const { w, d, a } = await joined(act);
+      const failNext = failingWrites(d);
+      onGroup(d, () => {
+        failNext(2);
         d.setOnline(() => false);
         queueMicrotask(() => void a.type(" more"));
       });
@@ -2121,9 +2142,8 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       expect(await d.rows()).toEqual([]);
     });
 
-    it("rows that wait for something the replica lacks: the body write neither repairs nor recovers", async () => {
-      const { w, d } = await closedJoin();
-      // A remote row of another client whose second item builds on a first one the replica never stored.
+    /** The second half of another client's text, whose first half the replica never stored: it waits at any build. */
+    function secondHalf() {
       const other = new Y.Doc();
       other.clientID = 424242;
       other.getText("aside").insert(0, "first");
@@ -2131,34 +2151,67 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       other.getText("aside").insert(5, " second");
       const waiting = Y.encodeStateAsUpdate(other, first);
       other.destroy();
-      await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "waiting-row", bytes: waiting, origin: "remote" }));
+      return waiting;
+    }
+    /** Server state that waits: the build sets the row aside (the README, "Set-aside rows"). */
+    const waitingRow = (d: Launch) =>
+      d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "waiting-row", bytes: secondHalf(), origin: "remote" }));
+
+    it("an unsent row that waits for something the replica lacks: the body write neither repairs nor recovers", async () => {
+      const { d } = await closedJoin();
+      const [edit] = await d.edits();
+      await d.replica.write((tx) =>
+        appendDocumentEdit(tx, {
+          pageId: "p",
+          session: edit!.session,
+          generation: edit!.generation,
+          update: secondHalf(),
+          typed: "",
+          operationId: "waiting-row",
+        }),
+      );
       const before = (await d.allRows()).length;
       await d.download();
       expect((await d.allRows()).length).toBe(before);
       expect(await d.recovered()).toBeUndefined();
-      expect((await d.edits()).map(({ typed }) => typed)).toEqual([" ipadtyped"]);
-      void w;
+      expect((await d.edits()).map(({ typed }) => typed)).toEqual([" ipadtyped", ""]);
     });
 
-    // What the body write gives up on a page with a row set aside (the README, "A body stored under unsent rows", step
-    // 1): it neither follows the join nor makes the typing recovery text, so the typing is lost, as on `main`, whether
-    // the page opens before the send or not. Without the guard the typing follows the browser's copy and is kept.
+    it("a row set aside: the body write repairs nothing, and the typing whose place is gone becomes recovery text with a naming row", async () => {
+      const { d } = await closedJoin();
+      await waitingRow(d);
+      const before = await d.allRows();
+      await d.download();
+      const added = (await d.allRows()).slice(before.length);
+      // The naming row alone, which only deletes: nothing followed the join.
+      expect(added.map(({ bytes }) => Y.decodeUpdate(bytes).structs.length)).toEqual([0]);
+      expect(await d.recovered()).toBe(" ipadtyped");
+      expect((await d.edits()).map(({ typed }) => typed)).toEqual(["", ""]);
+    });
+
+    // Not followed, as half of a move can wait in such a row (`torn-repairs.test.ts`), and not lost: recovery text.
+    const gone = [
+      { what: "joins it away", act: (web: ReturnType<typeof browser>) => web.join(1), shown: "Alpha lineBeta line" },
+      { what: "types into it and joins it away", act: typedThenJoined, shown: longer },
+      { what: "deletes it", act: (web: ReturnType<typeof browser>) => web.remove(1), shown: "Alpha line" },
+    ];
     for (const strict of [false, true])
-      for (const openFirst of [false, true])
-        it.fails(
-          `FAULT: with a row set aside, the typing the browser joined away is on the server or in the recovery text once, ${openFirst ? "the page opened before the send" : "sent with the page closed"}${strict ? " (strict)" : ""}`,
-          async () => {
-            const { w, d, senderOnline } = await closedJoin({ strict });
-            const other = new Y.Doc();
-            other.clientID = 424242;
-            other.getText("aside").insert(0, "first");
-            const first = Y.encodeStateVector(other);
-            other.getText("aside").insert(5, " second");
-            const waiting = Y.encodeStateAsUpdate(other, first);
-            other.destroy();
-            await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "waiting-row", bytes: waiting, origin: "remote" }));
-            await d.download();
-            if (openFirst) {
+      for (const { what, act, shown } of gone)
+        for (const [when, stored] of [
+          ["sent with the page closed", "closed"],
+          ["the page opened before the send", "opened"],
+          ["the body stored by an open session, and the page opened again before the send", "session"],
+        ] as const)
+          it(`with a row set aside, typing in a paragraph and the browser ${what}: recovery text once, ${when}${strict ? " (strict)" : ""}`, async () => {
+            const { w, d, senderOnline } = await closedJoin({ strict, act });
+            await waitingRow(d);
+            if (stored === "session") {
+              // The body alone, as the queue stores it under a session, which goes before it repairs.
+              const { update } = w.server.snapshot("p");
+              await d.replica.write((tx) => saveBody(tx, "p", update, w.catalog.generation));
+              expect(await d.recovered()).toBeUndefined();
+            } else await d.download();
+            if (stored !== "closed") {
               const c = d.open();
               await d.settle();
               await w.time.advance(PROBE_INTERVAL);
@@ -2167,12 +2220,67 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
               await d.settle();
             }
             d.sendContext.online = senderOnline;
+            await d.send();
+            await d.settle();
             const b = await reopen(w, d);
             expect(await d.rows()).toEqual([]);
-            expect(b.text()).toEqual(text(w));
-            expect(occurrences(text(w).join("\n"), " ipadtyped") + occurrences((await d.recovered()) ?? "", " ipadtyped")).toBe(1);
-          },
-        );
+            expect(b.text()).toEqual([shown]);
+            expect(text(w)).toEqual([shown]);
+            expect(await d.recovered()).toBe(" ipadtyped");
+          });
+
+    it("with a row set aside, a word of the browser's that Enter copied into a list the browser removes is not the person's: nothing is offered", async () => {
+      const typing = (a: TestPane) => {
+        const acks = a.batch([
+          { type: "insert", at: { block: a.view!.blocks[0]!.ref, offset: "Alpha line".length }, text: "tea" },
+          split(a, 2, "milk ".length),
+        ]);
+        expect(acks.map(({ status }) => status)).toEqual(["applied", "applied"]);
+      };
+      const { d } = await closedJoin({ seeded: [p("Alpha line"), list("One item", "milk tea")], typing, act: (web) => web.remove(1) });
+      await waitingRow(d);
+      await d.download();
+      expect(await d.recovered()).toBeUndefined();
+      expect((await d.edits()).map(({ typed }) => typed)).toEqual(["tea\n"]);
+    });
+
+    // What is still lost with a row set aside is lost without one: a body an open session applies takes the typing's
+    // paragraph away (the README, "What remains", "A deletion that reaches an editing session in a body").
+    for (const strict of [false, true])
+      for (const { what, act } of gone.slice(1))
+        for (const aside of [true, false])
+          it.fails(
+            `FAULT: ${aside ? "with" : "without"} a row set aside, typing in a paragraph and the browser ${what}, the page open throughout: on the page or recovery text once${strict ? " (strict)" : ""}`,
+            async () => {
+              const w = await world(cleanup, undefined, { strict });
+              seed(w, [p("Alpha line"), p("Beta line")]);
+              const d = await w.launch();
+              await d.download();
+              if (aside) await waitingRow(d);
+              const a = d.open();
+              await d.settle();
+              await w.time.advance(PROBE_INTERVAL);
+              await d.settle();
+              const senderOnline = d.sendContext.online;
+              d.sendContext.online = () => false;
+              d.setOnline(() => false);
+              expect(a.type(" ipadtyped").status).toBe("applied");
+              await d.settle();
+              act(browser(w));
+              await d.download();
+              await d.settle();
+              d.setOnline(() => true);
+              d.sendContext.online = senderOnline;
+              for (let i = 0; i < 3; i++) {
+                await d.send();
+                await w.time.advance(PROBE_INTERVAL);
+                await d.settle();
+              }
+              // Everything but the last holds: nothing waits, and the page is what the server has.
+              if ((await d.rows()).length || a.text().join("\n") !== text(w).join("\n")) return;
+              expect(occurrences(text(w).join("\n"), " ipadtyped") + occurrences((await d.recovered()) ?? "", " ipadtyped")).toBe(1);
+            },
+          );
 
     it("a build that a stored row breaks: the body write neither repairs nor recovers", async () => {
       const { d } = await closedJoin();

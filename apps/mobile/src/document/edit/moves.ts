@@ -37,7 +37,7 @@ export type TrackedDocument = {
  * person typed waits for them. Returns no row, and leaves the document waiting, when the body or an unsent row waits
  * too: that page stays incomplete.
  */
-function setAside(doc: Y.Doc, body: Uint8Array | undefined, rows: readonly StoredRow[]): StoredRow[] {
+export function setAside(doc: Y.Doc, body: Uint8Array | undefined, rows: readonly StoredRow[]): StoredRow[] {
   if (!pending(doc)) return [];
   const applied = Y.snapshot(doc);
   const waits = (bytes: Uint8Array) => !Y.snapshotContainsUpdate(applied, bytes);

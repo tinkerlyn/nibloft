@@ -129,6 +129,18 @@ export type MoveRepair = (
   options?: MoveRepairOptions,
 ) => Promise<DocumentSnapshot | void>;
 /**
+ * The repair of the page's moves could not be written, so the page's rows wait: sent without it, a join or a split takes
+ * what another device wrote into its text from everyone, and no later read brings it back (the README, "Storing a read",
+ * step 5). `cause`: the failed write, or the failure of the read that would have made the repair again.
+ */
+export class RepairUnstored extends Error {
+  constructor(cause?: unknown) {
+    super("The repair of the page's moves is not stored.", { cause });
+    this.name = "RepairUnstored";
+  }
+}
+
+/**
  * `strict`: the page's next request is strict, so the read is only for an own move of text the server holds
  * (`MoveTracker.heldMoveUnsettled`): strict mode refuses the rest. `full`: a strict send was refused; the server's full
  * state is read whatever the moves, stored and repaired against, and returned.
@@ -493,7 +505,7 @@ export class DocumentSender {
   private attached?: { context: SendContext; timers: Timers };
   private timer?: { handle: unknown; at: number };
   private repairs = new Map<string, DependencyRepair>();
-  private moveRepairs = new Map<string, MoveRepair>();
+  private moveRepairs = new Map<string, { repair: MoveRepair; unstored: () => boolean }>();
   /** Set when attached: the first scheduled pass looks for rows that an earlier launch left. */
   private discover = false;
   /** The page that made the last request. The next pass starts after it. */
@@ -594,9 +606,12 @@ export class DocumentSender {
     else this.repairs.delete(pageId);
   }
 
-  /** The open session does the repair before a send to its page (`MoveRepair`); without one, the sender does. */
-  setMoveRepair(pageId: string, repair: MoveRepair | undefined) {
-    if (repair) this.moveRepairs.set(pageId, repair);
+  /**
+   * The open session does the repair before a send to its page (`MoveRepair`); without one, the sender does. `unstored`:
+   * a repair the session made waits for its write, or that write failed. No row of the page leaves meanwhile.
+   */
+  setMoveRepair(pageId: string, repair: MoveRepair | undefined, unstored: () => boolean = () => false) {
+    if (repair) this.moveRepairs.set(pageId, { repair, unstored });
     else this.moveRepairs.delete(pageId);
   }
 
@@ -629,6 +644,19 @@ export class DocumentSender {
       state.softUntil = 0;
       state.clockUntil = 0;
     }
+    this.arm();
+  }
+
+  /**
+   * Ends one page's transient backoff: what it waited for, a repair its session could not store (`RepairUnstored`), can
+   * be made now that the session closed, was retried or stored a read.
+   */
+  resumePage(id: string) {
+    const state = this.pages.get(id);
+    const now = this.mono();
+    if (!state || state.softUntil <= now) return;
+    state.softUntil = 0;
+    state.due = Math.min(state.due, now);
     this.arm();
   }
 
@@ -778,6 +806,12 @@ export class DocumentSender {
   private thrown(state: PageState, error: unknown): Outcome {
     // A Discard or a catalog change under the refusal: the next pass reads the page again. Nothing failed.
     if (error instanceof ContextChanged) return "done";
+    if (error instanceof RepairUnstored) {
+      if (error.cause instanceof ConnectionError) return this.thrown(state, error.cause);
+      // The page's own, not the server's or the link's: the pass goes on.
+      this.backoff(state);
+      return "done";
+    }
     if (error instanceof ConnectionError) {
       const action = classifyRefusal(error);
       if (action === "stop") return "stop";
@@ -988,8 +1022,9 @@ export class DocumentSender {
    * split that moves text) or typing into a text node a browser may merge away, the server's state is read and the
    * moves are repaired against it first (the README, "Edits that move text"). The open session repairs its own document
    * (`MoveRepair`); without one, `repairStored` builds the same document from the replica. A change of context ends the
-   * attempt, and the request budget makes the page wait (the outcome returned). Any other failure, of the read or the
-   * repair, lets the rows go as they are: the update route's answer, a refusal included, decides as it did before.
+   * attempt, and the request budget makes the page wait (the outcome returned). A repair that was made and could not be
+   * stored keeps the rows until it is (`RepairUnstored`). Any other failure, of the read or the repair, lets the rows go
+   * as they are: the update route's answer, a refusal included, decides as it did before.
    */
   private async repairMoves(id: string, state: PageState, context: SendContext): Promise<Outcome | undefined> {
     const snapshot = context.wire.snapshot;
@@ -1008,11 +1043,11 @@ export class DocumentSender {
     const unconfirmed = async () => (await this.replica.readSnapshot((tx) => readPendingRows(tx, id))).some((row) => row.edit && row.dispatched);
     const strict = !!context.strict?.() && !this.strictOff && !state.plainThrough && !(await unconfirmed());
     try {
-      const repair = this.moveRepairs.get(id);
-      await (repair ? repair(id, read, { strict }) : this.repairStored(id, read, { strict }));
+      const session = this.moveRepairs.get(id);
+      await (session ? session.repair(id, read, { strict }) : this.repairStored(id, read, { strict }));
     } catch (error) {
       if (waiting) return "done";
-      if (error instanceof ContextChanged) throw error;
+      if (error instanceof ContextChanged || error instanceof RepairUnstored) throw error;
     }
     return undefined;
   }
@@ -1070,7 +1105,7 @@ export class DocumentSender {
       const remote = newId();
       const operationId = newId();
       const sessions = this.moveRepairs;
-      await this.replica.write(function* (tx) {
+      const written = this.replica.write(function* (tx) {
         const current = yield* readPlan(tx, id, policy);
         const now = yield* tx.all<{ sequence: number }>("SELECT sequence FROM document_updates WHERE page_id = ? ORDER BY sequence", [id]);
         if (!sameContext(current, plan) || !current.writable || now.length !== sequences.length || now.some(({ sequence }, i) => sequence !== sequences[i])) {
@@ -1082,6 +1117,9 @@ export class DocumentSender {
         });
         if (store) yield* appendDocumentUpdate(tx, { pageId: id, operationId: remote, bytes: update, origin: "remote" });
         if (repair) yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: repair, typed: "", operationId });
+      });
+      await written.catch((error: unknown) => {
+        throw repair && !(error instanceof ConnectionError || error instanceof ContextChanged) ? new RepairUnstored(error) : error;
       });
     } finally {
       tracker.destroy();
@@ -1119,6 +1157,7 @@ export class DocumentSender {
     const { policy, newId, available } = this.options;
     const now = this.mono();
     const wait = (units: number) => Math.max(this.unitWait(units), this.requestWait());
+    const unstored = () => !!this.moveRepairs.get(id)?.unstored();
     const choose = (plan: Plan) => {
       const strict = this.strictFor(plan, state, context);
       // A page waiting on the clock sends its head row alone, so that a refusal names that row.
@@ -1140,6 +1179,8 @@ export class DocumentSender {
       if (!plan?.sendable.length) return;
       if (isBlocked(plan)) return clears(plan) ? "write" : undefined;
       if (!plan.writable) return;
+      // The block ended and the session has not made its repair again yet (`repairBeforeSend`).
+      if (unstored()) throw new RepairUnstored();
       const until = wait(choose(plan).units);
       if (until > now) return { wait: until };
       return plan.sendable.some((row) => row.edit && !row.dispatched) ? "write" : { plan, ...choose(plan) };
@@ -1157,6 +1198,8 @@ export class DocumentSender {
         yield* setBlock(tx, id, plan, null, null, policy);
         plan = yield* readPlan(tx, id, policy);
         if (!plan?.sendable.length || isBlocked(plan)) return;
+        // The block's end is stored; the rows go once the session, editable again, has stored its repair.
+        if (unstored()) return { wait: now };
       }
       if (!plan.writable) return;
       const until = wait(choose(plan).units);
@@ -1190,13 +1233,14 @@ export class DocumentSender {
 
   private dispatchCheck(id: string, plan: Plan, operationIds: readonly string[], context: SendContext) {
     const { policy, available } = this.options;
+    const unstored = () => !!this.moveRepairs.get(id)?.unstored();
     return function* (tx: ReadTransaction): Task<() => undefined> {
       const current = yield* readPlan(tx, id, policy);
       if (!sameContext(current, plan) || isBlocked(current) || !current.writable || operationIds.some((operation, i) => current.sendable[i]?.operationId !== operation)) {
         throw new ContextChanged();
       }
       return () => {
-        if (!context.online() || !available()) throw new ContextChanged();
+        if (!context.online() || !available() || unstored()) throw new ContextChanged();
       };
     };
   }
@@ -1488,10 +1532,11 @@ export class DocumentSender {
     const session = this.moveRepairs.get(id);
     let applied: DocumentSnapshot | void = undefined;
     try {
-      applied = await (session ? session(id, read, { full: true }) : this.repairStored(id, read, { full: true }));
+      applied = await (session ? session.repair(id, read, { full: true }) : this.repairStored(id, read, { full: true }));
     } catch (error) {
-      // A failed read ends the pass with the round still due; a repair that failed only leaves less to name.
-      if (error instanceof ConnectionError || error instanceof ContextChanged) throw error;
+      // A failed read, or a repair the replica did not take, ends the pass with the round still due; a repair that failed
+      // only leaves less to name.
+      if (error instanceof ConnectionError || error instanceof ContextChanged || error instanceof RepairUnstored) throw error;
     }
     if (session && !applied && this.moveRepairs.get(id) === session) {
       // The open editor did not take the read (it could not store it, or it was not open for edits): it still shows the

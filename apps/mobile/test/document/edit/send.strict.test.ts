@@ -1161,24 +1161,24 @@ describe("a round whose read the open editor did not take", () => {
     const queueRead = journal.queueRead.bind(journal);
     const replica = d.replica as unknown as { write: (task: unknown) => Promise<unknown> };
     const write = replica.write.bind(replica);
-    let armed = false;
+    let failing = 0;
     let recoveredAtSecondRefusal: string | undefined = "unread";
     let n = 0;
     w.fault.send = () => {
       if (++n === 2) void d.recovered().then((value) => (recoveredAtSecondRefusal = value));
       if (n === 1) {
-        // The round's read: its group fails to be written.
+        // The round's read: its group fails to be written, and at the journal's second try too.
         journal.queueRead = (...args: unknown[]) => {
           journal.queueRead = queueRead;
-          armed = true;
+          failing = 2;
           return queueRead(...args);
         };
       }
       return undefined;
     };
     replica.write = (task: unknown) => {
-      if (!armed) return write(task);
-      armed = false;
+      if (!failing) return write(task);
+      failing--;
       return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
     };
     cleanup.push(async () => {
