@@ -870,7 +870,7 @@ export class DocumentSession {
     };
     const { journal } = this.registry.options.drafts;
     for (const { update, typed } of rows) {
-      journal.queue({ pageId, session: edited.session, generation: edited.generation, update, typed, server }, admit).then(
+      journal.queue({ pageId, session: edited.session, generation: edited.generation, update, typed, server }, admit, repair).then(
         () => void this.unstored.delete(mark),
         () => {
           chain.broken = true;

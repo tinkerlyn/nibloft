@@ -173,7 +173,7 @@ async function typedAndJoined(strict: boolean) {
 }
 
 /** Fails the next `count` writes of the replica once the journal is handed a repair, and calls `then` in that turn. */
-function failRepair(d: Launch, count: number, then: () => void = () => undefined) {
+function failRepair(d: Launch, count: number, then: () => void = () => undefined, only: (write: string) => boolean = () => true) {
   const { journal } = d.drafts;
   const queue = journal.queue.bind(journal);
   const queueRead = journal.queueRead.bind(journal);
@@ -196,13 +196,16 @@ function failRepair(d: Launch, count: number, then: () => void = () => undefined
     return queueRead(...args);
   };
   replica.write = (...args: unknown[]) => {
-    if (!left) return write(...args);
+    if (!left || !only(String(args[0]))) return write(...args);
     left--;
     seen.failed++;
     return Promise.reject(new Error("disk I/O error"));
   };
   return seen;
 }
+
+/** The journal's own writes: a body's repair is written beside other writes of the page (`dropCovered`, the reload). */
+const journals = (write: string) => write.includes("recoveryLocked");
 
 /** Sends and polls until all is quiet. */
 async function rounds(w: World, d: Launch, times = 4) {
@@ -330,16 +333,28 @@ for (const strict of [false, true]) {
       await kept(w, d, a, ["Alpha", "Beta line", "Gamma", "wone", "wtwo"]);
     });
 
-    for (const fails of [1, 2])
-      it(`a body stored under the open page calls for it, and its write fails${fails > 1 ? ", as does the reload's" : ""}: the join waits for Retry, and the browser's words are kept`, async () => {
+    it("a body stored under the open page calls for it, and its write fails once: it is written again", async () => {
+      const { w, d, a } = await joined(strict);
+      const seen = failRepair(d, 1);
+      await d.download();
+      await d.settle();
+      expect(seen).toEqual({ armed: true, failed: 1 });
+      expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
+      online(d, true);
+      await rounds(w, d);
+      await kept(w, d, a, ["Alpha", "Beta line", "Gamma", "wone"]);
+    });
+
+    for (const reload of [false, true])
+      it(`a body stored under the open page calls for it, and its write fails twice${reload ? ", as does the reload's" : ""}: the join waits for Retry, and the browser's words are kept`, async () => {
         const { w, d, a } = await joined(strict);
-        const seen = failRepair(d, fails);
+        const seen = failRepair(d, reload ? 3 : 2, undefined, reload ? (write) => journals(write) || write.includes("readSession") : journals);
         await d.download();
         await d.settle();
-        expect(seen).toEqual({ armed: true, failed: fails });
+        expect(seen).toEqual({ armed: true, failed: reload ? 3 : 2 });
         online(d, true);
         await rounds(w, d);
-        if (fails === 1) expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "failed" });
+        if (!reload) expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "failed" });
         expect(onServer(w)).toBe("Alpha line|Beta line wone|Gamma line");
         d.sessions.session("p")!.retry();
         await d.settle();
@@ -365,10 +380,10 @@ for (const strict of [false, true]) {
 
     it("lost for a body, with typing alone unsent: after Retry a read ends the wait, though a strict send needs none and the server has nothing new", async () => {
       const { w, d } = await typedAndJoined(strict);
-      const seen = failRepair(d, 1);
+      const seen = failRepair(d, 2, undefined, journals);
       await d.download();
       await d.settle();
-      expect(seen).toEqual({ armed: true, failed: 1 });
+      expect(seen).toEqual({ armed: true, failed: 2 });
       d.sessions.session("p")!.retry();
       await d.settle();
       d.sendContext.online = () => true;
@@ -498,10 +513,10 @@ describe("the sender while a repair is not stored", { timeout: 30_000 }, () => {
     expect(panes[2]!.type(" own", 2).status).toBe("applied");
     await d.settle();
     for (const id of ["p", "q"]) {
-      const seen = failRepair(d, 1);
+      const seen = failRepair(d, 2, undefined, journals);
       await d.download(id);
       await d.settle();
-      expect(seen).toEqual({ armed: true, failed: 1 });
+      expect(seen).toEqual({ armed: true, failed: 2 });
       expect(d.sessions.session(id)?.state).toEqual({ status: "open", readOnly: "failed" });
     }
     d.sendContext.online = () => true;
