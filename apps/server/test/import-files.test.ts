@@ -5,7 +5,7 @@ import type { FastifyInstance } from "fastify";
 import yazl from "yazl";
 import { and, eq, isNull } from "drizzle-orm";
 import { attachments, databaseProperties, pages } from "../src/db/schema.js";
-import type { ProseMirrorNode } from "../src/collab.js";
+import { LINK_DEFAULTS, type ProseMirrorNode } from "../src/collab.js";
 import { buildTree, cleanName, safeEntryPath } from "../src/import-files.js";
 import { parseHtml } from "../src/html-in.js";
 import { parseMarkdown, splitFrontMatter } from "../src/markdown-in.js";
@@ -200,6 +200,8 @@ describe("import from files", () => {
     const page = byTitle("Objectifs");
     expect(page).toMatchObject({ parentId: parent, icon: "🎯" });
     const doc = contentOf(page.id);
+    // A link has everything the editor writes with one.
+    expect(find(doc, "text").find((n) => n.text === "un lien")!.marks).toEqual([{ type: "link", attrs: { ...LINK_DEFAULTS, href: "https://example.com" } }]);
     expect(find(doc, "callout")[0]).toMatchObject({ attrs: { emoji: "💡" } });
     expect(find(doc, "taskItem").map((n) => n.attrs!.checked)).toEqual([true, false]);
     expect(find(doc, "codeBlock")[0]).toMatchObject({ attrs: { language: "js" }, content: [{ text: "const a = 1 < 2;" }] });

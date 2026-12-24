@@ -5,7 +5,7 @@ import type { FastifyInstance } from "fastify";
 import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import { databaseProperties, pages } from "../src/db/schema.js";
-import type { ProseMirrorNode } from "../src/collab.js";
+import { LINK_DEFAULTS, type ProseMirrorNode } from "../src/collab.js";
 import { NotionClient } from "../src/notion/api.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { fakeNotion, IDS, NOTION_FILE_ORIGIN } from "./notion-fake.js";
@@ -153,6 +153,8 @@ describe("Notion import", () => {
     // Their widths, as resized in Notion.
     expect(columns.content!.map((c) => c.attrs?.width)).toEqual([0.3, 0.7]);
     expect(json).toContain("https://example.org/doc.pdf");
+    // A link has everything the editor writes with one.
+    expect(json).toContain(JSON.stringify({ type: "link", attrs: { ...LINK_DEFAULTS, href: "https://example.org" } }));
     // Callouts keep every block inside; one without an icon stays without one.
     const callouts = doc.content!.filter((n) => n.type === "callout");
     expect(callouts.map((c) => c.attrs?.emoji)).toEqual(["⚠️", ""]);
