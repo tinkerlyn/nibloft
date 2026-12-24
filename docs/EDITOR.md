@@ -382,7 +382,8 @@ views show, and nothing else: filtered rows and hidden columns never leave the s
 - A published view stays live: changing its filters or columns, or adding a column, changes what visitors see. It has a
   **Public** badge next to the view tabs.
 - A filter that can't work any more (its column was deleted or has another type, or its option was deleted) lets no row
-  through for visitors, until the filter is changed.
+  through for visitors, until the filter is changed. A filter on an option of a select column goes on
+  working when the column becomes text: it then looks for the option's name.
 - **Everything in the databases** publishes every row and column, including those the views hide.
 
 ## Public links: password and end date

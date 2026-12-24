@@ -26,7 +26,7 @@ import {
 } from "@nibloft/shared";
 import type { ProseMirrorNode } from "./collab.js";
 import type { Db, DbLike } from "./db/index.js";
-import { databaseViews, pages, publicLinks } from "./db/schema.js";
+import { databaseViews, pages, publicLinks, users } from "./db/schema.js";
 import {
   addImagePreviews,
   canReadAs,
@@ -97,14 +97,22 @@ export function shownColumns(view: DatabaseViewInfo, properties: DatabasePropert
 
 /**
  * Rows of a view, in its order. The app ignores a filter whose column is gone, or has a type its condition doesn't fit
- * any more, and "is not" an option that was deleted is true of every row. Here that would publish the rows the filter
- * was there to leave out: it lets no row through.
+ * any more, and "is not" an option that was deleted, or a person in a column that became text, is true of every row. Here
+ * that would publish the rows the filter was there to leave out: it lets no row through.
  */
-function rowsShown(ctx: ViewContext, config: ViewConfig): DatabaseRow[] {
+function rowsShown(db: Db, ctx: ViewContext, config: ViewConfig): DatabaseRow[] {
+  const isPerson = (value: ViewFilter["value"]) =>
+    value === "me" ||
+    !!db
+      .select({ id: users.id })
+      .from(users)
+      .where(eq(users.id, String(value)))
+      .get();
   const works = (f: ViewFilter) => {
     if (f.propertyId === PAGE_TYPE_FILTER_ID) return true;
     const prop = ctx.properties.find((p) => p.id === f.propertyId);
     if (!prop || !FILTER_OPERATORS_BY_KIND[filterKind(prop, ctx)].includes(f.operator)) return false;
+    if (["text", "url", "email", "phone"].includes(prop.type) && f.operator === "not_contains" && isPerson(f.value)) return false;
     return !hasOptions(prop.type) || !f.value || !!prop.config.options?.some((o) => o.id === f.value);
   };
   if (config.simpleFilters?.some((f) => !works(f))) return [];
@@ -166,7 +174,7 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
       const { filters, simpleFilters } = view.config;
       // "Me" is nobody once the author's account is gone: a view that asks for them shows nothing.
       const lost = !author && [...(filters ?? []), ...(simpleFilters ?? [])].some((f) => f.value === "me");
-      const shown = lost ? [] : rowsShown({ properties, rows, people, related, rollupTargets, me: author }, view.config);
+      const shown = lost ? [] : rowsShown(db, { properties, rows, people, related, rollupTargets, me: author }, view.config);
       views.set(view.id, { view, rowIds: shown.map((r) => r.id), columns: shownColumns(view, properties) });
     }
   }

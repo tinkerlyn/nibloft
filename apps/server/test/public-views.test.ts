@@ -545,6 +545,47 @@ describe("filters that stop working", () => {
     expect(await titles(token, db.id)).toEqual([]);
   });
 
+  it("keep leaving out the same rows when a select column becomes text", async () => {
+    const options = [
+      { id: "draft-id", name: "Draft", color: "red" },
+      { id: "ready-id", name: "Ready", color: "green" },
+    ];
+    for (const [type, operator, where] of [
+      ["select", "is_not", "filters"],
+      ["multi_select", "not_contains", "simpleFilters"],
+    ] as const) {
+      const db = await createDb("Posts");
+      const stage = await addProp(db.id, "Stage", type, { options });
+      const cell = (id: string) => (type === "select" ? id : [id]);
+      await addRow(db, "Not yet", { [stage.id]: cell("draft-id") });
+      await addRow(db, "Out", { [stage.id]: cell("ready-id") });
+      setView(db.views[0]!.id, { [where]: [{ propertyId: stage.id, operator, value: "draft-id" }] });
+      const { token } = await publish(db.id);
+      expect(await titles(token, db.id)).toEqual(["Out"]);
+      const saved = await boris.patch(`/api/databases/${db.id}/properties/${stage.id}`, { type: "text" });
+      expect(saved.statusCode, saved.body).toBe(200);
+      expect.soft(await titles(token, db.id), type).toEqual(["Out"]);
+    }
+  });
+
+  it("let no row through once the people they leave out became text", async () => {
+    const db = await createDb("Tasks");
+    const who = await addProp(db.id, "Who", "person");
+    await addRow(db, "Mine", { [who.id]: [await boris.id()] });
+    await addRow(db, "Nobody's");
+    const { token } = await publish(db.id);
+    const views: ViewConfig[] = ["me", await boris.id()].map((value) => ({ filters: [{ propertyId: who.id, operator: "not_contains", value }] }));
+    for (const view of views) {
+      setView(db.views[0]!.id, view);
+      expect(await titles(token, db.id)).toEqual(["Nobody's"]);
+    }
+    expect((await boris.patch(`/api/databases/${db.id}/properties/${who.id}`, { type: "text" })).statusCode).toBe(200);
+    for (const view of views) {
+      setView(db.views[0]!.id, view);
+      expect.soft(await titles(token, db.id)).toEqual([]);
+    }
+  });
+
   it("leave the others of an 'or' filter their rows, and a filter without a value is still no filter", async () => {
     const r = await roadmap();
     const title = r.db.properties[0]!.id;
