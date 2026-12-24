@@ -5,7 +5,7 @@ import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
 import { attributesReason, offsetIsValid, touchesProtected, type BlockRef, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
-import { decodePosition, markAttrs, newElement, newChildren } from "./wire";
+import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs } from "./wire";
 
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
@@ -81,6 +81,22 @@ function inheritedMarks(segment: TextSegment, offset: number, replacing: boolean
   return [];
 }
 
+/** `mark` with every attribute: of text from another text node, the edit makes a copy (`markAttrs` in wire.ts). */
+const inFull = (mark: Mark) => mark.type.create(mark.attrs);
+
+/**
+ * `marks` as the text at `offset` stores them, the text on its left first. Neighbouring runs can have equal marks that are
+ * stored differently (`storedAttrs` in wire.ts), and a ProseMirror node joins such runs under the first one's marks.
+ */
+function storedAt(segment: TextSegment, offset: number, marks: readonly Mark[]): readonly Mark[] {
+  let end = 0;
+  const near = segment.pieces.filter((piece) => {
+    end += piece.size;
+    return end - piece.size <= offset && offset <= end;
+  });
+  return marks.map((mark) => near.flatMap((piece) => piece.marks).find((stored) => stored.eq(mark)) ?? inFull(mark));
+}
+
 function replace(entry: Entry, from: number, to: number, text: string): Plan {
   if (!validUnicode(text)) return "invalid-text";
   if (from === to && !text) return noChange;
@@ -105,7 +121,7 @@ function replace(entry: Entry, from: number, to: number, text: string): Plan {
           const start = Math.max(from, part.start);
           part.y.delete(start - part.start, Math.min(to, part.end) - start);
         }
-      if (text) target.y.insert(offset, text, markAttrs(marks));
+      if (text) target.y.insert(offset, text, storedMarkAttrs(storedAt(target, offset, marks)));
     };
   }
   if (!text) return noChange;
@@ -150,7 +166,10 @@ function replaceAcrossAtoms(entry: Entry, from: number, to: number, text: string
   if (head.kind === "text") {
     return () => {
       if (head.end > from) head.y.delete(from - head.start, head.end - from);
-      replacement.forEach((node) => head.y.insert(head.y.length, node.text!, markAttrs(node.marks)));
+      replacement.forEach((node, offset) => {
+        const typed = !!text && offset === 0;
+        head.y.insert(head.y.length, node.text!, typed ? storedMarkAttrs(storedAt(head, from - head.start, node.marks)) : markAttrs(node.marks));
+      });
       if (last > first) y.delete(first + 1, last - first);
     };
   }
@@ -401,6 +420,32 @@ function matchingInlineChildren(segments: Entry["segments"], groups: readonly Fr
   return result;
 }
 
+/** The marks of `node`, `start` into the text that `diff` makes of the segment's: the text that stays has them as it stores them. */
+function storedRuns(segment: TextSegment, diff: ReturnType<typeof simpleDiff>, start: number, node: ProseMirrorNode) {
+  const runs: { size: number; marks: readonly Mark[] }[] = [];
+  const add = (from: number, to: number, marks: readonly Mark[]) => {
+    const size = Math.min(to, start + node.nodeSize) - Math.max(from, start);
+    if (size > 0) runs.push({ size, marks });
+  };
+  const inserted = diff.index + diff.insert.length;
+  const stays = (from: number, to: number, shift: number) => {
+    let at = 0;
+    for (const piece of segment.pieces) {
+      const first = Math.max(at, from) + shift;
+      at += piece.size;
+      const last = Math.min(at, to) + shift;
+      // Most pieces are not in this node: a line can have thousands of each, and an edit reads every pair.
+      if (first >= last || last <= start || first >= start + node.nodeSize) continue;
+      const own = node.marks.map((mark) => piece.marks.find((stored) => stored.eq(mark)) ?? inFull(mark));
+      add(first, last, own);
+    }
+  };
+  stays(0, diff.index, 0);
+  add(diff.index, inserted, storedAt(segment, diff.index, node.marks));
+  stays(diff.index + diff.remove, segment.y.length, inserted - diff.index - diff.remove);
+  return runs;
+}
+
 function reconcileInline(entry: Entry, updated: ProseMirrorNode) {
   const groups = inlineGroups(updated.content);
   const [sole] = entry.segments;
@@ -425,7 +470,9 @@ function reconcileInline(entry: Entry, updated: ProseMirrorNode) {
     }
     const diff = simpleDiff(previous.textBetween(0, previous.size), group.textBetween(0, group.size));
     const delta: { retain: number; attributes: Record<string, unknown> }[] = [];
-    group.forEach((node) => delta.push({ retain: node.nodeSize, attributes: { ...attrs, ...markAttrs(node.marks) } }));
+    group.forEach((node, start) => {
+      for (const { size, marks } of storedRuns(segment, diff, start, node)) delta.push({ retain: size, attributes: { ...attrs, ...storedMarkAttrs(marks) } });
+    });
     return () => {
       if (diff.remove) segment.y.delete(diff.index, diff.remove);
       if (diff.insert) segment.y.insert(diff.index, diff.insert);

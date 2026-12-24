@@ -36,7 +36,8 @@ type End = { client: number; end: number };
  * the copies of a line put back (`putBack`).
  */
 type Pair = { source: Y.ID; copy: Y.ID; settles: boolean; cause?: End; line?: boolean };
-type Move = { client: number; end: number; pairs: Pair[] };
+/** `start`: of a stored row, where the row's insertions start. */
+type Move = { client: number; start?: number; end: number; pairs: Pair[] };
 
 /** The clock after the last copy of some pairs. */
 function copiesEnd(pairs: readonly Pair[]): number {
@@ -1130,6 +1131,9 @@ export class MoveTracker {
   private risky: Y.ID[] = [];
   /** The row being replayed: what it deletes, and what it inserted. */
   private replaying?: DeleteSet;
+  /** What the person typed in the row being replayed, and where its insertions start, by client. */
+  private typed = "";
+  private readonly rowStarts = new Map<number, number>();
   private replayedStructs: readonly object[] = [];
   /** The delete sets of replayed rows: what an own node held when another replica's deletion took it (`takenBy`). */
   private readonly replayed: DeleteSet[] = [];
@@ -1154,6 +1158,8 @@ export class MoveTracker {
   private openedVector?: Map<number, number>;
   /** Own units an undo or redo wrote again, to the unit each wrote again (Yjs notes only the other way, `redone`). */
   private readonly rewrittenFrom = new MappingIndex();
+  /** The deletions of other replicas that took a text node holding own unsent text: the marks it had until then are in them. */
+  private readonly textTakenBy = new WeakMap<Y.XmlText, DeleteSet[]>();
   /** Own element nodes another replica's deletion took, by item ID: which items they held then, for their copy. */
   private readonly takenBy = new Map<string, (id: Y.ID, item: Y.Item) => boolean>();
   /**
@@ -1241,9 +1247,13 @@ export class MoveTracker {
   }
 
   /** Applies an own row (`apply`) as an own transaction whose deletions are the row's delete set. */
-  replay<T>(update: Uint8Array, apply: () => T): T {
+  replay<T>(update: Uint8Array, apply: () => T, typed = ""): T {
     const { structs, ds } = Y.decodeUpdate(update);
-    for (const struct of structs) this.own.add(struct.id.client);
+    for (const { id } of structs) {
+      this.own.add(id.client);
+      this.rowStarts.set(id.client, Math.min(this.rowStarts.get(id.client) ?? Infinity, id.clock));
+    }
+    this.typed = typed;
     this.replaying = ds;
     this.replayedStructs = structs;
     this.replayed.push(ds);
@@ -1252,6 +1262,8 @@ export class MoveTracker {
     } finally {
       this.replaying = undefined;
       this.replayedStructs = [];
+      this.typed = "";
+      this.rowStarts.clear();
     }
   }
 
@@ -1458,11 +1470,18 @@ export class MoveTracker {
       });
       if (!pairs.length) return;
     }
+    // What the person typed in a row stays: edits a send merged into one row can read like a move. It is known as the copy all
+    // the same, for what somebody writes beside the source goes there.
+    const written = new Set<Unit>();
+    if (own && this.typed)
+      for (const { to, into, len } of matches)
+        if (this.typed.includes(to.key.slice(into, into + len))) for (let k = 0; k < len; k++) written.add(to.units[into + k]!);
     // A repair copies what was deleted already; replayed, its sources are the ones the row did not delete itself.
     const repairing = transaction.origin === DOCUMENT_REPAIR_ORIGIN;
     let last: { source?: Y.Item; of: Pick<Pair, "cause" | "line"> } = { of: {} };
     const ids = pairs.map(({ source, copy }) => {
       const id = unitId(source);
+      if (written.has(copy)) return { source: id, copy: unitId(copy), settles: false };
       const pair: Pair = { source: id, copy: unitId(copy), settles: !repairing && Y.isDeleted(transaction.deleteSet, id) };
       if (!repairing && (pair.settles || !this.replaying)) return pair;
       if (last.source !== source.item) {
@@ -1483,7 +1502,8 @@ export class MoveTracker {
   /** Adds own moves, one per copies' client, and forgets the oldest past `MAX_MOVES` or `MAX_PAIRS`, never the newest. */
   private addMoves(pairs: readonly Pair[]) {
     for (const byClient of groupBy(pairs, ({ copy }) => copy.client)) {
-      this.moves.push({ client: byClient[0]!.copy.client, end: copiesEnd(byClient), pairs: byClient });
+      const { client } = byClient[0]!.copy;
+      this.moves.push({ client, start: this.rowStarts.get(client), end: copiesEnd(byClient), pairs: byClient });
       this.pairCount += byClient.length;
     }
     let drop = 0;
@@ -2096,6 +2116,10 @@ export class MoveTracker {
           if (start >= end) continue;
           this.candidates.add(client, start, end - start);
           this.goneWith.add(client, start, end - start);
+          if (item.parent instanceof Y.XmlText) {
+            const taken = this.textTakenBy.get(item.parent) ?? [];
+            if (!taken.includes(ds)) this.textTakenBy.set(item.parent, [...taken, ds]);
+          }
           if (item.content instanceof Y.ContentType) this.takenBy.set(keyOf(client, item.id.clock), (id, unit) => !unit.deleted || Y.isDeleted(ds, id));
         }
       }
@@ -2825,7 +2849,12 @@ export class MoveTracker {
     const id = Y.createID(item.id.client, item.id.clock + from);
     const content = item.content;
     const attributes = formatsBefore(parent, item, server, this.own);
-    if (content instanceof Y.ContentString) return { id, len: to - from, text: content.str.slice(from, to), attributes };
+    if (content instanceof Y.ContentString) {
+      const taken = parent instanceof Y.XmlText ? this.textTakenBy.get(parent) : undefined;
+      const typedIn = taken && formatsBefore(parent, item, server, this.own, taken);
+      const lost = Object.keys(typedIn ?? {}).filter((key) => !Object.hasOwn(attributes, key));
+      return { id, len: to - from, text: content.str.slice(from, to), attributes, ...(lost.length && { lost }) };
+    }
     if (content instanceof Y.ContentEmbed) return { id, len: 1, embed: content.embed as object, attributes };
     if (content instanceof Y.ContentType) {
       const shown = this.own.has(item.id.client)
@@ -2849,7 +2878,8 @@ export class MoveTracker {
     const lines = new IdSet();
     for (const { pairs } of this.moves) for (const { copy, line } of pairs) if (line) lines.add(copy.client, copy.clock, 1);
     for (const move of this.moves) {
-      if (move.end <= (server.sv.get(move.client) ?? 0)) continue;
+      // Held in part: rows merged after the server took one of them. What it has deleted can be what that one did.
+      if ((move.start ?? move.end - 1) < (server.sv.get(move.client) ?? 0)) continue;
       for (const { source, copy, settles, cause, line } of move.pairs) {
         const deletedElsewhere = settles || (!!cause && cause.end > (server.sv.get(cause.client) ?? 0));
         if (!deletedElsewhere || !this.own.has(copy.client) || !(source.clock < (moment.sv.get(source.client) ?? 0) && Y.isDeleted(moment.ds, source)))
@@ -2909,11 +2939,13 @@ export class MoveTracker {
       nodeTarget = { type: parent, index: liveIndex(parent, unit.item) + unit.offset + (after ? 1 : 0) };
       if (anchorType instanceof Y.XmlText) textTarget = { type: anchorType, index: after ? anchorType.length : 0 };
     }
+    const beside = parent instanceof Y.XmlText && rescue.pieces.some(({ lost }) => lost) ? formatsBefore(parent as Y.AbstractType<unknown>, unit.item) : {};
     for (const piece of rescue.pieces) {
       const from = this.nextClock();
       let copied = false;
       if (textTarget && piece.text !== undefined) {
-        textTarget.type.insert(textTarget.index, piece.text, piece.attributes);
+        const again = (piece.lost ?? []).filter((key) => Object.hasOwn(beside, key)).map((key) => [key, beside[key]]);
+        textTarget.type.insert(textTarget.index, piece.text, { ...piece.attributes, ...Object.fromEntries(again) });
         textTarget.index += piece.text.length;
         copied = true;
       } else if (textTarget && piece.embed !== undefined) {
@@ -2977,6 +3009,8 @@ type RescuedPiece = {
   /** The units a node copy holds copies of. */
   copied?: Y.ID[];
   attributes: Record<string, unknown>;
+  /** Marks the text was typed in that went with its text node: it gets them back where the text beside its copy has them. */
+  lost?: string[];
 };
 type Rescue = { anchor: Anchor; pieces: RescuedPiece[] };
 /** A line a replayed row wrote, what it holds, and what of that has no known source. */
@@ -3105,13 +3139,23 @@ function attributesOn(type: Y.XmlElement | Y.XmlText, server: Y.Snapshot): Recor
   return attributes;
 }
 
-/** The formatting at `item` in `parent` as the server shows it, own formats counted too. */
-function formatsBefore(parent: Y.AbstractType<unknown>, item: Y.Item, server: Y.Snapshot, own: ReadonlySet<number>): Record<string, unknown> {
+/**
+ * The formatting at `item` in `parent` as the server shows it, own formats counted too, and with `taken` the formats
+ * those deletions took. Without a server, as this replica shows it.
+ */
+function formatsBefore(
+  parent: Y.AbstractType<unknown>,
+  item: Y.Item,
+  server?: Y.Snapshot,
+  own?: ReadonlySet<number>,
+  taken: readonly DeleteSet[] = [],
+): Record<string, unknown> {
   const attributes: Record<string, unknown> = {};
   if (!(parent instanceof Y.XmlText)) return attributes;
   for (let current = parent._start; current && current !== item; current = current.right) {
     if (!(current.content instanceof Y.ContentFormat)) continue;
-    if (!visibleIn(server, current.id) && !own.has(current.id.client)) continue;
+    const shown = server ? visibleIn(server, current.id) || !!own?.has(current.id.client) : !current.deleted;
+    if (!shown && !taken.some((ds) => Y.isDeleted(ds, current!.id))) continue;
     const { key, value } = current.content;
     if (value === null) delete attributes[key];
     else attributes[key] = value;

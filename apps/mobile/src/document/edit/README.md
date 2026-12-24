@@ -2012,9 +2012,18 @@ The next slice mounts the session in a screen. What the screen has to handle:
 - **`known-losses.test.ts`**: what still goes wrong, as expected failures (`FAULT:`), each beside a passing test of the
   same steps: moved text sent as deleted, a word behind text the iPad moved, in the page and in the tracker alone, a
   deletion the sender's repair leaves out, typing that only a replaced body holds, a refusal while a move may be torn,
-  and typing a strict server refuses: where the page was downloaded again, where a change of the server's has no place
-  on it and where a journal write failed. Each has its entry under [Not yet supported](#not-yet-supported). Where the
-  page is too large to read, the typing waits and the person is told.
+  typing a strict server refuses: where the page was downloaded again, where a change of the server's has no place on it
+  and where a journal write failed, and on a server put back to an older backup what it lost when the stored copy builds
+  on a row not sent yet, and a word typed into a line that a browser had deleted. Each has its entry under [Not yet
+  supported](#not-yet-supported). Where the page is too large to read, the typing waits and the person is told.
+- **`opened-again.pages.test.ts`** and **`merged-rows.pages.test.ts`**: whole pages with unsent edits that a browser
+  changed too, left open, closed, or killed, also as the read is stored, and opened again or sent while closed, with
+  strict updates and without. The first: a line the person joined that a browser joined too, moved elsewhere, typed into
+  or deleted, also offline and with the page downloaded again; a join or an Enter whose reply was lost, also on a page
+  built again while it is open; a word typed into a joined line, and a line split, on a server put back to a backup;
+  lines that a browser joined with lines the person had deleted; and lines that it moved into such a line. What still
+  goes wrong in the last two is pinned beside it (`FAULT:`), with its entries under [Not yet
+  supported](#not-yet-supported). The second: rows that a failed send, or a new sign-in, merged into one.
 - **`large-page.test.ts`**: that message (Edits that wait for a smaller page under [The screen](#the-screen)): while a
   row waits, on an editable page, before old edits are matched with the server and after the trash gave the page back;
   through a relaunch and offline; once, however often the sender tries; not when the server takes the edits, when the
@@ -2533,7 +2542,7 @@ Actions is off for this repository). A change to the editor session, the journal
   (`apps/mobile/vitest.mixed.config.mts`, files `test/document/mixed/*.mixed.mjs`), outside the default `pnpm test`.
   Chromium comes from Playwright's cache, not the repository: install it once with
   `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`. Each file and each scenario runs
-  alone (`test:mixed <file> -t <name>`). A whole run is 200 scenarios, three files at a time. On an Apple M3 Pro kept busy
+  alone (`test:mixed <file> -t <name>`). A whole run is 214 scenarios, three files at a time. On an Apple M3 Pro kept busy
   by other work (load average 10 to 25), it took 10 to 20 minutes warm (Chromium installed; every run builds the web app
   again). It was not timed on an idle Mac since it had 96 scenarios, which took 114–116 seconds. A
   cold run was not timed separately: it also reads everything from disk, and the first one on a machine needs the
@@ -2698,8 +2707,8 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
 | A paragraph between two bulleted lists made a bullet | The iPad joins the list above only; the web joins both. | The iPad joins both too. | `convertToList` in `edits.ts`: joining the list below as well recreates its items, a move this change leaves out. |
 | The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders, with strict updates | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Decided: shared behaviour with the web, kept pinned (see [Known differences from the web](#known-differences-from-the-web)). Strict updates change nothing here: nothing is hidden. | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
-| The browser takes a link off that the server wrote while the iPad types inside it; both orders | The typed word and the rest of the line, up to its end, are linked. No text is lost. | Nothing in the line is linked. | The iPad writes typed text with all six attributes of the web's link; the stored link has fewer, so the typed word becomes a link of its own, and Yjs opens the stored one again after it. The browser's removal takes the link's end away, so the reopened one runs on to the end of the line. The link has to lack attributes. Neither the web's editor nor the iPad writes such a link; the server's converters do: Markdown (imports, pages written over the API or by an AI agent, capture), HTML and Notion imports leave out `title` and `icon`, and the demo space's link has its address alone. So it is met on any page that came in that way, until a browser has written that paragraph again. A cure is either side of it: the converters write all six, or the iPad types with the attributes that are stored. `together.inline`, "FAULT: the browser takes a link off that the server wrote ...". |
-| The iPad takes such a link off while the browser types inside it; both orders. Two browsers end the same | The link is back on its own words, and does not spread. | Nothing in the line is linked. | The browser writes the whole linked text again with all six attributes when it is typed in, which brings back what the iPad took off. The converters writing all six cure it. `together.inline`, "FAULT: the iPad takes a link off that the server wrote ...". |
+| The iPad takes a link off that an earlier server wrote while the browser types in its line; both orders. Two browsers end the same | The link is back on its words. After a single key, inside the link or elsewhere in the line, the rest of the line is linked too, and stays so until a person takes it off; a second key typed before the removal reaches that browser ends the link after its words. No text is lost. | Nothing in the line is linked. | The web editor (y-tiptap). A link has six attributes. Earlier servers' converters left out `title` and `icon` (Markdown imports, pages written over the API or by an AI agent, capture, HTML and Notion imports), and the demo and pages given to the API as the editor's JSON often had the address alone. Links made in a browser before version 0.2.0 lack `icon`. The browser reads such a link with the missing ones filled in, and writes all six over it at the next key in that line, which puts the link back. The iPad cannot tell that from a person setting the link anew. The server now stores every link it writes with all six, so this is left for links stored before, until a browser has written their line again. A cure for those: y-tiptap keeps the stored attributes of a mark nobody changed, or the server completes stored links once. The iPad keeps them ([document model](../../../../../packages/document-model/README.md#design-and-invariants)), so the reverse, a browser that takes a link off while the iPad types in it, is right for every link. `together.links`, "FAULT: the iPad takes a link off that is stored without all its attributes ...". |
+| One side changes a link's address while the other takes the link off or deletes its words; both orders. Two browsers end the same | The text after the link, up to the end of the line, is linked to the old address. No text is lost. | Only the link's own words are linked, or nothing. | Yjs: a changed format ends with the value that was there before. The change puts the old address after the link's words and relies on what follows to end it; the other side has removed that end. It happens with any link, however it is stored. `together.links`, "FAULT: the iPad takes a link off or deletes its words while the browser changes its address ...". |
 | The iPad and a browser give the same block the same type, or indent, outdent or lift the same list item, and the browser's edit arrives first | An empty line stays beside the text on every side: a heading, a paragraph or an item of the kind both made. Nothing is lost and nothing shows twice. | One block. | Each side makes a block and copies the text into it. The iPad then takes back its copy (a settle, [Edits that move text](#edits-that-move-text)), which deletes characters and not the block they were in. A join of two lines makes no block and leaves none. `together.moves`, "FAULT: both sides make the same edit that moves text, in every family, and no empty line is left ...". |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
@@ -2999,6 +3008,12 @@ a guess about what another device saw.
 - **Settle.** A settled copy takes with it the copies later own moves made of it (Enter in a joined paragraph, undoing
   a join, a redo), up to 32 steps. A rescue's own copy settles too while the own move that caused the rescue has not
   reached the server and the server deleted its source.
+  A send can merge two rows after the server took the first of them and the reply was lost. A line that is gone there
+  can then be gone because the first one deleted it. So the copies of a row settle only while the server holds nothing
+  of the row, not only while it lacks its end (`start` of a `Move`). What the person typed in a row (`typed` in the
+  journal) never settles: edits merged into one row can read like a move. It is known as the line's copy all the same,
+  as what somebody types into the line goes there. Pinned in `moves.settle.test.ts` and, on whole pages,
+  `merged-rows.pages.test.ts`.
 - **A copy the other device may have hidden.** When the browser moves text the iPad moved too into a paragraph the
   iPad removed, that move deletes nothing the iPad still shows, so it is not inferred; its copy arrives inside the
   removed paragraph and goes with it once the iPad's change reaches the server. A settle there would leave the text
@@ -3953,7 +3968,15 @@ goes another way after losing three earlier tokens. Classified:
 - **Comments on the moved half.** Enter keeps the longer half in place, so a comment on the shorter half still loses
   its passage: its anchor points into the characters the split deleted, as on the web for either half.
 - **Formatting.** A rescue places text by the nearest moved character; formatting is what the server shows on the
-  original. Another device's concurrent mark or attribute on moved text stays on the deleted original, as on the web.
+  original. A link or another mark that went with the text node comes back on the typed text where the text beside its
+  copy has it. Another device's concurrent mark or attribute on moved text stays on the deleted original, as on the web.
+- **A word typed in a link that ends beside plain text** is plain. The browser presses Enter in the text before the
+  link: the word stays in the upper line (Known differences from the web, below) and the link goes to the lower one. Or
+  the browser types in a link stored without all six attributes: a word the iPad typed at its end stands just after the
+  link. In 24,000 random runs of an iPad and a browser beside such a link, a linked letter ends plain in 570; in 12,000
+  of two iPads, in 175. Beside a link stored in full it is 454 and 168. In 4 and 2 of the runs the plain letter still
+  stands inside the link. This was counted before the repair put whole lines back, and not again since;
+  `apps/web/test/documentModelLinks/compare.test.ts` counts it.
 - **Two iPads** that both read before either move reaches the server both keep their copies: text shows twice, never
   disappears.
 - **A copy whose source the server deleted goes**: an Enter whose moved half the browser rewrote at the same moment
@@ -4554,6 +4577,24 @@ Four rules hold for all steps:
     the line before the send. The recovery text is " ty" instead of " typedone typedtwo". Without the deletion and undo
     it is whole. Pinned as a failing test in `send.strict.typing.test.ts`, "FAULT: brought back by undo, it is recovered
     as well".
+- **A page opened again can show a line twice that it showed once, for everyone: what a repair knew is not stored** (a
+  rare known fault). The person deletes the line "gone" and joins "second" to "alpha", unsent. A browser that has read
+  neither moves "alpha" and "second" into "gone". The page reads that and shows every line once. Then it is closed, or
+  the app is killed, and it is opened again: "second" stands there twice, and is sent so. A page that stays open sends
+  it once. The repair is stored with the read ([Storing a read](#storing-a-read)), but no row says that a repair wrote
+  it: replayed, what it wrote counts as the person's own edits. Nor does a row say which copies the repair left because
+  their text may show nowhere else. In every case seen the browser had changed several lines, or the page had read
+  several times. In walks of the tracker alone it is 155 of 6,000, and none loses text only because the page was opened
+  again. Records of what a row did ([Records of edits](#records-of-edits)) could hold both. Pinned in
+  `opened-again.pages.test.ts`, "FAULT: two lines moved into a line the person had deleted show once".
+- **A line that a browser joined with lines the person had deleted goes, on a page that stays open** (a rare known
+  fault). The person deletes "alpha" and "charlie", unsent. A browser that has not read that joins "charlie" to "bravo",
+  and "bravo" to "alpha". The person's deletion of "alpha" comes first on the page, so the browser's copy lands in a
+  line that is gone, and "bravo", which nobody deleted, is gone everywhere. The person's own typing in such a line goes
+  too on a server without strict updates; with them it becomes recovery text. A page opened again applies what the
+  server holds first and keeps both; not where its rows are sent while it is closed, without strict updates. Pinned in
+  `opened-again.pages.test.ts`, "FAULT: a line that nobody deleted stays" and "FAULT: the person's own typing in another
+  line that the browser moved stays".
 - Text cut in one save and pasted in a later one into a paragraph gone on the server, while the iPad moved it ([What
   remains](#what-remains)): lost, as on `main`, and nothing the iPad reads tells it. A later improvement, not designed
   further: the server, which decodes every update it takes, notes the text another device wrote into something already
@@ -4751,6 +4792,19 @@ Four rules hold for all steps:
   change before the repair left deletions out. The cure is to compare the page once more after such a round, when
   nothing waits. Found by seeds 1134 and 1198 of the walk in which the browser moves words. Pinned in
   `known-losses.test.ts`, "FAULT: is sent again while the page stays open".
+- **What the server lost is not given back when the stored copy waits for a row not sent yet** (a rare known fault). The
+  cause is that of the entry above. The server takes the person's word, the reply is lost, a browser types behind that
+  word, adds a line and deletes one, and the page reads that. The server is then put back to an older backup. The stored
+  copy builds on a row that is unsent as far as the iPad knows, so `restoreLost` cannot tell what the server lost, and
+  leaves it at that. The row is sent and taken, and the page goes on showing what the server does not have, and hiding
+  what the browser had deleted. No later read of the open page compares it again, and nothing says so. Opening the page
+  again gives it back. When nothing the page read builds on such a row, all of it is given back at once. Pinned in
+  `known-losses.test.ts`, "FAULT: what the server lost is given back while the page stays open".
+- **A word typed into a line that a browser deleted goes, when the server is put back to a backup that still has the
+  line** (a rare known fault). The word is not sent yet when the page reads the deletion. With strict updates it would
+  become recovery text at the send. But the server that went back has the line, takes the word, and shows it. The iPad
+  then gives back what the server lost, the browser's deletion of the line with it, and the word goes with the line,
+  with no recovery text. Pinned in `known-losses.test.ts`, "FAULT: the word the person typed becomes recovery text".
 - **A row of lost state that deletes moved text without its copy: to fix before the Document editor is switched on**
   (`main` does the same). A row of lost state holds what the server lost and, as Yjs writes it, every deletion of the
   stored copy. Only a row written while rows are set aside leaves out deletions of text the server holds. Any other can
