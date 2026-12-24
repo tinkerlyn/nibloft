@@ -1453,11 +1453,17 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   until then. So when such rows are among those deleted, the same write deletes that copy too (`dropStoredPage`): the
   snapshot, the acknowledged rows, the downloaded body with its attachments and search entries, and the page's head, so
   that an open session builds itself again (`headHeld`) and nothing of the old build is stored. The page is then
-  downloaded again, as the server has it. Without such rows the body stays. Every Discard owes a log scrub.
+  downloaded again, as the server has it. The same goes when no row gives anything back but the stored copy holds some of
+  what the person's own rows do (`discardsStoredPage`): typing the server took though its answer never came, or a deletion
+  someone else made as well. If the server lost it since, the person's own row carries it already and no other is written
+  (`held`), so nothing tells of the loss. Otherwise the body stays. The question names the lost text whenever the stored
+  copy goes. Every Discard owes a log scrub. The search index's older segments are rewritten a moment later, by the
+  download queue (`finishSearchPurges`).
 
   Tests: `hidden-draft.test.ts` (drafts, with random histories in which two people type different letters),
   `row-hold-typing.test.ts` (held rows), `hidden-typing.test.ts` (the trash, and rows that are not held) and
-  `discard-final.test.ts` (both Discards, with the editor's own session before and after).
+  `discard-final.test.ts` (both Discards, with the editor's own session before and after) and `discard-final-own.test.ts`
+  (the person's own edits that the stored copy holds too).
 
   Recovery text of a row shows like any page's: in the sidebar's recovery list, and in the reader with Copy and Discard,
   as `documentReader.draft.gone` while the row is out of view and with the reason for a page that is still there when it
