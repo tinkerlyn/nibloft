@@ -120,3 +120,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-24: a personal backup includes every space the account owns, shared ones too, and scoped backups keep the text
   inside columns. Self-hosted servers can send account and team backups to S3 or WebDAV destinations listed in a file
   (off by default).
+- 2026-12-24: on the iPad, an unsent draft of a page that is visible but can't be edited shows only what the person typed,
+  not other people's text.

@@ -76,7 +76,8 @@ async function fixture() {
     team,
     recoveryInstance: local.instances[1],
     connect: (browser, target = instance) => connectDevice(local, target, browser.cookie, join(root, randomUUID()), cleanup),
-    async capture(scope, workspaceId, format = "surface") {
+    /** The ZIP of one space. `others` are the names of the further spaces in the backup, sorted. */
+    async capture(scope, workspaceId, format = "surface", others = []) {
       const capture = await captureScopedBackup({ db: app.db, dataDir, flushPendingStores: () => app.collab.flushPendingStores() }, scope, scratch, {
         scope,
         assertAuthorized() {},
@@ -84,9 +85,12 @@ async function fixture() {
       try {
         await verifyScopedBackup(capture.directory, scope, capture.verification);
         const manifest = JSON.parse(await readFile(join(capture.directory, "manifest.json"), "utf8"));
-        expect(manifest).toMatchObject({ scope, workspaces: [{ id: workspaceId, archives: [{ format }] }] });
-        expect(manifest.workspaces[0].archives).toHaveLength(1);
-        const [{ name }] = manifest.workspaces[0].archives;
+        const [space, ...rest] = manifest.workspaces;
+        expect(manifest.scope).toEqual(scope);
+        expect(space).toMatchObject({ id: workspaceId, archives: [{ format }] });
+        expect(space.archives).toHaveLength(1);
+        expect(rest.map(({ name }) => name).sort()).toEqual(others);
+        const [{ name }] = space.archives;
         return { name, bytes: await readFile(join(capture.directory, name)) };
       } finally {
         await capture.dispose();
@@ -205,7 +209,7 @@ async function readRestored(device, workspaceId, source, expectedTitles) {
   return { doc, ink, drawing, file };
 }
 
-it("restores the private Home tree and its typed bodies without including account-owned shared or team content", async () => {
+it("restores the private Home tree on its own from a backup that also has the spaces the account owns, but no team space", async () => {
   const f = await fixture();
   const { pageId: home } = ok(await f.owner.get("/api/home"));
   const { id: workspaceId } = ok(await f.owner.get("/api/account-space"));
@@ -222,7 +226,8 @@ it("restores the private Home tree and its typed bodies without including accoun
   f.instance.setOffline(true);
   await old.enqueue([draft]);
   expect(old.getSnapshot()).toMatchObject({ pending: 1 });
-  const archive = await f.capture({ kind: "account", id: f.ownerId }, workspaceId);
+  const owned = ["Account recovery space", "Ordinary shared space", "Personal space"];
+  const archive = await f.capture({ kind: "account", id: f.ownerId }, workspaceId, "surface", owned);
   f.instance.setOffline(false);
   await restore(device, archive, recovery);
   const { doc, ink } = await readRestored(device, recovery, source, [homeTitle, source.title, "Drawing", "Reading"]);
