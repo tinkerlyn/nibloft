@@ -610,17 +610,18 @@ export function* endedAccessText(tx: ReadTransaction, pageId: string): Task<stri
 /** The text typed into a page's unsent editor rows, after any text recovered before. None while its edits are locked. */
 function* editorTyping(tx: ReadTransaction, pageId: string): Task<string | undefined> {
   if (yield* documentEditsHeld(tx, pageId)) return;
-  const rows = (yield* pendingRows(tx, pageId)).filter(({ edit }) => edit);
+  const rows = (yield* unsentEditorRows(tx, pageId)) ? (yield* pendingRows(tx, pageId)).filter(({ edit }) => edit) : [];
   return withRecovered(yield* readRecoveredText(tx, pageId), rows.map(({ typed }) => typed).join(""));
 }
 
 /**
- * What the reader shows of a draft whose page it cannot show. Unsent rows can carry copies of other people's text (Enter
- * in the middle of their line), and a buffer holds the whole page: the draft shows as it was only when it is known to
- * carry none (`ownDraftText`), otherwise its typing, as an end of access would leave it. `missing` as in `draftTyping`.
+ * What the reader shows of a draft whose page it cannot show, or lists but the account cannot edit now (locked, or of
+ * another restore generation). Unsent rows can carry copies of other people's text (Enter in the middle of their line),
+ * and a buffer holds the whole page: the draft shows as it was only when it is known to carry none (`ownDraftText`),
+ * otherwise its typing, as an end of access would leave it. `missing` as in `draftTyping`. `listed`: the page is in view.
  */
-export function* hiddenDraftText(tx: ReadTransaction, pageId: string): Task<DraftTyping> {
-  const own = yield* ownDraftText(tx, pageId);
+export function* hiddenDraftText(tx: ReadTransaction, pageId: string, listed = false): Task<DraftTyping> {
+  const own = yield* ownDraftText(tx, pageId, listed);
   if (own !== undefined) return { text: own, missing: false };
   const { text, missing } = yield* endedTyping(tx, pageId, yield* editorTyping(tx, pageId));
   return { text: text ?? "", missing };
@@ -634,8 +635,11 @@ export function* hiddenDraftText(tx: ReadTransaction, pageId: string): Task<Draf
  * without recording it (`addedText`). Undefined when the rows may hold a copy of someone else's text or build on text
  * that is not here, for a page with editor rows, a plain-text buffer or rows an earlier build set aside, and while the
  * page's edits are locked.
+ *
+ * `listed`, for a page in view: from the unsent rows alone. What was sent shows in the page itself, and an acknowledged
+ * row that gave back someone else's text keeps no mark that would tell it from the person's own.
  */
-export function* ownDraftText(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+export function* ownDraftText(tx: ReadTransaction, pageId: string, listed = false): Task<string | undefined> {
   if (yield* documentEditsHeld(tx, pageId)) return;
   if (yield* unsentEditorRows(tx, pageId)) return;
   if ((yield* tx.all("SELECT 1 FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? LIMIT 1", [pageId, RECOVERED_TEXT])).length) return;
@@ -646,7 +650,7 @@ export function* ownDraftText(tx: ReadTransaction, pageId: string): Task<string 
   const own = onlyOwnText(rows.map(({ bytes }) => bytes));
   const unsent = rows.filter(({ acknowledged }) => !acknowledged);
   if (!unsent.length || rows.some(({ acknowledged }, index) => !acknowledged && !own[index])) return;
-  for (const read of own.every(Boolean) ? [unsent, rows] : [unsent]) {
+  for (const read of !listed && own.every(Boolean) ? [unsent, rows] : [unsent]) {
     const doc = new Doc();
     try {
       for (const { bytes } of read) applyUpdate(doc, bytes);
@@ -660,8 +664,9 @@ export function* ownDraftText(tx: ReadTransaction, pageId: string): Task<string 
   }
 }
 
-/** Whether the page has unsent editor rows: unacknowledged local rows with a journal row. */
+/** Whether the page has unsent editor rows: unacknowledged local rows with a journal row. None on an older replica. */
 export function* unsentEditorRows(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if (!(yield* editorTables(tx))) return false;
   const rows = yield* tx.all(
     `SELECT 1 FROM document_edits e JOIN document_updates u ON u.operation_id = e.operation_id AND u.page_id = e.page_id
      WHERE e.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 LIMIT 1`,

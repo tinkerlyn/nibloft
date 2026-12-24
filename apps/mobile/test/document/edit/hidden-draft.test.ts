@@ -5,13 +5,13 @@ import { ConnectionError } from "../../../src/connection/errors";
 import { markReset, purgeConfirmedPermanentDelete } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
 import { readSidebarSnapshot } from "../../../src/sync/view";
-import { page } from "../../downloads/fixtures";
+import { identity, page } from "../../downloads/fixtures";
 import { DocumentDrafts } from "../../../src/document/drafts";
 import { ownDraftText, recordDraftText, recoveryUpdate } from "../../../src/document/edit/access";
 import { outOfView } from "../../../src/document/edit/rows";
 import { addedText } from "../../../src/document/edit/typed";
 import { acknowledgeDocumentUpdate, appendDocumentUpdate } from "../../../src/storage";
-import { author } from "./access-fixture";
+import { author, cleanup, RESTORED } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { database, DB, draftRow, requestTrash, rowsDevice, SERVER } from "./row-fixture";
 
@@ -40,9 +40,9 @@ const row = async (id: string): Promise<Opened> => {
   const d = await rows();
   return { d, draft: await draftRow(d, id) };
 };
-/** The same for a page of the catalog's own, made on this iPad, under page `top`. */
-const own = async (id: string): Promise<Opened> => {
-  const d = await rowsDevice(["r2"]);
+/** The same for a page of the catalog's own, made on this iPad, under page `top`; `team`: in a shared space. */
+const own = async (id: string, team = false): Promise<Opened> => {
+  const d = await rowsDevice(["r2"], { team });
   await d.publish([database(), page("top"), { ...page(id), parentId: "top" }]);
   if (id === "r1") {
     d.server.web(id, author().append(`alpha ${SERVER}r1 omega`));
@@ -315,12 +315,12 @@ describe("typing that may be missing from the text shown", () => {
     expect(await draft.read()).toEqual({ text, base: expect.anything(), issue: "rejected" });
   });
 
-  it("known limit: a refused draft of a page that is listed but cannot be read shows what was typed in pieces, and does not say that a letter is missing", async () => {
+  it("a refused draft of a page that is listed but locked: shows what was typed joined, and says that a letter may be missing", async () => {
     const { d, draft } = await own("r1");
     await draft.save("a", "ask", "ask Anna");
     await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'locked' WHERE page_id = 'r1'"));
     await d.publish([database(), page("top"), { ...page("r1"), parentId: "top", locked: true } as PageFrame]);
-    expect(await draft.read()).toEqual({ text: "sk\n Anna", issue: "locked" });
+    expect(await draft.read()).toEqual({ text: "sk Anna", issue: "locked", missing: true });
   });
 
   it("a refused draft: says so while this iPad's own request to trash its database waits, not while the row shows it whole", async () => {
@@ -359,12 +359,12 @@ function removal(body: Uint8Array, at: number): Uint8Array {
 }
 
 /** A line below the page's others, by a client of its own. */
-function below(body: Uint8Array, line: string): Uint8Array {
+function below(body: Uint8Array, line: string, kind = "paragraph"): Uint8Array {
   const doc = new Doc();
   applyUpdate(doc, body);
   let update: Uint8Array | undefined;
   doc.on("update", (value: Uint8Array) => (update = value));
-  const block = new XmlElement("paragraph");
+  const block = new XmlElement(kind);
   block.insert(0, [new XmlText(line)]);
   doc.getXmlFragment("default").push([block]);
   doc.destroy();
@@ -375,7 +375,11 @@ function below(body: Uint8Array, line: string): Uint8Array {
  * Rows that carry someone else's insertions themselves, rather than a copy made by editing: the draft of row `own`
  * with `first`, sent or not, and then a paragraph typed after it, not sent.
  */
-async function carrying(sent: boolean, first: (mine: ReturnType<typeof author>, theirs: Uint8Array) => Uint8Array) {
+async function carrying(
+  sent: boolean,
+  first: (mine: ReturnType<typeof author>, theirs: Uint8Array) => Uint8Array,
+  hide: (d: Rows) => Promise<unknown> = (d) => d.remove("own"),
+) {
   const d = await rows();
   const draft = await draftRow(d);
   const theirs = author().append(`${SERVER} their line`);
@@ -390,13 +394,21 @@ async function carrying(sent: boolean, first: (mine: ReturnType<typeof author>, 
       else yield* recordDraftText(tx, "own", operationId, index ? "not sent" : "mine");
     }
   });
-  await d.remove("own");
+  await hide(d);
   return draft.read();
 }
 const joined = (mine: ReturnType<typeof author>, theirs: Uint8Array) => mergeUpdates([theirs, mine.append("mine")]);
 it("shows only the typing of a draft one of whose rows carries someone else's line itself, sent or not", async () => {
   expect(await carrying(true, joined)).toEqual({ text: "not sent", issue: "forbidden" });
   expect(await carrying(false, joined)).toEqual({ text: "minenot sent", issue: "forbidden" });
+});
+
+// Read from its unsent rows alone (`listed`), so not even a sent row that carries their line alone can bring it back.
+it("the same while the row is locked, and also when the sent row carries their line alone", async () => {
+  const lock = (d: Rows) => d.publish([database(), { ...page("own"), kind: "row", parentId: DB, locked: true } as PageFrame]);
+  expect(await carrying(true, joined, lock)).toEqual({ text: "not sent", issue: "forbidden" });
+  expect(await carrying(false, joined, lock)).toEqual({ text: "minenot sent", issue: "forbidden" });
+  expect(await carrying(true, (_mine, theirs) => theirs, lock)).toEqual({ text: "not sent", issue: "forbidden" });
 });
 
 // Only the editor's repairs of what the server lost write such a row, and an acknowledged row keeps no mark. Before
@@ -435,8 +447,8 @@ describe("a page of the catalog's own whose draft has a plain-text buffer, which
   const theirs = `alpha ${SERVER}r1 omega`;
   const buffer = `${theirs}\nmine`;
   /** The buffer as a save writes it once formatted text arrived in the page during the edit; its rows are all sent. */
-  async function buffered() {
-    const { d, draft } = await own("r1");
+  async function buffered(team = false) {
+    const { d, draft } = await own("r1", team);
     await d.replica.write(function* (tx) {
       yield* tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET recovery_text = ? WHERE page_id = 'r1'", [buffer]);
       yield* tx.run({ table: "sync_detached_updates", key: "r1" }, "INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES ('r1', 'create-r1', ?)", [
@@ -492,6 +504,20 @@ describe("a page of the catalog's own whose draft has a plain-text buffer, which
     expect(await draft.read()).toEqual({ text: "mine", issue: "rich", missing: true });
   });
 
+  it.each([
+    ["the account's own space", false],
+    ["a shared space", true],
+  ])("shows only the typing while the page is locked, changes nothing stored, and shows whole again once unlocked, in %s", async (_space, team) => {
+    const { d, draft } = await buffered(team);
+    const listed = (locked: boolean) => d.publish([database(), page("top"), { ...page("r1"), parentId: "top", locked } as PageFrame]);
+    await listed(true);
+    const before = await kept(d);
+    expect(await draft.read()).toEqual({ text: "mine", issue: "forbidden", missing: true });
+    expect(await kept(d)).toEqual(before);
+    await listed(false);
+    expect(await draft.read()).toMatchObject({ text: buffer, issue: "rich" });
+  });
+
   it("shows it whole while another page's request waits, and while the app applies none as access is checked again", async () => {
     const { d, draft } = await buffered();
     await requestTrash(d, DB);
@@ -528,7 +554,7 @@ describe("a refused draft of a database row, whose text is on someone else's lin
     await draft.save(`alpha \n${SERVER}r1 omega mine`);
     await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'rejected' WHERE page_id = 'r1'"));
     await d.publish([database(), { ...page("r1"), kind: "row", parentId: DB, locked: true } as PageFrame]);
-    expect(await draft.read()).toEqual({ text: `${SERVER}r1 omega mine`, issue: "rejected" });
+    expect(await draft.read()).toEqual({ text: " mine", issue: "rejected", missing: true });
     await requestTrash(d, DB);
     expect(await draft.read()).toEqual({ text: " mine", issue: "rejected", missing: true });
   });
@@ -555,24 +581,157 @@ it.each([
   expect((await readSidebarSnapshot(d.replica)).tree.documentRecovery).toBeUndefined();
 });
 
-// A listed page whose body cannot be read for now is in view, so the rule does not cover it; `main` shows the same. It
-// needs a rule for pages in view, to settle before the editor is switched on (README, Not yet supported).
-it.fails("FAULT: shows none of someone else's line in a refused draft of a page that is locked", async () => {
+// The catalog still lists the page, so it is in view, but the account cannot edit it now (README, "In view, but not to
+// edit now").
+it("shows none of someone else's line in a refused draft of a page that is locked", async () => {
   const { d, draft } = await own("r1");
   await draft.save(`alpha \n${SERVER}r1 omega and mine`);
   await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'locked' WHERE page_id = 'r1'"));
   await d.publish([database(), page("top"), { ...page("r1"), parentId: "top", locked: true } as PageFrame]);
   const read = await draft.read();
-  if (read?.issue !== "locked" || !read.text.includes("and mine")) return;
-  expect(read.text).not.toContain(SERVER);
+  expect(read?.text).not.toContain(SERVER);
+  expect(read).toEqual({ text: " and mine", issue: "locked", missing: true });
 });
 
-it("a draft of a row that can still be read shows as before, someone else's line included: locked", async () => {
+it("shows none of someone else's line in a draft of a row that is locked, and says that some typing may be missing", async () => {
   const d = await rows();
   const draft = await draftRow(d, "r1");
   await draft.save(`alpha \n${SERVER}r1 omega`);
   await d.publish([database(), { ...page("r1"), kind: "row", parentId: DB, locked: true } as PageFrame]);
-  expect(await draft.read()).toEqual({ text: `${SERVER}r1 omega`, issue: "forbidden" });
+  expect(await draft.read()).toEqual({ text: "", issue: "forbidden", missing: true });
+});
+
+describe.each([
+  ["the account's own space", false],
+  ["a shared space", true],
+])("a draft of a page in view that cannot be edited now, in %s", (_space, team) => {
+  const theirs = `alpha ${SERVER}r1 omega`;
+  const whole = `alpha \n${SERVER}r1 omega and mine`;
+  const TYPING = { text: " and mine", missing: true };
+  const listed = (d: Rows, id: string, change: object = {}, options?: Parameters<Rows["publish"]>[1]) =>
+    d.publish([database(), page("top"), { ...page(id), parentId: "top", ...change } as PageFrame], options);
+  const locks = (d: Rows) => d.replica.read("SELECT page_id FROM document_edit_holds");
+  /** What the replica keeps of the unsent work, byte for byte. */
+  const kept = (d: Rows) =>
+    Promise.all(
+      ["document_drafts", "document_draft_edits", "document_updates", "sync_detached_updates"].map((table) =>
+        d.replica.read(`SELECT * FROM ${table} WHERE page_id = 'r1'`),
+      ),
+    );
+  /** Enter in the middle of someone else's line, which copies its end into the draft's row, then typing at that end. */
+  async function entered() {
+    const { d, draft } = await own("r1", team);
+    expect(await draft.text()).toBe(theirs);
+    await draft.save(`alpha \n${SERVER}r1 omega`, whole);
+    return { d, draft };
+  }
+
+  it("locked: shows the typing alone, refused or not, stores nothing, and says the same after a relaunch", async () => {
+    const { d, draft } = await entered();
+    await listed(d, "r1", { locked: true });
+    // A lock on the page ends nobody's access: nothing is held, and the rule of the reader is all there is.
+    expect(await locks(d)).toEqual([]);
+    const before = await kept(d);
+    expect(await draft.read()).toEqual({ ...TYPING, issue: "forbidden" });
+    expect(await kept(d)).toEqual(before);
+    await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'locked' WHERE page_id = 'r1'"));
+    expect(await draft.read()).toEqual({ ...TYPING, issue: "locked" });
+    await d.replica.close();
+    const replica = await d.manager.open(identity);
+    cleanup.push(() => replica.close().catch(() => undefined));
+    const again = new DocumentDrafts(replica, () => true, d.newId);
+    expect(await again.read("r1")).toEqual({ ...TYPING, issue: "locked" });
+  });
+
+  it("locked: sends nothing; unlocked, shows it whole and sends it once", async () => {
+    const { d, draft } = await entered();
+    await listed(d, "r1", { locked: true });
+    await d.flush();
+    expect(d.requests).toEqual([]);
+    expect(await draft.read()).toEqual({ ...TYPING, issue: "forbidden" });
+    await listed(d, "r1");
+    expect(await draft.read()).toMatchObject({ text: whole, issue: undefined });
+    await d.flush();
+    await d.flush();
+    expect(d.server.text("r1").split(" and mine")).toHaveLength(2);
+    expect(d.server.text("r1").split(`${SERVER}r1`)).toHaveLength(2);
+  });
+
+  it("the server was restored: shows the typing alone", async () => {
+    const { d, draft } = await entered();
+    await listed(d, "r1", {}, { generation: RESTORED });
+    expect(await draft.read()).toEqual({ ...TYPING, issue: "generation" });
+  });
+
+  it("locked, with saves that recorded nothing (build 11): shows no copy, and says that typing may be missing", async () => {
+    const { d, draft } = await entered();
+    await d.replica.write((tx) => tx.run({ table: "document_draft_edits", key: "r1" }, "DELETE FROM document_draft_edits WHERE page_id = 'r1'"));
+    await listed(d, "r1", { locked: true });
+    const read = await draft.read();
+    expect(JSON.stringify(read)).not.toMatch(new RegExp(`${SERVER}|alpha|omega`));
+    expect(read).toMatchObject({ issue: "forbidden", missing: true });
+  });
+
+  it("locked: shows a note that holds nobody else's text as it was left, its last keystrokes included", async () => {
+    const { d, draft } = await own("own", team);
+    await draft.save("Call Anna at 5", "Call Anton", "Call Anton tomorrow");
+    await listed(d, "own", { locked: true });
+    expect(await draft.read()).toEqual({ text: "Call Anton tomorrow", issue: "forbidden" });
+  });
+
+  it("locked: shows what was typed since the last send, whose text the page itself shows", async () => {
+    const { d, draft } = await own("own", team);
+    await draft.save("Call Anna at 5");
+    await d.flush();
+    expect(d.server.text("own")).toContain("Call Anna at 5");
+    await draft.save("Call Anna at 5\nBring the contract");
+    await listed(d, "own", { locked: true });
+    expect(await draft.read()).toEqual({ text: "Bring the contract", issue: "forbidden" });
+  });
+
+  it("locked: Discard deletes the draft from the app's files", async () => {
+    const { d, draft } = await own("r1", team);
+    await draft.save(`alpha \n${SERVER}r1 omega kvwunsent`);
+    await listed(d, "r1", { locked: true });
+    expect(await draft.text()).toBe(" kvwunsent");
+    await d.drafts.discard("r1");
+    expect(await draft.read()).toBeUndefined();
+    expect(await scanFiles(d.replica, d.root, ["kvwunsent"])).toEqual([]);
+  });
+
+  it("refused as locked before the catalog says so, on a page that got formatted text: shows the typing alone", async () => {
+    const { d, draft } = await entered();
+    d.server.web("r1", below(d.server.snapshot("r1").update, "Their heading", "heading"));
+    await d.download(d.server.snapshot("r1").update, "r1");
+    d.server.access.set("r1", "locked");
+    await d.flush();
+    expect(await draft.read()).toEqual({ ...TYPING, issue: "locked" });
+  });
+});
+
+it("shows none of someone else's line in a draft of the account's own page while access is checked again", async () => {
+  const { d, draft } = await own("r1");
+  await draft.save(`alpha \n${SERVER}r1 omega`, `alpha \n${SERVER}r1 omega and mine`);
+  await d.replica.write((tx) => markReset(tx, "grants_changed"));
+  expect(await draft.read()).toEqual({ text: " and mine", issue: "forbidden", missing: true });
+});
+
+it("a locked page of a shared space: its draft is offered only until editing is taken away, and a later catalog alone brings nothing back", async () => {
+  const { d, draft } = await own("r1", true);
+  await draft.save(`alpha \n${SERVER}r1 omega and mine`);
+  const listed = (change: object) => d.publish([database(), page("top"), { ...page("r1"), parentId: "top", ...change } as PageFrame]);
+  await listed({ locked: true });
+  expect(await draft.text()).toBe(" and mine");
+  const stored = () => d.replica.read("SELECT operation_id, hex(bytes) AS bytes, acknowledged FROM document_updates WHERE page_id = 'r1' AND origin = 'local'");
+  const before = await stored();
+  expect(before).toHaveLength(1);
+  for (const change of [{ role: "viewer" }, { role: "viewer", locked: true }, { locked: true }, {}]) {
+    await listed(change);
+    expect(await d.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: "r1" }]);
+    expect(await draft.read()).toBeUndefined();
+    await expect(d.drafts.discard("r1")).rejects.toMatchObject({ code: "forbidden" });
+    expect(await stored()).toEqual(before);
+  }
 });
 
 it("Discard deletes the unsent rows from the app's files; rows already sent stay until the database's next batch", async () => {

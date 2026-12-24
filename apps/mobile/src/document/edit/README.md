@@ -1359,11 +1359,15 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   recovery list has editor typing all that time, and a draft as before: while the trash holds it, once it was refused,
   or after a restore, and not while its row merely cannot be read for now.
 
-  A page the catalog lists, or a row its projection lists, is in view whatever else is true of it, and the principle
-  does not cover it. When its body cannot be read at the moment (the server was restored, commands were reset, access to
-  a locked page is refused), a refused draft of it still shows the copied part of another person's line. It also shows
-  in pieces, one for each save, and can lack a letter typed over the same letter, and the message does not say so. All
-  three are as on `main` ([Not yet supported](#not-yet-supported)).
+  **In view, but not to edit now.** A page the catalog lists, or a row its projection lists, is in view whatever else is
+  true of it. While the account cannot edit it (it is locked, the server was restored, access is being checked again on a
+  page of the account's own), its draft, refused or not, is offered by the same two rules, in a shared space and in the
+  account's own: never the rows' bytes, and a plain-text buffer only as the typing recorded in it. The first rule is
+  narrower there: the unsent rows must be readable on their own, without the draft's acknowledged rows, whose text the
+  page itself shows. The same goes for a refused draft on a page that got formatted text, also when the refusal (a lock,
+  say) comes before the catalog that explains it. Only reading changes: the rows, the buffer and every lock stay as they
+  are, and a page that can be edited again shows its draft whole and sends it once. The buffer still shows whole on a
+  page of the account's own while access is checked again, as that check cannot end access to it.
 
   **A draft out of view** shows as the person left it only when its unsent rows are known to hold nobody else's text;
   otherwise it shows what was typed into it, as an end of access would keep it (`endedAccessText`). Its rows' bytes can
@@ -3765,12 +3769,6 @@ Four rules hold for all steps:
   draft is still unsent on top of it, then held, would show that person's text. Only an editing session writes such
   rows, so no installed build has one. It needs the mark kept until the draft retires, in the sender's
   acknowledgement. Pinned in `hidden-draft.test.ts`, "FAULT: shows only the typing of a draft on a sent row ...".
-- **A refused draft of a page in view whose body cannot be read, to fix before the Document editor is switched on.** The
-  principle for a page out of view does not reach a page the catalog still lists. When its body cannot be read at the
-  moment (the server was restored, commands were reset, access to a locked page is refused), the reader shows the unsent
-  rows' whole text (`recoverText`), with the copy of the end of another person's line that Enter in the middle of it
-  made, and without saying that a letter typed over the same letter can be missing. `main` shows the same. Pinned in
-  `hidden-draft.test.ts`, "FAULT: shows none of someone else's line in a refused draft of a page that is locked".
 - **A held row with nothing unsent but text the server lost, to settle before the Document editor is switched on.** Its
   rows hold nothing the person typed, so nothing lists the row and nothing says that this iPad has the only copy of
   that text. It is given back when the row is restored, and goes when a fact ends the hold. Listing it needs a decision

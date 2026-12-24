@@ -1,5 +1,5 @@
 import {
-  documentDeadlineGuard, documentEditHolds, documentEditsHeld, draftedDocumentScope, holdOvertakenDocument, personalWorkspaceCheck,
+  confirmsPersonalDocument, documentDeadlineGuard, documentEditHolds, documentEditsHeld, draftedDocumentScope, holdOvertakenDocument, personalWorkspaceCheck,
   recordPersonalDocumentOrigin, supportsDocumentHolds, type DraftedDocument,
 } from "../policy/document-access";
 import { ConnectionError } from "../connection/errors";
@@ -10,7 +10,7 @@ import { appendDocumentUpdate, oweLogScrub, type ReadTransaction, type Replica, 
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import { readCatalogState } from "../sync/catalog";
 import { recoveryLocked } from "../sync/outbox";
-import type { CommandContext } from "../sync/types";
+import type { CatalogState, CommandContext } from "../sync/types";
 import { draftParagraphs, draftText, editDraft } from "./draftText";
 import { discardDocumentEdits, DocumentJournal, readHeadBlock, readPendingRows, setHeadBlock, type Block } from "./edit/journal";
 import {
@@ -240,9 +240,10 @@ const partial = (doc: Doc, draft: Draft, { version, stored }: { version?: string
   incomplete(doc) || (version === undefined && (stored || !!draft.body_removed));
 
 function* recoverText(tx: ReadTransaction, id: string, createId: string) {
-  // Use locally written bytes only when the catalog no longer grants access. Rows an earlier build set aside when access
-  // ended give only their typed text (`draftTexts`), never their bytes: they can carry other people's text. The
-  // plain-text buffer is the draft's `recovery_text`.
+  // The unsent rows' own bytes, which can carry copies of other people's text: only for a page the account can edit now,
+  // whose formatted body the draft cannot show, and never for a refused draft (`inspect`). Rows an earlier build set
+  // aside when access ended give only their typed text (`draftTexts`), never their bytes. The plain-text buffer is the
+  // draft's `recovery_text`.
   const updates = yield* tx.all<{ bytes: Uint8Array }>(
     `SELECT bytes FROM (
        SELECT sequence, bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0
@@ -301,6 +302,23 @@ function* hiddenEdits(tx: ReadTransaction, id: string): Task<DraftRead | undefin
   return typing && { text: typing.text, issue: "forbidden", ...(typing.server && { server: true as const }) };
 }
 
+/** Whether the draft has unsent rows or text set aside, besides its plain-text buffer. */
+function* hasUnsentText(tx: ReadTransaction, id: string, createId: string): Task<boolean> {
+  return (yield* tx.all(
+    `SELECT 1 WHERE EXISTS (SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0)
+       OR EXISTS (SELECT 1 FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ?)`, [id, id, createId],
+  )).length > 0;
+}
+
+/**
+ * Whether a grant check is all that keeps the account from editing a page of its own: the catalog awaits one, which
+ * cannot end access to the account's own workspace (`accessUnknown`), and still lists the page there as one to edit.
+ */
+function* recheckingOwnPage(tx: ReadTransaction, id: string, draft: Draft, catalog: CatalogState): Task<boolean> {
+  return !!catalog.reset && draft.generation === catalog.watermark.incarnation &&
+    (yield* confirmed(tx, id, draft.database_id)) === true && (yield* confirmsPersonalDocument(tx, id));
+}
+
 function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {
   return (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [id])).length > 0;
 }
@@ -327,11 +345,15 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
       const kept = yield* endedDraftText(tx, id);
       return kept?.trim() ? ({ text: kept, issue: "gone", recovered: true } satisfies DraftRead) : undefined;
     }
-    const text = yield* recoverText(tx, id, draft.create_id);
-    if (text === undefined && draft.recovery_text === null) return;
-    const own = hidden || edits ? yield* hiddenDraftText(tx, id) : undefined;
+    if (draft.recovery_text === null && !(yield* hasUnsentText(tx, id, draft.create_id))) return;
+    // The rows can carry copies of other people's text, and the buffer holds the whole page. A page in view that cannot
+    // be edited now (locked, or of another restore generation) is offered as one out of view: as the person left it only
+    // when nobody else's text can be in it, otherwise what the saves recorded. The buffer still shows whole on a page of
+    // the account's own while access is checked again.
+    const whole = !hidden && !edits && buffer !== null && (yield* recheckingOwnPage(tx, id, draft, catalog));
+    const own = whole ? undefined : yield* hiddenDraftText(tx, id, !hidden);
     return {
-      text: own?.text ?? buffer ?? text ?? "",
+      text: own?.text ?? buffer ?? "",
       issue: draft.generation !== catalog.watermark.incarnation ? "generation" : refusal ?? "forbidden",
       ...lacking(own?.missing ?? buffer !== draft.recovery_text),
       ...(edits?.server && { server: true as const }),
@@ -354,7 +376,10 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
     const issue = refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined);
     // Never in a field that can be edited: a save would take the text left out for deleted. The app has none open for
     // such a page, whose draft the recovery list has only for a reason that ends editing.
-    const own = issue && issue !== "upgrade" && issue !== "clock" && hidden ? yield* hiddenDraftText(tx, id) : undefined;
+    // The same for a refused draft whose page has formatted text: its rows alone would show, and the refusal (a lock, say)
+    // can come before the catalog that explains it.
+    const isolated = hidden || (!!refusal && !paragraphs && buffer === null);
+    const own = issue && issue !== "upgrade" && issue !== "clock" && isolated ? yield* hiddenDraftText(tx, id, !hidden) : undefined;
     return {
       text: own?.text ?? buffer ?? (paragraphs ? draftText(paragraphs) : (yield* recoverText(tx, id, draft.create_id)) ?? ""),
       base: paragraphs && encodeStateAsUpdate(doc),
