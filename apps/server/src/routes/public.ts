@@ -345,9 +345,12 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           url: `/api/public/${link.token}/pages/${p.id}/file`,
         }
       : undefined;
+    // Of a row, its place among the others and when it changed are not published: the latter is a column's business.
+    const quiet = p.kind === "row" && !link.wholeDatabases;
     return {
       ...toSummary(p),
-      updatedAt: p.updatedAt.toISOString(),
+      ...(quiet && { position: 0 }),
+      updatedAt: quiet ? "" : p.updatedAt.toISOString(),
       description: p.description,
       fullWidth: p.fullWidth,
       propertiesView: p.propertiesView,
@@ -370,7 +373,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const link = resolve(req, reply);
     const root = getPageMeta(db, link.pageId)!;
     const subpages = link.includeSubpages ? treePages(listDescendants(db, root.id)).map(toSummary) : [];
-    return { root: { ...toSummary(root), parentId: null }, pages: subpages };
+    return { root: { ...toSummary(root), parentId: null, position: 0 }, pages: subpages };
   });
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId", async (req, reply) => {

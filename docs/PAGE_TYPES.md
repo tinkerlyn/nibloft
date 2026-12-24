@@ -297,7 +297,13 @@ and column. Otherwise:
   the pages under it, its files and its surface.
 - A column of a row is published when one of the views showing that row shows it. Columns a view uses to group its rows, or
   to place them on a calendar or timeline, count as shown. A file kept only in an unpublished column gives `404 not_found`.
+- Linked views count while their block is in the page. On a row's page, they show published rows and columns only.
 - Views come without their filters and sorts. `rowIds` gives each view's rows in order.
+- A filter whose column or option was deleted, or whose column has a type its condition doesn't fit, lets no row through.
+- Select options come only when a sent cell has them, or a board shows a column for each. `groupOrder` and
+  `collapsedGroups` name only the groups sent. The error of a formula comes without its text.
+- `position` is counted among what is sent, and is 0 for a row's page. `updatedAt` is empty for a row's page, and
+  `createdAt` and `updatedAt` for rows: columns tell these.
 - Filters see what the person who made the link sees, and "me" is that person. Dates such as "today" follow the server's
   time zone.
 - Relations, rollups and formulas count published rows only. A computed column that is published gives its result even when

@@ -4,8 +4,15 @@ import {
   boardGroupProp,
   calendarDateProp,
   canGroupBy,
+  cellHasValue,
+  FILTER_OPERATORS_BY_KIND,
+  filterKind,
+  groupRows,
+  hasOptions,
+  isActiveFilter,
   localDay,
   orderedColumns,
+  PAGE_TYPE_FILTER_ID,
   type CellValue,
   type DatabaseData,
   type DatabaseProperty,
@@ -13,6 +20,8 @@ import {
   type DatabaseViewInfo,
   type PublicLinkDatabase,
   type ViewConfig,
+  type ViewContext,
+  type ViewFilter,
   type ViewOwner,
 } from "@nibloft/shared";
 import type { ProseMirrorNode } from "./collab.js";
@@ -31,7 +40,7 @@ import {
   type CanRead,
   type ProjectRow,
 } from "./databases.js";
-import { listDescendants, type PageMeta } from "./pages.js";
+import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, isTrashed, type ChainEntry } from "./permissions.js";
 
 /**
@@ -59,10 +68,12 @@ function pathBelow(db: DbLike, link: Reach, pageId: string): ChainEntry[] | null
   return ok ? below : null;
 }
 
-function embeds(db: DbLike, pageId: string, databaseId: string): boolean {
+/** Whether the page's content has a block of the database; with `blockId`, that very linked view. */
+function embeds(db: DbLike, pageId: string, databaseId: string, blockId?: string): boolean {
   const p = db.select({ content: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
   const walk = (n: ProseMirrorNode | null | undefined): boolean =>
-    !!n && ((n.type === "databaseBlock" && n.attrs?.pageId === databaseId) || (n.content ?? []).some(walk));
+    !!n &&
+    ((n.type === "databaseBlock" && n.attrs?.pageId === databaseId && (blockId === undefined || n.attrs.linkId === blockId)) || (n.content ?? []).some(walk));
   return walk(p?.content as ProseMirrorNode | null);
 }
 
@@ -82,6 +93,25 @@ export function shownColumns(view: DatabaseViewInfo, properties: DatabasePropert
     type === "board" ? [boardGroupProp({ properties }, view)?.id, grouped(config.subGroupBy)] : type === "calendar" ? [] : [grouped(config.groupBy)];
   for (const id of [placed, ...groups]) if (id) shown.add(id);
   return shown;
+}
+
+/**
+ * Rows of a view, in its order. The app ignores a filter whose column is gone, or has a type its condition doesn't fit
+ * any more, and "is not" an option that was deleted is true of every row. Here that would publish the rows the filter
+ * was there to leave out: it lets no row through.
+ */
+function rowsShown(ctx: ViewContext, config: ViewConfig): DatabaseRow[] {
+  const works = (f: ViewFilter) => {
+    if (f.propertyId === PAGE_TYPE_FILTER_ID) return true;
+    const prop = ctx.properties.find((p) => p.id === f.propertyId);
+    if (!prop || !FILTER_OPERATORS_BY_KIND[filterKind(prop, ctx)].includes(f.operator)) return false;
+    return !hasOptions(prop.type) || !f.value || !!prop.config.options?.some((o) => o.id === f.value);
+  };
+  if (config.simpleFilters?.some((f) => !works(f))) return [];
+  const filters = config.filters?.filter(works) ?? [];
+  // With "or", the other filters still say what the view shows.
+  if (filters.length < (config.filters?.length ?? 0) && !(config.filterMode === "or" && filters.some((f) => isActiveFilter(f, ctx)))) return [];
+  return applyView(ctx, { ...config, filters });
 }
 
 interface EvaluatedView {
@@ -136,7 +166,7 @@ function evaluateViews(db: Db, link: PublicLink, databaseId: string, reachable: 
       const { filters, simpleFilters } = view.config;
       // "Me" is nobody once the author's account is gone: a view that asks for them shows nothing.
       const lost = !author && [...(filters ?? []), ...(simpleFilters ?? [])].some((f) => f.value === "me");
-      const shown = lost ? [] : applyView({ properties, rows, people, related, rollupTargets, me: author }, view.config);
+      const shown = lost ? [] : rowsShown({ properties, rows, people, related, rollupTargets, me: author }, view.config);
       views.set(view.id, { view, rowIds: shown.map((r) => r.id), columns: shownColumns(view, properties) });
     }
   }
@@ -161,10 +191,31 @@ function rowsOf(views: EvaluatedView[]): Published {
   return rows;
 }
 
-/** A column's settings without what they would tell of the others: a formula names the columns it reads. */
-function publicProperty(p: DatabaseProperty): DatabaseProperty {
+/**
+ * A column's settings without what they would tell of the others: a formula names the columns it reads. With `named`
+ * (the values of its cells), without the options that no published row has.
+ */
+function publicProperty(p: DatabaseProperty, named?: ReadonlySet<unknown>): DatabaseProperty {
   const { button: _button, expression: _expression, ...config } = p.config;
+  if (named && config.options) config.options = config.options.filter((o) => named.has(o.id));
   return { ...p, config };
+}
+
+/** The values in a column's cells, one by one: options, people, and what a rollup lists. */
+function valuesIn(rows: { values: DatabaseRow["values"] }[], id: string): Set<unknown> {
+  return new Set(
+    rows.flatMap(({ values }) => {
+      const value = values[id];
+      return (value && typeof value === "object" && "values" in value && "kind" in value ? value.values : [value]).flat();
+    }),
+  );
+}
+
+/** A cell as visitors get it: the error of a formula, or of those a rollup lists, names columns too. */
+function publicCell(value: CellValue): CellValue {
+  if (!value || typeof value !== "object" || !("kind" in value)) return value;
+  if (value.kind === "error") return { kind: "error", value: "" };
+  return value.kind === "list" && "values" in value ? { ...value, values: value.values.map(publicCell) } : value;
 }
 
 /** What a link publishes, worked out as it is asked for and kept for the time of one request. */
@@ -190,22 +241,29 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
   };
   const ownViews = (databaseId: string) => pick(databaseId, chosenViews(link, databaseId, listViews(db, databaseId)));
 
-  const published = new Map<string, Published>();
+  const publishing = new Map<string, EvaluatedView[]>();
   /**
-   * The published rows of a database: those of its own published views, and of its views placed on published pages.
+   * The views that publish rows of a database: its own published views, and its views placed on published pages, while
+   * their block is there (asking for the views of any block makes them).
    * Views placed on a row's page publish nothing more: whether that row is published may depend on this very answer.
    */
-  const rowsIn = (databaseId: string): Published => {
-    let rows = published.get(databaseId);
-    if (!rows) {
+  const publishingViews = (databaseId: string): EvaluatedView[] => {
+    let views = publishing.get(databaseId);
+    if (!views) {
       const placed = db
-        .select({ id: databaseViews.id, pageId: databaseViews.ownerPageId })
+        .select({ id: databaseViews.id, pageId: databaseViews.ownerPageId, blockId: databaseViews.ownerBlockId })
         .from(databaseViews)
         .where(and(eq(databaseViews.databaseId, databaseId), isNotNull(databaseViews.ownerPageId), isNull(databaseViews.orphanedAt)))
         .all()
-        .filter((v) => pathOf(v.pageId!)?.every((c) => c.kind !== "row"));
-      published.set(databaseId, (rows = rowsOf([...ownViews(databaseId), ...pick(databaseId, placed)])));
+        .filter((v) => pathOf(v.pageId!)?.every((c) => c.kind !== "row") && embeds(db, v.pageId!, databaseId, v.blockId!));
+      publishing.set(databaseId, (views = [...ownViews(databaseId), ...pick(databaseId, placed)]));
     }
+    return views;
+  };
+  const published = new Map<string, Published>();
+  const rowsIn = (databaseId: string): Published => {
+    let rows = published.get(databaseId);
+    if (!rows) published.set(databaseId, (rows = rowsOf(publishingViews(databaseId))));
     return rows;
   };
 
@@ -216,9 +274,12 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
     return link.wholeDatabases || path.every((c) => c.kind !== "row" || !c.parentId || rowsIn(c.parentId).has(c.id));
   };
 
-  /** Columns published of a row, or null for all of them (whole databases, and a row shared by its own link). */
-  const columnsOf = (databaseId: string, rowId: string): ReadonlySet<string> | null =>
-    link.wholeDatabases || rowId === link.pageId ? null : (rowsIn(databaseId).get(rowId) ?? new Set());
+  /** Columns published of a row, or null for all of them (whole databases, and a row shared by its own link that shows them). */
+  const columnsOf = (databaseId: string, rowId: string): ReadonlySet<string> | null => {
+    if (link.wholeDatabases) return null;
+    if (rowId === link.pageId) return getPageMeta(db, rowId)?.propertiesView === "hidden" ? new Set() : null;
+    return rowsIn(databaseId).get(rowId) ?? new Set();
+  };
 
   // Relations, rollups and formulas count published rows only.
   const canRead: CanRead = Object.assign((id: string) => inScope(id), {
@@ -236,34 +297,48 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
     for (const row of rows) visit(row.values);
     return kept;
   };
-  const targetsIn = (properties: DatabaseProperty[], targets: DatabaseData["rollupTargets"]) =>
-    Object.fromEntries(properties.filter((p) => p.id in targets).map((p) => [p.id, targets[p.id] ? { ...publicProperty(targets[p.id]!), name: "" } : null]));
-  const only = (values: DatabaseRow["values"], columns: (id: string) => boolean) => Object.fromEntries(Object.entries(values).filter(([id]) => columns(id)));
+  type Cells = { values: DatabaseRow["values"] }[];
+  const named = (rows: Cells, id: string) => (link.wholeDatabases ? undefined : valuesIn(rows, id));
+  /** Columns as visitors get them: their place says nothing of those left out. */
+  const columnsIn = (properties: DatabaseProperty[], rows: Cells) => properties.map((p, position) => ({ ...publicProperty(p, named(rows, p.id)), position }));
+  const targetsIn = (properties: DatabaseProperty[], targets: DatabaseData["rollupTargets"], rows: Cells) =>
+    Object.fromEntries(
+      properties
+        .filter((p) => p.id in targets)
+        .map((p) => [p.id, targets[p.id] ? { ...publicProperty(targets[p.id]!, named(rows, p.id)), name: "", position: 0 } : null]),
+    );
+  const only = (values: DatabaseRow["values"], columns: (id: string) => boolean) =>
+    Object.fromEntries(Object.entries(values).flatMap(([id, value]) => (columns(id) ? [[id, publicCell(value)]] : [])));
 
-  /** The cells of a row's page. */
-  const rowCells = (databaseId: string, page: Parameters<typeof toRow>[0]) => {
+  /** The cells of a row's page: only those with a value when the page shows no others. */
+  const rowCells = (databaseId: string, page: Parameters<typeof toRow>[0] & Pick<PageMeta, "propertiesView">) => {
     const all = listProperties(db, databaseId);
     const columns = columnsOf(databaseId, page.id);
-    const properties = columns ? all.filter((p) => columns.has(p.id)) : all;
     const row = toRow(page, all);
     const { related, rollupTargets } = enrichRows(db, all, [row], canRead, projectRow);
-    const values = only(row.values, (id) => !columns || columns.has(id));
+    const properties = all.filter(
+      (p) => (!columns || columns.has(p.id)) && (page.propertiesView !== "filled" || p.type === "title" || cellHasValue(p, row.values[p.id])),
+    );
+    const shown = new Set(properties.map((p) => p.id));
+    const cells = [{ values: only(row.values, (id) => shown.has(id)) }];
     return {
-      properties: properties.map(publicProperty),
-      values,
-      related: relatedIn([{ values }], related),
-      rollupTargets: targetsIn(properties, rollupTargets),
+      properties: columnsIn(properties, cells),
+      values: cells[0]!.values,
+      related: relatedIn(cells, related),
+      rollupTargets: targetsIn(properties, rollupTargets, cells),
     };
   };
 
   /** A database as visitors get it, with its own published views or (`owner`) those of a block on a published page. */
   const database = (meta: PageMeta, owner?: ViewOwner | null): DatabaseData => {
     const all = listProperties(db, meta.id);
-    const placed = owner && inScope(owner.pageId) ? listViews(db, meta.id, owner) : [];
+    const placed = owner && inScope(owner.pageId) && embeds(db, owner.pageId, meta.id, owner.blockId) ? listViews(db, meta.id, owner) : [];
     const views = placed.length ? pick(meta.id, placed) : ownViews(meta.id);
     const inViews = rowsOf(views);
     const sent = link.wholeDatabases ? new Set(all.map((p) => p.id)) : new Set(all.filter((p) => p.type === "title").map((p) => p.id));
-    if (!link.wholeDatabases) for (const view of views) for (const id of view.columns) sent.add(id);
+    // A view placed on a row's page may show columns that no published view does.
+    const publishedColumns = new Set(publishingViews(meta.id).flatMap((view) => [...view.columns]));
+    if (!link.wholeDatabases) for (const view of views) for (const id of view.columns) if (publishedColumns.has(id)) sent.add(id);
     const properties = all.filter((p) => sent.has(p.id));
 
     const allowed = link.wholeDatabases ? null : rowsIn(meta.id);
@@ -272,26 +347,40 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
       .map((r) => toRow(r, all));
     if (views.some(({ view }) => view.type === "gallery")) addImagePreviews(db, rows);
     const { related, rollupTargets } = enrichRows(db, all, rows, canRead, projectRow);
-    const kept = new Set(rows.map((r) => r.id));
     for (const row of rows) {
       row.createdBy = null;
-      if (!allowed) continue;
+      if (!allowed) {
+        row.values = only(row.values, () => true);
+        continue;
+      }
       // When a row was made and changed are columns too: told only by those.
       row.createdAt = row.updatedAt = "";
       row.values = only(row.values, (id) => inViews.get(row.id)!.has(id) && allowed.get(row.id)!.has(id));
     }
+    const columns = columnsIn(properties, rows);
+    // A board has a column for each option, those without a row too.
+    for (const { view } of views) {
+      const group = view.type === "board" ? boardGroupProp({ properties: all }, view) : undefined;
+      const column = columns.find((p) => p.id === group?.id);
+      if (column) column.config = publicProperty(group!).config;
+    }
+    const ctx: ViewContext = { properties: columns, rows, people: {}, related, rollupTargets };
+    const byId = new Map(rows.map((r) => [r.id, r]));
     return {
       id: meta.id,
       title: meta.title,
       icon: meta.icon,
       role: "viewer",
       locked: meta.locked,
-      properties: properties.map(publicProperty),
-      views: views.map(({ view, rowIds }) => ({ ...view, config: publicConfig(view, all, sent), rowIds: rowIds.filter((id) => kept.has(id)) })),
+      properties: columns,
+      views: views.map(({ view, rowIds }, position) => {
+        const shown = rowIds.flatMap((id) => byId.get(id) ?? []);
+        return { ...view, position, config: publicConfig(view, all, { ...ctx, rows: shown }), rowIds: shown.map((r) => r.id) };
+      }),
       rows,
       people: {},
       related: relatedIn(rows, related),
-      rollupTargets: targetsIn(properties, rollupTargets),
+      rollupTargets: targetsIn(properties, rollupTargets, rows),
       templates: [],
       defaultTemplateId: null,
     };
@@ -303,13 +392,26 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
   return { inScope, columnsOf, showsColumn, rowCells, database };
 }
 
-/** A view's settings for visitors. Its filters and sorts are already applied (`rowIds`), and may name hidden columns. */
-function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], sent: ReadonlySet<string>): ViewConfig {
+/**
+ * A view's settings for visitors, `ctx` holding what they get of it. Its filters and sorts are already applied
+ * (`rowIds`), and may name hidden columns.
+ */
+function publicConfig(view: DatabaseViewInfo, all: DatabaseProperty[], ctx: ViewContext): ViewConfig {
+  const sent = new Set(ctx.properties.map((p) => p.id));
   const { filters: _filters, simpleFilters: _simple, filterMode: _mode, sorts: _sorts, columns, calculations, ...config } = view.config;
   // Chosen among all the columns, not only those sent, for the view to look as it does in the app.
   if (view.type === "board") config.groupBy = boardGroupProp({ properties: all }, view)?.id ?? null;
   if (view.type === "calendar" || view.type === "timeline") config.dateProperty = calendarDateProp(all, config.dateProperty)?.id ?? null;
   for (const key of ["groupBy", "subGroupBy", "dateProperty"] as const) if (config[key] && !sent.has(config[key])) config[key] = null;
+  // Groups are named by their values: only those visitors see, not those of rows left out or of a column grouped by before.
+  for (const [by, order, folded] of [
+    ["groupBy", "groupOrder", "collapsedGroups"],
+    ["subGroupBy", "subGroupOrder", "collapsedSubGroups"],
+  ] as const) {
+    const prop = ctx.properties.find((p) => p.id === config[by]);
+    const keys = new Set(prop && groupRows(prop, ctx.rows, ctx).map((g) => g.key));
+    for (const key of [order, folded]) if (config[key]) config[key] = config[key].filter((k) => keys.has(k));
+  }
   return {
     ...config,
     ...(columns && { columns: columns.filter((c) => sent.has(c.propertyId)) }),
