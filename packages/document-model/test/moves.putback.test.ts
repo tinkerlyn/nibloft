@@ -1337,6 +1337,15 @@ describe("the join and the line put back are stored as one row: the page was dow
 });
 
 describe("the browser writes where the iPad deleted, while a line is put back", () => {
+  test("into the joined line, and deletes the line above, which has 130,000 letters: the joined line is there whole", () => {
+    const scene = page("a".repeat(130_000), "Beta line", "Gamma line", "Omega");
+    joinUp(scene.device, 1);
+    joinInWeb(scene.web, 2, "Gamma line");
+    cut(scene.web, 0);
+    send(scene.web, scene.server);
+    expect(finish(scene)).toEqual(["Beta lineGamma line", "Omega"]);
+  });
+
   test("into the text of a line the iPad had typed and undone: that text stays, and the repair does the rest", () => {
     // The undo step took back typing in an empty line, which the server has, and a word deleted in another line.
     for (const later of [false, true]) {

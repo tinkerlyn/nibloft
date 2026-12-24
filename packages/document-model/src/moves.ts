@@ -3080,11 +3080,11 @@ function paragraphOf(item: Y.Item): Y.Item | null {
 }
 
 /** The units a node holds, deleted ones too, in the order `cloneVisible` lists them. */
-function unitsUnder(node: Y.Item): Y.ID[] {
-  const units: Y.ID[] = [];
+function unitsUnder(node: Y.Item, units: Y.ID[] = []): Y.ID[] {
   for (let item = childrenOf(node); item; item = item.right) {
     if (!item.countable) continue;
-    units.push(...unitsUnder(item));
+    // Into one list: a long line has more units than one call takes arguments.
+    unitsUnder(item, units);
     for (let offset = 0; offset < item.length; offset++) units.push(Y.createID(item.id.client, item.id.clock + offset));
   }
   return units;
