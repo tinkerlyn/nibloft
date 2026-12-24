@@ -66,6 +66,8 @@ export default function setup(project: { provide(key: string, value: unknown): v
     execFileSync(process.execPath, [join(web, "node_modules/vite/bin/vite.js"), "build", "--outDir", out, "--emptyOutDir", "--logLevel", "error"], {
       cwd: web,
       stdio: ["ignore", "ignore", "inherit"],
+      // The build has no limit of its own; a run that hangs here would say nothing.
+      timeout: 600_000,
     });
     if (!existsSync(join(out, "index.html"))) throw new Error(`The web build left no index.html in ${out}`);
   } catch (error) {

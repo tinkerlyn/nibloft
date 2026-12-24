@@ -330,12 +330,35 @@ export function* setHeadBlock(tx: WriteTransaction, pageId: string, generation: 
  */
 export type JournalAdmit = (tx: ReadTransaction) => Task<boolean>;
 
-type Waiter = { entry: JournalEntry & { operationId: string }; admit?: JournalAdmit; resolve: () => void; reject: (error: unknown) => void };
+/**
+ * Writes a read's server state (its remote rows and head) in the write of its group (`queueRead`), and says what of the
+ * group follows it: `true`, the rows after it; `false`, nothing more (the read left itself out, and the group's rows go
+ * with it). Either way the group commits with the write, admitted.
+ */
+export type JournalRead = (tx: WriteTransaction) => Task<boolean>;
+
+/**
+ * One call's rows. `read`, when there is one, writes server state the editing session applied before it is stored (its
+ * remote rows and head), ahead of `entries`, the rows that follow from it: all of them commit in one write or none.
+ */
+type Waiter = {
+  pageId: string;
+  read?: JournalRead;
+  /** A repair a stored body or a build called for: the server state it was made against is stored, and no later read makes it again. */
+  repair?: boolean;
+  entries: (JournalEntry & { operationId: string })[];
+  admit?: JournalAdmit;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+};
 
 /**
  * Queues the session's local updates. Each call issues its write in the same turn, so rows commit in call order.
  * Calls made while a write is in flight join the next write. A failed write rejects its entries and every entry
  * queued behind it, because later updates can depend on the lost ones; the session then rebuilds from the replica.
+ * With a read's group (`queueRead`) or a repair among them, all of them are written once more first, under the same IDs
+ * and in the same order: the typing behind it is not lost for a read that could not be stored (the README, "Storing a
+ * read", step 5).
  */
 export class DocumentJournal {
   private queued: Waiter[] = [];
@@ -346,11 +369,28 @@ export class DocumentJournal {
     private options: { newId: () => string; available?: () => boolean; written?: (pageIds: string[]) => void },
   ) {}
 
-  /** Resolves with the row's operation ID once it has committed; `admit` can refuse the row in that write. */
-  queue(entry: JournalEntry, admit?: JournalAdmit): Promise<string> {
+  /**
+   * Resolves with the row's operation ID once it has committed; `admit` can refuse the row in that write. `repair`: the
+   * row is a repair outside a read's group, and a failed write is tried once more for it too.
+   */
+  queue(entry: JournalEntry, admit?: JournalAdmit, repair = false): Promise<string> {
     const operationId = this.options.newId();
     return new Promise<string>((resolve, reject) => {
-      this.queued.push({ entry: { ...entry, operationId }, admit, resolve: () => resolve(operationId), reject });
+      this.queued.push({ pageId: entry.pageId, entries: [{ ...entry, operationId }], admit, repair, resolve: () => resolve(operationId), reject });
+      this.writing ??= this.drain();
+    });
+  }
+
+  /**
+   * A read the editing session applied to its document before storing it (the README, "Storing a read"): `read` writes
+   * its remote rows and head, and `entries`, the repair it called for, follow it as editor rows unless `read` leaves
+   * them out. All commit in one write, in queue order with every other row, or none does; `admit` decides for all of
+   * them. Resolves once committed.
+   */
+  queueRead(pageId: string, read: JournalRead, entries: readonly JournalEntry[], admit: JournalAdmit): Promise<void> {
+    const rows = entries.map((entry) => ({ ...entry, operationId: this.options.newId() }));
+    return new Promise<void>((resolve, reject) => {
+      this.queued.push({ pageId, read, entries: rows, admit, resolve, reject });
       this.writing ??= this.drain();
     });
   }
@@ -362,31 +402,43 @@ export class DocumentJournal {
 
   private async drain() {
     const available = this.options.available ?? (() => true);
+    let again = false;
     while (this.queued.length) {
       const batch = this.queued.splice(0);
       const refused = new Set<Waiter>();
+      const written = new Set<Waiter>();
       try {
         await this.replica.write(function* (tx) {
           refused.clear();
+          written.clear();
           if (!available() || (yield* recoveryLocked(tx))) throw new ConnectionError("cancelled");
           for (const waiter of batch) {
-            if (waiter.admit && !(yield* waiter.admit(tx))) refused.add(waiter);
-            else yield* appendDocumentEdit(tx, waiter.entry);
+            if (waiter.admit && !(yield* waiter.admit(tx))) {
+              refused.add(waiter);
+              continue;
+            }
+            if (waiter.read && !(yield* waiter.read(tx))) continue;
+            for (const entry of waiter.entries) yield* appendDocumentEdit(tx, entry);
+            if (waiter.entries.length) written.add(waiter);
           }
           guardCommit(tx, () => {
             if (!available()) throw new ConnectionError("cancelled");
           });
         });
       } catch (error) {
-        for (const waiter of [...batch, ...this.queued.splice(0)]) waiter.reject(error);
+        const failed = [...batch, ...this.queued.splice(0)];
+        // A `ConnectionError` is the account's: its slot closed, or recovery holds the replica.
+        again = !again && !(error instanceof ConnectionError) && failed.some(({ read, repair }) => read || repair);
+        if (again) this.queued = failed;
+        else for (const waiter of failed) waiter.reject(error);
         continue;
       }
+      again = false;
       for (const waiter of batch) {
         if (refused.has(waiter)) waiter.reject(new ConnectionError("forbidden"));
         else waiter.resolve();
       }
-      const written = batch.filter((waiter) => !refused.has(waiter));
-      if (written.length) this.options.written?.([...new Set(written.map(({ entry }) => entry.pageId))]);
+      if (written.size) this.options.written?.([...new Set([...written].map(({ pageId }) => pageId))]);
     }
     this.writing = undefined;
   }

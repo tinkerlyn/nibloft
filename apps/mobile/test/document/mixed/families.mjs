@@ -95,10 +95,23 @@ export async function atomsJson(w) {
   return swap(fixtureJson("atoms"));
 }
 
+/**
+ * The fixture of blocks the iPad shows as cards, without its block of a newer web version (today's web cannot write
+ * it) and with the embedded database pointing at a page of this server.
+ */
+export async function opaqueJson(w) {
+  const target = await w.page([], undefined, "Birds");
+  const json = fixtureJson("opaque");
+  json.content = json.content
+    .filter((node) => node.type !== "futureBlock")
+    .map((node) => (node.type === "databaseBlock" ? { ...node, attrs: { ...node.attrs, pageId: target } } : node));
+  return json;
+}
+
 /** Content of a newer web version: an unknown inline node, mark, attribute and block (the editor's protected fixture). */
-export async function futureContent() {
+export async function futureContent(options) {
   const w = await mixedWorld();
-  const ipad = await w.device(undefined, { describer: goldenDescriber });
+  const ipad = await w.device(undefined, { describer: goldenDescriber, ...options });
   const pageId = await w.page([], ipad, "Future");
   w.installBody(pageId, bytes(editorFamilies.protected));
   const pane = ipad.open(pageId);

@@ -252,13 +252,15 @@ describe("the paragraph the browser joins text into is gone on the server: the b
   }
 });
 
-// Known and not fixed (the editor README, "What remains"): no settle takes part in it. Joining paragraphs around a hard
-// break, y-tiptap keeps the second one and writes the first one's text into it; so does the iPad, as the web does.
+// Joining paragraphs around a hard break, y-tiptap keeps the second one and writes the first one's text into it; so does
+// the iPad, as the web does. The iPad puts the first paragraph back (the model's moves.putback.test.ts); the web has no
+// move tracker, and two browsers still lose it (the editor README, "What remains").
 describe("a join into the page's first paragraph of one with a hard break, which another editor removes before it reads the join", () => {
   const source = schema.node("paragraph", null, [schema.text("Beta line"), schema.node("hardBreak"), schema.text("second line")]);
 
   for (const joiner of ["another browser", "the iPad"] as const) {
-    test(`joined by ${joiner}: the first paragraph's text, which nobody deleted, goes too`, () => {
+    const ending = joiner === "the iPad" ? "nobody deleted, is put back" : "nobody deleted, goes too";
+    test(`joined by ${joiner}: the first paragraph's text, which ${ending}`, () => {
       const origin = serialized(docOf(p("Alpha"), source, p("Omega")), 1);
       const server = clone(origin, 2);
       const removingDoc = clone(origin, 3);
@@ -280,8 +282,9 @@ describe("a join into the page's first paragraph of one with a hard break, which
       else send(server, joiningDoc);
       send(joiningDoc, server);
       send(server, removingDoc);
-      // Wanted: ["Alpha", "Omega"].
-      expect([server, joiningDoc, removingDoc].map(textOf)).toEqual([["Omega"], ["Omega"], ["Omega"]]);
+      // Wanted for two browsers as well: ["Alpha", "Omega"].
+      const page = joined ? ["Alpha", "Omega"] : ["Omega"];
+      expect([server, joiningDoc, removingDoc].map(textOf)).toEqual([page, page, page]);
       joining?.destroy();
       removing.destroy();
     });

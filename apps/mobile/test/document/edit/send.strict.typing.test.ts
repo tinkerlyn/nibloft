@@ -383,3 +383,31 @@ describe("someone else's word, deleted and brought back here, stays out of the r
     expect((await sent(s)).recovered).toEqual(["and on"]);
   });
 });
+
+describe("typing at the end of a line, deleted together with a word before it and brought back by undo, then typed on", () => {
+  /** The paragraph is gone on the server when the iPad sends. */
+  async function typed(deleted: boolean) {
+    const s = await start([p("Alpha"), p("stone water"), p("Omega")]);
+    ok(s.a.insert(1, 11, " typedone"));
+    if (deleted) {
+      ends(s.d);
+      ok(s.a.remove(1, 6, 14));
+      ok(s.a.undo());
+    }
+    ends(s.d);
+    ok(s.a.insert(1, 20, " typedtwo"));
+    expect(s.a.text()).toEqual(["Alpha", "stone water typedone typedtwo", "Omega"]);
+    remove(s, 1);
+    return sent(s);
+  }
+
+  it("typed alone, it is all recovered", async () => {
+    expect(await typed(false)).toEqual({ recovered: [" typedone typedtwo"], page: ["Alpha", "Omega"], unaccounted: 0 });
+  });
+
+  it.fails("FAULT: brought back by undo, it is recovered as well", async () => {
+    // It ends as " ty", and the send falls back with typing unaccounted for. To fix before the Document editor is
+    // switched on.
+    expect((await typed(true)).recovered).toEqual([" typedone typedtwo"]);
+  });
+});

@@ -42,7 +42,15 @@ export const readCatalog = (replica: Replica) => replica.readSnapshot(readFrames
 
 export async function fixture(
   root: string,
-  options: { accountId?: string; account?: typeof identity; at?: number; files?: ReturnType<typeof nodeFiles>; wire?: Partial<DownloadWire> } = {},
+  options: {
+    accountId?: string;
+    account?: typeof identity;
+    at?: number;
+    files?: ReturnType<typeof nodeFiles>;
+    wire?: Partial<DownloadWire>;
+    /** The IDs of rows a Document body write journals under unsent editor rows, as the app passes them. */
+    newId?: () => string;
+  } = {},
 ) {
   const files = options.files ?? nodeFiles(root);
   const manager = new ReplicaManager(nodeSql, files);
@@ -96,6 +104,7 @@ export async function fixture(
     account: () => signedIn,
     digest: (path) => files.digest(path),
     fingerprint: files.fingerprint,
+    newId: options.newId,
   });
   return {
     replica,

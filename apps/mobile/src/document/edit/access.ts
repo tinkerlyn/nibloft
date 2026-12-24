@@ -225,6 +225,15 @@ function* pendingRows(tx: ReadTransaction, pageId: string) {
   return rows.map((row) => ({ ...row, server: server.has(row.operation_id) }));
 }
 
+/**
+ * Whether unsent rows of the page give back text the server lost, which the sender tries to send once the page can be
+ * read again: rows of server state that insert text, of the catalog's restore generation. One of an earlier generation
+ * is never sent (`reconcileDocumentRows`), and one that only deletes or formats holds no text.
+ */
+export function* givesBackText(tx: ReadTransaction, pageId: string, generation: string | undefined): Task<boolean> {
+  return (yield* pendingRows(tx, pageId)).some((row) => row.server && row.generation === generation && insertsText(row.bytes));
+}
+
 /** A fresh Yjs document whose plain paragraphs hold only `text`: no item of it comes from anyone else. */
 export function recoveryUpdate(text: string): Uint8Array {
   const doc = new Doc();

@@ -23,8 +23,11 @@ import type { DocumentPane, SessionState } from "./session";
 /** What the banner offers: Retry on the session, the sender's Retry, Discard of the unsent rows, Copy of their typing. */
 export type BannerAction = "retry" | "resend" | "discard" | "copy";
 export type Banner = { message: MessageKey; actions: readonly BannerAction[] };
-/** The page head's block, and whether the page has a draft that has not retired (it keeps the drafts' Discard). */
-type HeadBlock = { blocked: Block | null; blockedCatalog: string | null; draft?: boolean };
+/**
+ * The page head's block, whether the page has a draft that has not retired (it keeps the drafts' Discard), and whether
+ * its unsent edits wait because the page is too large to read whole.
+ */
+type HeadBlock = { blocked: Block | null; blockedCatalog: string | null; draft?: boolean; unsentTooLarge?: boolean };
 
 const senderBlock = ["resend", "discard", "copy"] as const;
 
@@ -42,13 +45,17 @@ export function editorBanner(state: SessionState, head: HeadBlock | undefined, l
 }
 
 function stateBanner(state: SessionState, head: HeadBlock | undefined, locked: boolean): Banner | undefined {
+  // No other reason below says that these edits have not left this iPad. A sender's block does, and goes first.
+  const unsent: Banner | undefined = head?.unsentTooLarge ? { message: "mobileDocumentEditor.tooLargeUnsent", actions: ["discard", "copy"] } : undefined;
   switch (state.status) {
+    case "waiting":
+      return unsent;
     case "unsupported":
       return { message: "mobileDocumentEditor.unsupported", actions: [] };
     case "ended":
       return { message: "mobileDocumentEditor.ended", actions: [] };
     case "reconciling":
-      return { message: "mobileDocumentEditor.reconciling", actions: [] };
+      return unsent ?? { message: "mobileDocumentEditor.reconciling", actions: [] };
     case "open":
       break;
     default:
@@ -56,7 +63,9 @@ function stateBanner(state: SessionState, head: HeadBlock | undefined, locked: b
   }
   switch (state.readOnly) {
     case null:
-      return head?.blocked === "clock" ? { message: "documentReader.draft.clock", actions: ["resend"] } : undefined;
+      if (head?.blocked === "clock") return { message: "documentReader.draft.clock", actions: ["resend"] };
+      // The page takes edits and shows the unsent ones, which the person can copy or undo there.
+      return unsent && { ...unsent, actions: [] };
     case "restored":
       return { message: "mobileDocumentEditor.restored", actions: [] };
     case "failed":
@@ -68,7 +77,7 @@ function stateBanner(state: SessionState, head: HeadBlock | undefined, locked: b
     case "too-large":
       return head?.blocked === "too-large"
         ? { message: "mobileDocumentEditor.tooLargeEdits", actions: senderBlock }
-        : { message: "mobileDocumentEditor.tooLargePage", actions: [] };
+        : (unsent ?? { message: "mobileDocumentEditor.tooLargePage", actions: [] });
     case "gone":
       return head?.blocked === "gone" && head.blockedCatalog === null
         ? { message: "mobileDocumentEditor.goneAgain", actions: ["resend"] }
@@ -80,7 +89,7 @@ function stateBanner(state: SessionState, head: HeadBlock | undefined, locked: b
     case "not-writable":
       return { message: locked ? "mobileDocumentEditor.locked" : "mobileDocumentEditor.notWritable", actions: [] };
     case "incomplete":
-      return { message: "mobileDocumentEditor.incomplete", actions: [] };
+      return unsent ?? { message: "mobileDocumentEditor.incomplete", actions: [] };
   }
 }
 
@@ -206,7 +215,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
     for (const delivery of queued) void input.current?.deliver(delivery).catch(() => undefined);
   }, [shown]);
 
-  // The head's block: a clock wait, a sender's too-large or a second 404.
+  // The head's block: a clock wait, a sender's too-large or a second 404. And edits that wait for a smaller page.
   useEffect(() => {
     let live = true;
     let again = false;

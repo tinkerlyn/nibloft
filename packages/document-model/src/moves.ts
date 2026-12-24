@@ -32,9 +32,10 @@ type End = { client: number; end: number };
  * An own move: its copies' client and the clock after the last copy, and each source unit with its copy. `settles`
  * is false for a copy of content that was deleted already (a rescue): the server deletes that source through the own
  * move that deleted its node (`cause`), which may reach it before the rescue does. Until that move reaches the server,
- * the source deleted there was deleted or moved by another replica, and the rescue settles like a move.
+ * the source deleted there was deleted or moved by another replica, and the rescue settles like a move. `line` marks
+ * the copies of a line put back (`putBack`).
  */
-type Pair = { source: Y.ID; copy: Y.ID; settles: boolean; cause?: End };
+type Pair = { source: Y.ID; copy: Y.ID; settles: boolean; cause?: End; line?: boolean };
 type Move = { client: number; end: number; pairs: Pair[] };
 
 /** The clock after the last copy of some pairs. */
@@ -139,6 +140,19 @@ function keysOf(item: Y.Item, standIns: StandIns): string | undefined {
   if (item.content instanceof Y.ContentString) return item.content.str;
   const kind = kindOf(item);
   return kind === undefined ? undefined : standIns.get(kind);
+}
+
+/** Units in the order they were written, a list for each stretch written in one go. */
+function successive(units: readonly Unit[]): Unit[][] {
+  const lists: Unit[][] = [];
+  let next: Y.ID | undefined;
+  for (const unit of units) {
+    const { client, clock } = unitId(unit);
+    if (next && next.client === client && next.clock === clock) lists[lists.length - 1]!.push(unit);
+    else lists.push([unit]);
+    next = Y.createID(client, clock + 1);
+  }
+  return lists;
 }
 
 const keyOf = (client: number, clock: number) => `${client}:${clock}`;
@@ -1114,7 +1128,9 @@ export class MoveTracker {
    * removes, seeing it empty, is made again only if the typing was not sent).
    */
   private risky: Y.ID[] = [];
+  /** The row being replayed: what it deletes, and what it inserted. */
   private replaying?: DeleteSet;
+  private replayedStructs: readonly object[] = [];
   /** The delete sets of replayed rows: what an own node held when another replica's deletion took it (`takenBy`). */
   private readonly replayed: DeleteSet[] = [];
   /** Nodes own moves deleted, by item ID, with where each move's insertions end. */
@@ -1157,6 +1173,22 @@ export class MoveTracker {
    * other copy may be among them, where the server shows it to nobody (`keepUnseen`).
    */
   private readonly unseenCopies = new IdSet();
+  /** What `putBack` looks at, empty after every repair: own units the server did not hold when another replica's deletion took them with a node around them. */
+  private goneWith = new IdSet();
+  /** The moves of replayed rows whose copies arrived in such a node, which `moves` leaves out; at most `MAX_PAIRS`. */
+  private readonly goneMoves: Pick<Pair, "source" | "copy">[] = [];
+  /** Sources of the moves of replayed rows that `movedWhole` is not sure of; `putBack` passes them over. */
+  private readonly doubtful = new RangeBudget(MAX_OTHER_COPY_RANGES);
+  /** Nodes that replayed rows put a line back for and the person deleted that line since; `putBack` passes them over. */
+  private readonly deletedAgain = new IdSet();
+  /** While `writeLines` writes. */
+  private puttingBack = false;
+  /** The lines put back (`putBack`), each with the node it stands for, until the move that removed that node is held. */
+  private linesAgain: { node: Y.ID; line: Y.ID; cause: End }[] = [];
+  /** Until the first repair: units replayed rows list that the server has collected already, each with where the first of those rows ends (`noteCollected`). */
+  private readonly collected = new Map<string, End>();
+  /** What such a row wrote without a known source: typing, or a copy of one of those units. */
+  private readonly unsure = new RangeBudget(MAX_OTHER_COPY_RANGES);
   private changes = 0;
   private readonly listener = (transaction: Y.Transaction) => this.observe(transaction);
 
@@ -1213,11 +1245,13 @@ export class MoveTracker {
     const { structs, ds } = Y.decodeUpdate(update);
     for (const struct of structs) this.own.add(struct.id.client);
     this.replaying = ds;
+    this.replayedStructs = structs;
     this.replayed.push(ds);
     try {
       return apply();
     } finally {
       this.replaying = undefined;
+      this.replayedStructs = [];
     }
   }
 
@@ -1276,7 +1310,7 @@ export class MoveTracker {
   /** Whether an own move, or own typing that needs a read (`risky`), is not known to be on the server. */
   unsettled(server?: Y.Snapshot): boolean {
     const holds = (client: number) => Math.max(this.held.get(client) ?? 0, server?.sv.get(client) ?? 0);
-    if (this.moves.some((move) => move.end > holds(move.client))) return true;
+    if (this.goneMoves.some(({ copy }) => copy.clock >= holds(copy.client)) || this.moves.some((move) => move.end > holds(move.client))) return true;
     this.risky = this.risky.filter((id) => id.clock >= holds(id.client));
     return this.risky.length > 0;
   }
@@ -1337,6 +1371,11 @@ export class MoveTracker {
     return id.clock < (transaction.beforeState.get(id.client) ?? 0);
   }
 
+  /** Whether the server holds an own transaction, by where its insertions end. */
+  private holdsEnd({ client, end }: End) {
+    return end <= (this.held.get(client) ?? 0);
+  }
+
   /** Whether a unit is own and the server does not hold it. */
   private unheld(client: number, clock: number) {
     return this.own.has(client) && clock >= (this.held.get(client) ?? 0);
@@ -1361,7 +1400,7 @@ export class MoveTracker {
     return units;
   }
 
-  private inferMoves(transaction: Y.Transaction, deleted: readonly Unit[], index: MappingIndex, own: boolean) {
+  private inferMoves(transaction: Y.Transaction, deleted: readonly Unit[], index: MappingIndex, own: boolean, went?: IdSet) {
     const inserted: Unit[] = [];
     // Another replica's copies count where they arrive deleted inside a node this replica deleted before: they are
     // copies on the server all the same, and a rescue carries them on.
@@ -1379,11 +1418,15 @@ export class MoveTracker {
     const gone = (parent: Y.AbstractType<unknown>) => under(parent, (holder) => holder.deleted);
     const isNew = (parent: Y.AbstractType<unknown>) => under(parent, created);
     let matches: Match[];
-    const pairs: { source: Unit; copy: Unit }[] = [];
+    let pairs: { source: Unit; copy: Unit }[] = [];
     if (own) {
       const standIns = standInsFor(deleted, inserted);
       if (!standIns) return;
-      matches = matchRuns(runsOf(deleted, standIns, gone), runsOf(inserted, standIns, isNew), false);
+      // A row can hold the settle of a line put back and the person's move of what the browser wrote of it since: the
+      // same text, deleted twice and copied once. The copy is of the text the server shows, not of the one that settled.
+      const unheld = ({ item, offset }: Unit) => Number(this.unheld(item.id.client, item.id.clock + offset));
+      const sources = this.replaying && this.linesAgain.length ? [...deleted].sort((a, b) => unheld(a) - unheld(b)) : deleted;
+      matches = matchRuns(runsOf(sources, standIns, gone), runsOf(inserted, standIns, isNew), false);
     } else {
       // Another replica's: text only, then the nodes around the text it copied.
       // Text deleted here already that it could have had counts toward its copies, and makes no pair; the redo of such
@@ -1402,14 +1445,33 @@ export class MoveTracker {
     for (const { from, at, to, into, len } of matches) for (let k = 0; k < len; k++) pairs.push({ source: from.units[at + k]!, copy: to.units[into + k]! });
     if (!own) pairs.push(...this.nodePairs(transaction, matches, deleted, inserted));
     if (!pairs.length) return;
+    if (this.replaying && own) {
+      const ds = this.replaying;
+      const whole = this.movedWhole(ds, deleted, pairs);
+      pairs = pairs.filter(({ source, copy }) => {
+        if (whole(source.item) || this.lineOf(transaction, ds, source.item, copy.item)) return true;
+        const { client, clock } = unitId(source);
+        // Letters of a line whose copy went (`noteGoneMoves`) are not what another copy holds.
+        if (went?.has(Y.createID(client, clock))) return false;
+        this.doubtful.add(client, clock, 1);
+        return true;
+      });
+      if (!pairs.length) return;
+    }
     // A repair copies what was deleted already; replayed, its sources are the ones the row did not delete itself.
     const repairing = transaction.origin === DOCUMENT_REPAIR_ORIGIN;
+    let last: { source?: Y.Item; of: Pick<Pair, "cause" | "line"> } = { of: {} };
     const ids = pairs.map(({ source, copy }) => {
       const id = unitId(source);
       const pair: Pair = { source: id, copy: unitId(copy), settles: !repairing && Y.isDeleted(transaction.deleteSet, id) };
-      if (repairing) pair.cause = this.causeOf(source.item);
-      return pair;
+      if (!repairing && (pair.settles || !this.replaying)) return pair;
+      if (last.source !== source.item) {
+        const line = this.puttingBack || this.copiedAgain(source.item);
+        last = { source: source.item, of: { cause: this.causeOf(source.item), line } };
+      }
+      return { ...pair, ...last.of };
     });
+    if (this.replaying) this.notGoneAgain(ids.filter(({ line }) => line));
     for (const { source, copy } of ids) index.add(source, copy);
     if (!own) for (const { copy } of ids) this.otherCopies.add(copy.client, copy.clock, 1);
     if (own) {
@@ -1529,6 +1591,40 @@ export class MoveTracker {
     return pairs;
   }
 
+  /** Whether a replayed row copied a unit of a node that an earlier row deleted: the row put its line back, and may have moved it on. */
+  private copiedAgain(source: Y.Item): boolean {
+    const node = parentItem(source);
+    return !!node && !!this.replaying && Y.isDeleted(this.replaying, node.id) && this.deletedBy.has(keyOf(node.id.client, node.id.clock));
+  }
+
+  /** For a line a replayed row put back: the copies of it that went lead on to the ones that show, as in `writeLines`, and are looked at no more. */
+  private notGoneAgain(pairs: readonly Pair[]) {
+    if (!pairs.length) return;
+    const [lastCopy, ownCopy] = [this.lastCopies(), this.lastCopies([])];
+    const ends = new IdSet();
+    for (const { source, copy } of pairs) {
+      const [kept, end] = [ownCopy(source), lastCopy(source)];
+      ends.add(end.client, end.clock, 1);
+      if (kept !== source) this.ownIndex.add(kept, copy);
+    }
+    this.candidates.remove((client, clock) => ends.has(Y.createID(client, clock)));
+  }
+
+  /** Finds the last own copy made of a unit, shown or not, or the unit: through own moves and those of `goneMoves`. */
+  private lastCopies(missed: readonly Pick<Pair, "source" | "copy">[] = this.goneMoves) {
+    const missedIndex = new MappingIndex();
+    for (const { source, copy } of missed) missedIndex.add(source, copy);
+    return (id: Y.ID) => {
+      let current = id;
+      for (let step = 0; step < MAX_CHAIN; step++) {
+        const next = this.ownIndex.get(current.client, current.clock) ?? missedIndex.get(current.client, current.clock);
+        if (!next) break;
+        current = next;
+      }
+      return current;
+    };
+  }
+
   /** The own transaction that deleted the nearest node around an item, when one did. */
   private causeOf(item: Y.Item): End | undefined {
     for (let holder = parentItem(item); holder; holder = parentItem(holder)) {
@@ -1541,8 +1637,12 @@ export class MoveTracker {
   private ownTransaction(transaction: Y.Transaction, ds: DeleteSet, replay: boolean) {
     // Deleting what a repair is about to copy settles it: the person deleted it.
     if (!this.candidates.empty) this.candidates.remove((client, clock) => Y.isDeleted(ds, Y.createID(client, clock)));
+    // The same for a line about to be put back.
+    if (!this.goneWith.empty) this.goneWith.remove((client, clock) => Y.isDeleted(ds, Y.createID(client, clock)));
     const deleted = this.deletedUnits(transaction, ds, false);
-    if (deleted?.length) this.inferMoves(transaction, deleted, this.ownIndex, true);
+    const gone = replay && deleted?.length ? this.noteGoneMoves(ds, deleted) : undefined;
+    if (deleted?.length) this.inferMoves(transaction, deleted, this.ownIndex, true, gone);
+    if (replay) this.noteDeletedAgain(ds);
     if (transaction.origin instanceof Y.UndoManager) this.noteRewritten(transaction, transaction.origin);
     // The nodes this transaction deleted, with where its insertions end: a later rescue of content inside them settles
     // only until then (see `Pair`).
@@ -1559,7 +1659,10 @@ export class MoveTracker {
       const cause = end ?? { client: this.doc.clientID, end: 0 };
       for (const [client, ranges] of rangesOf(ds)) {
         for (const { item } of itemsIn(this.doc, client, ranges)) {
-          if (item.content instanceof Y.ContentType) this.deletedBy.set(keyOf(item.id.client, item.id.clock), cause);
+          if (!(item.content instanceof Y.ContentType)) continue;
+          // A row that put a line back lists the nodes an earlier one deleted.
+          const key = keyOf(item.id.client, item.id.clock);
+          if (!this.deletedBy.has(key)) this.deletedBy.set(key, cause);
         }
       }
       if (this.deletedBy.size > MAX_DELETED_NODES)
@@ -1579,6 +1682,8 @@ export class MoveTracker {
         if (item.content instanceof Y.ContentType) this.takenBy.set(keyOf(item.id.client, item.id.clock), (id) => !this.replayed.some((row) => Y.isDeleted(row, id)));
       }
     }
+    if (replay) this.noteLinesAgain(transaction, ds);
+    if (replay) this.noteCollected(transaction, ds, end);
     if (replay) {
       // Another replica's content the row deleted only because it deleted a node around it.
       for (const [client, ranges] of rangesOf(transaction.deleteSet)) {
@@ -1588,6 +1693,325 @@ export class MoveTracker {
         }
       }
     }
+  }
+
+  /** What the row being replayed wrote that does not show, by item of the row: an item of the document may hold less of it. */
+  private *goneStructs(): Generator<Unit[]> {
+    for (const item of this.replayedStructs) {
+      if (!(item instanceof Y.Item) || kindOf(item) === undefined || !this.unheld(item.id.client, item.id.clock)) continue;
+      const list: Unit[] = [];
+      for (let offset = 0; offset < item.length; ) {
+        const now = structAt(this.doc, item.id.client, item.id.clock + offset);
+        const next = now ? Math.min(now.id.clock + now.length - item.id.clock, item.length) : item.length;
+        const shows = now instanceof Y.Item && !now.deleted;
+        for (; offset < next; offset++) if (!shows) list.push({ item, offset });
+      }
+      if (list.length) yield list;
+    }
+  }
+
+  /**
+   * The moves of a replayed row whose copies arrived in a node that is gone already (`goneMoves`): another replica
+   * deleted it, and the server state a build applies first says so. The row says what they hold, since the document
+   * holds nothing of a copy in a node the server has collected. Returns their sources.
+   */
+  private noteGoneMoves(ds: DeleteSet, deleted: readonly Unit[]): IdSet | undefined {
+    const lists: Unit[][] = [];
+    let units = deleted.length;
+    for (const list of this.goneStructs()) {
+      if ((units += list.length) > MAX_UNITS) return undefined;
+      // Not what the row itself deletes: edits stored as one row, and the person deleted some of the copy after the move,
+      // or moved all of it on.
+      const went = list.map(unitId).filter((id) => !Y.isDeleted(ds, id));
+      for (const { client, clock } of went) this.goneWith.add(client, clock, 1);
+      if (went.length) lists.push(list);
+    }
+    const standIns = lists.length ? standInsFor(deleted, ...lists) : undefined;
+    if (!standIns) return undefined;
+    const runs = lists.map((list): Run => {
+      const key = list.map(({ item, offset }) => keysOf(item, standIns)![offset]).join("");
+      return { units: list, key, tagged: true, used: new Uint8Array(list.length), taken: 0, real: list.length };
+    });
+    const pairs: { source: Unit; copy: Unit }[] = [];
+    const matches = matchRuns(runsOf(deleted, standIns, () => true), runs, false);
+    for (const { from, at, to, into, len } of matches) for (let k = 0; k < len; k++) pairs.push({ source: from.units[at + k]!, copy: to.units[into + k]! });
+    const whole = this.movedWhole(ds, deleted, pairs);
+    const gone = new IdSet();
+    for (const { source, copy } of pairs) {
+      if (!whole(source.item) || this.goneMoves.length >= MAX_PAIRS) continue;
+      const id = unitId(source);
+      this.goneMoves.push({ source: id, copy: unitId(copy) });
+      gone.add(id.client, id.clock, 1);
+    }
+    return gone;
+  }
+
+  /**
+   * Notes the nodes a replayed row put a line back for (`standsFor`) when the row took all of that line away again and
+   * wrote its text nowhere since: rows stored as one, and the person deleted the line put back. The join's copy, which
+   * went before, is no reason to write the line once more. Two others are written beside a node the row deletes, and are
+   * no such line: the paragraph of an Enter in a line joined afterwards comes before the join's copy, and one an undo
+   * wrote again says something else.
+   */
+  private noteDeletedAgain(ds: DeleteSet) {
+    const letter = ({ item, offset }: Unit) => (item.content instanceof Y.ContentString ? item.content.str[offset]! : `\0${kindOf(item)}`);
+    const says = (node: Y.Item) => unitsUnder(node).map((id) => ({ item: itemAt(this.doc, id)!.item, id })).filter(({ item }) => holdsText(item));
+    const lettersOf = (units: ReturnType<typeof says>) => units.map(({ item, id }) => letter({ item, offset: id.clock - item.id.clock }));
+    let lastCopy: ((id: Y.ID) => Y.ID) | undefined;
+    for (const struct of this.replayedStructs) {
+      const line = struct instanceof Y.Item && struct.content instanceof Y.ContentType ? itemAt(this.doc, struct.id)?.item : undefined;
+      const node = line && this.standsFor(line, ds);
+      const stood = node && itemAt(this.doc, node)?.item;
+      if (!node || !stood) continue;
+      const { client, clock } = line.id;
+      const units = says(line).sort((a, b) => a.id.clock - b.id.clock);
+      if (!units.length || units.some(({ id }) => !Y.isDeleted(ds, id))) continue;
+      const [written, sources] = [lettersOf(units), says(stood)];
+      const letters = lettersOf(sources);
+      let same = 0;
+      for (let at = 0; same < written.length && (at = letters.indexOf(written[same]!, at) + 1); ) same++;
+      if (same < Math.min(written.length, MIN_PARTIAL)) continue;
+      lastCopy ??= this.lastCopies();
+      const ends = sources.map(({ id }) => lastCopy!(id));
+      const wrote = (after: boolean) => ends.some((end) => end.client === client && end.clock > clock === after);
+      if (wrote(true) || (!wrote(false) && !this.deletedBy.has(keyOf(node.client, node.clock)))) continue;
+      // Moved on into a node that is gone as well.
+      const later = [...this.goneStructs()].flat().filter(({ item, offset }) => item.id.clock > clock && holdsText(item) && !Y.isDeleted(ds, Y.createID(client, item.id.clock + offset)));
+      if (!later.map(letter).join("").includes(written.join(""))) this.deletedAgain.add(node.client, node.clock, 1);
+    }
+  }
+
+  /**
+   * Whether the line of a unit is sure to have moved as a replayed row's pairs say: all the text the row deleted of it
+   * was copied, and what else was written with a copy is of such lines too, or the person's own writing that the row
+   * deleted again; or the row had copied it on its own first. A row can hold several edits stored as one, and a line
+   * the browser moved is not there to compare: one the person deleted has letters in common with its copy.
+   */
+  private movedWhole(ds: DeleteSet, deleted: readonly Unit[], pairs: readonly { source: Unit; copy: Unit }[]): (source: Y.Item) => boolean {
+    // The text of each line that has some: a mention or hard break in it can be without a copy, which the line then
+    // shows without. A line with only a mention is like any other one, and sure only where all the row wrote is.
+    const left = new Map<Y.Item | null, number>();
+    const count = (item: Y.Item, by: number) => {
+      if (!(item.content instanceof Y.ContentString)) return;
+      const line = paragraphOf(item);
+      left.set(line, (left.get(line) ?? 0) + by);
+    };
+    for (const { item } of deleted) count(item, 1);
+    // By the clock of the copy, for each client.
+    const copiedFrom = new Map<number, Map<number, Y.Item | null>>();
+    for (const { source, copy } of pairs) {
+      count(source.item, -1);
+      if (!holdsText(source.item)) continue;
+      const { client, clock } = unitId(copy);
+      if (!copiedFrom.has(client)) copiedFrom.set(client, new Map());
+      copiedFrom.get(client)!.set(clock, paragraphOf(source.item));
+    }
+    // Each item the row wrote in stretches of one line, and what it deleted again.
+    const items: { line: Y.Item | null | undefined; text: string }[][] = [];
+    const own = new Set<string>();
+    for (const item of this.replayedStructs) {
+      if (!(item instanceof Y.Item) || !holdsText(item)) continue;
+      const stretches: (typeof items)[number] = [];
+      let again = "";
+      for (let offset = 0; offset < item.length; offset++) {
+        const id = Y.createID(item.id.client, item.id.clock + offset);
+        const says = item.content instanceof Y.ContentString ? item.content.str[offset]! : `\0${kindOf(item)}`;
+        const line = copiedFrom.get(id.client)?.get(id.clock);
+        const last = stretches[stretches.length - 1];
+        if (last && last.line === line) last.text += says;
+        else stretches.push({ line, text: says });
+        if (Y.isDeleted(ds, id)) again += says;
+      }
+      if (again) own.add(again);
+      items.push(stretches);
+    }
+    const doubtful = new Set<Y.Item | null>();
+    const ownText = [...own].join("\0\0");
+    let unknown = false;
+    for (const stretches of items) {
+      const known = ({ line, text }: (typeof stretches)[number]) => (line !== undefined && !left.get(line)) || own.has(text) || ownText.includes(text);
+      if (stretches.every(known)) continue;
+      unknown = true;
+      for (const { line, text } of stretches) if (line !== undefined && !own.has(text)) doubtful.add(line);
+    }
+    return (source) => {
+      const line = paragraphOf(source);
+      return !left.get(line) && !doubtful.has(line) && (left.has(line) || !unknown);
+    };
+  }
+
+  /** Notes the lines a replayed row put back, as `writeLines` did; the row can hold the move that removed them as well, as the app stores neighbouring rows as one. */
+  private noteLinesAgain(transaction: Y.Transaction, ds: DeleteSet) {
+    const lines = new Map<string, { line: { node: Y.ID; line: Y.ID; cause: End }; pairs: Pair[]; copies: Y.Item[] }>();
+    for (let k = this.moves.length; k-- && !this.existed(transaction, this.moves[k]!.pairs[0]!.copy); ) {
+      for (const pair of this.moves[k]!.pairs) {
+        const [source, copy] = [itemAt(this.doc, pair.source)?.item, itemAt(this.doc, pair.copy)?.item];
+        const back = source && copy && this.lineOf(transaction, ds, source, copy);
+        const cause = back && this.deletedBy.get(keyOf(back.node.client, back.node.clock));
+        if (!cause) continue;
+        const key = keyOf(back.line.client, back.line.clock);
+        const found = lines.get(key) ?? { line: { ...back, cause }, pairs: [], copies: [] };
+        lines.set(key, found);
+        found.pairs.push(pair);
+        if (found.copies[found.copies.length - 1] !== copy) found.copies.push(copy);
+      }
+    }
+    if (!lines.size) return;
+    // Enter in a line, and its first part joined up, look the same in one row: but nothing that line says went before.
+    let went = "";
+    const kinds = new Set<string | undefined>();
+    for (const list of this.goneStructs()) {
+      for (const { item, offset } of list) {
+        if (Y.isDeleted(ds, Y.createID(item.id.client, item.id.clock + offset))) continue;
+        if (item.content instanceof Y.ContentString) went += item.content.str[offset]!;
+        else kinds.add(kindOf(item));
+      }
+    }
+    for (const { line, pairs, copies } of lines.values()) {
+      const texts = copies.filter(({ content }) => content instanceof Y.ContentString);
+      const sure = texts.length ? texts.some(({ content }) => went.includes((content as Y.ContentString).str)) : copies.some((copy) => kinds.has(kindOf(copy)));
+      if (!sure && !pairs.some((pair) => pair.line)) continue;
+      for (const pair of pairs) pair.line = true;
+      this.linesAgain.push(line);
+    }
+  }
+
+  /** The line a replayed row put back that holds a copy it wrote, with the node it stands for (`standsFor`), if the copy's source was in that node. */
+  private lineOf(transaction: Y.Transaction, ds: DeleteSet, source: Y.Item, copy: Y.Item): { node: Y.ID; line: Y.ID } | undefined {
+    const line = this.writtenNode(transaction, copy);
+    const node = this.standsFor(line, ds);
+    for (let holder = node ? source : null; holder; holder = parentItem(holder)) if (Y.compareIDs(holder.id, node!)) return { node: node!, line: line.id };
+    return undefined;
+  }
+
+  /**
+   * The node a line stands for that a replayed row put back: `writeLines` writes it right after that node, which the row
+   * lists as deleted. An edit writes beside what shows, which the same row can have deleted since.
+   */
+  private standsFor(line: Y.Item, ds: DeleteSet): Y.ID | undefined {
+    return line.origin && childrenOf(line) && Y.isDeleted(ds, line.origin) ? line.origin : undefined;
+  }
+
+  /** The outermost node a transaction wrote around an item it wrote, or the item. */
+  private writtenNode(transaction: Y.Transaction, item: Y.Item): Y.Item {
+    let node = item;
+    for (let holder = parentItem(item); holder && !this.existed(transaction, holder.id); holder = parentItem(holder)) node = holder;
+    return node;
+  }
+
+  /**
+   * A replayed row that lists units the server has collected: the document holds nothing of them to compare, so what
+   * the row wrote without a known source may be a copy of them (`unsure`). A row that lists units an earlier row listed
+   * already put their line back (`putBack`), as nothing else lists what is deleted. While the server does not hold that
+   * earlier row, another replica deleted or moved the line since, so the copies settle. Each has one source: where as
+   * many copies have none known as such units are listed, they are theirs. A row that put one line back lists units new
+   * to the replay only as what other replicas wrote into that line; in one with several they can be a line whose move
+   * was sent, and do not count. A node counts only where nothing in its line has a known source: one paragraph is like
+   * another. Stored as one row with the move, the repair is known from what that row wrote (`wentToo`). Which of that
+   * are the person's own letters nothing tells: all of it stands for the node the line was written for, and goes with it.
+   */
+  private noteCollected(transaction: Y.Transaction, ds: DeleteSet, end: End | undefined) {
+    const again: Y.ID[] = [];
+    const fresh: Y.ID[] = [];
+    let [found, mine, cause] = [false, false, undefined as End | undefined];
+    for (const [client, ranges] of rangesOf(ds)) {
+      for (const { clock, len } of ranges) {
+        mine ||= this.unheld(client, clock + len - 1);
+        for (let at = clock, next; at < clock + len; at = next) {
+          const struct = structAt(this.doc, client, at);
+          next = struct ? Math.min(struct.id.clock + struct.length, clock + len) : clock + len;
+          if (!struct || (struct instanceof Y.Item && !(struct.content instanceof Y.ContentDeleted))) continue;
+          found = true;
+          for (; at < next && this.collected.size < MAX_PAIRS; at++) {
+            const first = this.collected.get(keyOf(client, at));
+            if (!first && end) this.collected.set(keyOf(client, at), end);
+            if (first && this.holdsEnd(first)) continue;
+            cause ??= first;
+            (first ? again : fresh).push(Y.createID(client, at));
+          }
+        }
+      }
+    }
+    if (!found) return;
+    const [sourced, strays] = [new IdSet(), new IdSet()];
+    for (let k = this.moves.length; k-- && !this.existed(transaction, this.moves[k]!.pairs[0]!.copy); )
+      for (const { source, copy } of this.moves[k]!.pairs) (this.doubtful.has(source) ? strays : sourced).add(copy.client, copy.clock, 1);
+    const lines = new Map<Y.Item, Unit[]>();
+    for (const item of insertedItems(this.doc, transaction)) {
+      if (item.deleted || kindOf(item) === undefined) continue;
+      const line = this.writtenNode(transaction, item);
+      const units = lines.get(line) ?? [];
+      lines.set(line, units);
+      for (let offset = 0; offset < item.length; offset++) units.push({ item, offset });
+    }
+    /** What a line holds that is not from one of the sources given: its nodes too where none of it is. */
+    const without = (units: readonly Unit[], ...sources: IdSet[]): readonly Unit[] => {
+      const copies = units.filter((unit) => childrenOf(unit.item) || !sources.some((from) => from.has(unitId(unit))));
+      return copies.length === units.length ? copies : copies.filter(({ item }) => !childrenOf(item));
+    };
+    const written = [...lines].map(([line, units]): WrittenLine => ({ line, copies: without(units, sourced, strays), units }));
+    const went = this.wentToo(
+      ds,
+      written.map(({ line, units }) => ({ line, copies: without(units, sourced), units })),
+    );
+    const rest = written.filter(({ line, copies }) => copies.length && !went.some((one) => one.line === line));
+    const listed = !went.length && rest.length === 1 ? [...again, ...fresh] : again;
+    for (const line of went) this.pairAgain([line], () => line.line.origin!, end);
+    const each = rest.reduce((sum, { copies }) => sum + copies.length, 0) === listed.length;
+    this.pairAgain(rest, (index) => listed[index]!, !mine && each ? cause : undefined);
+  }
+
+  /** Gives what a replayed row wrote into some lines its sources, which the server has collected; without a `cause` nothing is sure of them. */
+  private pairAgain(lines: readonly WrittenLine[], sourceOf: (index: number) => Y.ID, cause: End | undefined) {
+    const copies = lines.flatMap((line) => line.copies).map(unitId);
+    if (!copies.length) return;
+    if (!cause) {
+      for (const { client, clock } of copies) this.unsure.add(client, clock, 1);
+      return;
+    }
+    this.changes++;
+    this.addMoves(copies.map((copy, index): Pair => ({ source: sourceOf(index), copy, settles: false, cause, line: true })));
+    for (const { line } of lines) this.linesAgain.push({ node: sourceOf(0), line: line.id, cause });
+  }
+
+  /**
+   * The lines of a replayed row whose text it had written before, into a node that is gone already, without a known
+   * source there either: a move and the repair that put its line back, stored as one row. A line the person moved on or
+   * wrote is none: what the row deletes itself does not count, and an Enter writes its line before a join moves the rest.
+   */
+  private wentToo(ds: DeleteSet, lines: readonly WrittenLine[]): WrittenLine[] {
+    const known = new IdSet();
+    for (const { copy } of this.goneMoves) known.add(copy.client, copy.clock, 1);
+    // Without the nodes that hold it: a join takes the text into another line's text node.
+    const held = ({ item }: Unit) => holdsText(item);
+    const went: Unit[] = [];
+    for (const list of this.goneStructs()) {
+      for (const unit of list) {
+        const id = unitId(unit);
+        if (held(unit) && !known.has(id) && !Y.isDeleted(ds, id)) went.push(unit);
+      }
+    }
+    const standIns = went.length ? standInsFor(went, ...lines.map(({ copies }) => copies)) : undefined;
+    if (!standIns) return [];
+    const text = (units: readonly Unit[]) => units.map(({ item, offset }) => keysOf(item, standIns)![offset]).join("");
+    let left = text(went);
+    return lines.filter(({ line, copies, units }) => {
+      if (copies.length < units.length || !this.standsFor(line, ds)) return false;
+      // In pieces, where the person deleted some of it since.
+      let [rest, end] = ["", 0];
+      for (const piece of successive(copies.filter(held))) {
+        const own = text(piece);
+        const at = left.indexOf(own, end);
+        if (at < 0) return false;
+        // Each once: of two lines with the same text, one may be a line whose move was sent.
+        rest += left.slice(end, at) + "\0".repeat(own.length);
+        end = at + own.length;
+      }
+      const last = went[end - 1]?.item.id;
+      if (!last || last.client !== line.id.client || last.clock > line.id.clock) return false;
+      left = rest + left.slice(end);
+      return true;
+    });
   }
 
   /**
@@ -1671,6 +2095,7 @@ export class MoveTracker {
           const end = item.id.clock + to;
           if (start >= end) continue;
           this.candidates.add(client, start, end - start);
+          this.goneWith.add(client, start, end - start);
           if (item.content instanceof Y.ContentType) this.takenBy.set(keyOf(client, item.id.clock), (id, unit) => !unit.deleted || Y.isDeleted(ds, id));
         }
       }
@@ -1856,31 +2281,47 @@ export class MoveTracker {
   /**
    * Repairs against `server`, the server's known state, in transactions in `DOCUMENT_REPAIR_ORIGIN`, each within a
    * journal row (`MAX_REPAIR_BYTES`). Returns whether it wrote anything.
+   *
+   * `moment` is the newest state of the server this replica knows, held at one moment, its vector and its deletions
+   * together, as a read's reply or a downloaded body has them; `server` includes it. Only its deletions take an own copy
+   * or a line put back away: the server deleted the source and did not hold the own move that deletes it too, so another
+   * replica deleted it. What a build knows is no such state: a stored read keeps the server's deletions and not its
+   * vector, so an own move the server took without this replica hearing back looks like another replica's deletion, and
+   * the only copy of the text would go, for everyone. With `null` nothing goes; the next read decides it.
    */
-  repair(server: Y.Snapshot): boolean {
+  repair(server: Y.Snapshot, moment: Y.Snapshot | null = server): boolean {
     const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
     this.serverHolds(server.sv, server.ds);
-    const copies = this.settledCopies(server);
+    this.collected.clear();
+    const copies = moment ? this.settledCopies(server, moment) : [];
     this.keepUnseen(copies, server, deletes, vector);
     const settled = copies.flatMap(({ copy }) => (this.unseenCopies.has(copy) ? [] : [copy]));
     let settles = this.planSettles(settled);
     // A copy whose text the server may show only hidden here settles once a rescue shows that text (`keptCopies`).
-    const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server) : new Map<string, Y.ID[]>();
+    const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server, copies) : new Map<string, Y.ID[]>();
     const unsure = hidden.size ? settles.filter((copy) => hidden.has(keyOf(copy.client, copy.clock))) : [];
     if (unsure.length) settles = settles.filter((copy) => !hidden.has(keyOf(copy.client, copy.clock)));
     let wrote = false;
     let transactions = 0;
+    let left = new IdSet();
     // A piece whose anchor is copied by a rescue of this repair (typing beside another replica's in a paragraph that
     // replica moved into one the iPad moved) finds it in the next round. A transaction that left rescues out to stay
     // within a row is no round: the rest follows in the next transaction, before the move can reach the server.
     for (let round = 0; round < REPAIR_ROUNDS && transactions < MAX_REPAIR_TRANSACTIONS; transactions++) {
       const planned = this.planRescues(server, settled);
+      // A paragraph about to be made again for what another replica moved into it, whose own text is to be put back too:
+      // written whole, in a transaction and no round.
+      if (this.writeWhole(planned.rescues, server)) {
+        wrote = true;
+        continue;
+      }
       const { rescues, oversized, deferred } = withinRow(planned.rescues);
       if (!deferred) round++;
       const unanchored = planned.unanchored;
       if (!oversized.empty) this.candidates.remove((client, clock) => oversized.has(Y.createID(client, clock)));
       if (!rescues.length) {
         if (!unanchored.empty) this.candidates.remove((client, clock) => unanchored.has(Y.createID(client, clock)));
+        left = unanchored;
         if (!settles.length) break;
       }
       this.doc.transact((transaction) => {
@@ -1891,8 +2332,11 @@ export class MoveTracker {
       settles = [];
       if (!rescues.length) break;
     }
+    wrote = this.dropLines(moment) || wrote;
+    const lines = this.putBack(server, left, MAX_REPAIR_TRANSACTIONS - transactions);
+    transactions += lines;
     if (unsure.length) {
-      // Its text shown through a rescue, or a tie of which one was: it settles, as it did before this check.
+      // Its text shown through a rescue or a line put back, or a tie of which one was: it settles, as it did before this check.
       const shown: Y.ID[] = [];
       const rescued = new Map<readonly Y.ID[], boolean>();
       for (const copy of unsure) {
@@ -1907,6 +2351,212 @@ export class MoveTracker {
           wrote = deleteUnits(this.doc, shown) || wrote;
         }, DOCUMENT_REPAIR_ORIGIN);
     }
+    return wrote || lines > 0;
+  }
+
+  /**
+   * Puts a line back that only this replica removed, with a move not sent yet that took its text into another line (a
+   * join), when another replica deleted that other line. The server still shows the line, and the person joined it, not
+   * deleted it; once the move reaches the server, it shows nowhere. Known from the units, after a relaunch from the rows
+   * that moved them, as every own move is (`noteGoneMoves`, and `wentToo` for a line put back already):
+   * - an own transaction deleted the paragraph, the server does not hold that transaction and still shows the paragraph;
+   * - the copy the move made of it went with a node another replica deleted, while the server did not hold it
+   *   (`goneWith`): nobody else has seen it, so nobody deleted it;
+   * - none of the paragraph is shown through any move. Where some of it followed the other replica's text, or the person
+   *   moved it on, nothing is written: the rest beside it would be the line twice. Nor where fewer than `MIN_PARTIAL`
+   *   characters are left of a longer one.
+   * It shows what the server shows of it, without what the person deleted, here or in the copy. A list item or quote
+   * that held only the paragraph is put back with it. `arrived` are units of other replicas that found no anchor: what
+   * they wrote into the paragraph since.
+   */
+  private putBack(server: Y.Snapshot, arrived: IdSet, transactions: number): number {
+    const gone = this.goneWith;
+    if (gone.empty) return 0;
+    const lastCopy = this.lastCopies();
+    this.goneWith = new IdSet();
+    const lines = new Map<Y.Item, Line>();
+    const seen = new Set<Y.Item>();
+    let last: Y.Item | undefined;
+    for (const { pairs } of [...this.moves, { pairs: this.goneMoves }]) {
+      for (const { source } of pairs) {
+        if (last && source.client === last.id.client && source.clock >= last.id.clock && source.clock < last.id.clock + last.length) continue;
+        last = itemAt(this.doc, source)?.item;
+        const paragraph = last && paragraphOf(last);
+        if (!paragraph || seen.has(paragraph)) continue;
+        seen.add(paragraph);
+        const line = this.goneLine(paragraph, server, lastCopy, gone, (id) => arrived.has(id));
+        if (line) lines.set(line.node, line);
+      }
+    }
+    const queue = [...lines.values()];
+    let wrote = 0;
+    for (; queue.length && wrote < transactions; wrote++) {
+      let [count, bytes] = [0, 0];
+      while (count < queue.length && (bytes += queue[count]!.bytes) <= MAX_REPAIR_BYTES) count++;
+      this.writeLines(queue.splice(0, count), server, lastCopy);
+    }
+    return wrote;
+  }
+
+  /**
+   * Puts back, before the end of a repair, the first line a planned rescue would make again for what another replica
+   * moved into it; whether there was one. Only where that replica moved nothing out of the node the line's copies went
+   * with: else they follow what it moved, as they do without this. Nothing else in that node has a place then, and it
+   * goes with it.
+   */
+  private writeWhole(rescues: readonly Rescue[], server: Y.Snapshot): boolean {
+    if (this.goneWith.empty || !rescues.some(({ anchor }) => anchor.node)) return false;
+    const lastCopy = this.lastCopies();
+    const arrived = (id: Y.ID) => this.candidates.has(id);
+    const moved = ({ client, clock }: Y.ID) => !!this.otherIndex.get(client, clock);
+    for (const { anchor } of rescues) {
+      // A text node made again in a paragraph that still shows (`besideText`) is no line.
+      if (!anchor.node || (anchor.node.content as Y.ContentType).type instanceof Y.XmlText) continue;
+      const line = this.goneLine(anchor.node, server, lastCopy, this.goneWith, arrived);
+      if (!line) continue;
+      const paragraphAt = (id: Y.ID) => {
+        const unit = itemAt(this.doc, id);
+        return unit ? paragraphOf(unit.item) : null;
+      };
+      const went = new Set<Y.Item>();
+      for (const end of line.ends) {
+        const paragraph = paragraphAt(end);
+        if (paragraph) went.add(paragraph);
+      }
+      if ([...went].some((paragraph) => unitsUnder(paragraph).some(moved))) continue;
+      this.writeLines([line], server, lastCopy);
+      this.candidates.remove((client, clock) => this.own.has(client) && went.has(paragraphAt(Y.createID(client, clock))!));
+      return true;
+    }
+    return false;
+  }
+
+  /** The line around a paragraph if it is to be put back (`putBack`); one no row could hold is not. */
+  private goneLine(paragraph: Y.Item, server: Y.Snapshot, lastCopy: (id: Y.ID) => Y.ID, gone: IdSet, arrived: (id: Y.ID) => boolean): Line | undefined {
+    const causeOf = (node: Y.Item) => {
+      const cause = this.deletedBy.get(keyOf(node.id.client, node.id.clock));
+      return !node.redone && visibleIn(server, node.id) && cause && !this.holdsEnd(cause) ? cause : undefined;
+    };
+    if (!causeOf(paragraph)) return undefined;
+    const shown = new IdSet();
+    const ends: Y.ID[] = [];
+    let [bytes, visible, went] = [0, 0, false];
+    const attributes = (node: Y.Item) => 64 + JSON.stringify(attributesOn((node.content as Y.ContentType).type as Y.XmlElement, server)).length;
+    /** Takes what is to be shown of an item; false when some of it shows already. */
+    const take = (item: Y.Item): boolean => {
+      for (let offset = 0; offset < item.length; offset++) {
+        const id = Y.createID(item.id.client, item.id.clock + offset);
+        if (Y.isDeleted(server.ds, id)) continue;
+        visible++;
+        const end = lastCopy(id);
+        if (end !== id && itemAt(this.doc, end)?.item.deleted === false) return false;
+        if (this.doubtful.has(id)) continue;
+        const here = gone.has(end);
+        if (!here && !arrived(id)) continue;
+        // An own copy the server does not hold stands for its source, which has a line of its own.
+        if (this.unheld(id.client, id.clock) && (this.copiedFrom(id) || this.unsure.has(id))) continue;
+        went ||= here;
+        ends.push(end);
+        shown.add(id.client, id.clock, 1);
+        bytes += 4;
+      }
+      return true;
+    };
+    for (let child = childrenOf(paragraph); child; child = child.right) {
+      const text = child.content instanceof Y.ContentType && child.content.type instanceof Y.XmlText;
+      if (!text && childrenOf(child)) return undefined;
+      const before = bytes;
+      if (!text) {
+        if (child.countable && !take(child)) return undefined;
+        if (bytes > before) bytes += attributes(child);
+        continue;
+      }
+      let formats = 64;
+      for (let item = childrenOf(child); item; item = item.right) {
+        if (item.content instanceof Y.ContentFormat) formats += visibleIn(server, item.id) ? 64 + JSON.stringify(item.content.value).length : 0;
+        else if (item.countable && !take(item)) return undefined;
+      }
+      if (bytes === before) continue;
+      shown.add(child.id.client, child.id.clock, 1);
+      bytes += formats;
+    }
+    // A few letters of a line can be left where the person took the rest of it on: an edit keeps what two lines share.
+    // What others wrote into it is no reason alone: its own text can be gone because the person deleted it.
+    if (!went || ends.length < Math.min(visible, MIN_PARTIAL)) return undefined;
+    // Up to the outermost node that went with it, each holding nothing else the server shows.
+    let node = paragraph;
+    for (;;) {
+      const outer = node.parent as Y.XmlFragment;
+      bytes += attributes(node);
+      if (this.deletedAgain.has(node.id)) return undefined;
+      if (!outer._item?.deleted) return bytes <= MAX_REPAIR_BYTES ? { node, outer, shown, ends, bytes, cause: causeOf(node)! } : undefined;
+      for (let child = outer._start; child; child = child.right) if (child !== node && visibleIn(server, child.id)) return undefined;
+      if (!causeOf(outer._item)) return undefined;
+      shown.add(node.id.client, node.id.clock, 1);
+      node = outer._item;
+    }
+  }
+
+  private writeLines(lines: readonly Line[], server: Y.Snapshot, lastCopy: (id: Y.ID) => Y.ID) {
+    const written: { line: Line; id: Y.ID; copied: Y.ID[]; ends: Y.ID[] }[] = [];
+    this.puttingBack = true;
+    this.doc.transact((transaction) => {
+      for (const line of lines) {
+        const { node, outer, shown } = line;
+        const copied: Y.ID[] = [];
+        const shows = (id: Y.ID, { content }: Y.Item) => (content instanceof Y.ContentFormat ? visibleIn(server, id) : shown.has(id));
+        const copy = cloneVisible(
+          (node.content as Y.ContentType).type,
+          shows,
+          () => false,
+          copied,
+          (type) => attributesOn(type, server),
+        );
+        const id = Y.createID(this.doc.clientID, this.nextClock());
+        // Right after the node it stands for, deleted as that is: two lines put back keep their order.
+        outer.insertAfter(node as never, [copy as Y.XmlElement]);
+        repairReport(transaction).copied.push({ from: id.clock, to: this.nextClock(), sources: [{ client: node.id.client, clock: node.id.clock }, ...copied] });
+        // Listed as deleted, as `write` does: replayed, the repair shows the line was put back.
+        for (const unit of [node.id, ...copied]) markCopied(transaction, unit, 1);
+        written.push({ line, id, copied, ends: copied.map(lastCopy) });
+      }
+    }, DOCUMENT_REPAIR_ORIGIN);
+    this.puttingBack = false;
+    for (const { line, id, copied, ends } of written) {
+      this.linesAgain.push({ node: line.node.id, line: id, cause: line.cause });
+      // The copy that went leads on to the one that shows.
+      const units = unitsUnder(itemAt(this.doc, id)!.item);
+      copied.forEach((source, index) => ends[index] !== source && this.ownIndex.add(ends[index]!, units[index]!));
+    }
+  }
+
+  /**
+   * Takes away a line put back whose node another replica deleted or moved after all, before the move that removed it
+   * reached the server: a settle takes its text, and what is left is an empty line, or the copy of a mention. Without a
+   * `moment` (`repair`) only the lines whose move the server holds by now are forgotten.
+   */
+  private dropLines(moment: Y.Snapshot | null): boolean {
+    let wrote = false;
+    this.linesAgain = this.linesAgain.filter(({ node, line, cause }) => {
+      const item = itemAt(this.doc, line)?.item;
+      if (!item || item.deleted || this.holdsEnd(cause)) return false;
+      if (!moment || !Y.isDeleted(moment.ds, node)) return true;
+      const gone: SettledCopy[] = [];
+      for (const copy of unitsUnder(item)) {
+        const unit = itemAt(this.doc, copy)!.item;
+        if (unit.deleted || (unit.content instanceof Y.ContentType && (unit.content.type instanceof Y.XmlText || childrenOf(unit)))) continue;
+        const source = this.copiedFrom(copy);
+        if (unit.content instanceof Y.ContentString || !source || visibleIn(moment, source)) return true;
+        gone.push({ copy, source });
+      }
+      const outer = item.parent as Y.XmlFragment;
+      this.doc.transact((transaction) => {
+        repairReport(transaction).gone.push(...gone);
+        outer.delete(liveIndex(outer, item), 1);
+      }, DOCUMENT_REPAIR_ORIGIN);
+      wrote = true;
+      return false;
+    });
     return wrote;
   }
 
@@ -1921,7 +2571,7 @@ export class MoveTracker {
    */
   private keepUnseen(copies: readonly SettledCopy[], server: Y.Snapshot, deletes: DeleteSet | undefined, vector: Map<number, number> | undefined) {
     for (const recent of [true, false]) {
-      const group = copies.filter(({ source }) => recent === !(deletes && Y.isDeleted(deletes, source)));
+      const group = copies.filter(({ source, line }) => !line && recent === !(deletes && Y.isDeleted(deletes, source)));
       if (!group.length) continue;
       const { collected, pieces } = this.arrivedSince(recent ? vector : this.openedVector);
       if (!collected) continue;
@@ -2002,12 +2652,15 @@ export class MoveTracker {
    * For own copies about to settle, by key, the units that may be their text moved where this replica cannot show it:
    * another replica's text the server shows and this replica deleted with a node around it (a rescue candidate). Such a
    * unit holds the copy's character inside the longest stretch the copy's text shares with any such text, as the
-   * server shows the one and this replica the other, one unit or more; units tied for the longest are all listed. A
+   * server shows the one and this replica the other, one unit or more (`MIN_SEEN` or all of it for the copies of a line
+   * put back, which went as a whole: a letter in common says nothing); units tied for the longest are all listed. A
    * stretch of copies is decided whole: when any of its units has such units, every unit of it lists those of all.
    * Past `MAX_WORK` units compared, every such unit with its character.
    */
-  private hiddenCopies(copies: readonly Y.ID[], server: Y.Snapshot): Map<string, Y.ID[]> {
+  private hiddenCopies(copies: readonly Y.ID[], server: Y.Snapshot, settled: readonly SettledCopy[]): Map<string, Y.ID[]> {
     const hidden = new Map<string, Y.ID[]>();
+    const lines = new IdSet();
+    for (const { copy, line } of settled) if (line) lines.add(copy.client, copy.clock, 1);
     const parents = new Set<Y.AbstractType<unknown>>();
     for (const [client, ranges] of this.candidates.ranges()) {
       if (this.own.has(client)) continue;
@@ -2051,6 +2704,7 @@ export class MoveTracker {
     const longest = new Map<string, number>();
     ours.forEach((stretch, k) => {
       const mine = mineAll[k]!;
+      const least = stretch.every((id) => lines.has(id)) ? Math.min(mine.length, MIN_SEEN) : 1;
       theirs.forEach((other, l) => {
         const shown = shownAll[l]!;
         // Each diagonal of the two stretches, in runs of equal units: every pair of units in a run shares its length.
@@ -2060,7 +2714,7 @@ export class MoveTracker {
           for (let index = first; index <= mine.length && index + offset <= shown.length; index++) {
             if (index < mine.length && index + offset < shown.length && mine[index] === shown[index + offset]) continue;
             const length = index - start;
-            if (length >= 1) {
+            if (length >= least) {
               for (let at = start; at < index; at++) {
                 const key = keyOf(stretch[at]!.client, stretch[at]!.clock);
                 const best = longest.get(key) ?? 0;
@@ -2189,19 +2843,22 @@ export class MoveTracker {
    * reached it, with the copies later own moves made of them (Enter in a joined paragraph, undoing a join) and what an
    * own redo wrote again of them; not the copies a settle left (`keptCopies`, `unseenCopies`), nor those made of them.
    */
-  private settledCopies(server: Y.Snapshot): SettledCopy[] {
+  private settledCopies(server: Y.Snapshot, moment: Y.Snapshot): SettledCopy[] {
     const copies: SettledCopy[] = [];
+    // The copies of a line put back, also where the copy that went leads to them.
+    const lines = new IdSet();
+    for (const { pairs } of this.moves) for (const { copy, line } of pairs) if (line) lines.add(copy.client, copy.clock, 1);
     for (const move of this.moves) {
       if (move.end <= (server.sv.get(move.client) ?? 0)) continue;
-      for (const { source, copy, settles, cause } of move.pairs) {
+      for (const { source, copy, settles, cause, line } of move.pairs) {
         const deletedElsewhere = settles || (!!cause && cause.end > (server.sv.get(cause.client) ?? 0));
-        if (!deletedElsewhere || !this.own.has(copy.client) || !(source.clock < (server.sv.get(source.client) ?? 0) && Y.isDeleted(server.ds, source)))
+        if (!deletedElsewhere || !this.own.has(copy.client) || !(source.clock < (moment.sv.get(source.client) ?? 0) && Y.isDeleted(moment.ds, source)))
           continue;
         const chain: Y.ID[] = [copy];
         for (let step = 0; chain.length && step < MAX_CHAIN; step++) {
           const current = chain.shift()!;
           if (this.keptCopies.has(current) || this.unseenCopies.has(current)) continue;
-          copies.push({ copy: current, source });
+          copies.push({ copy: current, source, line: line || lines.has(current) });
           chain.push(...this.copiesOf(current));
         }
       }
@@ -2308,7 +2965,7 @@ export class MoveTracker {
 
 type Piece = { item: Y.Item; from: number; to: number };
 /** An own copy whose source the server deleted: the copy of that source, or of a copy of it. */
-type SettledCopy = { copy: Y.ID; source: Y.ID };
+type SettledCopy = { copy: Y.ID; source: Y.ID; line?: boolean };
 /** A unit whose copy the rescue goes beside, or a removed paragraph or text node it makes again (`node`). */
 type Anchor = { id: Y.ID; after: boolean; node?: Y.Item };
 type RescuedPiece = {
@@ -2322,6 +2979,10 @@ type RescuedPiece = {
   attributes: Record<string, unknown>;
 };
 type Rescue = { anchor: Anchor; pieces: RescuedPiece[] };
+/** A line a replayed row wrote, what it holds, and what of that has no known source. */
+type WrittenLine = { line: Y.Item; units: readonly Unit[]; copies: readonly Unit[] };
+/** A line to put back: its node, the node around that, the units it shows, where their copies ended, an estimate of its update and what removed it. */
+type Line = { node: Y.Item; outer: Y.XmlFragment; shown: IdSet; ends: Y.ID[]; bytes: number; cause: End };
 
 /** What a rescued piece is a copy of, for the repair's report (written.ts): its own units, or its node and what that holds. */
 const sourcesOf = ({ id: { client, clock }, len, node, copied = [] }: RescuedPiece) => (node ? [{ client, clock }, ...copied] : [{ client, clock, len }]);
@@ -2414,6 +3075,36 @@ function liveIndex(parent: { _start: Y.Item | null }, item: Y.Item): number {
   return index;
 }
 
+/** The first of what an item's node holds. */
+const childrenOf = ({ content }: Y.Item): Y.Item | null => (content instanceof Y.ContentType ? content.type._start : null);
+
+/** Whether an item is what a line says, not a node around it: text, a mention or a hard break. */
+const holdsText = (item: Y.Item) => !childrenOf(item) && ![undefined, "text node"].includes(kindOf(item));
+
+/** The node that holds a unit of text, a mention or a hard break. */
+function paragraphOf(item: Y.Item): Y.Item | null {
+  const inline = item.parent instanceof Y.XmlText ? item.parent._item : item;
+  return inline?.parent instanceof Y.XmlElement ? inline.parent._item : null;
+}
+
+/** The units a node holds, deleted ones too, in the order `cloneVisible` lists them. */
+function unitsUnder(node: Y.Item, units: Y.ID[] = []): Y.ID[] {
+  for (let item = childrenOf(node); item; item = item.right) {
+    if (!item.countable) continue;
+    // Into one list: a long line has more units than one call takes arguments.
+    unitsUnder(item, units);
+    for (let offset = 0; offset < item.length; offset++) units.push(Y.createID(item.id.client, item.id.clock + offset));
+  }
+  return units;
+}
+
+/** The attributes of a node this replica deleted, and them with it: those the server has not deleted. */
+function attributesOn(type: Y.XmlElement | Y.XmlText, server: Y.Snapshot): Record<string, unknown> {
+  const attributes: Record<string, unknown> = {};
+  for (const [key, newest] of type._map) if (!Y.isDeleted(server.ds, newest.id)) attributes[key] = newest.content.getContent()[newest.length - 1];
+  return attributes;
+}
+
 /** The formatting at `item` in `parent` as the server shows it, own formats counted too. */
 function formatsBefore(parent: Y.AbstractType<unknown>, item: Y.Item, server: Y.Snapshot, own: ReadonlySet<number>): Record<string, unknown> {
   const attributes: Record<string, unknown> = {};
@@ -2437,40 +3128,44 @@ function cloneVisible(
   shown: (id: Y.ID, item: Y.Item) => boolean,
   source: (id: Y.ID) => boolean,
   copied: Y.ID[],
+  attributesOf: (type: Y.XmlElement | Y.XmlText) => Record<string, unknown> = (type) => type.getAttributes(),
 ): Y.XmlElement | Y.XmlText | undefined {
   if (type instanceof Y.XmlText) {
     const text = new Y.XmlText();
-    const delta: { insert: unknown; attributes?: Record<string, unknown> }[] = [];
-    const attributes: Record<string, unknown> = {};
+    const delta: { insert: unknown; attributes: Record<string, unknown> }[] = [];
+    let attributes: Record<string, unknown> = {};
     for (let item = type._start; item; item = item.right) {
       const content = item.content;
       if (content instanceof Y.ContentFormat) {
         if (!shown(item.id, item)) continue;
+        attributes = { ...attributes, [content.key]: content.value };
         if (content.value === null) delete attributes[content.key];
-        else attributes[content.key] = content.value;
         continue;
       }
       // Per unit: deleted items merge, one the person deleted with one deleted with the node.
       for (let offset = 0; offset < item.length; offset++) {
         const id = Y.createID(item.id.client, item.id.clock + offset);
         if (!shown(id, item) || source(id)) continue;
-        if (content instanceof Y.ContentString) delta.push({ insert: content.str[offset], attributes: { ...attributes } });
-        else if (content instanceof Y.ContentEmbed) delta.push({ insert: content.embed, attributes: { ...attributes } });
+        // One insert as long as the formatting is the same: an emoji written in two halves, each formatted, is lost.
+        const last = delta.at(-1);
+        if (content instanceof Y.ContentString && typeof last?.insert === "string" && last.attributes === attributes) last.insert += content.str[offset]!;
+        else if (content instanceof Y.ContentString) delta.push({ insert: content.str[offset], attributes });
+        else if (content instanceof Y.ContentEmbed) delta.push({ insert: content.embed, attributes });
         else continue;
         copied.push(id);
       }
     }
-    text.applyDelta(delta.map(({ insert, attributes }) => (Object.keys(attributes ?? {}).length ? { insert, attributes } : { insert })));
-    for (const [key, value] of Object.entries(type.getAttributes())) text.setAttribute(key, value as string);
+    text.applyDelta(delta.map(({ insert, attributes }) => (Object.keys(attributes).length ? { insert, attributes } : { insert })));
+    for (const [key, value] of Object.entries(attributesOf(type))) text.setAttribute(key, value as string);
     return text;
   }
   if (type instanceof Y.XmlElement) {
     const element = new Y.XmlElement(type.nodeName);
-    for (const [key, value] of Object.entries(type.getAttributes())) element.setAttribute(key, value as string);
+    for (const [key, value] of Object.entries(attributesOf(type))) element.setAttribute(key, value as string);
     const children: (Y.XmlElement | Y.XmlText)[] = [];
     for (let item = type._start; item; item = item.right) {
       if (!(item.content instanceof Y.ContentType) || !shown(item.id, item) || source(item.id)) continue;
-      const child = cloneVisible(item.content.type, shown, source, copied);
+      const child = cloneVisible(item.content.type, shown, source, copied, attributesOf);
       if (!child) continue;
       children.push(child);
       copied.push(item.id);
