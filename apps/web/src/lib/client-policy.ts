@@ -1,17 +1,20 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { accountManagementDestination, t } from "@nibloft/shared";
+import { accountManagementDestination, t, type MemberStorage } from "@nibloft/shared";
 import { supportsExternalAccountManagement } from "./desktop";
 import {
   acceptAuthorization,
+  accountAuthorization,
   authorizationClock,
   authorizationContinuity,
   beginAuthorization,
   checkAuthorization,
   endAuthorization,
+  subscribeAuthorization,
   workspaceAuthorization,
   workspaceDenialVersion,
 } from "./offline-authorization";
 import { sessionStamp } from "./session-change";
+import { storageLimitMessage } from "./storage-limit";
 
 const messages = {
   policy_revision_conflict: "policy.revisionConflict",
@@ -27,7 +30,9 @@ const messages = {
   daily_limit: "policy.dailyLimit",
 } as const;
 
-export function policyMessage(code: string) {
+/** `reason` is the one a storage refusal can carry (docs/CLIENT-POLICY.md). */
+export function policyMessage(code: string, reason?: unknown) {
+  if (code === "storage_limit") return storageLimitMessage(reason);
   return Object.hasOwn(messages, code) ? t(messages[code as keyof typeof messages]) : undefined;
 }
 
@@ -48,15 +53,25 @@ interface PolicySnapshot {
   accountManagementUrl?: unknown;
 }
 
+/** The person's figures, or "checking" while the ones shown are being read again. */
+export type MemberStorageView = MemberStorage | "checking";
+
 interface Scope {
   workspaceId?: string;
   snapshot?: PolicySnapshot;
+  /** Only while they are shown (`storageViews`), and never kept apart from this tab's memory. */
+  memberStorage?: MemberStorageView;
+  storageViews?: number;
+  /** Counts what can have changed the figures: a read that began before the last change can't bring them back. */
+  storageChange?: number;
   unsupported?: boolean;
+  /** Replaced by each read that got an answer, so a caller can tell a new answer from an interrupted read. */
+  answered?: object;
   pluginRead?: "current" | "legacy" | "unavailable";
   pluginVersion?: object;
   pluginChecked?: object;
   pluginRefusals?: Set<string>;
-  request?: { controller: AbortController; done: Promise<void> };
+  request?: { controller: AbortController; done: Promise<void>; storageChange?: number };
 }
 
 const workspaces = new Map<string, { scope: Scope; views: number }>();
@@ -160,15 +175,36 @@ function cancelScopeRead(scope: Scope) {
 function clearScope(scope: Scope) {
   cancelScopeRead(scope);
   scope.snapshot = undefined;
+  scope.memberStorage = undefined;
   scope.unsupported = undefined;
+  scope.answered = undefined;
   scope.pluginRead = undefined;
   scope.pluginVersion = undefined;
   scope.pluginChecked = undefined;
   scope.pluginRefusals = undefined;
 }
 
+/** The app came back to the foreground: what was read before no longer counts. */
 export function cancelClientPolicyReads() {
-  scopes().forEach(cancelScopeRead);
+  for (const scope of scopes()) {
+    cancelScopeRead(scope);
+    withdrawStorage(scope);
+  }
+}
+
+/** The figures may have changed. The ones shown go at once, until a read that begins after this. */
+function withdrawStorage(scope: Scope) {
+  scope.storageChange = (scope.storageChange ?? 0) + 1;
+  if (!scope.memberStorage || scope.memberStorage === "checking") return;
+  scope.memberStorage = "checking";
+  notify();
+}
+
+/** Nothing current is known, for example offline: no figures rather than old ones. */
+function dropStorage(scope: Scope) {
+  if (!scope.memberStorage) return;
+  scope.memberStorage = undefined;
+  notify();
 }
 
 export function endPolicySession(confirmedLoss = false) {
@@ -203,7 +239,17 @@ export function startPolicySession(accountId: string, guest: boolean, fromOfflin
   if (!fromOffline) void refreshClientPolicy();
 }
 
-function isSnapshot(data: unknown): data is PolicySnapshot {
+/** The caller's own part, or undefined where the server says nothing or something this version can't read. */
+function ownStorage(value: unknown): MemberStorage | undefined {
+  if (!value || typeof value !== "object") return;
+  const { allocationBytes, usedBytes, reservedBytes, availableBytes } = value as Partial<MemberStorage>;
+  const isSize = (size: unknown): size is number => Number.isSafeInteger(size) && (size as number) >= 0;
+  if (!isSize(usedBytes) || !isSize(reservedBytes)) return;
+  if ((allocationBytes !== null && !isSize(allocationBytes)) || (availableBytes !== null && !isSize(availableBytes))) return;
+  return { allocationBytes, usedBytes, reservedBytes, availableBytes };
+}
+
+function isSnapshot(data: unknown): data is PolicySnapshot & { memberStorage?: unknown } {
   if (!data || typeof data !== "object") return false;
   const value = data as Partial<PolicySnapshot>;
   return (
@@ -222,9 +268,13 @@ function isSnapshot(data: unknown): data is PolicySnapshot {
 
 function refreshScope(scope: Scope, replace = false): Promise<void> {
   const owner = currentSession();
-  if (!owner?.live || owner.guest || !navigator.onLine) return Promise.resolve();
+  if (!owner?.live || owner.guest || !navigator.onLine) {
+    dropStorage(scope);
+    return Promise.resolve();
+  }
   if (scope.request && !replace) return scope.request.done;
   scope.request?.controller.abort();
+  const { storageChange } = scope;
   const controller = new AbortController();
   const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(4_000)]);
   const continuity = authorizationContinuity();
@@ -238,6 +288,7 @@ function refreshScope(scope: Scope, replace = false): Promise<void> {
   const path = scope.workspaceId ? `/api/auth/workspaces/${encodeURIComponent(scope.workspaceId)}/policy` : "/api/auth/me/policy";
   const done = Promise.resolve().then(async () => {
     const sent = authorizationClock();
+    let read = false;
     try {
       if (controller.signal.aborted) return;
       const response = await fetch(path, {
@@ -266,6 +317,7 @@ function refreshScope(scope: Scope, replace = false): Promise<void> {
         }
         scope.snapshot = undefined;
         scope.unsupported = true;
+        scope.answered = {};
         if (scope.workspaceId) {
           const next = denied ? "unavailable" : owner.account.unsupported ? "legacy" : undefined;
           if (scope.pluginRead !== next) scope.pluginVersion = {};
@@ -291,18 +343,25 @@ function refreshScope(scope: Scope, replace = false): Promise<void> {
         scope.pluginChecked = {};
         scope.pluginRefusals?.clear();
       }
-      scope.snapshot = data;
+      const { memberStorage, ...snapshot } = data;
+      scope.snapshot = snapshot;
+      if (scope.workspaceId && scope.storageViews && scope.storageChange === storageChange) scope.memberStorage = ownStorage(memberStorage);
+      read = true;
       scope.unsupported = false;
+      scope.answered = {};
       if (scope.snapshot) acceptAuthorization(scope.workspaceId, { headers: response.headers, sent, received });
       if (scope === owner.account && scope.snapshot) setPluginDenial(owner, scope.snapshot.features.plugins === false);
       notify();
     } catch {
-      // An interrupted refresh leaves the last advisory snapshot in this session.
+      // An interrupted refresh leaves the last advisory snapshot in this session, without the storage figures.
     } finally {
-      if (isCurrent()) scope.request = undefined;
+      if (isCurrent()) {
+        scope.request = undefined;
+        if (!read) dropStorage(scope);
+      }
     }
   });
-  scope.request = { controller, done };
+  scope.request = { controller, done, storageChange };
   return done;
 }
 
@@ -406,6 +465,7 @@ export async function refreshWorkspacePluginDecision(workspaceId: string, plugin
 export function suspendWorkspacePluginPolicies() {
   for (const { scope } of workspaces.values()) {
     cancelScopeRead(scope);
+    scope.memberStorage = undefined;
     if (scope.pluginRead === "current" || scope.pluginRead === "legacy") scope.pluginRead = undefined;
     scope.pluginVersion = {};
   }
@@ -433,6 +493,115 @@ export function useWorkspacePolicy(workspaceId?: string | null) {
   );
 }
 
+/** Joins a read that began after the last change, or begins one. Only figures that are shown are worth a request. */
+async function readStorage(scope: Scope) {
+  const running = scope.request;
+  if (running && running.storageChange !== scope.storageChange) await running.done;
+  if (scope.storageViews && !scope.unsupported) await refreshScope(scope);
+}
+
+/**
+ * Call after something that can change what the person stores: an upload, an import, a move, a permanent deletion. Which
+ * spaces belong to the same team isn't known here, so all figures shown are read. Not for each refused stroke of a
+ * drawing: a refusal changes nothing, and the notice about it reads the figures when it appears.
+ */
+export async function storageChanged() {
+  const tracked = Array.from(workspaces.values(), ({ scope }) => scope);
+  tracked.forEach(withdrawStorage);
+  await Promise.all(tracked.filter((scope) => scope.storageViews).map(readStorage));
+}
+
+/**
+ * Reads one policy anew when a person retries what storage refused: that of the space, or their own without one. Only
+ * "ready" allows the retry. "denied" means that the session or the space is gone, "unreachable" that nothing current is
+ * known. The figures are advice, so a space that still looks full is "ready" too: the server decides. `ofPage` is for a
+ * retry that also checks its page afterwards: the page can be shared with someone who can't read its space.
+ */
+export async function recheckStorage(workspaceId?: string, ofPage = false): Promise<"ready" | "denied" | "unreachable"> {
+  const owner = currentSession();
+  if (!navigator.onLine) return "unreachable";
+  // Another tab changed the session, and this one hasn't been told yet.
+  if (session && !owner) return "denied";
+  // Guests have no policy to read, and the request itself is refused without a session.
+  if (!owner || owner.guest) return "ready";
+  if (!owner.live) return "unreachable";
+  const access = () => (workspaceId ? workspaceAuthorization(workspaceId) : accountAuthorization());
+  const known = access();
+  if (ofPage && known === "unavailable") return "ready";
+  let { account: scope } = owner;
+  if (workspaceId) {
+    const entry = workspaces.get(workspaceId) ?? { scope: { workspaceId }, views: 0 };
+    workspaces.set(workspaceId, entry);
+    ({ scope } = entry);
+  }
+  const before = scope.answered;
+  withdrawStorage(scope);
+  // A read already on its way began before this request, so it doesn't count.
+  void refreshScope(scope, true);
+  // Another refusal can replace this read with a newer one.
+  while (currentSession() === owner && scope.request) await scope.request.done;
+  if (currentSession() !== owner) return "denied";
+  // Not a loss: the first answer about a space of which the person only has the page.
+  if (ofPage && known === "unknown" && access() === "unavailable") return "ready";
+  if (["locked", "unavailable"].includes(access())) return "denied";
+  return scope.answered && scope.answered !== before ? "ready" : "unreachable";
+}
+
+/** While the figures are shown: reads them when they appear and when the person comes back to the window. */
+export function watchMemberStorage(workspaceId: string) {
+  const known = workspaces.get(workspaceId)?.scope;
+  // A read already on its way is recent enough, unless something changed since it began (readStorage).
+  if (known && !known.request) withdrawStorage(known);
+  const release = trackWorkspacePolicy(workspaceId);
+  const { scope } = workspaces.get(workspaceId)!;
+  scope.storageViews = (scope.storageViews ?? 0) + 1;
+  void readStorage(scope);
+  const onFocus = () => {
+    if (document.visibilityState !== "visible") return;
+    withdrawStorage(scope);
+    void readStorage(scope);
+  };
+  window.addEventListener("focus", onFocus);
+  return () => {
+    window.removeEventListener("focus", onFocus);
+    scope.storageViews = (scope.storageViews ?? 1) - 1;
+    if (!scope.storageViews) scope.memberStorage = undefined;
+    release();
+  };
+}
+
+/** Undefined where nothing can be said: no allocations in the team, no team, an older server, offline or locked. */
+export function memberStorage(workspaceId?: string | null): MemberStorageView | undefined {
+  const owner = currentSession();
+  if (!workspaceId || !owner?.live || owner.guest || !navigator.onLine) return;
+  if (["locked", "unavailable"].includes(workspaceAuthorization(workspaceId))) return;
+  return workspaces.get(workspaceId)?.scope.memberStorage;
+}
+
+function subscribeMemberStorage(listen: () => void) {
+  const stop = [subscribeClientPolicy(listen), subscribeAuthorization(listen)];
+  return () => stop.forEach((unsubscribe) => unsubscribe());
+}
+
+export function useMemberStorage(workspaceId?: string | null) {
+  useEffect(() => (workspaceId ? watchMemberStorage(workspaceId) : undefined), [workspaceId]);
+  return useSyncExternalStore(
+    subscribeMemberStorage,
+    () => memberStorage(workspaceId),
+    () => undefined,
+  );
+}
+
+/**
+ * Why storage was refused. The server gives a reason only to people who may see the owner's totals, and one kept with a
+ * draft can outlive that access: then the general message is shown.
+ */
+export function useStorageLimitMessage(workspaceId: string | null | undefined, reason: unknown) {
+  const isHidden = () => !!workspaceId && (workspacePolicy(workspaceId)?.storage === null || workspaceAuthorization(workspaceId) === "unavailable");
+  const hidden = useSyncExternalStore(subscribeMemberStorage, isHidden, isHidden);
+  return storageLimitMessage(hidden ? undefined : reason);
+}
+
 /** The reply belongs to these views and this cookie session, even if the user moves before it arrives. */
 export function policyRequest() {
   const owner = currentSession();
@@ -446,7 +615,11 @@ export function policyRequest() {
     }
     if (!policyMessage(code)) return;
     const visible = scopes();
-    for (const scope of targets) if (visible.includes(scope)) void refreshScope(scope, true);
+    for (const scope of targets) {
+      if (!visible.includes(scope)) continue;
+      if (code === "storage_limit") withdrawStorage(scope);
+      void refreshScope(scope, true);
+    }
     if (["public_links_off", "public_forms_off", "guests_off"].includes(code)) void recheckAccess();
   };
 }

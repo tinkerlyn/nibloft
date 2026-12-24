@@ -473,6 +473,77 @@ it("keeps team Document text and held upload bytes private until the workspace e
   ]);
 });
 
+it("sends nothing when an explicit retry is the first to find that the team membership ended", async () => {
+  const { server, owner, editor, workspaceId, accountId, remove } = await fixture();
+  const pageId = await owner.createPage(workspaceId, "Team document");
+  const client = browser(editor);
+  const { journal, records } = uploadStorage();
+  patchPolicy(server.db, { kind: "instance" }, 0, { limits: { storageBytes: 0 } });
+  const web = await boot(accountId);
+  const { createUploadRecovery } = await import("../src/editor/upload-recovery");
+  await web.api(`/pages/${pageId}`);
+  const recovery = createUploadRecovery({
+    pageId,
+    owner: accountId,
+    journal,
+    ownsSession: () => web.canUseOfflineOwner(accountId) && web.mayUseDraft(pageId),
+    restore: () => ({ apply: vi.fn() }),
+  });
+  cleanups.push(web.subscribeAuthorizationFence(recovery.reset), recovery.reset);
+  await recovery.start([new File(["Team bytes"], "team.txt")], { apply: vi.fn() });
+  expect(recovery.getSnapshot()).toMatchObject({ names: ["team.txt"], quota: true, canRetry: true });
+  expect(client.writes).toHaveLength(1);
+
+  await remove();
+  await recovery.retry();
+  await recovery.recheck();
+  await recovery.discard();
+  expect(client.writes).toHaveLength(1);
+  expect(recovery.getSnapshot()).toMatchObject({ names: [], canRetry: false, canDiscard: false, quotaReason: undefined });
+  expect(records.size).toBe(1);
+});
+
+it("lets a refused PDF be sent again only with current access to its page, its database or the space", async () => {
+  const { owner, editor, workspaceId, accountId, remove, grant } = await fixture();
+  const parentId = await owner.createPage(workspaceId, "Team document");
+  const { database } = await fileDatabase(owner, workspaceId);
+  // Another space of the owner, of which the person only has one page and one database.
+  const other = status(await owner.post("/api/workspaces", { name: "Other space" })).workspace.id as string;
+  const sharedPage = await owner.createPage(other, "Shared page");
+  const shared = await fileDatabase(owner, other);
+  const share = async (id: string, role: "viewer" | "editor") => status(await owner.put(`/api/pages/${id}/shares`, { userId: accountId, role }));
+  for (const id of [sharedPage, shared.database.id]) await share(id, "editor");
+  const client = browser(editor);
+  const web = await boot(accountId);
+  const refused = (destination: Parameters<typeof web.checkFilePageRetry>[0]) =>
+    expect(web.checkFilePageRetry(destination)).rejects.toBeInstanceOf(web.ApiError);
+
+  const inTeam = [{ workspaceId }, { workspaceId, parentId }, { databaseId: database.id }];
+  const byShare = [{ workspaceId: other, parentId: sharedPage }, { databaseId: shared.database.id }];
+  for (const destination of [...inTeam, ...byShare]) await web.checkFilePageRetry(destination);
+  // A share of one page gives nothing in the rest of its space.
+  await refused({ workspaceId: other });
+  // The page has to be in the space it was chosen in.
+  await refused({ workspaceId, parentId: sharedPage });
+
+  await share(sharedPage, "viewer");
+  status(await owner.delete(`/api/pages/${shared.database.id}/shares/${accountId}`));
+  for (const destination of byShare) await refused(destination);
+  await share(sharedPage, "editor");
+  await web.checkFilePageRetry(byShare[0]!);
+
+  await grant("viewer");
+  for (const destination of inTeam.slice(1)) await refused(destination);
+  await grant("editor");
+  await remove();
+  for (const destination of inTeam) await refused(destination);
+  await web.checkFilePageRetry(byShare[0]!);
+
+  client.network.onLine = false;
+  await refused(byShare[0]!);
+  expect(client.writes).toEqual([]);
+});
+
 async function fileDatabase(client: Client, workspaceId: string) {
   const { database } = status(await client.post("/api/databases", { workspaceId, title: "Evidence" })) as { database: DatabaseData };
   const { property } = status(await client.post(`/api/databases/${database.id}/properties`, { name: "Files", type: "file" }));

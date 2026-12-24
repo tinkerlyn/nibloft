@@ -1,7 +1,7 @@
-import { atLeast, SURFACE_IMPORT_SUFFIX, t, type FileImportJob, type FileImportStatus, type MessageKey, type PageDetail } from "@nibloft/shared";
-import { api, apiWithSource, ApiError, beginApiOperation, isOnline } from "./api";
+import { SURFACE_IMPORT_SUFFIX, t, type FileImportJob, type FileImportStatus, type MessageKey } from "@nibloft/shared";
+import { api, ApiError, beginApiOperation, isOnline } from "./api";
 import { policyMessage } from "./client-policy";
-import { draftAccessError } from "./draft-access";
+import { draftAccessError, verifyUploadPage } from "./draft-access";
 import {
   accountAuthorization,
   hasAuthorizationSession,
@@ -28,11 +28,11 @@ const importErrors = {
   page_type_leaf: "error.pageTypeLeaf",
 } as const satisfies Record<string, MessageKey>;
 
-export function fileImportErrorMessage(code: string | null | undefined, fallback: string) {
+export function fileImportErrorMessage(code: string | null | undefined, fallback: string, reason?: unknown) {
   if (!code) return fallback;
   if (Object.hasOwn(importErrors, code)) return t(importErrors[code as keyof typeof importErrors]);
   // Keep the server's message for invalid_input. Earlier servers used it to say that surface import is unavailable.
-  return policyMessage(code) ?? fallback;
+  return policyMessage(code, reason) ?? fallback;
 }
 
 export async function pollImportFiles(workspaceId: string, signal?: AbortSignal) {
@@ -72,11 +72,7 @@ export async function uploadImportFiles(destination: Destination, files: File[],
 
   const { workspaceId, parentId } = destination;
   if (parentId) {
-    const {
-      data: { page },
-      fromOffline,
-    } = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(parentId)}`);
-    if (fromOffline || page?.id !== parentId || page.workspaceId !== workspaceId || !atLeast(page.role, "editor")) throw draftAccessError();
+    const page = await verifyUploadPage(parentId, workspaceId);
     if (page.locked && page.kind !== "database") throw new ApiError(423, "locked", t("error.pageLocked"));
   }
   if (locked()) throw draftAccessError();
@@ -96,10 +92,10 @@ export async function uploadImportFiles(destination: Destination, files: File[],
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.round((e.loaded / e.total) * 100));
     xhr.onload = () => {
       if (locked()) return reject(draftAccessError());
-      const data = xhr.response as { job?: FileImportJob; error?: string; message?: string } | null;
+      const data = xhr.response as { job?: FileImportJob; error?: string; message?: string; reason?: unknown } | null;
       if (xhr.status >= 200 && xhr.status < 300 && data?.job) return resolve({ job: data.job });
       const error = onError(xhr.status, data, xhr.getResponseHeader("retry-after"));
-      reject(new ApiError(error.status, error.code, fileImportErrorMessage(error.code, error.message), error.retryAt));
+      reject(new ApiError(error.status, error.code, fileImportErrorMessage(error.code, error.message, error.reason), error.retryAt, error.reason));
     };
     xhr.onerror = () => reject(new ApiError(0, "offline", t("offline.unavailable")));
     xhr.onabort = () => reject(draftAccessError());

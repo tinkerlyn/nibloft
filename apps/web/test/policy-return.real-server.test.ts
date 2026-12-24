@@ -228,7 +228,7 @@ it("rechecks access on offline reconnect and retains a refused team operation un
   }));
   expect(await store.commit([{
     op: "create", item: { id: inkId, scopeId: scope.id, order: "a0", type: "stroke", payload: { data } },
-  }])).toEqual({ outcome: "rejected", error: "storage_limit" });
+  }])).toEqual({ outcome: "rejected", error: "storage_limit", reason: "pool_limit" });
   expect(f.writes).toHaveLength(1);
   const original = f.writes[0]!;
   const journalEntry = async () => (await storage.transact((state) => state)).journal.get(original.opId);

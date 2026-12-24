@@ -70,4 +70,15 @@ describe("Notebook and Whiteboard import UI", () => {
     expect(renderJob({ status: "failed", errorCode: "invalid_input", error: oldError })).toContain(oldError);
     expect(fileImportErrorMessage("storage_limit", "fallback")).toBe(t("policy.storageLimit"));
   });
+
+  it("explains which storage limit stopped an import, or that one did when the server gives no known reason", () => {
+    const refused = { status: "failed", errorCode: "storage_limit", error: "Other locale" } as const;
+    expect(renderJob({ ...refused, errorReason: "member_allocation" })).toContain(t("policy.storage.memberAllocation"));
+    expect(renderJob({ ...refused, errorReason: "pool_limit" })).toContain(t("policy.storage.poolLimit"));
+    expect(renderJob(refused)).toContain(t("policy.storageLimit"));
+    expect(renderJob({ ...refused, errorReason: "future_limit" as never })).toContain(t("policy.storageLimit"));
+    expect(fileImportErrorMessage("storage_limit", "fallback", "instance_limit")).toBe(t("policy.storage.instanceLimit"));
+    // A reason belongs to a storage refusal only.
+    expect(fileImportErrorMessage("other", "fallback", "pool_limit")).toBe("fallback");
+  });
 });

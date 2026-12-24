@@ -1,3 +1,4 @@
+import type { StorageLimitReason } from "@nibloft/shared";
 import { randomId } from "../lib/browser";
 
 export interface HeldUpload {
@@ -13,6 +14,8 @@ export interface HeldUpload {
   /** Persisted before sending bytes, and replayed after a lost preparation or commit response. */
   fileCellUpload?: { id: string; prepared: boolean };
   reason: "storage_limit" | "access" | "uncertain";
+  /** With `storage_limit`, which limit was reached. Files kept by earlier versions have none. */
+  limitReason?: StorageLimitReason;
   retryAt?: number;
   sendingUntil?: number;
 }

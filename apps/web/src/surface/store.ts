@@ -1,5 +1,6 @@
 import type { RecoveryScope } from "../team-draft-recovery/client";
 import { useCallback, useSyncExternalStore } from "react";
+import type { StorageLimitReason } from "@nibloft/shared";
 import { applyMergePatch as mergeSurfacePatch, derivedItemId } from "@nibloft/surface";
 import { itemBounds } from "./bounds";
 import { uuidv7 } from "./ids";
@@ -78,6 +79,8 @@ export interface SurfaceStatus {
   recovery?: number;
   recoveryVersion?: number;
   storageRefused?: boolean;
+  /** Which limit refused them, when the server said and it is the same for all. */
+  storageReason?: StorageLimitReason;
   canRetryStorage?: boolean;
   state: SaveState;
   /** Operations made here and not yet confirmed. */
@@ -96,7 +99,7 @@ export interface SurfaceChange {
 export type CommitResult =
   | { outcome: "applied"; items: AppliedTarget[]; scopes: AppliedTarget[] }
   | { outcome: "conflict"; error: ConflictCode; conflicts: SurfaceConflict[]; limit?: CapacityLimit }
-  | { outcome: "rejected"; error: string; message?: string };
+  | { outcome: "rejected"; error: string; message?: string; reason?: StorageLimitReason };
 
 export interface CommitFailure {
   mutations: SurfaceMutation[];

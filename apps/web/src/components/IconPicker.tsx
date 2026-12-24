@@ -6,7 +6,6 @@ import {
   currentLocale,
   emojiGroups,
   emojiList,
-  ICON_MAX_BYTES,
   parseRecentIcons,
   randomEmoji,
   rememberIcon,
@@ -16,9 +15,12 @@ import {
   type EmojiEntry,
   type Locale,
 } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { api } from "../lib/api";
+import { uploadCustomIcon } from "../lib/custom-icons";
 import { pageIcon } from "../lib/icons";
 import { Popover } from "../database/Popover";
+import { ImageUploadError, useImageUpload } from "./ImageUpload";
+import { ErrorText } from "./ui";
 
 const RECENT_KEY = "nibloft-recent-icons";
 
@@ -241,33 +243,18 @@ function EmojiTab({ onPick }: { onPick: (icon: string) => void }) {
 function CustomTab({ onPick }: { onPick: (icon: string) => void }) {
   const qc = useQueryClient();
   const icons = useQuery({ queryKey: ["custom-icons"], queryFn: async () => (await api<{ icons: CustomIcon[] }>("/icons")).icons });
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [removeError, setRemoveError] = useState<unknown>(null);
   const file = useRef<HTMLInputElement>(null);
-
-  async function upload(f: File) {
-    setError(null);
-    if (f.size > ICON_MAX_BYTES) return setError(t("error.iconTooLarge"));
-    setBusy(true);
-    try {
-      const form = new FormData();
-      form.append("file", f, f.name);
-      const res = await fetch("/api/icons", { method: "POST", body: form, credentials: "same-origin" });
-      const data = await res.json().catch(() => null);
-      if (!res.ok) throw new ApiError(res.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: res.status }));
-      const icon = (data as { icon: CustomIcon }).icon;
-      await qc.invalidateQueries({ queryKey: ["custom-icons"] });
-      onPick(CUSTOM_ICON_PREFIX + icon.id);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  }
+  const image = useImageUpload(async (chosen, retry) => {
+    const icon = await uploadCustomIcon(chosen, retry);
+    await qc.invalidateQueries({ queryKey: ["custom-icons"] });
+    onPick(CUSTOM_ICON_PREFIX + icon.id);
+  });
 
   async function remove(icon: CustomIcon) {
     if (!confirm(t("icon.confirmDelete", { name: icon.name }))) return;
-    await api(`/icons/${icon.id}`, { method: "DELETE" }).catch((e: Error) => setError(e.message));
+    setRemoveError(null);
+    await api(`/icons/${icon.id}`, { method: "DELETE" }).catch(setRemoveError);
     await qc.invalidateQueries({ queryKey: ["custom-icons"] });
   }
 
@@ -278,18 +265,24 @@ function CustomTab({ onPick }: { onPick: (icon: string) => void }) {
         type="file"
         accept="image/png,image/jpeg,image/webp,image/gif"
         className="hidden"
-        onChange={(e) => e.target.files?.[0] && void upload(e.target.files[0])}
+        onChange={(e) => {
+          const chosen = e.currentTarget.files?.[0];
+          // The same image can be chosen again.
+          e.currentTarget.value = "";
+          if (chosen) void image.upload(chosen);
+        }}
       />
       <button
         type="button"
-        disabled={busy}
+        disabled={image.busy}
         onClick={() => file.current?.click()}
         className="flex w-full items-center justify-center gap-2 rounded-md border border-dashed border-neutral-300 px-2 py-2 text-sm text-neutral-600 hover:bg-neutral-50 dark:border-neutral-700 dark:text-neutral-300 dark:hover:bg-neutral-800"
       >
-        <ImagePlus size={15} /> {busy ? t("common.loading") : t("icon.upload")}
+        <ImagePlus size={15} /> {image.busy ? t("common.loading") : t("icon.upload")}
       </button>
       <p className="mt-1 text-xs text-neutral-500">{t("icon.uploadHelp")}</p>
-      {error && <p className="mt-1 text-sm text-red-600 dark:text-red-400">{error}</p>}
+      <ImageUploadError {...image} />
+      <ErrorText error={removeError} />
       <div className="mt-2 grid max-h-60 grid-cols-8 gap-1 overflow-y-auto" data-custom-icons>
         {(icons.data ?? []).map((i) => (
           <div key={i.id} className="group relative">

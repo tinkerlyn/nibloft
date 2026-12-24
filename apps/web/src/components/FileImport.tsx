@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { FileUp, Undo2, X } from "lucide-react";
 import { FILE_IMPORT_ACCEPT, t, type FileImportJob, type FileImportStatus, type MessageKey } from "@nibloft/shared";
-import { refreshClientPolicy, useWorkspacePolicy } from "../lib/client-policy";
-import { api } from "../lib/api";
+import { refreshClientPolicy, storageChanged, useWorkspacePolicy } from "../lib/client-policy";
+import { api, checkStorageRetry } from "../lib/api";
 import { fileImportErrorMessage, fileImportSelectionError, pollImportFiles, uploadImportFiles } from "../lib/file-import";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { formatSize } from "../editor/nodes";
 import { Button, ErrorText, Modal, Select } from "./ui";
+import { YourStorage } from "./YourStorage";
 
 const COUNTS = ["pages", "databases", "rows", "files", "links"] as const;
 const createdCount = (report: FileImportJob["report"]) => report.pages + report.databases + report.rows;
@@ -41,11 +42,16 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
   });
   const job = status.data?.job ?? null;
   const running = job?.status === "running";
+  const followed = useRef<string>(undefined);
 
   // The sidebar shows the imported pages once the job is over.
   useEffect(() => {
+    if (job?.status === "running") followed.current = job.id;
     if (!job || job.status === "running") return;
     void refreshPages();
+    // An import that ended before this was opened changes nothing now.
+    if (followed.current === job.id || submitted?.jobId === job.id) void storageChanged();
+    followed.current = undefined;
     if (job.errorCode === "storage_limit" && !job.undone) void refreshClientPolicy();
     if (submitted?.jobId === job.id && job.errorCode !== "storage_limit") {
       setFiles([]);
@@ -54,7 +60,11 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
   }, [job?.status, job?.id, job?.undone, job?.errorCode, submitted]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = useMutation({
-    mutationFn: () => uploadImportFiles({ workspaceId, parentId }, files, setProgress),
+    mutationFn: async (retry: boolean) => {
+      // Files for a page need access to that page, which the upload checks itself.
+      if (retry) await checkStorageRetry(workspaceId, !!parentId);
+      return uploadImportFiles({ workspaceId, parentId }, files, setProgress);
+    },
     onSuccess: ({ job }) => {
       setSubmitted({ workspaceId, jobId: job.id });
       qc.setQueryData<FileImportStatus>(key, { job });
@@ -62,6 +72,7 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
     },
     onSettled: () => setProgress(null),
   });
+  const retry = !!start.error || (!!submitted && submitted.jobId === job?.id && job?.status === "failed" && !job.undone);
   const undo = useMutation({
     mutationFn: (id: string) => api<{ job: FileImportJob }>(`/import/files/${id}/undo`, { method: "POST" }),
     onSuccess: ({ job }) => qc.setQueryData<FileImportStatus>(key, { job }),
@@ -125,7 +136,10 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
           <button
             type="button"
             className="text-blue-600 hover:underline dark:text-blue-400 disabled:opacity-50"
-            onClick={() => input.current?.click()}
+            onClick={() => {
+              void storageChanged();
+              input.current?.click();
+            }}
             disabled={running || start.isPending}
           >
             {t("fileImport.choose")}
@@ -173,14 +187,16 @@ export function FileImport({ workspaceId: fixedSpace, parentId, parentTitle }: {
         </div>
       )}
 
+      <YourStorage workspaceId={workspaceId} adding={total} />
+
       <div className="flex items-center gap-3">
         <Button
-          onClick={() => start.mutate()}
+          onClick={() => start.mutate(retry)}
           disabled={
             !files.length || !!selectionError || running || start.isPending || !workspaceId || partial || (!!submitted && submitted.workspaceId !== workspaceId)
           }
         >
-          {start.error || (submitted?.jobId === job?.id && job?.status === "failed" && !job.undone) ? t("surfaceSync.retry") : t("fileImport.start")}
+          {t(retry ? "surfaceSync.retry" : "fileImport.start")}
         </Button>
         {progress !== null && <span className="text-sm text-neutral-500">{t("fileImport.uploading", { percent: progress })}</span>}
       </div>
@@ -219,7 +235,9 @@ function JobView({ job, onUndo, undoing }: { job: FileImportJob; onUndo: () => v
       ) : job.undone ? (
         <p className="text-sm font-medium">{t("fileImport.undone")}</p>
       ) : job.status === "failed" ? (
-        <p className="text-sm text-red-600 dark:text-red-400">{t("fileImport.failed", { error: fileImportErrorMessage(job.errorCode, job.error ?? "") })}</p>
+        <p className="text-sm text-red-600 dark:text-red-400">
+          {t("fileImport.failed", { error: fileImportErrorMessage(job.errorCode, job.error ?? "", job.errorReason) })}
+        </p>
       ) : (
         <p className="text-sm font-medium">{createdCount(r) === 0 ? t("fileImport.nothing") : t("fileImport.done")}</p>
       )}

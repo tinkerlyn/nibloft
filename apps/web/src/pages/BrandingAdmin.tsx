@@ -15,10 +15,12 @@ import {
   type InstanceSettings,
   type WeekStart,
 } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { api } from "../lib/api";
 import { BrandLogo, useBranding, useSetBranding } from "../lib/branding";
+import { uploadImage } from "../lib/image-upload";
 import { useSession } from "../lib/session";
 import { pickFiles } from "../editor/upload";
+import { ImageUploadError, useImageUpload } from "../components/ImageUpload";
 import { BrandMark } from "../components/SidebarBrand";
 import { SidebarAccountLabel } from "../components/SidebarFooter";
 import { Button, ErrorText } from "../components/ui";
@@ -39,7 +41,10 @@ export function BrandingAdmin() {
   const previewName = name.trim() || DEFAULT_APP_NAME;
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const logo = useImageUpload(async (file, retry) => {
+    if (file.size > LOGO_MAX_BYTES) throw new Error(t("error.logoTooLarge"));
+    setBranding((await uploadImage<{ branding: Branding }>("/admin/branding/logo", file, retry)).branding);
+  });
   const savedName = settings.data?.appName;
   useEffect(() => {
     if (savedName !== undefined) setName(savedName);
@@ -76,20 +81,7 @@ export function BrandingAdmin() {
     if (!file) return;
     setError(null);
     setSaved(false);
-    if (file.size > LOGO_MAX_BYTES) return setError(new Error(t("error.logoTooLarge")));
-    setBusy(true);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/admin/branding/logo", { method: "POST", body: form, credentials: "same-origin" });
-      const data = await res.json();
-      if (!res.ok) throw new ApiError(res.status, data.error, data.message);
-      setBranding(data.branding as Branding);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
+    await logo.upload(file);
   }
 
   async function removeLogo() {
@@ -172,8 +164,8 @@ export function BrandingAdmin() {
               <div className="flex h-14 w-14 items-center justify-center rounded-lg border border-neutral-200 bg-white p-1.5 dark:border-neutral-700 dark:bg-neutral-800">
                 <BrandLogo className="h-full w-full" />
               </div>
-              <Button variant="ghost" onClick={upload} disabled={busy} data-branding-upload>
-                <ImageUp size={16} /> {busy ? t("common.uploading") : t("branding.upload")}
+              <Button variant="ghost" onClick={upload} disabled={logo.busy} data-branding-upload>
+                <ImageUp size={16} /> {logo.busy ? t("common.uploading") : t("branding.upload")}
               </Button>
               {branding.logoUrl && (
                 <Button variant="danger" onClick={removeLogo}>
@@ -182,6 +174,7 @@ export function BrandingAdmin() {
               )}
             </div>
             <span className="mt-1 block text-neutral-500">{t("branding.logoHelp")}</span>
+            <ImageUploadError {...logo} />
           </div>
           {signInSupported && (
             <form

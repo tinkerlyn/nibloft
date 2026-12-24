@@ -3,6 +3,7 @@ import { retryDeadline } from "../lib/client-policy";
 import { isOfflineDataPaused } from "../lib/offline";
 import { hasPendingSignOut } from "../lib/session-actions";
 import { sessionChanging, sessionStamp, stableSession } from "../lib/session-change";
+import { invitationText as text } from "./messages";
 
 type Recipient = Pick<PublicUser, "id" | "email">;
 
@@ -20,12 +21,14 @@ export interface InvitationInbox {
   invitations: TeamInvitation[];
 }
 
-type Problem = "offline" | "timeout" | "failed" | "unsupported" | "session" | "changed" | "unavailable" | "unknown" | "rateLimit";
+type Problem = "offline" | "timeout" | "failed" | "unsupported" | "session" | "changed" | "unavailable" | "unknown" | "rateLimit" | "waiting";
 
 export class InvitationError extends Error {
   constructor(
     public problem: Problem,
     public retryAt?: number,
+    /** With "waiting": the offer that stays open, and the server's own words in the person's language. */
+    public refused?: { offer: TeamInvitation; message?: string },
   ) {
     super(problem);
   }
@@ -71,6 +74,27 @@ function sameOffer(left: TeamInvitation, right: TeamInvitation) {
     left.role === right.role &&
     left.expiresAt === right.expiresAt
   );
+}
+
+/** A sentence to show as it is, or nothing for an answer this version can't show. */
+function serverMessage(value: unknown) {
+  const message = typeof value === "string" ? value.trim() : "";
+  return message.length <= 500 ? message || undefined : undefined;
+}
+
+/**
+ * What to tell the person about their last acceptance. A team that is full and one that approves new members first
+ * answer with the same code, so only the server's message tells them apart. It is shown while a newer inbox, read in
+ * the same session, still has exactly the offer it was about.
+ */
+export function outcomeMessages(outcome: "joined" | InvitationError, inbox: InvitationInbox | undefined): string[] {
+  if (outcome === "joined") return [text("joined")];
+  const { problem, refused } = outcome;
+  if (problem !== "waiting" || !refused || !inbox) return [text(problem)];
+  const current = inbox.invitations.find(({ id }) => id === refused.offer.id);
+  if (!current) return [text("unavailable")];
+  if (!sameOffer(current, refused.offer)) return [text("changed")];
+  return [...(refused.message ? [refused.message] : []), text("waiting")];
 }
 
 export function invitationClient(account: Recipient) {
@@ -119,6 +143,11 @@ export function invitationClient(account: Recipient) {
         throw new InvitationError("unsupported");
       if (invitation && response.status === 404) throw new InvitationError("unavailable");
       if (invitation && [400, 412, 428].includes(response.status)) throw new InvitationError("changed");
+      if (invitation && response.status === 409) {
+        const { error, message } = object(await response.json().catch(() => undefined));
+        // A definite answer: nobody joined and the offer stays open. The outcome of any other conflict isn't known here.
+        if (error === "team_member_limit") throw new InvitationError("waiting", undefined, { offer: invitation, message: serverMessage(message) });
+      }
       if (response.status !== (invitation ? 201 : 200) || (path !== accountPath && !noStore.test(response.headers.get("cache-control") ?? "")))
         throw new InvitationError("failed");
       return response.json();

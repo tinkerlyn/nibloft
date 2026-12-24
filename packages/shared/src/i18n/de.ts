@@ -1565,6 +1565,30 @@ export const de: Catalogue = {
   "error.tooManyRequests": "Zu viele Anfragen: Warte eine Minute und versuche es erneut.",
   "policy.revisionConflict": "Die Richtlinie wurde geändert. Lade die aktuelle Richtlinie neu, prüfe deine Änderungen und versuche es erneut.",
   "policy.storageLimit": "Das Speicherlimit verhindert neue Dateien. Gib Speicherplatz frei oder bitte einen Administrator um Hilfe und versuche es erneut. Mit den nötigen Berechtigungen kannst du weiterhin Text bearbeiten, Inhalte exportieren und löschen.",
+  "policy.storage.memberAllocation":
+    "Dafür wird mehr Speicher benötigt, als in diesem Team für dich reserviert ist. Lösche von dir hinzugefügte Dateien endgültig oder bitte einen Teamadministrator um mehr reservierten Speicher und versuche es erneut.",
+  "policy.storage.reservedForMembers":
+    "Dafür wird Speicher benötigt, der für andere Mitglieder dieses Teams reserviert ist. Bitte einen Teamadministrator, Speicher für dich zu reservieren oder das Teamlimit zu erhöhen, und versuche es erneut.",
+  "policy.storage.poolLimit":
+    "Das Team oder Konto, dem dieser Bereich gehört, hat sein Speicherlimit erreicht. Lösche Dateien aus dessen Bereichen endgültig oder bitte um ein höheres Limit und versuche es erneut.",
+  "policy.storage.instanceLimit": "Dieser Server hat sein Speicherlimit erreicht. Wende dich an seinen Administrator und versuche es danach erneut.",
+  "policy.storage.title": "Dein Speicher in diesem Team",
+  "policy.storage.checking": "Dein Speicher wird geprüft…",
+  "policy.storage.used": "Von dir belegt",
+  "policy.storage.allocation": "Für dich reserviert",
+  "policy.storage.notAllocated": "Nichts",
+  "policy.storage.uploading": "Laufende Uploads",
+  "policy.storage.available": "Für dich verfügbar",
+  "policy.storage.noLimit": "Kein Teamlimit",
+  "policy.storage.sharedHelp": "Du teilst dir den Speicher, der nicht für andere Mitglieder reserviert ist.",
+  "policy.storage.zeroHelp":
+    "Für dich sind null Byte reserviert, daher werden neue Dateien wahrscheinlich abgelehnt. Bitte einen Teamadministrator um mehr Speicher.",
+  "policy.storage.overHelp":
+    "Du belegst mehr, als für dich reserviert ist. Es wird nichts gelöscht, aber neue Dateien werden abgelehnt, bis du wieder darunter liegst.",
+  "policy.storage.fullHelp":
+    "Für neue Dateien ist kein Speicher mehr frei. Lösche von dir hinzugefügte Dateien endgültig oder bitte einen Teamadministrator um Hilfe.",
+  "policy.storage.mayNotFit": "Deine Auswahl ({size}) ist größer als der für dich verfügbare Speicher. Der Server lehnt sie möglicherweise ab.",
+  "policy.storage.advice": "Diese Angaben sind Richtwerte. Der Server prüft jeden Upload und kann auch einen ablehnen, der zu passen scheint.",
   "policy.teamMemberLimit": "Dieses Team ist voll, deshalb kann im Moment niemand beitreten. Bitte die Administration des Teams, Platz zu schaffen, und versuche es dann erneut.",
   "policy.teamMemberApproval": "Neue Mitglieder dieses Teams brauchen zuerst eine Genehmigung. Deine Anfrage wartet. Versuche es erneut, sobald die Administration des Teams sie genehmigt hat.",
   "policy.teamRequestEnded": "Diese Anfrage ist beendet oder wurde bereits beantwortet. Prüfe die Mitglieder des Teams und sende bei Bedarf eine neue Anfrage.",

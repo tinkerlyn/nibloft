@@ -59,7 +59,7 @@ function WhiteboardPage({ page, store }: SurfaceProps & { store: SyncedSurfaceSt
       {status.error === "version" ? (
         <UnsupportedSurface />
       ) : store.isReady() ? (
-        <Whiteboard pageId={page.id} store={store} canEdit={canEdit} />
+        <Whiteboard pageId={page.id} workspaceId={page.workspaceId} store={store} canEdit={canEdit} />
       ) : (
         <NotebookUnavailable store={store} />
       )}

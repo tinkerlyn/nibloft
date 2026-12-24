@@ -1,5 +1,5 @@
 import { atLeast, type PageDetail } from "@nibloft/shared";
-import { apiWithSource, ApiError } from "./api";
+import { apiWithSource, ApiError, checkStorageRetry } from "./api";
 import { refreshClientPolicy } from "./client-policy";
 import {
   authorizationGeneration,
@@ -48,4 +48,35 @@ export async function verifyDraftAccess(accountId: string, pageId: string, editi
   }
   if (!(await admitPage(pageId, page.workspaceId, atLeast(page.role, "editor") && !page.locked, current, refresh))) throw draftAccessError();
   return page;
+}
+
+/** A live read of the page that files are about to go into: only someone who can edit it now may add them. */
+export async function verifyUploadPage(pageId: string, workspaceId?: string) {
+  const {
+    data: { page },
+    fromOffline,
+  } = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(pageId)}`);
+  if (
+    fromOffline ||
+    page?.id !== pageId ||
+    !page.workspaceId ||
+    (workspaceId !== undefined && page.workspaceId !== workspaceId) ||
+    !atLeast(page.role, "editor")
+  ) {
+    throw draftAccessError();
+  }
+  return page;
+}
+
+/**
+ * Wait for this before a new page's PDF that storage refused is sent again. Throws, with nothing sent, unless the policy
+ * was read now and the person may still add the page: a page or database can be shared with them without its space.
+ */
+export async function checkFilePageRetry(destination: { workspaceId: string; parentId?: string } | { databaseId: string }) {
+  const pageId = "databaseId" in destination ? destination.databaseId : destination.parentId;
+  if (!pageId) return checkStorageRetry("workspaceId" in destination ? destination.workspaceId : undefined);
+  const workspaceId = "databaseId" in destination ? (authorizedPageWorkspace(pageId) ?? (await verifyUploadPage(pageId)).workspaceId) : destination.workspaceId;
+  await checkStorageRetry(workspaceId, true);
+  // Last, so that the page's own access is the newest answer when the file is sent.
+  await verifyUploadPage(pageId, workspaceId);
 }

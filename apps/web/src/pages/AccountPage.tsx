@@ -24,9 +24,10 @@ import {
   type TwoFactorSetup,
   type TwoFactorStatus,
 } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
 import { useAccountManagementUrl } from "../lib/client-policy";
+import { uploadImage } from "../lib/image-upload";
 import { useSession } from "../lib/session";
 import { getTheme, setTheme, type ThemeChoice } from "../lib/theme";
 import { setSidebarBranding, useSidebarBranding } from "../lib/sidebarBranding";
@@ -34,6 +35,7 @@ import { DEFAULT_SHORTCUTS, setSidebarFullWidth, useSidebarFullWidth } from "../
 import { setTabsEnabled, useTabs } from "../lib/tabs";
 import { pickFiles } from "../editor/upload";
 import { Avatar } from "../components/Avatar";
+import { ImageUploadError, useImageUpload } from "../components/ImageUpload";
 import { SidebarShortcutsSetting } from "../components/SidebarShortcutsSetting";
 import { useShortcutIds } from "../components/SidebarToolbar";
 import { Button, ErrorText, Field, LanguageSelect, Rich, Select } from "../components/ui";
@@ -266,7 +268,10 @@ function ProfileSection({ user }: { user: PublicUser }) {
   const [name, setName] = useState(user.name);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const photo = useImageUpload(async (file, retry) => {
+    if (file.size > AVATAR_MAX_BYTES) throw new Error(t("error.imageTooLarge"));
+    setMe((await uploadImage<{ user: PublicUser }>("/auth/me/avatar", file, retry)).user);
+  });
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -281,22 +286,7 @@ function ProfileSection({ user }: { user: PublicUser }) {
 
   async function upload() {
     const [file] = await pickFiles("image/png,image/jpeg,image/webp,image/gif");
-    if (!file) return;
-    setError(null);
-    if (file.size > AVATAR_MAX_BYTES) return setError(new Error(t("error.imageTooLarge")));
-    setBusy(true);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/auth/me/avatar", { method: "POST", body: form, credentials: "same-origin" });
-      const data = await res.json();
-      if (!res.ok) throw new ApiError(res.status, data.error, data.message);
-      setMe(data.user);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
+    if (file) await photo.upload(file);
   }
 
   async function removeAvatar() {
@@ -305,11 +295,11 @@ function ProfileSection({ user }: { user: PublicUser }) {
 
   return (
     <Section title={t("account.profile")}>
-      <div className="mb-4 flex items-center gap-4">
+      <div className="flex items-center gap-4">
         <Avatar name={user.name} url={user.avatarUrl} size={64} />
         <div className="flex gap-2">
-          <Button variant="ghost" onClick={upload} disabled={busy}>
-            {busy ? t("common.uploading") : user.avatarUrl ? t("account.changePhoto") : t("account.addPhoto")}
+          <Button variant="ghost" onClick={upload} disabled={photo.busy}>
+            {photo.busy ? t("common.uploading") : user.avatarUrl ? t("account.changePhoto") : t("account.addPhoto")}
           </Button>
           {user.avatarUrl && (
             <Button variant="danger" onClick={removeAvatar}>
@@ -318,7 +308,8 @@ function ProfileSection({ user }: { user: PublicUser }) {
           )}
         </div>
       </div>
-      <form onSubmit={save} className="space-y-3">
+      <ImageUploadError {...photo} />
+      <form onSubmit={save} className="mt-4 space-y-3">
         <Field
           label={t("account.displayName")}
           value={name}

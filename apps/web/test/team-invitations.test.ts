@@ -1,6 +1,6 @@
-import { LOCALES, setLocaleResolver } from "@nibloft/shared";
+import { LOCALES, setLocaleResolver, t, tIn } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { invitationClient, type TeamInvitation } from "../src/team-invitations/client";
+import { InvitationError, invitationClient, outcomeMessages, type TeamInvitation } from "../src/team-invitations/client";
 import { invitationText } from "../src/team-invitations/messages";
 
 const account = { id: "alice", email: "alice@example.test" };
@@ -127,6 +127,88 @@ it.each([
   expect(fetcher.mock.calls.filter(([path]) => path === consent)).toHaveLength(1);
 });
 
+/** The server refuses to add the person, with `body` as its answer. */
+const refuseJoin = (body: unknown) =>
+  fetcher.mockImplementation(async (path) => (path === accountPath ? verified() : path === inbox ? offered() : response(body, 409)));
+const refusal = async () => {
+  const error: unknown = await invitationClient(account)
+    .accept(reviewed, abort())
+    .catch((error: unknown) => error);
+  expect(error).toBeInstanceOf(InvitationError);
+  return error as InvitationError;
+};
+const posts = () => fetcher.mock.calls.filter(([path]) => path === consent);
+
+it.each(["policy.teamMemberLimit", "policy.teamMemberApproval"] as const)("shows the server's %s message while that offer is still open", async (key) => {
+  // The server answers in the language of the account.
+  const message = tIn("de", key);
+  refuseJoin({ error: "team_member_limit", message });
+  const outcome = await refusal();
+  expect(outcome).toMatchObject({ problem: "waiting", refused: { offer: reviewed, message } });
+  expect(posts()).toHaveLength(1);
+
+  const listed = (...invitations: TeamInvitation[]) => outcomeMessages(outcome, { mailboxVerified: true, invitations });
+  expect(listed(reviewed)).toEqual([message, invitationText("waiting")]);
+  expect(listed({ ...reviewed, etag: '"team-invitation-b2ZmZXI.1"' })).toEqual([invitationText("changed")]);
+  expect(listed({ ...reviewed, role: "admin" })).toEqual([invitationText("changed")]);
+  expect(listed({ ...reviewed, id: "another" })).toEqual([invitationText("unavailable")]);
+  // Until an inbox read in this session confirms the offer, only the app's own text is shown.
+  expect(outcomeMessages(outcome, undefined)).toEqual([invitationText("waiting")]);
+});
+
+it("accepts again only when the person asks, with the offer of a new inbox", async () => {
+  refuseJoin({ error: "team_member_limit", message: t("policy.teamMemberApproval") });
+  await refusal();
+  const client = invitationClient(account);
+  const changed: TeamInvitation = { ...reviewed, role: "admin", etag: '"team-invitation-b2ZmZXI.1"' };
+  fetcher.mockImplementation(async (path) =>
+    path === accountPath
+      ? verified()
+      : path === inbox
+        ? offered(changed)
+        : response({ membership: { teamId: "team", role: "admin", episodeId: "episode", joinedAt: new Date().toISOString() } }, 201),
+  );
+  const { invitations } = await client.read(abort());
+  expect(posts()).toHaveLength(1);
+  await expect(client.accept(reviewed, abort())).rejects.toMatchObject({ problem: "changed" });
+  online.onLine = false;
+  await expect(client.accept(invitations[0]!, abort())).rejects.toMatchObject({ problem: "offline" });
+  expect(posts()).toHaveLength(1);
+
+  online.onLine = true;
+  await client.accept(invitations[0]!, abort());
+  expect(posts()).toHaveLength(2);
+  expect(posts()[1]![1]).toMatchObject({ headers: { "If-Match": changed.etag } });
+});
+
+it.each([
+  ["another conflict", { error: "invitation_locked", message: "Do not show" }],
+  ["a conflict without a code", { message: "Do not show" }],
+  ["an unreadable conflict", null],
+])("still reports %s as an unknown outcome, without its message", async (_name, body) => {
+  refuseJoin(body);
+  const outcome = await refusal();
+  expect(outcome).toMatchObject({ problem: "unknown", refused: undefined });
+  expect(outcomeMessages(outcome, { mailboxVerified: true, invitations: [reviewed] })).toEqual([invitationText("unknown")]);
+});
+
+it.each([undefined, 7, "  ", "x".repeat(501)])("explains a refusal without a usable message in its own words", async (message) => {
+  refuseJoin({ error: "team_member_limit", message });
+  const outcome = await refusal();
+  expect(outcome.problem).toBe("waiting");
+  expect(outcomeMessages(outcome, { mailboxVerified: true, invitations: [reviewed] })).toEqual([invitationText("waiting")]);
+});
+
+it("keeps the server's message from a session that began before the answer arrived", async () => {
+  fetcher.mockImplementation(async (path) => {
+    if (path === accountPath) return verified();
+    if (path === inbox) return offered();
+    storage.set("nibloft-session-change", "another-session");
+    return response({ error: "team_member_limit", message: t("policy.teamMemberApproval") }, 409);
+  });
+  expect(await refusal()).toMatchObject({ problem: "session", refused: undefined });
+});
+
 it("times out without retrying an ambiguous join, then reconciles through a read", async () => {
   const deadline = new AbortController();
   vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);
@@ -146,11 +228,13 @@ it("times out without retrying an ambiguous join, then reconciles through a read
 });
 
 it("has localized invitation copy for the five app languages", () => {
+  const english = invitationText("waiting");
   const titles = LOCALES.map((locale) => {
     setLocaleResolver(() => locale);
     expect(invitationText("join")).toBeTruthy();
     expect(invitationText("unknown")).toBeTruthy();
     expect(invitationText("verify")).toBeTruthy();
+    if (locale !== "en") expect(invitationText("waiting")).not.toBe(english);
     return invitationText("title");
   });
   expect(new Set(titles).size).toBe(5);

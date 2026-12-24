@@ -10,13 +10,23 @@ import {
   type PageDetail,
   type PageSummary,
   type RelatedRow,
+  type StorageLimitReason,
 } from "@nibloft/shared";
 
 import { changingSession, sessionChanging, sessionStamp } from "./session-change";
 import { accountAuthorization, authorizationGeneration, authorizationNetwork, checkAuthorization, hasAuthorizationSession, invalidatePageAuthorization, invalidateWorkspaceAuthorization } from "./offline-authorization";
 import { offlineAccessMessage } from "./offline-access-message";
 import { admitLiveResource, attachmentAccessId, attachmentInfoPath, offlineResponse } from "./resource-authorization";
-import { policyMessage, policyRequest, refreshClientPolicy, retryDeadline, suspendWorkspacePluginPolicies } from "./client-policy";
+import {
+  policyMessage,
+  policyRequest,
+  recheckStorage,
+  refreshClientPolicy,
+  retryDeadline,
+  storageChanged,
+  suspendWorkspacePluginPolicies,
+} from "./client-policy";
+import { storageLimitReason } from "./storage-limit";
 
 export class ApiError extends Error {
   constructor(
@@ -24,12 +34,14 @@ export class ApiError extends Error {
     public code: string,
     message: string,
     public retryAt?: number,
+    /** Which limit a `storage_limit` refusal reached, when the server says. */
+    public reason?: StorageLimitReason,
   ) {
     super(message);
   }
 }
 
-type ErrorBody = { error?: string; message?: string; retryAfterSeconds?: number };
+type ErrorBody = { error?: string; message?: string; reason?: unknown; retryAfterSeconds?: number };
 const cooldowns = new Map<string, ApiError>();
 let cooldownSession: string | undefined;
 let cooldownGeneration = 0;
@@ -56,9 +68,10 @@ export function beginApiOperation(path: string, method: string) {
   const privateOperation = !/^\/(?:public|forms)\//.test(path) && !/^\/auth\/(?!me\/)/.test(path);
   return (status: number, data: ErrorBody | null, retryAfter: string | null, fallbackCode = "error") => {
     const code = data?.error ?? fallbackCode;
-    const localized = privateOperation ? policyMessage(code) : undefined;
+    const reason = privateOperation && code === "storage_limit" ? storageLimitReason(data?.reason) : undefined;
+    const localized = privateOperation ? policyMessage(code, reason) : undefined;
     const retryAt = status === 429 ? retryDeadline(retryAfter, data?.retryAfterSeconds) : undefined;
-    const error = new ApiError(status, code, localized ?? data?.message ?? t("common.errorStatus", { status }), retryAt);
+    const error = new ApiError(status, code, localized ?? data?.message ?? t("common.errorStatus", { status }), retryAt, reason);
     if (retryAt && retryAt > Date.now() && generation === cooldownGeneration && sessionStamp() === stamp) cooldowns.set(key, error);
     if (privateOperation) observe(code, status);
     return error;
@@ -93,8 +106,25 @@ export const isOnline = () => navigator.onLine && reachable;
 /** False while the device is offline or the server can't be reached. */
 export const useOnline = () => useSyncExternalStore(subscribe, isOnline);
 
+/**
+ * Wait for this before sending again what storage refused, when the person asks for it. It throws, with nothing sent, if
+ * the policy of the space (or their own, without one) can't be read now or their access ended. `ofPage` only where the
+ * page itself is checked next (recheckStorage).
+ */
+export async function checkStorageRetry(workspaceId?: string, ofPage = false) {
+  const answer = await recheckStorage(workspaceId, ofPage);
+  if (answer === "unreachable") throw new ApiError(0, "offline", t("offline.unavailable"));
+  if (answer === "denied") throw new ApiError(403, "forbidden", t("error.forbidden"));
+}
+
 /** Status codes of a reverse proxy whose server is down: same as being offline. */
 const GATEWAY_ERRORS = new Set([502, 503, 504]);
+
+/** Requests that add, free or reassign stored files without an upload. A page moved within its team changes nothing. */
+const changesStorage = (path: string, method?: string) =>
+  method === "POST"
+    ? /^\/(?:pages\/[^/?]+\/(?:move|duplicate|cover\/(?:import|photo))|databases\/[^/?]+\/rows\/[^/?]+\/duplicate)$/.test(path)
+    : method === "DELETE" && /^\/(?:pages\/[^/?]+\/permanent|workspaces\/[^/?]+\/content)$/.test(path);
 
 interface RequestOptions {
   method?: string;
@@ -215,6 +245,7 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
     throw onError(res.status, data, res.headers.get("retry-after"));
   }
   if (path === "/admin/settings" && init.method === "PUT") window.dispatchEvent(new Event(instanceSettingsSaved));
+  if (changesStorage(path, init.method)) void storageChanged();
   return { data: data as T, etag: res.headers.get("etag"), fromOffline };
 }
 
@@ -257,7 +288,7 @@ export function creationError(error: ApiError, maxBytes?: number) {
         return error.message || t("common.errorStatus", { status: error.status });
     }
   })();
-  return new ApiError(error.status, error.code, message, error.retryAt);
+  return new ApiError(error.status, error.code, message, error.retryAt, error.reason);
 }
 
 async function createJson<T>(path: string, body: { pageType?: JsonPageType } & Record<string, unknown>, idempotencyKey?: string): Promise<T> {
@@ -323,18 +354,25 @@ export function createFilePage({ file, idempotencyKey, onProgress, signal, props
       if (e.lengthComputable) onProgress?.(Math.round((e.loaded / e.total) * 100));
     };
     xhr.onload = () => {
-      const data = xhr.response as { page?: PageDetail; body?: FileBody; error?: string; message?: string; maxBytes?: number } | null;
+      const data = xhr.response as { page?: PageDetail; body?: FileBody; error?: string; message?: string; reason?: unknown; maxBytes?: number } | null;
       const status = xhr.status;
       if (GATEWAY_ERRORS.has(status) && !data?.error) return offline();
       setReachable(true);
-      if (status >= 200 && status < 300 && data?.page && data.body) return resolve({ page: data.page, body: data.body });
+      if (status >= 200 && status < 300 && data?.page && data.body) {
+        void storageChanged();
+        return resolve({ page: data.page, body: data.body });
+      }
       const fallbackCode = { 400: "validation", 403: "forbidden", 404: "not_found", 413: "file_too_large", 415: "unsupported_file_type", 422: "invalid_pdf" }[
         status
       ];
       reject(creationError(onError(status, data, xhr.getResponseHeader("retry-after"), fallbackCode), data?.maxBytes));
     };
     xhr.onerror = offline;
-    xhr.onabort = () => reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    xhr.onabort = () => {
+      // The server may have finished it all the same.
+      void storageChanged();
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
     xhr.onloadend = () => signal?.removeEventListener("abort", abort);
     signal?.addEventListener("abort", abort, { once: true });
     xhr.send(form);

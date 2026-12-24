@@ -26,6 +26,7 @@ const en = {
   timeout: "The server took too long to respond. Refresh the inbox to try again.",
   failed: "Couldn’t load the team invitations. Refresh the inbox to try again.",
   rateLimit: "Too many requests. Wait before trying again.",
+  waiting: "You haven’t joined this team yet. While the invitation is listed below, you can review it and try again.",
 };
 
 const messages: Record<Locale, typeof en> = {
@@ -56,6 +57,7 @@ const messages: Record<Locale, typeof en> = {
     timeout: "Der Server hat zu lange gebraucht. Aktualisiere den Posteingang, um es erneut zu versuchen.",
     failed: "Die Team-Einladungen konnten nicht geladen werden. Aktualisiere den Posteingang, um es erneut zu versuchen.",
     rateLimit: "Zu viele Anfragen. Warte, bevor du es erneut versuchst.",
+    waiting: "Du bist diesem Team noch nicht beigetreten. Solange die Einladung unten steht, kannst du sie prüfen und es erneut versuchen.",
   },
   es: {
     title: "Invitaciones de equipo",
@@ -83,6 +85,7 @@ const messages: Record<Locale, typeof en> = {
     timeout: "El servidor tardó demasiado en responder. Actualiza la bandeja para volver a intentarlo.",
     failed: "No se pudieron cargar las invitaciones de equipo. Actualiza la bandeja para volver a intentarlo.",
     rateLimit: "Demasiadas solicitudes. Espera antes de volver a intentarlo.",
+    waiting: "Todavía no te has unido a este equipo. Mientras la invitación aparezca abajo, puedes revisarla y volver a intentarlo.",
   },
   fr: {
     title: "Invitations à des équipes",
@@ -110,6 +113,7 @@ const messages: Record<Locale, typeof en> = {
     timeout: "Le serveur a mis trop de temps à répondre. Actualisez la boîte de réception pour réessayer.",
     failed: "Impossible de charger les invitations à des équipes. Actualisez la boîte de réception pour réessayer.",
     rateLimit: "Trop de demandes. Patientez avant de réessayer.",
+    waiting: "Vous n’avez pas encore rejoint cette équipe. Tant que l’invitation figure ci-dessous, vous pouvez l’examiner et réessayer.",
   },
   it: {
     title: "Inviti ai team",
@@ -137,6 +141,7 @@ const messages: Record<Locale, typeof en> = {
     timeout: "Il server ha impiegato troppo tempo a rispondere. Aggiorna la posta in arrivo per riprovare.",
     failed: "Impossibile caricare gli inviti ai team. Aggiorna la posta in arrivo per riprovare.",
     rateLimit: "Troppe richieste. Aspetta prima di riprovare.",
+    waiting: "Non sei ancora nel team. Finché l’invito è elencato qui sotto, puoi esaminarlo e riprovare.",
   },
 };
 

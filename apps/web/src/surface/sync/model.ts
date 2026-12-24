@@ -128,6 +128,8 @@ export function failGestures(state: PageState, ids: Iterable<string>, failure: F
 
 export function forgetPrivateState(state: PageState, accountId: string, reason: "access" | "version"): PageState {
   const journal = new Map<string, Gesture>();
+  // Which limit was reached is for people who may see the owner's storage. Access can come back without that.
+  const withoutReason = (failure: Failure): Failure => (failure.outcome === "rejected" ? { ...failure, reason: undefined } : failure);
   for (const [id, entry] of state.journal) {
     if (entry.phase === "acknowledged") continue;
     if (reason === "access" || entry.heldForAccess || entry.teamDraft) {
@@ -137,7 +139,7 @@ export function forgetPrivateState(state: PageState, accountId: string, reason: 
         batch: undefined,
         heldForAccess: true,
         uncertain: entry.uncertain ?? entry.phase === "sent",
-        failure: entry.failure ?? { outcome: "rejected", error: "access" },
+        failure: entry.failure ? withoutReason(entry.failure) : { outcome: "rejected", error: "access" },
       });
       continue;
     }

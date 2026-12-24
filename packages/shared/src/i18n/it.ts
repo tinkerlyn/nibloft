@@ -1558,6 +1558,29 @@ export const it: Catalogue = {
   "error.tooManyRequests": "Troppe richieste: aspetta un minuto e riprova.",
   "policy.revisionConflict": "La politica è cambiata. Ricarica la politica attuale, verifica le modifiche e riprova.",
   "policy.storageLimit": "Il limite di spazio impedisce di aggiungere file. Libera spazio o chiedi aiuto a un amministratore, poi riprova. Puoi ancora modificare il testo, esportare ed eliminare contenuti per cui hai i permessi.",
+  "policy.storage.memberAllocation":
+    "Serve più spazio di quello riservato a te in questo team. Elimina definitivamente dei file che hai aggiunto o chiedi a un amministratore del team di riservartene di più, poi riprova.",
+  "policy.storage.reservedForMembers":
+    "Serve spazio riservato ad altri membri di questo team. Chiedi a un amministratore del team di riservarne una parte a te o di aumentare il limite del team, poi riprova.",
+  "policy.storage.poolLimit":
+    "Il team o l’account proprietario di questo spazio ha raggiunto il limite di archiviazione. Elimina definitivamente dei file dai suoi spazi o chiedi un limite più alto, poi riprova.",
+  "policy.storage.instanceLimit": "Questo server ha raggiunto il limite di archiviazione. Contatta il suo amministratore, poi riprova.",
+  "policy.storage.title": "Il tuo spazio di archiviazione in questo team",
+  "policy.storage.checking": "Verifica del tuo spazio di archiviazione…",
+  "policy.storage.used": "Usato da te",
+  "policy.storage.allocation": "Riservato a te",
+  "policy.storage.notAllocated": "Niente",
+  "policy.storage.uploading": "Caricamenti in corso",
+  "policy.storage.available": "Disponibile per te",
+  "policy.storage.noLimit": "Nessun limite del team",
+  "policy.storage.sharedHelp": "Condividi lo spazio di archiviazione che non è riservato ad altri membri.",
+  "policy.storage.zeroHelp":
+    "Hai zero byte riservati, quindi i nuovi file verranno probabilmente rifiutati. Chiedi a un amministratore del team di riservartene di più.",
+  "policy.storage.overHelp":
+    "Usi più di quanto è riservato a te. Non viene eliminato nulla, ma i nuovi file vengono rifiutati finché non torni sotto il limite.",
+  "policy.storage.fullHelp": "Non resta spazio per nuovi file. Elimina definitivamente dei file che hai aggiunto o chiedi aiuto a un amministratore del team.",
+  "policy.storage.mayNotFit": "La tua selezione ({size}) supera lo spazio disponibile per te. Il server potrebbe rifiutarla.",
+  "policy.storage.advice": "Questi dati sono indicativi. Il server controlla ogni caricamento e può rifiutarne uno che sembra starci.",
   "policy.teamMemberLimit": "Questo team è al completo, quindi per ora nessuno può entrare. Chiedi all’amministratore del team di liberare un posto, poi riprova.",
   "policy.teamMemberApproval": "I nuovi membri di questo team devono prima essere approvati. La tua richiesta è in attesa. Riprova quando l’amministratore del team l’avrà approvata.",
   "policy.teamRequestEnded": "Questa richiesta è terminata o ha già ricevuto una risposta. Controlla i membri del team e invia una nuova richiesta se serve ancora.",

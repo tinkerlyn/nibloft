@@ -56,18 +56,26 @@ async function fixture(type: SurfaceType, shared = false) {
   const operations: SurfaceOperation[] = [];
   const responses: unknown[] = [];
   const storage = memoryStorage();
+  /** Another server's reason for its storage refusals. */
+  const server: { reason?: string } = {};
 
   // Use the browser's real HTTP transport and the server's real routes without starting a listener.
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
     if (url !== "/api/auth/me" && !url.startsWith(`${route}/surface`)) throw new Error(`Unexpected request: ${url}`);
     const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
     const response = await browser.request(init?.method ?? "GET", url, body, Object.fromEntries(new Headers(init?.headers)));
+    let text = response.body;
     if (url === `${route}/surface/ops`) {
       operations.push(...body.operations);
       expectOk(response);
-      responses.push(...response.json().results);
+      const reply = response.json();
+      responses.push(...reply.results);
+      if (server.reason) {
+        for (const result of reply.results) if (result.error === "storage_limit") result.reason = server.reason;
+        text = JSON.stringify(reply);
+      }
     }
-    return new Response(response.statusCode === 304 ? null : response.body, {
+    return new Response(response.statusCode === 304 ? null : text, {
       status: response.statusCode,
       headers: typeof response.headers.etag === "string" ? { etag: response.headers.etag } : undefined,
     });
@@ -91,16 +99,16 @@ async function fixture(type: SurfaceType, shared = false) {
   const setLimit = (storageBytes: number) => patchPolicy(app.db, { kind: "instance" }, revision++, { limits: { storageBytes } });
   const notice = (surface = store) => renderToStaticMarkup(<StorageLimitNotice store={surface} status={surface.getStatus()} />);
   const journal = () => storage.transact((state) => state).then((state) => state.journal);
-  return { grantEdit, revoke, store, scope, stroke, setLimit, operations, responses, notice, journal, open };
+  return { server, grantEdit, revoke, store, scope, stroke, setLimit, operations, responses, notice, journal, open };
 }
 
 it.each(["notebook", "whiteboard"] as const)("parks a real %s quota refusal and retries the same operation only on request", async (type) => {
   const { store, scope, stroke, setLimit, operations, responses, notice, open } = await fixture(type);
   setLimit(0);
   const drawing = stroke();
-  expect(await store.commit([drawing])).toEqual({ outcome: "rejected", error: "storage_limit" });
+  expect(await store.commit([drawing])).toEqual({ outcome: "rejected", error: "storage_limit", reason: "instance_limit" });
   expect(responses).toMatchObject([quotaRefusal]);
-  expect(notice()).toContain(t("policy.storageLimit"));
+  expect(notice()).toContain(t("policy.storage.instanceLimit"));
   expect(notice()).toContain(t("surfaceSync.retry"));
   expect(notice()).toContain(t("surfaceSync.discard"));
   expect(store.getItem(drawing.item.id)).toBeUndefined();
@@ -119,13 +127,13 @@ it.each(["notebook", "whiteboard"] as const)("parks a real %s quota refusal and 
   store.stop();
 
   const reopened = await open();
-  expect(notice(reopened)).toContain(t("policy.storageLimit"));
+  expect(notice(reopened)).toContain(t("policy.storage.instanceLimit"));
   expect(operations).toHaveLength(2);
   await reopened.retryStorageRefusals();
   expect(operations).toHaveLength(3);
   expect(operations[2]).toEqual(first);
   expect(responses[2]).toMatchObject(quotaRefusal);
-  expect(notice(reopened)).toContain(t("policy.storageLimit"));
+  expect(notice(reopened)).toContain(t("policy.storage.instanceLimit"));
 
   setLimit(4096);
   await reopened.refresh();
@@ -136,6 +144,43 @@ it.each(["notebook", "whiteboard"] as const)("parks a real %s quota refusal and 
   expect(reopened.getItem(drawing.item.id)).toBeDefined();
   expect(notice(reopened)).toBe("");
   expect(independent.op === "create" ? reopened.getItem(independent.item.id) : reopened.getScope(independent.scope.id)).toBeDefined();
+});
+
+it("falls back to the general message for unknown and different reasons", async () => {
+  const { server, store, stroke, setLimit, notice } = await fixture("whiteboard");
+  setLimit(0);
+  server.reason = "future_limit";
+  expect(await store.commit([stroke()])).toEqual({ outcome: "rejected", error: "storage_limit" });
+  expect(notice()).toContain(t("policy.storageLimit"));
+  await store.discardStorageRefusals();
+
+  server.reason = "member_allocation";
+  expect(await store.commit([stroke()])).toMatchObject({ reason: "member_allocation" });
+  expect(notice()).toContain(t("policy.storage.memberAllocation"));
+  server.reason = "pool_limit";
+  expect(await store.commit([stroke()])).toMatchObject({ reason: "pool_limit" });
+  expect(notice()).toContain(t("policy.storageLimit"));
+});
+
+it("forgets the reason, but not the drawing, when page access ends", async () => {
+  const { server, grantEdit, revoke, store, stroke, setLimit, operations, notice, journal } = await fixture("whiteboard", true);
+  setLimit(0);
+  server.reason = "pool_limit";
+  expect(await store.commit([stroke()])).toMatchObject({ error: "storage_limit", reason: "pool_limit" });
+  expect(JSON.stringify(store.recoveryExport(true))).not.toContain("pool_limit");
+  const refused = operations.at(-1)!.opId;
+  const sent = operations.length;
+  expectOk(await revoke());
+  await store.retryStorageRefusals();
+  expect(notice()).toBe("");
+  const held = (await journal()).get(refused);
+  expect(held).toMatchObject({ heldForAccess: true, failure: { error: "storage_limit" } });
+  expect(JSON.stringify(held)).not.toContain("pool_limit");
+
+  expectOk(await grantEdit());
+  await store.refresh();
+  expect(notice()).toContain(t("policy.storageLimit"));
+  expect(operations).toHaveLength(sent);
 });
 
 it("discards only quota refusals and locks pending work when retry finds that page access ended", async () => {

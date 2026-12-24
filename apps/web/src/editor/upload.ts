@@ -1,4 +1,5 @@
 import type { Editor, EditorEvents } from "@tiptap/core";
+import { storageChanged } from "../lib/client-policy";
 import { type UploadedFile, type UploadRecovery, type UploadSelection, type UploadTarget } from "./upload-recovery";
 
 export { createUploadRecovery, type UploadedFile, type UploadRecovery } from "./upload-recovery";
@@ -60,6 +61,7 @@ export async function insertFiles(editor: Editor, pageId: string, files: UploadS
 }
 
 export function pickFiles(accept: string, multiple = true): Promise<File[]> {
+  void storageChanged();
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";

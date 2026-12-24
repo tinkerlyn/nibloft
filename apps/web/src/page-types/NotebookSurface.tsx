@@ -62,7 +62,7 @@ function NotebookPage({ page, store }: SurfaceProps & { store: SyncedSurfaceStor
       {status.error === "version" ? (
         <UnsupportedSurface />
       ) : store.isReady() ? (
-        <Notebook pageId={page.id} store={store} canEdit={canEdit} toolbarSlot={toolbar} />
+        <Notebook pageId={page.id} workspaceId={page.workspaceId} store={store} canEdit={canEdit} toolbarSlot={toolbar} />
       ) : (
         <NotebookUnavailable store={store} />
       )}

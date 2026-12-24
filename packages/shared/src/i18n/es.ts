@@ -1558,6 +1558,30 @@ export const es: Catalogue = {
   "error.tooManyRequests": "Demasiadas peticiones: espera un minuto y vuelve a intentarlo.",
   "policy.revisionConflict": "La política ha cambiado. Carga la política actual, revisa tus cambios y vuelve a intentarlo.",
   "policy.storageLimit": "El límite de almacenamiento impide añadir archivos. Libera espacio o pide ayuda a un administrador y vuelve a intentarlo. Puedes seguir editando texto, exportando y eliminando contenido si tienes permiso.",
+  "policy.storage.memberAllocation":
+    "Esto necesita más almacenamiento del que tienes reservado en este equipo. Elimina definitivamente archivos que hayas añadido o pide a un administrador del equipo que te reserve más, y vuelve a intentarlo.",
+  "policy.storage.reservedForMembers":
+    "Esto necesita almacenamiento reservado para otros miembros de este equipo. Pide a un administrador del equipo que reserve una parte para ti o que aumente el límite del equipo, y vuelve a intentarlo.",
+  "policy.storage.poolLimit":
+    "El equipo o la cuenta a la que pertenece este espacio ha alcanzado su límite de almacenamiento. Elimina definitivamente archivos de sus espacios o pide un límite mayor, y vuelve a intentarlo.",
+  "policy.storage.instanceLimit": "Este servidor ha alcanzado su límite de almacenamiento. Contacta con su administrador y vuelve a intentarlo.",
+  "policy.storage.title": "Tu almacenamiento en este equipo",
+  "policy.storage.checking": "Comprobando tu almacenamiento…",
+  "policy.storage.used": "Usado por ti",
+  "policy.storage.allocation": "Reservado para ti",
+  "policy.storage.notAllocated": "Nada",
+  "policy.storage.uploading": "Subidas en curso",
+  "policy.storage.available": "Disponible para ti",
+  "policy.storage.noLimit": "Sin límite de equipo",
+  "policy.storage.sharedHelp": "Compartes el almacenamiento que no está reservado para otros miembros.",
+  "policy.storage.zeroHelp":
+    "Tienes cero bytes reservados, así que es probable que se rechacen los archivos nuevos. Pide a un administrador del equipo que te reserve más.",
+  "policy.storage.overHelp":
+    "Usas más de lo que tienes reservado. No se elimina nada, pero los archivos nuevos se rechazan hasta que vuelvas a estar por debajo.",
+  "policy.storage.fullHelp":
+    "No queda almacenamiento para archivos nuevos. Elimina definitivamente archivos que hayas añadido o pide ayuda a un administrador del equipo.",
+  "policy.storage.mayNotFit": "Tu selección ({size}) supera el almacenamiento que tienes disponible. Es posible que el servidor la rechace.",
+  "policy.storage.advice": "Estas cifras son orientativas. El servidor comprueba cada subida y puede rechazar una que parezca caber.",
   "policy.teamMemberLimit": "Este equipo está completo, así que nadie puede unirse por ahora. Pide al administrador del equipo que haga sitio y vuelve a intentarlo.",
   "policy.teamMemberApproval": "Los nuevos miembros de este equipo necesitan aprobación previa. Tu solicitud está pendiente. Vuelve a intentarlo cuando el administrador del equipo la haya aprobado.",
   "policy.teamRequestEnded": "Esta solicitud ha terminado o ya se ha respondido. Comprueba los miembros del equipo y envía una nueva solicitud si aún la necesitas.",

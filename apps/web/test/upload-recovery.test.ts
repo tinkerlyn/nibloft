@@ -4,12 +4,14 @@ import type { Editor, EditorEvents } from "@tiptap/core";
 import { atRetryDeadline } from "../src/components/useRetryWaiting";
 import { createUploadRecovery, editorUploads, insertFiles } from "../src/editor/upload";
 import type { HeldUpload, UploadJournal } from "../src/editor/upload-journal";
+import * as clientPolicy from "../src/lib/client-policy";
 import * as authorization from "../src/lib/offline-authorization";
 import { clearApiCooldowns } from "../src/lib/api";
 import { changingSession } from "../src/lib/session-change";
 
 const response = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 const quota = () => response({ error: "storage_limit" }, 413);
+const quotaFor = (reason: string) => () => response({ error: "storage_limit", reason }, 413);
 const stored = (id: string, filename = id) => response({ attachment: { id, filename, mimeType: "text/plain", size: 3, url: `/api/attachments/${id}` } });
 const named = (name: string) => new File(["abc"], name, { type: "text/plain" });
 
@@ -138,6 +140,78 @@ describe("direct upload recovery", () => {
     expect(await post.mock.calls[1]![1].text()).toBe("abc");
     expect(apply).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({ id: "saved" })]);
     expect(scope.getSnapshot().count).toBe(0);
+  });
+
+  it("keeps the reason of a refusal with the file, and the reason of the latest one after a retry", async () => {
+    const scope = makeScope();
+    post.mockImplementationOnce(quotaFor("member_allocation")).mockImplementationOnce(quotaFor("pool_limit")).mockImplementationOnce(quota);
+    await scope.start([named("original.txt")], { apply });
+    expect(scope.getSnapshot()).toMatchObject({ quota: true, quotaReason: "member_allocation", quotaWorkspace: "space" });
+    scope.reset();
+    expect(scope.getSnapshot()).toMatchObject({ quota: false, quotaReason: undefined, quotaWorkspace: undefined });
+
+    const reopened = makeScope();
+    await reopened.recheck();
+    expect(reopened.getSnapshot()).toMatchObject({ names: ["original.txt"], quotaReason: "member_allocation", canRetry: true });
+    // Knowing the reason never sends the file again by itself.
+    expect(sentNames()).toEqual(["original.txt"]);
+    await reopened.retry();
+    expect(reopened.getSnapshot()).toMatchObject({ count: 1, quota: true, quotaReason: "pool_limit" });
+    // An older server gives none, so an earlier one isn't shown for it.
+    await reopened.retry();
+    expect(reopened.getSnapshot()).toMatchObject({ count: 1, quota: true, quotaReason: undefined });
+    expect([...records.values()]).toEqual([expect.objectContaining({ reason: "storage_limit", limitReason: undefined })]);
+    expect(sentNames()).toHaveLength(3);
+  });
+
+  it("reads the policy of the space before it sends a refused file again, and keeps the file when it can't", async () => {
+    const sentBefore: number[] = [];
+    let answer: "ready" | "denied" | "unreachable" = "unreachable";
+    const recheck = vi.spyOn(clientPolicy, "recheckStorage").mockImplementation(async () => {
+      sentBefore.push(sentNames().length);
+      return answer;
+    });
+    try {
+      const scope = makeScope();
+      post.mockImplementationOnce(quota).mockImplementationOnce(() => stored("saved"));
+      await scope.start([named("original.txt")], { apply });
+      expect(recheck).not.toHaveBeenCalled();
+
+      await scope.retry();
+      expect(scope.getSnapshot()).toMatchObject({ names: [], locked: true, errors: [t("offline.unavailable")] });
+      answer = "denied";
+      await scope.recheck();
+      expect(scope.getSnapshot()).toMatchObject({ names: ["original.txt"], quota: true, canRetry: true });
+      await scope.retry();
+      expect(sentNames()).toHaveLength(1);
+      expect([...records.values()]).toMatchObject([{ name: "original.txt", reason: "storage_limit" }]);
+
+      answer = "ready";
+      await scope.recheck();
+      await scope.retry();
+      expect(records.size).toBe(0);
+      expect(sentNames()).toHaveLength(2);
+      expect(recheck.mock.calls).toEqual([
+        ["space", true],
+        ["space", true],
+        ["space", true],
+      ]);
+      expect(sentBefore).toEqual([1, 1, 1]);
+    } finally {
+      recheck.mockRestore();
+    }
+  });
+
+  it("gives no single reason for files refused for different or unknown ones", async () => {
+    const scope = makeScope();
+    post.mockImplementationOnce(quotaFor("member_allocation")).mockImplementationOnce(quotaFor("pool_limit"));
+    await scope.start(["first", "second"].map(named), { apply });
+    expect(scope.getSnapshot()).toMatchObject({ count: 2, quota: true, quotaReason: undefined });
+
+    const other = makeScope("another-page");
+    post.mockImplementationOnce(quotaFor("future_limit"));
+    await other.start([named("third")], { apply });
+    expect(other.getSnapshot()).toMatchObject({ count: 1, quota: true, quotaReason: undefined });
   });
 
   it("inserts partial successes and retries only quota-refused files from a mixed selection", async () => {
@@ -313,6 +387,57 @@ describe("direct upload recovery", () => {
       [[held.fileCellUpload!.id], expect.any(AbortSignal)],
     ]);
     expect(records.size).toBe(0);
+  });
+
+  it("checks access again before each further Files-cell upload of a retry", async () => {
+    const scope = makeScope("row", "database");
+    const prepared = (path: string) => response({ fileUpload: { id: new URL(path, location.origin).searchParams.get("uploadId") } });
+    post.mockImplementationOnce(quota).mockImplementationOnce(quota);
+    await scope.start(["first.txt", "second.txt"].map(named), { applyFileCell });
+    expect(scope.getSnapshot()).toMatchObject({ count: 2, quota: true });
+
+    // Access ends while the first file is on its way: the second one never leaves the device.
+    post.mockImplementationOnce((path) => {
+      pages.row = response({ error: "not_found" }, 404);
+      return prepared(path);
+    });
+    await scope.retry();
+    expect(sentNames()).toEqual(["first.txt", "second.txt", "first.txt"]);
+    expect(applyFileCell).not.toHaveBeenCalled();
+    expect(scope.getSnapshot()).toMatchObject({ names: [], locked: true, canRetry: false, canDiscard: false });
+    expect([...records.values()].map(({ name, sendingUntil }) => [name, sendingUntil])).toEqual([
+      ["first.txt", undefined],
+      ["second.txt", undefined],
+    ]);
+
+    delete pages.row;
+    await scope.recheck();
+    post.mockImplementationOnce(prepared);
+    await scope.retry();
+    // The first one was already accepted, so only the second is sent.
+    expect(sentNames().slice(3)).toEqual(["second.txt"]);
+    expect(records.size).toBe(0);
+  });
+
+  it("still treats a Files-cell upload as refused by storage after a rate limit", async () => {
+    vi.useFakeTimers();
+    const recheck = vi.spyOn(clientPolicy, "recheckStorage");
+    try {
+      const scope = makeScope("row", "database");
+      post
+        .mockImplementationOnce(quotaFor("pool_limit"))
+        .mockImplementationOnce(() => response({ error: "too_many_requests", retryAfterSeconds: 30 }, 429))
+        .mockImplementationOnce(quotaFor("pool_limit"));
+      await scope.start([named("private.txt")], { applyFileCell });
+      await scope.retry();
+      expect(scope.getSnapshot()).toMatchObject({ quota: true, quotaReason: "pool_limit", canRetry: true });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await scope.retry();
+      expect(sentNames()).toHaveLength(3);
+      expect(recheck).toHaveBeenCalledTimes(2);
+    } finally {
+      recheck.mockRestore();
+    }
   });
 
   it("keeps a refusal while the server is unreachable and requires live access before a retry", async () => {

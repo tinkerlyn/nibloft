@@ -51,6 +51,8 @@ import { isInkTool, WhiteboardToolbar, type BoardTool, type SelectionStyle, type
 
 export interface WhiteboardSurfaceProps {
   pageId: string;
+  /** The page's space, to show the person's storage next to a refusal. */
+  workspaceId?: string;
   store: SurfaceStore;
   /** Whether the person may write (the page's role and lock). */
   canEdit: boolean;
@@ -155,7 +157,7 @@ const RESIZE_CURSORS: Record<Handle, string> = {
  * camera this device remembers. Everything it changes goes through the store as the sync contract's operations; it
  * holds no content of its own. Pens, highlighters and erasers are the Notebook's engine, with the same tools.
  */
-export default function WhiteboardSurface({ pageId, store, canEdit, publicView = false }: WhiteboardSurfaceProps) {
+export default function WhiteboardSurface({ pageId, workspaceId, store, canEdit, publicView = false }: WhiteboardSurfaceProps) {
   const scopes = useSurfaceScopes(store);
   const status = useSurfaceStatus(store);
   const board = useMemo(() => scopes.find((s) => s.kind === "board" && !s.deletedAt) ?? null, [scopes]);
@@ -1663,7 +1665,7 @@ export default function WhiteboardSurface({ pageId, store, canEdit, publicView =
 
   return (
     <div ref={rootRef} className="relative flex h-full min-h-0 w-full flex-col bg-white dark:bg-zinc-900" data-whiteboard={pageId}>
-      {mayEdit && <StorageLimitNotice store={store} status={status} />}
+      {mayEdit && <StorageLimitNotice store={store} status={status} workspaceId={workspaceId} />}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div
           ref={viewportRef}

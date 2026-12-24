@@ -26,11 +26,17 @@ import { confirmsEffect, hasExactRecovery, reapplyGesture, recoveryDifference } 
 import { CoordinationLost, type Guard, type SurfaceStorage } from "./storage";
 import { SurfaceHttpError, type SurfaceTransport } from "./transport";
 import { randomId } from "../../lib/browser";
+import { sharedStorageLimitReason, storageLimitReason } from "../../lib/storage-limit";
 import type { RecoveryScope } from "../../team-draft-recovery/client";
 import { isolatedInk } from "../../team-draft-recovery/ink-journal";
 
 type Failure = CommitFailure["result"];
 const rejected = (error: string): Failure => ({ outcome: "rejected", error });
+/** A storage refusal can say which limit was reached (docs/CLIENT-POLICY.md). Older servers don't. */
+function refusedByServer({ error, reason }: { error: string; reason?: unknown }): Failure {
+  const limit = error === "storage_limit" ? storageLimitReason(reason) : undefined;
+  return limit ? { outcome: "rejected", error, reason: limit } : rejected(error);
+}
 const unchanged = (state: PageState) => state;
 const NO_ITEMS: readonly SurfaceItem[] = [];
 const MAX_RETRY = 30_000;
@@ -518,6 +524,7 @@ export class SyncedSurfaceStore implements SurfaceStore {
       recovery,
       recoveryVersion: recovery ? this.recoveryVersion : undefined,
       storageRefused: refused.length > 0,
+      storageReason: sharedStorageLimitReason(refused.map(({ failure }) => (failure?.outcome === "rejected" ? failure.reason : undefined))),
       canRetryStorage: !this.disconnected && refused.some((entry) => this.canRetryStorageEntry(this.state, entry)),
       durable: this.options.storage.durable,
       canEdit: this.isReady() && this.issueEdit(),
@@ -1204,7 +1211,7 @@ export class SyncedSurfaceStore implements SurfaceStore {
         const reason: Failure =
           failure.outcome === "conflict"
             ? { outcome: "conflict", error: failure.error, conflicts: failure.conflicts, limit: failure.error === "limit_exceeded" ? failure.limit : undefined }
-            : rejected(failure.error);
+            : refusedByServer(failure);
         next = failGestures(next, [failure.opId], reason);
       }
       return next;

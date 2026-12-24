@@ -1561,6 +1561,30 @@ export const fr: Messages = {
   "error.tooManyRequests": "Trop de requêtes : attendez une minute et réessayez.",
   "policy.revisionConflict": "La politique a changé. Rechargez la politique en vigueur, vérifiez vos modifications et réessayez.",
   "policy.storageLimit": "La limite de stockage empêche l’ajout de fichiers. Libérez de l’espace ou demandez l’aide d’un administrateur, puis réessayez. Vous pouvez toujours modifier le texte, exporter et supprimer du contenu si vous en avez l’autorisation.",
+  "policy.storage.memberAllocation":
+    "Il faut pour cela plus de stockage que ce qui vous est réservé dans cette équipe. Supprimez définitivement des fichiers que vous avez ajoutés ou demandez à un administrateur de l’équipe de vous en réserver davantage, puis réessayez.",
+  "policy.storage.reservedForMembers":
+    "Il faut pour cela du stockage réservé à d’autres membres de cette équipe. Demandez à un administrateur de l’équipe de vous en réserver ou d’augmenter la limite de l’équipe, puis réessayez.",
+  "policy.storage.poolLimit":
+    "L’équipe ou le compte propriétaire de cet espace a atteint sa limite de stockage. Supprimez définitivement des fichiers de ses espaces ou demandez une limite plus élevée, puis réessayez.",
+  "policy.storage.instanceLimit": "Ce serveur a atteint sa limite de stockage. Contactez son administrateur, puis réessayez.",
+  "policy.storage.title": "Votre stockage dans cette équipe",
+  "policy.storage.checking": "Vérification de votre stockage…",
+  "policy.storage.used": "Utilisé par vous",
+  "policy.storage.allocation": "Réservé pour vous",
+  "policy.storage.notAllocated": "Rien",
+  "policy.storage.uploading": "Envois en cours",
+  "policy.storage.available": "Disponible pour vous",
+  "policy.storage.noLimit": "Aucune limite d’équipe",
+  "policy.storage.sharedHelp": "Vous partagez le stockage qui n’est pas réservé à d’autres membres.",
+  "policy.storage.zeroHelp":
+    "Zéro octet vous est réservé : les nouveaux fichiers seront probablement refusés. Demandez à un administrateur de l’équipe de vous en réserver davantage.",
+  "policy.storage.overHelp":
+    "Vous utilisez plus que ce qui vous est réservé. Rien n’est supprimé, mais les nouveaux fichiers sont refusés tant que vous n’êtes pas repassé en dessous.",
+  "policy.storage.fullHelp":
+    "Il ne reste plus de stockage pour de nouveaux fichiers. Supprimez définitivement des fichiers que vous avez ajoutés ou demandez l’aide d’un administrateur de l’équipe.",
+  "policy.storage.mayNotFit": "Votre sélection ({size}) dépasse le stockage dont vous disposez. Le serveur peut la refuser.",
+  "policy.storage.advice": "Ces chiffres sont indicatifs. Le serveur vérifie chaque envoi et peut en refuser un qui semble tenir.",
   "policy.teamMemberLimit": "Cette équipe est complète : personne ne peut la rejoindre pour le moment. Demandez à l’administrateur de l’équipe de libérer une place, puis réessayez.",
   "policy.teamMemberApproval": "Les nouveaux membres de cette équipe doivent d’abord être approuvés. Votre demande est en attente. Réessayez une fois que l’administrateur de l’équipe l’aura approuvée.",
   "policy.teamRequestEnded": "Cette demande a pris fin ou a déjà reçu une réponse. Vérifiez les membres de l’équipe et envoyez une nouvelle demande si nécessaire.",

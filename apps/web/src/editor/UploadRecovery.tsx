@@ -4,6 +4,8 @@ import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import type { Editor } from "@tiptap/core";
 import { t } from "@nibloft/shared";
 import { useRetryWaiting } from "../components/useRetryWaiting";
+import { YourStorage } from "../components/YourStorage";
+import { useStorageLimitMessage, workspacePolicy } from "../lib/client-policy";
 import { surfaceLiveEvent, type SurfaceLiveEvent } from "../lib/live";
 import { canUseOfflineOwner, subscribeToOfflineOwner, subscribeToOfflinePause } from "../lib/offline";
 import { getSessionUser, useSession } from "../lib/session";
@@ -111,7 +113,9 @@ export function useUploadState(recovery: UploadRecovery | undefined) {
 }
 
 export function UploadRecoveryActions({ recovery, progress = false }: { recovery: UploadRecovery | undefined; progress?: boolean }) {
-  const { busy, checking, count, names, errors, retryAt, canRetry, canDiscard, locked, temporary, uncertain, restored, quota } = useUploadState(recovery);
+  const { busy, checking, count, names, errors, retryAt, canRetry, canDiscard, locked, temporary, uncertain, restored, quota, quotaReason, quotaWorkspace } =
+    useUploadState(recovery);
+  const quotaMessage = useStorageLimitMessage(quotaWorkspace, quotaReason);
   const online = typeof navigator !== "undefined" && navigator.onLine;
   const waiting = useRetryWaiting(retryAt);
   if (!recovery) return null;
@@ -130,7 +134,7 @@ export function UploadRecoveryActions({ recovery, progress = false }: { recovery
         {count > 0 && (
           <>
             <p className="font-medium">{t("offline.failed", { count })}</p>
-            {quota && <p>{t("policy.storageLimit")}</p>}
+            {quota && <p>{quotaMessage}</p>}
             {uncertain && <p>{t("editor.uploadRecoveryUncertain")}</p>}
             {restored && canRetry && <p>{t("editor.uploadRecoveryAtCursor")}</p>}
             <p className="wrap-anywhere">{names.join(", ")}</p>
@@ -140,6 +144,8 @@ export function UploadRecoveryActions({ recovery, progress = false }: { recovery
           <p key={index}>{error}</p>
         ))}
       </div>
+      {/* Only a space whose policy is already read: a page share alone gives no access to it. */}
+      {quotaWorkspace && workspacePolicy(quotaWorkspace) && <YourStorage workspaceId={quotaWorkspace} layout="details" />}
       <div className="flex flex-wrap gap-3">
         {locked && !busy && (
           <button type="button" className="underline disabled:opacity-50" disabled={checking} onClick={() => void recovery.recheck()}>

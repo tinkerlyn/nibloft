@@ -7,7 +7,7 @@ import { Button, Modal } from "../components/ui";
 import { useRetryWaiting } from "../components/useRetryWaiting";
 import { keys } from "../lib/queries";
 import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
-import { invitationClient, InvitationError, type InvitationInbox, type TeamInvitation } from "./client";
+import { invitationClient, InvitationError, outcomeMessages, type InvitationInbox, type TeamInvitation } from "./client";
 import { invitationText as text } from "./messages";
 
 type Recipient = Pick<PublicUser, "id" | "email">;
@@ -140,7 +140,7 @@ function Inbox({ id, email }: Recipient) {
       </div>
       <div ref={statusRef} role="status" tabIndex={-1} className="space-y-2 text-sm text-neutral-600 dark:text-neutral-400">
         {busy && <p>{busy === "joining" ? text("joining") : t("common.loading")}</p>}
-        {outcome && <p>{text(outcome === "joined" ? "joined" : outcome.problem)}</p>}
+        {outcome && outcomeMessages(outcome, inbox).map((message) => <p key={message}>{message}</p>)}
         {readError && !(outcome instanceof InvitationError && outcome.problem === readError.problem) && <p>{text(readError.problem)}</p>}
         {inbox && (inbox.mailboxVerified ? !inbox.invitations.length && <p>{text("empty")}</p> : <p>{text("verify")}</p>)}
       </div>

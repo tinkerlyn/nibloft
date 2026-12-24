@@ -14,6 +14,7 @@ import { useSession } from "../lib/session";
 import { workspaceRoleLabel } from "../lib/labels";
 import { Button, ErrorText, Field, Select } from "../components/ui";
 import { IconPicker } from "../components/IconPicker";
+import { YourStorage } from "../components/YourStorage";
 import { HistoryRetentionSettings } from "./HistoryRetentionSettings";
 import { t } from "@nibloft/shared";
 
@@ -253,6 +254,8 @@ function ScopedWorkspacePage({ id, scope }: { id: string; scope: string }) {
           ))}
         </ul>
       </section>
+
+      <YourStorage workspaceId={ws.id} layout="section" />
 
       {isOwner && me && me.role !== "guest" && <HistoryRetentionSettings key={JSON.stringify([id, me.id])} workspaceId={id} />}
 

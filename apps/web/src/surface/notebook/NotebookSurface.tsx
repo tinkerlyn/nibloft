@@ -26,6 +26,8 @@ import { NotebookToolbar } from "./Toolbar";
 
 export interface NotebookSurfaceProps {
   pageId: string;
+  /** The page's space, to show the person's storage next to a refusal. */
+  workspaceId?: string;
   store: SurfaceStore;
   /** Whether the person may write (the page's role and lock). */
   canEdit: boolean;
@@ -117,7 +119,7 @@ const sameEraseTarget = (before: SurfaceItem, current: SurfaceItem | undefined) 
  * A Notebook page's surface: fixed-size sheets one under the other, written on with a pen, a finger or a mouse.
  * Everything it changes goes through the store as the sync contract's operations; it holds no content of its own.
  */
-export default function NotebookSurface({ pageId, store, canEdit, toolbarSlot, publicView = false }: NotebookSurfaceProps) {
+export default function NotebookSurface({ pageId, workspaceId, store, canEdit, toolbarSlot, publicView = false }: NotebookSurfaceProps) {
   const scopes = useSurfaceScopes(store);
   const status = useSurfaceStatus(store);
   const ready = useSyncExternalStore(
@@ -803,7 +805,7 @@ export default function NotebookSurface({ pageId, store, canEdit, toolbarSlot, p
   return (
     <div ref={rootRef} className="relative flex h-full min-h-0 w-full flex-col bg-neutral-100 dark:bg-neutral-950" data-notebook={pageId}>
       {toolbarSlot === undefined ? toolbar : toolbarSlot ? createPortal(toolbar, toolbarSlot) : null}
-      {editable && <StorageLimitNotice store={store} status={status} />}
+      {editable && <StorageLimitNotice store={store} status={status} workspaceId={workspaceId} />}
       <div className="relative flex min-h-0 flex-1">
         {stripOpen && sheets.length > 0 && (
           <SheetStrip
