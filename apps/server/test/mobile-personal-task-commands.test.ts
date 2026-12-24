@@ -5,7 +5,7 @@ import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import * as Y from "yjs";
 import { z } from "zod";
-import { CONTENT_FIELD, editContent, readContent, writeInitialContent, type ProseMirrorNode } from "../src/collab.js";
+import { LINK_DEFAULTS, CONTENT_FIELD, editContent, readContent, writeInitialContent, type ProseMirrorNode } from "../src/collab.js";
 import { pageMentions, pages, pageTasks, reminders, users } from "../src/db/schema.js";
 import { recordSnapshot } from "../src/history.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -409,7 +409,7 @@ it("keeps unchanged mentions and unrelated inline bytes and notifies only newly 
   const removed = await account("removed");
   const outsider = await account("outsider");
   const [keptId, addedId, removedId, outsiderId] = await Promise.all([kept.id(), added.id(), removed.id(), outsider.id()]);
-  const mark = { type: "text", text: "Styled", marks: [{ type: "bold" }, { type: "link", attrs: { href: "https://example.test/a" } }] };
+  const mark = { type: "text", text: "Styled", marks: [{ type: "bold" }, { type: "link", attrs: { ...LINK_DEFAULTS, href: "https://example.test/a" } }] };
   const unknown = { type: "futureInline", attrs: { version: 3, data: ["x", 2] } };
   const link = { type: "pageMention", attrs: { pageId: "elsewhere", title: "Keep me" } };
   const keptNode = person(keptId, "kept");

@@ -331,7 +331,8 @@ The web tests hold the rule. `documentModelAtomParity/joinReplaceFuzz.test.ts` c
 range each request names. It accepts a peer's mark that only the web keeps when the two ranges, computed from what each
 side deleted, differ as above and the mark covered nothing but characters the request names; every other loss fails.
 `ambiguousDelete.test.ts` beside it pins the examples and what is not accepted. The second difference is not accepted
-either: a sweep over seed 62094 reports it, and the tests named `KNOWN:` pin today's outcome.
+either: a sweep over seed 62094 or 910442 reports it (`replaceText:concurrent`), and the tests named `KNOWN:` pin today's
+outcome.
 
 ### Known limitations
 
@@ -364,12 +365,30 @@ loosely; another device's count as a move only where a copy covers most of a
 node on both sides, so a paragraph deleted and an unrelated one written is no
 move, and delete wins.
 
-`repair(server)` then writes, in `DOCUMENT_REPAIR_ORIGIN`, what the server's
-known state (`Y.snapshot` of it) calls for: another device's content added
-inside a node this device moved is copied after the moved text; own typing the
-server does not hold yet, deleted with a node another device moved, follows
-that device's copy; and an own copy of text the server deleted meanwhile goes.
-Own text the server holds never follows, since another device could see it.
+`repair(server, moment)` then writes, in `DOCUMENT_REPAIR_ORIGIN`, what the
+server's known state (`Y.snapshot` of it) calls for: another device's content
+added inside a node this device moved is copied after the moved text; own
+typing the server does not hold yet, deleted with a node another device moved,
+follows that device's copy; and an own copy of text the server deleted
+meanwhile goes. Own text the server holds never follows, since another device
+could see it.
+
+An own copy goes only for what the server had deleted at one `moment`: the
+newest state known whose vector and deletions belong together, as a read's reply
+or a downloaded body, by default `server` itself. A device that builds its
+document from what it stored passes `null`: it knows what the server had
+deleted, but not whether the server holds the own move that deleted it, and the
+copy may be the only one.
+
+It also puts a line back that only this device's join removed. The device joins
+"Beta" into "Alpha", unsent, and another device deletes "Alpha": the server
+still shows "Beta", and once the join arrives it would show nowhere, though
+nobody deleted it. The line is written again only where the server does not hold
+the join, still shows the line, and nothing of it shows through a copy. If the
+server then deletes the line before the join arrives, what was put back goes.
+After a relaunch the replayed rows tell which lines were put back, and what a
+copy held that the server has collected. `moves.putback.test.ts` pins the rule
+and names its limits.
 
 An own copy does not always go. That the server deleted the source says another
 device moved the text or deleted it, not that its copy shows: written into a
@@ -409,9 +428,11 @@ thresholds as any other, and is lost where any other is: also in some places
 where the code before kept it, only because it miscounted text after an emoji
 (the iPad's editor README, "What remains").
 
-`moves.faults.test.ts` pins the fault that is open: a line with a mention or a
-hard break, joined into the page's first one, is lost when a peer moves it into
-a line that is gone (the iPad's editor README, "Not yet supported").
+`moves.faults.test.ts` pins the faults that are open (the iPad's editor README,
+"Not yet supported"). A line with a mention or a hard break, joined into the
+page's first one, is lost when a peer moves it into a line that is gone. And
+where a peer makes the line above a heading, quotes it or joins it further up,
+the parts of such a joined line change places.
 
 Each repair transaction stays within a journal row (96 KiB, estimated); text
 beyond that goes in the next transaction of the same repair.

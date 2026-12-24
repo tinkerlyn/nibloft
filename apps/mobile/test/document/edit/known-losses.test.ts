@@ -407,7 +407,9 @@ describe.each([false, true])("typing a strict server refuses in a paragraph a br
   }
 
   // Yjs keeps nothing of what is typed into a paragraph it has collected, so the naming plan does not find the typing.
-  it.fails("FAULT: is recovery text when the page was downloaded again before the send", async () => {
+  // With the page closed, the body write makes it recovery text as it stores the newer body (the README, "A body stored
+  // under unsent rows"); with the page open, the session applies the body, and the typing is still lost.
+  (closed ? it : it.fails)(`${closed ? "" : "FAULT: "}is recovery text when the page was downloaded again before the send`, async () => {
     expect(await (await refused(true)).recovered()).toBe(" mine");
   });
 
@@ -507,8 +509,7 @@ const deleteFirst = ({ w, browser }: Awaited<ReturnType<typeof start>>) => {
 
 /**
  * A page the server cannot answer whole (over 4 MiB, `document_too_large`) has no first read and no read for the round
- * after a refusal. The rows wait for one, also what the server would take, and the page shows what any page not read yet
- * shows. `main` sends the rows plain, which loses the refused typing.
+ * after a refusal. The rows wait for one, also what the server would take, and the person is told so.
  */
 describe("typing a strict server refuses on a page too large to read, where a stored row waits", () => {
   async function large() {
@@ -521,9 +522,10 @@ describe("typing a strict server refuses on a page too large to read, where a st
     return { ...page, pane };
   }
 
-  it.fails("FAULT: the page says that it is not sent", async () => {
-    const { state } = await large();
-    expect(state()).not.toEqual({ status: "open", readOnly: "incomplete" });
+  it("is said to be unsent, and why (`large-page.test.ts` has the rest)", async () => {
+    const { d, state } = await large();
+    expect(state()).toEqual({ status: "open", readOnly: "incomplete" });
+    expect(await d.drafts.editorBlock("p")).toEqual({ blocked: null, blockedCatalog: null, draft: false, unsentTooLarge: true });
   });
 
   it("stays unsent, through a closed page and the next launch, and leaves once the page can be read", async () => {

@@ -14,6 +14,7 @@ import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { markReset } from "../../../src/sync/catalog";
 import { refuse } from "./fake-server";
+import { deleteFirst, LIMIT, rowWaits } from "./large-page-fixture";
 import { world, type Launch, type World } from "./session-fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
@@ -306,6 +307,50 @@ it("when the catalog ends access, clears the native input and the card sheet, an
   // The iPad's own typing is offered, alone, above the editor.
   expect(recorded("text").map((text) => text.children)).toContain(` ${OWN}`);
   expect(await d.recovered()).toBe(` ${OWN}`);
+});
+
+it("says that typing has not been sent when the page is too large to read whole, to VoiceOver once, with Discard and Copy", async () => {
+  const { AccessibilityInfo, Alert } = await import("react-native");
+  const { copyShellText } = await import("../../../modules/shell");
+  const page = await rowWaits(cleanup, { realQueue: true });
+  const { w, d } = page;
+  deleteFirst(page, cleanup);
+  w.server.replyLimit = LIMIT;
+  ui.queue = d.queue;
+  ui.drafts = d.drafts;
+  ui.editing = slotEditing(w, d);
+  vi.mocked(AccessibilityInfo.announceForAccessibility).mockClear();
+  await show(checkBuild);
+  await settle(w, d);
+  for (let minute = 0; minute < 10; minute++) {
+    await act(async () => w.time.advance(60_000));
+    await settle(w, d);
+  }
+  const message = "mobileDocumentEditor.tooLargeUnsent";
+  const announced = () => vi.mocked(AccessibilityInfo.announceForAccessibility).mock.calls.filter(([text]) => text === message);
+  const button = (label: string) => recorded("button").find((node) => node.accessibilityLabel === label) as (Node & { onPress: () => void }) | undefined;
+  expect(recorded("text").filter((text) => text.children === message)).toEqual([
+    expect.objectContaining({ accessible: true, accessibilityRole: "summary", accessibilityLabel: `mobileDocumentEditor.banner: ${message}` }),
+  ]);
+  expect(announced()).toHaveLength(1);
+  expect(input()!.readOnly).toBe(true);
+  expect(JSON.stringify(input()!.initial).includes(" mine")).toBe(true);
+  await act(async () => button("mobileDocumentEditor.copyTyped")!.onPress());
+  expect(copyShellText).toHaveBeenLastCalledWith(" mine kept");
+  await act(async () => button("mobileDocumentEditor.discard")!.onPress());
+  await settle(w, d);
+  const choices = vi.mocked(Alert.alert).mock.calls.at(-1)![2]!;
+  await act(async () => choices.find(({ style }) => style === "destructive")!.onPress!());
+  await settle(w, d);
+  expect(await d.rows()).toEqual([]);
+  expect(recorded("text").map((text) => text.children)).not.toContain(message);
+  expect(button("mobileDocumentEditor.discard")).toBeUndefined();
+  // The input takes the page without them as a delivery.
+  const rebuilt = ui.delivered as { type: string; snapshot: Snapshot }[];
+  expect(rebuilt.map(({ type }) => type)).toEqual(["snapshot"]);
+  expect(JSON.stringify(rebuilt[0]!.snapshot).includes(" mine")).toBe(false);
+  await act(async () => w.time.advance(3_600_000));
+  expect(announced()).toHaveLength(1);
 });
 
 it("asks for the account's editing once each time the slot destroys it, and the page opens in the new one", async () => {

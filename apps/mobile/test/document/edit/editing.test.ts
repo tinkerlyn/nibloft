@@ -13,6 +13,7 @@ import { purgeReplicaDerivedData } from "../../../src/storage";
 import type { PageFrame } from "../../../src/sync/types";
 import { page } from "../../downloads/fixtures";
 import { refuse } from "./fake-server";
+import { scanFiles } from "./replica-scan";
 import { author, occurrences, paragraphs, RESTORED, world, type Launch, type World } from "./session-fixture";
 import { ViewModel } from "./view";
 
@@ -282,6 +283,26 @@ it("gives no typing to a Copy whose read a lock overtakes", async () => {
     return value;
   });
   expect(await d.drafts.editorTyped("p")).toBeUndefined();
+});
+
+it("keeps the discarded typing in no file of the replica, its write-ahead log included", async () => {
+  const w = await world(cleanup);
+  seed(w, [p("alpha")]);
+  const d = await w.launch();
+  await d.download();
+  const { editing } = screen(w, d);
+  const a = pane(editing);
+  await settle(w, d, editing);
+  w.fault.send = () => refuse(500, "internal");
+  expect(a.type(" typed secret")?.status).toBe("applied");
+  await settle(w, d, editing);
+  a.opened.close();
+  await settle(w, d, editing);
+  expect(await d.drafts.editorTyped("p")).toBe(" typed secret");
+  expect(await scanFiles(d.replica, w.root, ["typed secret"])).not.toEqual([]);
+
+  await d.drafts.discardEdits("p");
+  expect(await scanFiles(d.replica, w.root, ["typed secret"])).toEqual([]);
 });
 
 it("offers one line of typing per unsent row for Copy, without the rows that give back text the server lost", async () => {

@@ -42,15 +42,20 @@ export function LocalDocument({ pageId, children, waiting }: { pageId: string; c
 type Read = NonNullable<Awaited<ReturnType<DocumentDrafts["read"]>>>;
 const editable = ({ base, issue }: Read) => !!base && (!issue || issue === "upgrade" || issue === "clock");
 
+/** Nothing the person typed is left to show, only text the server lost, which is not theirs: it is named, never shown. */
+const onlyServerText = ({ server, text }: Read) => !!server && !text;
+
 /**
  * Why the text is offered, as one text, which VoiceOver reads as one element. Edits whose place is gone are recovered as
  * the characters typed, and the message says so, as the editor's does (`RecoveredText`). A draft the server refused for
  * the same reason (not `recovered`) still has all its changes: its message leaves that out. When something the person
  * typed may not be in the text shown, the message ends by saying so.
  */
-function message({ issue, recovered, missing }: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
+function message(read: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
+  const { issue, recovered, missing } = read;
   return [
     t(`documentReader.draft.${issue!}`),
+    onlyServerText(read) && t("documentReader.serverLostText"),
     recovered && issue === "dependencies" && t("mobileDocumentEditor.recoveredNote"),
     missing && t("documentReader.typedTextMissing"),
   ].filter(Boolean).join(" ");
@@ -58,11 +63,12 @@ function message({ issue, recovered, missing }: Read, t: ReturnType<typeof useAc
 
 /**
  * Discard's confirmation, which also names what it deletes that the text above does not show: typed text that may be
- * missing there, and text the server lost that this iPad gives back, as the editor's does.
+ * missing there, and text the server lost that this iPad gives back, as the editor's does. With the editor's rows among
+ * it, the question is the editor's: the person's edits, which can be more than text.
  */
-function discardMessage({ server, missing }: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
+function discardMessage({ edits, server, missing }: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
   return [
-    t("documentReader.confirmDiscard"),
+    t(edits ? "mobileDocumentEditor.confirmDiscard" : "documentReader.confirmDiscard"),
     missing && t("documentReader.confirmDiscardMissing"),
     server && t("mobileDocumentEditor.confirmDiscardServer"),
   ].filter(Boolean).join(" ");
@@ -221,6 +227,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   // A clock refusal is a wait: typing goes on, the edits are sent once the clocks agree, and Discard is not offered.
   const waiting = draft.issue === "clock";
   const recover = !!draft.issue && (draft.issue !== "rich" || !!draft.text || !!draft.missing);
+  const lost = onlyServerText(draft);
   const action = (label: string, press: () => void) => (
     <Pressable accessibilityRole="button" onPress={press}>
       <Text style={{ color: colors.tint[scheme], paddingVertical: space[2] }}>{label}</Text>
@@ -229,7 +236,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   return (
     <View style={{ gap: space[2] }}>
       {draft.issue === "rich" && children}
-      {(draft.issue !== "rich" || !!draft.text) && <TextInput
+      {(draft.issue !== "rich" || !!draft.text) && !lost && <TextInput
         accessibilityLabel={t("documentReader.pageText")}
         placeholder={t("documentReader.pageText")}
         placeholderTextColor={colors.labelSecondary[scheme]}
@@ -252,7 +259,8 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       {draft.issue && <Text style={secondary}>{message(draft, t)}</Text>}
       {error && <Text style={secondary}>{t("mobileSidebar.editFailed")}</Text>}
       {(recover || error) && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space[3] }}>
-        {draft.issue !== "rich" && !draft.recovered && action(t("mobileDiscussion.retry"), () => void store.retry(pageId).then(() => {
+        {/* Text the server lost goes by itself once the page is back: no Retry. */}
+        {draft.issue !== "rich" && !draft.recovered && !lost && action(t("mobileDiscussion.retry"), () => void store.retry(pageId).then(() => {
           wakeAccountSync(identity);
           if (queued.current !== undefined) submit();
           else void refresh.current?.();

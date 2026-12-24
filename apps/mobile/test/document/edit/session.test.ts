@@ -1514,6 +1514,49 @@ describe("server state the server lost", () => {
     else expect(rows.filter(({ origin }) => origin === "remote")).toEqual([]);
   });
 
+  // What the server got back is stored in the group of the pull's read (the README, "Storing a read"): a kill after
+  // the read was applied and before that group was written keeps neither row, and the next launch reads it again.
+  it("keeps neither what the server got back nor the pull's row across a kill before their write, and a relaunch stores the text once", async () => {
+    const { w, d, a, before, withText } = await replacedThenRegained();
+    w.fault.send = () => refuse(500, "internal");
+    expect(a.type(" typed", 0).status).toBe("applied");
+    await d.settle();
+    w.server.restore("p", before);
+    await d.download();
+    await d.settle();
+    w.server.restore("p", withText);
+    const remote = async () =>
+      (await d.replica.read<{ n: number }>("SELECT count(*) AS n FROM document_updates WHERE page_id = 'p' AND origin = 'remote'"))[0]!.n;
+    const rows = await remote();
+    const head = await d.head();
+    const journal = d.drafts.journal as unknown as { queueRead: (...args: unknown[]) => Promise<void> };
+    const queueRead = journal.queueRead.bind(journal);
+    journal.queueRead = (...args: unknown[]) => {
+      journal.queueRead = queueRead;
+      d.kill();
+      return queueRead(...args);
+    };
+    cleanup.push(async () => void (journal.queueRead = queueRead));
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(await remote()).toBe(rows);
+    expect(await d.head()).toEqual(head);
+    w.fault.send = undefined;
+    const next = await w.launch();
+    const b = next.open();
+    await next.settle();
+    await w.time.advance(PROBE_INTERVAL);
+    await next.settle();
+    await next.send();
+    await next.settle();
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha typed", "unsaved"]);
+    expect(b.text()).toEqual(["alpha typed", "unsaved"]);
+    const stored = await next.stored();
+    expect(paragraphs(stored)).toEqual(["alpha typed", "unsaved"]);
+    stored.destroy();
+    expect(await next.rows()).toEqual([]);
+  });
+
   it("keeps a replaced body after a loss it journaled from, for a later loss of what the server still held then", async () => {
     const { w, d, a } = await opened([p("alpha")]);
     const before = w.server.snapshot("p").update;
@@ -3714,13 +3757,18 @@ describe("refusals and blocks", () => {
     await d.replica.write((tx) =>
       appendDocumentEdit(tx, { pageId: "p", operationId: w.newId(), session: "an earlier session", generation: w.catalog.generation, update, typed: "other" }),
     );
+    // The sender waits, so the row waits: it would reconcile it.
+    d.sendContext.online = () => false;
     browser(w).append("web");
     await w.time.advance(PROBE_INTERVAL);
     await d.settle();
     expect(w.log.filter(({ kind }) => kind === "snapshot")).toHaveLength(1);
     expect((await d.allRows()).filter(({ origin }) => origin === "remote")).toEqual([]);
     expect(await d.head()).toEqual(head);
-    expect(a.text()).toEqual(["alpha"]);
+    // The read was applied before it was stored (the README, "Storing a read"): refused, it goes with its build, and the
+    // session opens again from the replica, which waits for the row's reconciliation; no pane shows the page meanwhile.
+    expect(d.sessions.session("p")?.state.status).toBe("reconciling");
+    expect(a.pane.snapshot()).toBeUndefined();
   });
 });
 

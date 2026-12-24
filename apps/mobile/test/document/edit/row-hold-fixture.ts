@@ -76,7 +76,7 @@ export async function expectHeld(d: UnsentRow) {
   // The person sees the unsent text in the recovery list, once, and in the reader: their own typing, nothing of the body.
   expect((await d.sidebarRecovery()).filter((id) => id === "r1")).toEqual(["r1"]);
   expect(await d.drafts.authored("r1")).toBe(true);
-  expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden" });
+  expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden", ...(d.kind === "editor" && { edits: true }) });
   await d.flush();
   expect(d.sent()).toEqual([]);
 }

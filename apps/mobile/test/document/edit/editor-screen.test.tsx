@@ -125,7 +125,7 @@ function fakeEditing() {
     },
   };
   const panes: { pageId: string; send: (delivery: Delivery) => void; close: ReturnType<typeof vi.fn>; receive: ReturnType<typeof vi.fn> }[] = [];
-  const head = { blocked: null as string | null, blockedCatalog: null as string | null, draft: false };
+  const head = { blocked: null as string | null, blockedCatalog: null as string | null, draft: false, unsentTooLarge: false };
   const editing = {
     /** What the session delivers to the pane as it opens (a session already open sends its snapshot at once). */
     onOpen: undefined as ((send: (delivery: Delivery) => void) => void) | undefined,
@@ -220,6 +220,22 @@ describe("banners", () => {
     for (const [state, head, message, actions] of table) expect(editorBanner(state, head), JSON.stringify([state, head])).toEqual({ message, actions });
     // A lock that arrives with the catalog, before any send meets the server's 423, says the page is locked.
     expect(editorBanner(open("not-writable"), none, true)).toEqual({ message: "mobileDocumentEditor.locked", actions: [] });
+  });
+
+  it("says that edits have not been sent because the page is too large, wherever nothing else says why", () => {
+    const head = { ...none, unsentTooLarge: true };
+    const message = "mobileDocumentEditor.tooLargeUnsent";
+    const states: SessionState[] = [open("incomplete"), open("too-large"), { status: "waiting" }, { status: "reconciling" }];
+    for (const state of states) expect(editorBanner(state, head), JSON.stringify(state)).toEqual({ message, actions: ["discard", "copy"] });
+    // The page takes edits and shows the unsent ones: nothing to copy, and Discard would drop what is typed meanwhile.
+    expect(editorBanner(open(null), head)).toEqual({ message, actions: [] });
+    expect(editorBanner(open("incomplete"), { ...head, draft: true })).toEqual({ message, actions: ["copy"] });
+    // Another reason holds the edits, or the page is gone from here.
+    expect(editorBanner(open(null), { ...head, blocked: "clock" })?.message).toBe("documentReader.draft.clock");
+    expect(editorBanner(open("too-large"), { ...head, blocked: "too-large" })?.message).toBe("mobileDocumentEditor.tooLargeEdits");
+    expect(editorBanner(open("locked"), head)?.message).toBe("mobileDocumentEditor.locked");
+    expect(editorBanner({ status: "ended" }, head)?.message).toBe("mobileDocumentEditor.ended");
+    expect(editorBanner({ status: "loading" }, head)).toBeUndefined();
   });
 
   it("offers no Discard on a page whose draft has not retired, which keeps the drafts' Discard", () => {

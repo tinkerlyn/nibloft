@@ -1,9 +1,10 @@
 import {
-  confirmsPersonalDocument, documentDeadlineGuard, documentEditHolds, documentEditsHeld, draftedDocumentScope, holdOvertakenDocument, personalWorkspaceCheck,
+  confirmsPersonalDocument, documentDeadlineGuard, documentEditHolds, documentEditsHeld, draftedDocumentScope, forgetSettledOrigin, holdOvertakenDocument, personalWorkspaceCheck,
   recordPersonalDocumentOrigin, supportsDocumentHolds, type DraftedDocument,
 } from "../policy/document-access";
 import { ConnectionError } from "../connection/errors";
-import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item } from "yjs";
+import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item, mergeDeleteSets, Skip } from "yjs";
+import { purgePageDownloads } from "../downloads/purge";
 import { documentBodySelection, readableDocument, readableRows } from "../downloads/store";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { appendDocumentUpdate, oweLogScrub, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
@@ -26,12 +27,16 @@ import {
   readRecoveredText,
   readTrashHolds,
   recordDraftText,
+  serverColumn,
+  serverStateRows,
   shownBuffer,
   storeDetachedText,
+  unsentEditorRows,
 } from "./edit/access";
 import { accessUnknown, draftOutOfView, hiddenTyping, outOfView, relistTyping, trashRequested } from "./edit/rows";
 import { addedText } from "./edit/typed";
-import { DocumentRequestBudget, DocumentSender, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
+import { AccountSender } from "./edit/largePages";
+import { DocumentRequestBudget, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
 export function* seedDocument(tx: WriteTransaction, pageId: string, command: string, databaseId?: string): Task<void> {
   const catalog = yield* readCatalogState(tx);
@@ -62,7 +67,16 @@ type DraftRead = {
    * Discard deletes it too.
    */
   missing?: true;
-  /** Unsent rows that give back text the server lost are among those Discard deletes, which its confirmation then says. */
+  /**
+   * The Document editor's rows are among what Discard deletes. They can hold more than typing (an image, formatting, a
+   * deletion), which `text` does not show and Discard's confirmation then covers.
+   */
+  edits?: true;
+  /**
+   * With `text`: Discard also takes what this iPad stored of the page (`discardsStoredPage`), which its confirmation then
+   * says. Without, unsent rows that give back text the server lost are all there is to tell of: the reader says that
+   * instead, and never shows that text.
+   */
   server?: true;
   /**
    * The page's body is to be downloaded again (`partial`): the reader shows the page loading, offers no text and takes
@@ -293,13 +307,16 @@ function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined
 /**
  * The typing in the unsent editor rows of a page the reader cannot show (`hiddenTyping`): in the trash, or a database
  * row that is held or cannot be read for now. The reader offers it as it offers a held draft's, with Retry, Copy and
- * Discard, until the page can be read again and its rows are sent, or access ends and it becomes recovery text. Nothing
+ * Discard, until the page can be read again and its rows are sent, or access ends and it becomes recovery text. Rows that
+ * typed nothing and give back text the server lost are only named, with Discard: that text is not the person's. Nothing
  * while the page's edits are locked.
  */
 function* hiddenEdits(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
   if (!(yield* readCatalogState(tx)) || (yield* recoveryLocked(tx))) return;
   const typing = yield* hiddenTyping(tx, id);
-  return typing && { text: typing.text, issue: "forbidden", ...(typing.server && { server: true as const }) };
+  if (!typing) return;
+  if (typing.text === undefined) return { text: "", issue: "gone", edits: true, server: true };
+  return { text: typing.text, issue: "forbidden", edits: true, ...((yield* discardsStoredPage(tx, id)) && { server: true as const }) };
 }
 
 /** Whether the draft has unsent rows or text set aside, besides its plain-text buffer. */
@@ -330,6 +347,9 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
   const hidden = (yield* draftOutOfView(tx, id)) || (yield* trashRequested(tx)).has(draft.database_id ?? id);
   // Out of view with editor rows as well as its draft, the page shows the typing of both, and no editable text.
   const edits = yield* hiddenEdits(tx, id);
+  // In view too, Discard deletes a draft's editor rows with the rest, and its question says so.
+  const editor = (yield* serverColumn(tx)) && (yield* unsentEditorRows(tx, id));
+  const goes = editor ? { edits: true as const, ...((yield* discardsStoredPage(tx, id)) && { server: true as const }) } : {};
   const access = edits ? undefined : yield* draftAccess(tx, id);
   // A buffer holds other people's text: out of reach or out of view, it shows only the typing.
   const buffer = yield* shownBuffer(tx, id, draft.recovery_text, hidden);
@@ -356,7 +376,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
       text: own?.text ?? buffer ?? "",
       issue: draft.generation !== catalog.watermark.incarnation ? "generation" : refusal ?? "forbidden",
       ...lacking(own?.missing ?? buffer !== draft.recovery_text),
-      ...(edits?.server && { server: true as const }),
+      ...goes,
     } satisfies DraftRead;
   }
   const local = yield* localDocument(tx, id);
@@ -370,7 +390,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
       // refuses them as `dependencies`.
       if (!refusal && buffer === null && version === undefined) return { text: "", awaitingBody: true } satisfies DraftRead;
       const typed = buffer === null ? yield* draftTyping(tx, id) : { text: buffer, missing: buffer !== draft.recovery_text };
-      return { text: typed.text, issue: refusal ?? (buffer === null ? "dependencies" : "rich"), ...lacking(typed.missing) } satisfies DraftRead;
+      return { text: typed.text, issue: refusal ?? (buffer === null ? "dependencies" : "rich"), ...lacking(typed.missing), ...goes } satisfies DraftRead;
     }
     const paragraphs = draftParagraphs(doc);
     const issue = refusal ?? (draft.recovery_text !== null || !paragraphs ? "rich" : !supported ? "upgrade" : clock && pending ? "clock" : undefined);
@@ -385,6 +405,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
       base: paragraphs && encodeStateAsUpdate(doc),
       issue,
       ...lacking(own?.missing ?? buffer !== draft.recovery_text),
+      ...goes,
     } satisfies DraftRead;
   } finally {
     doc.destroy();
@@ -395,6 +416,71 @@ function* setRefusal(tx: WriteTransaction, id: string, draft: Pick<Draft, "sessi
   yield* tx.run({ table: "document_drafts", key: id },
     "UPDATE document_drafts SET blocked = ?, refusal = ?, refused_catalog = ? WHERE page_id = ? AND session = ? AND generation = ? AND retired = 0",
     [refusal && refusal !== "clock" ? 1 : 0, refusal, stamp, id, draft.session, draft.generation]);
+}
+
+type Ranges = Map<number, { from: number; to: number }[]>;
+
+/** The items the updates insert and the ranges they delete, by client. */
+function contents(updates: readonly Uint8Array[]): [items: Ranges, deletions: Ranges] {
+  const decoded = updates.map((update) => decodeUpdate(update));
+  const items: Ranges = new Map();
+  for (const { structs } of decoded)
+    for (const struct of structs) {
+      if (struct instanceof Skip) continue;
+      const { client, clock } = struct.id;
+      const ranges = items.get(client) ?? [];
+      ranges.push({ from: clock, to: clock + struct.length });
+      items.set(client, ranges);
+    }
+  const deletions: Ranges = new Map();
+  for (const [client, ranges] of mergeDeleteSets(decoded.map(({ ds }) => ds)).clients)
+    deletions.set(client, ranges.map(({ clock, len }) => ({ from: clock, to: clock + len })));
+  return [items, deletions];
+}
+
+/**
+ * Whether Discard has to take what this iPad stored of the page too (`dropStoredPage`), before it deletes the page's
+ * rows. It does when one of them gives back what the server lost. It also does when the stored copy holds any of what
+ * the person's own rows do: typing the server took, though its answer never came, or a deletion someone else made as
+ * well. The server can have lost it since, and no row says so, as the person's own carries it already (`held` in
+ * session.ts): the next editing session would find it in the stored copy, not on the server, and send it.
+ */
+function* discardsStoredPage(tx: ReadTransaction, id: string): Task<boolean> {
+  if (!(yield* serverColumn(tx))) return false;
+  if ((yield* serverStateRows(tx, id)).size) return true;
+  const rows = yield* tx.all<{ bytes: Uint8Array }>(
+    `SELECT u.bytes FROM document_edits e JOIN document_updates u ON u.operation_id = e.operation_id AND u.page_id = e.page_id
+     WHERE e.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0`, [id]);
+  if (!rows.length) return false;
+  const stored = yield* tx.all<{ bytes: Uint8Array }>(
+    `SELECT body AS bytes FROM download_pages WHERE page_id = ? AND kind = 'document' AND body IS NOT NULL
+     UNION ALL SELECT snapshot FROM document_snapshots WHERE page_id = ?
+     UNION ALL SELECT bytes FROM document_updates WHERE page_id = ? AND acknowledged = 1`, [id, id, id]);
+  try {
+    const held = contents(stored.map(({ bytes }) => bytes));
+    return contents(rows.map(({ bytes }) => bytes)).some((own, kind) =>
+      [...own].some(([client, ranges]) => ranges.some((a) => held[kind]!.get(client)?.some((b) => a.from < b.to && b.from < a.to))));
+  } catch {
+    // Not decodable: no editing session can read it to send it either.
+    return false;
+  }
+}
+
+/**
+ * In Discard's write, after it deleted the page's unsent rows, when `discardsStoredPage` said so before: what this iPad
+ * stored of the page goes too, the downloaded body and the rows the server took. What was discarded can be in there a
+ * second time, and the next editing session would find it missing on the server and send it (`restoreLost`). The page's
+ * head goes with them, so that an open session builds itself again (`headHeld`). The page is downloaded again, as the
+ * server has it.
+ */
+function* dropStoredPage(tx: WriteTransaction, id: string): Task<void> {
+  const writer = storageTransaction(tx);
+  yield* writer.runInternal({ table: "document_snapshots", key: id }, "DELETE FROM document_snapshots WHERE page_id = ?", [id]);
+  yield* writer.runInternal({ table: "document_updates", key: id }, "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1", [id]);
+  yield* tx.run({ table: "document_heads", key: id }, "DELETE FROM document_heads WHERE page_id = ?", [id]);
+  // The queue refuses what it asked for before this: the server can have answered while it still had the text.
+  yield* tx.run({ table: "download_settings", key: "grant:" + id }, "UPDATE download_settings SET grant_epoch = grant_epoch + 1");
+  yield* purgePageDownloads(tx, id, true, Date.now());
 }
 
 // The shared sender keeps a draft page's refusal here, where the reader, Retry and the sidebar's recovery list find it.
@@ -419,7 +505,7 @@ export type DocumentSend = SendUpdates;
 export class DocumentDrafts {
   private mounted = new Map<string, Pane>();
   /** The one loop that sends every page's local rows: drafts and editor rows. */
-  readonly sender: DocumentSender;
+  readonly sender: AccountSender;
   /** Where the editing session queues its local updates. */
   readonly journal: DocumentJournal;
   /** The account's requests to the Document routes, which the sender, downloads and the editing session share. */
@@ -429,7 +515,7 @@ export class DocumentDrafts {
     private supported = () => true, now?: () => number, monotonic?: () => number,
   ) {
     this.requests = new DocumentRequestBudget(monotonic);
-    this.sender = new DocumentSender(replica, { available, supported, newId, now, monotonic, policy: draftPolicy, requests: this.requests });
+    this.sender = new AccountSender(replica, { available, supported, newId, now, monotonic, policy: draftPolicy, requests: this.requests });
     this.journal = new DocumentJournal(replica, { newId, available, written: (pages) => this.sender.edited(pages) });
   }
 
@@ -736,6 +822,7 @@ export class DocumentDrafts {
       guardCommit(tx, () => { if (!available() || !deadline()) throw new ConnectionError("cancelled"); });
       // Unsent rows can carry copies of other people's text, of a page out of view too: no file keeps the rows deleted here.
       yield* oweLogScrub(tx);
+      const lost = yield* discardsStoredPage(tx, id);
       const current = yield* context(tx, id);
       if (!current || current.draft.retired) {
         // Typing out of view goes with its editor rows: nothing is left to send or to offer again. A row's hold goes
@@ -745,11 +832,13 @@ export class DocumentDrafts {
         if (yield* hiddenEdits(tx, id)) {
           yield* discardDocumentEdits(tx, id);
           yield* setHeadBlock(tx, id, "", null, null);
+          if (lost) yield* dropStoredPage(tx, id);
           relistTyping(tx, id);
         }
         yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ? AND operation_id = ?",
           [id, RECOVERED_TEXT]);
         yield* forgetAccessEnded(tx, id);
+        yield* forgetSettledOrigin(tx, id);
         return;
       }
       yield* storageTransaction(tx).runInternal({ table: "document_updates", key: id },
@@ -760,7 +849,9 @@ export class DocumentDrafts {
       yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ?", [id]);
       yield* tx.run({ table: "document_drafts", key: id },
         "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = NULL, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?", [id]);
+      if (lost) yield* dropStoredPage(tx, id);
       yield* forgetAccessEnded(tx, id);
+      yield* forgetSettledOrigin(tx, id);
     });
     // What was typed before a confirmed Discard is not to come back with a lock, nor is a read it overtook to say otherwise.
     const pane = this.mounted.get(id);
@@ -802,14 +893,20 @@ export class DocumentDrafts {
 
   /**
    * For the editor screen: the block on an editor page's head and the catalog it was stored in (`null` for a second
-   * `404` of the same row, which only Retry ends). A clock wait shows here only: the session stays editable. Undefined
-   * while the page's edits are locked (`readEditor`).
+   * `404` of the same row, which only Retry ends). A clock wait shows here only: the session stays editable.
+   * `unsentTooLarge`: the page holds unsent edits of the person's that wait until the server can answer it whole.
+   * Undefined while the page's edits are locked (`readEditor`).
    */
-  async editorBlock(id: string): Promise<{ blocked: Block | null; blockedCatalog: string | null; draft: boolean } | undefined> {
-    return this.readEditor(id, function* (tx) {
+  async editorBlock(id: string): Promise<{ blocked: Block | null; blockedCatalog: string | null; draft: boolean; unsentTooLarge?: true } | undefined> {
+    const waits = this.sender.waitsForSmallerPage(id);
+    const value = await this.readEditor(id, function* (tx) {
       const head = yield* readHeadBlock(tx, id);
-      return { ...head, draft: yield* unretiredDraft(tx, id) };
+      return { head: { ...head, draft: yield* unretiredDraft(tx, id) }, rows: waits ? yield* readPendingRows(tx, id) : [] };
     });
+    // Locked edits still wait for a smaller page: only a read that may see the rows says there are none.
+    if (!value) return;
+    if (waits && !value.rows.length) this.sender.forget(id);
+    return { ...value.head, ...(value.rows.some(({ server }) => !server) && { unsentTooLarge: true as const }) };
   }
 
   /**
@@ -822,20 +919,34 @@ export class DocumentDrafts {
     return rows?.filter(({ edit, server, typed }) => edit && !server && typed !== "").map(({ typed }) => typed).join("\n");
   }
 
-  /** Whether an editor page's unsent rows include rows that give back text the server lost, which Discard removes too. */
+  /** Whether Discard removes what the iPad stored of an editor page too (`discardsStoredPage`), which its question then says. */
   async editorServerRows(id: string): Promise<boolean> {
-    const rows = await this.readEditor(id, (tx) => readPendingRows(tx, id));
-    return !!rows?.some(({ server }) => server);
+    return (await this.readEditor(id, (tx) => discardsStoredPage(tx, id))) ?? false;
   }
 
-  /** Calls `read` when an editor page's head changes (its block, or the head itself), its draft does, or its edits are locked or unlocked, by the catalog too. */
-  subscribeEditor = (id: string, read: () => void) => this.replica.subscribe(({ changes }) => {
-    if (changes.some(({ table, key }) => table === "sync_catalog" || (table === "document_heads" || table === "document_drafts" || table === documentEditHolds) && (key === undefined || key === id))) read();
-  });
+  /**
+   * Calls `read` when an editor page's head changes (its block, or the head itself), its draft does, or its edits are
+   * locked or unlocked, by the catalog too, and when its edits begin or stop waiting for a smaller page.
+   */
+  subscribeEditor = (id: string, read: () => void) => {
+    const stops = [
+      this.replica.subscribe(({ changes }) => {
+        const waits = this.sender.waitsForSmallerPage(id);
+        const shown = (table: string) =>
+          table === "document_heads" || table === "document_drafts" || table === documentEditHolds || (waits && table === "document_edits");
+        if (changes.some(({ table, key }) => table === "sync_catalog" || (shown(table) && (key === undefined || key === id)))) read();
+      }),
+      this.sender.subscribeWaiting((pageId) => {
+        if (pageId === id) read();
+      }),
+    ];
+    return () => stops.forEach((stop) => stop());
+  };
 
   /**
    * Discard for an editor page under a sender block: deletes its unsent rows, server-state rows among them, and clears
-   * the block; the head stays. The screen then reopens the session, which rebuilds the editing document without them.
+   * the block; the head stays, unless what the iPad stored of the page goes too (`dropStoredPage`). The screen then
+   * reopens the session, which rebuilds the editing document without them.
    * A page created on this iPad whose draft has not retired keeps the drafts' Discard: the screen offers none for it,
    * and this throws rather than report a discard it did not make. Refused as `discard` is, with every row and the block
    * left as they are, while the page's edits are locked, the account is in recovery or its policy deadline has passed.
@@ -851,8 +962,13 @@ export class DocumentDrafts {
       if (!deadline()) throw new ConnectionError("forbidden");
       if (yield* unretiredDraft(tx, id)) throw new Error("A page created on this iPad is discarded through its draft.");
       guardCommit(tx, () => { if (!available() || !deadline()) throw new ConnectionError("cancelled"); });
+      // The rows can carry copies of other people's text, as in `discard`: no file keeps them.
+      yield* oweLogScrub(tx);
+      const lost = yield* discardsStoredPage(tx, id);
       yield* discardDocumentEdits(tx, id);
       yield* setHeadBlock(tx, id, "", null, null);
+      if (lost) yield* dropStoredPage(tx, id);
+      yield* forgetSettledOrigin(tx, id);
     });
     this.sender.reset(id);
   }

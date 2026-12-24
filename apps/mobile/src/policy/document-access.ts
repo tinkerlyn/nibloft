@@ -128,6 +128,13 @@ function* bindPersonalOrigin(
   return true;
 }
 
+/** After Discard: the record goes with the last unsent work of the page it was about. */
+export function* forgetSettledOrigin(tx: WriteTransaction, pageId: string): Task<void> {
+  if (!(yield* supportsDocumentHolds(tx))) return;
+  yield* tx.run({ table: "document_personal_origins", key: pageId },
+    `DELETE FROM document_personal_origins WHERE page_id = ?1 AND NOT EXISTS (SELECT 1 FROM (${pendingDocumentWork}) WHERE page_id = ?1)`, [pageId]);
+}
+
 /**
  * Whether every pending edit of a page that is still there began in a workspace of the account's own, by the record
  * each edit left (`recordPersonalDocumentOrigin`), and that workspace is confirmed as its own now. A write that

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { writeContent, type ProseMirrorNode } from "../src/collab.js";
+import { LINK_DEFAULTS, writeContent, type ProseMirrorNode } from "../src/collab.js";
 import { eq } from "drizzle-orm";
 import { attachments, pages } from "../src/db/schema.js";
 import { createFilePage } from "../src/file-pages.js";
@@ -110,7 +110,7 @@ describe("a public Document's references to files", () => {
     // What was written in the page remains: the link texts, without their links.
     expect(blocks.filter((b) => b.type === "paragraph" && b.content).map((b) => b.content)).toEqual([
       ...[1, 2, 3].map(() => [{ type: "text", text: "Download" }]),
-      [{ type: "text", text: "Download", marks: [{ type: "link", attrs: { href: served } }] }],
+      [{ type: "text", text: "Download", marks: [{ type: "link", attrs: { ...LINK_DEFAULTS, href: served } }] }],
     ]);
 
     // A file of a page the link publishes is served through it, in every kind of block.

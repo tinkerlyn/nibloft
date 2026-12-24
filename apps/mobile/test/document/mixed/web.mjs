@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { chromium } from "playwright-core";
-import { waitUntil } from "./wait.mjs";
+import { limited, waitUntil, within } from "./wait.mjs";
 
 /**
  * The real web client: the built web app in headless Chromium, signed in with a session cookie, typing into the real
@@ -21,7 +21,7 @@ export function running(pid) {
 export async function launchBrowser() {
   let server;
   try {
-    server = await chromium.launchServer({ headless: true });
+    server = await within(chromium.launchServer({ headless: true }), "Chromium to start");
   } catch (error) {
     throw new Error(
       `Chromium could not start. Install Playwright's browser with \`pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium\`.\n${error.message}`,
@@ -29,13 +29,13 @@ export async function launchBrowser() {
   }
   const pid = server.process().pid;
   if (process.env.NIBLOFT_MIXED_PID_LOG) appendFileSync(process.env.NIBLOFT_MIXED_PID_LOG, `${pid}\n`);
-  const browser = await chromium.connect(server.wsEndpoint());
+  const browser = await within(chromium.connect(server.wsEndpoint()), "the connection to Chromium");
   return {
     browser,
     pid,
     async close() {
-      await browser.close().catch(() => undefined);
-      await server.close();
+      await within(browser.close(), "the browser to close").catch(() => undefined);
+      await within(server.close(), `browser process ${pid} to stop`);
       await waitUntil(() => !running(pid), { what: `browser process ${pid} to exit`, timeout: 10_000 });
     },
   };
@@ -69,6 +69,12 @@ function pageHelpers() {
     xml: () => doc().getXmlFragment("default").toString(),
     plain: () => plain(doc().getXmlFragment("default")),
     dom: () => document.querySelector(".ProseMirror")?.innerText ?? "",
+    /** The text the page draws, without what the editor adds to it: a to-do's checkbox label, other people's names. */
+    drawn: () => {
+      const copy = document.querySelector(".ProseMirror")?.cloneNode(true);
+      for (const added of copy?.querySelectorAll("label, .collaboration-carets__label") ?? []) added.remove();
+      return copy?.textContent ?? "";
+    },
     json: () => editor().getJSON(),
     editable: () => editor().isEditable,
     clientID: () => doc().clientID,
@@ -141,6 +147,42 @@ function pageHelpers() {
     },
     /** Replaces the whole document with ProseMirror JSON through the editor's own schema and commands. */
     setContent: (content) => editor().commands.setContent(content),
+    /**
+     * Pastes `text`, and `html` when given, at the current selection, as the browser would: a paste event holding both.
+     * The Mac's clipboard is not touched, so runs side by side cannot mix.
+     */
+    paste: (text, html) => {
+      const data = new DataTransfer();
+      data.setData("text/plain", text);
+      if (html) data.setData("text/html", html);
+      const { dom } = editor().view;
+      return !dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    },
+    /** Sets attributes of the first node of type `name` whose text holds `needle`, as the block's own menu or view does. */
+    setAttributes: (name, needle, attrs) => {
+      const { state, view } = editor();
+      let at = null;
+      state.doc.descendants((node, pos) => {
+        if (at === null && node.type.name === name && node.textContent.includes(needle)) at = pos;
+        return at === null;
+      });
+      if (at === null) return false;
+      view.dispatch(Object.entries(attrs).reduce((tr, [key, value]) => tr.setNodeAttribute(at, key, value), state.tr));
+      return true;
+    },
+    /** Selects the divider right before the top-level block holding `needle`, as a click on it does. */
+    selectDividerBefore: (needle) => {
+      const current = editor();
+      let at = null;
+      current.state.doc.forEach((node, offset, index) => {
+        if (at !== null || !node.textContent.includes(needle) || !index) return;
+        const before = current.state.doc.child(index - 1);
+        if (before.type.name === "horizontalRule") at = offset - before.nodeSize;
+      });
+      if (at === null) return false;
+      current.view.focus();
+      return current.commands.setNodeSelection(at) && document.activeElement === current.view.dom;
+    },
     /** Runs one of the editor's own commands (as its menus and shortcuts do) at the current selection. */
     command: (name, ...args) => editor().commands[name](...args),
     /** The top-level blocks as the editor's schema reads them: node name and text. */
@@ -166,7 +208,10 @@ function pageHelpers() {
  * open in tabs.
  */
 export async function webPerson(launched, issuer, cookie) {
-  const context = await launched.browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: "block", baseURL: issuer });
+  const context = limited(
+    await within(launched.browser.newContext({ ignoreHTTPSErrors: true, serviceWorkers: "block", baseURL: issuer }), "a new browser profile"),
+    "the browser profile",
+  );
   const [name, value] = cookie.split(/=(.*)/s, 2);
   await context.addCookies([{ name, value, url: issuer, secure: true, httpOnly: true, sameSite: "Lax" }]);
   await context.addInitScript(pageHelpers);
@@ -174,7 +219,8 @@ export async function webPerson(launched, issuer, cookie) {
 
   /** A tab showing the page in the real editor, once the server's copy is in. */
   async function open(pageId) {
-    const page = await context.newPage();
+    // Every call on the page, its keyboard and its locators has a limit: `page.evaluate` and key events have none.
+    const page = limited(await context.newPage(), "the browser's page", { deep: ["keyboard"], chained: true });
     page.on("pageerror", (error) => errors.push(error.message));
     await page.goto(`/page/${pageId}`);
     const tab = webTab(page);
@@ -191,7 +237,11 @@ export async function webPerson(launched, issuer, cookie) {
 }
 
 function webTab(page) {
-  const call = (name, ...args) => page.evaluate(([name, args]) => window.__mixed[name](...args), [name, args]);
+  const call = (name, ...args) =>
+    within(
+      page.evaluate(([name, args]) => window.__mixed[name](...args), [name, args]),
+      `the page helper "${name}" in the browser`,
+    );
   const tab = {
     page,
     /** Waits until the editor shows, its provider has synced and nothing it holds is unsent. */
@@ -199,6 +249,7 @@ function webTab(page) {
     xml: () => call("xml"),
     plain: () => call("plain"),
     dom: () => call("dom"),
+    drawn: () => call("drawn"),
     json: () => call("json"),
     editable: () => call("editable"),
     stateVector: () => call("stateVector"),
@@ -247,6 +298,18 @@ function webTab(page) {
       if (!(await call("insertAfter", needle, content))) throw new Error(`The browser could not insert after "${needle}"`);
     },
     blocks: () => call("blocks"),
+    /** Selects the divider right before the top-level block holding `needle`. */
+    async selectDividerBefore(needle) {
+      if (!(await call("selectDividerBefore", needle))) throw new Error(`The browser could not select a divider before "${needle}"`);
+    },
+    /** Pastes text (and HTML) at the caret; fails when the editor did not take the paste. */
+    async paste(text, html) {
+      if (!(await call("paste", text, html))) throw new Error("The browser's editor did not take the paste");
+    },
+    /** Sets attributes of the first node of type `name` whose text holds `needle`. */
+    async setAttributes(name, needle, attrs) {
+      if (!(await call("setAttributes", name, needle, attrs))) throw new Error(`The browser has no ${name} with "${needle}"`);
+    },
     /**
      * Comments on the passage from the start of `from` to the end of `to` as a person does: selects it, clicks the
      * bubble's Comment button, writes `body` in the draft and presses Return.

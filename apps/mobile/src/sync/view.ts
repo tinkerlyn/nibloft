@@ -240,7 +240,7 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
     // Text recovered from editor rows when access to a page ended or a restore could not place them is listed too,
     // and so is a draft in the trash with unsent text, of this catalog session or an earlier one: the trash keeps its
     // rows to send if the page is restored. So is typing in the editor rows of a page that cannot be shown
-    // (`hiddenTypingPages`), once, whatever else lists the page.
+    // (`hiddenTypingPages`), once, whatever else lists the page, and text the server lost that only such rows hold.
     const held = (yield* readTrashHolds(tx)).map(({ page_id }) => page_id);
     const recoverable = (yield* tx.all<{ page_id: string }>(
       `SELECT d.page_id FROM document_drafts d WHERE (d.session = ? OR d.page_id IN (SELECT value FROM json_each(?))) AND d.retired = 0 AND

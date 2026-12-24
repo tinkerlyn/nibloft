@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { pinnedFault } from "./expect.mjs";
-import { at, atomsJson, fixtureJson, futureContent, script, settled, span, statuses, webAuthored, webOpens, whole } from "./families.mjs";
+import { at, atomsJson, futureContent, opaqueJson, script, settled, span, statuses, webAuthored, webOpens, whole } from "./families.mjs";
 import { mixedWorld } from "./harness.mjs";
 import { count, fingerprint, sameSeen, seen, shown } from "./model.mjs";
 
@@ -386,13 +386,7 @@ it("inline atoms written on the web: Enter between atoms and before a page link 
 
 it("blocks the iPad shows as cards, written on the web: kept item for item, Enter after a card, deletes refused", async () => {
   const w = await mixedWorld();
-  // The fixture's block of a newer web version is left out (today's web cannot write it; see the next scenarios), and
-  // the embedded database points at a page of this server.
-  const target = await w.page([], undefined, "Birds");
-  const json = fixtureJson("opaque");
-  json.content = json.content
-    .filter((node) => node.type !== "futureBlock")
-    .map((node) => (node.type === "databaseBlock" ? { ...node, attrs: { ...node.attrs, pageId: target } } : node));
+  const json = await opaqueJson(w);
   const world = await webAuthored("opaque", { json, world: w, without: ["card (Block not shown on iPad)"] });
   const { pageId, pane } = world;
   const cards = () =>

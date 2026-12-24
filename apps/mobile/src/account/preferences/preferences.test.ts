@@ -16,6 +16,8 @@ import { accountFormatting, defaults, fields, readerEdits, readServerField, type
 import { SqlitePreferences } from "./queue";
 import { preferenceApi, preferenceCommandId, PreferenceSync, type AccountRequest } from "./sync";
 
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
+
 const revision = (clock = 0) => `1.${clock}.${"a".repeat(64)}.${"b".repeat(64)}`;
 const snapshot = (lineage = "device-1", incarnation = "a".repeat(32)): ObservedPreferences => ({
   lineage,

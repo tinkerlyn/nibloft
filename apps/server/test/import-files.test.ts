@@ -9,7 +9,7 @@ import { and, eq, isNull } from "drizzle-orm";
 import { FILE_INTERCHANGE_MANIFEST, tIn, type FileImportJob } from "@nibloft/shared";
 import { timeOrderedId } from "../src/audit.js";
 import { attachments, databaseProperties, pages, surfaceHeads } from "../src/db/schema.js";
-import type { ProseMirrorNode } from "../src/collab.js";
+import { LINK_DEFAULTS, type ProseMirrorNode } from "../src/collab.js";
 import { fileStore, uploadsDir } from "../src/files.js";
 import { buildTree, cleanName, safeEntryPath } from "../src/import-files.js";
 import { parseHtml } from "../src/html-in.js";
@@ -514,6 +514,8 @@ describe("import from files", () => {
     const page = byTitle("Objectifs");
     expect(page).toMatchObject({ parentId: parent, icon: "🎯" });
     const doc = contentOf(page.id);
+    // A link has everything the editor writes with one.
+    expect(find(doc, "text").find((n) => n.text === "un lien")!.marks).toEqual([{ type: "link", attrs: { ...LINK_DEFAULTS, href: "https://example.com" } }]);
     expect(find(doc, "callout")[0]).toMatchObject({ attrs: { emoji: "💡" } });
     expect(find(doc, "taskItem").map((n) => n.attrs!.checked)).toEqual([true, false]);
     expect(find(doc, "codeBlock")[0]).toMatchObject({ attrs: { language: "js" }, content: [{ text: "const a = 1 < 2;" }] });

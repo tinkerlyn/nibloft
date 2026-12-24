@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { setProsemirrorJSON, yDocToProsemirrorJSON, type ProseMirrorNode } from "../src/collab.js";
+import { LINK_DEFAULTS, setProsemirrorJSON, yDocToProsemirrorJSON, type ProseMirrorNode } from "../src/collab.js";
 
 describe("ProseMirror JSON to Yjs", () => {
   it("round-trips nodes, attributes and marks", () => {
@@ -14,7 +14,7 @@ describe("ProseMirror JSON to Yjs", () => {
             { type: "text", text: "Hello " },
             { type: "text", text: "bold", marks: [{ type: "bold" }] },
             { type: "text", text: " and " },
-            { type: "text", text: "link", marks: [{ type: "link", attrs: { href: "https://example.org" } }] },
+            { type: "text", text: "link", marks: [{ type: "link", attrs: { ...LINK_DEFAULTS, href: "https://example.org" } }] },
             { type: "hardBreak" },
             { type: "pageLink", attrs: { pageId: "p1", title: "Other" } },
           ],

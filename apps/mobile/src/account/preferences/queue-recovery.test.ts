@@ -3,7 +3,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { nodeFiles, nodeSql } from "../../../test/storage/node-driver";
 import { ConnectionError } from "../../connection/errors";
 import type { Replica } from "../../storage";
@@ -12,6 +12,8 @@ import { defaults, fields, type ObservedPreferences, type PreferenceCommand } fr
 import { SqlitePreferences } from "./queue";
 import { PreferenceRetry } from "./retry";
 import { preferenceApi, preferenceCommandId, PreferenceRetryNeeded, PreferenceSync, type AccountRequest } from "./sync";
+
+vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
 const revision = (clock = 0) => `1.${clock}.${"a".repeat(64)}.${"b".repeat(64)}`;
 const id = () => preferenceCommandId(Date.now(), randomBytes(16));
