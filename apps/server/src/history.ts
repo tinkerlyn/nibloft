@@ -137,7 +137,8 @@ export function prepareHistoryRestore(db: DbLike, userId: string, id: string, ve
   return { page, snapshot };
 }
 
-export function finishHistoryRestore(db: DbLike, id: string, userId: string, snapshot: NonNullable<ReturnType<typeof getSnapshot>>) {
+/** `content`: the page's body as the restore wrote it, which can hold more than the version (a link's missing attributes). */
+export function finishHistoryRestore(db: DbLike, id: string, userId: string, snapshot: NonNullable<ReturnType<typeof getSnapshot>>, content: ProseMirrorNode) {
   db.update(pages).set({ title: snapshot.title, updatedAt: new Date(), updatedBy: userId }).where(eq(pages.id, id)).run();
-  recordSnapshot(db, id, { content: snapshot.content as ProseMirrorNode, authors: [userId], force: true, restoredFrom: snapshot.createdAt });
+  recordSnapshot(db, id, { content, authors: [userId], force: true, restoredFrom: snapshot.createdAt });
 }
