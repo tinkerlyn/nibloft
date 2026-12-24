@@ -27,8 +27,8 @@ export class AccountSender extends DocumentSender {
     return super.attach(context, timers);
   }
 
-  override setMoveRepair(pageId: string, repair: MoveRepair | undefined) {
-    super.setMoveRepair(pageId, repair && this.asking(repair));
+  override setMoveRepair(pageId: string, repair: MoveRepair | undefined, unstored?: () => boolean) {
+    super.setMoveRepair(pageId, repair && this.asking(repair), unstored);
   }
 
   /**
