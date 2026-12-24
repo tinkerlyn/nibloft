@@ -121,7 +121,7 @@ function walk(seed: number, { waits, sends }: { waits: Repair; sends: boolean })
     device.tracker.serverHolds(now.sv);
     send(server, device.doc);
     const before = shownIn(device.doc);
-    if (repair !== "none") device.tracker.repair(now, { settle: repair === "settle" });
+    if (repair !== "none") device.tracker.repair(now, now, { settle: repair === "settle" });
     const after = shownIn(device.doc);
     for (const char of before) {
       if (!after.includes(char) && !deleted.has(char)) taken.add(char);

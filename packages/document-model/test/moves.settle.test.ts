@@ -623,7 +623,7 @@ describe("a repair that settles nothing (`settle: false`)", () => {
     send(web, server);
     device.tracker.serverHolds(Y.snapshot(server).sv);
     send(server, device.doc);
-    device.tracker.repair(Y.snapshot(server), { settle: false });
+    device.tracker.repair(Y.snapshot(server), Y.snapshot(server), { settle: false });
     pull(device, server);
     expect(blocks(device.doc)).toEqual(["AlphaGamma line", "Omega", "Gamma line"]);
   });
@@ -640,7 +640,7 @@ describe("a repair that settles nothing (`settle: false`)", () => {
     send(web, server);
     device.tracker.serverHolds(Y.snapshot(server).sv);
     send(server, device.doc);
-    device.tracker.repair(Y.snapshot(server), { settle: false });
+    device.tracker.repair(Y.snapshot(server), Y.snapshot(server), { settle: false });
     pull(device, server);
     send(device.doc, server);
     expect(agree(server, device.doc)).toEqual(["AlphaGamma line", "Omega"]);
@@ -669,7 +669,7 @@ describe("a repair that settles nothing (`settle: false`)", () => {
     };
     then(web, read);
     read();
-    device.tracker.repair(Y.snapshot(server), { settle: false });
+    device.tracker.repair(Y.snapshot(server), Y.snapshot(server), { settle: false });
     const waiting = blocks(device.doc);
     return { server, device, waiting };
   };
@@ -747,7 +747,7 @@ describe("a repair that settles nothing (`settle: false`)", () => {
     send(web, server);
     device.tracker.serverHolds(Y.snapshot(server).sv);
     send(server, device.doc);
-    device.tracker.repair(Y.snapshot(server), { settle: false });
+    device.tracker.repair(Y.snapshot(server), Y.snapshot(server), { settle: false });
     expect(blocks(device.doc)).toEqual(["AlphaabGamma line", "KeepGamma line", "Omega"]);
     send(device.doc, server);
     remove(tab, 0);
@@ -771,7 +771,7 @@ test("a repair goes by the state it is given: typing in it is copied, and typing
     // A browser deleted the word and the server lost that: the state the iPad knew holds the deletion, the server does not.
     const known = replica(Y.encodeStateAsUpdate(server));
     if (deleted) textAt(known, 1).delete("Beta line".length, " theirs".length);
-    device.tracker.repair(Y.snapshot(known), { settle: false });
+    device.tracker.repair(Y.snapshot(known), Y.snapshot(known), { settle: false });
     pull(device, server);
     send(device.doc, server);
     return blocks(server);
