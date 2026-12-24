@@ -55,6 +55,14 @@ export function markKey(mark: Mark): string {
   return `${mark.type.name}--${toBase64(hash.subarray(0, 6))}`;
 }
 
+/**
+ * How the document stores a mark that was read from it, by the mark. A stored mark can lack attributes the schema has a
+ * default for: the server's converters, templates and API clients have written links with four, two or one of the six.
+ * `Mark.attrs` has the defaults filled in, and written back like that it is another format to Yjs. Text typed inside such
+ * a link would then get a link of its own, and Yjs would open the stored one again after it.
+ */
+const storedAttrs = new WeakMap<Mark, Record<string, unknown>>();
+
 export function readMark(key: string, value: unknown): Mark | null {
   const name = key.replace(/--[A-Za-z0-9+/]{8}$/, "");
   if (!Object.hasOwn(documentSchema.marks, name) || !value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -65,10 +73,16 @@ export function readMark(key: string, value: unknown): Mark | null {
   }
   const mark = type.create(value as Record<string, unknown>);
   // Accept older server-generated plain keys too. They remain unchanged until this mark is explicitly edited.
-  return key === name || key === markKey(mark) ? mark : null;
+  if (key !== name && key !== markKey(mark)) return null;
+  storedAttrs.set(mark, value as Record<string, unknown>);
+  return mark;
 }
 
+/** Marks as Yjs text attributes, each with every attribute: for new text, copies included. */
 export const markAttrs = (marks: readonly Mark[]) => Object.fromEntries(marks.map((mark) => [markKey(mark), mark.attrs]));
+
+/** The same for text that shares a stored run's format: a mark read from the document as it is stored there. */
+export const storedMarkAttrs = (marks: readonly Mark[]) => Object.fromEntries(marks.map((mark) => [markKey(mark), storedAttrs.get(mark) ?? mark.attrs]));
 
 /** Serialize only newly constructed or verified clean content, never a native projection. */
 export function newElement(node: ProseMirrorNode): Y.XmlElement {

@@ -76,6 +76,15 @@ conversion path belongs on the native read side.
   Base64 of a six-byte fold of SHA-256 over lib0-encoded mark JSON. The codec
   matches the real binding in a synthetic overlap test. Future or noncanonical
   wire marks remain protected under the current schema.
+- A mark can be stored with fewer attributes than its schema has: links
+  written by a server's converters or through its API, and those the web's
+  editor wrote before a link had an icon (0.2.0). ProseMirror reads the
+  missing ones as their defaults, so the same mark has two stored forms.
+  Text typed inside a mark, or put in place of a part of it, takes the form
+  stored beside it, and text that stays keeps its own. Two forms side by side
+  are two links to Yjs: a peer that removes the stored one leaves the other,
+  which runs on to the end of the line. A mark the edit itself sets, and text
+  the edit copies (a split, a join, another block type), are written in full.
 - The guard applies to the authoritative state the binding has integrated when
   it prepares the edit. The concurrency table below describes how this relates
   to edits on a peer whose update has yet to arrive.
