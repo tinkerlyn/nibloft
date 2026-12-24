@@ -1377,9 +1377,10 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       seeded?: ContentNode[];
       typing?: (a: TestPane) => void;
       act?: (web: ReturnType<typeof browser>) => void;
+      records?: boolean;
     } = {},
   ) {
-    const w = await world(cleanup, undefined, { strict: options.strict });
+    const w = await world(cleanup, undefined, { strict: options.strict, records: options.records });
     seed(w, options.seeded ?? [p("Alpha line"), p("Beta line")]);
     const d = await w.launch({ realQueue: options.realQueue });
     await d.download();
@@ -2318,7 +2319,8 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
           });
 
     it("a build that a stored row breaks: the body write neither repairs nor recovers", async () => {
-      const { d } = await closedJoin();
+      // The check of every row's record reads the row's bytes, which nobody can here.
+      const { d } = await closedJoin({ records: false });
       // A row of the page's own, after the typing, that no build can apply.
       const [edit] = await d.edits();
       await d.replica.write((tx) =>
