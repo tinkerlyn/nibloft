@@ -1144,6 +1144,7 @@ export class DocumentSender {
     const { policy, newId, available } = this.options;
     const now = this.mono();
     const wait = (units: number) => Math.max(this.unitWait(units), this.requestWait());
+    const unstored = () => !!this.moveRepairs.get(id)?.unstored();
     const choose = (plan: Plan) => {
       const strict = this.strictFor(plan, state, context);
       // A page waiting on the clock sends its head row alone, so that a refusal names that row.
@@ -1165,6 +1166,8 @@ export class DocumentSender {
       if (!plan?.sendable.length) return;
       if (isBlocked(plan)) return clears(plan) ? "write" : undefined;
       if (!plan.writable) return;
+      // The block ended and the session has not made its repair again yet (`repairBeforeSend`).
+      if (unstored()) throw new RepairUnstored();
       const until = wait(choose(plan).units);
       if (until > now) return { wait: until };
       return plan.sendable.some((row) => row.edit && !row.dispatched) ? "write" : { plan, ...choose(plan) };
@@ -1182,6 +1185,8 @@ export class DocumentSender {
         yield* setBlock(tx, id, plan, null, null, policy);
         plan = yield* readPlan(tx, id, policy);
         if (!plan?.sendable.length || isBlocked(plan)) return;
+        // The block's end is stored; the rows go once the session, editable again, has stored its repair.
+        if (unstored()) return { wait: now };
       }
       if (!plan.writable) return;
       const until = wait(choose(plan).units);

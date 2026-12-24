@@ -1319,7 +1319,10 @@ export class DocumentSession {
     const snapshot = await this.moveRepair(pageId, asked, options).catch((error: unknown) => {
       failure = error;
     });
-    if (this.holdsRows() || (!options?.full && !snapshot && answered !== undefined && answered !== this.epoch)) throw new RepairUnstored(failure);
+    // A page the sender stopped (`locked`, `forbidden`, `gone`) sends nothing and reads nothing: only the sender can end
+    // the block, once the catalog allows the page again, and it holds the rows itself until this session has read.
+    const stopped = !!this.blocked && this.blocked !== "clock" && failure === undefined;
+    if ((this.holdsRows() && !stopped) || (!options?.full && !snapshot && answered !== undefined && answered !== this.epoch)) throw new RepairUnstored(failure);
     if (failure !== undefined) throw failure;
     return snapshot;
   };
