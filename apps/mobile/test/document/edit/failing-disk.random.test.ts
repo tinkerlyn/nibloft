@@ -20,11 +20,12 @@ vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.s
  * never stored and may be gone. Every draw comes from the seed and the step, never from what the sources did, so one seed
  * takes the same steps on other sources.
  *
- * By default a few seeds that go wrong without that change. The whole walk is opt-in: `NIBLOFT_DISK_SEED_FROM` and
- * `NIBLOFT_DISK_SEEDS` for a range, or `NIBLOFT_DISK_LIST`; `NIBLOFT_DISK_FAULT` (`once`, `twice`, `other`, or `none` for a
- * working disk), `NIBLOFT_DISK_STRICT` (`0` or `1`) for one mode, `NIBLOFT_DISK_SHOW=1` for the steps, `NIBLOFT_DISK_OUT`
- * for a file that takes one line of JSON per seed, to compare two versions. A range is not clean: known faults
- * show up in it (the README, "Not yet supported"), so compare it with the same range on the sources before a change.
+ * By default a few seeds that go wrong without that change, or with a newer body stored apart from its repair (83060).
+ * The whole walk is opt-in: `NIBLOFT_DISK_SEED_FROM` and `NIBLOFT_DISK_SEEDS` for a range, or `NIBLOFT_DISK_LIST`;
+ * `NIBLOFT_DISK_FAULT` (`once`, `twice`, `other`, or `none` for a working disk), `NIBLOFT_DISK_STRICT` (`0` or `1`) for
+ * one mode, `NIBLOFT_DISK_SHOW=1` for the steps, `NIBLOFT_DISK_OUT` for a file that takes one line of JSON per seed, to
+ * compare two versions. A range is not clean: known faults show up in it (the README, "Not yet supported"), so compare
+ * it with the same range on the sources before a change.
  */
 const env = process.env;
 type Fault = "none" | "once" | "twice" | "other";
@@ -322,7 +323,7 @@ const FROM = Number(env.NIBLOFT_DISK_SEED_FROM ?? 1);
 const range = env.NIBLOFT_DISK_LIST
   ? env.NIBLOFT_DISK_LIST.split(",").map(Number)
   : Array.from({ length: Number(env.NIBLOFT_DISK_SEEDS ?? 6) }, (_, i) => FROM + i);
-const FIXED: Record<Exclude<Fault, "none">, number[]> = { once: [81015, 81036], twice: [82024, 82035], other: [83014, 83100] };
+const FIXED: Record<Exclude<Fault, "none">, number[]> = { once: [81015, 81036], twice: [82024, 82035], other: [83014, 83060, 83100] };
 const runs: { fault: Fault; seeds: number[] }[] = chosen
   ? [{ fault: (env.NIBLOFT_DISK_FAULT ?? "once") as Fault, seeds: range }]
   : (["once", "twice", "other"] as const).map((fault) => ({ fault, seeds: FIXED[fault] }));

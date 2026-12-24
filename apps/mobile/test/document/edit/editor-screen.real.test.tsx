@@ -198,7 +198,7 @@ function slotEditing(w: World, d: Launch) {
     {
       replica: d.replica,
       drafts: d.drafts,
-      downloads: { holdForEditing: (pageId) => d.queue!.holdForEditing(pageId) },
+      downloads: { holdForEditing: (pageId, hold) => d.queue!.holdForEditing(pageId, hold) },
       wire,
       available: d.alive,
       active: () => true,

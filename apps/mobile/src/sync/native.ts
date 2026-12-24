@@ -2,6 +2,7 @@ import { DocumentDrafts } from "../document/drafts";
 import { DocumentEditing } from "../document/edit/editing";
 import { documentRemoteWire } from "../document/edit/remote";
 import { documentUpdateWire } from "../document/edit/send";
+import type { EditingHold } from "../downloads/queue";
 import { newUuid } from "../ink/sync/uuid";
 import { pendingFileInk, pendingSurfaceInk } from "../ink/sync/migration";
 import { pendingFileWork } from "../file/queue";
@@ -44,7 +45,7 @@ type Slot = {
   database?: DatabaseModel;
   documents?: DocumentDrafts;
   /** The editor screen's sessions, for the engine and download queue they were opened with. */
-  editing?: { engine: SyncEngine; downloads: { holdForEditing(pageId: string, applies?: () => boolean): () => void }; value: DocumentEditing };
+  editing?: { engine: SyncEngine; downloads: { holdForEditing(pageId: string, hold?: EditingHold): () => void }; value: DocumentEditing };
   recovery: Promise<AccountRecovery>;
   queue: Queue;
   timer?: ReturnType<typeof setTimeout>;
@@ -185,7 +186,7 @@ export async function openDocumentDrafts(identity: AccountIdentity) {
  * The account's editing sessions for the editor screen, sharing the account's sender and request budget. They close
  * when the account's sync closes (sign-out, recovery, deletion) or another download queue takes over.
  */
-export async function openDocumentEditing(identity: AccountIdentity, downloads: { holdForEditing(pageId: string, applies?: () => boolean): () => void }) {
+export async function openDocumentEditing(identity: AccountIdentity, downloads: { holdForEditing(pageId: string, hold?: EditingHold): () => void }) {
   const engine = await openAccountSync(identity);
   const slot = slotFor(identity);
   if (slot.editing?.engine === engine && slot.editing.downloads === downloads) return slot.editing.value;

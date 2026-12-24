@@ -39,6 +39,14 @@ export function guardCommit(tx: WriteTransaction, check: () => undefined) {
   (storageTransaction(tx).commitGuards ??= []).push(check);
 }
 
+/**
+ * Runs `work` between two statements of a write, in the turn that asks for it and outside the callback: `work` may start
+ * calls of the replica, and must not wait for them (a write comes behind this one). If it throws, the write rolls back.
+ */
+export function* betweenStatements<T>(work: () => T): Task<T> {
+  return (yield { [step]: async () => work() }) as T;
+}
+
 export function checkReadStatement(sql: string) {
   // The reader connection enforces query_only, including for WITH RECURSIVE.
   // Limit requests to prepared query forms so connection-control SQL is absent.
