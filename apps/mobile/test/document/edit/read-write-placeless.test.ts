@@ -15,8 +15,9 @@ vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.s
  * join, the page's repair carries the typing along to the browser's copy; after the deletion nothing does, and it
  * becomes recovery text. Either is written with the body, or the body is not stored: these tests break that write at every
  * step, with a disk that fails and with an app that dies there, and then go on in every way the page can. A body that is
- * not stored leaves the page as if it had never come. A server without strict sends then hides the typing once it is
- * sent (the README, "A body stored under unsent rows", what stays lost); with strict sends it is always kept.
+ * not stored leaves the page as if it had never come, but for what the download queue knows: that a newer one waits. A
+ * server with strict sends refuses the typing then, and the round after that keeps it; one without them would take and
+ * hide it, so the sender reads the page first, with the page closed too.
  */
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -39,7 +40,7 @@ function failReload(d: Launch) {
   return seen;
 }
 
-/** `fault`: where the write of the body breaks, or `none` when no body comes. `reload`: the page's next build fails too. */
+/** `fault`: where the write of the body breaks, or `none` when the queue knows of it and has not fetched it. `reload`: the page's next build fails too. */
 async function run(strict: boolean, act: Act, then: Then, fault: Pick<BodyFault, "at" | "times"> | "none", reload = false) {
   const w = await world(cleanup, undefined, { strict });
   const web = author(2);
@@ -69,6 +70,10 @@ async function run(strict: boolean, act: Act, then: Then, fault: Pick<BodyFault,
   });
   expect(a.insert(1, 0, "Mine ").status).toBe("applied");
   await d.settle();
+  // The queue heard of the newer version before it fetched the body.
+  await d.replica.write((tx) =>
+    tx.run({ table: "download_pages", key: "p" }, "UPDATE download_pages SET wanted_version = ? WHERE page_id = 'p'", [w.server.sequence("p")]),
+  );
 
   const seen = breakBodyWrite(d, { ...(fault === "none" ? { at: 0 } : fault), broken: then === "killed there" ? () => d.kill() : undefined });
   const failing = reload ? failReload(d) : undefined;
@@ -107,29 +112,23 @@ describe.each([
   const recovered = { page: "Alpha line", recovered: "Mine ", rows: 0 };
   const kept = act === "joins" ? followed : recovered;
   const ways = ["open", "closed", "closed and opened", "killed"] as const;
-  /**
-   * The end when the body is not stored: the typing kept, or without strict sends what it is when no body comes. While
-   * the page stays open after a repair that was not stored, its rows wait for a read, and the typing is kept there too.
-   */
-  const without = async (then: Then) => {
-    if (strict || (act === "joins" && then === "open")) return kept;
-    const { page, recovered, rows } = await run(strict, act, then === "killed there" ? "killed" : then, "none");
-    return { page, recovered, rows };
-  };
-
   it.each(ways)("stored, then the page %s: the typing is kept, once", async (then) =>
     expect(await run(strict, act, then, { at: "commit", times: 0 })).toMatchObject({ ...kept, stored: true, offered: kept.recovered }),
   );
 
-  it.each(ways)("their write fails twice, then the page %s: the typing is kept, once, or as if no body had come", async (then) =>
-    expect(await run(strict, act, then, { at: "commit", times: 2 })).toMatchObject({ ...(await without(then)), stored: false, broken: 2, offered: undefined }),
+  it.each(["closed", "closed and opened", "killed"] as const)("fetched by nobody yet, then the page %s: the typing is kept, once", async (then) =>
+    expect(await run(strict, act, then, "none")).toMatchObject({ ...kept, stored: false }),
+  );
+
+  it.each(ways)("their write fails twice, then the page %s: the typing is kept, once", async (then) =>
+    expect(await run(strict, act, then, { at: "commit", times: 2 })).toMatchObject({ ...kept, stored: false, broken: 2, offered: undefined }),
   );
 
   it.each(ways)(
-    "their write fails twice and the page's next build fails too, then the page %s: the typing is kept, once, or as if no body had come",
+    "their write fails twice and the page's next build fails too, then the page %s: the typing is kept, once",
     async (then) =>
       expect(await run(strict, act, then, { at: "commit", times: 2 }, true)).toMatchObject({
-        ...(await without(then)),
+        ...kept,
         stored: false,
         broken: 2,
         offered: undefined,
@@ -137,13 +136,12 @@ describe.each([
   );
 
   describe.each(["closed", "killed there"] as const)("their write breaks at any of its steps, then the page %s", (then) => {
-    it.each(PARTS)("the typing is kept, once, or as if no body had come (part %i of 8)", async (part) => {
+    it.each(PARTS)("the typing is kept, once (part %i of 8)", async (part) => {
       const { steps } = await run(strict, act, "open", { at: "commit", times: 0 });
       expect(steps).toBeGreaterThan(8);
-      const missed = await without(then);
       for (const at of stepsOf(steps, part)) {
         const result = await run(strict, act, then, { at });
-        const end = result.stored ? { ...kept, offered: kept.recovered } : { ...missed, offered: undefined };
+        const end = result.stored ? { ...kept, offered: kept.recovered } : { ...kept, offered: undefined };
         expect({ at, ...result }).toMatchObject({ at, ...end, broken: 1 });
       }
     });

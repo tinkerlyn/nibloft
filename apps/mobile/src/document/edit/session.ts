@@ -1274,7 +1274,9 @@ export class DocumentSession {
    * commits before the sender plans its request. Before a strict request (`strict`), only an own move of text the server
    * holds calls for the read: strict mode refuses what the other reads were for (the README, "Edits that move text").
    * After a strict refusal (`full`), the server's full state is read whatever the moves, and returned once stored and
-   * applied to the editing document; when it is not, nothing is returned, and the sender's round writes nothing.
+   * applied to the editing document; when it is not, nothing is returned, and the sender's round writes nothing. While a
+   * newer body waits (`behind`), the read is made whatever the page holds, and typing whose place it finds gone becomes
+   * recovery text.
    */
   private moveRepair: MoveRepair = async (_pageId, read, options = {}) => {
     await this.loading?.catch(() => undefined);
@@ -1290,7 +1292,7 @@ export class DocumentSession {
     if (readOnly !== null && !(waits && readOnly === "incomplete")) return;
     const sender = this.registry.options.drafts.sender;
     if (!again) {
-      if (!(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
+      if (!options.behind && !(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
       const last = this.movesRead;
       if (last && last.version === tracker.version && sender.mono() - last.at < MOVE_READ_FRESH_MS) return;
     }
@@ -1300,6 +1302,12 @@ export class DocumentSession {
     if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, true))) return undefined;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
+    // The body this read stands in for would have kept typing whose place is gone (`storeBody`).
+    if (options.behind) {
+      await this.recoverPlaceless(edited).catch((error: unknown) => {
+        throw error instanceof ConnectionError ? error : new RepairUnstored(error);
+      });
+    }
     return snapshot;
   };
 

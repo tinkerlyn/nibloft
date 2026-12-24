@@ -3777,13 +3777,15 @@ body in the same statements as before, in the same order (`test/downloads/body-w
 `read-write-body.test.ts` and `read-write-placeless.test.ts` break the write at its steps, with a disk that fails and
 with an app that dies there: by default every eighth step and the commit, with `NIBLOFT_BODY_STEPS=1` every one.
 
-One case is worse than when the body was stored alone. Its write fails twice after the page applied it, or the app dies
-in it, and the page is then closed, or not opened again, before a read is stored: the rows stay as if the body had never
-come, and on a server without [strict updates](#strict-updates) typing in a paragraph a browser joined away is sent into
-the removed paragraph and lost, as in [What remains](#what-remains), the first item. Before, the next build or send
-found the body stored and made the typing recovery text. A strict server refuses it, and it becomes recovery text there.
-The cure would be the sender reading the page again before it sends rows whose repair was never stored, with the page
-closed too.
+A write that never succeeds leaves the rows as if the body had never come: it fails twice after the page applied the
+body, or the app dies in it, and the page is closed, or opened again from the body before. A server with [strict
+updates](#strict-updates) refuses typing in a paragraph a browser joined away, and it becomes recovery text. One without
+takes it into the removed paragraph, where nobody sees it. So before a request that is not strict, while the iPad knows of
+a newer version of the page than the one it stored (`download_pages.wanted_version`, `newerBodyWaits`), the sender reads
+the page whatever its rows hold, open or closed, and typing whose place is gone becomes recovery text: in the write that
+stores the read (`repairStored`), or behind it when the page is open (`moveRepair`). While that read fails in a way that
+can end, the rows wait for it (`RepairUnstored`); refused, it lets them go, as before. A change the iPad has not heard of
+still loses such typing there ([What remains](#what-remains), the first item).
 
 Another keeps the typing, in the wrong place. The write fails once after the page applied the body, the person types on
 the page, and the queue refuses the body in the second try, because the page's access, the catalog or the choice of
