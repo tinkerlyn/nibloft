@@ -2817,6 +2817,11 @@ a guess about what another device saw.
     and keep an entry per unit, not per range: about 30 bytes a character left. The 16 MB that the budget on pairs
     allows would take some 550,000 characters shown twice on one page in one session.
 
+    What the replayed rows tell of a line put back is not pruned by `forgetMissing` either: the moves whose copies are
+    gone (`goneMoves`, at most `MAX_PAIRS`), text whose move is not sure (`doubtful`) and copies without a known source
+    (`unsure`), both with the bound of another device's copies, and one entry for each line put back and deleted again
+    (`deletedAgain`). Only a replayed row adds to them, so the rows stored when the page was opened bound them.
+
     Measured as the heap after a collection (Node, `--expose-gc`, one run each, an editing document that keeps deleted
     content, Vitest's module cache off), against the same document with no tracker:
 
@@ -3000,25 +3005,26 @@ a guess about what another device saw.
     before the join arrives, they settle, and the line they leave empty goes (`dropLines`). Once the server holds the
     join, the line stays.
   - *After a relaunch* the journal's rows say it all: a line put back was written right after a node that its row lists
-    as deleted. An Enter in a line and a join of its first part look the same in one row; so what that line says must also
-    have been written before into a node that is gone (`noteLinesAgain`). Where the page was downloaded again in between,
-    the server has collected the line and the join's copy,
-    so there is nothing on the page to compare with. What the rows wrote is compared instead: the join's row holds the
-    text of the copy that went. One stored row can hold several edits, and a line deleted in one has letters in common
-    with a line joined in another, so a line counts there only when all of its text was copied and all the row wrote
-    beside it is known (`movedWhole`). Where a row holds the repair that took a line put back away and the person's move
-    of what the browser made of it, the move is of the text the server shows, not of the equal one that settled. Where a row holds the line put back and the person's deletion of that line, the
-    line is not put back again (`noteDeletedAgain`).
+    as deleted. An Enter in a line and a join of its first part look the same in one row; so what that line says must
+    also have been written before into a node that is gone (`noteLinesAgain`). Where the page was downloaded again in
+    between, the server has collected the line and the join's copy, so there is nothing on the page to compare with.
+    What the rows wrote is compared instead: the join's row holds the text of the copy that went. One stored row can
+    hold several edits, and a line deleted in one has letters in common with a line joined in another, so a line counts
+    there only when all of its text was copied and all the row wrote beside it is known (`movedWhole`). Where a row
+    holds the repair that took a line put back away and the person's move of what the browser made of it, the move is of
+    the text the server shows, not of the equal one that settled. Where a row holds the line put back and the person's
+    deletion of that line, the line is not put back again (`noteDeletedAgain`).
   - *With [strict updates](#strict-updates)* the batch goes in the plain way after one refusal, as on `main` for the same
     join: the naming plan finds the join's copy deleted while its source, which the batch deletes too, still shows on the
     server (`copy-of-live`). It does not look for a later copy of that source, the line put back. The page ends right.
-  - *Cost.* Nothing until another device's deletion takes unsent text of the iPad's with it. Then each own move is looked
-    at once (at most `MAX_PAIRS`, twice), and each line up to `MAX_REPAIR_BYTES` and `MAX_REPAIR_TRANSACTIONS`. Replaying
-    a row costs a pass over what it wrote. What is kept: the lines put back, until the server holds their join; the
-    moves of a replayed row whose copies are gone (`goneMoves`, at most `MAX_PAIRS`); two sets of ranges, with the bound
-    of the other copies. Measured on a busy Mac beside `main`: one join on a page of 5,000 lines 0.6 ms instead of 0.1;
-    400 lines joined into one and put back 60 to 100 ms instead of 7 to 10; a build that replays their row, 85 KB, 80 to
+  - *Cost.* Nothing until another device's deletion takes unsent text of the iPad's with it. Then each own move is
+    looked at once (at most `MAX_PAIRS`, twice), and each line up to `MAX_REPAIR_BYTES` and `MAX_REPAIR_TRANSACTIONS`.
+    Replaying a row costs a pass over what it wrote. Measured on a busy Mac beside `main`: one join on a page of 5,000
+    lines 0.6 ms instead of 0.1; 400 lines joined into one and put back 50 to 100 ms instead of 7 to 10, 1,000 lines 106
+    to 147 instead of 13, 2,000 lines 133 to 138 instead of 15; a build that replays the row of the 400, 85 KB, 80 to
     120 ms instead of 1 to 9.
+  - *What is kept.* The lines put back, until the server holds their join, and what the rows replayed at opening told of
+    them ("What a long session keeps", above).
   - Pinned in the model's `moves.putback.test.ts`, through the session, the sender and a relaunch in `settle.test.ts`,
     and with the web's binding in `documentModelMoves.test.ts`. What it leaves wrong is under
     [What remains](#what-remains).
@@ -3592,26 +3598,47 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   - *Twice.* The browser moves or rewrites the line without having read that it was joined, and saves too late for the
     iPad to read it before it sends the join and the line put back: both show, as after any move the iPad sent. The save
     can also arrive while the iPad sends, between its last read and the server's answer. The same where the page is
-    downloaded again and the line put back was joined, split or typed in since. On 144,000 made-up scenes beside `main`,
-    18,212 lose fewer lines and 1 loses one more; a line shows twice in 109 fewer and in 116 more, and in 28 of those
-    `main` ends right (25 of the first kind, 3 of the second). In the typing walk, where the browser often acts while the
-    iPad sends, 10 of 7,355 seeds end so.
+    downloaded again or the iPad killed, and the line put back was joined, split or typed in since. Two iPads that
+    joined the same lines, both unsent, each put the line back. On 144,000 made-up scenes beside `main`, 18,197 lose
+    fewer lines and 1 loses one more; a line shows twice in 108 fewer and in 116 more, and in 28 of those `main` ends
+    right (24 of the first kind, 4 after a download or a kill). In the typing walk, where the browser often acts while
+    the iPad sends, 10 of 7,355 seeds end so.
   - *Though someone deleted it.* The browser deletes the line without having read that it was joined, and that too is
     saved too late for the iPad to read it before it sends: the line put back stays, as any copy the iPad sent. So it
-    can where the person typed into the line put back or joined it on, where the page is downloaded again, and where
-    the browser wrote something and removed it again, which could be a copy of anything ("A copy whose text the server
-    may show nowhere"). In the same scenes a deleted line shows again in 539 more and in 257 fewer; in 134 of those 539
-    `main` ends right, at least 58 of them of the first kind. In the typing walk 32 of 7,355 seeds end so, all of the
+    can where the person typed into the line put back or joined it on, where the page is downloaded again, and where the
+    browser wrote something and removed it again, which could be a copy of anything ("A copy whose text the server may
+    show nowhere"). In the same scenes a deleted line shows more often than on `main` in 498 and less often in 226, and
+    in 117 of the 498 `main` ends right. In 79 of these the browser deleted the line, its save too late as above; in 29
+    it had saved before the join was sent, about 14 of them with a download in between and the rest at a limit of
+    `keepUnseen` that `main` has too; in 1 it was both. In the other 8 the person on the iPad had deleted the line. 3 of
+    those are right, as the browser had written the line anew and the person then joined that one; in 5 both versions
+    show the same text and only later steps of the scene differ. In the typing walk 32 of 7,355 seeds end so, all of the
     first kind.
-  - *Shown and recovered.* With strict updates, what the person typed into the line before joining it comes back with the
-    line and is also kept as recovery text: the naming plan (`planNames`) sees it in the join's deleted copy and not in
-    the line put back. On `main` the line is lost and that text is recovery text alone. In the typing walk 52 of 7,355
-    seeds end so. In one (104029) the plan also counts those letters twice, takes them for written again, and no longer
-    finds other typing in the same paragraph, which is lost; `main` recovers it. The plan would have to follow a source
-    to its last copy that shows, and leave the gone one out of both. Pinned in `settle.test.ts` and in the typing walk.
+  - *What a browser wrote into it.* Where the person deleted the joined line, what a browser typed into the line
+    meanwhile goes with it, as on `main`; the iPad cannot tell that line from one still wanted. Keeping such text would
+    bring lines back that the person deleted. In 3 of 2,000 seeds of the loss walk with the page closed (101136, 101423,
+    101976) and in 1 of 4,800 of the structural walk (120019) a browser's word goes this way. On 48,000 harder scenes,
+    whose rows are stored as one the way the app does it and whose person often deletes a line put back, this and the
+    check for a line deleted again cost a line in 7, which `main` loses in all 7.
+  - *After the server is restored to an older state* three seeds of the loss walks with strict updates end worse than on
+    `main`: in 5200589 a line shows twice; in 5200492, with the page closed, a word a browser typed is lost; in 5200404,
+    also closed, a word the person typed is neither on the page nor in the recovery text, where `main` shows it in the
+    wrong line and with a paragraph the browser had deleted. The last is typing brought back by undo ([Not yet
+    supported](#not-yet-supported)).
+  - *Out of its place*, in 15 of 1,836 scenes: the line goes right after the node it stands for, and where the person
+    made or lifted a paragraph there after the join, that can be on its wrong side.
+  - *Shown and recovered.* With strict updates, what the person typed into the line before joining it comes back with
+    the line and is also kept as recovery text: the naming plan (`planNames`) sees it in the join's deleted copy and not
+    in the line put back. On `main` the line is lost and that text is recovery text alone. In the typing walk 52 of
+    7,355 seeds end so. In one (104029) other typing in the same paragraph is lost as well ([Not yet
+    supported](#not-yet-supported)). Pinned in `settle.test.ts` and in the typing walk.
   - *Not put back*, so lost as on `main`: a line over a journal row's 96 KiB; one whose list item or quote holds
     something else the server shows; one whose surrounding node is gone from the server; fewer than four characters left
-    of a longer one. What the person typed into the joined text after the join goes with the deleted line, as before.
+    of a longer one; one whose joined words the person deleted and brought back with undo (40 of 384 cases). What the
+    person typed into the joined text after the join goes with the deleted line, as before.
+  - *Undo and redo of the join.* A join undone and done again with redo loses the line as on `main` while the page stays
+    open; opened again before the send, it is put back. In the model alone, undoing the join after the line was put back
+    shows it twice; the iPad refuses that undo step ([Guarded steps](#guarded-steps)).
   - *Where the rows were stored as one and the page was downloaded again*: a hard break or mention can be missing from
     the line; a line joined together with one that the browser moved or deleted can be lost, as on `main`; of two lines
     with the same text, one can be missing. With a second download, a part the browser deleted can come back, and a line
@@ -3845,9 +3872,10 @@ Four rules hold for all steps:
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Five things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
+- Nine things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
   built: the first two found in the second review, the third with the rule for copies the server may show nowhere, the
-  fourth in the review of the two characters that no text holds, the last with the rule for a line put back:
+  fourth in the review of the two characters that no text holds, the fifth with the rule for a line put back, and the
+  last four in the review of that rule. The last three are the same on `main`:
   - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before
     the repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the
     browser deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild
@@ -3873,19 +3901,44 @@ Four rules hold for all steps:
     since the iPad copied it and may never have typed it, so no row's typed text holds it.
   - **A line with a mention, joined into the page's first line, is lost when the browser moves it into a line that is
     gone.** The iPad deletes a line, which is sent, and joins "Meet @Anna" below it into "Alpha", the page's first line,
-    unsent. The browser, which has read neither, presses Backspace at the start of "Meet @Anna", so its text goes into the
-    deleted line. "Meet @Anna" is gone on every device; "Alpha", whose text the iPad wrote into the paragraph the browser
-    deleted, is put back. The browser's copy was collected on arrival, and the iPad has no copy of its own to leave, as
-    the paragraph the browser deleted is the one it kept ([What remains](#what-remains)). With another paragraph before
-    "Alpha", and one after the line, the iPad keeps the first one and copies the second, and nothing is lost. Without the
-    iPad's join the line goes too, as between two browsers. Reproduced with the web's binding, for a mention and for a
-    hard break. Pinned in `moves.faults.test.ts`, "the browser moves a line with a mention into one that is gone
-    already ...".
+    unsent. The browser, which has read neither, presses Backspace at the start of "Meet @Anna", so its text goes into
+    the deleted line. "Meet @Anna" is gone on every device; "Alpha", whose text the iPad wrote into the paragraph the
+    browser deleted, is put back: the rule for a line put back cures that half. The browser's copy was collected on
+    arrival, and the iPad has no copy of its own to leave, as the paragraph the browser deleted is the one it kept
+    ([What remains](#what-remains)). With another paragraph before "Alpha", and one after the line, the iPad keeps the
+    first one and copies the second, and nothing is lost. Without the iPad's join the line goes too, as between two
+    browsers. Reproduced with the web's binding, for a mention and for a hard break. Pinned in `moves.faults.test.ts`,
+    "the browser moves a line with a mention into one that is gone already ...".
   - **A joined line with a hard break or a mention, out of order.** The iPad joins "Beta", a hard break and "2nd" into
     "Alpha", unsent, and the browser makes "Alpha" a heading, quotes it or joins it further up. The joined text follows,
     each part right after "Alpha": "Alpha2ndBeta" and then the break, or no break where the browser joined the line up.
     As on `main`. Nothing is lost but that break, so no line is put back. Pinned in `moves.faults.test.ts`, "the browser
     writes a line anew that the iPad joined one with a hard break into".
+  - **Typing beside a line put back, lost with strict updates.** The person types into a line, joins it up and types
+    beside it, unsent, and the line is put back ("Shown and recovered", under [What remains](#what-remains)). The naming
+    plan (`planNames`) then counts the letters typed before the join twice, in the join's deleted copy and in the line
+    put back, takes them for written again, and no longer finds the other typing in that paragraph. In seed 104029 of
+    the typing walk 9 typed characters are lost that `main` recovers. Following a source to its last copy that shows,
+    and leaving the gone one out, is not enough: built and tried in the review, it cured none of the 8 affected seeds
+    among 491. Typing and join are in one stored row there, so nothing knows the source of the gone copy. The next step
+    needs the pairing inside one row. Pinned in `typing.random.test.ts`.
+  - **The same join on the iPad and in a browser, and Enter there again.** The iPad joins "Beta", a hard break and "2nd"
+    into "Alpha" and presses Enter at the same place, unsent; the browser, which has read neither, makes the same join.
+    The page ends as "Alpha2ndBeta": joined, the parts of the line in the wrong order and the break gone. With another
+    such line joined to it first, both lines' parts are mixed and both breaks lost, and in one random scene a letter of
+    "Alpha" went too. On a longer page the two lines are joined as in the browser, and a line with only a break is left
+    below. Pinned in `moves.faults.test.ts`, "the iPad joins a line with a hard break up and presses Enter there again
+    ...".
+  - **A line joined up again after a browser wrote it anew shows twice once the page is opened again.** The iPad joins
+    "Beta line" into "Alpha" and types before it, unsent. The browser writes both lines anew, "Beta line" as a heading,
+    and the iPad reads that, so its own copy settles. The person joins the heading up. The page is right while it stays
+    open; opened again before the send, "Beta line" stands there twice, for everyone. Pinned in `moves.faults.test.ts`,
+    "the person joins a line up again that the browser wrote anew ...".
+  - **Typing brought back by undo is only partly recovered**, with strict updates. The person types " typedone" at the
+    end of "stone water", deletes "water typedone", takes that back with undo and types " typedtwo". A browser deletes
+    the line before the send. The recovery text is " ty" instead of " typedone typedtwo". Without the deletion and undo
+    it is whole. Pinned as a failing test in `send.strict.typing.test.ts`, "FAULT: brought back by undo, it is recovered
+    as well".
 - Text cut in one save and pasted in a later one into a paragraph gone on the server, while the iPad moved it ([What
   remains](#what-remains)): lost, as on `main`, and nothing the iPad reads tells it. A later improvement, not designed
   further: the server, which decodes every update it takes, notes the text another device wrote into something already
