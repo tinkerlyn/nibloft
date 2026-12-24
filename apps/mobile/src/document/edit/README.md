@@ -4063,11 +4063,15 @@ Four rules hold for all steps:
   built](#the-session-as-built)). Seeds 1042 and 21127 of the walk in which the browser moves words lose typing that way
   that `main` keeps. Pinned in `known-losses.test.ts`, "FAULT: is still on the iPad when the page was closed before the
   next read". Keeping it needs the bodies stored, or what they add journaled when the build ends.
-- What Discard's question does not say when rows giving back text the server lost go with the rest:
-  - the page is downloaded again, so offline it cannot be read until the iPad is online;
-  - the stored copy it deletes can hold text the server lost after the last read, which the session has not noticed yet,
-    and this iPad may have the only copy. The same is true of text it notices while the question is open;
-  - a deletion the server lost is given back as well, and stops being sent; the question speaks of text only.
+- Discard that takes the stored copy (Discard is final, under [As built](#as-built)) asks whether to remove any text the
+  server lost that only this iPad may still have, and says that the page cannot be read offline until it is downloaded
+  again. The text can be more than the iPad was sending back: what the server lost after the last read, or a loss larger
+  than a row. The question does not say:
+  - how much text that is, or whose;
+  - that the server no longer sends a page whose whole state is over 4 MiB (`413 document_too_large` on the snapshot
+    route): the iPad cannot download it again, and it can be read only in the browser. Before, it stayed open here;
+  - that text the session notices while the question is open goes too, when nothing named it before;
+  - that a deletion the server lost stops being given back.
 - Server state the server lost that is larger than one row (128 KiB). The session notices it but does not send it;
   rows that depend on it reach the sender's repair for `document_dependencies_missing`, which can block the page as
   `dependencies`.

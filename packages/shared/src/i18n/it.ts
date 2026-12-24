@@ -4625,7 +4625,7 @@ export const it: Catalogue = {
   "mobileDocumentEditor.reconciling": "Le modifiche precedenti a questa pagina vengono prima confrontate con il server. La pagina sarà modificabile al termine.",
   "mobileDocumentEditor.discard": "Scarta modifiche",
   "mobileDocumentEditor.confirmDiscard": "Scartare le modifiche a questa pagina non ancora inviate da questo iPad? Non si potranno recuperare.",
-  "mobileDocumentEditor.confirmDiscardServer": "Viene rimosso anche il testo che il server ha perso e che questo iPad gli stava reinviando.",
+  "mobileDocumentEditor.confirmDiscardServer": "Viene rimosso anche qualsiasi testo che il server ha perso e che forse ha ancora solo questo iPad. Offline, la pagina non si potrà leggere finché non sarà stata scaricata di nuovo.",
   "mobileDocumentEditor.copyTyped": "Copia testo digitato",
   "mobileDocumentEditor.recovered.dependencies": "Una parte di ciò che hai digitato non è stata inserita in questa pagina perché il punto in cui l’hai digitata non c’è più.",
   "mobileDocumentEditor.recovered.ended": "L’accesso a questa pagina è terminato prima che una parte di ciò che hai digitato fosse inviata.",

@@ -4632,7 +4632,7 @@ export const fr: Messages = {
   "mobileDocumentEditor.reconciling": "Des modifications antérieures de cette page sont d’abord rapprochées du serveur. La page sera modifiable une fois cette étape terminée.",
   "mobileDocumentEditor.discard": "Abandonner les modifications",
   "mobileDocumentEditor.confirmDiscard": "Abandonner les modifications de cette page que cet iPad n’a pas encore envoyées ? Elles ne pourront pas être récupérées.",
-  "mobileDocumentEditor.confirmDiscardServer": "Cela supprime aussi le texte que le serveur a perdu et que cet iPad était en train de lui renvoyer.",
+  "mobileDocumentEditor.confirmDiscardServer": "Cela supprime aussi tout texte que le serveur a perdu et que seul cet iPad a peut-être encore. Hors ligne, la page ne pourra pas être lue tant qu’elle n’aura pas été téléchargée à nouveau.",
   "mobileDocumentEditor.copyTyped": "Copier le texte saisi",
   "mobileDocumentEditor.recovered.dependencies": "Une partie de votre saisie n’a pas pu être insérée dans cette page, car l’endroit où vous l’avez saisie n’existe plus.",
   "mobileDocumentEditor.recovered.ended": "L’accès à cette page a pris fin avant l’envoi d’une partie de votre saisie.",
