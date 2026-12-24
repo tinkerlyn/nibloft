@@ -363,6 +363,8 @@ function* dropStoredPage(tx: WriteTransaction, id: string): Task<void> {
   yield* writer.runInternal({ table: "document_snapshots", key: id }, "DELETE FROM document_snapshots WHERE page_id = ?", [id]);
   yield* writer.runInternal({ table: "document_updates", key: id }, "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1", [id]);
   yield* tx.run({ table: "document_heads", key: id }, "DELETE FROM document_heads WHERE page_id = ?", [id]);
+  // The queue refuses what it asked for before this: the server can have answered while it still had the text.
+  yield* tx.run({ table: "download_settings", key: "grant:" + id }, "UPDATE download_settings SET grant_epoch = grant_epoch + 1");
   yield* purgePageDownloads(tx, id, true, Date.now());
 }
 
