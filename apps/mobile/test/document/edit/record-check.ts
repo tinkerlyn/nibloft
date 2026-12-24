@@ -255,7 +255,14 @@ export class RecordWatch {
         deletes.every((range) => covers(content.deletes, range)),
     );
     if (!parts.length) return record.kind === "edit" ? UNTOLD : undefined;
-    const joined = joinRecords(parts)!;
+    // A repair that only deletes is queued again by the next launch when a kill came before its row was written: one
+    // deletion of the same units, not two.
+    const deletions = new Set<string>();
+    const again = ({ content: { inserts }, record: queued }: Queued) => {
+      const key = JSON.stringify(queued);
+      return !inserts.length && (deletions.has(key) || !deletions.add(key));
+    };
+    const joined = joinRecords(parts.filter((part) => !again(part)))!;
     const before = parts.map((part) => part.typed).join("");
     const why = parts.find((part) => part.why)?.why;
     if (Buffer.compare(encodeRecord(joined)!, encodeRecord(record)!) === 0) return why;
