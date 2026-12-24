@@ -43,7 +43,7 @@ afterEach(async () => {
  */
 
 const MINE = "kvwtypedonmypage";
-const OFFER = { text: TYPED, issue: "forbidden" };
+const OFFER = { text: TYPED, issue: "forbidden", edits: true };
 
 let seq = 5_000;
 /** A catalog with the account's Home and its own page `mine`, and with shared space `w` and its `frames` unless `team` is false. */
@@ -168,7 +168,7 @@ describe("a shared page in the trash, with unsent editor typing", () => {
     const before = await kept(d.replica, "p");
     await publish(d, { team: false, trash: ["mine"] });
     expect(await listedIn(d.replica)).toEqual(["mine"]);
-    expect(await d.drafts.read("mine")).toEqual({ text: MINE, issue: "forbidden" });
+    expect(await d.drafts.read("mine")).toEqual({ text: MINE, issue: "forbidden", edits: true });
     await d.drafts.discard("mine");
     expect(await listedIn(d.replica)).toEqual([]);
     expect(await kept(d.replica, "mine")).toMatchObject({ rows: [], typed: [], aside: [] });
@@ -182,7 +182,7 @@ describe("a shared page in the trash, with unsent editor typing", () => {
     expect(await d.replica.read("SELECT 1 FROM document_edit_holds")).toEqual([]);
     await expectNotOffered(d, "p", before);
     expect(await listedIn(d.replica)).toEqual(["mine"]);
-    expect(await d.drafts.read("mine")).toEqual({ text: MINE, issue: "forbidden" });
+    expect(await d.drafts.read("mine")).toEqual({ text: MINE, issue: "forbidden", edits: true });
     await publish(d, { trash: ["p", "mine"] });
     expect(await listedIn(d.replica)).toEqual(["mine", "p"]);
     expect(await d.drafts.read("p")).toEqual(OFFER);
