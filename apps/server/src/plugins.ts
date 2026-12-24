@@ -925,6 +925,7 @@ export class PluginManager {
           : recheck;
       const gone = new AbortController();
       const provider = this.usesProvider(p) ? this.opts.aiProvider!.service : undefined;
+      const credential = () => ({ ...requestCredential(req), assistant: true });
       if (provider) reply.raw.on("close", () => gone.abort());
       const result = await route.handler({
         user: u ? { id: u.id, name: u.name, email: u.email, role: u.role } : null,
@@ -935,13 +936,13 @@ export class PluginManager {
         recheck: check,
         ai: provider && {
           models: async (pageId) => {
-            const credential = requestCredential(req);
-            const found = await provider.models(credential, { resourceId: pageId });
-            provider.recoverChats(credential, pageId);
+            const caller = credential();
+            const found = await provider.models(caller, { resourceId: pageId });
+            provider.recoverChats(caller, pageId);
             return found;
           },
-          chat: async ({ pageId, ...input }) => provider.chat(requestCredential(req), { ...input, resourceId: pageId }, gone.signal),
-          status: async (pageId, requestId) => provider.chatStatus(requestCredential(req), { resourceId: pageId, requestId }),
+          chat: async ({ pageId, ...input }) => provider.chat(credential(), { ...input, resourceId: pageId }, gone.signal),
+          status: async (pageId, requestId) => provider.chatStatus(credential(), { resourceId: pageId, requestId }),
         },
       });
       check?.();

@@ -734,6 +734,42 @@ which keeps every message in a file, or point `smtp.host` and `smtp.port` at a m
 On an iPad, an administrator's device session can also send the `PUT`, after approving that exact request in the
 browser. A change that needs the password again is already refused when asking for the approval: see [step-up](../apps/server/src/mobile/parity/account-admin/README.md#step-up).
 
+### Plugin administration
+
+An administrator's session lists the installed plugins, and turns one on or off or changes its settings. A
+[personal token](#tokens) can't.
+
+`GET /api/admin/plugins` returns `200 { "plugins": [Plugin, …], "broken": […] }`. A `Plugin` has `id`, `name`, `version`,
+`description`, `author`, `homepage`, `builtin`, `enabled`, `error` (why it didn't start, or `null`), `settings` (the
+fields it declares) and `values`. A password in `values` is only ever `{ "set": true }` or `{ "set": false }`. `broken`
+lists the folders that couldn't be read as a plugin.
+
+`PATCH /api/admin/plugins/:id` changes one:
+
+```json
+{ "enabled": true, "values": { "dailyLimit": 20 } }
+```
+
+| Field | Meaning |
+| --- | --- |
+| `enabled` | Optional. Leave it out to keep the plugin as it is. |
+| `values` | Optional. Values by setting key: a string of up to 5,000 characters, a number or `true`/`false`, as the setting's type asks. `null` goes back to the default, and clears a password. Keys left out keep their value. |
+
+It returns `200 { "plugin": Plugin }`, and the plugin restarts with the new settings at once. One that doesn't start
+still answers 200, with the reason in `error`. The activity log records the change as `settings.changed`, with the names
+of the fields sent and no values. Teams can leave out plugins of their own in their [policy](#policy).
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_input` | The body has another shape. |
+| 400 | `invalid_setting` | The plugin has no such setting, or the value doesn't fit it. |
+| 403 | `forbidden` | Not an administrator. |
+| 404 | `not_found` | No such plugin. |
+| 409 | `setting_managed` | The server's [AI provider](#the-assistant-through-the-provider) takes the place of this setting. |
+
+On an iPad, an administrator's device session can list the plugins, and send the `PATCH` after approving that exact
+request in the browser, as for the e-mail settings above.
+
 ## Desktop app sign-in
 
 These two endpoints are the desktop app's sign-in through the system browser ([DESKTOP.md](DESKTOP.md#signing-in)),
@@ -944,7 +980,8 @@ mode, the bounds, and any supplied rate and maximum before asking for explicit c
 publish `customerRate: { id, perMillion: { input, cachedInput, output } }` and a quoted maximum. Treat these
 as provider display values. Use the returned `quoteId`, opaque `confirmation` and exact input after the user
 confirms. A changed input, expired quote, changed session credential before confirmation, or changed grant requires
-a fresh quote and a new confirmation. Account and team policy ceilings count requests per UTC day. The server
+a fresh quote and a new confirmation. The grant is the person's own:
+[what changes it](#what-changes-a-grant) leaves out other people and unrelated settings. Account and team policy ceilings count requests per UTC day. The server
 commits the admission and quote ID in the same transaction before sending the request.
 
 After a lost response or a 202, check the same quote's status with the originating live session. A registered
@@ -1042,7 +1079,8 @@ leaves, or their access ends, the instance closes the connection. That ends the 
 
 An assertion for a chat request stays verifiable while its call is open, for at most 10 minutes and never past the
 session's own deadline. Each callback reads the session, page access, team membership, groups and policy again. Any
-change since the start returns 404, and the provider must then stop sending text. After any other failure of the callback
+[change to the person's own grant](#what-changes-a-grant) since the start returns 404, and the provider must then stop
+sending text. A change to a colleague's membership or to an unrelated setting doesn't. After any other failure of the callback
 it may go on only until the last `expiresAt`. `expiresAt` in the reply is at most 45
 seconds after `observedAt`, as for every other operation: verify again before that, for example every 10 seconds. The
 assertion ends with its call. The instance also checks access itself, before the first text and at least every 5 seconds
@@ -1230,7 +1268,7 @@ Team policies accept an optional top-level `pluginAllowlist` array of distinct i
 array replaces the previous list in full. An empty array disallows every plugin on that team's resources.
 Use `null` to inherit instance availability and omit the field to preserve the stored list. Invalid,
 duplicate or uninstalled IDs and use of the field on instance or account patches return `400 invalid_input`.
-Installed plugins can be listed by an instance administrator under `GET /api/admin/plugins`.
+Installed plugins can be listed by an instance administrator under [`GET /api/admin/plugins`](#plugin-administration).
 Stored and effective team responses include the sorted array when configured and omit the field when
 inherited. The other policy responses keep their original shape. An applicable `features.plugins: false`
 wins over the list, and every listed plugin still needs to be enabled and available on the instance.
@@ -2209,10 +2247,40 @@ ID, the provider operation's page ID (`X-AI-Resource` for a chat request) and th
 
 A 200 response contains `instanceId`, `actorId`, `sessionRevision`, `resourceId`, `owner: { kind, id }`,
 `memberId`, `membershipRevision`, `groupIds`, `permissionRevision`, `observedAt` and `expiresAt`.
-The revisions are opaque. The team membership revision identifies the current membership episode, and
+The revisions are opaque. `membershipRevision` identifies the current team membership: it is the `episodeId` that the
+[reconciliation view of the roster](#teams-and-membership) has for the member. `permissionRevision` is 64 hexadecimal digits that
+stand for [this person's access to this page](#what-changes-a-grant). Compare it with an earlier one for the same person
+and page, and with nothing else. An upgrade or a restore can change it once.
 `groupIds` is the full group set in the owning team. For personal scope the membership revision is null and
 the group list is empty. The response exposes only grant metadata. It carries no page content, email addresses,
 raw session IDs, session cookies, device bearers, or credential digests.
+
+#### What changes a grant
+
+`permissionRevision` changes when something changes that decides whether this person may read this page, and who is
+charged for it. A change that is undone counts too, so equal values mean that nothing happened in between:
+
+- their role on the page, any grant to them, and any grant to one of their instance groups or of their groups in the team
+  that owns the page's space, also a grant on another page
+- the groups they are in
+- their membership of that team: joining, leaving, their role in it, and whether they have or
+  [wait for](#member-limit) a place
+- their account being disabled, enabled, or made a guest or an administrator
+- where the page is: moved, put in the trash or restored, itself or a page above it
+- who owns the space, and whether it is open to people outside the team
+- a restore of the server's database
+
+The server also ends a quote, an assertion and an open answer when one of these changes:
+
+- the session or the exact credential that started it
+- whether AI is allowed: `features.ai`, or an `aiRequestsPerDay` of 0, for the instance or for the account or team that is
+  charged. Another daily limit applies when a request is admitted, and never ends one that was
+- for the Assistant only, whether `features.plugins` or the team's `pluginAllowlist` rules it out, for the instance, for
+  the account or team that is charged, or for the person's own account
+
+Nothing else does. Other people joining, leaving or changing roles, their groups and profiles, invitations, approvals,
+the member limit and every other limit and switch leave a grant as it is. They can still change the team `ETag` and the
+policy `revision`, which aren't part of it.
 
 For a registered device, `sessionRevision` identifies the verified device session and stays stable when its bearer
 refreshes. A new `/status` assertion from that same live session can match the provider's original quote binding
@@ -2226,7 +2294,7 @@ Already finished local receipts remain available to their originating live sessi
 stay unresolved if the provider recorded the earlier value and requires an exact match for status. Keep the
 original admission and quote ID when checking status.
 
-The instance rechecks the exact session, page access, owning scope, policy and the relevant grant revisions on
+The instance rechecks the exact session and [everything that decides the grant](#what-changes-a-grant) on
 every callback. The assertion lasts at most 45 seconds, or up to 10 minutes for an open
 [chat request](#long-answers-and-assertions), ends as soon as its provider call completes and is limited by the original
 session's deadline. A stale, expired or mismatched assertion returns 404. Revoking the

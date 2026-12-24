@@ -1,9 +1,13 @@
 import { integer, primaryKey, sqliteTable, text, index } from "drizzle-orm/sqlite-core";
 
+/**
+ * What an AI grant depends on, with a random revision that triggers replace at each change. `membership` is by episode, and
+ * `policy` and `plugins` by policy scope. Those three have no row until something changes.
+ */
 export const aiResourceRevisions = sqliteTable(
   "ai_resource_revisions",
   {
-    kind: text("kind", { enum: ["page", "workspace"] }).notNull(),
+    kind: text("kind", { enum: ["page", "workspace", "membership", "policy", "plugins"] }).notNull(),
     resourceId: text("resource_id").notNull(),
     revision: text("revision").notNull(),
   },

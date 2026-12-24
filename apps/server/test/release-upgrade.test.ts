@@ -397,7 +397,7 @@ function stalledMigrations(tag: string) {
 }
 
 it.each([
-  ["in the last migration of the database", "0091_joined_team_invitations", true],
+  ["in the last migration of the database", "0092_ai_grant_revisions", true],
   ["between those and the last one for the iPad", "mobile/0036_s14a_timer_log_destination", false],
 ])(
   "starts again after the process dies %s",

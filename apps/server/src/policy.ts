@@ -43,7 +43,7 @@ export type PolicyFeatures = Partial<Record<keyof z.infer<typeof featurePatch>, 
 
 type Policy = { revision: number; limits: PolicyLimits; features: PolicyFeatures; pluginAllowlist?: string[] };
 
-function scopeKey(scope: PolicyScope) {
+export function scopeKey(scope: PolicyScope) {
   return scope.kind === "instance" ? "instance" : `${scope.kind}:${scope.id}`;
 }
 

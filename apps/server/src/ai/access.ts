@@ -6,16 +6,17 @@ import { browserApproval } from "../auth/browser-approval.js";
 import { browserSessionCredential, SESSION_COOKIE } from "../auth/sessions.js";
 import { hashToken } from "../auth/tokens.js";
 import type { DbLike } from "../db/index.js";
-import { aiResourceRevisions, groupMembers, groups, syncInstance, teamMembershipEpisodes, teamRevisions, workspaceOwnership } from "../db/schema.js";
+import { aiResourceRevisions, groupMembers, groups, syncInstance, teamMembers, teamMembershipEpisodes, workspaceOwnership } from "../db/schema.js";
 import { HttpError, notFound, unauthorized } from "../http.js";
 import { instanceId } from "../machine/instance.js";
 import { deviceCredentialByHash } from "../mobile/sessions/store.js";
 import { getChain, isTrashed, roleFromChain } from "../permissions.js";
 import { policyMessage } from "../policy-messages.js";
-import { effectivePolicy, readPolicy, workspaceScope } from "../policy.js";
+import { effectivePolicy, scopeKey, workspaceScope } from "../policy.js";
 import { activeTeamRole } from "../team-workspaces.js";
 
-type Credential = { kind: "device"; digest: string; userId: string; sessionId: string } | { kind: "browser"; digest: string; userId: string };
+/** `assistant` marks a call through the built-in Assistant, which the plugin settings can switch off by itself. */
+type Credential = { digest: string; userId: string; assistant?: boolean } & ({ kind: "device"; sessionId: string } | { kind: "browser" });
 
 export function requestCredential(req: FastifyRequest): Credential {
   if (!req.user || req.tokenScope) throw unauthorized();
@@ -64,6 +65,24 @@ function liveSession(db: DbLike, server: Server, credential: Credential, now: nu
   };
 }
 
+type RevisionKind = typeof aiResourceRevisions.$inferSelect.kind;
+
+function revisionsOf(db: DbLike, named: Partial<Record<RevisionKind, string[]>>) {
+  const { kind, resourceId } = aiResourceRevisions;
+  const wanted = Object.entries(named).map(([name, ids]) => and(eq(kind, name as RevisionKind), inArray(resourceId, ids)));
+  return db
+    .select()
+    .from(aiResourceRevisions)
+    .where(or(...wanted))
+    .orderBy(asc(kind), asc(resourceId))
+    .all();
+}
+
+/**
+ * Whether this person may use AI on this page, and who is charged. `permissionRevision` and `grantRevision` change with
+ * whatever decides that, also when a change was undone since, and with nothing else: a changed one ends a running answer
+ * and a quote. So a new rule for who may use AI needs its own part here. docs/API.md lists them.
+ */
 export function readAiGrant(db: DbLike, server: Server, credential: Credential, resourceId: string, now: number) {
   const { credentialRevision, ...session } = liveSession(db, server, credential, now);
   const memberId = credential.userId;
@@ -75,17 +94,31 @@ export function readAiGrant(db: DbLike, server: Server, credential: Credential, 
 
   const owner = workspaceScope(db, page.workspaceId);
   if (owner.kind === "instance") throw notFound();
-  let membershipRevision: string | null = null;
-  if (owner.kind === "team") {
-    if (!activeTeamRole(db, owner.id, memberId)) throw notFound();
-    membershipRevision =
-      db
-        .select({ id: teamMembershipEpisodes.id })
-        .from(teamMembershipEpisodes)
-        .where(and(eq(teamMembershipEpisodes.teamId, owner.id), eq(teamMembershipEpisodes.accountId, memberId), isNull(teamMembershipEpisodes.removedAt)))
-        .get()?.id ?? null;
-    if (!membershipRevision) throw notFound();
-  }
+  if (owner.kind === "team" && !activeTeamRole(db, owner.id, memberId)) throw notFound();
+  const spaces = [...new Set(chain.map((parent) => parent.workspaceId))];
+  // The teams the spaces belong to, with this person's own membership only.
+  const memberships = db
+    .select({
+      workspaceId: workspaceOwnership.workspaceId,
+      teamId: workspaceOwnership.teamId,
+      episodeId: teamMembershipEpisodes.id,
+      role: teamMembers.role,
+    })
+    .from(workspaceOwnership)
+    .leftJoin(teamMembers, and(eq(teamMembers.teamId, workspaceOwnership.teamId), eq(teamMembers.userId, memberId)))
+    .leftJoin(
+      teamMembershipEpisodes,
+      and(
+        eq(teamMembershipEpisodes.teamId, teamMembers.teamId),
+        eq(teamMembershipEpisodes.accountId, teamMembers.userId),
+        isNull(teamMembershipEpisodes.removedAt),
+      ),
+    )
+    .where(inArray(workspaceOwnership.workspaceId, spaces))
+    .orderBy(asc(workspaceOwnership.workspaceId))
+    .all();
+  const membershipRevision = (owner.kind === "team" && memberships.find(({ workspaceId }) => workspaceId === page.workspaceId)?.episodeId) || null;
+  if (owner.kind === "team" && !membershipRevision) throw notFound();
   const groupRows = db
     .select({ id: groups.id, teamId: groups.teamId })
     .from(groupMembers)
@@ -94,44 +127,27 @@ export function readAiGrant(db: DbLike, server: Server, credential: Credential, 
     .orderBy(asc(groups.id))
     .all();
   const groupIds = owner.kind === "team" ? groupRows.filter((group) => group.teamId === owner.id).map((group) => group.id) : [];
-  const spaces = [...new Set(chain.map((parent) => parent.workspaceId))];
-  const topology = db
-    .select()
-    .from(aiResourceRevisions)
-    .where(
-      or(
-        and(eq(aiResourceRevisions.kind, "workspace"), inArray(aiResourceRevisions.resourceId, spaces)),
-        and(
-          eq(aiResourceRevisions.kind, "page"),
-          inArray(
-            aiResourceRevisions.resourceId,
-            chain.map((parent) => parent.id),
-          ),
-        ),
-      ),
-    )
-    .orderBy(asc(aiResourceRevisions.kind), asc(aiResourceRevisions.resourceId))
-    .all();
-  const teams = db
-    .select({ id: workspaceOwnership.workspaceId, revision: teamRevisions.revision })
-    .from(workspaceOwnership)
-    .leftJoin(teamRevisions, eq(teamRevisions.teamId, workspaceOwnership.teamId))
-    .where(inArray(workspaceOwnership.workspaceId, spaces))
-    .orderBy(asc(workspaceOwnership.workspaceId))
-    .all();
+  const revisions = revisionsOf(db, {
+    page: chain.map(({ id }) => id),
+    workspace: spaces,
+    membership: memberships.flatMap(({ episodeId }) => episodeId ?? []),
+  });
+  // A team's groups only open that team's own spaces.
+  const grantingGroups = groupRows.filter((group) => !group.teamId || memberships.some(({ teamId }) => teamId === group.teamId)).map(({ id }) => id);
   const grantHeads = db.all(sql`
     SELECT entity, entity_id, CAST(seq AS TEXT) AS revision FROM mobile_catalog_access_heads
     WHERE (entity = 'user_grants' AND entity_id = ${memberId})
-       OR (entity = 'group_grants' AND entity_id IN (SELECT value FROM json_each(${JSON.stringify(groupRows.map((group) => group.id))})))
+       OR (entity = 'group_grants' AND entity_id IN (SELECT value FROM json_each(${JSON.stringify(grantingGroups)})))
     ORDER BY entity, entity_id
   `);
   const incarnation = db.select({ incarnation: syncInstance.incarnation }).from(syncInstance).get()?.incarnation;
-  const policy = effectivePolicy(db, owner);
-  if (policy.features.ai === false) throw new HttpError(403, "ai_off", policyMessage("ai_off"));
-  const instanceRevision = readPolicy(db, { kind: "instance" }).revision;
-  const permissionRevision = hashToken(
-    JSON.stringify([incarnation, resourceId, role, owner, memberId, membershipRevision, groupIds, topology, teams, grantHeads]),
-  );
+  if (effectivePolicy(db, owner).features.ai === false) throw new HttpError(403, "ai_off", policyMessage("ai_off"));
+  const scopes = [scopeKey({ kind: "instance" }), scopeKey(owner)];
+  const settings = revisionsOf(db, {
+    policy: scopes,
+    ...(credential.assistant && { plugins: [...scopes, scopeKey({ kind: "account", id: memberId })] }),
+  });
+  const permissionRevision = hashToken(JSON.stringify([incarnation, resourceId, role, owner, memberId, memberships, groupIds, revisions, grantHeads]));
   return {
     ...session,
     instanceId: instanceId(db),
@@ -142,7 +158,7 @@ export function readAiGrant(db: DbLike, server: Server, credential: Credential, 
     owner,
     resourceId,
     permissionRevision,
-    grantRevision: hashToken(JSON.stringify([credentialRevision, permissionRevision, instanceRevision, policy.revision])),
+    grantRevision: hashToken(JSON.stringify([credentialRevision, permissionRevision, settings])),
   };
 }
 

@@ -378,3 +378,37 @@ it("ends the open invitations of proven members from 0090, and nobody else's", (
     expect(sqlite.pragma("foreign_key_check")).toEqual([]);
   });
 });
+
+it("gives memberships and policies from 0091 their own AI revision at the first change, and drops it with them", () => {
+  withMigrationPrefix("0091_joined_team_invitations", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash) VALUES ('a', 'A', 'a@example.test', 'unused'), ('b', 'B', 'b@example.test', 'unused');
+      INSERT INTO teams (id, name) VALUES ('team', 'Team');
+      INSERT INTO team_members (team_id, user_id, role) VALUES ('team', 'a', 'member'), ('team', 'b', 'member');
+      INSERT INTO policies (scope_key, team_id, revision, limits, features) VALUES ('team:team', 'team', 1, '{}', '{"ai":false}');
+    `);
+    upgrade();
+    const revisions = () => sqlite.prepare("SELECT kind, resource_id AS id, revision FROM ai_resource_revisions ORDER BY kind").all() as { kind: string }[];
+    expect(revisions()).toEqual([]);
+    const episode = sqlite.prepare("SELECT id FROM team_membership_episodes WHERE account_id = 'a'").pluck().get();
+    sqlite.exec("UPDATE team_members SET role = 'member'; UPDATE policies SET features = '{\"ai\":false,\"api\":false}', revision = 2");
+    expect(revisions()).toEqual([]);
+    sqlite.exec("UPDATE team_members SET role = 'admin' WHERE user_id = 'a'; UPDATE policies SET features = '{\"plugins\":false}', revision = 3");
+    const first = revisions();
+    const any = expect.stringMatching(/^[0-9a-f]{32}$/);
+    expect(first).toEqual([
+      { kind: "membership", id: episode, revision: any },
+      { kind: "plugins", id: "team:team", revision: any },
+      { kind: "policy", id: "team:team", revision: any },
+    ]);
+    // Back to what it was isn't back to the same revision.
+    sqlite.exec("UPDATE team_members SET role = 'member' WHERE user_id = 'a'");
+    expect(revisions()[0]).not.toEqual(first[0]);
+    expect(revisions().slice(1)).toEqual(first.slice(1));
+    sqlite.exec("DELETE FROM team_members WHERE user_id = 'a'");
+    expect(revisions().map(({ kind }) => kind)).toEqual(["plugins", "policy"]);
+    sqlite.exec("UPDATE team_members SET role = 'admin' WHERE user_id = 'b'; DELETE FROM teams");
+    expect(revisions()).toEqual([]);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});
