@@ -154,6 +154,23 @@ export function mayMove(update: Uint8Array, strict = false): boolean {
   }
 }
 
+/** Whether `outer` holds every item and every deletion of `inner`. */
+export function covers(outer: Y.Snapshot, inner: Y.Snapshot): boolean {
+  for (const [client, clock] of inner.sv) if ((outer.sv.get(client) ?? 0) < clock) return false;
+  const deleted = Y.mergeDeleteSets([outer.ds]).clients;
+  for (const [client, ranges] of Y.mergeDeleteSets([inner.ds]).clients) {
+    const cover = deleted.get(client) ?? [];
+    let index = 0;
+    for (const { clock, len } of ranges) {
+      let at = clock;
+      while (index < cover.length && cover[index]!.clock + cover[index]!.len <= at) index++;
+      for (let next = index; next < cover.length && cover[next]!.clock <= at && at < clock + len; next++) at = cover[next]!.clock + cover[next]!.len;
+      if (at < clock + len) return false;
+    }
+  }
+  return true;
+}
+
 /** Whether `update` holds an item or deletion that `doc` lacks. */
 export function adds(doc: Y.Doc, update: Uint8Array): boolean {
   return !Y.snapshotContainsUpdate(Y.snapshot(doc), update);

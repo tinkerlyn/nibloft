@@ -13,7 +13,7 @@ import { holdsPlaceless, recoverPlaceless, storedServerState } from "./bodies";
 import { createEditingContext, type EditingContext } from "./context";
 import { DocumentController, type ControllerOptions } from "./controller";
 import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit, type JournalRead } from "./journal";
-import { adds, dropWaiting, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
+import { adds, covers, dropWaiting, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
 import { DocumentPoller, SessionRequests, SNAPSHOT_LIMIT, VECTOR_LIMIT, type PolledPage, type RemoteSnapshot, type RemoteWire } from "./remote";
 import { RepairUnstored, type DependencyRepair, type DocumentSnapshot, type MoveRepair } from "./send";
 
@@ -87,23 +87,6 @@ const sequenceValue = (value: string | undefined) => (value && /^\d+$/.test(valu
 const laterSequence = (a: string, b: string | undefined) => (b !== undefined && sequenceValue(b) > sequenceValue(a) ? b : a);
 const sameTarget = (a: Target | undefined, b: Target) => !!a && a.session === b.session && a.generation === b.generation;
 const pending = (doc: Y.Doc) => !!doc.store.pendingStructs || !!doc.store.pendingDs;
-
-/** Whether `outer` holds every item and every deletion of `inner`. */
-function covers(outer: Y.Snapshot, inner: Y.Snapshot): boolean {
-  for (const [client, clock] of inner.sv) if ((outer.sv.get(client) ?? 0) < clock) return false;
-  const deleted = Y.mergeDeleteSets([outer.ds]).clients;
-  for (const [client, ranges] of Y.mergeDeleteSets([inner.ds]).clients) {
-    const cover = deleted.get(client) ?? [];
-    let index = 0;
-    for (const { clock, len } of ranges) {
-      let at = clock;
-      while (index < cover.length && cover[index]!.clock + cover[index]!.len <= at) index++;
-      for (let next = index; next < cover.length && cover[next]!.clock <= at && at < clock + len; next++) at = cover[next]!.clock + cover[next]!.len;
-      if (at < clock + len) return false;
-    }
-  }
-  return true;
-}
 
 /**
  * Whether every item and deletion of `update` is in `server` or in one of `rows`: what the server lost that an unsent
@@ -1093,7 +1076,7 @@ export class DocumentSession {
       this.updateIncomplete();
       // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
       if (server && this.known) this.known = lost && !this.torn ? server : union(this.known, server);
-      this.repairMoves(epoch, edited, sender);
+      this.repairMoves(epoch, edited, sender, server);
     } finally {
       this.reading = undefined;
     }
@@ -1248,15 +1231,18 @@ export class DocumentSession {
    * meanwhile goes. A read-only or incomplete build repairs nothing, but for the sender's read of a page not read yet: its
    * round plans on the repair. Without it, typing a browser moved would become recovery text and show on the page too
    * after the page's own read, and a row with a move would leave without `strict` at the first refusal.
+   * `moment` is the read that calls for the repair, or the newer body, when it holds all the iPad knows of the server.
+   * Without it, as at a build, no own copy goes: `known` can hold deletions of this iPad's own rows that the server
+   * took without the iPad hearing back.
    */
-  private repairMoves(epoch: number, edited: Target, sender = false) {
+  private repairMoves(epoch: number, edited: Target, sender = false, moment?: Y.Snapshot) {
     const { tracker, known, context } = this;
     if (!tracker || !known || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
     const first = sender && this.unread && !this.torn && !pending(context.doc);
     const readOnly = this.readOnlyReason();
     if (readOnly !== null && !(first && readOnly === "incomplete")) return;
     try {
-      tracker.repair(known);
+      tracker.repair(known, moment ?? null);
     } catch {
       // Nothing is lost by a repair that did not run: the next read or build tries again.
     }
@@ -1470,12 +1456,15 @@ export class DocumentSession {
     this.apply(epoch, edited, Y.diffUpdate(found.body, Y.encodeStateVector(context.doc)), found.version);
     // The body is server state of this generation: if the server loses part of it later, the next pull finds that.
     if (this.known) {
+      let moment: Y.Snapshot | undefined;
       try {
-        this.known = union(this.known, stateOf(found.body));
+        const state = stateOf(found.body);
+        if (covers(state, this.known)) moment = state;
+        this.known = union(this.known, state);
       } catch {
         // Not decodable: compared no further.
       }
-      this.repairMoves(epoch, edited);
+      this.repairMoves(epoch, edited, false, moment);
     }
     // Rows the newer body does not cover are newer than it, or the server lost them: the next pull compares.
     if ((await this.dropCovered(edited)) && epoch === this.epoch) this.verify = true;

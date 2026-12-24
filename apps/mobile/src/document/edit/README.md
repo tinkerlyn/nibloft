@@ -3073,8 +3073,9 @@ a guess about what another device saw.
     it before the join comes with it, unless the page was downloaded again first. Several joined lines come back in their
     order. A list item or quote that held only the line comes back with it.
   - *Afterwards* its copies are a move like any other. Where another device deletes or moves the paragraph after all,
-    before the join arrives, they settle, and the line they leave empty goes (`dropLines`). Once the server holds the
-    join, the line stays.
+    before the join arrives, they settle at the next read or newer body, never at a build ([Storing a
+    read](#storing-a-read)), and the line they leave empty goes (`dropLines`). Once the server holds the join, the line
+    stays.
   - *After a relaunch* the journal's rows say it all: a line put back was written right after a node that its row lists
     as deleted. An Enter in a line and a join of its first part look the same in one row; so what that line says must
     also have been written before into a node that is gone (`noteLinesAgain`). Where the page was downloaded again in
@@ -3559,6 +3560,17 @@ this order (`storeServerState` in `session.ts`). The repair it leads to (a settl
 same write as the read, so a rebuild never has to make one: a build replays the stored rows and never settles. A body
 the queue stores while the page's session has not read the page yet is stored with its repair too ([A body stored
 under unsent rows](#a-body-stored-under-unsent-rows)).
+
+A build must not settle, as it cannot tell whose deletion it sees. A stored read keeps everything the server had
+deleted, but not the server's state vector. So a join the server took without the iPad hearing back (a lost reply, an
+answer whose write failed, the app killed) is among those deletions while its row still counts as not sent, and looks
+as if a browser had deleted the line. Taking the iPad's copies away for that deletes the only text there is, for
+everyone: what a browser typed into the joined line, or a line put back. A repair therefore takes copies away, and
+lines put back, only for what the server had deleted at one moment whose state vector is known (`moment` in
+`MoveTracker.repair`): a read's reply, or a downloaded body that holds all the iPad knows of the server (`covers`). A
+body older than a stored read does not say what became of the text since: the server may have taken the join, and a
+browser may have deleted its own copy for the iPad's. At a build there is no such state. The next read decides then.
+Pinned in `unheard-rows.test.ts` and, for the tracker alone, `moves.putback.test.ts`.
 
 1. Nothing is applied or stored once the build is gone (closed, rebuilt, another session or generation). Nor while a
    read-only build holds an own move of text the server holds that the server has not settled (`holdsReads`): a
@@ -4084,8 +4096,9 @@ goes another way after losing three earlier tokens. Classified:
   nothing that makes it: the relaunch's build never settles, so the join shows its text twice ("charliedeltadelta"), in
   both modes. `main` does the same since rows are set aside, with its read stored first. Holding reads on such a page,
   as a read-only build holds them (`holdsReads`), is no cure: only a read can bring the text the rows wait for, so the
-  page would stay read-only. A cure stores what the settle needs with the read, or lets a build settle against reads
-  it replays. Pinned in `torn-reads.test.ts`, "FAULT: killed after that read ..."; the same without the kill passes.
+  page would stay read-only. A cure stores what the settle needs with the read, the server's state vector: without it a
+  build that settles takes text from everyone ([Storing a read](#storing-a-read)). Pinned in `torn-reads.test.ts`,
+  "FAULT: killed after that read ..."; the same without the kill passes.
 - **A body an open session applies** is stored by the queue's write, and the session's repair follows in a write of
   its own (`refreshBody`), as on `main`: a kill between the two, or that write failing twice, leaves the newer body
   without what it called for, and no later build makes it. A settle left out shows moved text twice; a rescue left out

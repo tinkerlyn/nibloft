@@ -132,7 +132,7 @@ function relaunch(scene: Scene, body: Uint8Array, reads: Uint8Array[] = [], rows
   const known = Y.snapshot(again.doc);
   again.tracker.serverHolds(known.sv, known.ds);
   rows.slice(sent).forEach(replay);
-  again.tracker.repair(known);
+  again.tracker.repair(known, null);
   return { ...scene, device: again };
 }
 
@@ -1519,6 +1519,81 @@ describe("the join reached the server, the line put back did not, and the iPad i
       const web = replica(Y.encodeStateAsUpdate(server));
       expect(finish(relaunch({ ...scene, server, web }, Y.encodeStateAsUpdate(server), [], [...rows], sent))).toEqual(["Title", "Beta", "Gamma", "Omega"]);
     }
+  });
+});
+
+describe("the server took the iPad's rows, the reply was lost, and the iPad is closed after a later read", () => {
+  /**
+   * The browser changes the page around the join; the iPad reads that and repairs, and sends, unheard. A read stored
+   * after it names what the join deleted among the server's deletions, and nothing stored says that the join did it.
+   */
+  function unheard(second: Line, change: (web: Y.Doc) => void) {
+    const scene = page("Title", "Alpha", second, "Omega");
+    const { server, web, device } = scene;
+    const readNow = () => {
+      const read = Y.encodeStateAsUpdate(server, Y.encodeStateVector(device.doc));
+      pull(device, server);
+      return read;
+    };
+    joinUp(device, 2);
+    change(web);
+    send(web, server);
+    const reads = [readNow()];
+    send(device.doc, server);
+    send(server, web);
+    const last = web.getXmlFragment(field).length - 1;
+    typeAt(web, last, 5, " later");
+    send(web, server);
+    const rows = [...device.written];
+    reads.push(readNow());
+    expect(device.written).toEqual(rows);
+    return { ...relaunch(scene, scene.origin, reads, rows), reads };
+  }
+
+  test.each(kinds.filter(([kind]) => kind !== "a mention alone"))("what the browser typed into the joined line stays (%s)", (_, second, text) => {
+    const next = unheard(second, (web) => (node(web, 2).get(0) as Y.XmlText).insert(0, "typed "));
+    const expected = ["Title", `Alphatyped ${text}`, "Omega later"];
+    expect(shown(next.device.doc)).toEqual(expected);
+    expect(finish(next)).toEqual(expected);
+  });
+
+  test.each(kinds)("the line put back stays (%s)", (_, second, text) => {
+    const next = unheard(second, (web) => cut(web, 1));
+    expect(shown(next.device.doc)).toEqual(["Title", text, "Omega later"]);
+    expect(finish(next)).toEqual(["Title", text, "Omega later"]);
+  });
+
+  test("an older body stored after that read takes nothing away either, nor does the read after it", () => {
+    const next = unheard(line("Beta"), (web) => typeAt(web, 2, 4, " typed"));
+    const [body, known] = [replica(next.origin), replica(next.origin)];
+    for (const read of next.reads) Y.applyUpdate(known, read);
+    // What the app knows then: the body and the stored reads. Only the body is a state of one moment.
+    expect(next.device.tracker.repair(Y.snapshot(known), Y.snapshot(body))).toBe(false);
+    expect(finish(next)).toEqual(["Title", "AlphaBeta typed", "Omega later"]);
+  });
+
+  test("a body older than the line itself does not take the line put back away", () => {
+    const scene = page("Title", "Alpha", "Omega");
+    scene.web.getXmlFragment(field).insert(2, [build(line(mention))]);
+    send(scene.web, scene.server);
+    pull(scene.device, scene.server);
+    joinUp(scene.device, 2);
+    cut(scene.web, 1);
+    send(scene.web, scene.server);
+    pull(scene.device, scene.server);
+    expect(shown(scene.device.doc)).toEqual(["Title", "@", "Omega"]);
+    expect(scene.device.tracker.repair(Y.snapshot(scene.server), Y.snapshot(replica(scene.origin)))).toBe(false);
+    expect(finish(scene)).toEqual(["Title", "@", "Omega"]);
+  });
+
+  test("where the server did not take them and the browser moved the line, the line put back goes at the next read, not at the build", () => {
+    const scene = crossed(["Title", "Alpha", "Beta", "Omega"], 2);
+    pull(scene.device, scene.server);
+    move(scene.web, 1, 0, "Beta");
+    send(scene.web, scene.server);
+    const next = relaunch(scene, scene.origin, [Y.encodeStateAsUpdate(scene.server)]);
+    expect(shown(next.device.doc)).toEqual(["Beta", "Title", "Beta", "Omega"]);
+    expect(finish(next)).toEqual(["Beta", "Title", "Omega"]);
   });
 });
 

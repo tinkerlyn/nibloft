@@ -6,7 +6,7 @@ import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import { knownServerState, moveTypedToRecovery } from "./access";
 import { appendDocumentEdit, readPendingRows, UPDATE_LIMIT, type PendingRow } from "./journal";
-import { openInOrder, openTracked, pending, serverSnapshot, setAside, type StoredRow, readStoredRows } from "./moves";
+import { covers, openInOrder, openTracked, pending, serverSnapshot, setAside, type StoredRow, readStoredRows } from "./moves";
 import { namingGuard, namingUpdate, type StrictRange } from "./strict";
 
 /**
@@ -63,7 +63,9 @@ function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint
     };
     doc.on("update", record);
     try {
-      tracker.repair(union(known, server));
+      // Own copies go only for what the newest known state deleted (`MoveTracker.repair`): the body's, unless a stored
+      // read is newer than it.
+      tracker.repair(union(known, server), covers(server, known) ? server : null);
     } finally {
       doc.off("update", record);
     }

@@ -2281,12 +2281,19 @@ export class MoveTracker {
   /**
    * Repairs against `server`, the server's known state, in transactions in `DOCUMENT_REPAIR_ORIGIN`, each within a
    * journal row (`MAX_REPAIR_BYTES`). Returns whether it wrote anything.
+   *
+   * `moment` is the newest state of the server this replica knows, held at one moment, its vector and its deletions
+   * together, as a read's reply or a downloaded body has them; `server` includes it. Only its deletions take an own copy
+   * or a line put back away: the server deleted the source and did not hold the own move that deletes it too, so another
+   * replica deleted it. What a build knows is no such state: a stored read keeps the server's deletions and not its
+   * vector, so an own move the server took without this replica hearing back looks like another replica's deletion, and
+   * the only copy of the text would go, for everyone. With `null` nothing goes; the next read decides it.
    */
-  repair(server: Y.Snapshot): boolean {
+  repair(server: Y.Snapshot, moment: Y.Snapshot | null = server): boolean {
     const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
     this.serverHolds(server.sv, server.ds);
     this.collected.clear();
-    const copies = this.settledCopies(server);
+    const copies = moment ? this.settledCopies(server, moment) : [];
     this.keepUnseen(copies, server, deletes, vector);
     const settled = copies.flatMap(({ copy }) => (this.unseenCopies.has(copy) ? [] : [copy]));
     let settles = this.planSettles(settled);
@@ -2325,7 +2332,7 @@ export class MoveTracker {
       settles = [];
       if (!rescues.length) break;
     }
-    wrote = this.dropLines(server) || wrote;
+    wrote = this.dropLines(moment) || wrote;
     const lines = this.putBack(server, left, MAX_REPAIR_TRANSACTIONS - transactions);
     transactions += lines;
     if (unsure.length) {
@@ -2525,20 +2532,21 @@ export class MoveTracker {
 
   /**
    * Takes away a line put back whose node another replica deleted or moved after all, before the move that removed it
-   * reached the server: a settle takes its text, and what is left is an empty line, or the copy of a mention.
+   * reached the server: a settle takes its text, and what is left is an empty line, or the copy of a mention. Without a
+   * `moment` (`repair`) only the lines whose move the server holds by now are forgotten.
    */
-  private dropLines(server: Y.Snapshot): boolean {
+  private dropLines(moment: Y.Snapshot | null): boolean {
     let wrote = false;
     this.linesAgain = this.linesAgain.filter(({ node, line, cause }) => {
       const item = itemAt(this.doc, line)?.item;
       if (!item || item.deleted || this.holdsEnd(cause)) return false;
-      if (visibleIn(server, node)) return true;
+      if (!moment || !Y.isDeleted(moment.ds, node)) return true;
       const gone: SettledCopy[] = [];
       for (const copy of unitsUnder(item)) {
         const unit = itemAt(this.doc, copy)!.item;
         if (unit.deleted || (unit.content instanceof Y.ContentType && (unit.content.type instanceof Y.XmlText || childrenOf(unit)))) continue;
         const source = this.copiedFrom(copy);
-        if (unit.content instanceof Y.ContentString || !source || visibleIn(server, source)) return true;
+        if (unit.content instanceof Y.ContentString || !source || visibleIn(moment, source)) return true;
         gone.push({ copy, source });
       }
       const outer = item.parent as Y.XmlFragment;
@@ -2835,7 +2843,7 @@ export class MoveTracker {
    * reached it, with the copies later own moves made of them (Enter in a joined paragraph, undoing a join) and what an
    * own redo wrote again of them; not the copies a settle left (`keptCopies`, `unseenCopies`), nor those made of them.
    */
-  private settledCopies(server: Y.Snapshot): SettledCopy[] {
+  private settledCopies(server: Y.Snapshot, moment: Y.Snapshot): SettledCopy[] {
     const copies: SettledCopy[] = [];
     // The copies of a line put back, also where the copy that went leads to them.
     const lines = new IdSet();
@@ -2844,7 +2852,7 @@ export class MoveTracker {
       if (move.end <= (server.sv.get(move.client) ?? 0)) continue;
       for (const { source, copy, settles, cause, line } of move.pairs) {
         const deletedElsewhere = settles || (!!cause && cause.end > (server.sv.get(cause.client) ?? 0));
-        if (!deletedElsewhere || !this.own.has(copy.client) || !(source.clock < (server.sv.get(source.client) ?? 0) && Y.isDeleted(server.ds, source)))
+        if (!deletedElsewhere || !this.own.has(copy.client) || !(source.clock < (moment.sv.get(source.client) ?? 0) && Y.isDeleted(moment.ds, source)))
           continue;
         const chain: Y.ID[] = [copy];
         for (let step = 0; chain.length && step < MAX_CHAIN; step++) {

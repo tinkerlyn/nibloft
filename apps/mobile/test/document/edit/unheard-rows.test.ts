@@ -1,0 +1,182 @@
+import { randomBytes } from "node:crypto";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
+import { content, writeContent } from "../../../src/document/input/prototypeDocument";
+import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { author, world, type Launch } from "./session-fixture";
+
+vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.set(randomBytes(bytes.length)), bytes) }));
+
+/**
+ * The server takes a join and the repair that corrected it, and the iPad does not hear of it: the reply is lost, or it
+ * arrives and the write that stores it fails. A later read is stored, with everything the server has deleted: also what
+ * the join itself deleted. The page is then opened from what is stored, which does not say that the server holds the
+ * join. Such a build must not take the join's deletions for another person's: the text the repair carried along is on
+ * the page once, and taking it away takes it from everyone (the edit README, "Storing a read").
+ */
+const cleanup: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+  for (const stop of cleanup.splice(0).reverse()) await stop();
+});
+
+const LINE = { Beta: "Beta", mention: "@" };
+type Case = {
+  /** What the browser does while the join waits: types into the joined line, or deletes the line it was joined into. */
+  browser: "types into Beta" | "deletes Alpha" | "deletes Alpha, a mention joined into it";
+  lost: "the reply" | "the write that stores the reply";
+  /** When a body the download queue fetched before the rows arrived is stored: after the later read, if at all. */
+  older: "never" | "while closed" | "while open";
+  killed: boolean;
+  /** The browser moves the line as the iPad sends, unread by it, and deletes its own copy once it sees both. */
+  moves?: boolean;
+};
+
+/** Each line as text, a mention as "@". */
+function shown(doc: Y.Doc): string[] {
+  const text = (node: unknown): string => {
+    if (node instanceof Y.XmlText) return node.toString();
+    const element = node as Y.XmlElement;
+    return element.nodeName === "userMention" ? LINE.mention : element.toArray().map(text).join("");
+  };
+  return doc.getXmlFragment(DOCUMENT_FIELD).toArray().map(text);
+}
+
+async function run(strict: boolean, { browser, lost, older, killed, moves = false }: Case) {
+  const w = await world(cleanup, undefined, { strict });
+  const [seed, web] = [new Y.Doc(), author(2)];
+  cleanup.push(async () => [seed, web].forEach((doc) => doc.destroy()));
+  const second = browser.endsWith("joined into it") ? LINE.mention : LINE.Beta;
+  writeContent(
+    seed.getXmlFragment(DOCUMENT_FIELD),
+    ["Title", "Alpha", LINE.Beta, "Omega"].map((line) => content.paragraph(null, line)),
+  );
+  if (second === LINE.mention) {
+    const line = seed.getXmlFragment(DOCUMENT_FIELD).get(2) as Y.XmlElement;
+    const mention = new Y.XmlElement("userMention");
+    for (const [name, value] of Object.entries({ userId: "u1", name: "Anna" })) mention.setAttribute(name, value);
+    line.delete(0, line.length);
+    line.insert(0, [mention]);
+  }
+  w.server.web("p", Y.encodeStateAsUpdate(seed));
+  const change = (act: (lines: Y.XmlFragment) => void) => {
+    web.receive(Y.encodeStateAsUpdate(w.server.doc("p"), Y.encodeStateVector(web.doc)));
+    const before = Y.encodeStateVector(web.doc);
+    web.doc.transact(() => act(web.doc.getXmlFragment(DOCUMENT_FIELD)));
+    w.server.web("p", Y.encodeStateAsUpdate(web.doc, before));
+  };
+  const type = (lines: Y.XmlFragment, line: number, text: string) => {
+    const into = (lines.get(line) as Y.XmlElement).get(0) as Y.XmlText;
+    into.insert(into.length, text);
+  };
+
+  let [online, sends, failing] = [true, false, false];
+  const launch = async (): Promise<Launch> => {
+    const d = await w.launch();
+    const replica = d.replica as unknown as { write: (...args: unknown[]) => Promise<unknown> };
+    const write = replica.write.bind(replica);
+    replica.write = (...args) => (failing ? Promise.reject(new Error("disk I/O error")) : write(...args));
+    d.setOnline(() => online);
+    d.sendContext.online = () => d.alive() && online && sends;
+    return d;
+  };
+  const read = async () => {
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+  };
+  let d = await launch();
+  await d.download();
+  let a = d.open();
+  await d.settle();
+  online = false;
+  expect(a.edit({ type: "joinBackward", at: { block: a.view!.blocks[2]!.ref, offset: 0 } }).status).toBe("applied");
+  await d.settle();
+  change((lines) => (browser === "types into Beta" ? type(lines, 2, " typed") : lines.delete(1, 1)));
+  online = true;
+  await read();
+
+  let fetched = { update: w.server.snapshot("p").update, sequence: w.server.sequence("p") };
+  let moved = false;
+  sends = true;
+  w.fault.send = () => {
+    if (moves && !moved) {
+      moved = true;
+      change((lines) => {
+        lines.delete(1, 1);
+        writeContent(lines, [content.paragraph(null, "Beta")]);
+      });
+      fetched = { update: w.server.snapshot("p").update, sequence: w.server.sequence("p") };
+    }
+    if (lost === "the reply") return "lose";
+    failing = true;
+    return undefined;
+  };
+  await d.send();
+  await d.settle();
+  const expected = browser === "types into Beta" ? ["Title", "AlphaBeta typed"] : ["Title", second];
+  if (moves) {
+    expect(shown(w.server.doc("p"))).toEqual(["Title", "Beta", "Omega", "Beta"]);
+    change((lines) => lines.delete(3, 1));
+  }
+  expect(shown(w.server.doc("p"))).toEqual([...expected, "Omega"]);
+  expect((await d.allRows()).filter(({ origin, acknowledged }) => origin === "local" && !acknowledged)).not.toEqual([]);
+  [sends, failing, w.fault.send] = [false, false, undefined];
+
+  change((lines) => type(lines, lines.length - 1, " later"));
+  await read();
+  online = false;
+  if (killed) {
+    d.kill();
+    d = await launch();
+  } else {
+    a.close();
+    await d.settle();
+  }
+  const storeOlder = async () => {
+    const { snapshot, sequence } = w.server;
+    w.server.snapshot = (page) => ({ ...snapshot.call(w.server, page), update: fetched.update });
+    w.server.sequence = () => fetched.sequence;
+    await d.download();
+    Object.assign(w.server, { snapshot, sequence });
+    await d.settle();
+  };
+  if (older === "while closed") await storeOlder();
+  a = d.open();
+  await d.settle();
+  if (older === "while open") await storeOlder();
+  const opened = a.text().map((line) => line.replace(/\uFFFC|@Anna/g, LINE.mention));
+  // The page may not have read " later" yet: after the failed write it reads again only once that is made up for.
+  expect(opened.slice(0, -1)).toEqual(expected);
+
+  online = sends = true;
+  for (let i = 0; i < 4; i++) {
+    d.drafts.sender.resume();
+    await d.send();
+    await read();
+  }
+  expect(shown(w.server.doc("p"))).toEqual([...expected, "Omega later"]);
+  const stored = await d.stored();
+  expect(shown(stored)).toEqual([...expected, "Omega later"]);
+  stored.destroy();
+  expect(await d.recovered()).toBeUndefined();
+  expect(await d.rows()).toEqual([]);
+}
+
+const cases: Case[] = (["types into Beta", "deletes Alpha", "deletes Alpha, a mention joined into it"] as const).flatMap((browser) =>
+  [true, false].flatMap((killed) => [
+    { browser, lost: "the reply", older: "never", killed } as const,
+    { browser, lost: "the reply", older: "while closed", killed } as const,
+    { browser, lost: "the reply", older: "while open", killed } as const,
+    { browser, lost: "the write that stores the reply", older: "never", killed } as const,
+  ]),
+);
+
+describe.each([false, true])("rows the server took without the iPad hearing back (strict: %s)", { timeout: 30_000 }, (strict) => {
+  it.each(cases)("the browser $browser; $lost is lost; an older body stored: $older; killed: $killed", (how) => run(strict, how));
+});
+
+// The older body says that the browser moved the line, and not that the server took the iPad's: the copy deleted since
+// was the browser's. Only the plain way sends past the browser's move; the strict one is refused, and reads first.
+it.each(["while closed", "while open"] as const)("the browser moves the line put back and then keeps the iPad's; an older body stored: %s", (older) =>
+  run(false, { browser: "deletes Alpha", lost: "the reply", older, killed: true, moves: true }),
+);

@@ -365,12 +365,20 @@ loosely; another device's count as a move only where a copy covers most of a
 node on both sides, so a paragraph deleted and an unrelated one written is no
 move, and delete wins.
 
-`repair(server)` then writes, in `DOCUMENT_REPAIR_ORIGIN`, what the server's
-known state (`Y.snapshot` of it) calls for: another device's content added
-inside a node this device moved is copied after the moved text; own typing the
-server does not hold yet, deleted with a node another device moved, follows
-that device's copy; and an own copy of text the server deleted meanwhile goes.
-Own text the server holds never follows, since another device could see it.
+`repair(server, moment)` then writes, in `DOCUMENT_REPAIR_ORIGIN`, what the
+server's known state (`Y.snapshot` of it) calls for: another device's content
+added inside a node this device moved is copied after the moved text; own
+typing the server does not hold yet, deleted with a node another device moved,
+follows that device's copy; and an own copy of text the server deleted
+meanwhile goes. Own text the server holds never follows, since another device
+could see it.
+
+An own copy goes only for what the server had deleted at one `moment`: the
+newest state known whose vector and deletions belong together, as a read's reply
+or a downloaded body, by default `server` itself. A device that builds its
+document from what it stored passes `null`: it knows what the server had
+deleted, but not whether the server holds the own move that deleted it, and the
+copy may be the only one.
 
 It also puts a line back that only this device's join removed. The device joins
 "Beta" into "Alpha", unsent, and another device deletes "Alpha": the server
