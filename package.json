@@ -22,7 +22,15 @@
     "overrides": {
       "cross-spawn@>=7.0.0 <7.1.0": "^7.1.0",
       "drizzle-orm>expo-sqlite": "-",
-      "@expo/dom-webview": "-"
+      "@expo/dom-webview": "-",
+      "drizzle-kit>@esbuild-kit/esm-loader": "-",
+      "electron-updater>semver": "^7.8.6",
+      "app-builder-lib>semver": "^7.8.6",
+      "app-builder-lib>tar": "^8.2.0",
+      "@electron/rebuild>node-gyp": "^13.2.0",
+      "app-builder-lib>minimatch": "^11.0.22",
+      "@electron/universal>minimatch": "^11.0.22",
+      "@expo/fingerprint>minimatch": "^11.0.22"
     }
   },
   "devDependencies": {
