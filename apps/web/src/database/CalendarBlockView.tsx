@@ -13,6 +13,7 @@ import {
   OPTION_COLORS,
   t,
   type CalendarFeed,
+  type CalendarFeedInfo,
   type CalendarSource,
   type DatabaseData,
   type DatabaseRow,
@@ -328,16 +329,19 @@ export function SourcesPanel({
 }
 
 /** The reader's private iCal link for this block. */
-function FeedPanel({ anchor, pageId, blockId, onClose }: { anchor: HTMLElement; pageId: string; blockId: string; onClose: () => void }) {
+export function FeedPanel({ anchor, pageId, blockId, onClose }: { anchor: HTMLElement; pageId: string; blockId: string; onClose: () => void }) {
   const qc = useQueryClient();
   const key = ["calendar-feed", pageId, blockId];
-  const feed = useQuery({ queryKey: key, queryFn: async () => (await api<{ feed: CalendarFeed | null }>(`/calendar-feeds/${pageId}/${blockId}`)).feed });
+  const info = useQuery({ queryKey: key, queryFn: () => api<CalendarFeedInfo>(`/calendar-feeds/${pageId}/${blockId}`) });
+  const feed = info.data?.feed;
+  const leftOut = info.data?.leftOut ?? [];
+  const setFeed = (next: CalendarFeed | null) => qc.setQueryData<CalendarFeedInfo>(key, (known) => ({ leftOut: known?.leftOut ?? [], feed: next }));
   const [copied, setCopied] = useState(false);
   const path = `/calendar-feeds/${pageId}/${blockId}`;
-  const create = async () => qc.setQueryData(key, (await api<{ feed: CalendarFeed }>(path, { method: "POST" })).feed);
+  const create = async () => setFeed((await api<{ feed: CalendarFeed }>(path, { method: "POST" })).feed);
   const remove = async () => {
     await api(path, { method: "DELETE" });
-    qc.setQueryData(key, null);
+    setFeed(null);
   };
   const btn = "rounded px-2 py-1 text-xs hover:bg-neutral-100 dark:hover:bg-neutral-800";
 
@@ -345,16 +349,19 @@ function FeedPanel({ anchor, pageId, blockId, onClose }: { anchor: HTMLElement; 
     <Popover anchor={anchor} onClose={onClose} width={340}>
       <div className="space-y-2 p-2 text-sm">
         <p className="text-xs text-neutral-500">{t("calendarBlock.feedHelp")}</p>
-        {feed.data === null && (
+        {leftOut.length > 0 && (
+          <p className="text-xs text-amber-700 dark:text-amber-400">{t("calendarBlock.feedLeftOut", { names: leftOut.map(pageTitle).join(", ") })}</p>
+        )}
+        {feed === null && (
           <button className="rounded bg-blue-600 px-2 py-1 text-xs text-white hover:bg-blue-700" onClick={create}>
             {t("calendarBlock.createFeed")}
           </button>
         )}
-        {feed.data && (
+        {feed && (
           <>
             <input
               readOnly
-              value={feed.data.url}
+              value={feed.url}
               onFocus={(e) => e.currentTarget.select()}
               aria-label={t("calendarBlock.feedLink")}
               className="w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-xs dark:border-neutral-700"
@@ -363,12 +370,12 @@ function FeedPanel({ anchor, pageId, blockId, onClose }: { anchor: HTMLElement; 
               <button
                 className={`${btn} bg-neutral-100 dark:bg-neutral-800`}
                 onClick={async () => {
-                  setCopied(await copyText(feed.data!.url));
+                  setCopied(await copyText(feed.url));
                 }}
               >
                 {copied ? t("calendarBlock.copied") : t("calendarBlock.copy")}
               </button>
-              <a className={`${btn} bg-neutral-100 dark:bg-neutral-800`} href={feed.data.url.replace(/^https?:/, "webcal:")}>
+              <a className={`${btn} bg-neutral-100 dark:bg-neutral-800`} href={feed.url.replace(/^https?:/, "webcal:")}>
                 {t("calendarBlock.openInApp")}
               </a>
               <button

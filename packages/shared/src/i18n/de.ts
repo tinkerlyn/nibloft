@@ -651,6 +651,7 @@ export const de: Catalogue = {
   "calendarBlock.feedHelp":
     "Abonniere diese Termine im Kalender deines Telefons oder Computers (Google, Apple, Outlook, Thunderbird). Er aktualisiert sich von selbst, nur lesend.",
   "calendarBlock.feedLink": "Privater iCal-Link",
+  "calendarBlock.feedLeftOut": "In manchen Bereichen sind öffentliche Links deaktiviert. Deshalb fehlen in diesem Kalender-Link: {names}.",
   "calendarBlock.feedPrivate": "Jeder mit diesem Link sieht diese Termine: Behalte ihn für dich. „Neuer Link“ schaltet den alten ab.",
   "calendarBlock.hidden": { one: "{count} Datenbank, die du nicht sehen kannst", other: "{count} Datenbanken, die du nicht sehen kannst" },
   "calendarBlock.noDatabase": "Keine andere Datenbank.",

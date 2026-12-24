@@ -603,6 +603,92 @@ describe("public links", () => {
   });
 });
 
+describe("calendar feeds", () => {
+  const eventsIn = (body: string) => [...body.matchAll(/SUMMARY:(.*)\r\n/g)].map((m) => m[1]);
+
+  /** A database with one dated row. */
+  async function dated(space: string, title: string, row: string) {
+    const db = (await boris.post("/api/databases", { workspaceId: space, parentId: null, title })).json().database;
+    const day = (await boris.post(`/api/databases/${db.id}/properties`, { name: "Jour", type: "date", config: {} })).json().property.id as string;
+    const values = { [db.properties[0].id]: row, [day]: { start: "2026-11-02", end: null } };
+    const rowId = (await boris.post(`/api/databases/${db.id}/rows`, { values })).json().row.id as string;
+    return { id: db.id as string, row: rowId };
+  }
+
+  /** Boris's calendar of a database of his and one of the team, in the space given, with his feed of it. */
+  async function calendar(pageSpace?: string) {
+    const space = await teamSpace();
+    const own = await dated(borisSpace, "Personnel", "Dentiste");
+    const theirs = await dated(space, "Projets", "Lancement");
+    const page = await boris.createPage(pageSpace ?? space, "Agenda");
+    const sources = [own, theirs].map(({ id }) => ({ databaseId: id, propertyId: null, color: "blue" }));
+    await writeContent(app.collab, app.db, page, { type: "doc", content: [{ type: "calendarBlock", attrs: { id: "cal", sources } }] });
+    const settings = `/api/calendar-feeds/${page}/cal`;
+    const path = new URL((await boris.post(settings)).json().feed.url).pathname;
+    return { space, own, theirs, page, settings, read: () => anon.get(path), leftOut: async () => (await boris.get(settings)).json().leftOut };
+  }
+
+  it("show every database, and may be kept, while no policy says anything", async () => {
+    const c = await calendar();
+    const res = await c.read();
+    expect(eventsIn(res.body)).toEqual(["Dentiste", "Lancement"]);
+    expect(res.body).toContain("X-WR-CALNAME:Agenda");
+    expect(res.headers["cache-control"]).toBe("private, max-age=300");
+    expect(await c.leftOut()).toEqual([]);
+  });
+
+  it("leave out what belongs to a team that turns public links off, for feeds that exist already", async () => {
+    const c = await calendar();
+    setFeatures(c.space, { publicLinks: true });
+    const spoken = await c.read();
+    expect(eventsIn(spoken.body)).toEqual(["Dentiste", "Lancement"]);
+    expect(spoken.headers["cache-control"]).toBe("private, no-store");
+
+    setFeatures(c.space, { publicLinks: false });
+    const off = await c.read();
+    expect(off.statusCode).toBe(200);
+    expect(eventsIn(off.body)).toEqual(["Dentiste"]);
+    // Neither the rows, nor the names of the database and of the page, which are the team's too.
+    for (const theirs of ["Lancement", "Projets", "Agenda", c.theirs.row]) expect(off.body).not.toContain(theirs);
+    expect(off.headers["cache-control"]).toBe("private, no-store");
+    expect(await c.leftOut()).toEqual(["Projets"]);
+    // A feed made now follows the same rule.
+    expect((await boris.delete(c.settings)).statusCode).toBe(200);
+    const again = new URL((await boris.post(c.settings)).json().feed.url).pathname;
+    expect(eventsIn((await anon.get(again)).body)).toEqual(["Dentiste"]);
+
+    setFeatures(c.space, { publicLinks: null });
+    expect(eventsIn((await anon.get(again)).body)).toEqual(["Dentiste", "Lancement"]);
+    expect(await c.leftOut()).toEqual([]);
+  });
+
+  it("obey the instance too, and keep the page's name when its own space allows links", async () => {
+    const c = await calendar(borisSpace);
+    setFeatures(c.space, { publicLinks: false });
+    expect((await c.read()).body).toContain("X-WR-CALNAME:Agenda");
+    setFeatures({ kind: "instance" }, { publicLinks: false });
+    const res = await c.read();
+    expect(eventsIn(res.body)).toEqual([]);
+    expect(res.body).not.toContain("Agenda");
+    expect(await c.leftOut()).toEqual(["Personnel", "Projets"]);
+  });
+
+  it("leave out a row of the team in a database of another space, in old data", async () => {
+    const c = await calendar(borisSpace);
+    app.db.update(pages).set({ workspaceId: c.space }).where(eq(pages.id, c.own.row)).run();
+    setFeatures(c.space, { publicLinks: false });
+    expect(eventsIn((await c.read()).body)).toEqual([]);
+  });
+
+  it("don't tell someone without access to a database what its owner decided", async () => {
+    const c = await calendar();
+    expect((await boris.put(`/api/pages/${c.page}/shares`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(200);
+    setFeatures(borisSpace, { publicLinks: false });
+    // Alice is in the team's space, not in Boris's.
+    expect((await alice.get(c.settings)).json()).toEqual({ feed: null, leftOut: [] });
+  });
+});
+
 describe("public forms", () => {
   let database: string;
   let title: string;

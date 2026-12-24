@@ -28,3 +28,11 @@ export function calendarSources(raw: unknown): CalendarSource[] {
 export interface CalendarFeed {
   url: string;
 }
+
+/** What the settings of a calendar block's feed show. */
+export interface CalendarFeedInfo {
+  /** Null until the user creates their link. */
+  feed: CalendarFeed | null;
+  /** Titles of the block's databases that the feed leaves out: public links are turned off in their space. */
+  leftOut: string[];
+}
