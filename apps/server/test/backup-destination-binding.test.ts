@@ -1,17 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import { buffer } from "node:stream/consumers";
 import Database from "better-sqlite3";
 import { eq } from "drizzle-orm";
-import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import yauzl from "yauzl";
-import { buildApp } from "../src/app.js";
-import { loadConfig } from "../src/config.js";
-import { openDb } from "../src/db/index.js";
+import type { Db } from "../src/db/index.js";
 import { attachments, machineAudit, machineBackupJobs, pages, teams, users, workspaceMembers, workspaceOwnership, workspaces } from "../src/db/schema.js";
 import { backupDestinationBindings, type BackupDestinationBinding, type ScopedBackupDrillInput } from "../src/machine/backup-destination-binding.js";
 import { s3BackupDestinationStore, type BackupDestinationS3Settings } from "../src/machine/backup-destination-s3.js";
@@ -23,6 +19,7 @@ import { accountSpace } from "../src/own-space.js";
 import { initJsonBody } from "../src/page-types.js";
 import { fakeBackupDestinationS3 } from "./backup-destination-double.js";
 import { fakeBackupDestinationWebDav } from "./backup-destination-webdav-double.js";
+import { DiskInstance } from "./disk-instance.js";
 
 const owner = "fixture-account";
 const team = "fixture-team";
@@ -33,48 +30,30 @@ const fixtureAsset = "Fixture portable attachment";
 const foreignBody = "SENTINEL excluded content";
 const privateUser = "SENTINEL account credential";
 const ATTEMPT = { destination: targetName, generation, operation: "capture" };
+let server: DiskInstance;
 let root: string;
 let dataDir: string;
 let scratchRoot: string;
-let app: FastifyInstance | undefined;
-let db: ReturnType<typeof openDb> | undefined;
+let db: Db;
 let logs: string;
+/** The jobs of the running server, each with a promise kept once the runner has written its final state. */
+let jobs: Map<string, { finished: Promise<void>; finish: () => void }>;
 
 beforeEach(async () => {
-  root = await fs.mkdtemp(path.join(os.tmpdir(), "nibloft-destination-test-"));
+  logs = "";
+  server = await DiskInstance.prepare("nibloft-destination-test-");
+  ({ root, dataDir } = server);
   scratchRoot = path.join(root, "scratch");
-  dataDir = path.join(root, "live");
   await fs.mkdir(scratchRoot, { mode: 0o700 });
   await fs.mkdir(path.join(dataDir, "uploads"), { recursive: true });
-  logs = "";
 });
 
-async function close() {
-  await app?.close();
-  app = undefined;
-  db?.$client.close();
-  db = undefined;
-}
-
-afterEach(async () => {
-  try {
-    await close();
-  } finally {
-    await fs.rm(root, { force: true, recursive: true });
-  }
-});
+afterEach(() => server?.dispose());
 
 const digest = (text: string) => createHash("sha256").update(text).digest("hex");
 
 async function start(targets: BackupDestinationBinding[], transport?: typeof fetch, seed = true, webDavTransport?: BackupDestinationWebDavTransport) {
-  db = openDb(path.join(dataDir, "nibloft.db"));
-  if (seed) {
-    db.insert(users).values({ id: owner, email: "fixture@example.test", name: "Fixture", passwordHash: privateUser, role: "admin" }).run();
-    db.insert(teams).values({ id: team, name: "Fixture team" }).run();
-  }
-  app = await buildApp({
-    db,
-    config: loadConfig({ APP_URL: "http://localhost:3000", APP_SECRET: "fixture-app-secret", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false" }),
+  const app = await server.start({
     machineBackups: backupDestinationBindings(targets, { transport, webDavTransport }),
     logger: {
       stream: new Writable({
@@ -85,15 +64,47 @@ async function start(targets: BackupDestinationBinding[], transport?: typeof fet
       }),
     },
   });
+  db = app.db;
+  // The runner starts with the app's first request, so no job can finish before this.
+  watchJobs();
+  if (seed) {
+    db.insert(users).values({ id: owner, email: "fixture@example.test", name: "Fixture", passwordHash: privateUser, role: "admin" }).run();
+    db.insert(teams).values({ id: team, name: "Fixture team" }).run();
+  }
   return app;
 }
 
+function job(id: string) {
+  let entry = jobs.get(id);
+  if (!entry) {
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    jobs.set(id, (entry = { finished, finish }));
+  }
+  return entry;
+}
+
+/** The database itself says when a job is over. A temporary trigger belongs to this connection: it is never in the file or a backup. */
+function watchJobs() {
+  jobs = new Map();
+  db.$client.function("fixture_job_finished", (id) => {
+    job(String(id)).finish();
+    return null;
+  });
+  db.$client.exec(`
+    CREATE TEMP TRIGGER fixture_job_finished AFTER UPDATE OF state ON main.machine_backup_jobs
+    WHEN NEW.state NOT IN ('queued', 'running') BEGIN SELECT fixture_job_finished(NEW.id); END
+  `);
+}
+
 async function seedContent(scope: "account" | "team", text: string, asset?: string, teamId = team) {
-  const workspaceId = scope === "account" ? accountSpace(db!, owner) : randomUUID();
+  const workspaceId = scope === "account" ? accountSpace(db, owner) : randomUUID();
   if (scope === "team") {
-    db!.insert(workspaces).values({ id: workspaceId, name: "Fixture team space", kind: "shared", createdBy: owner }).run();
-    db!.insert(workspaceMembers).values({ workspaceId, userId: owner, role: "owner" }).run();
-    db!.insert(workspaceOwnership).values({ workspaceId, teamId }).run();
+    db.insert(workspaces).values({ id: workspaceId, name: "Fixture team space", kind: "shared", createdBy: owner }).run();
+    db.insert(workspaceMembers).values({ workspaceId, userId: owner, role: "owner" }).run();
+    db.insert(workspaceOwnership).values({ workspaceId, teamId }).run();
   }
   const id = randomUUID();
   const file = randomUUID();
@@ -102,7 +113,7 @@ async function seedContent(scope: "account" | "team", text: string, asset?: stri
     await fs.writeFile(path.join(dataDir, "uploads", file), asset);
     content.push({ type: "paragraph", content: [{ type: "text", text: "See file" }] });
   }
-  const page = db!
+  const page = db
     .insert(pages)
     .values({
       id,
@@ -116,10 +127,9 @@ async function seedContent(scope: "account" | "team", text: string, asset?: stri
     })
     .returning()
     .get();
-  initJsonBody(db!, page);
+  initJsonBody(db, page);
   if (asset) {
-    db!
-      .insert(attachments)
+    db.insert(attachments)
       .values({ id: file, pageId: id, filename: "fixture.txt", mimeType: "text/plain", size: Buffer.byteLength(asset), sha256: digest(asset) })
       .run();
   }
@@ -127,7 +137,7 @@ async function seedContent(scope: "account" | "team", text: string, asset?: stri
 }
 
 function issue(scope: BackupScope, actions: ("backup:run" | "backup:read")[] = ["backup:run", "backup:read"]) {
-  return issueMachineKey(db!, owner, { name: "Fixture key", scope, actions });
+  return issueMachineKey(db, owner, { name: "Fixture key", scope, actions });
 }
 
 function collection(scope: BackupScope) {
@@ -136,7 +146,7 @@ function collection(scope: BackupScope) {
 }
 
 function submit(scope: BackupScope, secret: string, payload: object = ATTEMPT, reference: string = randomUUID()) {
-  return app!.inject({ method: "POST", url: collection(scope), headers: { authorization: `Bearer ${secret}`, "idempotency-key": reference }, payload });
+  return server.app!.inject({ method: "POST", url: collection(scope), headers: { authorization: `Bearer ${secret}`, "idempotency-key": reference }, payload });
 }
 
 async function enqueue(scope: BackupScope, secret: string, payload?: object, reference?: string) {
@@ -145,16 +155,13 @@ async function enqueue(scope: BackupScope, secret: string, payload?: object, ref
   return response.json().id as string;
 }
 
-function terminal(scope: BackupScope, secret: string, id: string, state: string) {
-  return vi.waitFor(
-    async () => {
-      const response = await app!.inject({ method: "GET", url: `${collection(scope)}/${id}`, headers: { authorization: `Bearer ${secret}` } });
-      expect(response.statusCode, response.body).toBe(200);
-      expect(response.json().state, response.body).toBe(state);
-      return response.json();
-    },
-    { timeout: 6000, interval: 35 },
-  );
+/** Waits for the job to be over, however long the disk takes, then reads it as an operator does. */
+async function terminal(scope: BackupScope, secret: string, id: string, state: string) {
+  await job(id).finished;
+  const response = await server.app!.inject({ method: "GET", url: `${collection(scope)}/${id}`, headers: { authorization: `Bearer ${secret}` } });
+  expect(response.statusCode, response.body).toBe(200);
+  expect(response.json().state, response.body).toBe(state);
+  return response.json();
 }
 
 async function portableContents(directory: string) {
@@ -248,9 +255,9 @@ it("runs real exact-scope captures through buildApp and supplies trusted private
   expect(accountDrill).toHaveBeenCalledTimes(1);
   await expect(fs.stat(accountDirectory!)).rejects.toHaveProperty("code", "ENOENT");
 
-  const verification = db!.select().from(machineBackupJobs).where(eq(machineBackupJobs.id, accountId)).get()!.verification;
+  const verification = db.select().from(machineBackupJobs).where(eq(machineBackupJobs.id, accountId)).get()!.verification;
   expect(verification).toMatchObject({ manifestSha256: expect.stringMatching(/^[0-9a-f]{64}$/) });
-  const external = JSON.stringify([accountStatus, teamStatus, drillStatus, db!.select().from(machineAudit).all(), logs]);
+  const external = JSON.stringify([accountStatus, teamStatus, drillStatus, db.select().from(machineAudit).all(), logs]);
   for (const privateValue of [
     fixtureBody,
     fixtureAsset,
@@ -270,53 +277,69 @@ it("runs real exact-scope captures through buildApp and supplies trusted private
   expect(await fs.readdir(scratchRoot)).toEqual([]);
 }, 15_000);
 
-it("verifies and reopens an instance copy using the existing disposable restore helper", async () => {
-  const s3 = fakeBackupDestinationS3();
-  const target = s3.target("fixture-instance", generation);
+describe("a captured instance and file", () => {
   const scope = { kind: "instance" } as const;
+  let s3: ReturnType<typeof fakeBackupDestinationS3>;
+  let target: ReturnType<typeof s3.target>;
+  let fixture: Awaited<ReturnType<typeof seedContent>>;
+  let secret: string;
+  let id: string;
   let restored: string | undefined;
-  await start(
-    [
-      {
-        ...scope,
-        name: targetName,
-        generation,
-        scratchRoot,
-        s3: target.settings,
-        canAccess: () => true,
-        drill: {
-          async check({ dataDir, files }) {
-            restored = dataDir;
-            expect(dataDir).not.toBe(path.join(root, "live"));
-            expect(files).toBeNull();
-            const snapshot = new Database(path.join(dataDir, "nibloft.db"), { readonly: true, fileMustExist: true });
-            try {
-              expect(snapshot.prepare("SELECT title FROM pages WHERE id = ?").pluck().get(fixture.id)).toBe(fixtureBody);
-              expect(await fs.readFile(path.join(dataDir, "uploads", fixture.file), "utf8")).toBe(fixtureAsset);
-            } finally {
-              snapshot.close();
-            }
+
+  beforeEach(async () => {
+    s3 = fakeBackupDestinationS3();
+    target = s3.target("fixture-instance", generation);
+    restored = undefined;
+    await start(
+      [
+        {
+          ...scope,
+          name: targetName,
+          generation,
+          scratchRoot,
+          s3: target.settings,
+          canAccess: () => true,
+          drill: {
+            async check({ dataDir, files }) {
+              restored = dataDir;
+              expect(dataDir).not.toBe(server.dataDir);
+              expect(files).toBeNull();
+              const snapshot = new Database(path.join(dataDir, "nibloft.db"), { readonly: true, fileMustExist: true });
+              try {
+                expect(snapshot.prepare("SELECT title FROM pages WHERE id = ?").pluck().get(fixture.id)).toBe(fixtureBody);
+                expect(await fs.readFile(path.join(dataDir, "uploads", fixture.file), "utf8")).toBe(fixtureAsset);
+              } finally {
+                snapshot.close();
+              }
+            },
           },
         },
-      },
-    ],
-    s3.transport,
-  );
-  const fixture = await seedContent("account", fixtureBody, fixtureAsset);
-  const { secret } = issue(scope);
-  const id = await enqueue(scope, secret);
-  await terminal(scope, secret, id, "succeeded");
-  const verify = { ...ATTEMPT, operation: "verify_restore", captureId: id };
-  const drillId = await enqueue(scope, secret, verify);
-  await terminal(scope, secret, drillId, "succeeded");
-  await expect(fs.stat(restored!)).rejects.toHaveProperty("code", "ENOENT");
-  const key = target.root + `captures/${id}.zip`;
-  expect(s3.events.filter((event) => event.method === "GET" && event.key === `captures/${id}.zip`)).toHaveLength(2);
-  s3.objects.set(key, Buffer.from("Tampered fixture"));
-  await terminal(scope, secret, await enqueue(scope, secret, verify), "failed");
-  expect(s3.objects.get(key)?.toString()).toBe("Tampered fixture");
-  expect(await fs.readdir(scratchRoot)).toEqual([]);
-}, 15_000);
+      ],
+      s3.transport,
+    );
+    fixture = await seedContent("account", fixtureBody, fixtureAsset);
+    ({ secret } = issue(scope));
+  });
+
+  beforeEach(async () => {
+    id = await enqueue(scope, secret);
+    await job(id).finished;
+  });
+
+  it("verifies and reopens an instance copy using the existing disposable restore helper", async () => {
+    await terminal(scope, secret, id, "succeeded");
+    const verify = { ...ATTEMPT, operation: "verify_restore", captureId: id };
+    const drillId = await enqueue(scope, secret, verify);
+    await terminal(scope, secret, drillId, "succeeded");
+    await expect(fs.stat(restored!)).rejects.toHaveProperty("code", "ENOENT");
+    const key = target.root + `captures/${id}.zip`;
+    expect(s3.events.filter((event) => event.method === "GET" && event.key === `captures/${id}.zip`)).toHaveLength(2);
+    s3.objects.set(key, Buffer.from("Tampered fixture"));
+    await terminal(scope, secret, await enqueue(scope, secret, verify), "failed");
+    expect(s3.objects.get(key)?.toString()).toBe("Tampered fixture");
+    expect(await fs.readdir(scratchRoot)).toEqual([]);
+  }, 15_000);
+});
 
 it("rechecks revocation and rotates grants, credentials and generations without inheriting queued authority or old copies", async () => {
   const s3 = fakeBackupDestinationS3();
@@ -341,17 +364,17 @@ it("rechecks revocation and rotates grants, credentials and generations without 
   const prior = await enqueue(scope, already.secret);
   await terminal(scope, reader.secret, prior, "succeeded");
   s3.fault.at = async (method, key) => {
-    if (method === "GET" && key.startsWith("staging/")) revokeMachineKey(db!, revoked.row.id, owner);
+    if (method === "GET" && key.startsWith("staging/")) revokeMachineKey(db, revoked.row.id, owner);
   };
   const blocked = await enqueue(scope, revoked.secret);
   expect(await terminal(scope, reader.secret, blocked, "blocked")).toMatchObject({ reason: "authority_changed" });
   expect(s3.objects.has(target.root + `captures/${blocked}.zip`)).toBe(false);
   s3.fault.at = undefined;
-  const rotated = rotateMachineKey(db!, owner, already.row.id, { overlapMinutes: 0 })!;
+  const rotated = rotateMachineKey(db, owner, already.row.id, { overlapMinutes: 0 })!;
   expect((await submit(scope, rotated.secret)).statusCode).toBe(403);
   ids.add(rotated.row.id);
 
-  await close();
+  await server.stop();
   const next = randomUUID();
   const replacement = s3.target("fixture-old", next, "fixture-rotated");
   await start([{ ...binding, generation: next, s3: replacement.settings }], s3.transport, false);
@@ -529,7 +552,7 @@ it("captures only the authorized WebDAV team's real pages and originals, and reo
     true,
     dav.transport,
   );
-  db!.insert(teams).values({ id: otherScope.id, name: "Other fixture team" }).run();
+  db.insert(teams).values({ id: otherScope.id, name: "Other fixture team" }).run();
   await seedContent("team", fixtureBody, fixtureAsset);
   await seedContent("team", foreignBody, undefined, otherScope.id);
   await seedContent("account", "Excluded account workspace");
@@ -568,7 +591,7 @@ it("captures only the authorized WebDAV team's real pages and originals, and reo
   expect(drill).toHaveBeenCalledTimes(1);
   expect(dav.objects.get(object)).toBe(tampered);
   expect(await fs.readdir(scratchRoot)).toEqual([]);
-  const publicOutput = JSON.stringify([captured, drilled, db!.select().from(machineAudit).all(), logs]);
+  const publicOutput = JSON.stringify([captured, drilled, db.select().from(machineAudit).all(), logs]);
   for (const value of [
     target.settings.endpoint,
     target.settings.address,
@@ -673,7 +696,7 @@ it("blocks WebDAV capture and drill on authorization changes and prevents furthe
   const id = await enqueue(scope, captureKey.secret);
   await terminal(scope, reader.secret, id, "succeeded");
   dav.fault.at = (method, key) => {
-    if (method === "GET" && key.startsWith("staging/")) revokeMachineKey(db!, revokedKey.row.id, owner);
+    if (method === "GET" && key.startsWith("staging/")) revokeMachineKey(db, revokedKey.row.id, owner);
   };
   const blockedId = await enqueue(scope, revokedKey.secret);
   expect(await terminal(scope, reader.secret, blockedId, "blocked")).toMatchObject({ reason: "authority_changed" });
