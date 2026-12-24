@@ -297,8 +297,11 @@ work. The person who published the page does not matter. While the effective val
 - Every `/api/public/:token` route returns `404 not_found` for an existing link, including its pages, files, databases,
   surfaces and unlock. Status, body and `Cache-Control: private, no-store` are the same as for a missing or revoked
   link, so a visitor can't tell that a policy is the reason. This is checked before expiry and password.
+- Content of that workspace shown on a public page of another one, through a synced block, is left out in the same way
+  as a block that doesn't exist or that the link's author can't read. The rest of the page stays public.
 - Signed-in access through page permissions is unchanged. Public forms have their own switch, `publicForms`, which
-  answers visitors of `/api/forms/:token` in the same way.
+  answers visitors of `/api/forms/:token` in the same way. It applies to the workspace of the form's page and to every
+  workspace with a database the form writes to.
 
 Turning links off keeps the stored link. Once the effective value is no longer `false`, the same URL works again with
 the same subpage setting, password and expiry. Expiry keeps running in the meantime, so a link whose date has passed

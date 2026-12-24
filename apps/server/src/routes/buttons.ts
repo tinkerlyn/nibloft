@@ -5,16 +5,18 @@ import { z } from "zod";
 import { buttonConfigSchema, publicLinkProtectionInput, publicLinkUnlockInput, runButtonInput, t, type ButtonConfig } from "@nibloft/shared";
 import { forbidden, HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { actingAs, findButtonBlock, requestRunner, resolveButton, runButton } from "../buttons.js";
+import type { Collab } from "../collab.js";
 import type { DbLike } from "../db/index.js";
 import { pages, publicForms, users } from "../db/schema.js";
 import { listProperties } from "../databases.js";
+import { getPageMeta } from "../pages.js";
 import { getChain, isTrashed, requirePageRole } from "../permissions.js";
 import { guestsAllowed, isGuest } from "../guests.js";
 import { sharingAudit, sharingReceipt, sharingWrite } from "../mobile/parity/sharing/write.js";
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, protectionInfo, protectionUpdate, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { secretKey } from "../secrets.js";
-import { featureSetting, noStoreWhileManaged, publicFormsOff, publicUnavailable, requireFeature } from "../sharing-policy.js";
+import { featureAllowed, featureSetting, noStoreWhileManaged, publicFormsOff, publicUnavailable, requireFeature } from "../sharing-policy.js";
 
 const blockInput = z.object({ pageId: z.string().min(1), blockId: z.string().min(1) });
 const publishInput = blockInput.extend(publicLinkProtectionInput.shape).extend({ publish: buttonConfigSchema.optional() });
@@ -36,12 +38,13 @@ function configHash(config: ButtonConfig) {
 
 const formChanged = () => new HttpError(409, "form_changed", t("publicForm.changed"));
 
-/** Check all write destinations before the first step, including databases updated through two-way relations. */
-function requireFormTargets(db: DbLike, userId: string, config: ButtonConfig) {
+/** The databases a form writes to, including those updated through two-way relations. */
+function* formTargets(db: DbLike, config: ButtonConfig): Generator<string> {
   for (const step of config.steps) {
     if (step.type !== "add_row") continue;
-    const { page: database } = requirePageRole(db, userId, step.databaseId, "editor");
-    if (database.kind !== "database") throw notFound();
+    yield step.databaseId;
+    const database = getPageMeta(db, step.databaseId);
+    if (!database) continue;
     const defaults = database.defaultTemplateId
       ? db
           .select({ props: pages.props })
@@ -59,9 +62,32 @@ function requireFormTargets(db: DbLike, userId: string, config: ButtonConfig) {
       : null;
     for (const prop of listProperties(db, database.id)) {
       if (prop.type !== "relation" || !prop.config.twinPropertyId || !prop.config.databaseId) continue;
-      if (Object.hasOwn(step.values, prop.id) || defaults?.[prop.id]) requirePageRole(db, userId, prop.config.databaseId, "editor");
+      if (Object.hasOwn(step.values, prop.id) || defaults?.[prop.id]) yield prop.config.databaseId;
     }
   }
+}
+
+/** Check all write destinations before the first step. */
+function requireFormTargets(db: DbLike, userId: string, config: ButtonConfig) {
+  for (const id of formTargets(db, config)) {
+    if (requirePageRole(db, userId, id, "editor").page.kind !== "database") throw notFound();
+  }
+}
+
+/** Whether the owner of every space the form writes to allows public forms, not only the owner of the form's page. */
+function formTargetsAllowed(db: DbLike, config: ButtonConfig) {
+  const spaces = new Set<string>();
+  for (const id of formTargets(db, config)) {
+    const database = getPageMeta(db, id);
+    if (database) spaces.add(database.workspaceId);
+  }
+  return [...spaces].every((workspaceId) => featureAllowed(db, workspaceId, "publicForms"));
+}
+
+/** The settings of a form as they were reviewed when it was published; null when they are gone or have changed since. */
+function publishedConfig(collab: Collab | null, db: DbLike, link: typeof publicForms.$inferSelect) {
+  const config = findButtonBlock(collab, db, link.pageId, link.blockId);
+  return config && link.configHash === configHash(config) ? config : null;
 }
 
 /** Buttons in pages and databases: their steps run on the server, as the person clicking. */
@@ -126,6 +152,11 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
         hash = configHash(config);
         if (!publish || configHash(publish) !== hash) throw new HttpError(409, "form_review_required", t("button.publicReview"));
         requireFormTargets(db, user.id, config);
+        // Only once this person is known to have access to them.
+        if (!formTargetsAllowed(db, config)) throw publicFormsOff();
+      } else {
+        const config = publishedConfig(app.collab, db, existing);
+        if (config && !formTargetsAllowed(db, config)) throw publicFormsOff();
       }
       const target = { type: "form" as const, id: pageId, label: page.title };
       const facts = (l: typeof publicForms.$inferSelect) => ({
@@ -191,14 +222,18 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
       markManaged(req);
     }
     if (setting === false) throw publicUnavailable(req, markManaged);
-    return link;
+    // Also when the owner of a database it writes to has turned them off. Only for the settings that were reviewed when
+    // the form was published: later ones don't run, and may name databases their author has no access to.
+    const config = publishedConfig(app.collab, db, link);
+    if (config && !formTargetsAllowed(db, config)) throw publicUnavailable(req, markManaged);
+    return { link, config };
   };
 
   const attempts = unlockLimiter();
 
   // The visitor types the form's password; the right one is remembered by a cookie for this form only.
   app.post<{ Params: { token: string } }>("/:token/unlock", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
-    const link = find(req, reply, req.params.token);
+    const { link } = find(req, reply, req.params.token);
     const { password } = parseBody(publicLinkUnlockInput, req.body);
     if (isExpired(link)) return requireOpen(app, req, reply, "form", link);
     if (!link.passwordHash) return { ok: true };
@@ -209,14 +244,13 @@ export const publicFormRoutes: FastifyPluginAsync = async (app) => {
   });
 
   const resolve = (req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply) => {
-    const link = find(req, reply, req.params.token);
+    const { link, config } = find(req, reply, req.params.token);
     requireOpen(app, req, reply, "form", link);
     reply.header("cache-control", "no-store");
     const author = db.select().from(users).where(eq(users.id, link.userId)).get();
     if (!author || author.disabled || (isGuest(author) && !guestsAllowed(db))) throw notFound();
     const { page } = requirePageRole(db, author.id, link.pageId, "editor");
-    const config = findButtonBlock(app.collab, db, link.pageId, link.blockId);
-    if (!link.configHash || !config?.form || configHash(config) !== link.configHash) throw formChanged();
+    if (!config?.form) throw formChanged();
     requireFormTargets(db, author.id, config);
     // The browser echoes this version so a form opened before a re-publication can't run the new steps.
     const revision = createHmac("sha256", revisionKey).update(`${link.token}:${link.configHash}`).digest("base64url");

@@ -402,8 +402,9 @@ policy refusals. Unavailable anonymous resources return the ordinary unavailable
 | Confirmed loss of workspace access | Drop the relevant snapshot, lock affected content and keep pending edits locked under the recovery rule above. |
 
 `public_links_off` and `public_forms_off` always come with status `403`. They answer a signed-in person who creates or
-changes a public link or form while the effective `publicLinks` or `publicForms` is `false`. Nothing is written. Keep
-showing an existing link and its removal to people who can manage it, since both still work.
+changes a public link or form while the effective `publicLinks` or `publicForms` is `false`. For a form, that includes the
+workspaces of the databases it writes to. Nothing is written. Keep showing an existing link and its removal to people
+who can manage it, since both still work.
 
 A visitor who opens an existing link or form during that time gets `404 not_found`, with the same body and
 `Cache-Control: private, no-store` as for one that is missing or was revoked. The answer doesn't tell these cases

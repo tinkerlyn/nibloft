@@ -1,10 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { tIn, type ButtonConfigInput } from "@nibloft/shared";
-import { attachments, invitations, pagePermissions, pages, publicForms, publicLinks } from "../src/db/schema.js";
+import { writeContent, type ProseMirrorNode } from "../src/collab.js";
+import { attachments, databaseProperties, invitations, pagePermissions, pages, publicForms, publicLinks, teams, workspaceOwnership } from "../src/db/schema.js";
 import { fileStore } from "../src/files.js";
+import * as policy from "../src/policy.js";
 import { patchPolicy, readPolicy, workspaceScope, type PolicyScope } from "../src/policy.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -64,6 +66,17 @@ async function attached(pageId: string, userId: string, filename = "photo.gif") 
   await fileStore(app.config.dataDir).putBuffer(id, bytes, "image/gif");
   app.db.insert(attachments).values({ id, pageId, filename, mimeType: "image/gif", size: bytes.length, createdBy: userId }).run();
   return id;
+}
+
+/** A space that belongs to a team, where Alice may write. Boris made it. */
+async function teamSpace(name = "Équipe") {
+  const space = (await boris.post("/api/workspaces", { name })).json().workspace.id as string;
+  expect((await boris.put(`/api/workspaces/${space}/members`, { userId: await alice.id(), role: "editor" })).statusCode).toBe(200);
+  const id = randomUUID();
+  app.db.insert(teams).values({ id, name }).run();
+  app.db.insert(workspaceOwnership).values({ workspaceId: space, teamId: id }).run();
+  expect(workspaceScope(app.db, space)).toEqual({ kind: "team", id });
+  return space;
 }
 
 describe("public links", () => {
@@ -257,6 +270,154 @@ describe("public links", () => {
     expect((await boris.post(`/api/pages/${p.page}/move`, { workspaceId: borisSpace, parentId: null })).statusCode).toBe(200);
     for (const url of reads(p)) expect((await anon.get(url)).statusCode, url).toBe(200);
   });
+
+  it("follow each page's own space where old data has a page under one of another space", async () => {
+    const p = await published();
+    const space = await teamSpace();
+    app.db.update(pages).set({ workspaceId: space }).where(eq(pages.id, p.sub)).run();
+    const file = await attached(p.sub, await boris.id());
+    const address = `/api/public/${p.link.token}`;
+    const below = [`${address}/pages/${p.sub}`, `${address}/attachments/${file}`];
+    for (const url of below) expect((await anon.get(url)).statusCode, url).toBe(200);
+    setFeatures(space, { publicLinks: false });
+    for (const url of below) expect((await anon.get(url)).statusCode, url).toBe(404);
+    const listed = await anon.get(address);
+    expect(listed.json().root.id).toBe(p.page);
+    expect(listed.json().pages).toEqual([]);
+  });
+
+  describe("showing synced blocks of another space", () => {
+    const para = (text: string): ProseMirrorNode => ({ type: "paragraph", content: [{ type: "text", text }] });
+    const synced = (sourceId: string): ProseMirrorNode => ({ type: "syncedBlock", attrs: { sourceId } });
+    const write = (pageId: string, ...content: ProseMirrorNode[]) => writeContent(app.collab, app.db, pageId, { type: "doc", content });
+
+    async function block(client: Client, host: string, ...content: ProseMirrorNode[]) {
+      const res = await client.post(`/api/pages/${host}/synced-blocks`, { content });
+      expect(res.statusCode, res.body).toBe(200);
+      return res.json().id as string;
+    }
+
+    /** Alice's public page, in her own space, with this content. */
+    async function publish(...content: ProseMirrorNode[]) {
+      const page = await alice.createPage(aliceSpace, "Vitrine");
+      await write(page, ...content);
+      const link = (await alice.put(`/api/pages/${page}/public-link`, { includeSubpages: true })).json().link;
+      return { page, link, address: `/api/public/${link.token}/pages/${page}` };
+    }
+
+    it("leaves them out once the team that owns them turns links off, for links that exist already", async () => {
+      const space = await teamSpace();
+      const office = await alice.createPage(space, "Bureau");
+      const source = await block(alice, office, para("Code du portail"));
+      const { address } = await publish(para("Avant"), synced(source), para("Après"));
+      const missing = await publish(para("Avant"), synced(randomUUID()), para("Après"));
+      const content = async (url: string) => (await anon.get(url)).json().page.content as ProseMirrorNode;
+
+      // Nobody said anything: shown, as always, with the headers as always.
+      const before = await anon.get(address);
+      expect(before.body).toContain("Code du portail");
+      expect(before.headers["cache-control"]).toBeUndefined();
+      // The team speaks of the switch: still shown, but no longer kept by browsers.
+      setFeatures(space, { publicLinks: true });
+      const kept = await anon.get(address);
+      expect(kept.body).toContain("Code du portail");
+      expect(kept.headers["cache-control"]).toBe("private, no-store");
+
+      setFeatures(space, { publicLinks: false });
+      const after = await anon.get(address);
+      expect(after.statusCode).toBe(200);
+      expect(after.body).not.toContain("portail");
+      expect(after.body).not.toContain(source);
+      expect(after.body).not.toContain(space);
+      expect(after.json().page.content.content).toHaveLength(3);
+      // Just like a block that doesn't exist: neither the content nor the headers tell which it is.
+      expect(await content(address)).toEqual(await content(missing.address));
+      expect(after.headers["cache-control"]).toBeUndefined();
+      // A link made while the team has them off doesn't show it either; Alice still reads the block signed in.
+      const late = await publish(synced(source));
+      expect((await anon.get(late.address)).body).not.toContain("portail");
+      expect((await alice.get(`/api/synced-blocks/${source}`)).statusCode).toBe(200);
+
+      setFeatures(space, { publicLinks: null });
+      expect((await anon.get(address)).body).toContain("Code du portail");
+    });
+
+    it("leaves out nested ones too, each by the owner of its own space", async () => {
+      const space = await teamSpace();
+      const open = await teamSpace("Ouverte");
+      const theirs = await block(alice, await alice.createPage(space, "Bureau"), para("Code du portail"));
+      const between = await block(alice, await alice.createPage(open, "Accueil"), para("Horaires"), synced(theirs));
+      const { address } = await publish({ type: "blockquote", content: [synced(between)] });
+      expect((await anon.get(address)).body).toContain("Code du portail");
+
+      setFeatures(space, { publicLinks: false });
+      const outer = (await anon.get(address)).body;
+      expect(outer).toContain("Horaires");
+      expect(outer).not.toContain("portail");
+
+      // The one around it is refused: what it holds goes with it, even from a space that allows links.
+      setFeatures(space, { publicLinks: true });
+      setFeatures(open, { publicLinks: false });
+      const inner = (await anon.get(address)).body;
+      expect(inner).not.toContain("Horaires");
+      expect(inner).not.toContain("portail");
+    });
+
+    it("leaves no trace of their files, and doesn't serve them", async () => {
+      const space = await teamSpace();
+      const office = await alice.createPage(space, "Bureau");
+      const source = await block(alice, office, para("Plan"));
+      const inside = await attached(source, await alice.id(), "plan-secret.gif");
+      const beside = await attached(office, await alice.id(), "facade.gif");
+      await write(
+        source,
+        { type: "image", attrs: { src: `/api/attachments/${inside}` } },
+        { type: "fileAttachment", attrs: { url: `/api/attachments/${beside}`, name: "facade.gif", size: 12 } },
+      );
+      const { address, link } = await publish(synced(source));
+      setFeatures(space, { publicLinks: false });
+      const { body } = await anon.get(address);
+      for (const trace of [inside, beside, "plan-secret", "facade"]) expect(body).not.toContain(trace);
+      for (const file of [inside, beside]) {
+        expect((await anon.get(`/api/public/${link.token}/attachments/${file}`)).statusCode).toBe(404);
+        expect((await anon.get(`/api/public/${link.token}/attachments/${file}?w=64`)).statusCode).toBe(404);
+      }
+    });
+
+    it("follows the page they live in to another space", async () => {
+      const space = await teamSpace();
+      const office = await alice.createPage(aliceSpace, "Bureau");
+      const source = await block(alice, office, para("Code du portail"));
+      const { address } = await publish(synced(source));
+      setFeatures(space, { publicLinks: false });
+      expect((await anon.get(address)).body).toContain("Code du portail");
+      const moved = await alice.post(`/api/pages/${office}/move`, { workspaceId: space, parentId: null });
+      expect(moved.statusCode, moved.body).toBe(200);
+      expect((await anon.get(address)).body).not.toContain("portail");
+    });
+
+    it("asks for each space's policy once, however many blocks it holds", async () => {
+      const space = await teamSpace();
+      setFeatures(space, { publicLinks: true });
+      const office = await alice.createPage(space, "Bureau");
+      const sources: string[] = [];
+      for (let i = 0; i < 5; i++) sources.push(await block(alice, office, para(`Bloc ${i}`)));
+      const once = await publish(...sources.map(synced));
+      const often = await publish(...Array.from({ length: 20 }, () => sources.map(synced)).flat());
+      const reads = async (address: string) => {
+        const spy = vi.spyOn(policy, "effectivePolicy");
+        try {
+          expect((await anon.get(address)).statusCode).toBe(200);
+          return spy.mock.calls.length;
+        } finally {
+          spy.mockRestore();
+        }
+      };
+      // The space of the link, and the team's.
+      expect(await reads(once.address)).toBe(2);
+      expect(await reads(often.address)).toBe(2);
+    });
+  });
 });
 
 describe("public forms", () => {
@@ -387,6 +548,103 @@ describe("public forms", () => {
     expect((await anon.get(address)).statusCode).toBe(200);
   });
 
+  describe("adding rows to a database of another space", () => {
+    /** Alice's form, in her own space, that adds rows to this database. */
+    async function hers(databaseId: string, titleId: string) {
+      const config: ButtonConfigInput = {
+        label: "Proposer",
+        form: { title: "Une idée ?", fields: [{ id: "f1", label: "Idée", type: "text", required: true }] },
+        steps: [{ type: "add_row", databaseId, values: { [titleId]: "{{form.Idée}}" } }],
+      };
+      const page = await alice.createPage(aliceSpace, "Formulaire");
+      expect(
+        (await alice.put(`/api/pages/${page}/content`, { content: { type: "doc", content: [{ type: "buttonBlock", attrs: { id: "btn-1", config } }] } }))
+          .statusCode,
+      ).toBe(200);
+      const put = () => alice.put("/api/buttons/public-link", { pageId: page, blockId: "btn-1", publish: config });
+      return { page, put };
+    }
+    async function makeDatabase(client: Client, workspaceId: string) {
+      const made = (await client.post("/api/databases", { workspaceId, parentId: null, title: "Idées" })).json().database;
+      return { id: made.id as string, title: made.properties.find((p: { type: string }) => p.type === "title").id as string };
+    }
+
+    it("stops once the team that owns the database turns forms off, for forms that exist already", async () => {
+      const space = await teamSpace();
+      const target = await makeDatabase(alice, space);
+      database = target.id;
+      const { page, put } = await hers(target.id, target.title);
+      const { token } = (await put()).json().link;
+      expect((await submit(token, "Pique-nique")).statusCode).toBe(200);
+      const { revision } = (await anon.get(`/api/forms/${token}`)).json();
+
+      setFeatures(space, { publicForms: false });
+      const answer = { now: NOW, revision, form: { f1: "Trop tard" } };
+      expect(await seen("GET", `/api/forms/${token}`)).toEqual(await seen("GET", `/api/forms/${MISSING}`));
+      expect(await seen("POST", `/api/forms/${token}`, answer)).toEqual(await seen("POST", `/api/forms/${MISSING}`, answer));
+      expect(await seen("POST", `/api/forms/${token}/unlock`, { password: "x" })).toEqual(unavailable("fr"));
+      expect((await rows()).map((r) => r.title)).toEqual(["Pique-nique"]);
+
+      // Not published again, nor changed, but looked at and taken down.
+      const protect = await alice.put("/api/buttons/public-link", { pageId: page, blockId: "btn-1", password: "club-1234" });
+      for (const refused of [await put(), protect]) {
+        expect(refused.statusCode).toBe(403);
+        expect(refused.json().error).toBe("public_forms_off");
+      }
+      expect(app.db.select().from(publicForms).get()?.passwordHash).toBeNull();
+      expect((await alice.get(`/api/buttons/public-link?pageId=${page}&blockId=btn-1`)).json().link.token).toBe(token);
+
+      setFeatures(space, { publicForms: null });
+      expect((await submit(token, "De nouveau")).statusCode).toBe(200);
+      setFeatures(space, { publicForms: false });
+      expect((await alice.request("DELETE", "/api/buttons/public-link", { pageId: page, blockId: "btn-1" })).statusCode).toBe(200);
+      expect((await put()).statusCode).toBe(403);
+      expect(app.db.select().from(publicForms).all()).toEqual([]);
+    });
+
+    it("counts a database written through a two-way relation", async () => {
+      const space = await teamSpace();
+      const theirs = await makeDatabase(alice, space);
+      const row = (await alice.post(`/api/databases/${theirs.id}/rows`, { values: { [theirs.title]: "Projet" } })).json().row.id as string;
+      const own = await makeDatabase(alice, aliceSpace);
+      const made = await alice.post(`/api/databases/${own.id}/properties`, {
+        name: "Projet",
+        type: "relation",
+        config: { databaseId: theirs.id },
+        twoWay: true,
+      });
+      expect(made.statusCode, made.body).toBe(200);
+      const relation = app.db
+        .select()
+        .from(databaseProperties)
+        .where(eq(databaseProperties.databaseId, own.id))
+        .all()
+        .find((p) => p.type === "relation")!;
+      expect(relation.config.twinPropertyId).toBeTruthy();
+      const config: ButtonConfigInput = {
+        label: "Proposer",
+        form: { title: "Une idée ?", fields: [{ id: "f1", label: "Idée", type: "text", required: true }] },
+        steps: [{ type: "add_row", databaseId: own.id, values: { [own.title]: "{{form.Idée}}", [relation.id]: row } }],
+      };
+      const page = await alice.createPage(aliceSpace, "Formulaire");
+      await alice.put(`/api/pages/${page}/content`, { content: { type: "doc", content: [{ type: "buttonBlock", attrs: { id: "btn-1", config } }] } });
+      const { token } = (await alice.put("/api/buttons/public-link", { pageId: page, blockId: "btn-1", publish: config })).json().link;
+      expect((await anon.get(`/api/forms/${token}`)).statusCode).toBe(200);
+      setFeatures(space, { publicForms: false });
+      expect(await seen("GET", `/api/forms/${token}`)).toEqual(unavailable("fr"));
+    });
+
+    it("doesn't tell someone without access to a database what its owner decided", async () => {
+      const target = await makeDatabase(boris, borisSpace);
+      const { put } = await hers(target.id, target.title);
+      const allowed = await put();
+      setFeatures(borisSpace, { publicForms: false });
+      const off = await put();
+      expect(allowed.statusCode).toBe(404);
+      expect([off.statusCode, off.body]).toEqual([allowed.statusCode, allowed.body]);
+    });
+  });
+
   it("are not turned off by the switch for public pages", async () => {
     const { link } = await form();
     setFeatures(borisSpace, { publicLinks: false });
@@ -502,9 +760,13 @@ describe("guests", () => {
     const leaf = await boris.createPage(borisSpace, "Readable beneath it");
     app.db.update(pages).set({ parentId: root }).where(eq(pages.id, denied)).run();
     app.db.update(pages).set({ parentId: denied }).where(eq(pages.id, leaf)).run();
-    app.db.update(pages).set({
-      contentJson: { type: "doc", content: [{ type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: denied, title: "" } }] }] },
-    }).where(eq(pages.id, leaf)).run();
+    app.db
+      .update(pages)
+      .set({
+        contentJson: { type: "doc", content: [{ type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: denied, title: "" } }] }] },
+      })
+      .where(eq(pages.id, leaf))
+      .run();
     const { gina } = await inviteGuest(root);
     expect((await boris.put(`/api/pages/${root}/shares`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(200);
 
