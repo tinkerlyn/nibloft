@@ -647,6 +647,19 @@ export class DocumentSender {
     this.arm();
   }
 
+  /**
+   * Ends one page's transient backoff: what it waited for, a repair its session could not store (`RepairUnstored`), can
+   * be made now that the session closed, was retried or stored a read.
+   */
+  resumePage(id: string) {
+    const state = this.pages.get(id);
+    const now = this.mono();
+    if (!state || state.softUntil <= now) return;
+    state.softUntil = 0;
+    state.due = Math.min(state.due, now);
+    this.arm();
+  }
+
   /** Clears a page's block and waits; its rows are sent again under the same IDs. */
   async retry(id: string) {
     const { policy, available } = this.options;

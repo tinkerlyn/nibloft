@@ -556,6 +556,7 @@ export class DocumentSession {
     if (this.closed) return;
     this.failed = false;
     void this.reload();
+    if (this.unstored.size) this.registry.options.drafts.sender.resumePage(this.pageId);
   }
 
   /** Waits until the session has loaded, merged and journaled what it started; a pull that waits for time counts. */
@@ -626,6 +627,8 @@ export class DocumentSession {
     this.registry.poller.remove(this.polled);
     drafts.sender.setRepair(this.pageId, undefined);
     drafts.sender.setMoveRepair(this.pageId, undefined);
+    // Its rows waited for a repair of this session: without one, the sender makes the repair itself, now.
+    if (this.unstored.size) drafts.sender.resumePage(this.pageId);
     // The refresh of the body becomes due at once; a reader shows the rows on top of the body meanwhile.
     this.releaseHold();
     void this.releaseRetain?.().catch(() => undefined);
@@ -1185,8 +1188,12 @@ export class DocumentSession {
     const { journal } = this.registry.options.drafts;
     return journal.queueRead(pageId, store, entries, admit).then(
       () => {
-        if (stored) for (const mark of marks) this.unstored.delete(mark);
-        else this.rebuild(epoch);
+        if (!stored) this.rebuild(epoch);
+        else {
+          for (const mark of marks) this.unstored.delete(mark);
+          // Beside its own, a mark of a write that failed before: the page's rows waited for this read.
+          if (marks.length > (updates.length ? 1 : 0)) this.registry.options.drafts.sender.resumePage(pageId);
+        }
         return stored;
       },
       () => {
