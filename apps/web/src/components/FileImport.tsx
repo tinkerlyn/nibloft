@@ -277,6 +277,9 @@ function JobView({ job, onUndo, undoing }: { job: FileImportJob; onUndo: () => v
           </ul>
         </div>
       )}
+      {job.status === "failed" && !job.undone && createdCount(r) > 0 && (
+        <p className="text-sm text-neutral-600 dark:text-neutral-400">{t("fileImport.partial")}</p>
+      )}
       {job.status !== "running" && !job.undone && createdCount(r) > 0 && (
         <Button variant="ghost" onClick={onUndo} disabled={undoing} className="inline-flex items-center gap-1.5">
           <Undo2 size={14} /> {t("fileImport.undo")}
