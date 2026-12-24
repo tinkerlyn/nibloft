@@ -152,6 +152,33 @@ describe.each([false, true])("typing on the page itself between the two tries of
 });
 
 /**
+ * The body's write is stored and yet answers with an error, and the person types on the page in that moment. The second try
+ * writes the repair's row once more, which is there already, so it fails too and takes that typing with it.
+ */
+describe.each([false, true])("typing on the page right after its newer body was stored with an error for an answer (strict: %s)", (strict) => {
+  // Before the editor is switched on (README, Not yet supported).
+  it.fails("FAULT: is kept", async () => {
+    const { w, d, a, own, others } = await start(cleanup, "typing, its line joined away", strict);
+    let left = 1;
+    let typed: string | undefined;
+    disk.rule = (write, at) => {
+      if (at !== "commit" || !storesBody(write) || !left) return undefined;
+      left--;
+      queueMicrotask(() => (typed = a.insert(0, 0, "late1 ").status));
+      return "lost";
+    };
+    await quiet(bring(w, d));
+    await quiet(d.settle());
+    disk.rule = undefined;
+    await goOn(w, d);
+    const end = await judge(w, d, own, others, a);
+    // Red when nothing was typed as meant, or when something else is wrong.
+    if (left || typed !== "applied" || end.wrong.length) return;
+    expect(count(end.page, "late1") + count(end.recovered, "late1")).toBe(1);
+  });
+});
+
+/**
  * A server without strict updates, and the newer body cannot be stored: the sender reads the page first and turns typing
  * whose line is gone into recovery text, in a write after the one that stores the read. That second write fails once.
  */
