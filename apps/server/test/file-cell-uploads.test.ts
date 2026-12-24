@@ -260,7 +260,7 @@ describe("a database of an older server", () => {
     const migrations = path.join(import.meta.dirname, "../migrations");
     const previous = path.join(server.root, "migrations");
     const journal = JSON.parse(await fs.readFile(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
-    const cutoff = journal.entries.findIndex(({ tag }) => tag === "0082_staged_member_provisioning");
+    const cutoff = journal.entries.findIndex(({ tag }) => tag === "0083_staged_member_provisioning");
     expect(cutoff).toBeGreaterThanOrEqual(0);
     journal.entries = journal.entries.slice(0, cutoff + 1);
     await fs.mkdir(path.join(previous, "meta"), { recursive: true });
@@ -271,7 +271,7 @@ describe("a database of an older server", () => {
     vi.unstubAllEnvs();
   });
 
-  it("applies migration 0083 over existing published attachments without rewriting them", async () => {
+  it("applies migration 0084 over existing published attachments without rewriting them", async () => {
     const { dataDir, file, start } = server;
     // Today's server can't run on this schema, so the published file is written as rows, as a server of that time left them.
     const id = randomUUID();

@@ -35,7 +35,7 @@ async function seedBeforePolicy(root: string, databaseFile: string, dataDir: str
   const migrations = path.join(import.meta.dirname, "../migrations");
   const previous = path.join(root, "pre-policy");
   const journal = JSON.parse(fs.readFileSync(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
-  const firstPolicy = journal.entries.findIndex(({ tag }) => tag === "0070_phase_one_policy");
+  const firstPolicy = journal.entries.findIndex(({ tag }) => tag === "0071_phase_one_policy");
   expect(firstPolicy).toBeGreaterThan(0);
   const entries = journal.entries.slice(0, firstPolicy);
   fs.mkdirSync(path.join(previous, "meta"), { recursive: true });

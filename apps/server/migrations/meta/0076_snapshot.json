@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "7f7b89b0-fb17-45cd-9b54-92ff42a2f3fe",
-  "prevId": "d921ffa3-a59b-4bbe-972b-8c373ab626e2",
+  "id": "d921ffa3-a59b-4bbe-972b-8c373ab626e2",
+  "prevId": "fb7ba512-3dd1-4776-a5cf-f3e064fde931",
   "tables": {
     "agent_activity": {
       "name": "agent_activity",
@@ -4939,6 +4939,22 @@
           "autoincrement": false,
           "default": true
         },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        },
         "password_hash": {
           "name": "password_hash",
           "type": "text",
@@ -6773,13 +6789,6 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "recovery_generation": {
-          "name": "recovery_generation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -6828,231 +6837,6 @@
           "name": "team_access_revocations_team_id_user_id_pk"
         }
       },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "team_draft_recovery_requests": {
-      "name": "team_draft_recovery_requests",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "scope_id": {
-          "name": "scope_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "draft_ref_hash": {
-          "name": "draft_ref_hash",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "state": {
-          "name": "state",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "'pending'"
-        },
-        "decided_by": {
-          "name": "decided_by",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(unixepoch('subsec') * 1000)"
-        }
-      },
-      "indexes": {
-        "team_draft_recovery_request_tuple_idx": {
-          "name": "team_draft_recovery_request_tuple_idx",
-          "columns": [
-            "scope_id",
-            "draft_ref_hash"
-          ],
-          "isUnique": true
-        },
-        "team_draft_recovery_request_decider_idx": {
-          "name": "team_draft_recovery_request_decider_idx",
-          "columns": [
-            "decided_by"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "team_draft_recovery_requests_scope_id_team_draft_recovery_scopes_id_fk": {
-          "name": "team_draft_recovery_requests_scope_id_team_draft_recovery_scopes_id_fk",
-          "tableFrom": "team_draft_recovery_requests",
-          "tableTo": "team_draft_recovery_scopes",
-          "columnsFrom": [
-            "scope_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "team_draft_recovery_requests_decided_by_users_id_fk": {
-          "name": "team_draft_recovery_requests_decided_by_users_id_fk",
-          "tableFrom": "team_draft_recovery_requests",
-          "tableTo": "users",
-          "columnsFrom": [
-            "decided_by"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "set null",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {
-        "team_draft_recovery_request_state": {
-          "name": "team_draft_recovery_request_state",
-          "value": "\"team_draft_recovery_requests\".\"state\" IN ('pending', 'approved', 'denied', 'invalidated')"
-        }
-      }
-    },
-    "team_draft_recovery_scopes": {
-      "name": "team_draft_recovery_scopes",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "instance_id": {
-          "name": "instance_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "incarnation": {
-          "name": "incarnation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "revocation_generation": {
-          "name": "revocation_generation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "team_draft_recovery_scope_tuple_idx": {
-          "name": "team_draft_recovery_scope_tuple_idx",
-          "columns": [
-            "team_id",
-            "user_id",
-            "workspace_id"
-          ],
-          "isUnique": true
-        },
-        "team_draft_recovery_scope_user_idx": {
-          "name": "team_draft_recovery_scope_user_idx",
-          "columns": [
-            "user_id"
-          ],
-          "isUnique": false
-        },
-        "team_draft_recovery_scope_workspace_idx": {
-          "name": "team_draft_recovery_scope_workspace_idx",
-          "columns": [
-            "workspace_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "team_draft_recovery_scopes_team_id_teams_id_fk": {
-          "name": "team_draft_recovery_scopes_team_id_teams_id_fk",
-          "tableFrom": "team_draft_recovery_scopes",
-          "tableTo": "teams",
-          "columnsFrom": [
-            "team_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "team_draft_recovery_scopes_user_id_users_id_fk": {
-          "name": "team_draft_recovery_scopes_user_id_users_id_fk",
-          "tableFrom": "team_draft_recovery_scopes",
-          "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "team_draft_recovery_scopes_workspace_id_workspaces_id_fk": {
-          "name": "team_draft_recovery_scopes_workspace_id_workspaces_id_fk",
-          "tableFrom": "team_draft_recovery_scopes",
-          "tableTo": "workspaces",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },

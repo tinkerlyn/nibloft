@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "86807ead-824c-4468-99f3-c27e6025db32",
-  "prevId": "5a056024-a5bc-462d-91a3-b3968a7f0868",
+  "id": "5a056024-a5bc-462d-91a3-b3968a7f0868",
+  "prevId": "e3ac1566-fe19-4b80-9b17-acd4e78e6732",
   "tables": {
     "account_mailboxes": {
       "name": "account_mailboxes",
@@ -2420,200 +2420,6 @@
         }
       },
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "file_cell_uploads": {
-      "name": "file_cell_uploads",
-      "columns": {
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "request_id": {
-          "name": "request_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "row_id": {
-          "name": "row_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "property_id": {
-          "name": "property_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "attachment_id": {
-          "name": "attachment_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "filename": {
-          "name": "filename",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "mime_type": {
-          "name": "mime_type",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "size": {
-          "name": "size",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "sha256": {
-          "name": "sha256",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "committed": {
-          "name": "committed",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
-        }
-      },
-      "indexes": {
-        "file_cell_uploads_attachment_id_unique": {
-          "name": "file_cell_uploads_attachment_id_unique",
-          "columns": [
-            "attachment_id"
-          ],
-          "isUnique": true
-        },
-        "file_cell_uploads_expiry_idx": {
-          "name": "file_cell_uploads_expiry_idx",
-          "columns": [
-            "expires_at"
-          ],
-          "isUnique": false
-        },
-        "file_cell_uploads_row_idx": {
-          "name": "file_cell_uploads_row_idx",
-          "columns": [
-            "row_id"
-          ],
-          "isUnique": false
-        },
-        "file_cell_uploads_property_idx": {
-          "name": "file_cell_uploads_property_idx",
-          "columns": [
-            "property_id"
-          ],
-          "isUnique": false
-        },
-        "file_cell_uploads_workspace_idx": {
-          "name": "file_cell_uploads_workspace_idx",
-          "columns": [
-            "workspace_id",
-            "committed",
-            "expires_at"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "file_cell_uploads_user_id_users_id_fk": {
-          "name": "file_cell_uploads_user_id_users_id_fk",
-          "tableFrom": "file_cell_uploads",
-          "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "file_cell_uploads_row_id_pages_id_fk": {
-          "name": "file_cell_uploads_row_id_pages_id_fk",
-          "tableFrom": "file_cell_uploads",
-          "tableTo": "pages",
-          "columnsFrom": [
-            "row_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "file_cell_uploads_property_id_database_properties_id_fk": {
-          "name": "file_cell_uploads_property_id_database_properties_id_fk",
-          "tableFrom": "file_cell_uploads",
-          "tableTo": "database_properties",
-          "columnsFrom": [
-            "property_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "file_cell_uploads_workspace_id_workspaces_id_fk": {
-          "name": "file_cell_uploads_workspace_id_workspaces_id_fk",
-          "tableFrom": "file_cell_uploads",
-          "tableTo": "workspaces",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "file_cell_uploads_user_id_request_id_pk": {
-          "columns": [
-            "user_id",
-            "request_id"
-          ],
-          "name": "file_cell_uploads_user_id_request_id_pk"
-        }
-      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
@@ -5200,6 +5006,22 @@
           "notNull": true,
           "autoincrement": false,
           "default": true
+        },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
         },
         "password_hash": {
           "name": "password_hash",

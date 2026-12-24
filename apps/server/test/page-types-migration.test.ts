@@ -98,6 +98,8 @@ it("upgrades the populated pre-type SQLite schema without changing any existing 
       expect(sqlite.pragma("foreign_key_check")).toEqual([]);
       expect(capture(sqlite, columnsByTable)).toEqual(before);
       expect(sqlite.prepare("SELECT avatar_bytes FROM users WHERE id = 'owner'").pluck().get()).toBeNull();
+      // Links made before a link could choose the views it publishes: no choice made, and not whole databases.
+      expect(sqlite.prepare("SELECT token, views, whole_databases FROM public_links").all()).toEqual([{ token: "original-link", views: "{}", whole_databases: 0 }]);
       const types = sqlite.prepare("SELECT page_type FROM pages").pluck().all();
       expect(types).toEqual(pageData.map(() => null));
       expect(sqlite.prepare("SELECT COUNT(*) FROM file_page_bodies").pluck().get()).toBe(0);

@@ -102,7 +102,12 @@ export function DatabaseViews(props: ViewProps) {
   const viewsEditable = data.linked ? !!actions && data.linked.canEditViews : structure;
   const me = useSession().user?.id ?? null;
   const ctx: ViewContext = useMemo(() => ({ ...data, me }), [data, me]);
-  const rows = useMemo(() => applyView(ctx, view?.config ?? {}), [ctx, view?.config]);
+  // On a public page the server has filtered and sorted the rows, by columns that may not be published.
+  const rows = useMemo(() => {
+    if (!view?.rowIds) return applyView(ctx, view?.config ?? {});
+    const byId = new Map(ctx.rows.map((r) => [r.id, r]));
+    return view.rowIds.flatMap((id) => byId.get(id) ?? []);
+  }, [ctx, view]);
   return (
     <div>
       {view && <ViewBar

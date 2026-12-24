@@ -5,6 +5,7 @@ import {
   Copy,
   Download,
   GitFork,
+  Globe,
   Link2,
   ArrowDownUp,
   Eye,
@@ -44,6 +45,7 @@ import {
   type ViewSort,
   type ViewType,
   atLeast,
+  boardGroupProp,
   orderedColumns,
 } from "@nibloft/shared";
 import { Popover } from "./Popover";
@@ -51,7 +53,6 @@ import { TemplatesMenu } from "./TemplatesMenu";
 import { AutomationsDialog } from "./Automations";
 import { PropertyIcon } from "./icons";
 import { AddFilterMenu, FilterBar, newFilter, type FilterFocus } from "./Filters";
-import { boardGroupProp } from "./BoardView";
 import type { useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
 
@@ -161,6 +162,15 @@ export function ViewBar({
           className="ml-1 flex items-center gap-1 rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-800 dark:bg-amber-950/60 dark:text-amber-300"
         >
           <Lock size={12} /> {t("lock.badge")}
+        </span>
+      )}
+      {actions && data.publicViews?.includes(view.id) && (
+        <span
+          title={t("view.publicHint")}
+          data-view-public
+          className="ml-1 flex items-center gap-1 rounded bg-blue-50 px-1.5 py-0.5 text-xs text-blue-800 dark:bg-blue-950/60 dark:text-blue-300"
+        >
+          <Globe size={12} /> {t("view.public")}
         </span>
       )}
       {showTools && (

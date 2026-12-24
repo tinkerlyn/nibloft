@@ -97,7 +97,7 @@ function expectConsistent(db: Db) {
 }
 
 function seedPeople(db: Db) {
-  // The upgrade fixture uses the 0072 user schema, before provisioning_state existed.
+  // The upgrade fixture uses the 0073 user schema, before provisioning_state existed.
   const insertUser = db.$client.prepare("INSERT INTO users (id, email, name, password_hash) VALUES (?, ?, ?, 'fixture')");
   for (const id of ["alice", "bob", "carol"]) insertUser.run(id, `${id}@example.test`, id);
   db.insert(teams).values({ id: "studio", name: "Studio" }).run();
@@ -109,7 +109,7 @@ function seedPeople(db: Db) {
       { id: "legacy", name: "Legacy", kind: "shared", createdBy: "carol" },
     ])
     .run();
-  // The upgrade fixture also runs this against 0072, before team_grants_only existed.
+  // The upgrade fixture also runs this against 0073, before team_grants_only existed.
   db.run(sql`INSERT INTO workspace_ownership (workspace_id, account_id, team_id)
     VALUES ('personal', 'alice', NULL), ('team', NULL, 'studio')`);
   db.insert(workspaceMembers)
@@ -152,7 +152,7 @@ function addItem(db: Db, board: { head: number; scope: number }, type: string, p
   return id;
 }
 
-it("migrates a fresh database through 0073 with empty counters and a recorded recount", () => {
+it("migrates a fresh database through 0074 with empty counters and a recorded recount", () => {
   const db = openDb(":memory:");
   try {
     const names = db.$client.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'storage_counter_%'").pluck().all() as string[];
@@ -368,20 +368,20 @@ it("reads usage and checks writes from counters and membership, not from content
   }
 });
 
-it("backfills counters on upgrade from 0072 with the totals the old scan reported", () => {
+it("backfills counters on upgrade from 0073 with the totals the old scan reported", () => {
   const dir = makeTestTempDir("storage-counters-");
   temps.push(dir);
   const migrations = join(dir, "migrations");
   const bundled = join(import.meta.dirname, "../migrations");
   const journal = JSON.parse(readFileSync(join(bundled, "meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
-  const lastLegacyEntry = journal.entries.findIndex(({ tag }) => tag === "0072_local_image_storage");
+  const lastLegacyEntry = journal.entries.findIndex(({ tag }) => tag === "0073_local_image_storage");
   expect(lastLegacyEntry).toBeGreaterThanOrEqual(0);
-  expect(journal.entries[lastLegacyEntry + 1]?.tag).toBe("0073_storage_counters");
-  // Everything up to 0072 as one migration with its date, which is how Drizzle decides what is pending, applied in memory:
+  expect(journal.entries[lastLegacyEntry + 1]?.tag).toBe("0074_storage_counters");
+  // Everything up to 0073 as one migration with its date, which is how Drizzle decides what is pending, applied in memory:
   // copying the folder and hundreds of small disk writes can take longer than a test may.
   const earlier = journal.entries.slice(0, lastLegacyEntry + 1).map(({ tag }) => readFileSync(join(bundled, `${tag}.sql`), "utf8"));
   mkdirSync(join(migrations, "meta"), { recursive: true });
-  writeFileSync(join(migrations, "0072_local_image_storage.sql"), earlier.join("\n--> statement-breakpoint\n"));
+  writeFileSync(join(migrations, "0073_local_image_storage.sql"), earlier.join("\n--> statement-breakpoint\n"));
   writeFileSync(join(migrations, "meta/_journal.json"), JSON.stringify({ ...journal, entries: [journal.entries[lastLegacyEntry]] }));
   symlinkSync(join(bundled, "mobile"), join(migrations, "mobile"));
   const file = join(dir, "nibloft.db");

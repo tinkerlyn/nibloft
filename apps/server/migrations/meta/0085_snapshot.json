@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "a06434b5-d9d7-47e2-bb13-aadd462f38bb",
-  "prevId": "3719d7a8-5729-47fe-aa28-e985625d531b",
+  "id": "3719d7a8-5729-47fe-aa28-e985625d531b",
+  "prevId": "86807ead-824c-4468-99f3-c27e6025db32",
   "tables": {
     "account_mailboxes": {
       "name": "account_mailboxes",
@@ -451,13 +451,6 @@
           "name": "attachments_page_idx",
           "columns": [
             "page_id"
-          ],
-          "isUnique": false
-        },
-        "attachments_author_idx": {
-          "name": "attachments_author_idx",
-          "columns": [
-            "created_by"
           ],
           "isUnique": false
         }
@@ -5215,6 +5208,22 @@
           "autoincrement": false,
           "default": true
         },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        },
         "password_hash": {
           "name": "password_hash",
           "type": "text",
@@ -8815,104 +8824,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "storage_allocation_revisions": {
-      "name": "storage_allocation_revisions",
-      "columns": {
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "revision": {
-          "name": "revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "storage_allocation_revisions_team_id_teams_id_fk": {
-          "name": "storage_allocation_revisions_team_id_teams_id_fk",
-          "tableFrom": "storage_allocation_revisions",
-          "tableTo": "teams",
-          "columnsFrom": [
-            "team_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "storage_allocations": {
-      "name": "storage_allocations",
-      "columns": {
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "account_id": {
-          "name": "account_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "bytes": {
-          "name": "bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "storage_allocations_team_id_account_id_team_members_team_id_user_id_fk": {
-          "name": "storage_allocations_team_id_account_id_team_members_team_id_user_id_fk",
-          "tableFrom": "storage_allocations",
-          "tableTo": "team_members",
-          "columnsFrom": [
-            "team_id",
-            "account_id"
-          ],
-          "columnsTo": [
-            "team_id",
-            "user_id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "storage_allocations_team_id_account_id_pk": {
-          "columns": [
-            "team_id",
-            "account_id"
-          ],
-          "name": "storage_allocations_team_id_account_id_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {
-        "storage_allocations_bytes": {
-          "name": "storage_allocations_bytes",
-          "value": "typeof(\"storage_allocations\".\"bytes\") = 'integer' AND \"storage_allocations\".\"bytes\" BETWEEN 0 AND 9007199254740991"
-        }
-      }
-    },
     "storage_counters": {
       "name": "storage_counters",
       "columns": {
@@ -8956,53 +8867,6 @@
           "value": "\"storage_counters\".\"kind\" IN ('workspace', 'account', 'instance') AND (\"storage_counters\".\"kind\" = 'instance') = (\"storage_counters\".\"owner_id\" = '')"
         }
       }
-    },
-    "storage_member_counters": {
-      "name": "storage_member_counters",
-      "columns": {
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "account_id": {
-          "name": "account_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "bytes": {
-          "name": "bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "storage_member_counters_account_idx": {
-          "name": "storage_member_counters_account_idx",
-          "columns": [
-            "account_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "storage_member_counters_workspace_id_account_id_pk": {
-          "columns": [
-            "workspace_id",
-            "account_id"
-          ],
-          "name": "storage_member_counters_workspace_id_account_id_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
     },
     "storage_recounts": {
       "name": "storage_recounts",
@@ -9070,13 +8934,6 @@
         },
         "workspace_id": {
           "name": "workspace_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "account_id": {
-          "name": "account_id",
           "type": "text",
           "primaryKey": false,
           "notNull": false,

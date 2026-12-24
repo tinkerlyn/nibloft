@@ -19,7 +19,7 @@ export const storageReservations = sqliteTable(
 );
 
 /**
- * Committed metered bytes per holder, kept by database triggers in the writing transaction (migration 0073).
+ * Committed metered bytes per holder, kept by database triggers in the writing transaction (migration 0074).
  * A workspace's bytes are charged to its current owner when read, so ownership changes need no rewrite.
  * Account rows hold plugin data, avatars and custom icons; the single instance row ('') holds the logo and
  * icons whose creator was removed. The daily recount corrects drift from the metadata these rows summarise.
@@ -65,7 +65,7 @@ export const storageAllocationRevisions = sqliteTable("storage_allocation_revisi
 
 /**
  * Committed bytes in a team's workspaces that current members created since they last joined, kept by the
- * storage_member_* triggers (migration 0085). The same bytes are part of storageCounters: these rows only say whose
+ * storage_member_* triggers (migration 0086). The same bytes are part of storageCounters: these rows only say whose
  * allocation they use. Files of guests, former members and unknown creators have no row here.
  */
 export const storageMemberCounters = sqliteTable(

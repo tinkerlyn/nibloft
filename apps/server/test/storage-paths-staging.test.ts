@@ -81,7 +81,7 @@ async function setup() {
     expect(response.statusCode, response.body).toBe(201);
     const { stageId } = mobileAssetStageResponse.parse(response.json());
     if (legacy) {
-      // Migration 0070 created the reservation table without backfilling existing stage rows.
+      // Migration 0071 created the reservation table without backfilling existing stage rows.
       db.delete(storageReservations).where(eq(storageReservations.id, stageId)).run();
     }
     const chunk = (offset: number, part: Buffer) => {

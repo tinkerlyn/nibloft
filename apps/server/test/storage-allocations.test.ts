@@ -684,19 +684,19 @@ it("repairs drifted member counters without touching files", () => {
   expect(storageUsage(db, studio).usedBytes).toBe(70);
 });
 
-it("upgrades from 0084 with everyone's current files and no allocations", () => {
+it("upgrades from 0085 with everyone's current files and no allocations", () => {
   const dir = makeTestTempDir("storage-allocations-");
   temps.push(dir);
   const migrations = join(dir, "migrations");
   const bundled = join(import.meta.dirname, "../migrations");
   const journal = JSON.parse(readFileSync(join(bundled, "meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
-  const last = journal.entries.findIndex(({ tag }) => tag === "0084_team_plugin_allowlist");
-  expect(journal.entries[last + 1]?.tag).toBe("0085_storage_allocations");
-  // Everything up to 0084 as one migration with its date, applied in memory: hundreds of small disk writes can take
+  const last = journal.entries.findIndex(({ tag }) => tag === "0085_team_plugin_allowlist");
+  expect(journal.entries[last + 1]?.tag).toBe("0086_storage_allocations");
+  // Everything up to 0085 as one migration with its date, applied in memory: hundreds of small disk writes can take
   // longer than a test may.
   const earlier = journal.entries.slice(0, last + 1).map(({ tag }) => readFileSync(join(bundled, `${tag}.sql`), "utf8"));
   mkdirSync(join(migrations, "meta"), { recursive: true });
-  writeFileSync(join(migrations, "0084_team_plugin_allowlist.sql"), earlier.join("\n--> statement-breakpoint\n"));
+  writeFileSync(join(migrations, "0085_team_plugin_allowlist.sql"), earlier.join("\n--> statement-breakpoint\n"));
   writeFileSync(join(migrations, "meta/_journal.json"), JSON.stringify({ ...journal, entries: [journal.entries[last]] }));
   symlinkSync(join(bundled, "mobile"), join(migrations, "mobile"));
 

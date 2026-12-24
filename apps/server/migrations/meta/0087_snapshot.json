@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "a4bc2878-5e75-4dd2-9735-4934e52ca149",
-  "prevId": "f90cdf59-5f9b-4671-8229-f55d1178dd8e",
+  "id": "f90cdf59-5f9b-4671-8229-f55d1178dd8e",
+  "prevId": "a06434b5-d9d7-47e2-bb13-aadd462f38bb",
   "tables": {
     "account_mailboxes": {
       "name": "account_mailboxes",
@@ -5215,6 +5215,22 @@
           "autoincrement": false,
           "default": true
         },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        },
         "password_hash": {
           "name": "password_hash",
           "type": "text",
@@ -7408,13 +7424,6 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "waiting_account_id": {
-          "name": "waiting_account_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -7460,139 +7469,6 @@
         "team_invitations_status": {
           "name": "team_invitations_status",
           "value": "\"team_invitations\".\"status\" IN ('pending', 'accepted', 'revoked', 'expired')"
-        }
-      }
-    },
-    "team_member_approvals": {
-      "name": "team_member_approvals",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "waiting_id": {
-          "name": "waiting_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "account_id": {
-          "name": "account_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "invitation_id": {
-          "name": "invitation_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "role": {
-          "name": "role",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "incarnation": {
-          "name": "incarnation",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "approved_at": {
-          "name": "approved_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "activated_at": {
-          "name": "activated_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "episode_id": {
-          "name": "episode_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "team_member_approvals_waiting_idx": {
-          "name": "team_member_approvals_waiting_idx",
-          "columns": [
-            "waiting_id"
-          ],
-          "isUnique": true
-        },
-        "team_member_approvals_unused_idx": {
-          "name": "team_member_approvals_unused_idx",
-          "columns": [
-            "team_id"
-          ],
-          "isUnique": false,
-          "where": "\"team_member_approvals\".\"activated_at\" IS NULL"
-        }
-      },
-      "foreignKeys": {
-        "team_member_approvals_team_id_teams_id_fk": {
-          "name": "team_member_approvals_team_id_teams_id_fk",
-          "tableFrom": "team_member_approvals",
-          "tableTo": "teams",
-          "columnsFrom": [
-            "team_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {
-        "team_member_approvals_kind": {
-          "name": "team_member_approvals_kind",
-          "value": "\"team_member_approvals\".\"kind\" IN ('addition', 'membership', 'invitation')"
-        },
-        "team_member_approvals_role": {
-          "name": "team_member_approvals_role",
-          "value": "\"team_member_approvals\".\"role\" IN ('owner', 'admin', 'member')"
         }
       }
     },
@@ -9782,33 +9658,6 @@
         }
       },
       "name": "effective_workspace_members",
-      "isExisting": true
-    },
-    "team_places": {
-      "columns": {
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "member_limit": {
-          "name": "member_limit",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "active_members": {
-          "name": "active_members",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "name": "team_places",
       "isExisting": true
     }
   },

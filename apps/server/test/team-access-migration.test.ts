@@ -31,8 +31,8 @@ function withMigrationPrefix(lastTag: string, run: (sqlite: Database.Database, u
   }
 }
 
-it("preserves 0077 grants and requires team membership on newly restricted spaces", () => {
-  withMigrationPrefix("0077_team_membership_invitations", (sqlite, upgrade) => {
+it("preserves 0078 grants and requires team membership on newly restricted spaces", () => {
+  withMigrationPrefix("0078_team_membership_invitations", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO users (id, name, email, password_hash, role) VALUES
         ('member', 'Member', 'member@example.test', 'unused', 'member'),
@@ -65,8 +65,8 @@ it("preserves 0077 grants and requires team membership on newly restricted space
   });
 });
 
-it("upgrades from 0074, keeping existing grants and enforcing team-scoped group revocation", () => {
-  withMigrationPrefix("0074_sso_identity_bindings", (sqlite, upgrade) => {
+it("upgrades from 0075, keeping existing grants and enforcing team-scoped group revocation", () => {
+  withMigrationPrefix("0075_sso_identity_bindings", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO users (id, name, email, password_hash) VALUES ('member', 'Member', 'member@example.test', 'unused');
       INSERT INTO teams (id, name) VALUES ('team', 'Team');
@@ -94,8 +94,8 @@ it("upgrades from 0074, keeping existing grants and enforcing team-scoped group 
   });
 });
 
-it("upgrades active accounts and 0075 revocations without inventing draft recovery authorization", () => {
-  withMigrationPrefix("0075_team_access_revocations", (sqlite, upgrade) => {
+it("upgrades active accounts and 0076 revocations without inventing draft recovery authorization", () => {
+  withMigrationPrefix("0076_team_access_revocations", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO users (id, name, email, password_hash) VALUES
         ('former', 'Former', 'former@example.test', 'unused'),
@@ -121,8 +121,8 @@ it("upgrades active accounts and 0075 revocations without inventing draft recove
   });
 });
 
-it("backfills live episodes and bounded invitations from 0076 without treating a legacy flag as mailbox proof", () => {
-  withMigrationPrefix("0076_team_draft_recovery", (sqlite, upgrade) => {
+it("backfills live episodes and bounded invitations from 0077 without treating a legacy flag as mailbox proof", () => {
+  withMigrationPrefix("0077_team_draft_recovery", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO users (id, name, email, password_hash, email_verified) VALUES ('member', 'Member', 'member@example.test', 'unused', 1);
       INSERT INTO teams (id, name) VALUES ('team', 'Team'), ('other', 'Other');
@@ -169,8 +169,8 @@ it("backfills live episodes and bounded invitations from 0076 without treating a
   });
 });
 
-it("upgrades 0078 without changing instance group access and drops team assignments when a membership ends", () => {
-  withMigrationPrefix("0078_team_workspace_grants", (sqlite, upgrade) => {
+it("upgrades 0079 without changing instance group access and drops team assignments when a membership ends", () => {
+  withMigrationPrefix("0079_team_workspace_grants", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO users (id, name, email, password_hash) VALUES ('member', 'Member', 'member@example.test', 'unused');
       INSERT INTO teams (id, name) VALUES ('a', 'A'), ('b', 'B');
@@ -211,8 +211,8 @@ it("upgrades 0078 without changing instance group access and drops team assignme
   });
 });
 
-it("keeps every member and grant of 0085 without a limit, whatever a policy already holds", () => {
-  withMigrationPrefix("0085_storage_allocations", (sqlite, upgrade) => {
+it("keeps every member and grant of 0086 without a limit, whatever a policy already holds", () => {
+  withMigrationPrefix("0086_storage_allocations", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO users (id, name, email, password_hash, role, disabled) VALUES
         ('member', 'Member', 'member@example.test', 'unused', 'member', 0),
@@ -250,8 +250,8 @@ it("keeps every member and grant of 0085 without a limit, whatever a policy alre
   });
 });
 
-it("keeps the members, waits and limits of 0086 where no approval is asked for", () => {
-  withMigrationPrefix("0086_team_member_limit", (sqlite, upgrade) => {
+it("keeps the members, waits and limits of 0087 where no approval is asked for", () => {
+  withMigrationPrefix("0087_team_member_limit", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO users (id, name, email, password_hash, role, disabled) VALUES
         ('member', 'Member', 'member@example.test', 'unused', 'member', 0),
@@ -273,8 +273,8 @@ it("keeps the members, waits and limits of 0086 where no approval is asked for",
   });
 });
 
-it("keeps the approvals of 0087, and ends a receipt with its approval however that is removed", () => {
-  withMigrationPrefix("0087_team_member_approval", (sqlite, upgrade) => {
+it("keeps the approvals of 0088, and ends a receipt with its approval however that is removed", () => {
+  withMigrationPrefix("0088_team_member_approval", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO teams (id, name) VALUES ('team', 'Team'), ('other', 'Other');
       INSERT INTO policies (scope_key, team_id, revision, limits, features) VALUES ('team:team', 'team', 1, '{}', '{"memberApproval":true}');
@@ -310,8 +310,8 @@ it("keeps the approvals of 0087, and ends a receipt with its approval however th
   });
 });
 
-it("keeps the pending e-mail links of 0088, and ends only links that confirm the current address when it changes", () => {
-  withMigrationPrefix("0088_team_approval_receipts", (sqlite, upgrade) => {
+it("keeps the pending e-mail links of 0089, and ends only links that confirm the current address when it changes", () => {
+  withMigrationPrefix("0089_team_approval_receipts", (sqlite, upgrade) => {
     sqlite.exec(`
       INSERT INTO users (id, name, email, password_hash) VALUES ('old', 'Old', 'old@example.test', 'unused'), ('a', 'A', 'a@example.test', 'unused'),
         ('b', 'B', 'b@example.test', 'unused'), ('c', 'C', 'c@example.test', 'unused');

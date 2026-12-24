@@ -326,6 +326,8 @@ export interface DatabaseViewInfo {
   type: ViewType;
   config: ViewConfig;
   position: number;
+  /** On a public page: the rows of the view, in order, already filtered and sorted by the server. */
+  rowIds?: string[];
 }
 
 export interface DatabaseRow {
@@ -368,6 +370,8 @@ export interface DatabaseData {
    * them (an editor of the page may, even if they can only read the database).
    */
   linked?: { pageId: string; blockId: string; canEditViews: boolean };
+  /** Those of `views` a public link shows, when there are any: changing them changes what visitors see. */
+  publicViews?: string[];
 }
 
 export interface RowTemplate {

@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "3719d7a8-5729-47fe-aa28-e985625d531b",
-  "prevId": "86807ead-824c-4468-99f3-c27e6025db32",
+  "id": "86807ead-824c-4468-99f3-c27e6025db32",
+  "prevId": "5a056024-a5bc-462d-91a3-b3968a7f0868",
   "tables": {
     "account_mailboxes": {
       "name": "account_mailboxes",
@@ -5014,13 +5014,6 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false
-        },
-        "plugin_allowlist": {
-          "name": "plugin_allowlist",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         }
       },
       "indexes": {
@@ -5207,6 +5200,22 @@
           "notNull": true,
           "autoincrement": false,
           "default": true
+        },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
         },
         "password_hash": {
           "name": "password_hash",

@@ -120,7 +120,7 @@ SSO session alone cannot substitute for it. Keep a working local administrator p
 #### Upgrade existing links
 
 Older releases stored only the subject on the local user. They did not record which issuer or client originally
-established the link. Migration 0074 keeps those values and the original local accounts in place, with an empty
+established the link. Migration 0075 keeps those values and the original local accounts in place, with an empty
 table for confirmed bindings. Sign-in cannot adopt a legacy subject or attach a new identity to that account
 by matching its e-mail address. The same rule applies if the current settings still show the original provider.
 Browser sign-in attempts started before the upgrade or a settings save need to be restarted.
@@ -135,7 +135,7 @@ Use the exact issuer advertised by discovery, including a trailing slash when pr
 account. An active provider configuration, a matching address, a SCIM external ID, or a bare legacy subject
 cannot establish that provenance. Leave unresolved links unbound.
 
-1. Apply migration 0074 by starting the upgraded release, then stop Nibloft and make a SQLite backup.
+1. Apply migration 0075 by starting the upgraded release, then stop Nibloft and make a SQLite backup.
 2. In a private JSON file, list each independently verified mapping. `legacySubject` checks the current
    local row against the reviewed record. Supply `subject` separately from the verified provider identity.
 

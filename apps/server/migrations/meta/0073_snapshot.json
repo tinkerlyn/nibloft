@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "151ded9d-03e4-4022-9626-0040012efccb",
-  "prevId": "eb9e2fa5-b586-4995-8774-1c792b9c1627",
+  "id": "eb9e2fa5-b586-4995-8774-1c792b9c1627",
+  "prevId": "de7db6d1-c60f-48cb-b68d-44cbf08e36b8",
   "tables": {
     "agent_activity": {
       "name": "agent_activity",
@@ -4939,6 +4939,22 @@
           "autoincrement": false,
           "default": true
         },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        },
         "password_hash": {
           "name": "password_hash",
           "type": "text",
@@ -7932,97 +7948,6 @@
           "name": "machine_usage_scope_kind_scope_id_period_metric_pk"
         }
       },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "storage_counters": {
-      "name": "storage_counters",
-      "columns": {
-        "kind": {
-          "name": "kind",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "owner_id": {
-          "name": "owner_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "bytes": {
-          "name": "bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "storage_counters_kind_owner_id_pk": {
-          "columns": [
-            "kind",
-            "owner_id"
-          ],
-          "name": "storage_counters_kind_owner_id_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {
-        "storage_counters_kind": {
-          "name": "storage_counters_kind",
-          "value": "\"storage_counters\".\"kind\" IN ('workspace', 'account', 'instance') AND (\"storage_counters\".\"kind\" = 'instance') = (\"storage_counters\".\"owner_id\" = '')"
-        }
-      }
-    },
-    "storage_recounts": {
-      "name": "storage_recounts",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "started_at": {
-          "name": "started_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "finished_at": {
-          "name": "finished_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "drift_rows": {
-          "name": "drift_rows",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
-        "drift_bytes": {
-          "name": "drift_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
       "uniqueConstraints": {},
       "checkConstraints": {}
     },

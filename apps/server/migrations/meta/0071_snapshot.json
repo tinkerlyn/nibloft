@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "de7db6d1-c60f-48cb-b68d-44cbf08e36b8",
-  "prevId": "33fde5b5-a798-4d59-ac9f-9dcc10666fdd",
+  "id": "33fde5b5-a798-4d59-ac9f-9dcc10666fdd",
+  "prevId": "2388af7b-8e1e-4d5c-882a-189e2a971779",
   "tables": {
     "agent_activity": {
       "name": "agent_activity",
@@ -2588,65 +2588,6 @@
       "uniqueConstraints": {},
       "checkConstraints": {}
     },
-    "history_retention_reviews": {
-      "name": "history_retention_reviews",
-      "columns": {
-        "workspace_id": {
-          "name": "workspace_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "policy_key": {
-          "name": "policy_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "started_at": {
-          "name": "started_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "eligible_at": {
-          "name": "eligible_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "preview": {
-          "name": "preview",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "history_retention_reviews_workspace_id_workspaces_id_fk": {
-          "name": "history_retention_reviews_workspace_id_workspaces_id_fk",
-          "tableFrom": "history_retention_reviews",
-          "tableTo": "workspaces",
-          "columnsFrom": [
-            "workspace_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "instance_settings": {
       "name": "instance_settings",
       "columns": {
@@ -4924,6 +4865,22 @@
           "notNull": true,
           "autoincrement": false,
           "default": true
+        },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
         },
         "password_hash": {
           "name": "password_hash",
@@ -7965,129 +7922,6 @@
           "name": "storage_reservations_expiry_idx",
           "columns": [
             "expires_at"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "usage_counters": {
-      "name": "usage_counters",
-      "columns": {
-        "scope_key": {
-          "name": "scope_key",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "metric": {
-          "name": "metric",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "period": {
-          "name": "period",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "bucket": {
-          "name": "bucket",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "value": {
-          "name": "value",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        }
-      },
-      "indexes": {
-        "usage_counters_period_idx": {
-          "name": "usage_counters_period_idx",
-          "columns": [
-            "period",
-            "bucket"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {},
-      "compositePrimaryKeys": {
-        "usage_counters_scope_key_metric_period_bucket_pk": {
-          "columns": [
-            "scope_key",
-            "metric",
-            "period",
-            "bucket"
-          ],
-          "name": "usage_counters_scope_key_metric_period_bucket_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {
-        "usage_counters_value": {
-          "name": "usage_counters_value",
-          "value": "\"usage_counters\".\"value\" >= 0"
-        }
-      }
-    },
-    "usage_reservations": {
-      "name": "usage_reservations",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "counted": {
-          "name": "counted",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "day": {
-          "name": "day",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "month": {
-          "name": "month",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "created_at": {
-          "name": "created_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "usage_reservations_created_idx": {
-          "name": "usage_reservations_created_idx",
-          "columns": [
-            "created_at"
           ],
           "isUnique": false
         }

@@ -67,6 +67,7 @@ import {
   valuesByIds,
 } from "../row-creation.js";
 import { creationReceipt, declaredPageType, findCreation, readCreationKey, recordCreation } from "../page-creation.js";
+import { publishedViewIds } from "../public-views.js";
 import { setStructure } from "../subitems.js";
 import { mobileRowTemplateReceipt } from "../mobile/parity/content-admin/templates.js";
 import {
@@ -158,9 +159,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     // The app asks again every few seconds: answered "not modified" in a few queries while nothing changed.
     let version = databaseVersion(db, page, role, canRead);
     if (linked) version = `${version.slice(0, -1)}:${createHash("sha1").update(JSON.stringify(linked)).digest("base64url").slice(0, 10)}"`;
+    // Whoever may change the views is told which ones a public link shows.
+    const publicViews = atLeast(role, "editor") || linked?.canEditViews ? publishedViewIds(db, page.id, linked) : [];
+    if (publicViews.length) version = `${version.slice(0, -1)}:${createHash("sha1").update(publicViews.join()).digest("base64url").slice(0, 10)}"`;
     reply.header("etag", version).header("cache-control", "private, no-cache");
     if (req.headers["if-none-match"] === version) return reply.code(304).send();
-    return { database: loadDatabase(db, page, role, canRead, linked) };
+    return { database: { ...loadDatabase(db, page, role, canRead, linked), ...(publicViews.length && { publicViews }) } };
   });
 
   // Rows filtered and sorted (by a view's settings, or by the ones given), a page at a time. For the API.

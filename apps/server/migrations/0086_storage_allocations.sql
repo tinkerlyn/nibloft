@@ -26,7 +26,7 @@ CREATE INDEX `attachments_author_idx` ON `attachments` (`created_by`);
 --> statement-breakpoint
 -- Whose allocation a team's committed bytes use. A row counts for its creator while they are a member of the team that
 -- owns the workspace and only if it was made since they last joined: leaving returns it to the pool for good. Drawings
--- are dated no earlier than their sheet, as an imported archive carries the dates of its source. As in migration 0073,
+-- are dated no earlier than their sheet, as an imported archive carries the dates of its source. As in migration 0074,
 -- parents subtract their contents BEFORE DELETE and the triggers of cascaded children then find no parent to charge.
 CREATE TRIGGER storage_member_attachment_insert AFTER INSERT ON attachments
 BEGIN

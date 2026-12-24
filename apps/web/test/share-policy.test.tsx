@@ -1,5 +1,5 @@
 import { IsRestoringProvider, QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { t, type PageDetail } from "@nibloft/shared";
+import { t, type PageDetail, type PublicLinkInfo } from "@nibloft/shared";
 import { type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -48,6 +48,17 @@ const directory = {
   groups: [{ id: "team-group", name: "Team Group" }],
 };
 
+const publicLink: PublicLinkInfo = {
+  token: "public",
+  url: "https://example.test/public",
+  includeSubpages: true,
+  wholeDatabases: false,
+  databases: [{ id: "page", title: "Roadmap", icon: null, views: [{ id: "view", name: "Launch plan", type: "table", published: true }] }],
+  hasPassword: false,
+  expiresAt: null,
+  expired: false,
+};
+
 function fixture({ existingLink = false, guestsAllowed = true, teams = null, shareTeam }: {
   existingLink?: boolean;
   guestsAllowed?: boolean;
@@ -67,7 +78,7 @@ function fixture({ existingLink = false, guestsAllowed = true, teams = null, sha
     guestsAllowed,
     team: shareTeam,
   });
-  client.setQueryData(["public-link", "page", scope], existingLink ? { url: "https://example.test/public", includeSubpages: true } : null);
+  client.setQueryData(["public-link", "page", scope], existingLink ? publicLink : null);
   return {
     client,
     render(features: typeof settings.features = {}, accountId = "alice") {
@@ -149,12 +160,15 @@ describe("sharing policy controls", () => {
     expect(html.match(/<input[^>]*type="checkbox"[^>]*>/)?.[0]).not.toContain("disabled");
     expect(html).toContain(t("share.removeAccess"));
     expect(html).not.toContain("data-public-link-url");
+    expect(html).not.toContain("data-published-views");
   });
 
   it("keeps existing permission controls when the policy endpoint yields no features", () => {
     const html = fixture({ existingLink: true }).render();
     expect(html).toContain("data-invite-guest");
     expect(html).toContain("data-public-link-url");
+    expect(html).toContain("data-published-views");
+    expect(html).toContain("Launch plan");
     expect(fixture({ guestsAllowed: false }).render()).not.toContain("data-invite-guest");
   });
 

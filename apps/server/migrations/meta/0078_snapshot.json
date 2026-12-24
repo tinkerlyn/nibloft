@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "e1bebe85-1ae7-4629-9d49-dea994bb3aeb",
-  "prevId": "00fd02d1-edd4-49fa-b501-9f609a82208c",
+  "id": "00fd02d1-edd4-49fa-b501-9f609a82208c",
+  "prevId": "7f7b89b0-fb17-45cd-9b54-92ff42a2f3fe",
   "tables": {
     "account_mailboxes": {
       "name": "account_mailboxes",
@@ -4977,6 +4977,22 @@
           "autoincrement": false,
           "default": true
         },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        },
         "password_hash": {
           "name": "password_hash",
           "type": "text",
@@ -7861,14 +7877,6 @@
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false
-        },
-        "team_grants_only": {
-          "name": "team_grants_only",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": false
         }
       },
       "indexes": {

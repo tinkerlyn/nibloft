@@ -14,18 +14,21 @@ import { getChain, isTrashed, roleFromChain } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
 import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
-import { featureAllowed, featureSetting, noStoreWhileManaged, publicUnavailable } from "../sharing-policy.js";
+import { featureSetting, noStoreWhileManaged, publicUnavailable } from "../sharing-policy.js";
 import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimit } from "../surface-reads.js";
 import { surfaceHead } from "../surface-store.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
-import { enrichRows, listProperties, listViews, loadDatabase, toRow } from "../databases.js";
+import { listProperties } from "../databases.js";
+import { publicationOf, spaceAllows, type PublicLink } from "../public-views.js";
 import {
   atLeast,
+  calendarDateProp,
   calendarSources,
   linkCards,
   publicLinkUnlockInput,
   resolvePageType,
   t,
+  type CalendarSource,
   type DatabaseProperty,
   type DatabaseRow,
   type PublicFileBody,
@@ -76,47 +79,14 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 
-  /**
-   * Whether the owner of the page's space allows public links. find has asked for the link's own page; a page below it
-   * can belong to another space in old data, and then that space's owner decides.
-   */
-  const spaceAllows = (root: { workspaceId: string }, page: { workspaceId: string }) =>
-    page.workspaceId === root.workspaceId || featureAllowed(db, page.workspaceId, "publicLinks");
-
-  /**
-   * True if the page is reachable through this link: the root, a live subpage when allowed, or a
-   * database embedded in a reachable page (and its rows), since it is part of that page's content.
-   */
-  const inScope = (link: typeof publicLinks.$inferSelect, pageId: string, chain = getChain(db, pageId)) => {
-    const rootIndex = chain.findIndex((c) => c.id === link.pageId);
-    if (rootIndex < 0 || isTrashed(chain)) return false;
-    if (chain.some((entry) => entry.template)) return false;
-    if (!spaceAllows(chain[rootIndex]!, chain[0]!)) return false;
-    if (rootIndex === 0) return true;
-    if (link.includeSubpages) return true;
-    const below = chain.slice(0, rootIndex);
-    const rows = db
-      .select({ id: pages.id, kind: pages.kind })
-      .from(pages)
-      .where(
-        inArray(
-          pages.id,
-          below.map((c) => c.id),
-        ),
-      )
-      .all();
-    const kind = new Map(rows.map((r) => [r.id, r.kind]));
-    return below.every(
-      (c) => kind.get(c.id) === "row" || kind.get(c.id) === "block" || (kind.get(c.id) === "database" && c.parentId !== null && embeds(c.parentId, c.id)),
-    );
+  /** What each link publishes, worked out once per request (`find` reads the link anew for each). */
+  const publications = new WeakMap<PublicLink, ReturnType<typeof publicationOf>>();
+  const publication = (link: PublicLink) => {
+    let known = publications.get(link);
+    if (!known) publications.set(link, (known = publicationOf(db, link, publicRow)));
+    return known;
   };
-
-  const embeds = (pageId: string, databaseId: string) => {
-    const p = db.select({ content: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
-    const walk = (n: ProseMirrorNode | null | undefined): boolean =>
-      !!n && ((n.type === "databaseBlock" && n.attrs?.pageId === databaseId) || (n.content ?? []).some(walk));
-    return walk(p?.content as ProseMirrorNode | null);
-  };
+  const inScope = (link: PublicLink, pageId: string) => publication(link).inScope(pageId);
 
   const surfaceRate = surfaceRateLimit(120);
   const surfaceKey = secretKey(app.config.appSecret, "nibloft-surface-continuation-v1");
@@ -152,7 +122,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       .get();
     return !!owner && resolvePageType(owner.kind, owner.pageType) === "file";
   };
-  const publicCover = (link: typeof publicLinks.$inferSelect, cover: string | null, filePage: boolean) => {
+  const publicCover = (link: PublicLink, cover: string | null, filePage: boolean) => {
     const id = cover?.match(/^\/api\/attachments\/(.+)$/)?.[1];
     if (!id) return cover;
     if (filePage || fileAttachment(id)) return null;
@@ -165,18 +135,28 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     for (const prop of properties) if (prop.type === "file") row.values[prop.id] = null;
   }
 
+  /** The file sits in a column of the row the link doesn't publish, and nowhere visitors can see it. */
+  const inHiddenCell = (link: PublicLink, databaseId: string, rowId: string, fileId: string) => {
+    const columns = publication(link).columnsOf(databaseId, rowId);
+    if (!columns) return false;
+    const row = db.select({ props: pages.props, content: pages.contentJson, cover: pages.cover }).from(pages).where(eq(pages.id, rowId)).get();
+    const named = (value: unknown) => JSON.stringify(value ?? null).includes(fileId);
+    const cells = Object.entries((row?.props ?? {}) as Record<string, unknown>).filter(([, value]) => named(value));
+    return cells.length > 0 && !cells.some(([id]) => columns.has(id)) && !named(row?.content) && !named(row?.cover);
+  };
+
   /**
    * The files of this server named `ids` (in any letter case), by their exact id, and whether this link serves each:
    * one uploaded to a page the link publishes, not a File page's PDF, which is reached through its page
    * (`/pages/:pageId/file`). The public file route and published content both follow this. Looked up together.
    */
-  const servedFiles = (link: typeof publicLinks.$inferSelect, ids: Iterable<string>) => {
+  const servedFiles = (link: PublicLink, ids: Iterable<string>) => {
     const wanted = [...new Set([...ids].flatMap((id) => [id, id.toLowerCase()]))];
     const files = new Map<string, boolean>();
     const published = new Map<string, boolean>();
     for (let i = 0; i < wanted.length; i += 500) {
       const rows = db
-        .select({ id: attachments.id, pageId: attachments.pageId, kind: pages.kind, pageType: pages.pageType })
+        .select({ id: attachments.id, pageId: attachments.pageId, kind: pages.kind, pageType: pages.pageType, databaseId: pages.parentId })
         .from(attachments)
         .innerJoin(pages, eq(attachments.pageId, pages.id))
         .where(inArray(attachments.id, wanted.slice(i, i + 500)))
@@ -184,14 +164,23 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       for (const row of rows) {
         let inside = published.get(row.pageId);
         if (inside === undefined) published.set(row.pageId, (inside = inScope(link, row.pageId)));
-        files.set(row.id, inside && resolvePageType(row.kind, row.pageType) !== "file");
+        const cellOnly = () => row.kind === "row" && !!row.databaseId && inHiddenCell(link, row.databaseId, row.pageId, row.id);
+        files.set(row.id, inside && resolvePageType(row.kind, row.pageType) !== "file" && !cellOnly());
       }
     }
     return files;
   };
   /** The file the public route gives out: only under its exact id. */
-  const servedAttachment = (link: typeof publicLinks.$inferSelect, id: string) =>
+  const servedAttachment = (link: PublicLink, id: string) =>
     servedFiles(link, [id]).get(id) === true ? db.select().from(attachments).where(eq(attachments.id, id)).get() : undefined;
+
+  /** A calendar's database, when the link publishes it with the date column its rows are placed on. */
+  const publicSource = (link: PublicLink, source: CalendarSource): CalendarSource | null => {
+    if (!inScope(link, source.databaseId)) return null;
+    const prop = calendarDateProp(listProperties(db, source.databaseId), source.propertyId);
+    if (!prop) return source;
+    return publication(link).showsColumn(source.databaseId, prop.id) ? { ...source, propertyId: prop.id } : null;
+  };
 
   /**
    * Makes stored content safe to publish: links to pages outside the link's scope lose their title, and files are
@@ -199,7 +188,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
    * its scope, or the PDF of a File page, which has its own route) leaves no trace: no id, address, name or size,
    * wherever its address sits in a block's or a mark's settings and whatever host it names (attachment-addresses.ts).
    */
-  const sanitize = (link: typeof publicLinks.$inferSelect, root: ProseMirrorNode): ProseMirrorNode => {
+  const sanitize = (link: PublicLink, root: ProseMirrorNode): ProseMirrorNode => {
     const addresses = new Map<string, AttachmentAddress[]>();
     const addressOf = (value: string) => {
       let found = addresses.get(value);
@@ -301,7 +290,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       let attrs = node.attrs ? { ...node.attrs } : undefined;
       if (attrs && node.type === "databaseBlock" && (typeof attrs.pageId !== "string" || !inScope(link, attrs.pageId))) attrs.pageId = null;
       // Calendars only show the databases the link already publishes.
-      if (attrs && node.type === "calendarBlock") attrs.sources = calendarSources(attrs.sources).filter((s) => inScope(link, s.databaseId));
+      if (attrs && node.type === "calendarBlock") attrs.sources = calendarSources(attrs.sources).flatMap((s) => publicSource(link, s) ?? []);
       if (attrs && (node.type === "pageLink" || node.type === "pageMention")) {
         const pageId = typeof attrs.pageId === "string" ? attrs.pageId : null;
         if (!pageId || !inScope(link, pageId)) {
@@ -348,7 +337,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
    * like content that can't be read. `managed` is called when published content comes from a space whose policy speaks
    * of public links, as for the link itself (see find). For one answer: each block and each space is looked up once.
    */
-  const syncedPublished = (link: typeof publicLinks.$inferSelect, managed: () => void) => {
+  const syncedPublished = (link: PublicLink, managed: () => void) => {
     const settings = new Map<string, boolean | undefined>();
     const verdicts = new Map<string, boolean>();
     const decide = (id: string) => {
@@ -358,7 +347,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       if (!settings.has(workspaceId)) settings.set(workspaceId, featureSetting(db, workspaceId, "publicLinks"));
       const setting = settings.get(workspaceId);
       if (setting === false) return false;
-      if (!inScope(link, id, chain) && !(link.createdBy && atLeast(roleFromChain(db, link.createdBy, chain), "viewer"))) return false;
+      if (!inScope(link, id) && !(link.createdBy && atLeast(roleFromChain(db, link.createdBy, chain), "viewer"))) return false;
       if (setting !== undefined) managed();
       return true;
     };
@@ -369,18 +358,9 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     };
   };
 
-  // Button columns are published without what they do.
-  const publicProperties = <T extends { config: { button?: unknown } }>(properties: T[]): T[] =>
-    properties.map((p) => (p.config.button ? { ...p, config: { ...p.config, button: undefined } } : p));
-
-  const publicPage = async (link: typeof publicLinks.$inferSelect, p: typeof pages.$inferSelect, managed: () => void) => {
-    let row = null;
-    if (p.kind === "row" && p.parentId) {
-      const properties = listProperties(db, p.parentId);
-      const data = toRow(p, properties);
-      const { related, rollupTargets } = enrichRows(db, properties, [data], (id) => inScope(link, id), publicRow);
-      row = { properties: publicProperties(properties), values: data.values, related, rollupTargets };
-    }
+  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, managed: () => void) => {
+    // Properties the page doesn't show are not sent.
+    const row = p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null;
     const filePage = resolvePageType(p.kind, p.pageType) === "file";
     const original = filePage ? filePageOriginal(db, p.id) : undefined;
     // The frame only offers a PDF that the file route can serve: the stored bytes may be gone (a damaged or partial restore).
@@ -421,7 +401,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const root = getPageMeta(db, link.pageId)!;
     const subpages = link.includeSubpages
       ? treePages(listDescendants(db, root.id))
-          .filter((page) => spaceAllows(root, page))
+          .filter((page) => spaceAllows(db, root, page))
           .map(toSummary)
       : [];
     return { root: { ...toSummary(root), parentId: null }, pages: subpages };
@@ -454,12 +434,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     if (!inScope(link, req.params.id)) throw notFound();
     const meta = getPageMeta(db, req.params.id);
     if (!meta || meta.kind !== "database") throw notFound();
-    const data = loadDatabase(db, meta, "viewer", (id) => inScope(link, id), undefined, publicRow);
-    if (req.query.page && req.query.block && inScope(link, req.query.page)) {
-      const own = listViews(db, meta.id, { pageId: req.query.page, blockId: req.query.block });
-      if (own.length) data.views = own;
-    }
-    return { database: { ...data, properties: publicProperties(data.properties), people: {}, templates: [], defaultTemplateId: null } };
+    const owner = req.query.page && req.query.block ? { pageId: req.query.page, blockId: req.query.block } : null;
+    return { database: publication(link).database(meta, owner) };
   });
 
   app.get<{ Params: { token: string; id: string }; Querystring: { w?: string } }>("/:token/attachments/:id", async (req, reply) => {

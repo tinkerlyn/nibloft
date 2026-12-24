@@ -19,11 +19,11 @@ const instance: PolicyScope = { kind: "instance" };
 const WRITE_LEASE_MS = 60 * 60_000;
 const RECOUNT_MS = 24 * 60 * 60_000;
 // Surface content uses the same byte unit as the per-page bounds, excluding text and sticky notes.
-// Keep in step with the storage_counter_surface_item_* triggers in migration 0073.
+// Keep in step with the storage_counter_surface_item_* triggers in migration 0074.
 const drawingBytes = sql`length(CAST(i.payload AS BLOB)) + coalesce(length(i.data), 0) + 128`;
 const drawingItems = sql`i.payload IS NOT NULL AND i.type NOT IN ('text', 'sticky')`;
 
-/** Same rows as the backfill of storage_member_counters in migration 0085. */
+/** Same rows as the backfill of storage_member_counters in migration 0086. */
 const memberBytes = sql`
   SELECT o.workspace_id, e.account_id, c.bytes FROM (
     SELECT p.workspace_id, a.created_by AS account_id, a.created_at AS at, a.size AS bytes FROM attachments a JOIN pages p ON p.id = a.page_id
@@ -39,7 +39,7 @@ const memberBytes = sql`
 /**
  * Committed bytes per holder, read from the metadata the storage_counters triggers follow: workspaces hold files and
  * drawings, including trashed pages and retained drawings in deleted sheets; accounts hold plugin data, avatars and
- * icons; the instance holds the logo and icons whose creator was removed. Same rows as the backfill in migration 0073.
+ * icons; the instance holds the logo and icons whose creator was removed. Same rows as the backfill in migration 0074.
  */
 const committedBytes = sql`
   SELECT 'workspace' AS kind, w.id AS owner_id, a.size AS bytes
@@ -111,7 +111,7 @@ function scopedUsage(db: DbLike, scope: PolicyScope, now: number): Usage {
           OR (r.kind = 'mobile' AND EXISTS (SELECT 1 FROM mobile_asset_stages s WHERE s.id = r.id AND s.expires_at > ${now}))
         )
       ) + (
-        -- Stages created before migration 0070 already reserved their declared size.
+        -- Stages created before migration 0071 already reserved their declared size.
         SELECT coalesce(sum(s.size), 0) FROM mobile_asset_stages s
         LEFT JOIN pages p ON p.id = coalesce(json_extract(s.input, '$.target.pageId'), json_extract(s.input, '$.target.destination.databaseId'))
         WHERE s.expires_at > ${now} AND NOT EXISTS (SELECT 1 FROM storage_reservations r WHERE r.id = s.id)
@@ -277,7 +277,7 @@ export function refreshMobileStorageReservation(tx: DbLike, { id, workspaceId, a
   if (expiresAt <= Date.now() || (row && (row.kind !== "mobile" || row.bytes !== bytes || row.expiresAt !== expiresAt))) throw notFound();
 
   if (!row) {
-    // The explicit row replaces the implicit reservation held by a stage created before migration 0070.
+    // The explicit row replaces the implicit reservation held by a stage created before migration 0071.
     tx.insert(storageReservations).values({ id, workspaceId, accountId, bytes, kind: "mobile", expiresAt }).run();
   } else if (row.workspaceId !== workspaceId || row.accountId !== accountId) {
     tx.update(storageReservations).set({ workspaceId, accountId }).where(eq(storageReservations.id, id)).run();

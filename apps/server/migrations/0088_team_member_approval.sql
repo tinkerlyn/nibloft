@@ -43,7 +43,7 @@ BEGIN
   SELECT RAISE(ABORT, 'team member approval required');
 END;
 --> statement-breakpoint
--- As in migration 0086, but an account that comes back to a team that approves new members always waits there.
+-- As in migration 0087, but an account that comes back to a team that approves new members always waits there.
 DROP TRIGGER team_member_returned;
 --> statement-breakpoint
 CREATE TRIGGER team_member_returned AFTER UPDATE OF disabled, role ON users

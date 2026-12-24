@@ -370,6 +370,19 @@ through a group leaves it by leaving the group, so **Leave the space** asks an a
 With SCIM (see [SSO.md](SSO.md)), the company's directory can make and fill groups itself; they are marked *From the
 directory* in Administration.
 
+## Public links: databases
+
+A public link to a database, or to a page with databases, publishes **views**. Visitors get the rows and columns those
+views show, and nothing else: filtered rows and hidden columns never leave the server.
+
+- Under the link's address, **Databases** lists the views. Tick those to publish. Sharing a database starts with the view
+  you are looking at.
+- A row visitors get can be opened: its page, its subpages and its files are public too.
+- A column that groups a view, or places its rows on a calendar or timeline, counts as shown even if it is hidden.
+- A published view stays live: changing its filters or columns, or adding a column, changes what visitors see. It has a
+  **Public** badge next to the view tabs.
+- **Everything in the databases** publishes every row and column, including those the views hide.
+
 ## Public links: password and end date
 
 **Share** › **Public link** gives an address anyone can open without an account, read-only. Under the address, two

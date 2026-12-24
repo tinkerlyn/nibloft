@@ -2,9 +2,9 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { tIn, type ButtonConfigInput } from "@nibloft/shared";
+import { tIn, type ButtonConfigInput, type DatabaseData, type PublicLinkInfo } from "@nibloft/shared";
 import { writeContent, type ProseMirrorNode } from "../src/collab.js";
-import { attachments, databaseProperties, invitations, pagePermissions, pages, publicForms, publicLinks, teams, workspaceOwnership } from "../src/db/schema.js";
+import { attachments, databaseProperties, databaseViews, invitations, pagePermissions, pages, publicForms, publicLinks, teams, workspaceOwnership } from "../src/db/schema.js";
 import { fileStore } from "../src/files.js";
 import * as policy from "../src/policy.js";
 import { patchPolicy, readPolicy, workspaceScope, type PolicyScope } from "../src/policy.js";
@@ -284,6 +284,105 @@ describe("public links", () => {
     const listed = await anon.get(address);
     expect(listed.json().root.id).toBe(p.page);
     expect(listed.json().pages).toEqual([]);
+  });
+
+  describe("to a database, with the views they publish", () => {
+    /** A database whose first view leaves out a row and a column. The other view shows everything. */
+    async function tasks(space = borisSpace, parentId: string | null = null) {
+      const db = (await boris.post("/api/databases", { workspaceId: space, parentId, title: "Tâches" })).json().database as DatabaseData;
+      const shown = (await boris.post(`/api/databases/${db.id}/properties`, { name: "Montrée", type: "checkbox", config: {} })).json().property.id as string;
+      const add = async (title: string, value: boolean) =>
+        (await boris.post(`/api/databases/${db.id}/rows`, { values: { [db.properties[0]!.id]: title, [shown]: value } })).json().row.id as string;
+      const open = await add("Publique", true);
+      const hidden = await add("Interne", false);
+      const view = db.views[0]!.id;
+      const all = (await boris.post(`/api/databases/${db.id}/views`, { name: "Tout", type: "table" })).json().view.id as string;
+      const config = { columns: [{ propertyId: shown, hidden: true }], filters: [{ propertyId: shown, operator: "checked" as const }] };
+      app.db.update(databaseViews).set({ config }).where(eq(databaseViews.id, view)).run();
+      const files = [await attached(open, await boris.id()), await attached(hidden, await boris.id())] as const;
+      return { id: db.id, shown, open, hidden, view, all, files };
+    }
+    const chosen = async (page: string) => (await boris.get(`/api/pages/${page}/public-link`)).json().link as PublicLinkInfo;
+    const badges = async (id: string) => ((await boris.get(`/api/databases/${id}`)).json().database as DatabaseData).publicViews;
+
+    it("need both the owner's policy and a published view", async () => {
+      const d = await tasks();
+      const { token } = (await boris.put(`/api/pages/${d.id}/public-link`, {})).json().link as PublicLinkInfo;
+      const address = `/api/public/${token}`;
+      const inside = [address, `${address}/databases/${d.id}`, `${address}/pages/${d.open}`, `${address}/attachments/${d.files[0]}`];
+      const outside = [`${address}/pages/${d.hidden}`, `${address}/attachments/${d.files[1]}`, `${address}/pages/${d.hidden}/surface`];
+      const expectViews = async () => {
+        for (const url of inside) expect((await anon.get(url)).statusCode, url).toBe(200);
+        for (const url of outside) expect((await anon.get(url)).statusCode, url).toBe(404);
+        const { database } = (await anon.get(`${address}/databases/${d.id}`)).json() as { database: DatabaseData };
+        expect(database.rows.map((r) => r.id)).toEqual([d.open]);
+        expect(database.properties.map((p) => p.id)).not.toContain(d.shown);
+      };
+      await expectViews();
+      expect(await badges(d.id)).toEqual([d.view]);
+
+      // Links allowed by a policy publish no more than their views, and browsers no longer keep the answers.
+      setFeatures(borisSpace, { publicLinks: true });
+      await expectViews();
+      for (const url of inside) expect((await anon.get(url)).headers["cache-control"], url).toBe("private, no-store");
+
+      setFeatures(borisSpace, { publicLinks: false });
+      for (const url of [...inside, ...outside]) expect((await anon.get(url)).statusCode, url).toBe(404);
+      // Nobody sees the view now: people who edit it aren't told that they do.
+      expect(await badges(d.id)).toBeUndefined();
+
+      setFeatures(borisSpace, { publicLinks: null });
+      await expectViews();
+      expect(await badges(d.id)).toEqual([d.view]);
+    });
+
+    it("keep the views chosen while off, when the choice can be seen but not changed", async () => {
+      const d = await tasks();
+      expect((await boris.put(`/api/pages/${d.id}/public-link`, {})).statusCode).toBe(200);
+      const before = await chosen(d.id);
+      expect(before.databases[0]!.views.map((v) => [v.id, v.published])).toEqual([
+        [d.view, true],
+        [d.all, false],
+      ]);
+      setFeatures(borisSpace, { publicLinks: false });
+      for (const change of [{ wholeDatabases: true }, { views: { [d.id]: [d.all] } }, { views: { [d.id]: [] } }]) {
+        const res = await boris.put(`/api/pages/${d.id}/public-link`, change);
+        expect(res.statusCode).toBe(403);
+        expect(res.json().error).toBe("public_links_off");
+      }
+      expect(await chosen(d.id)).toEqual(before);
+      setFeatures(borisSpace, { publicLinks: null });
+      expect(await chosen(d.id)).toEqual(before);
+    });
+
+    it.each([false, true])("leave out a database of another space that has them off, in old data (whole databases: %s)", async (wholeDatabases) => {
+      const page = await boris.createPage(borisSpace, "Projet");
+      const theirs = await tasks(borisSpace, page);
+      const own = await tasks(borisSpace, page);
+      const relation = (await boris.post(`/api/databases/${own.id}/properties`, { name: "Lien", type: "relation", config: { databaseId: theirs.id } })).json().property.id as string;
+      expect((await boris.patch(`/api/databases/${own.id}/rows/${own.open}`, { values: { [relation]: [theirs.open] } })).statusCode).toBe(200);
+      const { token } = (await boris.put(`/api/pages/${page}/public-link`, { wholeDatabases })).json().link as PublicLinkInfo;
+      const address = `/api/public/${token}`;
+      const space = await teamSpace();
+      for (const id of [theirs.id, theirs.open, theirs.hidden]) app.db.update(pages).set({ workspaceId: space }).where(eq(pages.id, id)).run();
+      const below = [`${address}/databases/${theirs.id}`, `${address}/pages/${theirs.open}`, `${address}/attachments/${theirs.files[0]}`];
+      const related = async () => {
+        const res = await anon.get(`${address}/databases/${own.id}`);
+        expect(res.statusCode).toBe(200);
+        return Object.keys((res.json().database as DatabaseData).related);
+      };
+      for (const url of below) expect((await anon.get(url)).statusCode, url).toBe(200);
+      expect(await related()).toEqual([theirs.open]);
+      expect((await chosen(page)).databases.map((d) => d.id).sort()).toEqual([theirs.id, own.id].sort());
+
+      setFeatures(space, { publicLinks: false });
+      for (const url of below) expect((await anon.get(url)).statusCode, url).toBe(404);
+      expect(await related()).toEqual([]);
+      expect((await chosen(page)).databases.map((d) => d.id)).toEqual([own.id]);
+      expect(await badges(theirs.id)).toBeUndefined();
+      expect((await badges(own.id))?.length).toBeGreaterThan(0);
+      expect((await boris.put(`/api/pages/${page}/public-link`, { views: { [theirs.id]: [theirs.view] } })).statusCode).toBe(404);
+    });
   });
 
   describe("showing synced blocks of another space", () => {

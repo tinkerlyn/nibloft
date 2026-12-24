@@ -660,6 +660,10 @@ export const publicLinks = sqliteTable("public_links", {
     .references(() => pages.id, { onDelete: "cascade" }),
   token: text("token").notNull().unique(),
   includeSubpages: integer("include_subpages", { mode: "boolean" }).notNull().default(true),
+  /** Publishes every row and column of the databases reached, instead of what their published views show. */
+  wholeDatabases: integer("whole_databases", { mode: "boolean" }).notNull().default(false),
+  /** Views published, by database id. A database left out publishes all its own views. */
+  views: text("views", { mode: "json" }).$type<Record<string, string[]>>().notNull().default({}),
   // Optional protection: visitors type the password first (argon2 hash), and the link stops working after the date.
   passwordHash: text("password_hash"),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }),

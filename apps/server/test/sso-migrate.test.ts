@@ -30,7 +30,7 @@ beforeEach(() => {
       INSERT INTO users VALUES ('alice', 'old-alice', 0, 'member'), ('bob', 'old-bob', 0, 'admin'),
         ('disabled', 'old-disabled', 1, 'member'), ('local', NULL, 0, 'member');
     `);
-    db.exec(readFileSync(new URL("../migrations/0074_sso_identity_bindings.sql", import.meta.url), "utf8"));
+    db.exec(readFileSync(new URL("../migrations/0075_sso_identity_bindings.sql", import.meta.url), "utf8"));
   });
 });
 afterEach(() => removeTestTempDirSync(dir));

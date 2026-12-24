@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "eb9e2fa5-b586-4995-8774-1c792b9c1627",
-  "prevId": "de7db6d1-c60f-48cb-b68d-44cbf08e36b8",
+  "id": "de7db6d1-c60f-48cb-b68d-44cbf08e36b8",
+  "prevId": "33fde5b5-a798-4d59-ac9f-9dcc10666fdd",
   "tables": {
     "agent_activity": {
       "name": "agent_activity",
@@ -1315,13 +1315,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "bytes": {
-          "name": "bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         },
         "created_by": {
@@ -2669,13 +2662,6 @@
           "type": "text",
           "primaryKey": false,
           "notNull": true,
-          "autoincrement": false
-        },
-        "logo_bytes": {
-          "name": "logo_bytes",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
           "autoincrement": false
         },
         "updated_at": {
@@ -4939,6 +4925,22 @@
           "autoincrement": false,
           "default": true
         },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        },
         "password_hash": {
           "name": "password_hash",
           "type": "text",
@@ -7019,13 +7021,6 @@
         "avatar": {
           "name": "avatar",
           "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "avatar_bytes": {
-          "name": "avatar_bytes",
-          "type": "integer",
           "primaryKey": false,
           "notNull": false,
           "autoincrement": false

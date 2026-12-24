@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "d921ffa3-a59b-4bbe-972b-8c373ab626e2",
-  "prevId": "fb7ba512-3dd1-4776-a5cf-f3e064fde931",
+  "id": "fb7ba512-3dd1-4776-a5cf-f3e064fde931",
+  "prevId": "151ded9d-03e4-4022-9626-0040012efccb",
   "tables": {
     "agent_activity": {
       "name": "agent_activity",
@@ -4939,6 +4939,22 @@
           "autoincrement": false,
           "default": true
         },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        },
         "password_hash": {
           "name": "password_hash",
           "type": "text",
@@ -6754,73 +6770,6 @@
       "indexes": {},
       "foreignKeys": {},
       "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "team_access_revocations": {
-      "name": "team_access_revocations",
-      "columns": {
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "team_access_revocations_user_idx": {
-          "name": "team_access_revocations_user_idx",
-          "columns": [
-            "user_id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "team_access_revocations_team_id_teams_id_fk": {
-          "name": "team_access_revocations_team_id_teams_id_fk",
-          "tableFrom": "team_access_revocations",
-          "tableTo": "teams",
-          "columnsFrom": [
-            "team_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        },
-        "team_access_revocations_user_id_users_id_fk": {
-          "name": "team_access_revocations_user_id_users_id_fk",
-          "tableFrom": "team_access_revocations",
-          "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "team_access_revocations_team_id_user_id_pk": {
-          "columns": [
-            "team_id",
-            "user_id"
-          ],
-          "name": "team_access_revocations_team_id_user_id_pk"
-        }
-      },
       "uniqueConstraints": {},
       "checkConstraints": {}
     },

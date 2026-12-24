@@ -14,10 +14,13 @@ import {
   type PageRole,
   type PageShare,
   type PendingGuest,
+  type DatabaseData,
   type PublicLinkInfo,
   type PublicLinkProtectionInput,
 } from "@nibloft/shared";
+import { dbKey, rememberedView } from "../database/hooks";
 import { LinkProtection } from "./LinkProtection";
+import { PublishedViews } from "./PublishedViews";
 import { PersonChooser, pickedGroup } from "./PersonChooser";
 import { useWorkspacePolicy } from "../lib/client-policy";
 import { api } from "../lib/api";
@@ -112,8 +115,24 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
     onSuccess: invalidate,
   });
   const setLink = useMutation({
-    mutationFn: (includeSubpages: boolean) => api(`/pages/${page.id}/public-link`, { method: "PUT", body: { includeSubpages } }),
-    onSuccess: invalidate,
+    mutationFn: (includeSubpages: boolean) => api(`/pages/${page.id}/public-link`, { method: "PUT", body: { includeSubpages, ...(!linkData && viewOnScreen()) } }),
+    onSuccess: () => Promise.all([invalidate(), refreshBadges()]),
+  });
+  /** A database is first published as the view being looked at. */
+  const viewOnScreen = () => {
+    const views = qc.getQueryData<DatabaseData>(dbKey(page.id))?.views;
+    const shown = views?.find((v) => v.id === rememberedView(page.id)) ?? views?.[0];
+    return shown && { views: { [page.id]: [shown.id] } };
+  };
+  // The databases say which of their views are public.
+  const refreshBadges = () => qc.invalidateQueries({ queryKey: ["database"] });
+  const publish = useMutation({
+    mutationFn: (body: { wholeDatabases?: boolean; views?: Record<string, string[]> }) =>
+      api<{ link: PublicLinkInfo }>(`/pages/${page.id}/public-link`, { method: "PUT", body }),
+    onSuccess: (res) => {
+      qc.setQueryData(linkKey, res.link);
+      return refreshBadges();
+    },
   });
   const protect = async (input: PublicLinkProtectionInput) => {
     const res = await api<{ link: PublicLinkInfo }>(`/pages/${page.id}/public-link`, { method: "PUT", body: input });
@@ -123,7 +142,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
     mutationFn: (invitationId: string) => api(`/pages/${page.id}/guests/${invitationId}`, { method: "DELETE" }),
     onSuccess: invalidate,
   });
-  const removeLink = useMutation({ mutationFn: () => api(`/pages/${page.id}/public-link`, { method: "DELETE" }), onSuccess: invalidate });
+  const removeLink = useMutation({ mutationFn: () => api(`/pages/${page.id}/public-link`, { method: "DELETE" }), onSuccess: () => Promise.all([invalidate(), refreshBadges()]) });
 
   const sharedIds = new Set(shares?.filter((s) => !s.inheritedFrom).map((s) => s.userId));
   const candidates = mergeDirectoryEntries(grant.instance ? directory.data ?? [] : [], grant.directory?.members)
@@ -291,6 +310,8 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
               <input type="checkbox" checked={linkData.includeSubpages} onChange={(e) => setLink.mutate(e.target.checked)} />
               {t("share.includeSubpages")}
             </label>
+            {linkData.databases.length > 0 && <PublishedViews link={linkData} pending={publish.isPending} onChange={(change) => publish.mutate(change)} />}
+            <ErrorText error={publish.error} />
             <LinkProtection value={linkData} onChange={protect} />
             <p className="text-xs text-neutral-500">{t("share.publicHelp")}</p>
           </div>

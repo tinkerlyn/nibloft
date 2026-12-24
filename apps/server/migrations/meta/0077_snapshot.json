@@ -1,47 +1,9 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "00fd02d1-edd4-49fa-b501-9f609a82208c",
-  "prevId": "7f7b89b0-fb17-45cd-9b54-92ff42a2f3fe",
+  "id": "7f7b89b0-fb17-45cd-9b54-92ff42a2f3fe",
+  "prevId": "d921ffa3-a59b-4bbe-972b-8c373ab626e2",
   "tables": {
-    "account_mailboxes": {
-      "name": "account_mailboxes",
-      "columns": {
-        "user_id": {
-          "name": "user_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "email": {
-          "name": "email",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "account_mailboxes_user_id_users_id_fk": {
-          "name": "account_mailboxes_user_id_users_id_fk",
-          "tableFrom": "account_mailboxes",
-          "tableTo": "users",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
     "agent_activity": {
       "name": "agent_activity",
       "columns": {
@@ -4977,6 +4939,22 @@
           "autoincrement": false,
           "default": true
         },
+        "whole_databases": {
+          "name": "whole_databases",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": false
+        },
+        "views": {
+          "name": "views",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "autoincrement": false,
+          "default": "'{}'"
+        },
         "password_hash": {
           "name": "password_hash",
           "type": "text",
@@ -7133,14 +7111,6 @@
           "autoincrement": false,
           "default": "'pending'"
         },
-        "revision": {
-          "name": "revision",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": 0
-        },
         "created_at": {
           "name": "created_at",
           "type": "integer",
@@ -7148,14 +7118,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "(unixepoch('subsec') * 1000)"
-        },
-        "expires_at": {
-          "name": "expires_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(unixepoch('subsec') * 1000 + 604800000)"
         }
       },
       "indexes": {
@@ -7165,15 +7127,6 @@
             "team_id"
           ],
           "isUnique": false
-        },
-        "team_invitation_pending_address_idx": {
-          "name": "team_invitation_pending_address_idx",
-          "columns": [
-            "lower(\"email\")",
-            "team_id"
-          ],
-          "isUnique": true,
-          "where": "\"team_invitations\".\"status\" = 'pending'"
         }
       },
       "foreignKeys": {
@@ -7200,7 +7153,7 @@
         },
         "team_invitations_status": {
           "name": "team_invitations_status",
-          "value": "\"team_invitations\".\"status\" IN ('pending', 'accepted', 'revoked', 'expired')"
+          "value": "\"team_invitations\".\"status\" IN ('pending', 'accepted', 'revoked')"
         }
       }
     },
@@ -7290,124 +7243,6 @@
           "value": "\"team_members\".\"role\" IN ('owner', 'admin', 'member')"
         }
       }
-    },
-    "team_membership_episodes": {
-      "name": "team_membership_episodes",
-      "columns": {
-        "id": {
-          "name": "id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(lower(hex(randomblob(16))))"
-        },
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "account_id": {
-          "name": "account_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "joined_at": {
-          "name": "joined_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "removed_at": {
-          "name": "removed_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        }
-      },
-      "indexes": {
-        "team_membership_episode_open_idx": {
-          "name": "team_membership_episode_open_idx",
-          "columns": [
-            "team_id",
-            "account_id"
-          ],
-          "isUnique": true,
-          "where": "\"team_membership_episodes\".\"removed_at\" IS NULL"
-        },
-        "team_membership_episode_removals_idx": {
-          "name": "team_membership_episode_removals_idx",
-          "columns": [
-            "team_id",
-            "removed_at",
-            "id"
-          ],
-          "isUnique": false
-        }
-      },
-      "foreignKeys": {
-        "team_membership_episodes_team_id_teams_id_fk": {
-          "name": "team_membership_episodes_team_id_teams_id_fk",
-          "tableFrom": "team_membership_episodes",
-          "tableTo": "teams",
-          "columnsFrom": [
-            "team_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
-    },
-    "team_revisions": {
-      "name": "team_revisions",
-      "columns": {
-        "team_id": {
-          "name": "team_id",
-          "type": "text",
-          "primaryKey": true,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "revision": {
-          "name": "revision",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false,
-          "default": "(lower(hex(randomblob(16))))"
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "team_revisions_team_id_teams_id_fk": {
-          "name": "team_revisions_team_id_teams_id_fk",
-          "tableFrom": "team_revisions",
-          "tableTo": "teams",
-          "columnsFrom": [
-            "team_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {},
-      "uniqueConstraints": {},
-      "checkConstraints": {}
     },
     "teams": {
       "name": "teams",
@@ -8807,14 +8642,6 @@
     "columns": {}
   },
   "internal": {
-    "indexes": {
-      "team_invitation_pending_address_idx": {
-        "columns": {
-          "lower(\"email\")": {
-            "isExpression": true
-          }
-        }
-      }
-    }
+    "indexes": {}
   }
 }

@@ -18,7 +18,7 @@ ALTER TABLE `team_members` ADD `waiting_id` text;--> statement-breakpoint
 ALTER TABLE `team_members` ADD `waiting_since` integer;
 --> statement-breakpoint
 -- A member who waits for a place keeps the membership row, but nothing in the team's workspaces opens to them: neither
--- direct grants nor groups, also in workspaces from before team grants. Otherwise the views are those of migration 0079.
+-- direct grants nor groups, also in workspaces from before team grants. Otherwise the views are those of migration 0080.
 -- The device catalog reads them many times in one statement, and SQLite stops at 1000 tables: keep them small.
 DROP VIEW `effective_workspace_members`;
 --> statement-breakpoint
