@@ -11,6 +11,8 @@ import {
   type DatabaseProperty,
   type PropertyConfig,
   type PropertyType,
+  type ViewConfig,
+  type ViewFilter,
   type ViewOwner,
   type createPropertyInput,
   type createViewInput,
@@ -134,6 +136,21 @@ export function writePropertyDefinition(db: DbLike, id: string, changes: Partial
   db.update(databaseProperties).set(changes).where(eq(databaseProperties.id, id)).run();
 }
 
+/**
+ * Filters name options by id. When the column's cells become the options' names, so do the values of its filters, in
+ * every view: "is not Draft" would otherwise be true of the rows it leaves out.
+ */
+function nameFilteredOptions(db: DbLike, databaseId: string, prop: DatabaseProperty) {
+  const names = new Map(prop.config.options?.map((o) => [o.id, o.name]));
+  const named = (f: ViewFilter): ViewFilter => ({ ...f, ...(f.propertyId === prop.id && { value: names.get(String(f.value)) ?? f.value }) });
+  for (const { id, config } of db.select({ id: databaseViews.id, config: databaseViews.config }).from(databaseViews).where(eq(databaseViews.databaseId, databaseId)).all()) {
+    const { filters, simpleFilters } = config as ViewConfig;
+    if (![...(filters ?? []), ...(simpleFilters ?? [])].some((f) => f.propertyId === prop.id && names.has(String(f.value)))) continue;
+    const next = { ...config, ...(filters && { filters: filters.map(named) }), ...(simpleFilters && { simpleFilters: simpleFilters.map(named) }) };
+    db.update(databaseViews).set({ config: next }).where(eq(databaseViews.id, id)).run();
+  }
+}
+
 export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: string, propertyId: string, input: z.infer<typeof updatePropertyInput>) {
   requireDatabase(db, userId, databaseId, "editor", { structure: true });
   const properties = listProperties(db, databaseId);
@@ -199,6 +216,7 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
       });
       set.type = target;
       set.config = config;
+      if (hasOptions(prop.type) && !hasOptions(target)) nameFilteredOptions(tx, databaseId, prop);
     } else if (input.config) {
       set.config = input.config.options ? { ...input.config, options: normalizeOptions(prop.type, input.config.options) } : input.config;
       // Removing select options clears the cells that used them.

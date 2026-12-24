@@ -10,8 +10,7 @@ import type { ProseMirrorNode } from "../collab.js";
 import { HttpError, notFound, parseBody } from "../http.js";
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
-import { getChain, getPageRole, isTrashed } from "../permissions.js";
-import { inlineSyncedBlocks } from "../synced-blocks.js";
+import { getChain, isTrashed } from "../permissions.js";
 import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
 import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimit } from "../surface-reads.js";
@@ -20,7 +19,6 @@ import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js"
 import { listProperties } from "../databases.js";
 import { publicationOf, type PublicLink } from "../public-views.js";
 import {
-  atLeast,
   calendarDateProp,
   calendarSources,
   linkCards,
@@ -317,12 +315,6 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return walk(root);
   };
 
-  /**
-   * Synced blocks are published with the page that shows them when their content is part of what the link publishes,
-   * or when whoever made the link can read it: someone who can edit the page can't publish content they can't see.
-   */
-  const syncedPublished = (link: PublicLink, id: string) => inScope(link, id) || (!!link.createdBy && atLeast(getPageRole(db, link.createdBy, id), "viewer"));
-
   const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect) => {
     // Properties the page doesn't show are not sent.
     const row = p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null;
@@ -345,22 +337,19 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           url: `/api/public/${link.token}/pages/${p.id}/file`,
         }
       : undefined;
+    // Of a row, its place among the others and when it changed are not published: the latter is a column's business.
+    const quiet = p.kind === "row" && !link.wholeDatabases;
     return {
       ...toSummary(p),
-      updatedAt: p.updatedAt.toISOString(),
+      ...(quiet && { position: 0 }),
+      updatedAt: quiet ? "" : p.updatedAt.toISOString(),
       description: p.description,
       fullWidth: p.fullWidth,
       propertiesView: p.propertiesView,
       cover: publicCover(link, p.cover, filePage),
       coverPosition: p.coverPosition,
       coverCredit: p.coverCredit ?? null,
-      content:
-        !isTypedPage(p) && p.contentJson
-          ? sanitize(
-              link,
-              inlineSyncedBlocks(db, p.contentJson as ProseMirrorNode, (id) => syncedPublished(link, id)),
-            )
-          : null,
+      content: !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null,
       row,
       ...(body && { body }),
     };
@@ -370,7 +359,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const link = resolve(req, reply);
     const root = getPageMeta(db, link.pageId)!;
     const subpages = link.includeSubpages ? treePages(listDescendants(db, root.id)).map(toSummary) : [];
-    return { root: { ...toSummary(root), parentId: null }, pages: subpages };
+    return { root: { ...toSummary(root), parentId: null, position: 0 }, pages: subpages };
   });
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId", async (req, reply) => {

@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { createHash, randomUUID } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import type { DatabaseData, DatabaseProperty, PublicLinkInfo, ViewConfig } from "@nibloft/shared";
-import { Client, makeApp, setupAdmin } from "./helpers.js";
+import { createFilePage } from "../src/file-pages.js";
+import { fileStore } from "../src/files.js";
+import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { attachments, databaseViews, pages, publicLinks, users } from "../src/db/schema.js";
 
 let app: FastifyInstance;
@@ -15,6 +18,10 @@ beforeEach(async () => {
   boris = await setupAdmin(app);
   anon = new Client(app);
   ws = await boris.personalWorkspace();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
 });
 
 type Row = { id: string };
@@ -52,6 +59,28 @@ const read = async (token: string, db: string, query = "") => {
   return { database: res.json().database as DatabaseData, body: res.body };
 };
 const status = async (path: string) => (await anon.get(path)).statusCode;
+const titles = async (token: string, db: string) => (await read(token, db)).database.rows.map((r) => r.title);
+/** What visitors get of a row, as text: in its database, and on its page. */
+const answers = async (token: string, db: string, row: Row) => {
+  const page = await anon.get(`/api/public/${token}/pages/${row.id}`);
+  expect(page.statusCode, page.body).toBe(200);
+  return [(await read(token, db)).body, page.body];
+};
+const hidden = (...ids: string[]): ViewConfig => ({ columns: ids.map((propertyId) => ({ propertyId, hidden: true })) });
+const setContent = (page: string, content: object[]) =>
+  app.db
+    .update(pages)
+    .set({ contentJson: { type: "doc", content } })
+    .where(eq(pages.id, page))
+    .run();
+const storeImage = async (pageId: string) => {
+  const id = randomUUID();
+  const bytes = Buffer.from("R0lGODlhAQABAAAAACwAAAAAAQABAAA=", "base64");
+  await fileStore(app.config.dataDir).putBuffer(id, bytes, "image/gif");
+  app.db.insert(attachments).values({ id, pageId, filename: "a.gif", mimeType: "image/gif", size: bytes.length }).run();
+  return id;
+};
+const databaseBlock = (pageId: string, linkId: string) => ({ type: "databaseBlock", attrs: { pageId, linked: true, linkId } });
 
 /** Tasks with a public flag and a budget: the first view hides both, and shows only the public ones. */
 async function roadmap(parentId: string | null = null) {
@@ -283,12 +312,6 @@ describe("relations, rollups and formulas", () => {
 
 describe("a public link to a page with databases", () => {
   const block = (attrs: object) => ({ type: "databaseBlock", attrs });
-  const setContent = (page: string, content: object[]) =>
-    app.db
-      .update(pages)
-      .set({ contentJson: { type: "doc", content } })
-      .where(eq(pages.id, page))
-      .run();
 
   it("publishes the views of its databases, linked views included, and lets each be left out", async () => {
     const page = await boris.createPage(ws, "Site");
@@ -297,7 +320,7 @@ describe("a public link to a page with databases", () => {
     const linked = await boris.get(`/api/databases/${r.db.id}?page=${page}&block=b1`);
     expect(linked.statusCode).toBe(200);
     const linkedView = linked.json().database.views[0].id;
-    setContent(page, [block({ id: "b1", pageId: r.db.id, linked: true })]);
+    setContent(page, [block({ linkId: "b1", pageId: r.db.id, linked: true })]);
     const link = await publish(page);
     expect(link.databases[0]!.views.map((v) => v.published)).toEqual([true, true]);
     await publish(page, { views: { [r.db.id]: [r.view] } });
@@ -351,6 +374,510 @@ describe("a public link to a page with databases", () => {
     expect((await get()).row).toBeNull();
     expect(await status(`/api/public/${token}/databases/${r.db.id}`)).toBe(404);
   });
+});
+
+describe("what is left out tells nothing of itself", () => {
+  const option = (id: string, name: string) => ({ id, name, color: "blue" });
+
+  it("options are named only when a published row has them, or a board shows a column for each", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const db = await createDb("Tasks", page);
+    const stage = await addProp(db.id, "Stage", "select", { options: [option("a", "Open"), option("b", "Secret stage")] });
+    const labels = await addProp(db.id, "Labels", "multi_select", { options: [option("c", "Seen"), option("d", "Secret label")] });
+    const row = await addRow(db, "One", { [stage.id]: "a", [labels.id]: ["c"] });
+    await addRow(db, "Two", { [stage.id]: "b", [labels.id]: ["d"] });
+    const filters: ViewConfig["filters"] = [{ propertyId: stage.id, operator: "is", value: "a" }];
+    setView(db.views[0]!.id, { filters });
+    // A rollup sends the options of the column it lists.
+    const projects = await createDb("Projects", page);
+    const rel = await addProp(projects.id, "Tasks", "relation", { databaseId: db.id });
+    await addProp(projects.id, "Stages", "rollup", { relationPropertyId: rel.id, targetPropertyId: stage.id, rollupFunction: "show_original" });
+    const project = await addRow(projects, "P1", { [rel.id]: [row.id] });
+
+    const { token } = await publish(page);
+    for (const body of [...(await answers(token, db.id, row)), ...(await answers(token, projects.id, project))]) {
+      expect(body).toContain("Open");
+      expect(body).not.toMatch(/Secret (stage|label)/);
+    }
+    const board = await addView(db.id, "Board", "board", { groupBy: stage.id, filters });
+    await publish(page, { views: { [db.id]: [board] } });
+    const { body } = await read(token, db.id);
+    expect(body).toContain("Secret stage");
+    expect(body).not.toContain("Secret label");
+  });
+
+  it("a view's groups are not named after the values of rows left out", async () => {
+    const db = await createDb("Orders");
+    const client = await addProp(db.id, "Client", "text");
+    await addRow(db, "One", { [client.id]: "Acme" });
+    await addRow(db, "Two", { [client.id]: "Secret client" });
+    const groups = ["Secret client", "Acme"];
+    const config: ViewConfig = {
+      filters: [{ propertyId: db.properties[0]!.id, operator: "is", value: "One" }],
+      groupOrder: groups,
+      collapsedGroups: groups,
+      subGroupOrder: groups,
+      collapsedSubGroups: groups,
+    };
+    const { token } = await publish(db.id);
+    setView(db.views[0]!.id, { ...config, groupBy: client.id });
+    const grouped = await read(token, db.id);
+    expect(grouped.body).not.toContain("Secret client");
+    expect(grouped.database.views[0]!.config).toMatchObject({ groupOrder: ["Acme"], collapsedGroups: ["Acme"], subGroupOrder: [] });
+    // The groups of a column stay in the settings of a view that isn't grouped any more.
+    setView(db.views[0]!.id, { ...config, groupBy: null });
+    expect((await read(token, db.id)).body).not.toContain("Secret client");
+  });
+
+  it("a formula's error doesn't name the columns it reads", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const db = await createDb("Quotes", page);
+    const cost = await addProp(db.id, "Secret cost", "number");
+    const broken = await addProp(db.id, "Broken", "formula", { expression: 'prop("Secret cost") + 1' });
+    const row = await addRow(db, "One");
+    await boris.delete(`/api/databases/${db.id}/properties/${cost.id}`);
+    const projects = await createDb("Projects", page);
+    const rel = await addProp(projects.id, "Quotes", "relation", { databaseId: db.id });
+    await addProp(projects.id, "All", "rollup", { relationPropertyId: rel.id, targetPropertyId: broken.id, rollupFunction: "show_original" });
+    const project = await addRow(projects, "P1", { [rel.id]: [row.id] });
+    expect((await boris.get(`/api/databases/${projects.id}`)).body).toContain("Secret cost");
+    const { token } = await publish(page);
+    for (const body of [...(await answers(token, db.id, row)), ...(await answers(token, projects.id, project))]) {
+      expect(body).toContain('"kind":"error"');
+      expect(body).not.toContain("Secret cost");
+    }
+  });
+
+  it("a row's page doesn't tell its place, its dates or its author, nor a database the place of its columns and views", async () => {
+    const db = await createDb("Log");
+    const columns = [await addProp(db.id, "By", "created_by"), await addProp(db.id, "Made", "created_time"), await addProp(db.id, "Who", "person")];
+    const note = await addProp(db.id, "Note", "text");
+    await addRow(db, "Before");
+    const row = await addRow(db, "Shown", { [columns[2]!.id]: [await boris.id()] });
+    const view = await addView(db.id, "Second", "table", {
+      ...hidden(...columns.map((p) => p.id)),
+      filters: [{ propertyId: db.properties[0]!.id, operator: "is", value: "Shown" }],
+    });
+    const { token } = await publish(db.id, { views: { [db.id]: [view] } });
+    const stored = app.db.select().from(pages).where(eq(pages.id, row.id)).get()!;
+    expect(stored.position).toBeGreaterThan(0);
+    for (const body of await answers(token, db.id, row)) {
+      for (const fact of [stored.createdAt.toISOString(), stored.updatedAt.toISOString(), await boris.id(), app.db.select().from(users).get()!.name])
+        expect(body).not.toContain(fact);
+    }
+    expect((await anon.get(`/api/public/${token}/pages/${row.id}`)).json().page.position).toBe(0);
+    const { database } = await read(token, db.id);
+    expect(database.properties.map((p) => p.position)).toEqual([0, 1, 2]);
+    expect(database.properties.at(-1)!.id).toBe(note.id);
+    expect(database.views.map((v) => v.position)).toEqual([0]);
+    // Its own link says no more of the others.
+    const own = await publish(row.id);
+    expect((await anon.get(`/api/public/${own.token}`)).json().root.position).toBe(0);
+    // Whole databases publish the columns of people and dates; never people's names.
+    await publish(db.id, { wholeDatabases: true });
+    for (const body of await answers(token, db.id, row)) expect(body).not.toContain(app.db.select().from(users).get()!.name);
+  });
+
+  it("a file only in a column left out isn't served, nor one of a row whose own link hides its properties", async () => {
+    const db = await createDb("Contracts");
+    const files = await addProp(db.id, "Files", "file");
+    await addProp(db.id, "Secret note", "text");
+    const row = await addRow(db, "Client");
+    const file = await storeImage(row.id);
+    app.db
+      .update(pages)
+      .set({ props: { [files.id]: [{ id: file, name: "a.gif" }] } })
+      .where(eq(pages.id, row.id))
+      .run();
+    const served = async (token: string) => [
+      await status(`/api/public/${token}/attachments/${file}`),
+      await status(`/api/public/${token}/attachments/${file}?w=480`),
+    ];
+    const shared = await publish(db.id);
+    expect(await served(shared.token)).toEqual([200, 200]);
+    setView(db.views[0]!.id, hidden(files.id));
+    expect(await served(shared.token)).toEqual([404, 404]);
+
+    const { token } = await publish(row.id);
+    const page = async () => (await anon.get(`/api/public/${token}/pages/${row.id}`)).body;
+    expect(await page()).toContain("Secret note");
+    // Only properties with a value: the names of the others stay out.
+    await boris.patch(`/api/pages/${row.id}`, { propertiesView: "filled" });
+    expect(await page()).toContain(file);
+    expect(await page()).not.toContain("Secret note");
+    expect(await served(token)).toEqual([200, 200]);
+    await boris.patch(`/api/pages/${row.id}`, { propertiesView: "hidden" });
+    expect(await page()).not.toContain(file);
+    expect(await served(token)).toEqual([404, 404]);
+  });
+});
+
+describe("filters that stop working", () => {
+  it("let no row through once their column is gone or has another type", async () => {
+    for (const change of ["delete", "retype"]) {
+      for (const where of ["filters", "simpleFilters"] as const) {
+        const r = await roadmap();
+        setView(r.view, { [where]: [{ propertyId: r.open.id, operator: "checked" }] });
+        const { token } = await publish(r.db.id);
+        expect(await titles(token, r.db.id)).toEqual(["Dark mode"]);
+        const column = `/api/databases/${r.db.id}/properties/${r.open.id}`;
+        expect((await (change === "delete" ? boris.delete(column) : boris.patch(column, { type: "number" }))).statusCode).toBe(200);
+        expect(await titles(token, r.db.id), `${change}, ${where}`).toEqual([]);
+        expect(await status(`/api/public/${token}/pages/${r.hidden.id}`)).toBe(404);
+      }
+    }
+  });
+
+  it("let no row through once the option they leave out is deleted", async () => {
+    const db = await createDb("Posts");
+    const options = [
+      { id: "draft", name: "Draft", color: "red" },
+      { id: "ready", name: "Ready", color: "green" },
+    ];
+    const stage = await addProp(db.id, "Stage", "select", { options });
+    await addRow(db, "Not yet", { [stage.id]: "draft" });
+    await addRow(db, "Out", { [stage.id]: "ready" });
+    setView(db.views[0]!.id, { filters: [{ propertyId: stage.id, operator: "is_not", value: "draft" }] });
+    const { token } = await publish(db.id);
+    expect(await titles(token, db.id)).toEqual(["Out"]);
+    const saved = await boris.patch(`/api/databases/${db.id}/properties/${stage.id}`, { config: { options: options.slice(1) } });
+    expect(saved.statusCode, saved.body).toBe(200);
+    expect(await titles(token, db.id)).toEqual([]);
+  });
+
+  it("keep leaving out the same rows when a select column becomes text", async () => {
+    const options = [
+      { id: "draft-id", name: "Draft", color: "red" },
+      { id: "ready-id", name: "Ready", color: "green" },
+    ];
+    for (const [type, operator, where] of [
+      ["select", "is_not", "filters"],
+      ["multi_select", "not_contains", "simpleFilters"],
+    ] as const) {
+      const db = await createDb("Posts");
+      const stage = await addProp(db.id, "Stage", type, { options });
+      const cell = (id: string) => (type === "select" ? id : [id]);
+      await addRow(db, "Not yet", { [stage.id]: cell("draft-id") });
+      await addRow(db, "Out", { [stage.id]: cell("ready-id") });
+      setView(db.views[0]!.id, { [where]: [{ propertyId: stage.id, operator, value: "draft-id" }] });
+      const { token } = await publish(db.id);
+      expect(await titles(token, db.id)).toEqual(["Out"]);
+      const saved = await boris.patch(`/api/databases/${db.id}/properties/${stage.id}`, { type: "text" });
+      expect(saved.statusCode, saved.body).toBe(200);
+      expect.soft(await titles(token, db.id), type).toEqual(["Out"]);
+    }
+  });
+
+  it("let no row through once the people they leave out became text", async () => {
+    const db = await createDb("Tasks");
+    const who = await addProp(db.id, "Who", "person");
+    await addRow(db, "Mine", { [who.id]: [await boris.id()] });
+    await addRow(db, "Nobody's");
+    const { token } = await publish(db.id);
+    const views: ViewConfig[] = ["me", await boris.id()].map((value) => ({ filters: [{ propertyId: who.id, operator: "not_contains", value }] }));
+    for (const view of views) {
+      setView(db.views[0]!.id, view);
+      expect(await titles(token, db.id)).toEqual(["Nobody's"]);
+    }
+    expect((await boris.patch(`/api/databases/${db.id}/properties/${who.id}`, { type: "text" })).statusCode).toBe(200);
+    for (const view of views) {
+      setView(db.views[0]!.id, view);
+      expect.soft(await titles(token, db.id)).toEqual([]);
+    }
+  });
+
+  it("leave the others of an 'or' filter their rows, and a filter without a value is still no filter", async () => {
+    const r = await roadmap();
+    const title = r.db.properties[0]!.id;
+    const gone = { propertyId: r.open.id, operator: "checked" as const };
+    setView(r.view, { filterMode: "or", filters: [gone, { propertyId: title, operator: "is", value: "Dark mode" }] });
+    const { token } = await publish(r.db.id);
+    await boris.delete(`/api/databases/${r.db.id}/properties/${r.open.id}`);
+    expect(await titles(token, r.db.id)).toEqual(["Dark mode"]);
+    setView(r.view, { filterMode: "or", filters: [gone, { propertyId: title, operator: "is", value: "" }] });
+    expect(await titles(token, r.db.id)).toEqual([]);
+    setView(r.view, { filters: [{ propertyId: title, operator: "is", value: "" }] });
+    expect(await titles(token, r.db.id)).toHaveLength(2);
+  });
+
+  it("let no row through while the formula they read only gives errors", async () => {
+    const r = await roadmap();
+    const budget = await addProp(r.db.id, "Total", "formula", { expression: 'prop("SecretBudget") * 1' });
+    setView(r.view, { filters: [{ propertyId: budget.id, operator: "lt", value: 5000 }] });
+    const { token } = await publish(r.db.id);
+    expect(await titles(token, r.db.id)).toEqual(["Dark mode"]);
+    await boris.delete(`/api/databases/${r.db.id}/properties/${r.budget.id}`);
+    expect(await titles(token, r.db.id)).toEqual([]);
+  });
+});
+
+describe("linked views", () => {
+  it("publish nothing while no block of the page shows them: asking for any block makes one", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const internal = r.view;
+    setView(internal, {});
+    const chosen = await addView(r.db.id, "Chosen", "table", r.config);
+    const { token } = await publish(page, { views: { [r.db.id]: [chosen] } });
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    expect((await boris.put(`/api/pages/${page}/shares`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(200);
+    // Someone who may only read asks for a block that isn't there: it gets a copy of the first, unpublished view.
+    const made = await alice.get(`/api/databases/${r.db.id}?page=${page}&block=made-up`);
+    expect(made.json().database.views).toHaveLength(1);
+    const { database } = await read(token, r.db.id, `?page=${page}&block=made-up`);
+    expect(database.views.map((v) => v.id)).toEqual([chosen]);
+    expect(database.rows.map((x) => x.title)).toEqual(["Dark mode"]);
+    expect(await status(`/api/public/${token}/pages/${r.hidden.id}`)).toBe(404);
+    // In the page, the block's views are published with it; taken out, they are not, whoever still knows its id.
+    setContent(page, [databaseBlock(r.db.id, "made-up")]);
+    app.db.update(databaseViews).set({ name: "Secret name" }).where(eq(databaseViews.ownerBlockId, "made-up")).run();
+    expect((await read(token, r.db.id, `?page=${page}&block=made-up`)).body).toContain("Buy a rival");
+    setContent(page, []);
+    expect((await read(token, r.db.id, `?page=${page}&block=made-up`)).body).not.toMatch(/Secret|Buy a rival/);
+  });
+
+  it("on a row's page don't name columns that no published view shows", async () => {
+    const r = await roadmap();
+    const { token } = await publish(r.db.id);
+    setContent(r.pub.id, [databaseBlock(r.db.id, "b1")]);
+    await boris.get(`/api/databases/${r.db.id}?page=${r.pub.id}&block=b1`);
+    app.db
+      .update(databaseViews)
+      .set({ config: { groupBy: r.budget.id, calculations: { [r.budget.id]: "sum" } } })
+      .where(eq(databaseViews.ownerBlockId, "b1"))
+      .run();
+    const placed = await read(token, r.db.id, `?page=${r.pub.id}&block=b1`);
+    expect(placed.database.rows.map((x) => x.title)).toEqual(["Dark mode"]);
+    for (const secret of ["SecretBudget", r.budget.id, r.open.id]) expect(placed.body).not.toContain(secret);
+  });
+});
+
+describe("linked views in the content visitors get", () => {
+  type Node = { type: string; attrs?: Record<string, unknown>; content?: Node[] };
+  const nested = (type: string, inner: string, ...content: object[]) => ({ type, content: [{ type: inner, content }] });
+  const synced = (sourceId: string) => ({ type: "syncedBlock", attrs: { sourceId } });
+  const createSynced = async (host: string, content: object[], by = boris): Promise<string> => {
+    const res = await by.post(`/api/pages/${host}/synced-blocks`, { content });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().id;
+  };
+  /** The block's first view, as made on first sight, with settings of its own. */
+  const place = async (db: string, page: string, block: string, name: string, config: ViewConfig, type: "table" | "board" = "table") => {
+    const { database } = (await boris.get(`/api/databases/${db}?page=${page}&block=${block}`)).json();
+    setView(database.views[0].id, config);
+    app.db.update(databaseViews).set({ name, type }).where(eq(databaseViews.id, database.views[0].id)).run();
+  };
+  /** What each database block of a page shows visitors, asked for as the web app does. */
+  const shown = async (token: string, page: string) => {
+    const res = await anon.get(`/api/public/${token}/pages/${page}`);
+    expect(res.statusCode, res.body).toBe(200);
+    const find = (n: Node): Node[] => (n.type === "databaseBlock" ? [n] : (n.content ?? []).flatMap(find));
+    const blocks = find(res.json().page.content);
+    const databases = await Promise.all(
+      blocks.map(async ({ attrs }) => {
+        const query = attrs!.linked ? `?page=${page}&block=${attrs!.linkId}` : "";
+        const answer = await anon.get(`/api/public/${token}/databases/${attrs!.pageId}${query}`);
+        expect(answer.statusCode, answer.body).toBe(200);
+        return answer.json().database as DatabaseData;
+      }),
+    );
+    return {
+      body: res.body,
+      blocks,
+      databases,
+      views: databases.map((d) => d.views.map((v) => v.name)),
+      rows: databases.map((d) => d.rows.map((r) => r.title)),
+    };
+  };
+
+  it("are each block's own, on a page and in its columns, toggles and synced blocks", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const inner = await createSynced(page, [databaseBlock(r.db.id, "b1")]);
+    const outer = await createSynced(page, [nested("columns", "column", databaseBlock(r.db.id, "b1"), synced(inner))]);
+    setContent(page, [
+      databaseBlock(r.db.id, "b1"),
+      nested("columns", "column", databaseBlock(r.db.id, "b2")),
+      nested("details", "detailsContent", synced(outer)),
+      { type: "databaseBlock", attrs: { pageId: r.db.id } },
+      databaseBlock(r.db.id, "without-views"),
+    ]);
+    // Copies of a block keep its id: the same one in the page and in both synced blocks.
+    await place(r.db.id, page, "b1", "In the page", { sorts: [{ propertyId: r.budget.id, direction: "desc" }] });
+    await place(r.db.id, page, "b2", "In a column", { filters: [{ propertyId: r.open.id, operator: "unchecked" }] });
+    await place(r.db.id, outer, "b1", "In a synced block", { groupBy: r.stage.id }, "board");
+    await place(r.db.id, inner, "b1", "Deeper", { ...hidden(r.stage.id), filters: [{ propertyId: r.open.id, operator: "checked" }] });
+    const { token } = await publish(page, { password: "sesame-1234" });
+    expect(await status(`/api/public/${token}/databases/${r.db.id}?page=${page}&block=b1`)).toBe(401);
+    const unlocked = await anon.post(`/api/public/${token}/unlock`, { password: "sesame-1234" });
+    expect(unlocked.statusCode).toBe(200);
+    anon.cookie = unlocked.cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+    const { views, rows, databases, body } = await shown(token, page);
+    const own = r.db.views[0]!.name;
+    expect(views).toEqual([["In the page"], ["In a column"], ["In a synced block"], ["Deeper"], [own], [own]]);
+    expect(rows).toEqual([["Dark mode", "Buy a rival"], ["Buy a rival"], ["Dark mode", "Buy a rival"], ["Dark mode"], ["Dark mode"], ["Dark mode"]]);
+    expect(databases[0]!.views[0]!.rowIds).toEqual([r.hidden.id, r.pub.id]);
+    expect(databases[2]!.views[0]).toMatchObject({ type: "board", config: { groupBy: r.stage.id } });
+    expect(databases[3]!.properties.map((p) => p.name)).toContain("SecretBudget");
+    expect(databases[3]!.properties.map((p) => p.name)).not.toContain("Stage");
+    for (const id of [inner, outer]) expect(body).not.toContain(id);
+  });
+
+  it("show published rows and columns only, on a row's page and in a synced block from elsewhere", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const notes = await boris.createPage(ws, "Private notes");
+    const source = await createSynced(notes, [databaseBlock(r.db.id, "b1")]);
+    const inRow = await createSynced(r.pub.id, [databaseBlock(r.db.id, "b1")]);
+    for (const host of [source, inRow]) await place(r.db.id, host, "b1", "Everything", { groupBy: r.budget.id });
+    setContent(page, [synced(source)]);
+    setContent(r.pub.id, [synced(source), synced(inRow)]);
+    const { token } = await publish(page);
+    for (const id of [page, r.pub.id]) {
+      const { views, rows, databases } = await shown(token, id);
+      for (const names of views) expect(names).toEqual(["Everything"]);
+      for (const names of rows) expect(names).toEqual(["Dark mode"]);
+      expect(views).toHaveLength(id === page ? 1 : 2);
+      expect(JSON.stringify(databases)).not.toMatch(/SecretBudget|4242|777777|Buy a rival/);
+      expect(JSON.stringify(databases)).not.toContain(r.budget.id);
+    }
+    // The name of the block is worth nothing on a page that doesn't show it, nor is the hidden page's id.
+    const { blocks } = await shown(token, page);
+    setContent(page, []);
+    for (const query of [`?page=${page}&block=${blocks[0]!.attrs!.linkId}`, `?page=${source}&block=b1`])
+      expect((await read(token, r.db.id, query)).database.views.map((v) => v.name)).toEqual([r.db.views[0]!.name]);
+  });
+
+  it("stay out of sight in a synced block that the link's author can't read", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    const source = await createSynced(await alice.createPage(await alice.personalWorkspace(), "Hers"), [databaseBlock(r.db.id, "b1")], alice);
+    app.db
+      .insert(databaseViews)
+      .values({ id: randomUUID(), databaseId: r.db.id, name: "Hers", type: "table", config: {}, position: 0, ownerPageId: source, ownerBlockId: "b1" })
+      .run();
+    setContent(page, [synced(source)]);
+    const { token } = await publish(page);
+    expect((await shown(token, page)).blocks).toEqual([]);
+    const name = createHash("sha256").update(`${source}:b1`).digest("hex").slice(0, 32);
+    for (const block of ["b1", name]) expect((await read(token, r.db.id, `?page=${page}&block=${block}`)).body).not.toContain("Hers");
+  });
+
+  it("publish nothing in a synced block that no published page shows any more", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const source = await createSynced(page, [databaseBlock(r.db.id, "b1")]);
+    const around = await createSynced(page, [synced(source)]);
+    await place(r.db.id, source, "b1", "Everything", {});
+    const { token } = await publish(page);
+    const rival = `/api/public/${token}/pages/${r.hidden.id}`;
+    setContent(page, [nested("columns", "column", synced(source))]);
+    expect(await status(rival)).toBe(200);
+    setContent(page, [synced(around)]);
+    expect(await status(rival)).toBe(200);
+    setContent(page, []);
+    expect(await status(rival)).toBe(404);
+    // Shown elsewhere under the link, it counts again; on a private page, or a row's, it doesn't.
+    const other = await boris.createPage(ws, "Elsewhere");
+    setContent(other, [synced(source)]);
+    setContent(r.pub.id, [synced(source)]);
+    expect(await status(rival)).toBe(404);
+    app.db.update(pages).set({ parentId: page }).where(eq(pages.id, other)).run();
+    expect(await status(rival)).toBe(200);
+  });
+});
+
+describe("what a link answered before", () => {
+  it("doesn't outlive midnight", async () => {
+    const db = await createDb("Agenda");
+    const day = await addProp(db.id, "Day", "date");
+    for (const n of [1, 2]) await addRow(db, `May ${n}`, { [day.id]: { start: `2030-05-0${n}` } });
+    setView(db.views[0]!.id, { filters: [{ propertyId: day.id, operator: "is", value: "today" }] });
+    const { token } = await publish(db.id);
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(2030, 4, 1, 23, 59, 59) });
+    expect(await titles(token, db.id)).toEqual(["May 1"]);
+    vi.setSystemTime(new Date(2030, 4, 2, 0, 0, 1));
+    expect(await titles(token, db.id)).toEqual(["May 2"]);
+  });
+
+  it("doesn't outlive the rights of the person who made it, or another author", async () => {
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    const clients = await createDb("Clients");
+    const acme = await addRow(clients, "Acme");
+    const db = await createDb("Work");
+    const rel = await addProp(db.id, "Client", "relation", { databaseId: clients.id });
+    await addRow(db, "Theirs", { [rel.id]: [acme.id] });
+    await addRow(db, "Other");
+    setView(db.views[0]!.id, { filters: [{ propertyId: rel.id, operator: "is_not_empty" }] });
+    const { token } = await publish(db.id);
+    expect(await titles(token, db.id)).toEqual(["Theirs"]);
+    app.db
+      .update(publicLinks)
+      .set({ createdBy: await alice.id() })
+      .run();
+    expect(await titles(token, db.id)).toEqual([]);
+    await boris.put(`/api/pages/${clients.id}/shares`, { userId: await alice.id(), role: "viewer" });
+    expect(await titles(token, db.id)).toEqual(["Theirs"]);
+    await boris.delete(`/api/pages/${clients.id}/shares/${await alice.id()}`);
+    expect(await titles(token, db.id)).toEqual([]);
+    // The related row itself, through the API.
+    await boris.put(`/api/pages/${clients.id}/shares`, { userId: await alice.id(), role: "viewer" });
+    setView(db.views[0]!.id, { filters: [{ propertyId: rel.id, operator: "contains", value: "acme" }] });
+    expect(await titles(token, db.id)).toEqual(["Theirs"]);
+    await boris.patch(`/api/databases/${clients.id}/rows/${acme.id}`, { values: { [clients.properties[0]!.id]: "Renamed" } });
+    expect(await titles(token, db.id)).toEqual([]);
+  });
+
+  it("doesn't outlive a change to the view's columns, or the row", async () => {
+    const r = await roadmap();
+    const { token } = await publish(r.db.id);
+    expect((await read(token, r.db.id)).body).toContain("Stage");
+    const columns = [...r.config.columns!, { propertyId: r.stage.id, hidden: true }];
+    await boris.patch(`/api/databases/${r.db.id}/views/${r.view}`, { config: { ...r.config, columns } });
+    for (const body of await answers(token, r.db.id, r.pub)) expect(body).not.toContain("Stage");
+    await boris.delete(`/api/pages/${r.pub.id}`);
+    expect(await titles(token, r.db.id)).toEqual([]);
+  });
+});
+
+it("everything nested in a row left out answers 404, whatever its type", async () => {
+  await boris.put("/api/admin/settings", { pageTypes: { notebook: true, file: true } });
+  const r = await roadmap();
+  const { token } = await publish(r.db.id);
+  const routes = [];
+  for (const row of [r.pub, r.hidden]) {
+    const notebook = (await boris.post("/api/pages", { workspaceId: ws, parentId: row.id, title: "Sketches", pageType: "notebook" })).json().page.id;
+    const bytes = Buffer.from("%PDF-1.4\n%%EOF\n");
+    const attachment = {
+      id: randomUUID(),
+      filename: "a.pdf",
+      mimeType: "application/pdf" as const,
+      size: bytes.length,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      pageCount: 1,
+    };
+    await fileStore(app.config.dataDir).putBuffer(attachment.id, bytes, attachment.mimeType);
+    const input = { id: randomUUID(), workspaceId: ws, parentId: row.id, kind: "page" as const, title: "a.pdf", userId: await boris.id(), attachment };
+    const file = (await createFilePage(app.db, app.config.dataDir, input)).id;
+    const inner = await createDb("Nested", row.id);
+    const image = await storeImage(row.id);
+    routes.push([
+      `pages/${notebook}`,
+      `pages/${notebook}/surface`,
+      `pages/${file}`,
+      `pages/${file}/file`,
+      `databases/${inner.id}`,
+      `pages/${inner.id}`,
+      `attachments/${image}`,
+      `attachments/${image}?w=480`,
+    ]);
+  }
+  for (const path of routes[0]!) expect(await status(`/api/public/${token}/${path}`), path).toBe(200);
+  for (const path of routes[1]!) expect(await status(`/api/public/${token}/${path}`), path).toBe(404);
+  const scope = (await anon.get(`/api/public/${token}/${routes[0]![1]}`)).json().scopes[0].id;
+  expect(await status(`/api/public/${token}/${routes[0]![1]}/scopes/${scope}/items`)).toBe(200);
+  expect(await status(`/api/public/${token}/${routes[1]![1]}/scopes/${scope}/items`)).toBe(404);
 });
 
 describe("people who edit a published view", () => {
