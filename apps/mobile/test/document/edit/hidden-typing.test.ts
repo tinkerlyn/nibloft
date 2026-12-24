@@ -33,7 +33,7 @@ vi.setConfig({ testTimeout: 20_000 });
  * read as the characters typed, ends as a held row's does, and Discard is final.
  */
 
-const OFFER = { text: TYPED, issue: "forbidden" };
+const OFFER = { text: TYPED, issue: "forbidden", edits: true };
 const open = (d: Pick<Device, "replica">) =>
   SyncEngine.open(d.replica, {
     transport: { supportsSidebarCommands: () => true } as SyncTransport,
@@ -306,7 +306,7 @@ describe("held rows over time", () => {
     replica = await d.manager.open(identity);
     expect(await listed()).toEqual(["r2"]);
     expect(await drafts().read("r1")).toBeUndefined();
-    expect(await drafts().read("r2")).toEqual({ text: "typed into r2", issue: "forbidden" });
+    expect(await drafts().read("r2")).toEqual({ text: "typed into r2", issue: "forbidden", edits: true });
     expect(await scanFiles(replica, d.root, [TYPED])).toEqual([]);
     await replica.close();
   });
@@ -378,7 +378,7 @@ describe("a held row whose rows also give back text the server lost", () => {
 });
 
 /** What the reader is told of text the server lost with nothing typed beside it: that it is there, and no word of it. */
-const NAMED = { text: "", issue: "gone", server: true };
+const NAMED = { text: "", issue: "gone", edits: true, server: true };
 
 describe("a page out of view with nothing unsent but text the server lost", () => {
   /** Row `r1`, held, whose only unsent row is that text. */
@@ -468,8 +468,7 @@ describe("a page out of view with nothing unsent but text the server lost", () =
     expect(await d.rows("r2")).toHaveLength(1);
   });
 
-  // The body the text came from is on the iPad until the page is held: Discard would leave it there, and the next editing
-  // session would send it back. And such a page may only be out of view for now.
+  // Until the page is held, it may only be out of view for now.
   it.each([
     ["access is checked again", (d: Device) => d.replica.write((tx) => markReset(tx, "grants_changed"))],
     ["this iPad's own request to trash its database waits", (d: Device) => requestTrash(d, DB)],

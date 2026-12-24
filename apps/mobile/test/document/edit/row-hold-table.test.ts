@@ -279,8 +279,9 @@ async function expectTyping(d: UnsentRow, outcome: Outcome, typed = TYPED) {
   if (unsent && (where === "held" || (where === "hidden" && d.kind === "editor"))) {
     expect(await offered(d)).toBe(1);
     expect(await d.drafts.authored("r1")).toBe(true);
+    const edited = await d.replica.read("SELECT 1 FROM document_edits WHERE page_id = 'r1'");
     // A draft of an earlier restore generation is never sent, and says why.
-    expect(reader).toEqual({ text: typed, issue: d.kind === "draft" && d.generation() !== generation ? "generation" : "forbidden" });
+    expect(reader).toEqual({ text: typed, issue: d.kind === "draft" && d.generation() !== generation ? "generation" : "forbidden", ...(edited.length && { edits: true }) });
     return;
   }
   // A draft that has not retired is the page's own reading (`expectInvariants`), and a restore lists it as unsent.

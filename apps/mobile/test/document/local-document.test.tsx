@@ -171,16 +171,19 @@ it("offers the typing of a held row read-only, with Retry, Copy and Discard, and
   expect(h.input).toBeUndefined();
 });
 
-it.each(LOCALES)("says before Discard that text the server lost goes with the typing, only when it does (%s)", async (locale) => {
+it.each(LOCALES)("says before Discard that the person's other edits, and text the server lost, go with the typing, only when they do (%s)", async (locale) => {
   h.t = (key) => tIn(locale, key as Parameters<typeof tIn>[1]);
-  const question = tIn(locale, "documentReader.confirmDiscard");
+  const edits = tIn(locale, "mobileDocumentEditor.confirmDiscard");
   h.store.retain.mockReturnValue(async () => undefined);
-  for (const [server, said] of [
-    [undefined, question],
-    [true, `${question} ${tIn(locale, "mobileDocumentEditor.confirmDiscardServer")}`],
-  ] as const) {
-    h.store.read.mockResolvedValue({ text: "Typed in the row", issue: "forbidden", server });
-    await act(async () => root.render(show(`page-${server}`)));
+  for (const [index, [read, said]] of (
+    [
+      [{}, tIn(locale, "documentReader.confirmDiscard")],
+      [{ edits: true }, edits],
+      [{ edits: true, server: true }, `${edits} ${tIn(locale, "mobileDocumentEditor.confirmDiscardServer")}`],
+    ] as const
+  ).entries()) {
+    h.store.read.mockResolvedValue({ text: "Typed in the row", issue: "forbidden", ...read });
+    await act(async () => root.render(show(`page-${index}`)));
     await act(async () => h.buttons.get(tIn(locale, "documentReader.discardDraft"))?.());
     expect(h.alert.mock.lastCall?.[1]).toBe(said);
   }
@@ -188,7 +191,7 @@ it.each(LOCALES)("says before Discard that text the server lost goes with the ty
 
 it.each(LOCALES)("names text the server lost without showing it: no field, Copy or Retry, and Discard only once confirmed (%s)", async (locale) => {
   h.t = (key) => tIn(locale, key as Parameters<typeof tIn>[1]);
-  h.store.read.mockResolvedValue({ text: "", issue: "gone", server: true });
+  h.store.read.mockResolvedValue({ text: "", issue: "gone", edits: true, server: true });
   h.store.retain.mockReturnValue(async () => undefined);
   h.store.discard.mockResolvedValue(undefined);
   await act(async () => root.render(show()));
@@ -238,7 +241,7 @@ it("asks about the person's own unsent image, which Discard deletes with the tex
   const [, question, choices] = h.alert.mock.lastCall as [string, string, { onPress?: () => void }[]];
   // "The edits to this page" covers the image, as "the text that hasn't synced" did not; nothing else on the page names it.
   expect(question).toBe(
-    "Discard the edits to this page that haven’t been sent from this iPad? They can’t be brought back. This also removes text the server lost that this iPad was sending back.",
+    "Discard the edits to this page that haven’t been sent from this iPad? They can’t be brought back. This also removes any text the server lost that only this iPad may still have. Offline, the page can’t be read until it has been downloaded again.",
   );
   expect(await d.rows()).toHaveLength(2);
   await act(async () => choices[1]!.onPress!());

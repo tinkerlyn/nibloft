@@ -118,7 +118,7 @@ it("is final once the page is held: the text is in no file, and is not sent when
   const { w, d, reopen } = await lostRow();
   await d.publish({ frames: [], trash: [DB] });
   expect(await listed(d)).toEqual(["r1"]);
-  expect(await d.drafts.read("r1")).toEqual({ text: "", issue: "gone", server: true });
+  expect(await d.drafts.read("r1")).toEqual({ text: "", issue: "gone", edits: true, server: true });
   expect(await scanReplica(d.replica, [LOST])).toEqual(["document_updates.bytes"]);
   await d.drafts.discard("r1");
   expect(await listed(d)).toEqual([]);

@@ -4642,7 +4642,7 @@ export const de: Catalogue = {
   "mobileDocumentEditor.reconciling": "Frühere Änderungen an dieser Seite werden zuerst mit dem Server abgeglichen. Danach lässt sich die Seite bearbeiten.",
   "mobileDocumentEditor.discard": "Änderungen verwerfen",
   "mobileDocumentEditor.confirmDiscard": "Änderungen an dieser Seite verwerfen, die von diesem iPad noch nicht gesendet wurden? Sie lassen sich nicht zurückholen.",
-  "mobileDocumentEditor.confirmDiscardServer": "Dabei wird auch Text entfernt, den der Server verloren hat und den dieses iPad gerade zurücksendet.",
+  "mobileDocumentEditor.confirmDiscardServer": "Dabei wird auch Text entfernt, den der Server verloren hat und den vielleicht nur noch dieses iPad hat. Offline ist die Seite erst wieder lesbar, wenn sie erneut geladen wurde.",
   "mobileDocumentEditor.copyTyped": "Getippten Text kopieren",
   "mobileDocumentEditor.recovered.dependencies": "Ein Teil deiner Eingaben ließ sich nicht in diese Seite einfügen, weil die Stelle, an der du ihn eingegeben hast, nicht mehr da ist.",
   "mobileDocumentEditor.recovered.ended": "Der Zugriff auf diese Seite endete, bevor ein Teil deiner Eingaben gesendet war.",

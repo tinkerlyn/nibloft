@@ -4603,7 +4603,7 @@ export const en = {
   "mobileDocumentEditor.reconciling": "Earlier edits to this page are being matched with the server first. The page opens for editing when that’s done.",
   "mobileDocumentEditor.discard": "Discard edits",
   "mobileDocumentEditor.confirmDiscard": "Discard the edits to this page that haven’t been sent from this iPad? They can’t be brought back.",
-  "mobileDocumentEditor.confirmDiscardServer": "This also removes text the server lost that this iPad was sending back.",
+  "mobileDocumentEditor.confirmDiscardServer": "This also removes any text the server lost that only this iPad may still have. Offline, the page can’t be read until it has been downloaded again.",
   "mobileDocumentEditor.copyTyped": "Copy typed text",
   "mobileDocumentEditor.recovered.dependencies": "Some of your typing couldn’t be placed on this page because the place it was typed into is no longer there.",
   "mobileDocumentEditor.recovered.ended": "Access to this page ended before some of your typing was sent.",
