@@ -1705,6 +1705,35 @@ test("Enter in a line, and its first part joined up, is no line put back: its se
   }
 });
 
+test("the browser writes a line put back anew, and the person joins that one up, in one row with the repair: it stays, opened again", () => {
+  for (const oneRow of [false, true]) {
+    const scene = page("Title", "Alpha", "Gone", "Beta line", "Omega");
+    const { device, web, server } = scene;
+    joinUp(device, 3);
+    cut(web, 2);
+    send(web, server);
+    pull(device, server);
+    write(device, 1, 0, 0, "typed ");
+    expect(shown(device.doc)).toEqual(["Title", "typed Alpha", "Beta line", "Omega"]);
+    const before = device.written.length;
+    for (const [at, line] of [
+      [2, { name: "heading", attributes: { level: 1 }, children: ["Beta line"] }],
+      [1, { children: ["Alpha"] }],
+    ] as [number, Line][])
+      web.transact(() => {
+        cut(web, at);
+        web.getXmlFragment(field).insert(at, [build(line)]);
+      });
+    send(web, server);
+    pull(device, server);
+    expect(shown(device.doc)).toEqual(["Title", "typed Alpha", "heading(Beta line)", "Omega"]);
+    joinUp(device, 2);
+    const after = device.written.slice(before);
+    const rows = [...device.written.slice(0, before), ...(oneRow ? [Y.mergeUpdates(after)] : after)];
+    expect(finish(relaunch(scene, scene.origin, [Y.encodeStateAsUpdate(server)], rows))).toEqual(["Title", "typed AlphaBeta line", "Omega"]);
+  }
+});
+
 test("the repair says what it copied: each unit of the line, and none left out", () => {
   const scene = crossed(["Title", "Alpha", line("Meet ", mention, " at five"), "Omega", "Psi"], 2);
   const fragment = scene.device.doc.getXmlFragment(field);

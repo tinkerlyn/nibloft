@@ -1422,7 +1422,11 @@ export class MoveTracker {
     if (own) {
       const standIns = standInsFor(deleted, inserted);
       if (!standIns) return;
-      matches = matchRuns(runsOf(deleted, standIns, gone), runsOf(inserted, standIns, isNew), false);
+      // A row can hold the settle of a line put back and the person's move of what the browser wrote of it since: the
+      // same text, deleted twice and copied once. The copy is of the text the server shows, not of the one that settled.
+      const unheld = ({ item, offset }: Unit) => Number(this.unheld(item.id.client, item.id.clock + offset));
+      const sources = this.replaying && this.linesAgain.length ? [...deleted].sort((a, b) => unheld(a) - unheld(b)) : deleted;
+      matches = matchRuns(runsOf(sources, standIns, gone), runsOf(inserted, standIns, isNew), false);
     } else {
       // Another replica's: text only, then the nodes around the text it copied.
       // Text deleted here already that it could have had counts toward its copies, and makes no pair; the redo of such
