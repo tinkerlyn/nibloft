@@ -744,3 +744,109 @@ describe.each([
     expect(await typing(false)).toBeUndefined();
   });
 });
+
+/**
+ * The server takes the person's word, and its reply is lost. A browser types behind that word, adds a line and deletes one,
+ * and the page reads it: what it stores builds on a row that is unsent as far as the iPad knows. Then the server is put back
+ * to an older backup. What it lost cannot be told from the stored copy alone, which waits for that row, so nothing is given
+ * back (`restoreLost`), nothing says so, and no later read of the open page compares it again.
+ */
+describe.each([true, false])("the server goes back to an older backup, and what the iPad read builds on a row not sent yet (strict sends: %s)", (strict) => {
+  async function builds(on: "the person's word" | "a word the server had") {
+    const { w, d, pull, text, state, browser, change, lose, rounds } = await start(["alpha", "second", "charlie"], strict);
+    const one = browser();
+    const pane = await opened(d);
+    const backup = w.server.snapshot("p").update;
+    w.fault.send = () => "lose";
+    expect(pane.type(" mine", 0).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    expect(text()).toEqual(["alpha mine", "second", "charlie"]);
+    w.fault.send = failing;
+    one.receive(w.server.snapshot("p").update);
+    change(one, on === "the person's word" ? "alpha" : "second", (line) => line.insert(line.length, " theirs"));
+    w.server.web("p", one.append("later"));
+    const vector = Y.encodeStateVector(one.doc);
+    one.doc.getXmlFragment(DOCUMENT_FIELD).delete(2, 1);
+    w.server.web("p", Y.encodeStateAsUpdate(one.doc, vector));
+    await pull();
+    const shown = pane.text();
+    expect(shown).toEqual(on === "the person's word" ? ["alpha mine theirs", "second", "later"] : ["alpha mine", "second theirs", "later"]);
+    expect(text()).toEqual(shown);
+    lose(backup);
+    await pull();
+    expect(text()).toEqual(["alpha", "second", "charlie"]);
+    w.fault.send = undefined;
+    await rounds();
+    expect(await d.rows()).toEqual([]);
+    expect(state()).toEqual(EDITABLE);
+    expect(pane.text()).toEqual(shown);
+    return { d, pane, shown, text, rounds };
+  }
+
+  it.fails("FAULT: what the server lost is given back while the page stays open", async () => {
+    const { shown, text } = await builds("the person's word");
+    expect(text()).toEqual(shown);
+  });
+
+  it("the page shows what the server does not have, and it is given back once the page is opened again", async () => {
+    const { d, pane, shown, text, rounds } = await builds("the person's word");
+    expect(text()).toEqual(["alpha mine", "second", "charlie"]);
+    expect(await d.recovered()).toBeUndefined();
+    pane.close();
+    await d.settle();
+    await opened(d);
+    await rounds();
+    expect(text()).toEqual(shown);
+  });
+
+  it("what the server lost is given back when none of it builds on that row", async () => {
+    const { shown, text } = await builds("a word the server had");
+    expect(text()).toEqual(shown);
+  });
+});
+
+/**
+ * The person types into a line, unsent, and the page reads that a browser deleted it. Sent like that, the word becomes recovery
+ * text. When the server is put back to a backup that still has the line, it takes the word instead; then the iPad gives back
+ * the browser's deletion, which the server lost, and the word goes with the line.
+ */
+describe("the server goes back to a backup that still has a line, which the person typed into and a browser deleted", () => {
+  async function typedInto(restored: boolean) {
+    const { w, d, pull, text, state, browser, change, lose, rounds } = await start(["alpha", "second", "charlie"], true);
+    const one = browser();
+    const pane = await opened(d);
+    const backup = w.server.snapshot("p").update;
+    w.fault.send = failing;
+    expect(pane.type(" mine", 1).status).toBe("applied");
+    await d.settle();
+    change(one, "second", (line) => (line.parent!.parent as Y.XmlFragment).delete(1, 1));
+    await pull();
+    expect(pane.text()).toEqual(["alpha", "charlie"]);
+    if (restored) lose(backup);
+    w.fault.send = undefined;
+    if (restored) {
+      await d.drafts.sender.retry("p");
+      await d.send();
+      expect(text()).toEqual(["alpha", "second mine", "charlie"]);
+    }
+    await rounds();
+    expect(await d.rows()).toEqual([]);
+    expect(state()).toEqual(EDITABLE);
+    expect(pane.text()).toEqual(["alpha", "charlie"]);
+    expect(text()).toEqual(["alpha", "charlie"]);
+    return d.recovered();
+  }
+
+  it.fails("FAULT: the word the person typed becomes recovery text", async () => {
+    expect(await typedInto(true)).toContain("mine");
+  });
+
+  it("the word the person typed is gone, without recovery text", async () => {
+    expect(await typedInto(true)).toBeUndefined();
+  });
+
+  it("the word the person typed becomes recovery text when the server lost nothing", async () => {
+    expect(await typedInto(false)).toContain("mine");
+  });
+});

@@ -4,12 +4,14 @@ import type { ReadTransaction, Task } from "../../storage";
 import { serverStateRows } from "./access";
 
 /** A row of `document_updates` as a build applies it. `server` marks an editor row that carries server state. */
-export type StoredRow = { bytes: Uint8Array; acknowledged: number; sequence: number; origin: string; server: boolean };
+export type StoredRow = { bytes: Uint8Array; acknowledged: number; sequence: number; origin: string; server: boolean; typed?: string };
 
 /** The page's stored rows in sequence order, each marked when it carries server state (`JournalEntry.server`). */
 export function* readStoredRows(tx: ReadTransaction, pageId: string): Task<StoredRow[]> {
   const rows = yield* tx.all<Omit<StoredRow, "server"> & { operation_id: string }>(
-    "SELECT bytes, acknowledged, sequence, origin, operation_id FROM document_updates WHERE page_id = ? ORDER BY sequence",
+    `SELECT u.bytes, u.acknowledged, u.sequence, u.origin, u.operation_id, coalesce(e.typed, '') AS typed
+     FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
+     WHERE u.page_id = ? ORDER BY u.sequence`,
     [pageId],
   );
   const marked = yield* serverStateRows(tx, pageId);
@@ -73,8 +75,8 @@ export function openTracked(body: Uint8Array | undefined, rows: readonly StoredR
   // Create the typed fragment before loading, as the model requires.
   doc.getXmlFragment(DOCUMENT_FIELD);
   const tracker = new MoveTracker(doc);
-  const apply = ({ bytes, origin, acknowledged, server }: StoredRow) => {
-    if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes));
+  const apply = ({ bytes, origin, acknowledged, server, typed }: StoredRow) => {
+    if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes), typed);
     else Y.applyUpdate(doc, bytes);
   };
   const opened: TrackedDocument = { doc, tracker, broken: false, aside: [] };
