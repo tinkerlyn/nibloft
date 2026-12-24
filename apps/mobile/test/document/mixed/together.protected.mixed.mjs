@@ -115,7 +115,7 @@ for (const order of ORDERS) {
 // Today's browser deletes what its own schema lacks (pinned in `families.web`), so the other side is a client of a newer
 // version here, whose saves the server stores: no browser takes part.
 it("a newer client edits inside a block, a mark and attributes the iPad does not know while the iPad edits around them", async () => {
-  const { w, ipad, pageId, pane } = await futureContent({ strict: true });
+  const { w, ipad, pageId, pane } = await futureContent();
   w.network.holdUpdates = true;
   applied(pane.typeAt("left", " ileft"));
   applied(pane.typeAt("clean", " iclean"));
@@ -179,13 +179,19 @@ it("a newer client edits inside a block, a mark and attributes the iPad does not
 
 /** A commented passage in a line of its own: "quick brown fox" after "before" and in front of "jumps". */
 const line = (k) => paragraph(`before-${k} quick-${k} brown-${k} fox-${k} jumps-${k}`);
-// Edits after which a comment keeps no passage at all, on the iPad and in the browser alike, are listed in COVERAGE.md
-// (a line joined to the one above, another block type, indent): they are not here, because the README does not record them.
+// Edits after which a comment covers nothing any more, on the iPad and in the browser alike (its line joined to the one
+// above, another block type, indent), are pinned in together.comments.mixed.mjs.
 it.each(ORDERS)(
-  "a comment keeps its passage when one side deletes part of it, presses Enter in it or joins the next line, and the other types inside: %s",
+  "a comment keeps its passage when one side deletes part of it, presses Enter in it, joins the next line, gives its heading another level or checks its to-do, and the other types inside: %s",
   async (order) => {
-    const keys = ["imid", "iend", "ista", "ient", "inex", "wmid", "wend", "wsta", "went", "wnex"];
-    const world = await onePage([...keys.flatMap((k) => (k.endsWith("nex") ? [line(k), paragraph(`below-${k}`)] : [line(k)])), paragraph("last")]);
+    const keys = ["i", "w"].flatMap((side) => ["mid", "end", "sta", "ent", "nex", "lev", "chk"].map((kind) => side + kind));
+    const blocks = (k) =>
+      ({
+        nex: [line(k), paragraph(`below-${k}`)],
+        lev: [{ ...line(k), type: "heading", attrs: { level: 1 } }],
+        chk: [{ type: "taskList", content: [{ type: "taskItem", attrs: { checked: false }, content: [line(k)] }] }],
+      })[k.slice(1)] ?? [line(k)];
+    const world = await onePage([...keys.flatMap(blocks), paragraph("last")]);
     const { w, tab, pane, pageId } = world;
     for (const k of keys) await tab.comment(`quick-${k}`, `fox-${k}`, `About ${k}`);
     const threads = JSON.parse((await w.owner.get(`/api/pages/${pageId}/comments`)).body).threads;
@@ -197,6 +203,8 @@ it.each(ORDERS)(
         applied(onIpad.delete(pane, "quick-ista"));
         applied(pane.splitAt("brown-ient"));
         applied(pane.joinBackward("below-inex"));
+        applied(onIpad.setType(pane, "before-ilev", "heading2"));
+        applied(onIpad.item(pane, "before-ichk", "toggleTask"));
         for (const k of keys.filter((k) => k.startsWith("w"))) applied(pane.typeAt(k === "wsta" ? "brown-wsta" : `quick-${k}`, ` iin${k}`));
       },
       onWeb: async () => {
@@ -205,6 +213,8 @@ it.each(ORDERS)(
         await onWeb.delete(tab, "quick-wsta");
         await onWeb.press(tab, "Enter", "brown-went");
         await onWeb.press(tab, "Backspace", "below-wnex", { before: true });
+        await onWeb.command(tab, "before-wlev", "toggleHeading", { level: 2 });
+        await onWeb.toggle(tab, "before-wchk");
         for (const k of keys.filter((k) => k.startsWith("i"))) await tab.typeAt(k === "ista" ? "brown-ista" : `quick-${k}`, ` win${k}`);
       },
     });
@@ -216,8 +226,7 @@ it.each(ORDERS)(
         sta: `brown-${k} ${typed(k)} fox-${k}`,
         // Enter inside the passage: the comment keeps the part that stayed in place.
         ent: `quick-${k} ${typed(k)} brown-${k}`,
-        nex: `quick-${k} ${typed(k)} brown-${k} fox-${k}`,
-      })[k.slice(1)];
+      })[k.slice(1)] ?? `quick-${k} ${typed(k)} brown-${k} fox-${k}`;
     // The spaces on both sides of a deleted word stay.
     const spaces = (text) => text?.replace(/ +/g, " ").trim();
     const passages = Object.fromEntries(keys.map((k) => [thread(k).id, passage(k)]));
@@ -227,6 +236,11 @@ it.each(ORDERS)(
     await expect
       .poll(async () => Object.fromEntries(Object.entries(await tab.highlights()).map(([id, text]) => [id, spaces(text)])), { timeout: 10_000 })
       .toEqual(passages);
-    await expectSame(world, shown(pane.blocks()), { once: keys.flatMap((k) => [typed(k), `before-${k}`, `jumps-${k}`]) });
+    const display = shown(pane.blocks());
+    for (const side of ["i", "w"])
+      expect(display).toEqual(
+        expect.arrayContaining([expect.stringMatching(`^heading2: before-${side}lev `), expect.stringMatching(`^task @0 \\[x\\]: before-${side}chk `)]),
+      );
+    await expectSame(world, display, { once: keys.flatMap((k) => [typed(k), `before-${k}`, `jumps-${k}`]) });
   },
 );

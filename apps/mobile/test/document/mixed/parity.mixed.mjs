@@ -1,6 +1,9 @@
 import { expect, it } from "vitest";
 import { pinnedFault } from "./expect.mjs";
-import { at, fixtureJson, keys, parity } from "./families.mjs";
+import { at, fixtureJson, keys, parity, statuses } from "./families.mjs";
+import { paragraph } from "./harness.mjs";
+import { shown } from "./model.mjs";
+import { expectSame, onePage, onIpad, onWeb } from "./together.mjs";
 
 const parityCases = [
   ["Enter at the start of a heading", "prose", "Heading two", true, (p) => [{ type: "split", at: at(p, "Heading two", 0) }], keys("Enter")],
@@ -104,3 +107,71 @@ it.fails(
       }),
   ),
 );
+
+// Backspace at the start of a line beside a quote. TipTap's quote handles the key itself; the iPad joins as ProseMirror's
+// own command does, which is what the model's comparison tests call. No text is lost on either side.
+const quoted = (...texts) => ({ type: "blockquote", content: texts.map(paragraph) });
+const DIFFERS = 'known difference (README, Known differences from the web: "Backspace beside a quote")';
+it(`${DIFFERS}: at the start of a later line of a quote, the iPad joins it to the line above, and the web takes it out of the quote`, () =>
+  parity({
+    content: { type: "doc", content: [quoted("Quoted", "Second"), paragraph("After")] },
+    needle: "Second",
+    atStart: true,
+    edit: (p) => [{ type: "joinBackward", at: at(p, "Second", 0) }],
+    web: keys("Backspace"),
+    check: (result) =>
+      expect(result).toEqual({
+        ipad: ["blockquote", "  paragraph: QuotedSecond", "paragraph: After"],
+        web: ["blockquote", "  paragraph: Quoted", "paragraph: Second", "paragraph: After"],
+      }),
+  }));
+it(`${DIFFERS}: at the start of the paragraph after a quote, the iPad takes it into the quote as a line of its own, and the web joins it to the quote's last line`, () =>
+  parity({
+    content: { type: "doc", content: [quoted("Quoted"), paragraph("After"), paragraph("Last")] },
+    needle: "After",
+    atStart: true,
+    edit: (p) => [{ type: "joinBackward", at: at(p, "After", 0) }],
+    web: keys("Backspace"),
+    check: (result) =>
+      expect(result).toEqual({
+        ipad: ["blockquote", "  paragraph: Quoted", "  paragraph: After", "paragraph: Last"],
+        web: ["blockquote", "  paragraph: QuotedAfter", "paragraph: Last"],
+      }),
+  }));
+
+// What the iPad does not do, and what the browser makes of it: it takes a list item's first line out of the list as a
+// heading, takes one level off a nested item, and makes the whole list one of the other kind.
+it("the iPad refuses to make a list item's first line a heading, a nested item a paragraph and an item one of another list, and changes nothing", async () => {
+  const item = (...content) => ({ type: "listItem", content });
+  const bullets = (...items) => ({ type: "bulletList", content: items });
+  const world = await onePage([
+    ...[bullets(item(paragraph("headone")), item(paragraph("headtwo"))), paragraph("between")],
+    ...[bullets(item(paragraph("nestone"), bullets(item(paragraph("nesttwo"))))), paragraph("beside")],
+    ...[bullets(item(paragraph("kindone")), item(paragraph("kindtwo"))), paragraph("last")],
+  ]);
+  const { w, ipad, pageId, pane, tab } = world;
+  const before = shown(pane.blocks());
+  for (const [needle, blockType] of [
+    ["headtwo", "heading2"],
+    ["nesttwo", "paragraph"],
+    ["kindtwo", "ordered"],
+    ["kindtwo", "task"],
+  ])
+    expect(statuses(onIpad.setType(pane, needle, blockType)), `${needle}: ${blockType}`).toEqual(["refused:unsupported"]);
+  await expectSame(world, before);
+  await onWeb.command(tab, "headtwo", "toggleHeading", { level: 2 });
+  await onWeb.command(tab, "nesttwo", "toggleBulletList");
+  await onWeb.command(tab, "kindtwo", "toggleOrderedList");
+  await w.converge(pageId, ipad, tab);
+  await expectSame(world, [
+    "bullet @0 •: headone",
+    "heading2: headtwo",
+    "paragraph: between",
+    "bullet @0 •: nestone",
+    "bullet @0 •: nesttwo",
+    "paragraph: beside",
+    "ordered @0 1.: kindone",
+    "ordered @0 2.: kindtwo",
+    "paragraph: last",
+  ]);
+});

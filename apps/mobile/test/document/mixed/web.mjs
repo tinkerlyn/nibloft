@@ -170,6 +170,19 @@ function pageHelpers() {
       view.dispatch(Object.entries(attrs).reduce((tr, [key, value]) => tr.setNodeAttribute(at, key, value), state.tr));
       return true;
     },
+    /** Selects the divider right before the top-level block holding `needle`, as a click on it does. */
+    selectDividerBefore: (needle) => {
+      const current = editor();
+      let at = null;
+      current.state.doc.forEach((node, offset, index) => {
+        if (at !== null || !node.textContent.includes(needle) || !index) return;
+        const before = current.state.doc.child(index - 1);
+        if (before.type.name === "horizontalRule") at = offset - before.nodeSize;
+      });
+      if (at === null) return false;
+      current.view.focus();
+      return current.commands.setNodeSelection(at) && document.activeElement === current.view.dom;
+    },
     /** Runs one of the editor's own commands (as its menus and shortcuts do) at the current selection. */
     command: (name, ...args) => editor().commands[name](...args),
     /** The top-level blocks as the editor's schema reads them: node name and text. */
@@ -285,6 +298,10 @@ function webTab(page) {
       if (!(await call("insertAfter", needle, content))) throw new Error(`The browser could not insert after "${needle}"`);
     },
     blocks: () => call("blocks"),
+    /** Selects the divider right before the top-level block holding `needle`. */
+    async selectDividerBefore(needle) {
+      if (!(await call("selectDividerBefore", needle))) throw new Error(`The browser could not select a divider before "${needle}"`);
+    },
     /** Pastes text (and HTML) at the caret; fails when the editor did not take the paste. */
     async paste(text, html) {
       if (!(await call("paste", text, html))) throw new Error("The browser's editor did not take the paste");

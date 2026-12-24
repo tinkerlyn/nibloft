@@ -38,18 +38,42 @@ export const FAMILIES = {
   },
   tod: { line: () => "task @0 [ ]", group: (texts) => [list("taskList", texts.map(paragraph))] },
   quo: { line: () => "paragraph >1", group: (texts) => [{ type: "blockquote", content: texts.map(paragraph) }] },
+  // Headings inside a list item, after its first line (which has to be a paragraph).
+  hli: {
+    before: ["bullet @0 •: outer"],
+    line: () => "heading2 @0 +",
+    group: (texts, k) => [list("bulletList", [[paragraph(`outer-${k}`), ...heading(2).group(texts)]])],
+  },
+};
+/** Nested lists of the other kinds, for the edits that change an item's depth. */
+const NESTED = {
+  nnu: {
+    before: ["ordered @0 1.: outer"],
+    line: (n) => `ordered @1 ${n + 1}.`,
+    group: (texts, k) => [list("orderedList", [[paragraph(`outer-${k}`), list("orderedList", texts.map(paragraph))]])],
+  },
+  nto: {
+    before: ["task @0 [ ]: outer"],
+    line: () => "task @1 [ ]",
+    group: (texts, k) => [list("taskList", [[paragraph(`outer-${k}`), list("taskList", texts.map(paragraph))]])],
+  },
 };
 /** `NIBLOFT_MIXED_FAMILY=<name,…>` runs the scenarios with these families alone, to reduce a failure. */
 const chosen = process.env.NIBLOFT_MIXED_FAMILY?.split(",");
-export const names = Object.keys(FAMILIES).filter((k) => !chosen || chosen.includes(k));
+const kept = (families) => Object.keys(families).filter((k) => !chosen || chosen.includes(k));
+export const names = kept(FAMILIES);
+/** Every family an edit can name: `names`, and the nested lists that only some edits are made in. */
+export const allNames = [...names, ...kept(NESTED)];
 /** Options of a scenario that has nothing to do when none of these families is chosen. */
-export const needs = (families) => ({ skip: !families.some((k) => names.includes(k)) });
+export const needs = (families) => ({ skip: !families.some((k) => allNames.includes(k)) });
 /** The families these edits (of `whileOtherTypes` and `sameEdit`) are made in. */
 export const familiesOf = (edits) => edits.flatMap(({ families = names }) => families);
 /** A group's key is a family's name, with what tells its group from others of the same family before it. */
-const family = (k) => FAMILIES[k.slice(-3)];
+const family = (k) => FAMILIES[k.slice(-3)] ?? NESTED[k.slice(-3)];
 export const isList = (k) => ["bul", "num", "nes", "tod"].includes(k.slice(-3));
-export const isHeading = (k) => ["hea", "heb", "hec"].includes(k.slice(-3));
+export const isHeading = (k) => ["hea", "heb", "hec", "hli"].includes(k.slice(-3));
+/** A paragraph where a heading of this family stands: what Enter at its end makes, and what it becomes as plain text. */
+export const plainLine = (k) => (k.slice(-3) === "hli" ? "paragraph @0 +" : "paragraph");
 
 /** The two blocks of a family's group: words no other group holds. */
 export const first = (k) => `alpha-${k} one-${k} two-${k}`;
@@ -66,12 +90,11 @@ export const lines = (k, ...texts) => texts.map((text, n) => `${family(k).line(n
 export const whole = (keys, of) => keys.flatMap((k) => [...(family(k).before ?? []).map((line) => `${line}-${k}`), ...of(k), `paragraph: after-${k}`]);
 
 /**
- * A page the browser wrote `content` into, open on the iPad (which sends strict updates, as the app does) and in the
- * browser. Content stored through the server's API can lack attributes the web's schema gives a default (a numbered
+ * A page the browser wrote `content` into, open on the iPad and in the browser. Content stored through the server's API can lack attributes the web's schema gives a default (a numbered
  * list's `start`, a link's `target`), and the browser then writes them whenever it happens to render that block again: a
  * change of its own in the middle of a scenario.
  */
-export async function onePage(content, { strict = true, world } = {}) {
+export async function onePage(content, { world, strict } = {}) {
   const w = world?.w ?? (await mixedWorld());
   const ipad = world?.ipad ?? (await w.device(undefined, { strict }));
   const pageId = await w.page([], ipad);
@@ -83,9 +106,15 @@ export async function onePage(content, { strict = true, world } = {}) {
   return { w, ipad, pageId, pane, tab };
 }
 
+/** The web's JSON for a group. */
+export const group = (k) => family(k).group([first(k), second(k)], k);
+
 /** A page with a group for each key, each group followed by a paragraph that keeps it apart from the next. */
-export async function everyFamily(keys = names) {
-  const world = await onePage(keys.flatMap((k) => [...family(k).group([first(k), second(k)], k), paragraph(`after-${k}`)]));
+export async function everyFamily(keys = names, options) {
+  const world = await onePage(
+    keys.flatMap((k) => [...group(k), paragraph(`after-${k}`)]),
+    options,
+  );
   expect(shown(world.pane.blocks())).toEqual(whole(keys, (k) => lines(k, first(k), second(k))));
   return world;
 }
@@ -220,18 +249,25 @@ export async function expectSame({ w, ipad, pageId, pane, tab }, expected, { onc
  * Everything of `expectSame` holds in any case for the text that is on the page. Returns the typed words that are
  * nowhere: none, when no edit is lost.
  */
-export async function whileOtherTypes(order, ...edits) {
+export const whileOtherTypes = (order, ...edits) => editsAndTyping(order, edits, { sides: ["ipad", "web"] });
+/**
+ * The same with the browser's edits alone: the iPad types and does nothing else on the page. A batch of the iPad's with
+ * a move of its own makes it read before it sends, also without strict updates; typing alone does not.
+ */
+export const whileIpadOnlyTypes = (order, { strict }, ...edits) => editsAndTyping(order, edits, { sides: ["web"], strict });
+async function editsAndTyping(order, edits, { sides, strict }) {
   const groups = edits.flatMap(({ families = names, ipad, web }, n) =>
     families
-      .filter((k) => names.includes(k))
+      .filter((k) => allNames.includes(k))
       .flatMap((k) => [
-        { key: `${"abcdef"[n]}i${k}`, by: "ipad", ...ipad },
-        { key: `${"abcdef"[n]}w${k}`, by: "web", ...web },
-      ]),
+        { key: `${"abcdefg"[n]}i${k}`, by: "ipad", ...ipad },
+        { key: `${"abcdefg"[n]}w${k}`, by: "web", ...web },
+      ])
+      .filter(({ by }) => sides.includes(by)),
   );
   for (const group of groups) group.typed = group.by === "ipad" ? typedOnWeb(group.key) : typedOnIpad(group.key);
   const keys = groups.map(({ key }) => key);
-  const world = await everyFamily(keys);
+  const world = await everyFamily(keys, { strict });
   const { pane, tab } = world;
   await atOnce(world, order, {
     onIpad: () => {
@@ -251,16 +287,22 @@ export async function whileOtherTypes(order, ...edits) {
   return lost;
 }
 
+/** A line of the iPad's display without its number, if it is an item of a numbered list. */
+export const unnumbered = (line) => line.replace(/^(ordered @\d+) \d+\./, "$1");
+
 /**
  * The same edit on both sides at the same moment: each of `edits` in a group of its own in each of its families, with
- * `ipad` and `web` by the group's key and `lines` as in `whileOtherTypes`. Returns the words of the page that show
- * more or less than once, with their count: none, when nothing is lost or doubled. Both blocks the two sides made can
- * stay, one of them empty: such a block is not compared here, nor are the numbers of a numbered list, in which it counts
- * (COVERAGE.md, "What the tests leave open").
+ * `ipad` and `web` by the group's key and `lines` as in `whileOtherTypes`. Returns
+ *
+ * - `wrong`: the words of the page that show more or less than once, with their count; none, when nothing is lost or
+ *   doubled;
+ * - `empty`: the group's key and the iPad's line for each line without text. Both blocks the two sides made can stay,
+ *   one of them empty, above or below the text, as Yjs orders the two. So a numbered list's lines are compared, and
+ *   returned here, without their numbers.
  */
 export async function sameEdit(order, ...edits) {
   const groups = edits.flatMap(({ families = names, ...edit }, n) =>
-    families.filter((k) => names.includes(k)).map((k) => ({ key: `${"abcdef"[n]}s${k}`, gone: () => [], ...edit })),
+    families.filter((k) => allNames.includes(k)).map((k) => ({ key: `${"abcdefg"[n]}s${k}`, gone: () => [], ...edit })),
   );
   const keys = groups.map(({ key }) => key);
   const world = await everyFamily(keys);
@@ -278,11 +320,17 @@ export async function sameEdit(order, ...edits) {
     .map((word) => [word, count(text, word)])
     .filter(([word, times]) => times !== (gone.includes(word) ? 0 : 1));
   if (!wrong.length) {
-    const filled = (all) => all.filter((line) => line.includes(": ")).map((line) => line.replace(/^(ordered @\d+) \d+\./, "$1"));
+    const filled = (all) => all.filter((line) => line.includes(": ")).map(unnumbered);
     expect(filled(shown(world.pane.blocks()))).toEqual(filled(whole(keys, (k) => groups.find(({ key }) => key === k).lines(k))));
   }
   await expectSame(world, shown(world.pane.blocks()), {
     once: words(keys).filter((word) => !gone.includes(word) && !wrong.some(([doubled]) => doubled === word)),
   });
-  return wrong;
+  const empty = [];
+  let group = 0;
+  for (const line of shown(world.pane.blocks())) {
+    if (line === `paragraph: after-${keys[group]}`) group++;
+    else if (!line.includes(": ") && group < keys.length) empty.push([keys[group], unnumbered(line)]);
+  }
+  return { wrong, empty };
 }

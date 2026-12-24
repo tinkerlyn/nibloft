@@ -85,40 +85,203 @@ it.each(ORDERS)("one side sets or removes a mark while the other types inside th
   });
 });
 
-/** The iPad joins a line to the one above, or gives it another type, while the browser makes a word of it bold. */
-async function boldInMovedText(order) {
-  const line = (k) => paragraph(`head-${k} word-${k} tail-${k}`);
-  const world = await onePage([paragraph("above"), line("join"), paragraph("between"), line("type"), paragraph("last")]);
+const checkable = (line) => ({ type: "taskItem", attrs: { checked: false }, content: [line] });
+const formattable = (k) => paragraph(`head-${k} word-${k} tail-${k}`);
+/**
+ * The iPad joins a line to the one above or gives it another type while the browser makes a word of it bold, and indents
+ * a to-do while the browser checks it. Returns what is lost of the browser's.
+ */
+async function browserFormatsMovedText(order) {
+  const line = formattable;
+  const world = await onePage([
+    paragraph("above"),
+    line("join"),
+    paragraph("between"),
+    line("type"),
+    { type: "taskList", content: [checkable(paragraph("top")), checkable(line("check"))] },
+    paragraph("last"),
+  ]);
   const { pane, tab } = world;
   await atOnce(world, order, {
     onIpad: () => {
       applied(pane.joinBackward("head-join"));
       applied(onIpad.setType(pane, "head-type", "heading2"));
+      applied(onIpad.item(pane, "head-check", "indent"));
     },
     onWeb: async () => {
       for (const k of ["join", "type"]) {
         await tab.selectText(`word-${k}`, `word-${k}`);
         expect(await tab.command("setMark", "bold")).toBe(true);
       }
+      await onWeb.toggle(tab, "head-check");
     },
   });
   const display = shown(pane.blocks());
   const lost = ["join", "type"].filter((k) => !display.join("\n").includes(`[word-${k}]{bold}`));
+  if (!display.some((line) => line.startsWith("task @1 [x]"))) lost.push("check");
   const word = (k) => (lost.includes(k) ? `word-${k}` : `[word-${k}]{bold}`);
   await expectSame(
     world,
-    [`paragraph: abovehead-join ${word("join")} tail-join`, "paragraph: between", `heading2: head-type ${word("type")} tail-type`, "paragraph: last"],
-    { once: ["join", "type"].flatMap((k) => [`head-${k}`, `word-${k}`, `tail-${k}`]) },
+    [
+      `paragraph: abovehead-join ${word("join")} tail-join`,
+      "paragraph: between",
+      `heading2: head-type ${word("type")} tail-type`,
+      "task @0 [ ]: top",
+      `task @1 [${lost.includes("check") ? " " : "x"}]: head-check word-check tail-check`,
+      "paragraph: last",
+    ],
+    { once: ["join", "type", "check"].flatMap((k) => [`head-${k}`, `word-${k}`, `tail-${k}`]) },
   );
   return lost;
 }
 for (const order of ORDERS)
   it.fails(
-    `FAULT: the browser makes a word bold in a line the iPad joins to the one above or gives another type: ${order} (README, What remains: "Formatting. ... Another device's concurrent mark or attribute on moved text stays on the deleted original, as on the web.")`,
-    pinnedFault({ what: "the mark is gone on every side, and the text is there once", correct: [], observed: ["join", "type"] }, async (check) =>
-      check(await boldInMovedText(order)),
+    `FAULT: the browser makes a word bold in a line the iPad joins to the one above or gives another type, and checks a to-do the iPad indents: ${order} (README, What remains: "Formatting. ... Another device's concurrent mark or attribute on moved text stays on the deleted original, as on the web.")`,
+    pinnedFault(
+      { what: "the mark and the check are gone on every side, and the text is there once", correct: [], observed: ["join", "type", "check"] },
+      async (check) => check(await browserFormatsMovedText(order)),
     ),
   );
+
+/**
+ * The other way round: the iPad makes a word bold, links one and checks a to-do, all in its journal and unsent, and the
+ * browser joins, retypes or indents those lines, or presses Enter in front of the word. Returns what is lost of the
+ * iPad's. The iPad offers nothing as recovery text (`expectSame`): a person is not told.
+ */
+async function ipadFormatsMovedText(order) {
+  const EDITS = {
+    join: (tab, k) => onWeb.press(tab, "Backspace", `head-${k}`, { before: true }),
+    type: (tab, k) => onWeb.command(tab, `head-${k}`, "toggleHeading", { level: 2 }),
+    enter: (tab, k) => onWeb.press(tab, "Enter", `head-${k}`),
+  };
+  const marks = { bold: "bold", link: `link(${HREF})` };
+  const keys = Object.keys(marks).flatMap((mark) => Object.keys(EDITS).map((edit) => [`${mark}${edit}`, mark, edit]));
+  const world = await onePage([
+    ...keys.flatMap(([k]) => [paragraph(`above-${k}`), formattable(k), paragraph(`after-${k}`)]),
+    { type: "taskList", content: [checkable(paragraph("top")), checkable(formattable("check"))] },
+    paragraph("last"),
+  ]);
+  const { pane, tab } = world;
+  await atOnce(world, order, {
+    onIpad: () => {
+      for (const [k, mark] of keys) {
+        const { block, offset } = pane.find(`word-${k}`, true);
+        const range = { from: { block: block.ref, offset }, to: at(pane, `word-${k}`) };
+        applied(pane.batch([mark === "link" ? { type: "setLink", range, href: HREF } : { type: "toggleMark", range, mark: { type: mark } }]));
+      }
+      applied(onIpad.item(pane, "head-check", "toggleTask"));
+    },
+    onWeb: async () => {
+      for (const [k, , edit] of keys) await EDITS[edit](tab, k);
+      await onWeb.press(tab, "Tab", "head-check", { before: true });
+    },
+  });
+  const display = shown(pane.blocks());
+  const lost = keys.filter(([k, mark]) => !display.join("\n").includes(`[word-${k}]{${marks[mark]}}`)).map(([k]) => k);
+  if (!display.some((line) => line.startsWith("task @1 [x]"))) lost.push("check");
+  const rest = (k, mark) => ` ${lost.includes(k) ? `word-${k}` : `[word-${k}]{${marks[mark]}}`} tail-${k}`;
+  const ends = {
+    join: (k, mark) => [`paragraph: above-${k}head-${k}${rest(k, mark)}`],
+    type: (k, mark) => [`paragraph: above-${k}`, `heading2: head-${k}${rest(k, mark)}`],
+    enter: (k, mark) => [`paragraph: above-${k}`, `paragraph: head-${k}`, `paragraph: ${rest(k, mark)}`],
+  };
+  await expectSame(
+    world,
+    [
+      ...keys.flatMap(([k, mark, edit]) => [...ends[edit](k, mark), `paragraph: after-${k}`]),
+      "task @0 [ ]: top",
+      `task @1 [${lost.includes("check") ? " " : "x"}]: head-check word-check tail-check`,
+      "paragraph: last",
+    ],
+    { once: [...keys.map(([k]) => k), "check"].flatMap((k) => [`head-${k}`, `word-${k}`, `tail-${k}`]) },
+  );
+  return lost;
+}
+for (const order of ORDERS)
+  it.fails(
+    `FAULT: the iPad makes a word bold, links one and checks a to-do in lines the browser joins to the one above, gives another type, splits or indents: ${order} (README, Not yet supported: "The iPad's formatting is lost when a browser moves its line")`,
+    pinnedFault(
+      {
+        what: "the mark, the link and the check are gone on every side, the iPad offers nothing back, and the text is there once",
+        correct: [],
+        observed: ["boldjoin", "boldtype", "boldenter", "linkjoin", "linktype", "linkenter", "check"],
+      },
+      async (check) => check(await ipadFormatsMovedText(order)),
+    ),
+  );
+
+/**
+ * A page whose links the server wrote: one from Markdown, as imports and AI agents write pages, and one given only its
+ * address, as the demo space's. Both lack attributes that the web and the iPad write with every link. One side takes the
+ * link off while the other types inside it. Returns the iPad's lines.
+ */
+async function linkFromServer(order, by) {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([], ipad);
+  const stored = [
+    await w.owner.put(`/api/pages/${pageId}/content`, { markdown: `start-md [one-md two-md](${HREF}) end-md` }),
+    await w.owner.post(`/api/pages/${pageId}/content`, { content: { type: "doc", content: [marked("json", ["link", { href: HREF }]), paragraph("last")] } }),
+  ];
+  expect(stored.map(({ statusCode }) => statusCode)).toEqual([200, 200]);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  await ipad.poll();
+  const tab = await w.web.open(pageId);
+  const world = { w, ipad, pageId, pane, tab };
+  await w.converge(pageId, ipad, tab);
+  expect(shown(pane.blocks())).toEqual([...["md", "json"].map((k) => `paragraph: start-${k} [one-${k} two-${k}]{link(${HREF})} end-${k}`), "paragraph: last"]);
+  const keys = ["md", "json"];
+  await atOnce(world, order, {
+    onIpad: () => {
+      for (const k of keys) {
+        const { block, offset } = pane.find(`one-${k}`, true);
+        const range = { from: { block: block.ref, offset }, to: at(pane, `two-${k}`) };
+        applied(by === "web" ? pane.typeAt(`one-${k}`, ` typed-${k}`) : pane.batch([{ type: "setLink", range, href: null }]));
+      }
+    },
+    onWeb: async () => {
+      for (const k of keys) {
+        if (by === "ipad") await tab.typeAt(`one-${k}`, ` typed-${k}`);
+        else {
+          await tab.selectText(`one-${k}`, `two-${k}`);
+          expect(await tab.command("unsetMark", "link")).toBe(true);
+        }
+      }
+    },
+  });
+  const display = merged(shown(pane.blocks()));
+  await expectSame(world, shown(pane.blocks()), { once: keys.flatMap((k) => ["start", "one", "typed", "two", "end"].map((word) => `${word}-${k}`)) });
+  return display;
+}
+const SERVER_LINKS = {
+  web: {
+    title: "the browser takes a link off that the server wrote (from Markdown, or with only its address) while the iPad types inside it",
+    entry: "The browser takes a link off that the server wrote while the iPad types inside it",
+    what: "the typed word and the rest of the line are linked, on every side",
+    line: (k) => `one-${k}[ typed-${k} two-${k} end-${k}]{link(${HREF})}`,
+  },
+  // Two browsers end like this too; the link then stays where it was, and does not spread.
+  ipad: {
+    title: "the iPad takes a link off that the server wrote (from Markdown, or with only its address) while the browser types inside it",
+    entry: "The iPad takes such a link off while the browser types inside it",
+    what: "the link is back, on every side",
+    line: (k) => `[one-${k} typed-${k} two-${k}]{link(${HREF})} end-${k}`,
+  },
+};
+for (const [by, { title, entry, what, line }] of Object.entries(SERVER_LINKS))
+  for (const order of ORDERS)
+    it.fails(
+      `FAULT: ${title}: ${order} (README, Known faults: "${entry}")`,
+      pinnedFault(
+        {
+          what,
+          correct: ["md", "json"].map((k) => `paragraph: start-${k} one-${k} typed-${k} two-${k} end-${k}`).concat("paragraph: last"),
+          observed: ["md", "json"].map((k) => `paragraph: start-${k} ${line(k)}`).concat("paragraph: last"),
+        },
+        async (check) => check(await linkFromServer(order, by)),
+      ),
+    );
 
 /** A line with an atom (or a line break) in it. The atoms the iPad knows, and how it shows them. */
 const ATOMS = (w, pageId) => ({
@@ -131,7 +294,7 @@ const ATOMS = (w, pageId) => ({
 });
 async function atomsPage(groups) {
   const w = await mixedWorld();
-  const ipad = await w.device(undefined, { strict: true });
+  const ipad = await w.device();
   const atoms = ATOMS(w, await w.page([], undefined, "Linked"));
   const names = Object.keys(atoms);
   const line = (k, atom) => ({

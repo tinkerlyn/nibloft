@@ -18,6 +18,8 @@ reading the tests, not the [README](../../../src/document/edit/README.md). Updat
 | ------ | --------------------------------------------------------------------------------------------------------------------- |
 | **B**  | Held with a real browser, both sides editing without having seen each other's edit, in both orders of arrival         |
 | **B1** | As B when the browser's edit arrives first. The other order is an expected failure named `FAULT:` with a README entry |
+| **F**  | An expected failure in both orders, named `FAULT:` with a README entry                                                |
+| **D**  | As B, but the outcome is a known difference: the test states what happens, and the README records it                  |
 | **S**  | Held with a real browser, but one side edits after the other, not at the same moment                                  |
 | **M**  | Held only without a browser: by the model's or the editor's own tests                                                 |
 | **✗**  | Not held by any test                                                                                                  |
@@ -39,58 +41,71 @@ in every table of the replica, its search index, its files and each committed st
 and decoded (`scan.mjs`). That the search index forgets the words is also held without a browser, in
 `test/document/edit/access.test.ts` ("access ends: search").
 
-The `together.*` scenarios run with strict updates, as the app does against a server that offers them. The harness's
-default is still without them: of the other files only `strict` and part of `faults` ask for them. `MIXED_STRICT=1` runs
-every test strict.
+**Strict updates.** Every scenario sends strict updates, as the app does against a server that offers them.
+`MIXED_STRICT=0` runs all of them with plain updates, as against a server without; the scenarios about one of the two
+(`strict`, one of `faults`, four of `together.moves`) ask for it themselves. The scenarios below in which the iPad moves text
+hold with plain updates because of that move: a batch with a move of its own makes the iPad read before it sends. Typing
+alone is sent unread, so `together.moves` has it apart, "the iPad only types, in text the browser joins, …": with strict
+updates nothing is lost when the browser's edit arrives first; with plain updates all of it is.
 
 ## Both sides edit the same block, by family
 
 Each edit is made on each side while the other types in the same block. H1 to H3 are the heading levels, Nested is a
 bulleted list inside an item. Tests are in `together.text` (T), `together.moves` (V), `together.inline` (I).
 
-| Edit                                                  | Paragraph | H1  | H2  | H3  | Bullets | Numbers | Nested | To-do | Quote | Divider | Test                                                                            |
-| ----------------------------------------------------- | --------- | --- | --- | --- | ------- | ------- | ------ | ----- | ----- | ------- | ------------------------------------------------------------------------------- |
-| Typing                                                | B         | B   | B   | B   | B       | B       | B      | B     | B     | –       | T "typing and deleting in the same block"                                       |
-| Deleting                                              | B         | B   | B   | B   | B       | B       | B      | B     | B     | B       | T the same, "both sides delete the same word"; I "a divider added or deleted"   |
-| Enter in the middle and at the end                    | B         | B   | B   | B   | B       | B       | B      | B     | B     | S       | T "Enter in the middle and at the end"; `families`                              |
-| Backspace at the start, typing in the line above      | B         | B   | B   | B   | B       | B       | B      | B     | B     | –       | V "while the other side types in the line above"                                |
-| Backspace at the start, typing in the line that moves | B1        | B1  | B1  | B1  | B1      | B1      | B1     | B1    | B1    | –       | V "Backspace at the start of a line"                                            |
-| Another block type                                    | B1        | S   | S   | B1  | B1      | B1      | –      | B1    | B1    | –       | V "another block type"; `families.web` headings                                 |
-| Another heading level; a to-do checked                | –         | B   | B   | B   | –       | –       | –      | B     | –     | –       | V "another heading level and a to-do checked"                                   |
-| Indent                                                | –         | –   | –   | –   | B1      | B1      | ✗      | B1    | –     | –       | V "indent and outdent"                                                          |
-| Outdent                                               | –         | –   | –   | –   | –       | ✗       | B1     | S     | –     | –       | V the same; `parity` "outdent"                                                  |
-| Reordering, in the browser alone                      | B         | B   | B   | B   | B       | B       | B      | B     | ✗     | ✗       | V "the browser moves a line above the one before it"                            |
-| Paste of plain text, three lines and one              | B         | B   | B   | B   | B       | B       | B      | B     | B     | –       | T "paste in every family"                                                       |
-| Paste of rich text, in the browser alone              | B         | B   | B   | B   | B       | B       | B      | B     | B     | –       | T the same                                                                      |
-| Undo and redo of own typing                           | B         | B   | B   | B   | B       | B       | B      | B     | B     | –       | T "undo and redo on the iPad", "undo and redo in the browser"                   |
-| Undo and redo of the iPad's own Enter                 | B         | B   | B   | B   | B       | B       | B      | B     | B     | –       | T "undo and redo of the iPad's Enter"                                           |
-| The same Enter on both sides                          | B         | B   | B   | B   | B1      | B1      | B1     | B1    | B     | –       | T "both sides press Enter at the same place"; V "both sides make the same edit" |
-| The same join, type, indent or outdent on both sides  | B1        | B1  | B1  | B1  | B1      | B1      | B1     | B1    | B1    | –       | V "both sides make the same edit that moves text"                               |
+| Edit                                                                                   | Paragraph | H1  | H2  | H3  | Heading in an item | Bullets | Numbers | Nested | To-do | Quote | Divider | Test                                                                                                                   |
+| -------------------------------------------------------------------------------------- | --------- | --- | --- | --- | ------------------ | ------- | ------- | ------ | ----- | ----- | ------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Typing                                                                                 | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | –       | T "typing and deleting in the same block"                                                                              |
+| Deleting                                                                               | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | T the same, "both sides delete the same word"; I "a divider added or deleted"                                          |
+| Enter in the middle and at the end                                                     | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | S       | T "Enter in the middle and at the end"; `families`                                                                     |
+| Backspace at the start, typing in the line above                                       | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | –       | V "while the other side types in the line above"                                                                       |
+| Backspace at the start, typing in the line that moves                                  | B1        | B1  | B1  | B1  | B1                 | B1      | B1      | B1     | B1    | B1    | –       | V "Backspace at the start of a line"                                                                                   |
+| Another block type                                                                     | B1        | S   | S   | B1  | B1                 | B1      | B1      | –      | B1    | B1    | –       | V "another block type"; `families.web` headings                                                                        |
+| Another heading level; a to-do checked                                                 | –         | B   | B   | B   | B                  | –       | –       | –      | B     | –     | –       | V "another heading level and a to-do checked"                                                                          |
+| Indent                                                                                 | –         | –   | –   | –   | ✗                  | B1      | B1      | B1     | B1    | –     | –       | V "indent and outdent"                                                                                                 |
+| Outdent, or out of the list                                                            | –         | –   | –   | –   | ✗                  | B1      | B1      | B1     | B1    | –     | –       | V the same                                                                                                             |
+| A swap with the block beside it, in the browser alone, typing in both                  | B1        | B1  | B1  | B1  | –                  | D       | D       | D      | D     | B1    | B1      | V "the browser moves a line, a quote or a divider past the block beside it"; lists: "the browser swaps two list items" |
+| Paste of plain text, three lines and one                                               | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | –       | T "paste in every family"                                                                                              |
+| Paste of rich text, in the browser alone                                               | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | –       | T the same                                                                                                             |
+| Undo and redo of own typing                                                            | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | –       | T "undo and redo on the iPad", "undo and redo in the browser"                                                          |
+| Undo and redo of the iPad's own Enter                                                  | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | –       | T "undo and redo of the iPad's Enter"                                                                                  |
+| Undo on the iPad after the browser moved the block's text                              | B         | –   | –   | –   | –                  | B       | –       | B      | –     | –     | –       | V "undo on the iPad after the browser changed the type or the depth"; refused, and nothing changes                     |
+| The same Enter on both sides                                                           | B         | B   | B   | B   | B                  | B1      | B1      | B1     | B1    | B     | –       | T "both sides press Enter at the same place"; V "both sides make the same edit"                                        |
+| The same join, type, indent or outdent on both sides: the text                         | B1        | B1  | B1  | B1  | B1                 | B1      | B1      | B1     | B1    | B1    | –       | V "both sides make the same edit that moves text"                                                                      |
+| The same type, indent or outdent on both sides, the browser's first: no line left over | F         | –   | –   | F   | F                  | F       | F       | F      | F     | F     | –       | V "… and no empty line is left"                                                                                        |
 
 - A paragraph changes into heading 2, a bullet, a number and a to-do; heading 3 and each list into a paragraph; a quoted
-  paragraph into a heading.
-- Undo runs while the other side types in the block next to it. An undo in a block the browser typed in is refused and
-  changes nothing (`online` "refuses to undo the iPad's typing after the browser typed in the same paragraph").
-- The iPad pastes plain text only and cannot reorder blocks. A browser moves a quote as a whole.
-- A list item the browser moves: the typing shows once, but in the other item (see Findings).
+  paragraph into a heading; a heading in an item into a paragraph of the item.
+- "Heading in an item" is a heading after the first line of a bulleted list's item. The first line of an item has to be a
+  paragraph: the iPad refuses to make it a heading, and the browser takes it out of the list (`parity`, "the iPad refuses").
+- Indent goes from the first level to the second and from the second to the third, outdent from the second to the first and
+  out of the list, each in bulleted, numbered and to-do lists.
+- Undo and redo run while the other side types in the block next to it. An undo in a block the browser typed in is refused
+  and changes nothing (`online` "refuses to undo the iPad's typing after the browser typed in the same paragraph"), and so
+  is one after the browser gave the block another type, indented it, took it out of its list, joined or split it.
+- The iPad pastes plain text only.
+- **What the iPad cannot do at all**, so no row has it as the iPad's edit: move a block past another; put lines into a quote
+  or a list line into another kind of list; make a nested item plain text in one step, or the first line of an item a heading; paste
+  rich text. It refuses the middle ones as `unsupported` and changes nothing.
 - `online` "both clients type in the same and in neighbouring paragraphs" adds a seeded random order of typing, online.
-- `parity` compares the result of single edits with what the browser's own keys do: 11 cases, one side at a time. Many
-  more are compared without a browser, in `apps/web/test/documentModelDifferential.test.ts`.
+- `parity` compares the result of single edits with what the browser's own keys do: 13 cases, one side at a time, two of
+  them known differences. Many more are compared without a browser, in `apps/web/test/documentModelDifferential.test.ts`.
 
 ## Marks, links and what sits inside a line
 
-| Content                                                               | Edit                                                               | Mark                          | Test                                                        |
-| --------------------------------------------------------------------- | ------------------------------------------------------------------ | ----------------------------- | ----------------------------------------------------------- |
-| Bold, italic, underline, strike, code, colour, highlight, link (each) | Set or removed on one side, typing inside on the other             | B                             | I "one side sets or removes a mark"                         |
-| Overlapping marks                                                     | Set on the iPad                                                    | S                             | `families.web` marks, `families.ipad` marks                 |
-| Bold                                                                  | Set in the browser, in a line the iPad joins or gives another type | expected failure, both orders | I "the browser makes a word bold in a line the iPad joins"  |
-| Bold                                                                  | Set on the iPad, in a line the browser joins or gives another type | ✗                             | Lost: see Findings                                          |
-| Link chip, inline maths, page link, date, person, line break (each)   | Typing before and after it on both sides                           | B                             | I "both sides type before and after a link chip, …"         |
-| The same six                                                          | Deleted as a unit on one side, typing before it on the other       | B                             | I "one side deletes an atom or a line break"                |
-| The same six                                                          | Deleted as a unit on one side, typing after it on the other        | B1                            | I the same                                                  |
-| The same six                                                          | Deleted on both sides                                              | B1                            | I "both sides delete the same atom or line break"           |
-| Line break                                                            | Added on one side while the other types                            | B                             | I "a line break and a divider added or deleted"             |
-| The atoms                                                             | Enter between them                                                 | S                             | `families.web` "Enter between atoms and before a page link" |
+| Content                                                               | Edit                                                                                | Mark | Test                                                                                  |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---- | ------------------------------------------------------------------------------------- |
+| Bold, italic, underline, strike, code, colour, highlight, link (each) | Set or removed on one side, typing inside on the other                              | B    | I "one side sets or removes a mark"                                                   |
+| Overlapping marks                                                     | Set on the iPad                                                                     | S    | `families.web` marks, `families.ipad` marks                                           |
+| Bold; a to-do checked                                                 | Set in the browser, in a line the iPad joins, gives another type or indents         | F    | I "the browser makes a word bold in a line the iPad joins"                            |
+| Bold, a link; a to-do checked                                         | Set on the iPad, in a line the browser joins, gives another type, splits or indents | F    | I "the iPad makes a word bold, links one and checks a to-do"                          |
+| Link the server wrote (from Markdown, or with only its address)       | Taken off on one side, typing inside on the other                                   | F    | I "the browser takes a link off that the server wrote", "the iPad takes a link off …" |
+| Link chip, inline maths, page link, date, person, line break (each)   | Typing before and after it on both sides                                            | B    | I "both sides type before and after a link chip, …"                                   |
+| The same six                                                          | Deleted as a unit on one side, typing before it on the other                        | B    | I "one side deletes an atom or a line break"                                          |
+| The same six                                                          | Deleted as a unit on one side, typing after it on the other                         | B1   | I the same                                                                            |
+| The same six                                                          | Deleted on both sides                                                               | B1   | I "both sides delete the same atom or line break"                                     |
+| Line break                                                            | Added on one side while the other types                                             | B    | I "a line break and a divider added or deleted"                                       |
+| The atoms                                                             | Enter between them                                                                  | S    | `families.web` "Enter between atoms and before a page link"                           |
 
 ## Content the iPad does not know, and cards
 
@@ -107,15 +122,17 @@ bulleted list inside an item. Tests are in `together.text` (T), `together.moves`
 
 Each scenario checks that the thread's anchor covers the expected words on the server and that the browser highlights them.
 
-| Edit in or at the commented passage, the other side typing inside it        | Mark                  | Test                                                                      |
-| --------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------- |
-| Typing before, inside and after it on both sides                            | B (online, one order) | `protected` "keeps a comment anchored when the browser and the iPad type" |
-| Its start, middle or end deleted                                            | B                     | `together.protected` "a comment keeps its passage when …"                 |
-| Enter inside it: the comment keeps the part that stays in place             | B                     | the same                                                                  |
-| The next line joined to its line                                            | B                     | the same                                                                  |
-| Enter on the iPad in front of it                                            | S                     | `faults` "Enter on the iPad before a commented passage"                   |
-| Enter in the browser in front of it                                         | expected failure      | `faults` "Enter in the browser before a commented passage"                |
-| Its line joined to the one above, given another type, indented or outdented | ✗                     | The comment keeps no passage, on both clients: see Findings               |
+| Edit in or at the commented passage, the other side typing inside it                                                                                        | Mark                  | Test                                                                      |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------- | ------------------------------------------------------------------------- |
+| Typing before, inside and after it on both sides                                                                                                            | B (online, one order) | `protected` "keeps a comment anchored when the browser and the iPad type" |
+| Its start, middle or end deleted                                                                                                                            | B                     | `together.protected` "a comment keeps its passage when …"                 |
+| Enter inside it: the comment keeps the part that stays in place                                                                                             | B                     | the same                                                                  |
+| The next line joined to its line                                                                                                                            | B                     | the same                                                                  |
+| A to-do checked, another heading level: its block stays in place                                                                                            | B                     | the same                                                                  |
+| Enter on the iPad in front of it                                                                                                                            | S                     | `faults` "Enter on the iPad before a commented passage"                   |
+| Enter in the browser in front of it                                                                                                                         | expected failure      | `faults` "Enter in the browser before a commented passage"                |
+| Its line joined to the one above, given another type, indented or outdented, an inline atom in front of it deleted: on the iPad alone, in the browser alone | F                     | `together.comments`, 2 tests                                              |
+| The same on either side, the other typing inside the passage                                                                                                | F                     | `together.comments`, 2 tests                                              |
 
 ## Offline, killed, lost replies
 
@@ -195,59 +212,71 @@ nor can it set alignment or colour of a block.
 
 ## Expected failures
 
-`it.fails` with the wrong result written out: a cure, or another wrong result, turns the test red.
+`it.fails` with the wrong result written out: a cure, or another wrong result, turns the test red. "iPad's first" is the
+order in which the browser was offline and the iPad's edit reached the server first. The README gives that window one round
+trip while both are online; while a browser is offline it is as long as the browser stays offline.
 
-| Test                                                                                | The fault                                                                                                                   | README entry                                         | Line it breaks                                   |
-| ----------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | ------------------------------------------------ |
-| `families.web` "today's web opens the iPad's result without changing it"            | Today's web deletes unknown content when it opens the page.                                                                 | Known faults                                         | 4, on the web                                    |
-| `faults` "Backspace-join in one browser keeps what another browser typed" (control) | A join in one browser loses what another browser typed in the line.                                                         | Known faults                                         | 1, between two browsers                          |
-| `faults` "Enter in the browser keeps the iPad's committed, unsent typing" (2 tests) | The typing stays in the first line when its line moved to the second.                                                       | Known differences from the web, decided              | None: only the place differs                     |
-| `faults` "Enter in the browser before a commented passage" (control)                | The browser's Enter takes the passage from the comment.                                                                     | What remains, "Comments on the moved half"           | The comment anchor, on the web                   |
-| `parity` "a paragraph between two bulleted lists made a bullet joins both"          | The iPad joins only the list above.                                                                                         | What remains                                         | None: the lists look different, the text is kept |
-| `FAULT:` in `together.moves` (3): a join, another type, indent and outdent          | What one side typed into text the other side moved is lost, when the browser was offline and the iPad's edit arrived first. | What remains, "The window"                           | 1                                                |
-| `FAULT:` in `together.inline`: an atom or a line break deleted                      | The same for what was typed after it: the deletion makes the rest of the line anew.                                         | What remains, "The window"                           | 1                                                |
-| `FAULT:` in `together.moves` and `together.inline`: the same edit on both sides (2) | The text both sides moved shows twice, in the same order.                                                                   | What remains, "A browser that edits without reading" | 2                                                |
-| `FAULT:` in `together.inline`: bold in a line the iPad moves (2, both orders)       | The browser's mark is lost; the text is there once.                                                                         | What remains, "Formatting"                           | 1, for formatting                                |
+| Test                                                                                           | The fault                                                                                                               | README entry                                                                     | Line it breaks                                          |
+| ---------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `FAULT:` in `together.moves` (3): a join; another type; indent and outdent                     | iPad's first: what one side typed into text the other side moved is lost.                                               | What remains, "The window"                                                       | 1                                                       |
+| `FAULT:` in `together.inline`: an atom or a line break deleted                                 | iPad's first: the same for what was typed after it, because the deletion makes the rest of the line anew.               | What remains, "The window"                                                       | 1                                                       |
+| `FAULT:` in `together.moves`: the browser moves a block past another                           | iPad's first: what the iPad typed into the block that ends below is lost, also when the browser moved the other one.    | What remains, "A block the browser swaps with the one beside it"                 | 1                                                       |
+| `FAULT:` in `together.moves` (2): against a server without strict updates, the iPad only types | The browser's first: what the iPad typed into text the browser joined, retyped, indented, outdented or swapped is lost. | What remains, "Typing sent into a node the server had deleted"                   | 1, with plain updates only                              |
+| `FAULT:` in `together.moves` and `together.inline` (2): the same edit on both sides            | iPad's first: the text both sides moved shows twice.                                                                    | What remains, "A browser that edits without reading"                             | 2                                                       |
+| `FAULT:` in `together.inline` (2): the browser formats a line the iPad moves                   | Both orders: the browser's mark or check is lost.                                                                       | What remains, "Formatting"                                                       | 1, for formatting                                       |
+| `FAULT:` in `together.inline` (2): the iPad formats a line the browser moves                   | Both orders: the iPad's bold, link or check is lost, and nothing says so.                                               | Not yet supported, "The iPad's formatting is lost when a browser moves its line" | 1, for formatting                                       |
+| `FAULT:` in `together.comments` (4)                                                            | Both orders, and on either side alone: the comment covers nothing any more.                                             | Not yet supported, "A comment loses its passage when its line is moved"          | The comment anchor, on both                             |
+| `FAULT:` in `together.inline` (2): the browser takes off a link the server wrote               | Both orders: the typed word and the rest of the line are linked.                                                        | Known faults, "The browser takes a link off that the server wrote"               | None: no text is lost, the rest of the line gets a link |
+| `FAULT:` in `together.inline` (2): the iPad takes off a link the server wrote                  | Both orders: the link is back.                                                                                          | Known faults, "The iPad takes such a link off"                                   | 1, for formatting                                       |
+| `FAULT:` in `together.moves`: no empty line is left                                            | The browser's first: an empty line stays beside the text.                                                               | Known faults, "The iPad and a browser give the same block the same type"         | None: a stray empty line                                |
+| `families.web` "today's web opens the iPad's result without changing it"                       | Today's web deletes unknown content when it opens the page.                                                             | Known faults                                                                     | 4, on the web                                           |
+| `faults` "Backspace-join in one browser keeps what another browser typed" (control)            | A join in one browser loses what another browser typed in the line.                                                     | Known faults                                                                     | 1, between two browsers                                 |
+| `faults` "Enter in the browser before a commented passage" (control)                           | The browser's Enter takes the passage from the comment.                                                                 | What remains, "Comments on the moved half"                                       | The comment anchor, on the web                          |
+| `faults` "Enter in the browser keeps the iPad's committed, unsent typing" (2)                  | The typing stays in the first line when its line moved to the second.                                                   | Known differences from the web, decided                                          | None: only the place differs                            |
+| `parity` "a paragraph between two bulleted lists made a bullet joins both"                     | The iPad joins only the list above.                                                                                     | What remains                                                                     | None: the lists look different, the text is kept        |
 
-The README gives the window online one round trip. While a browser is offline the window is as long as the browser stays
-offline.
+## Known differences a test states
 
-## Findings
+Ordinary tests: they say what each side does, and turn red when that changes. Each is in the README under "Known differences
+from the web".
 
-Differences the README does not record. No test pins them; what the tests above leave out for their sake is named here.
+| Test                                                                    | What happens                                                                                                                                            | README entry                                                                  |
+| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
+| `parity` "known difference" (2)                                         | Backspace at the start of a quote's later line, and of the paragraph after a quote, does one thing on the iPad and another on the web. No text is lost. | "Backspace beside a quote": **the owner still has to decide which is wanted** |
+| `together.moves` "known difference" (2, both orders)                    | What the iPad types in a list item the browser swaps with another stands once, at the start of the other item's text.                                   | "Typing in a list item the browser moves"                                     |
+| `online` "known difference" (2: the case, and a list the browser wrote) | The browser writes default attributes that content stored through the API lacks, and the iPad's undo is refused.                                        | "Missing default attributes"                                                  |
 
-- **The iPad's own formatting is lost without a word** when the browser moves the line at the same moment. Two lines; the
-  iPad makes a word of the second bold (in its journal, not sent); the browser presses Backspace at the start of that
-  line; the iPad reads and sends. The bold is nowhere, in either order, and nothing says so. The same after another block
-  type, and after the browser's Enter for the half it moves. The text is there once. The README records the other
-  direction ("Formatting": the browser's mark on text the iPad moves).
-- **Backspace at a quote.** A quote with two lines, the caret at the start of the second, Backspace: the iPad joins the two
-  lines, the browser takes the second line out of the quote. With the caret at the start of the paragraph after a quote,
-  the iPad takes the paragraph into the quote as a line of its own, and the browser appends its text to the quote's last
-  line. No text is lost. TipTap's quote handles the key itself, which the model's comparison tests do not see: they call
-  ProseMirror's own join.
-- **A comment loses its passage** when its whole line is joined to the line above, gets another block type, or is indented
-  or outdented, on either client, without anybody else editing. The text is copied, and the anchor points at the
-  original. The README records this for Enter only.
-- **A link spreads.** Only on a page whose link was stored through the server's API with nothing but its address: the
-  browser removes the link while the iPad types inside it, and the typed word and everything after it to the end of the
-  line are linked. The iPad's typing brings the web's full link attributes, which are not the ones stored.
-- **Typing in a list item the browser moves** ends in the other item. y-prosemirror writes each item's new text into the
-  item that was there, and the typing stays where it was. Lines outside lists keep it.
-- **An empty line beside the text** after the same join, type change or indent on both sides, the browser's first: the
-  iPad takes back its copy of the text and leaves the block it was in.
-- **The browser adds missing default attributes** to content stored through the server's API (a numbered list's `start`, a
-  link's `target`) when it happens to draw that block again. On the iPad this is somebody else's change, and clears its
-  undo. The scenarios therefore start from a page the browser wrote.
+## Not yet claimed by any pull request
+
+The pull requests open on 24 December 2026 that change the editor are 78, 91, 92, 98, 100, 101, 102, 103, 105, 106 and 108.
+Going by their descriptions, **none is meant to cure any of the faults above.** Nothing was tried on their branches: whoever
+merges one runs `test:mixed` on top of it, and a pin that turns red says which fault changed.
+
+| Fault                                                                                                    | Pins                             | Where a cure would have to be                                                                                                | The nearest pull request, and why it is not this                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Typing in text the other side moved is lost: joins, types, depth, a swap, an atom deleted (iPad's first) | 5                                | iPad: the move tracker, for typing and moves the server already has                                                          | 102 brings a line back that the iPad joined, unsent, into one a browser deletes. 92 keeps such typing on a page that waits for text. Neither looks at what was sent |
+| The iPad's typing alone, against a server without strict updates, in text the browser moved first        | 2                                | iPad: a read before each plain send that types in text the server holds, or an update of the server                          | None: strict updates are the cure, and the app sends them where the server offers them                                                                              |
+| Text both sides moved shows twice (iPad's first)                                                         | 2                                | iPad: the move tracker, for a move the server already has                                                                    | 106 shows such a line once when the page is opened again. There the iPad had read the browser's move before its own was sent                                        |
+| The iPad's formatting is lost in a line the browser moves                                                | 2                                | iPad: the move tracker, for marks and attributes                                                                             | 91 and 100 record what an edit wrote, for text alone                                                                                                                |
+| The browser's formatting is lost in a line the iPad moves                                                | 2                                | iPad: the same                                                                                                               | The same                                                                                                                                                            |
+| A comment loses its passage when its line is moved                                                       | 4, and 1 for the browser's Enter | Server, iPad and web together: the README entry says what it takes                                                           | None                                                                                                                                                                |
+| A link the server wrote cannot be taken off while the other side types in it                             | 4                                | Server: the converters write every link attribute. The spreading alone also on the iPad: it types with the stored attributes | None                                                                                                                                                                |
+| A line with a mention or a line break in it that both sides join: the text stays, that unit goes         | None here                        | iPad: the move tracker, which carries text alone                                                                             | 92 found it, pins it in `known-losses.test.ts` on its branch and leaves it uncured                                                                                  |
+| An empty line beside text both sides moved                                                               | 1                                | iPad: a settle that takes the empty block along                                                                              | 92, 100, 102 and 106 change when a copy goes, not the block it was in                                                                                               |
+| Today's web deletes content of a newer version                                                           | 1                                | Web                                                                                                                          | None                                                                                                                                                                |
+| A join in one browser loses what another browser typed                                                   | 1                                | Web: it has no move tracker                                                                                                  | None                                                                                                                                                                |
+| A paragraph between two lists made a bullet joins only the list above                                    | 1                                | iPad: the model's `convertToList`                                                                                            | None                                                                                                                                                                |
+
+The two pins of the browser's Enter before the iPad's unsent typing need no cure: that behaviour is decided.
 
 ## What the tests leave open
 
-- An undo on the iPad after the browser changed the type or the depth of the same block.
-- A heading inside a list item, a second indent, and an outdent of a numbered item or a to-do while the other side types.
-- A quote or a divider the browser moves while the iPad types in it or beside it.
-- The empty line that the same edit on both sides can leave (see Findings): `sameEdit` compares lines with text, and no
-  numbers of a numbered list, in which an empty item counts.
-- The place of the typing in a list item the browser moves.
+- A whole line deleted on one side while the other joins a line to it. The README and pull request 102 have tests of their
+  own for it, without a browser.
+- The same join on both sides of a line with an inline atom in it: a mention and a line break go, says pull request 92 (the
+  list above); the others were not tried.
+- Indent and outdent of an item that holds a heading, and a heading in a numbered item or a to-do.
+- A swap in the browser by dragging a block, or of several selected blocks at once.
 - Two people online with the iPad's edit arriving inside the one round trip between the browser's read and its send:
   the order is made with a browser that is offline.
 - Everything the native view does: these tests drive the iPad's TypeScript, from the messages the view sends to the

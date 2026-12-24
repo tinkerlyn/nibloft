@@ -235,10 +235,10 @@ export async function mixedWorld() {
    *
    * `describer` replaces the controller's describer for a document (the golden files' describer, which shows dates as
    * stored); by default the editing's own describer runs, with the labels the screen sets. `strict`: the sender sends
-   * strict updates while discovery advertises them, as `sync/native.ts` wires it; MIXED_STRICT=1 makes it the default,
-   * to run every suite strict.
+   * strict updates while discovery advertises them, as `sync/native.ts` wires it. MIXED_STRICT=0 makes plain updates the
+   * default, as against a server that does not offer strict ones.
    */
-  async function device(directory = join(root, "ipad"), { describer, strict = process.env.MIXED_STRICT === "1" } = {}) {
+  async function device(directory = join(root, "ipad"), { describer, strict = process.env.MIXED_STRICT !== "0" } = {}) {
     const files = nodeFiles(directory);
     const manager = new ReplicaManager(nodeSql, files);
     // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.

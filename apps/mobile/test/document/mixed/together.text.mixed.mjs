@@ -13,6 +13,7 @@ import {
   onIpad,
   ORDERS,
   onWeb,
+  plainLine,
   sameEdit,
   second,
   typedOnIpad,
@@ -93,7 +94,8 @@ for (const order of ORDERS) {
 
   // Where the other side's typing at the end of the line ends up is the model's rule for Enter (packages/document-model,
   // README, the concurrency table: `splitBlock`): in prose the longer half stays in place, and in a list the left one,
-  // and typing stays with the half that stayed. The line below a heading is a paragraph on both sides.
+  // and typing stays with the half that stayed. The line below a heading is a paragraph on both sides (in a list item, one
+  // more of the item).
   it(`Enter in the middle and at the end of a line of every family while the other side types in it: ${order}`, async () => {
     const middle = {
       ipad: {
@@ -108,7 +110,7 @@ for (const order of ORDERS) {
         lines: (k, typed) => lines(k, `alpha-${k} ${typed} one-${k}`, ` two-${k}`, second(k)),
       },
     };
-    const below = (k, text) => (isHeading(k) ? `paragraph: ${text}` : lines(k, "", text)[1]);
+    const below = (k, text) => (isHeading(k) ? `${plainLine(k)}: ${text}` : lines(k, "", text)[1]);
     const end = {
       ipad: {
         edit: (pane, k) => {
@@ -132,10 +134,11 @@ for (const order of ORDERS) {
   });
 
   // The iPad pastes plain text, each further line as if Enter had been pressed (README, "Paste"). The browser keeps the
-  // pasted lines inside the list item, as further paragraphs of it, and the formatting of rich text.
+  // pasted lines inside the list item, as further paragraphs of it, and the formatting of rich text. Below a heading in a
+  // list item the iPad's first further line is a paragraph of the item, and the second, after that paragraph, a new item.
   it(`paste in every family while the other side types in the same block: ${order}`, async () => {
     const inItem = (k, text) => `paragraph @${k.endsWith("nes") ? 1 : 0} +: ${text}`;
-    const below = (k, n, text) => (isHeading(k) ? `paragraph: ${text}` : lines(k, "", "", "")[n].replace(/: $/, `: ${text}`));
+    const below = (k, n, text) => (isHeading(k) ? `${plainLine(k)}: ${text}` : lines(k, "", "", "")[n].replace(/: $/, `: ${text}`));
     const threeLines = {
       ipad: {
         edit: (pane, k) => onIpad.paste(pane, `two-${k}`, ` ipaste${k}\nisecond${k}\nithird${k}`),
@@ -143,7 +146,7 @@ for (const order of ORDERS) {
         lines: (k, typed) => [
           lines(k, `alpha-${k} ${typed} one-${k} two-${k} ipaste${k}`)[0],
           below(k, 1, `isecond${k}`),
-          below(k, 2, `ithird${k}`),
+          k.endsWith("hli") ? `bullet @0 •: ithird${k}` : below(k, 2, `ithird${k}`),
           lines(k, "", "", "", second(k))[3],
         ],
       },
@@ -272,6 +275,6 @@ for (const order of ORDERS) {
       web: (tab, k) => onWeb.press(tab, "Enter", `alpha-${k}`),
       lines: (k) => lines(k, `alpha-${k}`, ` one-${k} two-${k}`, second(k)),
     };
-    expect(await sameEdit(order, enter)).toEqual([]);
+    expect((await sameEdit(order, enter)).wrong).toEqual([]);
   });
 }

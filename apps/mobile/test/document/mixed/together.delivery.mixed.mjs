@@ -123,7 +123,7 @@ const STAGES = {
 /** Relaunches the iPad on the same files with the page open, sends what it holds and brings every side together. */
 async function relaunch(world) {
   const { w, pageId, tab } = world;
-  const ipad = await w.device(undefined, { strict: true });
+  const ipad = await w.device();
   const pane = ipad.open(pageId);
   await ipad.settle();
   await ipad.flush();
@@ -247,7 +247,7 @@ it.each([
   ["and the iPad, killed meanwhile, is relaunched offline and only then comes back online", true],
 ])("access is revoked while the iPad is offline with unsent edits, %s: nothing is taken from it, and only its own typing stays", async (_, killed) => {
   const w = await mixedWorld();
-  let ipad = await w.device(undefined, { strict: true });
+  let ipad = await w.device();
   const pageId = await w.page([paragraph("Owner wrote qzxownertoken here"), paragraph("Tail line")], ipad);
   let pane = ipad.open(pageId);
   await ipad.settle();
@@ -269,7 +269,7 @@ it.each([
   const receipts = w.receipts();
   if (killed) {
     ipad.kill();
-    ipad = await w.device(undefined, { strict: true });
+    ipad = await w.device();
     pane = ipad.open(pageId);
     await ipad.settle();
   }
@@ -318,7 +318,7 @@ it.each([
   ["typed after a relaunch is sent once", true],
 ])("the server is restored to a backup from before the iPad's sent edits: they are not sent again, and unsent typing %s", async (_, relaunched) => {
   const w = await mixedWorld();
-  let ipad = await w.device(undefined, { strict: true });
+  let ipad = await w.device();
   const pageId = await w.page([paragraph("First line"), paragraph("Second line"), paragraph("Third line")], ipad);
   let pane = ipad.open(pageId);
   await ipad.settle();
@@ -334,7 +334,7 @@ it.each([
   w.network.online = false;
   if (relaunched) {
     ipad.kill();
-    ipad = await w.device(undefined, { strict: true });
+    ipad = await w.device();
     pane = ipad.open(pageId);
     await ipad.settle();
   }
