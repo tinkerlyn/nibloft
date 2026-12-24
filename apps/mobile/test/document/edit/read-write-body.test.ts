@@ -99,13 +99,8 @@ describe.each([false, true])("a body calls for a repair of the iPad's join (stri
   const kept = { page: "Alpha lineMid lineBeta line", rows: 0, state: { status: "open", readOnly: null } };
   it("the repair carries Beta along, and its write fails once: it is written again, and the page stays editable", async () =>
     expect(await run(strict, 1)).toEqual(kept));
-  // On `main` too. The README, "Not yet supported", "A newer body an open session applies".
-  it.fails("FAULT: the repair carries Beta along, and its write fails twice: Beta is on no device", async () =>
-    expect((await run(strict, 2)).page).toContain("Beta line"),
-  );
-  it.fails("FAULT: the app is killed between the body and the repair, and Beta is on no device", async () =>
-    expect((await run(strict, 2, { kill: true })).page).toContain("Beta line"),
-  );
+  it("the repair carries Beta along, and its write fails twice: Beta is kept", async () => expect((await run(strict, 2)).page).toContain("Beta line"));
+  it("the app is killed between the body and the repair: Beta is kept", async () => expect((await run(strict, 2, { kill: true })).page).toContain("Beta line"));
   it("the repair takes the iPad's own copy away, and its write fails once: Beta shows once", async () =>
     expect(await run(strict, 1, { twice: true })).toEqual(kept));
   // Not on `main`, where the rows leave at once: the server's next state settles them.
