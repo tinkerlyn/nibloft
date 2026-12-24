@@ -250,7 +250,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const current = db.select({ content: pages.contentJson }).from(pages).where(eq(pages.id, page.id)).get();
     if (current?.content) recordSnapshot(db, page.id, { content: current.content as ProseMirrorNode, force: true });
     await writeContent(app.collab, db, page.id, snapshot.content as ProseMirrorNode);
-    finishHistoryRestore(db, page.id, user.id, snapshot);
+    finishHistoryRestore(db, page.id, user.id, snapshot, readContent(app.collab, db, page.id));
     return { ok: true };
   });
 

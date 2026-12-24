@@ -112,7 +112,8 @@ export function historyRoutes(app: FastifyInstance) {
           if (input.revision !== current) throw new HttpError(409, "history_revision_changed", t("contentAdmin.historyChanged"), { revision: current });
           recordSnapshot(tx, page.id, { content: readContent(app.collab, tx, page.id), force: true });
           publish = replaceDocument(app, tx, page.id, snapshot.content as ProseMirrorNode);
-          finishHistoryRestore(tx, page.id, user.id, snapshot);
+          // Of the stored body: a live room gets the restore once this transaction is committed.
+          finishHistoryRestore(tx, page.id, user.id, snapshot, readContent(null, tx, page.id));
           // A body-only restore leaves the catalog frame intact. Still journal the touched page.
           if (page.title === snapshot.title)
             tx.run(sql`

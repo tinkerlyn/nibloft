@@ -90,6 +90,30 @@ describe("page history", { timeout: 20000 }, () => {
     expect(JSON.stringify(body.content)).toContain("Salut");
   });
 
+  it.each([
+    [
+      "the editor's six attributes",
+      { href: "https://example.org/a", target: "_blank", rel: "noopener noreferrer nofollow", class: null, title: null, icon: null },
+    ],
+    ["the four an earlier server wrote", { href: "https://example.org/a", target: "_blank", rel: "noopener noreferrer nofollow", class: null }],
+    ["its address alone", { href: "https://example.org/a" }],
+  ])("adds no version when a page restored to one with a link is only opened: %s", async (_name, attrs) => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Notes");
+    const linked = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "here", marks: [{ type: "link", attrs }] }] }] };
+    recordSnapshot(app.db, page, { content: linked, now: new Date(Date.now() - 3600_000) });
+    expect((await boris.put(`/api/pages/${page}/content`, { content: paragraph("Version 2") })).statusCode).toBe(200);
+    const old = (await versions(page)).at(-1);
+    expect((await boris.post(`/api/pages/${page}/history/${old.id}/restore`)).statusCode).toBe(200);
+    const restored = await versions(page);
+    expect(restored[0].restoredFrom).toBe(old.createdAt);
+
+    const visit = connect(boris, page);
+    expect(await visit.synced).toBe(true);
+    visit.close();
+    await expect.poll(() => app.collab.documents.has(page), { timeout: 5000 }).toBe(false);
+    expect(await versions(page)).toEqual(restored);
+  });
+
   it("restores a version, keeping the current one, also into an open editor", async () => {
     const ws = await boris.personalWorkspace();
     const page = await boris.createPage(ws, "Recette");

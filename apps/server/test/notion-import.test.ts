@@ -154,7 +154,7 @@ describe("Notion import", () => {
     expect(columns.content!.map((c) => c.attrs?.width)).toEqual([0.3, 0.7]);
     expect(json).toContain("https://example.org/doc.pdf");
     // A link has everything the editor writes with one.
-    expect(json).toContain(JSON.stringify({ type: "link", attrs: { ...LINK_DEFAULTS, href: "https://example.org" } }));
+    expect(json).toContain(JSON.stringify({ type: "link", attrs: { href: "https://example.org", ...LINK_DEFAULTS } }));
     // Callouts keep every block inside; one without an icon stays without one.
     const callouts = doc.content!.filter((n) => n.type === "callout");
     expect(callouts.map((c) => c.attrs?.emoji)).toEqual(["⚠️", ""]);

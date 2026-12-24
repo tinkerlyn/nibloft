@@ -98,6 +98,22 @@ it("restores the observed live Document once and returns the saved result after 
   }
 });
 
+it("restores a version with a link and only opening the page then adds no version", async () => {
+  const attrs = { href: "https://example.org/a", target: "_blank", rel: "noopener noreferrer nofollow", class: null };
+  for (const link of [{ href: attrs.href }, attrs, { ...attrs, title: null, icon: null }]) {
+    const page = await admin.createPage(space, "Linked");
+    const linked = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "here", marks: [{ type: "link", attrs: link }] }] }] };
+    recordSnapshot(app.db, page, { content: linked, force: true, now: new Date(Date.now() - 86_400_000) });
+    const { id } = app.db.select().from(pageSnapshots).where(eq(pageSnapshots.pageId, page)).get()!;
+    const base = await history(page);
+    json(await anon.post(content + "/history/restore", { id: page, versionId: id, revision: base.revision }, writeHeaders(base.incarnation)));
+    const before = countSnapshots(page);
+    // What closing an editor that changed nothing does.
+    recordSnapshot(app.db, page, { content: readContent(null, app.db, page), force: true });
+    expect(countSnapshots(page), JSON.stringify(link)).toBe(before);
+  }
+});
+
 it("refuses a stale or foreign revision, a foreign version, a lock and the old restore generation", async () => {
   const page = await admin.createPage(space, "History");
   const other = await admin.createPage(space, "Other");

@@ -62,6 +62,9 @@ export function yDocToProsemirrorJSON(doc: Y.Doc, field = CONTENT_FIELD): ProseM
  */
 export const LINK_DEFAULTS = { target: "_blank", rel: "noopener noreferrer nofollow", class: null, title: null, icon: null };
 
+/** What was given stays, in its order: a stored version and the page it is restored to are compared as text (history.ts). */
+const linkAttrs = (given: ProseMirrorNode["attrs"]) => ({ ...given, ...LINK_DEFAULTS, ...given });
+
 /** Writes ProseMirror JSON into a Yjs element the way y-prosemirror does (the editor reads it back as is). */
 function fillY(parent: Y.XmlFragment | Y.XmlElement, nodes: ProseMirrorNode[], at = parent.length) {
   let run: ProseMirrorNode[] = [];
@@ -90,7 +93,7 @@ function fillY(parent: Y.XmlFragment | Y.XmlElement, nodes: ProseMirrorNode[], a
   for (const { el, run } of texts) {
     let at = 0;
     for (const n of run) {
-      const attrs = Object.fromEntries((n.marks ?? []).map((m) => [m.type, m.type === "link" ? { ...LINK_DEFAULTS, ...m.attrs } : (m.attrs ?? {})]));
+      const attrs = Object.fromEntries((n.marks ?? []).map((m) => [m.type, m.type === "link" ? linkAttrs(m.attrs) : (m.attrs ?? {})]));
       el.insert(at, n.text!, attrs);
       at += n.text!.length;
     }
