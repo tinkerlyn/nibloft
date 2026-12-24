@@ -814,6 +814,17 @@ export function matchTitle(text: string, rows: { id: string; title: string }[]):
   return partial.length === 1 ? partial[0]!.id : null;
 }
 
+/** Property whose values are a board's columns: the chosen one, or else the first that suits. */
+export function boardGroupProp(data: { properties: DatabaseProperty[] }, view: { config: { groupBy?: string | null } }): DatabaseProperty | undefined {
+  const chosen = data.properties.find((p) => p.id === view.config.groupBy && canGroupBy(p.type));
+  return (
+    chosen ??
+    data.properties.find((p) => p.type === "status") ??
+    data.properties.find((p) => p.type === "select") ??
+    data.properties.find((p) => ["multi_select", "person", "checkbox"].includes(p.type))
+  );
+}
+
 /** Column a calendar places its rows on: the chosen one, or else the first date column. */
 export function calendarDateProp(properties: DatabaseProperty[], dateProperty?: string | null): DatabaseProperty | undefined {
   const chosen = properties.find((p) => p.id === dateProperty && DATE_TYPES.includes(p.type));

@@ -286,9 +286,12 @@ export function collectPeople(
   return people;
 }
 
-/** Whether the reader may see the rows of a database (used for relations and rollups). */
-export type CanRead = (pageId: string) => boolean;
-type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[]) => void;
+/**
+ * Whether the reader may see the rows of a database (used for relations and rollups). `row` narrows it to some of
+ * them: a public link may publish only part of a database.
+ */
+export type CanRead = ((pageId: string) => boolean) & { row?: (databaseId: string, rowId: string) => boolean };
+export type ProjectRow = (row: DatabaseRow, properties: DatabaseProperty[]) => void;
 
 export function loadDatabase(db: Db, page: PageMeta, role: PageRole, canRead: CanRead, linked?: DatabaseData["linked"], project?: ProjectRow): DatabaseData {
   const properties = listProperties(db, page.id);
@@ -374,7 +377,7 @@ export function findRowTemplate(db: DbLike, databaseId: string, id: string): Row
 }
 
 /** Rows without a cover show the first image of their content on gallery cards. */
-function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
+export function addImagePreviews(db: DbLike, rows: DatabaseRow[]) {
   const missing = rows.filter((r) => !r.cover && (r.pageType ?? "document") === "document");
   if (!missing.length) return;
   const found = db
@@ -434,10 +437,11 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     if (!isDatabase) result = { kind: "empty" };
     else if (!canRead(databaseId)) result = { kind: "redacted" };
     else {
-      const { properties: props, rows: targetRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, [...(referenced.get(databaseId) ?? [])]) : (() => {
+      const { properties: props, rows: loadedRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, [...(referenced.get(databaseId) ?? [])]) : (() => {
         const properties = listProperties(db, databaseId);
         return { properties, rows: listRowPages(db, databaseId).map((r) => toRow(r, properties)) };
       })();
+      const targetRows = canRead.row ? loadedRows.filter((row) => canRead.row!(databaseId, row.id)) : loadedRows;
       if (project) for (const row of targetRows) project(row, props);
       // Formulas of either database may read these rows' relations.
       if (properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
@@ -561,6 +565,7 @@ function keepReadableRelations(db: DbLike, properties: DatabaseProperty[], rows:
             .where(and(sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify([...named])}))`, liveRowOf(databaseId)))
             .all()
             .map((r) => r.id)
+            .filter((id) => !canRead.row || canRead.row(databaseId, id))
         : [],
     );
     for (const row of rows) {

@@ -272,15 +272,36 @@ The separate token activity feed records the first response and can miss the cre
 
 Use a session with full access to manage a link. `GET /api/pages/:id/public-link` returns `{link}` (null when absent).
 `PUT` to the same URL accepts optional `includeSubpages` (defaults to true on creation), `password` (4–200 Unicode code
-points or null) and `expiresAt` (ISO 8601 with a timezone offset, or null). On an update, omitted fields keep their values
-and null clears the password or expiry. The result gives `token`, `url`, `includeSubpages`, `hasPassword`, `expiresAt` and
-`expired` in `link`. `DELETE` at that URL returns `{ok:true}` and revokes the link.
+points or null), `expiresAt` (ISO 8601 with a timezone offset, or null), `wholeDatabases` (defaults to false) and `views`
+(the views to publish, `{ "<database id>": ["<view id>"] }`). On an update, omitted fields keep their values, databases
+that `views` doesn't name keep their choice, and null clears the password or expiry. A view of another database, or a
+database outside the link's reach, gives `404 not_found` and changes nothing. The result gives `token`, `url`,
+`includeSubpages`, `wholeDatabases`, `databases` (each database reached, with its own views and which are `published`),
+`hasPassword`, `expiresAt` and `expired` in `link`. `DELETE` at that URL returns `{ok:true}` and revokes the link.
 
 A public reader can open the link root with `GET /api/public/:token` (returns `{root, pages}`)
 and fetch the frame with `GET /api/public/:token/pages/:pageId` (returns `{page}`). These reads require the public token
 from the URL. The root is in scope. With subpages enabled, live descendants are in scope. Otherwise the link can still
 reach rows of a published database and databases embedded in reachable content, with their rows. Trash and templates
 are excluded. Published typed frames return `pageType` and `content: null`.
+
+#### What a link publishes of a database
+
+`GET /api/public/:token/databases/:id` returns the rows and columns of the published views, worked out on the server.
+Add `?page=…&block=…` for the views of a linked view on a published page. With `wholeDatabases`, it returns every row
+and column. Otherwise:
+
+- A new link to a database publishes its first view unless `views` names others. Databases reached through a page publish
+  all their own views until a choice is made for them. Linked views in published pages are published with the page.
+- A row is published when a published view shows it. A row left out gives `404 not_found` on every public route: its page,
+  the pages under it, its files and its surface.
+- A column of a row is published when one of the views showing that row shows it. Columns a view uses to group its rows, or
+  to place them on a calendar or timeline, count as shown. A file kept only in an unpublished column gives `404 not_found`.
+- Views come without their filters and sorts. `rowIds` gives each view's rows in order.
+- Filters see what the person who made the link sees, and "me" is that person. Dates such as "today" follow the server's
+  time zone.
+- Relations, rollups and formulas count published rows only. A computed column that is published gives its result even when
+  it reads columns that are not.
 
 For a password-protected link, send `POST /api/public/:token/unlock` with `{"password":"the password"}` and keep
 the `nibloft_unlock` cookie from the `200 {"ok":true}` response. The cookie applies only to this link's

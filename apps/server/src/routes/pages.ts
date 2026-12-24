@@ -25,10 +25,12 @@ import { hashToken, newToken } from "../auth/tokens.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
 import { INVITATION_TTL_MS } from "./admin.js";
 import { protectionInfo, protectionUpdate } from "../public-access.js";
+import { linkDatabases, validViewChoice } from "../public-views.js";
 import { effectivePagePermissions, groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { documentPageReader, getChain, getPageRole, isTrashed, memberWorkspaceIds, requirePageRole } from "../permissions.js";
+import { listViews } from "../databases.js";
 import { getPageMeta, pageMeta, listDescendants, treePages, nextPosition, sortPages, toSummary } from "../pages.js";
 import { t } from "@nibloft/shared";
 import type { DbLike } from "../db/index.js";
@@ -642,6 +644,8 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     token: l.token,
     includeSubpages: l.includeSubpages,
     url: `${app.config.appUrl}/p/${l.token}`,
+    wholeDatabases: l.wholeDatabases,
+    databases: linkDatabases(app.db, l),
     ...protectionInfo(l),
   });
 
@@ -662,15 +666,25 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     const protection = await protectionUpdate(input);
     const write = (db: DbLike, current: { id: string; title: string }) => {
       const before = db.select().from(publicLinks).where(eq(publicLinks.pageId, req.params.id)).get();
-      const changes = { ...protection, ...(input.includeSubpages !== undefined && { includeSubpages: input.includeSubpages }) };
+      let views = input.views && { ...before?.views, ...input.views };
+      // A new link to a database starts with one view, so that nothing more is published than was meant.
+      if (!before && page.kind === "database" && !views?.[page.id]) views = { ...views, [page.id]: listViews(db, page.id).slice(0, 1).map((v) => v.id) };
+      const changes = {
+        ...protection,
+        ...(input.includeSubpages !== undefined && { includeSubpages: input.includeSubpages }),
+        ...(input.wholeDatabases !== undefined && { wholeDatabases: input.wholeDatabases }),
+        ...(views && { views }),
+      };
+      const reach = { pageId: page.id, includeSubpages: input.includeSubpages ?? before?.includeSubpages ?? true };
+      if (input.views && !validViewChoice(db, reach, input.views)) throw notFound();
       const link = db
         .insert(publicLinks)
-        .values({ pageId: req.params.id, token: newToken(), includeSubpages: input.includeSubpages ?? true, createdBy: user.id, ...protection })
+        .values({ pageId: req.params.id, token: newToken(), includeSubpages: input.includeSubpages ?? true, createdBy: user.id, ...changes })
         .onConflictDoUpdate({ target: publicLinks.pageId, set: Object.keys(changes).length ? changes : { pageId: req.params.id } })
         .returning()
         .get();
       const info = linkInfo(link);
-      const facts = { includeSubpages: link.includeSubpages, password: info.hasPassword, expiresAt: info.expiresAt };
+      const facts = { includeSubpages: link.includeSubpages, wholeDatabases: link.wholeDatabases, password: info.hasPassword, expiresAt: info.expiresAt };
       if (!before) sharingAudit(db, req, { action: "page.public_link_created", target: pageTarget(current), details: facts });
       else if (Object.keys(changes).length) sharingAudit(db, req, { action: "page.public_link_changed", target: pageTarget(current), details: facts });
       return { link: info };
