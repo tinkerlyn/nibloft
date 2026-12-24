@@ -3530,7 +3530,12 @@ under unsent rows](#a-body-stored-under-unsent-rows)).
    before it sends. A kill between two tries of a write is the same, and one after the second finds the group stored.
    `read-write-sweep.test.ts` fails every write from the browser's change to the end of the send in turn, once, twice
    and three times in a row, and kills the app just before and just after each, with the page open, open with the person
-   typing, and closed, in both modes; `read-write-fails.test.ts` pins the single cases. What stays as it was: a read
+   typing, and closed, in both modes; `read-write-fails.test.ts` pins the single cases. `read-write-second.test.ts` lets
+   something else happen while the rows wait: the refusal of a request that left before, a newer body, an edit, the page
+   closed, Retry, a kill, another sign-in, another failed write, at the first point of the wait and in its middle, and with
+   `NIBLOFT_SECOND_EVENT=1` at every point (the start and end of each write, read and request) of eight ways it starts.
+   The sweep with one event missed a refusal during the wait, which left the page read-only until it was closed. What stays
+   as it was: a read
    before a send that fails on its own, with no repair lost, still lets the rows go, as does a repair the tracker could
    not make or one over a row (128 KiB); a strict round whose read did not reach the editing document writes nothing.
    And a read ends the mark of a repair a stored body called for, though it cannot always make that repair again
@@ -3599,6 +3604,18 @@ in both modes, and are the first item's kind too, each replayed with the same st
 browser's word twice, a rescue stored with its read and the browser's join on top, as `main` does when the page is
 closed and opened, or the app killed, instead of the sign-in; 419 shows eight words twice, as `main` does without the
 sign-in. Two more lose other words than `main`, and with the same steps `main` loses those and one more (423, 427).
+
+Neither that walk nor the others fail a write. Two do, by default for a few seeds that go wrong when a page's rows do
+not wait for a repair, and as a whole only when asked. `failing-disk.random.test.ts` (seeds 81015, 81036, 82024, 82035,
+83014 and 83100; `NIBLOFT_DISK_SEED_FROM` and `NIBLOFT_DISK_SEEDS` or `NIBLOFT_DISK_LIST` for others, `NIBLOFT_DISK_STRICT`
+for one mode) has a page open, closed, opened again and killed as it reads, applies bodies and sends, and fails one write a
+step, two in a row or every other one (`NIBLOFT_DISK_FAULT=once`, `twice` or `other`; `none` for a working disk). The
+catalog walk with `NIBLOFT_CATALOG_DISK=one` or `two` leaves the catalog alone and fails one write a step, or one or two in
+a row. A whole range is not clean: the faults of [Not yet supported](#not-yet-supported) show up in it, so it is compared
+with the same range on the sources before a change (`NIBLOFT_DISK_OUT=<file>` adds a line for each seed). A person's word
+whose own write failed was never stored and may be gone. The first walk, seeds 81001-81120 with one failed write,
+82001-82120 with two and 83001-83120 with every other one, both modes, beside the sources before the rows waited: 85 seed
+runs end better, 621 the same, 6 trade one fault for another and 8 end worse.
 
 #### A body stored under unsent rows
 
@@ -4035,9 +4052,18 @@ Four rules hold for all steps:
   shows Beta nowhere, the next read ends the wait, the iPad's join leaves, and Beta is gone. And text can show twice where
   `main` shows it once: a browser joins Beta into Mid, and the iPad had joined both into Alpha. The repair copies the
   browser's Beta and takes the iPad's own copy away; without it, the build after Retry makes the copy alone. On `main`
-  the rows leave at once, and the next read settles them; here they wait for that build. The cure is the repair in
-  the write that stores the body, as for a page no session holds ([A body stored under unsent
-  rows](#a-body-stored-under-unsent-rows)). Pinned in `read-write-body.test.ts`, "FAULT: ...", six cases.
+  the rows leave at once, and the next read settles them; here they wait for that build. This takes two failed writes
+  in a row, and is accepted knowingly: of 48 small cases of a join both made (which line it goes to, no, one or two
+  failed writes, the sender at work or not, the browser typing on or not, both modes) 4 end worse than on the sources
+  before the rows waited, and 12 better. So does any body with the browser's join that is stored between the two
+  failures or while the page waits for Retry, also one whose state a failed read had brought already
+  (`read-write-second.test.ts`, which counts these runs apart). Typing whose place such a body takes away can be lost
+  as well: a build of the open page makes it recovery text, the sender does not. When the repair's write has failed
+  twice, the write of that build or of the recovery text fails too, and the page is closed before the next build, the
+  row leaves as it is and the typing is on no device, as before the rows waited (`read-write-placeless.test.ts`,
+  "FAULT: ...", four cases). The cure for all of it is the repair and the recovery text in the write that stores the
+  body, as for a page no session holds ([A body stored under unsent rows](#a-body-stored-under-unsent-rows)). Pinned in
+  `read-write-body.test.ts`, "FAULT: ...", six cases.
 - **A read-only build** (the page in the trash, a failed write of typing, a sender's block) that holds an own move of
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without

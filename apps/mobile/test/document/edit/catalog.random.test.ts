@@ -15,6 +15,11 @@ import { author, world, type Launch, type TestPane, type World } from "./session
  * and no row is left. Six seeds in both modes by default; `NIBLOFT_CATALOG_SEED_FROM`, `NIBLOFT_CATALOG_SEEDS`,
  * `NIBLOFT_CATALOG_STRICT` and `NIBLOFT_CATALOG_SHOW` for ranges, one mode and the steps. It runs on `main`'s sources too,
  * where no read goes through the journal's group, for comparisons.
+ *
+ * `NIBLOFT_CATALOG_DISK=one` or `two`: the catalog stays, and at every step one write of the replica fails, or one or
+ * two in a row, from the first to fifth write on; the person taps Retry, or opens a page that ended again. The seed
+ * takes the steps it takes with `NIBLOFT_CATALOG_NOCHANGE=1`. A range is not clean, as `failing-disk.random.test.ts`
+ * says of its own; three seeds that went wrong before a page's rows waited for a repair run by default.
  */
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -27,6 +32,16 @@ const SHOW = process.env.NIBLOFT_CATALOG_SHOW === "1";
 const RESTORE = process.env.NIBLOFT_CATALOG_RESTORE === "1";
 const LOSS = process.env.NIBLOFT_CATALOG_LOSS === "1";
 const NOCHANGE = process.env.NIBLOFT_CATALOG_NOCHANGE === "1";
+type Disk = "one" | "two";
+const DISK = process.env.NIBLOFT_CATALOG_DISK as Disk | undefined;
+const RUNS: { name: string; seeds: number[]; disk?: Disk }[] = [
+  { name: `seeds ${FROM} to ${FROM + SEEDS - 1}${DISK ? ", the disk failing" : ""}`, seeds: Array.from({ length: SEEDS }, (_, i) => FROM + i), disk: DISK },
+];
+// Without a choice of seeds: a few more on a failing disk.
+if (!process.env.NIBLOFT_CATALOG_SEED_FROM && !process.env.NIBLOFT_CATALOG_SEEDS && !DISK) {
+  const seeds = [362, 369, 385];
+  RUNS.push({ name: `seeds ${seeds.join(", ")}, the disk failing`, seeds, disk: "two" });
+}
 
 const { paragraph, node } = content;
 const p = (value: string) => paragraph(null, value);
@@ -92,14 +107,14 @@ function hook(d: Launch, on: { before?: () => void; after?: () => void }) {
     (on.before || on.after) && /storeServerState/.test(new Error().stack ?? "") ? around(() => write(...args)) : write(...args);
 }
 
-describe("reads beside a catalog change", () => {
+describe.each(RUNS)("reads beside a catalog change: $name", ({ seeds, disk }) => {
   it.each(MODES)(
-    `seeds ${FROM} to ${FROM + SEEDS - 1} (strict: %s)`,
+    "strict: %s",
     async (STRICT) => {
       const failures: string[] = [];
       let hits = 0;
       let own = 0;
-      for (let n = FROM; n < FROM + SEEDS; n++) {
+      for (const n of seeds) {
         const next = random(n);
         const pick = (many: number) => Math.floor(next() * many);
         const events: string[] = [];
@@ -112,7 +127,29 @@ describe("reads beside a catalog change", () => {
         await d.download();
         let online = false;
         let on: { before?: () => void; after?: () => void } = {};
+        const chance = random(n + 11_000_003);
+        const fault = { skip: 0, left: 0 };
+        const unstored = new Set<string>();
+        const failing = (launch: Launch) => {
+          const replica = launch.replica as unknown as { write: (...args: unknown[]) => Promise<unknown> };
+          const write = replica.write.bind(replica);
+          replica.write = (...args: unknown[]) => {
+            if (!fault.left || fault.skip-- > 0) return write(...args);
+            fault.left--;
+            events.push("a write fails");
+            return Promise.reject(new Error("disk I/O error"));
+          };
+          // Typing whose own write failed was never stored, and may be gone.
+          const { journal } = launch.drafts;
+          const queue = journal.queue.bind(journal);
+          journal.queue = (...args) => {
+            const done = queue(...args);
+            void done.catch(() => tokens(args[0].typed, "q").forEach((token) => unstored.add(token)));
+            return done;
+          };
+        };
         const connect = (launch: Launch) => {
+          if (disk) failing(launch);
           launch.setOnline(() => online);
           launch.sendContext.online = () => online && sending;
           on = {};
@@ -208,6 +245,21 @@ describe("reads beside a catalog change", () => {
         };
         let a = d.open();
         await d.settle();
+        /** The person taps Retry, or opens the page again when it ended. */
+        const mend = async () => {
+          const session = d.sessions.session("p");
+          if (session?.state.status === "open" && session.state.readOnly === "failed") {
+            events.push("Retry");
+            session.retry();
+            await d.settle();
+          }
+          if (d.sessions.session("p")?.state.status !== "ended") return;
+          events.push("ended, opened again");
+          a.close();
+          await d.settle();
+          a = d.open();
+          await d.settle();
+        };
         for (let step = 0; step < 7; step++) {
           await edits(a);
           for (let i = 1 + pick(2); i > 0; i--) browserStep();
@@ -216,7 +268,7 @@ describe("reads beside a catalog change", () => {
           if (change)
             on.before = () => {
               hits++;
-              if (NOCHANGE) return void events.push("(no change)");
+              if (NOCHANGE || disk) return void events.push("(no change)");
               if (RESTORE && kind === 0) {
                 const generation = (++restored).toString(16).padStart(32, "c");
                 events.push("restored to the state read, at the read's write");
@@ -235,6 +287,10 @@ describe("reads beside a catalog change", () => {
               }
             };
           if (change || next() < 0.3) on.after = () => type(a);
+          fault.skip = Math.floor(chance() * 5);
+          fault.left = 1 + Math.floor(chance() * 2);
+          if (disk === "one") fault.left = 1;
+          if (!disk) fault.left = 0;
           online = true;
           sending = false;
           await w.time.advance(30_000);
@@ -272,10 +328,13 @@ describe("reads beside a catalog change", () => {
             safe = w.server.snapshot("p").update;
           }
           online = false;
+          fault.left = 0;
           await d.settle();
+          if (disk) await mend();
         }
         online = sending = true;
         for (let i = 0; i < 6; i++) {
+          if (disk) await mend();
           await d.send();
           await w.time.advance(60_000);
           await d.settle();
@@ -291,7 +350,7 @@ describe("reads beside a catalog change", () => {
           if (shown > 1) wrong.push(`page-twice ${token}`);
           if (kept > 1) wrong.push(`recovery-twice ${token}`);
           if (shown && kept) wrong.push(`both ${token}`);
-          if (!shown && !kept && !excused.has(token)) wrong.push(`lost ${token}`);
+          if (!shown && !kept && !excused.has(token) && !unstored.has(token)) wrong.push(`lost ${token}`);
         }
         const others = [
           ...Array.from({ length: 9 }, (_, i) => `w${101 + i}x`),
@@ -307,7 +366,9 @@ describe("reads beside a catalog change", () => {
         if (SHOW) console.log(`seed ${n}\n${events.join("\n")}\npage ${JSON.stringify(page)}\nrecovered ${JSON.stringify(recovered)}\n${wrong.join(", ")}`);
         for (const release of cleanup.splice(0).reverse()) await release();
       }
-      console.log(`CATWALK seeds ${FROM}-${FROM + SEEDS - 1} changes ${hits}, own tokens ${own}\n${failures.map((f) => `FAILS ${f}`).join("\n")}`);
+      console.log(
+        `CATWALK seeds ${seeds[0]}-${seeds[seeds.length - 1]}${disk ? ` disk ${disk}` : ""} changes ${hits}, own tokens ${own}\n${failures.map((f) => `FAILS ${f}`).join("\n")}`,
+      );
       expect(failures).toEqual([]);
     },
     600_000,
