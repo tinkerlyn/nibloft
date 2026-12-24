@@ -4166,7 +4166,9 @@ sample by default and all of it with `NIBLOFT_BODY_DISK=1`.
     the line and is also kept as recovery text: the naming plan (`planNames`) sees it in the join's deleted copy and not
     in the line put back. On `main` the line is lost and that text is recovery text alone. In the typing walk 52 of
     7,355 seeds end so. In one (104029) other typing in the same paragraph is lost as well ([Not yet
-    supported](#not-yet-supported)). Pinned in `settle.test.ts` and in the typing walk.
+    supported](#not-yet-supported)). Pinned in `settle.test.ts` and in the typing walk. Where a newer body brings the
+    deletion it is so without strict updates too, with the page closed, open or the app killed ([Not yet
+    supported](#not-yet-supported)).
   - *Not put back*, so lost as on `main`: a line over a journal row's 96 KiB; one whose list item or quote holds
     something else the server shows; one whose surrounding node is gone from the server; fewer than four characters left
     of a longer one; one whose joined words the person deleted and brought back with undo (40 of 384 cases). What the
@@ -4724,6 +4726,17 @@ Four rules hold for all steps:
   first item of this list does: the sender can then journal a new naming row, under a new ID, for the typing that is
   recovery text and not for the copies, and delete the old one once a snapshot shows that the server never took it.
   Pinned in `rounds.test.ts`, "FAULT: typing that is recovery text shows on the page too after ...".
+- **Typing in a line put back is recovery text too, when a newer body brings the deletion: to fix before the Document
+  editor is switched on.** The person types into a line and joins it into the one before, unsent, and a browser deletes
+  that one. The iPad puts its line back with the typing in it ("A line put back", under [As built](#as-built)), and the
+  write that stores the body also offers the typing with the note that its place is gone: `recoverPlaceless` finds it
+  collected in the join's copy and does not look for the later copy, as the naming plan does not ("Shown and
+  recovered", under [What remains](#what-remains)). Nothing is lost. With the page closed or the app killed `main` did
+  the same, in both modes; with the page open it is so since a body is stored with its recovery text ([A body stored
+  under an open page](#a-body-stored-under-an-open-page)), and before, the typing was on the page alone. A read that
+  brings the deletion adds no recovery text without strict updates. The cure is to leave out typing of which a later own
+  copy is still on the page. Pinned in `read-write-placeless.test.ts`, "FAULT: alone: the typing is on the page only,
+  not recovery text too".
 - **A deletion and the text it goes with can part: to fix before the Document editor is switched on** (found by the loss
   walk; `main` does the same). Deleting a word and pressing undo makes two rows, the deletion and a copy of the word.
   When the server and the iPad lose the browser's text the copy was written behind, the deletion can be placed and the

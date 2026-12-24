@@ -124,15 +124,13 @@ describe.each([
     expect(await run(strict, act, then, { at: "commit", times: 2 })).toMatchObject({ ...kept, stored: false, broken: 2, offered: undefined }),
   );
 
-  it.each(ways)(
-    "their write fails twice and the page's next build fails too, then the page %s: the typing is kept, once",
-    async (then) =>
-      expect(await run(strict, act, then, { at: "commit", times: 2 }, true)).toMatchObject({
-        ...kept,
-        stored: false,
-        broken: 2,
-        offered: undefined,
-      }),
+  it.each(ways)("their write fails twice and the page's next build fails too, then the page %s: the typing is kept, once", async (then) =>
+    expect(await run(strict, act, then, { at: "commit", times: 2 }, true)).toMatchObject({
+      ...kept,
+      stored: false,
+      broken: 2,
+      offered: undefined,
+    }),
   );
 
   describe.each(["closed", "killed there"] as const)("their write breaks at any of its steps, then the page %s", (then) => {
@@ -152,10 +150,11 @@ describe.each([
  * The person joins the paragraph they typed into with the one above, unsent, so the page holds a copy of their typing
  * beside a copy of the other line's text. A browser deletes the paragraph above, and the body with that comes under the
  * open page. Only with the body before at hand can the copy be followed back to the typing: the recovery text holds the
- * person's words, and not "Mid line".
+ * person's words, and not "Mid line". Deleted alone, the other line comes back with the typing in it ("A line put back"
+ * in the edit README), and the typing should then be on the page alone.
  */
 describe.each([false, true])("a browser deletes the paragraph the person joined their typing into (strict: %s)", (strict) => {
-  it.each(["alone", "with the joined paragraph"])("%s: the typing is recovery text, without the text joined along", async (how) => {
+  async function deleted(how: "alone" | "with the joined paragraph") {
     const w = await world(cleanup, undefined, { strict });
     const web = author(2);
     cleanup.push(async () => web.destroy());
@@ -183,7 +182,7 @@ describe.each([false, true])("a browser deletes the paragraph the person joined 
     save(() => lines.delete(1, how === "alone" ? 1 : 2));
     expect(await d.download()).toBe(true);
     await d.settle();
-    expect(await d.recovered()).toBe("Mine ");
+    const offered = await d.recovered();
     d.setOnline(() => true);
     d.sendContext.online = () => d.alive();
     for (let i = 0; i < 4; i++) {
@@ -192,8 +191,19 @@ describe.each([false, true])("a browser deletes the paragraph the person joined 
       await w.time.advance(PROBE_INTERVAL);
       await d.settle();
     }
-    expect(paragraphs(w.server.doc("p")).join("|")).not.toContain("Mine");
-    expect(await d.recovered()).toBe("Mine ");
-    expect(await d.rows()).toEqual([]);
+    return { offered, page: paragraphs(w.server.doc("p")).join("|"), recovered: await d.recovered(), rows: await d.rows() };
+  }
+
+  it("with the joined paragraph: the typing is recovery text, without the text joined along", async () =>
+    expect(await deleted("with the joined paragraph")).toEqual({ offered: "Mine ", page: "Top line", recovered: "Mine ", rows: [] }));
+
+  it("alone: the joined line comes back with the typing, and no other text is recovery text", async () => {
+    const { page, recovered, rows } = await deleted("alone");
+    expect({ page, rows }).toEqual({ page: "Top line|Mine Mid line", rows: [] });
+    expect(["Mine ", undefined]).toContain(recovered);
+  });
+
+  it.fails("FAULT: alone: the typing is on the page only, not recovery text too", async () => {
+    expect((await deleted("alone")).recovered).toBeUndefined();
   });
 });
