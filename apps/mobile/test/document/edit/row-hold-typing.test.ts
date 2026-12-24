@@ -87,7 +87,7 @@ describe("the typing in a held row body's unsent editor rows", () => {
     expect(await d.held()).toBe(true);
     // Recovered before and held now: one offer, of both.
     expect(await listings(d)).toBe(1);
-    expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\nmore words`, issue: "forbidden" });
+    expect(await d.drafts.read("r1")).toEqual({ text: `${TYPED}\nmore words`, issue: "forbidden", edits: true });
     await deleteHere(d, "r1");
     expect(await d.recovered("r1")).toBe(`${TYPED}\nmore words`);
     expect(await listings(d)).toBe(1);
@@ -113,7 +113,7 @@ describe("the typing in a held row body's unsent editor rows", () => {
     expect(d.requests).toEqual([]);
     expect(await d.held()).toBe(true);
     expect(await listings(d)).toBe(1);
-    expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden" });
+    expect(await d.drafts.read("r1")).toEqual({ text: TYPED, issue: "forbidden", edits: true });
     await expectSentAfterRestore(d);
   });
 
@@ -187,7 +187,7 @@ describe("a held row with both a draft and editor rows", () => {
       await d.remove("r1");
       expect(await d.held()).toBe(true);
       expect(await listings(d)).toBe(1);
-      expect(await d.drafts.read("r1")).toEqual({ text: BOTH, issue: "forbidden" });
+      expect(await d.drafts.read("r1")).toEqual({ text: BOTH, issue: "forbidden", edits: true });
       await end(d);
       expect(await d.held()).toBe(false);
       expect(await d.recovered("r1")).toBe(BOTH);
@@ -219,7 +219,7 @@ describe("a held row with both a draft and editor rows", () => {
     );
     await d.remove("r1");
     expect(await d.held()).toBe(true);
-    expect(await d.drafts.read("r1")).toEqual({ text: BOTH, issue: "forbidden" });
+    expect(await d.drafts.read("r1")).toEqual({ text: BOTH, issue: "forbidden", edits: true });
   });
 
   it("loses only what the server took when one of the two is acknowledged by a late reply", async () => {
@@ -276,7 +276,7 @@ describe.each(["draft", "editor"] as const)("a held row whose unsent %s rows car
     expect(JSON.stringify(reader)).not.toContain(SERVER);
     // The draft's save deleted the end of their line to move it, which is all the reader can tell of it (`missing`). The
     // editor records each character as it is typed.
-    expect(reader).toEqual({ text: `${TYPED}\n`, issue: "forbidden", ...(kind === "draft" && { missing: true }) });
+    expect(reader).toEqual({ text: `${TYPED}\n`, issue: "forbidden", ...(kind === "draft" ? { missing: true } : { edits: true }) });
     expect(await listings(d)).toBe(1);
     await deleteHere(d, "r1");
     expect(await d.recovered("r1")).toBe(reader!.text);

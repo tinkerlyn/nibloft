@@ -31,7 +31,7 @@ vi.setConfig({ testTimeout: 20_000 });
  * read as the characters typed, ends as a held row's does, and Discard is final.
  */
 
-const OFFER = { text: TYPED, issue: "forbidden" };
+const OFFER = { text: TYPED, issue: "forbidden", edits: true };
 const open = (d: Pick<Device, "replica">) =>
   SyncEngine.open(d.replica, {
     transport: { supportsSidebarCommands: () => true } as SyncTransport,
@@ -304,7 +304,7 @@ describe("held rows over time", () => {
     replica = await d.manager.open(identity);
     expect(await listed()).toEqual(["r2"]);
     expect(await drafts().read("r1")).toBeUndefined();
-    expect(await drafts().read("r2")).toEqual({ text: "typed into r2", issue: "forbidden" });
+    expect(await drafts().read("r2")).toEqual({ text: "typed into r2", issue: "forbidden", edits: true });
     expect(await scanFiles(replica, d.root, [TYPED])).toEqual([]);
     await replica.close();
   });

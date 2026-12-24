@@ -57,6 +57,11 @@ type DraftRead = {
    * Discard deletes it too.
    */
   missing?: true;
+  /**
+   * The Document editor's rows are among what Discard deletes. They can hold more than typing (an image, formatting, a
+   * deletion), which `text` does not show and Discard's confirmation then covers.
+   */
+  edits?: true;
   /** Unsent rows that give back text the server lost are among those Discard deletes, which its confirmation then says. */
   server?: true;
   /**
@@ -218,7 +223,7 @@ function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined
 function* hiddenEdits(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
   if (!(yield* readCatalogState(tx)) || (yield* recoveryLocked(tx))) return;
   const typing = yield* hiddenTyping(tx, id);
-  return typing && { text: typing.text, issue: "forbidden", ...(typing.server && { server: true as const }) };
+  return typing && { text: typing.text, issue: "forbidden", edits: true, ...(typing.server && { server: true as const }) };
 }
 
 function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {
@@ -254,6 +259,7 @@ function* inspect(tx: ReadTransaction, id: string, supported: boolean, mayRetire
       text: own?.text ?? buffer ?? text ?? "",
       issue: draft.generation !== catalog.watermark.incarnation ? "generation" : refusal ?? "forbidden",
       ...lacking(own?.missing ?? buffer !== draft.recovery_text),
+      ...(edits && { edits: true as const }),
       ...(edits?.server && { server: true as const }),
     } satisfies DraftRead;
   }

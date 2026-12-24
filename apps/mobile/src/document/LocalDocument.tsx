@@ -41,11 +41,12 @@ function message({ issue, recovered, missing }: Read, t: ReturnType<typeof useAc
 
 /**
  * Discard's confirmation, which also names what it deletes that the text above does not show: typed text that may be
- * missing there, and text the server lost that this iPad gives back, as the editor's does.
+ * missing there, and text the server lost that this iPad gives back, as the editor's does. With the editor's rows among
+ * it, the question is the editor's: the person's edits, which can be more than text.
  */
-function discardMessage({ server, missing }: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
+function discardMessage({ edits, server, missing }: Read, t: ReturnType<typeof useAccountPresentation>["t"]) {
   return [
-    t("documentReader.confirmDiscard"),
+    t(edits ? "mobileDocumentEditor.confirmDiscard" : "documentReader.confirmDiscard"),
     missing && t("documentReader.confirmDiscardMissing"),
     server && t("mobileDocumentEditor.confirmDiscardServer"),
   ].filter(Boolean).join(" ");
