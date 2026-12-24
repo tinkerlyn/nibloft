@@ -40,8 +40,8 @@ and decoded (`scan.mjs`). That the search index forgets the words is also held w
 `test/document/edit/access.test.ts` ("access ends: search").
 
 The `together.*` scenarios run with strict updates, as the app does against a server that offers them. The harness's
-default is still without them; `strict`, `faults` and `families` name the exceptions. `MIXED_STRICT=1` runs every test
-strict.
+default is still without them: of the other files only `strict` and part of `faults` ask for them. `MIXED_STRICT=1` runs
+every test strict.
 
 ## Both sides edit the same block, by family
 
@@ -243,8 +243,8 @@ Differences the README does not record. No test pins them; what the tests above 
 - An undo on the iPad after the browser changed the type or the depth of the same block.
 - A heading inside a list item, a second indent, and an outdent of a numbered item or a to-do while the other side types.
 - A quote or a divider the browser moves while the iPad types in it or beside it.
-- The empty line that the same edit on both sides can leave (see Findings): `sameEdit` compares lines with text, and no numbers of a numbered list, in
-  which an empty item counts.
+- The empty line that the same edit on both sides can leave (see Findings): `sameEdit` compares lines with text, and no
+  numbers of a numbered list, in which an empty item counts.
 - The place of the typing in a list item the browser moves.
 - Two people online with the iPad's edit arriving inside the one round trip between the browser's read and its send:
   the order is made with a browser that is offline.
