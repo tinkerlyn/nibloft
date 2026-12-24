@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
 import {
   applyView,
@@ -42,6 +43,7 @@ import {
 } from "./databases.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, isTrashed, type ChainEntry } from "./permissions.js";
+import { inlineSyncedBlocks } from "./synced-blocks.js";
 
 /**
  * What a public link publishes of the databases it reaches. Every public route asks here, so that a row or a column
@@ -282,6 +284,39 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
     return link.wholeDatabases || path.every((c) => c.kind !== "row" || !c.parentId || rowsIn(c.parentId).has(c.id));
   };
 
+  /**
+   * Synced blocks are published with the page that shows them when their content is part of what the link publishes,
+   * or when whoever made the link can read it: someone who can edit the page can't publish content they can't see.
+   */
+  const syncedPublished = (id: string) => inScope(id) || (!!link.createdBy && canReadAs(db, link.createdBy)(id));
+
+  /**
+   * A page's content with that of its synced blocks. The views of a linked view in a synced block belong to the synced
+   * block's hidden page. Visitors only know the page they are on, which may hold a copy of the block with the same
+   * `linkId`: blocks from a synced block get a name of their own, `found` telling what it stands for.
+   */
+  const contentOf = (content: ProseMirrorNode, found?: (name: string, databaseId: unknown, owner: ViewOwner) => void) =>
+    inlineSyncedBlocks(db, content, syncedPublished, [], (block, pageId) => {
+      const blockId = block.type === "databaseBlock" && block.attrs?.linkId;
+      if (typeof blockId !== "string") return block;
+      const name = createHash("sha256").update(`${pageId}:${blockId}`).digest("hex").slice(0, 32);
+      found?.(name, block.attrs!.pageId, { pageId, blockId });
+      return { ...block, attrs: { ...block.attrs, linkId: name } };
+    });
+
+  /** Whose views a block of a published page shows, or null when the page doesn't show the block. */
+  const ownerOf = (databaseId: string, { pageId, blockId }: ViewOwner): ViewOwner | null => {
+    if (!inScope(pageId)) return null;
+    if (embeds(db, pageId, databaseId, blockId)) return { pageId, blockId };
+    const page = db.select({ content: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
+    let owner: ViewOwner | null = null;
+    if (page?.content)
+      contentOf(page.content as ProseMirrorNode, (name, id, source) => {
+        if (name === blockId && id === databaseId) owner = source;
+      });
+    return owner;
+  };
+
   /** Columns published of a row, or null for all of them (whole databases, and a row shared by its own link that shows them). */
   const columnsOf = (databaseId: string, rowId: string): ReadonlySet<string> | null => {
     if (link.wholeDatabases) return null;
@@ -337,10 +372,11 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
     };
   };
 
-  /** A database as visitors get it, with its own published views or (`owner`) those of a block on a published page. */
-  const database = (meta: PageMeta, owner?: ViewOwner | null): DatabaseData => {
+  /** A database as visitors get it, with its own published views or those of a block (`shown`) on a published page. */
+  const database = (meta: PageMeta, shown?: ViewOwner | null): DatabaseData => {
     const all = listProperties(db, meta.id);
-    const placed = owner && inScope(owner.pageId) && embeds(db, owner.pageId, meta.id, owner.blockId) ? listViews(db, meta.id, owner) : [];
+    const owner = shown && ownerOf(meta.id, shown);
+    const placed = owner ? listViews(db, meta.id, owner) : [];
     const views = placed.length ? pick(meta.id, placed) : ownViews(meta.id);
     const inViews = rowsOf(views);
     const sent = link.wholeDatabases ? new Set(all.map((p) => p.id)) : new Set(all.filter((p) => p.type === "title").map((p) => p.id));
@@ -397,7 +433,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
   /** Columns the database's own published views show. */
   const showsColumn = (databaseId: string, id: string) => link.wholeDatabases || ownViews(databaseId).some((v) => v.columns.has(id));
 
-  return { inScope, columnsOf, showsColumn, rowCells, database };
+  return { inScope, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
 }
 
 /**

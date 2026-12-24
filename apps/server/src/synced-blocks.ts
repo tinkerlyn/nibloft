@@ -117,13 +117,21 @@ export function listSyncedBlocks(db: Db, userId: string, query: string, limit = 
 /**
  * Content with the synced blocks replaced by their own content (exports, public pages, Markdown through the API).
  * `canRead` says whether the content of a synced block may be shown; the others become a line saying so.
+ * `inlined` may change the blocks that come from a synced block, given its id.
  */
-export function inlineSyncedBlocks(db: Db, node: ProseMirrorNode, canRead: (id: string) => boolean, seen: string[] = []): ProseMirrorNode {
+export function inlineSyncedBlocks(
+  db: Db,
+  node: ProseMirrorNode,
+  canRead: (id: string) => boolean,
+  seen: string[] = [],
+  inlined: (block: ProseMirrorNode, sourceId: string) => ProseMirrorNode = (block) => block,
+): ProseMirrorNode {
   if (!node.content) return node;
   const content: ProseMirrorNode[] = [];
   for (const child of node.content) {
     if (child.type !== SYNCED_NODE) {
-      content.push(inlineSyncedBlocks(db, child, canRead, seen));
+      const source = seen.at(-1);
+      content.push(inlineSyncedBlocks(db, source ? inlined(child, source) : child, canRead, seen, inlined));
       continue;
     }
     const id = typeof child.attrs?.sourceId === "string" ? child.attrs.sourceId : null;
@@ -133,7 +141,7 @@ export function inlineSyncedBlocks(db: Db, node: ProseMirrorNode, canRead: (id: 
       content.push({ type: "paragraph", content: [{ type: "text", text: t("synced.noAccess"), marks: [{ type: "italic" }] }] });
       continue;
     }
-    const inner = inlineSyncedBlocks(db, (row.json as ProseMirrorNode | null) ?? { type: "doc", content: [] }, canRead, [...seen, id]);
+    const inner = inlineSyncedBlocks(db, (row.json as ProseMirrorNode | null) ?? { type: "doc", content: [] }, canRead, [...seen, id], inlined);
     content.push(...(inner.content ?? []));
   }
   return { ...node, content };

@@ -23,7 +23,7 @@ export function DatabaseBlockView({ node, extension, editor, updateAttributes }:
   const owner = node.attrs.linked && hostId && linkId ? { pageId: hostId, blockId: linkId } : null;
   const look = blockLook(node.attrs);
   const chrome: Chrome = { hideViews: look.hideViews, hideTools: look.hideTools };
-  const [open, setOpen] = useBlockOpen(`${hostId ?? token ?? ""}:${linkId ?? pageId ?? ""}`);
+  const [open, setOpen] = useBlockOpen(`${token ?? hostId ?? ""}:${linkId ?? pageId ?? ""}`);
   const head: Head = {
     look,
     fold: look.collapsible ? { open, toggle: () => setOpen(!open) } : null,
@@ -203,7 +203,7 @@ function LinkedViewSetup({ editable, onPick }: { editable: boolean; onPick: (id:
 export function PublicDatabase({ id, token, owner, chrome, head }: { id: string; token: string; owner?: ViewOwner | null; chrome?: Chrome; head?: Head }) {
   const suffix = owner ? `?${new URLSearchParams({ page: owner.pageId, block: owner.blockId })}` : "";
   const q = useQuery({
-    queryKey: ["public", token, "database", id, owner?.blockId ?? null],
+    queryKey: ["public", token, "database", id, owner?.pageId ?? null, owner?.blockId ?? null],
     queryFn: async () => (await api<{ database: DatabaseData }>(`/public/${token}/databases/${id}${suffix}`)).database,
   });
   if (!q.data) return null;

@@ -109,7 +109,7 @@ export function PublicPage() {
             )}
             {hasDocumentBody(page.data) && page.data.content && (
               <div className="mt-6">
-                <PublicContent content={page.data.content} token={token} />
+                <PublicContent content={page.data.content} token={token} pageId={page.data.id} />
               </div>
             )}
           </>

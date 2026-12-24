@@ -652,6 +652,119 @@ describe("linked views", () => {
   });
 });
 
+describe("linked views in the content visitors get", () => {
+  type Node = { type: string; attrs?: Record<string, unknown>; content?: Node[] };
+  const nested = (type: string, inner: string, ...content: object[]) => ({ type, content: [{ type: inner, content }] });
+  const synced = (sourceId: string) => ({ type: "syncedBlock", attrs: { sourceId } });
+  const createSynced = async (host: string, content: object[], by = boris): Promise<string> => {
+    const res = await by.post(`/api/pages/${host}/synced-blocks`, { content });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json().id;
+  };
+  /** The block's first view, as made on first sight, with settings of its own. */
+  const place = async (db: string, page: string, block: string, name: string, config: ViewConfig, type: "table" | "board" = "table") => {
+    const { database } = (await boris.get(`/api/databases/${db}?page=${page}&block=${block}`)).json();
+    setView(database.views[0].id, config);
+    app.db.update(databaseViews).set({ name, type }).where(eq(databaseViews.id, database.views[0].id)).run();
+  };
+  /** What each database block of a page shows visitors, asked for as the web app does. */
+  const shown = async (token: string, page: string) => {
+    const res = await anon.get(`/api/public/${token}/pages/${page}`);
+    expect(res.statusCode, res.body).toBe(200);
+    const find = (n: Node): Node[] => (n.type === "databaseBlock" ? [n] : (n.content ?? []).flatMap(find));
+    const blocks = find(res.json().page.content);
+    const databases = await Promise.all(
+      blocks.map(async ({ attrs }) => {
+        const query = attrs!.linked ? `?page=${page}&block=${attrs!.linkId}` : "";
+        const answer = await anon.get(`/api/public/${token}/databases/${attrs!.pageId}${query}`);
+        expect(answer.statusCode, answer.body).toBe(200);
+        return answer.json().database as DatabaseData;
+      }),
+    );
+    return {
+      body: res.body,
+      blocks,
+      databases,
+      views: databases.map((d) => d.views.map((v) => v.name)),
+      rows: databases.map((d) => d.rows.map((r) => r.title)),
+    };
+  };
+
+  it("are each block's own, on a page and in its columns, toggles and synced blocks", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const inner = await createSynced(page, [databaseBlock(r.db.id, "b1")]);
+    const outer = await createSynced(page, [nested("columns", "column", databaseBlock(r.db.id, "b1"), synced(inner))]);
+    setContent(page, [
+      databaseBlock(r.db.id, "b1"),
+      nested("columns", "column", databaseBlock(r.db.id, "b2")),
+      nested("details", "detailsContent", synced(outer)),
+      { type: "databaseBlock", attrs: { pageId: r.db.id } },
+      databaseBlock(r.db.id, "without-views"),
+    ]);
+    // Copies of a block keep its id: the same one in the page and in both synced blocks.
+    await place(r.db.id, page, "b1", "In the page", { sorts: [{ propertyId: r.budget.id, direction: "desc" }] });
+    await place(r.db.id, page, "b2", "In a column", { filters: [{ propertyId: r.open.id, operator: "unchecked" }] });
+    await place(r.db.id, outer, "b1", "In a synced block", { groupBy: r.stage.id }, "board");
+    await place(r.db.id, inner, "b1", "Deeper", { ...hidden(r.stage.id), filters: [{ propertyId: r.open.id, operator: "checked" }] });
+    const { token } = await publish(page, { password: "sesame-1234" });
+    expect(await status(`/api/public/${token}/databases/${r.db.id}?page=${page}&block=b1`)).toBe(401);
+    const unlocked = await anon.post(`/api/public/${token}/unlock`, { password: "sesame-1234" });
+    expect(unlocked.statusCode).toBe(200);
+    anon.cookie = unlocked.cookies.map((c) => `${c.name}=${c.value}`).join("; ");
+    const { views, rows, databases, body } = await shown(token, page);
+    const own = r.db.views[0]!.name;
+    expect(views).toEqual([["In the page"], ["In a column"], ["In a synced block"], ["Deeper"], [own], [own]]);
+    expect(rows).toEqual([["Dark mode", "Buy a rival"], ["Buy a rival"], ["Dark mode", "Buy a rival"], ["Dark mode"], ["Dark mode"], ["Dark mode"]]);
+    expect(databases[0]!.views[0]!.rowIds).toEqual([r.hidden.id, r.pub.id]);
+    expect(databases[2]!.views[0]).toMatchObject({ type: "board", config: { groupBy: r.stage.id } });
+    expect(databases[3]!.properties.map((p) => p.name)).toContain("SecretBudget");
+    expect(databases[3]!.properties.map((p) => p.name)).not.toContain("Stage");
+    for (const id of [inner, outer]) expect(body).not.toContain(id);
+  });
+
+  it("show published rows and columns only, on a row's page and in a synced block from elsewhere", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const notes = await boris.createPage(ws, "Private notes");
+    const source = await createSynced(notes, [databaseBlock(r.db.id, "b1")]);
+    const inRow = await createSynced(r.pub.id, [databaseBlock(r.db.id, "b1")]);
+    for (const host of [source, inRow]) await place(r.db.id, host, "b1", "Everything", { groupBy: r.budget.id });
+    setContent(page, [synced(source)]);
+    setContent(r.pub.id, [synced(source), synced(inRow)]);
+    const { token } = await publish(page);
+    for (const id of [page, r.pub.id]) {
+      const { views, rows, databases } = await shown(token, id);
+      for (const names of views) expect(names).toEqual(["Everything"]);
+      for (const names of rows) expect(names).toEqual(["Dark mode"]);
+      expect(views).toHaveLength(id === page ? 1 : 2);
+      expect(JSON.stringify(databases)).not.toMatch(/SecretBudget|4242|777777|Buy a rival/);
+      expect(JSON.stringify(databases)).not.toContain(r.budget.id);
+    }
+    // The name of the block is worth nothing on a page that doesn't show it, nor is the hidden page's id.
+    const { blocks } = await shown(token, page);
+    setContent(page, []);
+    for (const query of [`?page=${page}&block=${blocks[0]!.attrs!.linkId}`, `?page=${source}&block=b1`])
+      expect((await read(token, r.db.id, query)).database.views.map((v) => v.name)).toEqual([r.db.views[0]!.name]);
+  });
+
+  it("stay out of sight in a synced block that the link's author can't read", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    const source = await createSynced(await alice.createPage(await alice.personalWorkspace(), "Hers"), [databaseBlock(r.db.id, "b1")], alice);
+    app.db
+      .insert(databaseViews)
+      .values({ id: randomUUID(), databaseId: r.db.id, name: "Hers", type: "table", config: {}, position: 0, ownerPageId: source, ownerBlockId: "b1" })
+      .run();
+    setContent(page, [synced(source)]);
+    const { token } = await publish(page);
+    expect((await shown(token, page)).blocks).toEqual([]);
+    const name = createHash("sha256").update(`${source}:b1`).digest("hex").slice(0, 32);
+    for (const block of ["b1", name]) expect((await read(token, r.db.id, `?page=${page}&block=${block}`)).body).not.toContain("Hers");
+  });
+});
+
 describe("what a link answered before", () => {
   it("doesn't outlive midnight", async () => {
     const db = await createDb("Agenda");
