@@ -368,11 +368,15 @@ model and the web without it.
 deleted content (`new Y.Doc({ gc: false })`). It follows one document's
 transactions and infers each move as deleted units matched to inserted copies:
 its own edits, undo and redo steps, its replayed unsent rows
-(`replay(update, apply)`, which takes the row's own delete set), and another
-device's changes as they are applied. Its own transactions are matched
-loosely; another device's count as a move only where a copy covers most of a
-node on both sides, so a paragraph deleted and an unrelated one written is no
-move, and delete wins.
+(`replay(update, apply, typed?, written?)`, which takes the row's own delete set), and
+another device's changes as they are applied. With `written`, what the row's edits
+said they wrote ([What an edit wrote](#what-an-edit-wrote)), the row's moves of
+text are read from there and not inferred; it must tell every unit the row inserts
+that shows. Its paragraphs and text nodes are still matched, and so is text an undo
+brought back when the row that first deleted it is not among the replayed. Its own
+transactions are matched loosely; another device's count as a move only where a
+copy covers most of a node on both sides, so a paragraph deleted and an unrelated
+one written is no move, and delete wins.
 
 `repair(server, moment)` then writes, in `DOCUMENT_REPAIR_ORIGIN`, what the
 server's known state (`Y.snapshot` of it) calls for: another device's content
@@ -536,8 +540,9 @@ many lines before long text does not read that text once for every line.
 
 The iPad's `record.ts` turns what the transactions of one edit wrote into a
 record for the journal row that stores the edit. It holds IDs and no text. The
-iPad stores one with every row its editor writes, and decides nothing by it yet
-(the iPad's editor README, "Records of edits").
+iPad stores one with every row its editor writes, and gives it to the tracker's
+`replay` when it opens the page again (the iPad's editor README, "Records of
+edits").
 
 | Field | What it means |
 | --- | --- |
@@ -600,10 +605,17 @@ every unit of a repair is told. The iPad's `record.test.ts` and
 `record.random.test.ts` do the same for records, the latter through the editor's
 controller.
 
+`moves.records.test.ts` replays rows with what they wrote and without, and says in
+each case what the page ends as. `moves.records.random.test.ts` does that with random
+pages. Where nobody deletes, it holds that what the rows wrote leaves no more
+characters missing or shown twice than comparing text does, but for the seeds it
+names.
+
 | Variable | Default | |
 | --- | --- | --- |
 | `WRITTEN_SEEDS`, `WRITTEN_FIRST_SEED` | 300, 1 | Seeds of `written.random.test.ts`, each in both kinds of document |
 | `WRITTEN_MOVES_SEEDS`, `WRITTEN_MOVES_FIRST_SEED` | 150, 1 | Seeds of `written.moves.test.ts` |
+| `MOVES_RECORDS_SEEDS`, `MOVES_RECORDS_FIRST_SEED` | 400, 1 | Seeds of `moves.records.random.test.ts`, each in four kinds of page. `MOVES_RECORDS_SHOW` prints one seed |
 | `NIBLOFT_RECORD_SEEDS`, `NIBLOFT_RECORD_FIRST_SEED` | 300, 1 | Seeds of the iPad's `record.random.test.ts`, each in both kinds of typing |
 
 Setting the number of seeds also prints what the run held.

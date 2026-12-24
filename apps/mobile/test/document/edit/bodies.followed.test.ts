@@ -10,10 +10,8 @@ import { author, world, type TestPane, type World } from "./session-fixture";
  * paragraph offline and closes the page; a browser joins that paragraph into the block before, and the iPad hears of
  * it, in a body stored with the page closed or in a read with it open, and the typing follows into the browser's copy;
  * the browser then deletes the block the typing followed into, before the iPad sends, and the iPad hears of that too.
- * Only after a read of the join, then a body (and, with strict updates, a second read), is the typing kept; in every
- * other order both modes lose it. Without the follow's row it would have become recovery text; `main` loses it earlier,
- * at the join's body. To be fixed with the record of what was typed and what was copied, before the Document editor is
- * switched on (the README, "Not yet supported").
+ * The rows' records say that the follow's copy holds typing, so the typing is kept. Without strict updates it is still
+ * lost where the iPad hears of the deletion in a read (the README, "Not yet supported").
  */
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -98,7 +96,7 @@ const targets: Record<string, { body: readonly ContentNode[]; join: (web: Web) =
 /** How the iPad hears of the join, then of the deletion: "body" with the page closed, "read" with it open. */
 const orders = ["body, body", "body, read", "read, body", "read, read", "read + body, body"];
 /** The orders that keep the typing, per mode. */
-const keeps = { plain: ["read, body"], strict: ["read, body", "read, read"] };
+const keeps = { plain: ["body, body", "read, body", "read + body, body"], strict: orders };
 
 describe("typing followed into a browser's copy of its paragraph, then the browser deletes that copy (closed-page walk seed 143)", () => {
   for (const strict of [false, true])

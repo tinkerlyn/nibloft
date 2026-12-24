@@ -23,13 +23,12 @@ import { author, paragraphs, world, type Launch, type TestPane } from "./session
  * Unique characters cannot show one letter taken for an equal one: strict.test.ts and send.strict.typing.test.ts do.
  *
  * NIBLOFT_TYPING_SEED runs one seed, NIBLOFT_TYPING_SEED_FROM and NIBLOFT_TYPING_SEEDS a range (default 20 from 1, and the
- * seeds in `KNOWN` and `TWICE`); NIBLOFT_TYPING_SHOW=1 prints each seed's steps and outcome.
+ * seeds in `KNOWN`, `TWICE` and `CURED`); NIBLOFT_TYPING_SHOW=1 prints each seed's steps and outcome.
  */
 
 /** Seeds that lose typing, and why. In 1-90, 1001-1165 and 2001-2100 there is no other. */
 const KNOWN = new Map([
   ...[1161, 2019].map((seed) => [seed, "moved by a join in the same unsent row"] as const),
-  ...[1043, 2055].map((seed) => [seed, "beside text an undo wrote again"] as const),
   [104029, "beside typing that a line put back shows again"],
 ]);
 /**
@@ -38,6 +37,8 @@ const KNOWN = new Map([
  * ranges there is no other.
  */
 const TWICE = new Set([48, 2046, 2081, 104029]);
+/** Seeds that lost typing while the moves of a page's stored rows were found by comparing their text. */
+const CURED = [1043, 2055];
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -234,7 +235,7 @@ async function walk(seed: number) {
 
 const { NIBLOFT_TYPING_SEED: ONE, NIBLOFT_TYPING_SEED_FROM: FROM, NIBLOFT_TYPING_SEEDS: COUNT } = process.env;
 const range = Array.from({ length: Number(COUNT ?? 20) }, (_, i) => Number(FROM ?? 1) + i);
-const SEEDS = ONE ? [Number(ONE)] : FROM || COUNT ? range : [...new Set([...range, ...KNOWN.keys(), ...TWICE])];
+const SEEDS = ONE ? [Number(ONE)] : FROM || COUNT ? range : [...new Set([...range, ...KNOWN.keys(), ...TWICE, ...CURED])];
 
 for (const seed of SEEDS) {
   const reason = KNOWN.get(seed);

@@ -2,20 +2,27 @@ import * as Y from "yjs";
 import { DOCUMENT_FIELD, MoveTracker } from "../../reuse/document";
 import type { ReadTransaction, Task } from "../../storage";
 import { serverStateRows } from "./access";
+import { decodeRecord, recorded, stayedIn, type RowRecord } from "./record";
 
-/** A row of `document_updates` as a build applies it. `server` marks an editor row that carries server state. */
-export type StoredRow = { bytes: Uint8Array; acknowledged: number; sequence: number; origin: string; server: boolean; typed?: string };
+/**
+ * A row of `document_updates` as a build applies it. `server` marks an editor row that carries server state; `typed` is
+ * what the person typed in the row, and `record` what the row's edits said they wrote, when it is stored and can be read.
+ */
+export type StoredRow = { bytes: Uint8Array; acknowledged: number; sequence: number; origin: string; server: boolean; typed?: string; record?: RowRecord };
 
 /** The page's stored rows in sequence order, each marked when it carries server state (`JournalEntry.server`). */
 export function* readStoredRows(tx: ReadTransaction, pageId: string): Task<StoredRow[]> {
-  const rows = yield* tx.all<Omit<StoredRow, "server"> & { operation_id: string }>(
-    `SELECT u.bytes, u.acknowledged, u.sequence, u.origin, u.operation_id, coalesce(e.typed, '') AS typed
+  const rows = yield* tx.all<Omit<StoredRow, "server" | "record" | "typed"> & { operation_id: string; written: Uint8Array | null; typed: string | null }>(
+    `SELECT u.bytes, u.acknowledged, u.sequence, u.origin, u.operation_id, u.written, e.typed
      FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
      WHERE u.page_id = ? ORDER BY u.sequence`,
     [pageId],
   );
   const marked = yield* serverStateRows(tx, pageId);
-  return rows.map(({ operation_id, ...row }) => ({ ...row, server: marked.has(operation_id) }));
+  return rows.map(({ operation_id, written, typed, ...row }) => {
+    const record = decodeRecord(written, typed ?? undefined);
+    return { ...row, server: marked.has(operation_id), typed: typed ?? "", ...(record ? { record } : {}) };
+  });
 }
 
 /** A page's document as a build opens it, with the tracker that saw its own rows applied. */
@@ -48,6 +55,39 @@ export function setAside(doc: Y.Doc, body: Uint8Array | undefined, rows: readonl
   return rows.filter(({ bytes }) => waits(bytes));
 }
 
+/**
+ * Up to how many letters may stay in an equal one's place, by the records of a page's rows (`stayedIn`), for the page to be
+ * opened by them. Each costs more the more rows there are, and ordinary writing leaves a few in thousands of rows (the
+ * README, "The bound", has both measured).
+ */
+export const MAX_STAYED = 1_000;
+
+/**
+ * Whether the moves of a page's own rows come from their records: every one has a complete record, and together they leave
+ * no more letters in another's place than `MAX_STAYED`. Asked once, before any row is applied, and answered from the stored
+ * rows alone: for all of them or for none, and the same each time the same rows are opened.
+ */
+function byRecords(rows: readonly StoredRow[]): boolean {
+  const own = rows.filter(({ origin }) => origin === "local");
+  if (!recorded(own.map(({ record }) => record))) return false;
+  let stayed = 0;
+  return own.every(({ record, bytes }) => (stayed += stayedIn(record!, bytes)) <= MAX_STAYED);
+}
+
+/**
+ * How a build applies a page's rows: a local one as one of this iPad's own transactions, so that the tracker knows the
+ * moves it made, except an unacknowledged row that carries server state, which holds what other replicas wrote. The moves
+ * of text come from the rows' records when they may decide (`byRecords`), and otherwise, for all of them, from comparing
+ * text.
+ */
+function applying(doc: Y.Doc, tracker: MoveTracker, rows: readonly StoredRow[]): (row: StoredRow) => void {
+  const told = byRecords(rows);
+  return ({ bytes, origin, acknowledged, server, typed, record }) => {
+    if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes), typed, told ? record : undefined);
+    else Y.applyUpdate(doc, bytes);
+  };
+}
+
 /** What `update` deletes of the items `doc` holds. */
 function deletedIn(doc: Y.Doc, update: Uint8Array): Y.Snapshot["ds"] {
   const { ds } = Y.decodeUpdate(update);
@@ -65,20 +105,16 @@ function deletedIn(doc: Y.Doc, update: Uint8Array): Y.Snapshot["ds"] {
  * send both do (the README, "Edits that move text"). The document keeps deleted content (`gc: false`): a move is a
  * deletion and an insertion, and what another replica typed into the deleted part is copied from there. What the server
  * holds comes first (the body, then the acknowledged rows in sequence order), then the rows it has not acknowledged.
- * Every local row is applied as one of this iPad's own transactions, so the tracker infers the moves it made, except an
- * unacknowledged row that carries server state: that one holds what other replicas wrote. A fresh random client ID for
- * every build: a rebuilt document never reuses the clocks of an earlier one. Acknowledged rows that wait for text no
- * copy holds are set aside (`setAside`).
+ * Every local row is applied as one of this iPad's own transactions, so the tracker knows the moves it made
+ * (`applying`). A fresh random client ID for every build: a rebuilt document never reuses the clocks of an earlier one.
+ * Acknowledged rows that wait for text no copy holds are set aside (`setAside`).
  */
 export function openTracked(body: Uint8Array | undefined, rows: readonly StoredRow[]): TrackedDocument {
   const doc = new Y.Doc({ gc: false });
   // Create the typed fragment before loading, as the model requires.
   doc.getXmlFragment(DOCUMENT_FIELD);
   const tracker = new MoveTracker(doc);
-  const apply = ({ bytes, origin, acknowledged, server, typed }: StoredRow) => {
-    if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes), typed);
-    else Y.applyUpdate(doc, bytes);
-  };
+  const apply = applying(doc, tracker, rows);
   const opened: TrackedDocument = { doc, tracker, broken: false, aside: [] };
   try {
     if (body) Y.applyUpdate(doc, body);
@@ -112,7 +148,7 @@ export function openTracked(body: Uint8Array | undefined, rows: readonly StoredR
 /**
  * The page as a strict send's naming plan reads it (strict.ts, `planNames`): the body, then every stored row in sequence
  * order, the order in which this iPad wrote or stored them, this iPad's own rows applied as its own transactions as in
- * `openTracked`. Unlike there, a read stored after this iPad's rows comes after them, so the tracker infers the moves
+ * `openTracked`. Unlike there, a read stored after this iPad's rows comes after them, so the tracker sees the moves
  * those rows made on the document as it was when they were made: a read applied first can leave nothing to pair.
  */
 export function openInOrder(body: Uint8Array | undefined, rows: readonly StoredRow[]): TrackedDocument {
@@ -124,10 +160,10 @@ export function openInOrder(body: Uint8Array | undefined, rows: readonly StoredR
     if (body) Y.applyUpdate(doc, body);
     opened.body = Y.snapshot(doc);
     tracker.serverHolds(opened.body.sv, opened.body.ds);
-    for (const { bytes, origin, acknowledged, server } of rows) {
-      if (acknowledged) tracker.acknowledged(bytes);
-      if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes));
-      else Y.applyUpdate(doc, bytes);
+    const apply = applying(doc, tracker, rows);
+    for (const row of rows) {
+      if (row.acknowledged) tracker.acknowledged(row.bytes);
+      apply(row);
     }
   } catch {
     opened.broken = true;

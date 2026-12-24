@@ -35,7 +35,7 @@ export type {
 } from "./projection";
 export type { Attribute, Attributes, BlockName, InlineAtomName, MarkName } from "./schema";
 export { DOCUMENT_REPAIR_ORIGIN, MoveTracker, type MoveTrackerOptions } from "./moves";
-export { writtenBy, type CopyRange, type TypedRange, type UnitRange, type Written } from "./written";
+export { standsFor, writtenBy, type CopyRange, type TypedRange, type UnitRange, type Written } from "./written";
 
 export const DOCUMENT_FIELD = "default";
 export const DOCUMENT_EDIT_ORIGIN = Symbol("Nibloft Document edit");
