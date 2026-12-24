@@ -1,0 +1,232 @@
+import { expect, it } from "vitest";
+import * as Y from "yjs";
+import { futureContent, statuses } from "./families.mjs";
+import { paragraph } from "./harness.mjs";
+import { anchoredText, elementsNamed, fingerprint, plainText, shown } from "./model.mjs";
+import { applied, atOnce, expectSame, onePage, onIpad, ORDERS, onWeb } from "./together.mjs";
+
+// Blocks the iPad does not know how to edit, and passages somebody commented on, while both sides edit at the same
+// moment: the browser inside such a block and the iPad around it, and both sides in and around the commented passage.
+
+const cell = (type, text) => ({ type, content: [paragraph(text)] });
+const table = {
+  type: "table",
+  content: [
+    { type: "tableRow", content: [cell("tableHeader", "headone"), cell("tableHeader", "headtwo")] },
+    { type: "tableRow", content: [cell("tableCell", "cellone"), cell("tableCell", "celltwo")] },
+  ],
+};
+const callout = (word) => ({
+  type: "callout",
+  attrs: { emoji: "💡" },
+  content: [paragraph(word), { type: "bulletList", content: [{ type: "listItem", content: [paragraph(`${word}item`)] }] }],
+});
+const place = (name) => ({ data: JSON.stringify({ place: name }) });
+const PROTECTED = ["refused:protected"];
+
+for (const order of ORDERS) {
+  it(`the browser edits inside a callout, a table, a plugin block and a callout in a list item while the iPad edits around them: ${order}`, async () => {
+    const world = await onePage([
+      paragraph("leadone leadtwo"),
+      callout("calloutwords"),
+      paragraph("midone midtwo"),
+      table,
+      paragraph("under words"),
+      paragraph("joined words"),
+      { type: "plugin_map__map", attrs: place("harbour") },
+      paragraph("typed words"),
+      callout("untouched"),
+      {
+        type: "bulletList",
+        content: [
+          { type: "listItem", content: [paragraph("itemone")] },
+          { type: "listItem", content: [paragraph("itemtwo words"), callout("nestedwords")] },
+        ],
+      },
+      paragraph("tail words"),
+    ]);
+    const { w, pageId, pane, tab } = world;
+    const untouched = () =>
+      elementsNamed(w.serverDoc(pageId), "callout")
+        .filter((node) => plainText(node).includes("untouched"))
+        .map(fingerprint);
+    const before = untouched();
+    expect(before).toHaveLength(1);
+    await atOnce(world, order, {
+      onIpad: () => {
+        applied(pane.typeAt("leadone", " ilead"));
+        applied(pane.splitAt("midone"));
+        applied(pane.typeAt("under", " iunder"));
+        applied(pane.joinBackward("joined"));
+        applied(onIpad.setType(pane, "typed", "heading2"));
+        applied(pane.typeAt("itemtwo", " iitem"));
+        // What would move, delete or join such a block is refused, and changes nothing.
+        const card = pane.blocks().find((block) => block.kind === "card").ref;
+        expect(statuses(pane.batch([{ type: "deleteBlock", block: card }]))).toEqual(PROTECTED);
+        expect(statuses(pane.joinBackward("midone"))).toEqual(PROTECTED);
+        expect(statuses(pane.joinBackward("under"))).toEqual(PROTECTED);
+        expect(statuses(pane.splitAt("itemtwo"))).toEqual(PROTECTED);
+        expect(statuses(onIpad.item(pane, "itemtwo", "indent"))).toEqual(PROTECTED);
+        expect(statuses(onIpad.setType(pane, "itemtwo", "paragraph"))).toEqual(PROTECTED);
+      },
+      onWeb: async () => {
+        await tab.typeAt("calloutwords", " winside");
+        await onWeb.press(tab, "Enter", "calloutwordsitem");
+        await tab.page.keyboard.type("wnewitem");
+        await tab.setAttributes("callout", "calloutwords", { emoji: "🧭" });
+        await tab.typeAt("cellone", " wcell");
+        await tab.setAttributes("plugin_map__map", "", place("lighthouse"));
+        await tab.typeAt("nestedwords", " wnested");
+        await tab.typeAt("leadtwo", " wlead");
+        await tab.typeAt("tail", " wtail");
+      },
+    });
+    // The previews on the cards are drawn again on a timer.
+    await w.advance(5_000);
+    await expectSame(
+      world,
+      [
+        "paragraph: leadone ilead leadtwo wlead",
+        "card (Highlighted block: calloutwords winside\ncalloutwordsitem\nwnewitem)",
+        "paragraph: midone",
+        "paragraph:  midtwo",
+        "card (Table: headone · headtwo\ncellone wcell · celltwo)",
+        "paragraph: under iunder wordsjoined words",
+        "card (plugin_map__map)",
+        "heading2: typed words",
+        "card (Highlighted block: untouched\nuntoucheditem)",
+        "bullet @0 •: itemone",
+        "bullet @0 •: itemtwo iitem words",
+        "card @0 + (Highlighted block: nestedwords wnested\nnestedwordsitem)",
+        "paragraph: tail wtail words",
+      ],
+      {
+        once: ["ilead", "iunder", "iitem", "wlead", "wtail"],
+        inCards: ["winside", "wnewitem", "wcell", "wnested", "headone", "headtwo", "celltwo", "untoucheditem"],
+      },
+    );
+    expect(untouched()).toEqual(before);
+    const server = w.serverDoc(pageId);
+    expect(elementsNamed(server, "callout").map((node) => node.getAttribute("emoji"))).toEqual(["🧭", "💡", "💡"]);
+    expect(elementsNamed(server, "plugin_map__map").map((node) => node.getAttribute("data"))).toEqual([place("lighthouse").data]);
+  });
+}
+
+// Today's browser deletes what its own schema lacks (pinned in `families.web`), so the other side is a client of a newer
+// version here, whose saves the server stores: no browser takes part.
+it("a newer client edits inside a block, a mark and attributes the iPad does not know while the iPad edits around them", async () => {
+  const { w, ipad, pageId, pane } = await futureContent({ strict: true });
+  w.network.holdUpdates = true;
+  applied(pane.typeAt("left", " ileft"));
+  applied(pane.typeAt("clean", " iclean"));
+  applied(pane.splitAt("item"));
+  await ipad.drafts.journal.settled();
+  expect(statuses(pane.typeAt("marked", "x"))).toEqual(PROTECTED);
+
+  const newer = w.storedDoc(pageId);
+  const before = Y.encodeStateVector(newer);
+  const body = newer.getXmlFragment("default");
+  newer.transact(() => {
+    body.get(0).get(1).setAttribute("payload", "changed");
+    // The paragraph the iPad types in gets an attribute, and the block around the iPad's new item one too.
+    body.get(0).setAttribute("futureLine", "added");
+    body.get(1).get(0).insert(6, " pmarked", { futureMark: {} });
+    body.get(2).setAttribute("futureData", "changed");
+    body.get(4).get(0).get(0).insert(0, "pinside ");
+    const added = new Y.XmlElement("futureBlock");
+    added.setAttribute("futureData", "new");
+    const line = new Y.XmlElement("paragraph");
+    line.insert(0, [new Y.XmlText("paddedblock")]);
+    added.insert(0, [line]);
+    body.insert(5, [added]);
+  });
+  w.installBody(pageId, Y.encodeStateAsUpdate(newer, before));
+  // Item for item; of a deleted item (an attribute's value before) each side may or may not still hold the content.
+  const unknown = (doc) => {
+    const root = doc.getXmlFragment("default");
+    return [root.get(0).get(1), root.get(1), root.get(2), root.get(3).get(0), root.get(4), root.get(5)].map((node) =>
+      JSON.parse(fingerprint(node)).map((entry) => (entry[5] ? entry.slice(0, 6) : entry)),
+    );
+  };
+  const expected = unknown(newer);
+
+  w.network.holdUpdates = false;
+  await ipad.sendHeld();
+  await ipad.poll();
+  await w.advance(5_000);
+  const stored = w.storedDoc(pageId);
+  expect(unknown(stored)).toEqual(expected);
+  expect(unknown(ipad.documents.get(pageId)())).toEqual(expected);
+  expect(stored.getXmlFragment("default").get(0).getAttribute("futureLine")).toBe("added");
+  expect(ipad.modelText(pageId)).toBe(w.storedText(pageId));
+  for (const token of ["ileft", "iclean", "pmarked", "pinside", "paddedblock"]) expect(w.storedText(pageId).split(token), token).toHaveLength(2);
+  expect((await ipad.rows(pageId)).filter((row) => row.origin === "local" && row.acknowledged === 0)).toEqual([]);
+  expect(await ipad.recovered(pageId)).toBeUndefined();
+  // A line that got an attribute the iPad does not know becomes a card, with the iPad's typing in it.
+  expect(shown(pane.blocks())).toEqual([
+    "card (Text: left ileft  right)",
+    "paragraph !0-32: marked pmarked plain [marked bold]{bold}",
+    "card (Text: unknown attribute)",
+    "card (Bulleted list: item with an unknown attribute)",
+    "bullet @0 •: clean iclean item",
+    "bullet @0 •",
+    "card (Block not shown on iPad)",
+    "card (Block not shown on iPad)",
+  ]);
+  newer.destroy();
+  stored.destroy();
+});
+
+/** A commented passage in a line of its own: "quick brown fox" after "before" and in front of "jumps". */
+const line = (k) => paragraph(`before-${k} quick-${k} brown-${k} fox-${k} jumps-${k}`);
+// Edits after which a comment keeps no passage at all, on the iPad and in the browser alike, are listed in COVERAGE.md
+// (a line joined to the one above, another block type, indent): they are not here, because the README does not record them.
+it.each(ORDERS)(
+  "a comment keeps its passage when one side deletes part of it, presses Enter in it or joins the next line, and the other types inside: %s",
+  async (order) => {
+    const keys = ["imid", "iend", "ista", "ient", "inex", "wmid", "wend", "wsta", "went", "wnex"];
+    const world = await onePage([...keys.flatMap((k) => (k.endsWith("nex") ? [line(k), paragraph(`below-${k}`)] : [line(k)])), paragraph("last")]);
+    const { w, tab, pane, pageId } = world;
+    for (const k of keys) await tab.comment(`quick-${k}`, `fox-${k}`, `About ${k}`);
+    const threads = JSON.parse((await w.owner.get(`/api/pages/${pageId}/comments`)).body).threads;
+    const thread = (k) => threads.find(({ quote }) => quote === `quick-${k} brown-${k} fox-${k}`);
+    await atOnce(world, order, {
+      onIpad: () => {
+        applied(onIpad.delete(pane, "brown-imid"));
+        applied(onIpad.delete(pane, "fox-iend"));
+        applied(onIpad.delete(pane, "quick-ista"));
+        applied(pane.splitAt("brown-ient"));
+        applied(pane.joinBackward("below-inex"));
+        for (const k of keys.filter((k) => k.startsWith("w"))) applied(pane.typeAt(k === "wsta" ? "brown-wsta" : `quick-${k}`, ` iin${k}`));
+      },
+      onWeb: async () => {
+        await onWeb.delete(tab, "brown-wmid");
+        await onWeb.delete(tab, "fox-wend");
+        await onWeb.delete(tab, "quick-wsta");
+        await onWeb.press(tab, "Enter", "brown-went");
+        await onWeb.press(tab, "Backspace", "below-wnex", { before: true });
+        for (const k of keys.filter((k) => k.startsWith("i"))) await tab.typeAt(k === "ista" ? "brown-ista" : `quick-${k}`, ` win${k}`);
+      },
+    });
+    const typed = (k) => `${k.startsWith("i") ? "win" : "iin"}${k}`;
+    const passage = (k) =>
+      ({
+        mid: `quick-${k} ${typed(k)} fox-${k}`,
+        end: `quick-${k} ${typed(k)} brown-${k}`,
+        sta: `brown-${k} ${typed(k)} fox-${k}`,
+        // Enter inside the passage: the comment keeps the part that stayed in place.
+        ent: `quick-${k} ${typed(k)} brown-${k}`,
+        nex: `quick-${k} ${typed(k)} brown-${k} fox-${k}`,
+      })[k.slice(1)];
+    // The spaces on both sides of a deleted word stay.
+    const spaces = (text) => text?.replace(/ +/g, " ").trim();
+    const passages = Object.fromEntries(keys.map((k) => [thread(k).id, passage(k)]));
+    const server = Object.fromEntries(keys.map((k) => [thread(k).id, spaces(anchoredText(w.serverDoc(pageId), thread(k).anchor))]));
+    expect(server).toEqual(passages);
+    await tab.reload();
+    await expect
+      .poll(async () => Object.fromEntries(Object.entries(await tab.highlights()).map(([id, text]) => [id, spaces(text)])), { timeout: 10_000 })
+      .toEqual(passages);
+    await expectSame(world, shown(pane.blocks()), { once: keys.flatMap((k) => [typed(k), `before-${k}`, `jumps-${k}`]) });
+  },
+);

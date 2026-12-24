@@ -168,3 +168,16 @@ export function walTokens(directory, tokens) {
   }
   return sorted(found);
 }
+
+/**
+ * Where the replica keeps each token: its tables, raw and decoded, its files, raw (`file ...`), and the committed states
+ * its write-ahead log still holds. First lets the writes already queued finish, among them the log scrub a commit that
+ * deleted text queues, with an empty write behind them.
+ */
+export async function keptAnywhere(ipad, tokens) {
+  await ipad.replica.write(function* () {});
+  const tables = await replicaTokens(ipad.replica, tokens);
+  const files = fileTokens(ipad.directory, tokens);
+  const log = walTokens(ipad.directory, tokens);
+  return Object.fromEntries(tokens.map((token) => [token, [...tables[token], ...files[token].map((file) => `file ${file}`), ...log[token]]]));
+}
