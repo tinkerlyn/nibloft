@@ -1,4 +1,6 @@
-// Loads nothing: run.ts checks its arguments with this before anything else happens.
+// Loads nothing else: run.ts checks its arguments with this before anything else happens.
+
+import { domainToUnicode } from "node:url";
 
 /** The names the server and the test issuer answer to, in place of the usual ones. */
 export interface InteropHosts {
@@ -14,8 +16,10 @@ const MAX_HOST_LENGTH = 64;
 
 function isHost(host: unknown): host is string {
   if (typeof host !== "string" || host.length > MAX_HOST_LENGTH || !HOST.test(host)) return false;
-  // Origins are compared as URLs write them: this also refuses `xn--` labels that stand for nothing.
-  return URL.parse(`https://${host}`)?.hostname === host;
+  // An `xn--` label that stands for nothing decodes to nothing, or stays as it is since Node 26.
+  const shown = domainToUnicode(host);
+  // Origins are compared as URLs write them.
+  return shown !== "" && !/(?:^|\.)xn--/.test(shown) && URL.parse(`https://${host}`)?.hostname === host;
 }
 
 /** Both names, checked, or an error. It doesn't repeat them: they can hold anything. */

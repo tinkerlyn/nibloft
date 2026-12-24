@@ -107,7 +107,8 @@ async function sourceCaptures(pdfBytes: Uint8Array<ArrayBuffer>) {
   const personal = await admin.createPage(accountSpace, "Personal notes");
   const personalPdf = await uploadPdf(admin, accountSpace, personal, "Personal PDF", new File([pdfBytes], "personal.pdf", { type: "application/pdf" }));
   await writeDocument(admin, personal, paragraph("Read at home after recovery"), { type: "paragraph", content: [pageLink(personalPdf.page.id)] });
-  const outside = await admin.createPage(await admin.personalWorkspace(), "Ordinary shared space sentinel");
+  const starterSpace = await admin.personalWorkspace();
+  const outside = await admin.createPage(starterSpace, "Ordinary shared space sentinel");
 
   const root = await admin.createPage(teamSpace, "Team course");
   const notebook = await makeSurface(admin, teamSpace, root, "Team notes", "notebook");
@@ -130,12 +131,13 @@ async function sourceCaptures(pdfBytes: Uint8Array<ArrayBuffer>) {
     { type: "paragraph", content: [notebook.pageId, whiteboard.pageId, pdf.page.id, personal, outside].map(pageLink) },
     { type: "fileAttachment", attrs: { url: attachment.url, name: "course.bin" } },
   );
-  const team = await captureFiles(source.app, { kind: "team", id: teamId }, teamSpace);
-  const account = await captureFiles(source.app, { kind: "account", id: ownerId }, accountSpace);
+  const [team] = await captureFiles(source.app, { kind: "team", id: teamId }, [teamSpace]);
+  const [account, starter] = await captureFiles(source.app, { kind: "account", id: ownerId }, [accountSpace, starterSpace]);
   return {
     ...source,
-    team,
-    account,
+    team: team!,
+    account: account!,
+    starter: starter!,
     root,
     personal,
     ids: [
@@ -230,6 +232,10 @@ it("reopens team and personal scoped ZIPs through the web picker without mixing 
   expect(await pollImportFiles(accountSpace)).toEqual({ job: personalJob });
   expect(await pollImportFiles(teamSpace)).toEqual({ job: teamJob });
   expect(await pollImportFiles(starterSpace)).toEqual({ job: earlier });
+  // The account's other space has a ZIP of its own.
+  expect((await listPages(accountSpace)).map(({ title }) => title)).not.toContain("Ordinary shared space sentinel");
+  await importTo(starterSpace, [...source.starter.values()][0]!);
+  expect((await listPages(starterSpace)).map(({ title }) => title)).toContain("Ordinary shared space sentinel");
 
   const teamPages = await listPages(teamSpace);
   expect(teamPages.map(({ title }) => title).sort()).toEqual(["Lessons", "Team PDF", "Team board", "Team course", "Team notes"]);

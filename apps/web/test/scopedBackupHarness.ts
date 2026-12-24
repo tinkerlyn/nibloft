@@ -101,7 +101,8 @@ export async function importTo(workspaceId: string, file: File) {
   return result;
 }
 
-export async function captureFiles(app: App, scope: ScopedBackupScope, workspaceId: string) {
+/** The ZIPs of each of these spaces by format. They have to be all that the backup holds, in this order. */
+export async function captureFiles(app: App, scope: ScopedBackupScope, workspaceIds: string[]) {
   const scratch = await mkdtemp(join(tmpdir(), "nibloft-scoped-client-"));
   try {
     const capture = await captureScopedBackup(
@@ -116,13 +117,17 @@ export async function captureFiles(app: App, scope: ScopedBackupScope, workspace
       const manifest: { workspaces: { id: string; archives: { name: string; format: string }[] }[] } = JSON.parse(
         await readFile(join(capture.directory, "manifest.json"), "utf8"),
       );
-      expect(manifest.workspaces.map(({ id }) => id)).toEqual([workspaceId]);
-      const files = new Map<string, File>();
-      for (const { name, format } of manifest.workspaces[0]!.archives) {
-        expect(files.has(format)).toBe(false);
-        files.set(format, new File([new Uint8Array(await readFile(join(capture.directory, name)))], name, { type: "application/zip" }));
+      expect(manifest.workspaces.map(({ id }) => id)).toEqual(workspaceIds);
+      const spaces: Map<string, File>[] = [];
+      for (const { archives } of manifest.workspaces) {
+        const files = new Map<string, File>();
+        for (const { name, format } of archives) {
+          expect(files.has(format)).toBe(false);
+          files.set(format, new File([new Uint8Array(await readFile(join(capture.directory, name)))], name, { type: "application/zip" }));
+        }
+        spaces.push(files);
       }
-      return files;
+      return spaces;
     } finally {
       await capture.dispose();
     }
