@@ -3577,6 +3577,12 @@ body itself does not know that, and neither does a read whose answer is older th
 still settle, as on `main`. At a build there is no such state. The next read decides then.
 Pinned in `unheard-rows.test.ts` and, for the tracker alone, `moves.putback.test.ts`.
 
+The rule for a line put back ("A line put back", under [Edits that move text](#edits-that-move-text)) needs this one:
+without it a browser's words can be lost for everyone. The iPad joins a line, the server takes it and the iPad does not
+hear back (a lost reply, or a write that fails). It reads once more, and the page is opened again. What a browser typed
+into that line, or the line that rule put back, is then removed on every device. `main` keeps it. In the small case that
+was 64 of 192 runs, and is none with this.
+
 1. Nothing is applied or stored once the build is gone (closed, rebuilt, another session or generation). Nor while a
    read-only build holds an own move of text the server holds that the server has not settled (`holdsReads`): a
    read-only build repairs nothing, and a read stored without the settle it calls for could not be settled by any
@@ -4013,11 +4019,10 @@ goes another way after losing three earlier tokens. Classified:
     101976) and in 1 of 4,800 of the structural walk (120019) a browser's word goes this way. On 48,000 harder scenes,
     whose rows are stored as one the way the app does it and whose person often deletes a line put back, this and the
     check for a line deleted again cost a line in 7, which `main` loses in all 7.
-  - *After the server is restored to an older state* three seeds of the loss walks with strict updates end worse than on
-    `main`: in 5200589 a line shows twice; in 5200492, with the page closed, a word a browser typed is lost; in 5200404,
-    also closed, a word the person typed is neither on the page nor in the recovery text, where `main` shows it in the
-    wrong line and with a paragraph the browser had deleted. The last is typing brought back by undo ([Not yet
-    supported](#not-yet-supported)).
+  - *After the server is restored to an older state* two seeds of the loss walks with strict updates end worse than on
+    `main`: in 5200589 a line shows twice; in 5200404, with the page closed, a word the person typed is neither on the
+    page nor in the recovery text, where `main` shows it in the wrong line and with a paragraph the browser had deleted.
+    The last is typing brought back by undo ([Not yet supported](#not-yet-supported)).
   - *Out of its place*, in 15 of 1,836 scenes: the line goes right after the node it stands for, and where the person
     made or lifted a paragraph there after the join, that can be on its wrong side.
   - *Shown and recovered.* With strict updates, what the person typed into the line before joining it comes back with
