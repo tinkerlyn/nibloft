@@ -806,12 +806,13 @@ export class DocumentSession {
    * A build that does not repair (read-only for a reason other than `incomplete`) while an own move of text the server
    * holds is not known to be on the server: it neither applies nor stores a read, and is not polled. A read is stored
    * only with the repair it calls for, and a rebuild never settles (the README, "Storing a read"): the read waits for a
-   * build that repairs, after Retry, Discard or the block's end.
+   * build that repairs, after Retry, Discard or the block's end. The same while a repair is not stored (`unstored`): a
+   * read this build stored would end that wait without the repair.
    */
   private holdsReads(): boolean {
     const reason = this.readOnlyReason();
     if (reason === null || reason === "incomplete" || !this.tracker || !this.known) return false;
-    return this.tracker.heldMoveUnsettled(this.known);
+    return this.unstored.size > 0 || this.tracker.heldMoveUnsettled(this.known);
   }
 
   private readOnlyReason(): ReadOnlyReason | null {
