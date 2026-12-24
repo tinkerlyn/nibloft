@@ -342,7 +342,8 @@ the same subpage setting, published views, password and expiry. Expiry keeps run
 date has passed then returns `410 link_expired` until the date is extended or cleared. A link revoked with `DELETE`
 never comes back, and publishing the page again creates a new token. A page moved to another workspace follows that
 workspace's policy. While an effective value is set, `true` or `false`, public responses and calendar feeds carry
-`Cache-Control: private, no-store`.
+`Cache-Control: private, no-store`. That includes content of another workspace than the public page's own, whose policy
+counts too.
 
 Public readers can receive these errors:
 

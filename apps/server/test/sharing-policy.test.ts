@@ -286,6 +286,31 @@ describe("public links", () => {
     expect(listed.json().pages).toEqual([]);
   });
 
+  it("are not kept once the policy of any space that decides speaks of them, where old data has a page under one of another space", async () => {
+    const p = await published();
+    const space = await teamSpace();
+    app.db.update(pages).set({ workspaceId: space }).where(eq(pages.id, p.sub)).run();
+    const file = await attached(p.sub, await boris.id());
+    const address = `/api/public/${p.link.token}`;
+    const kept = async (url: string) => {
+      const res = await anon.get(url);
+      expect(res.statusCode, url).toBe(200);
+      return res.headers["cache-control"];
+    };
+    const below = [`${address}/attachments/${file}`, `${address}/attachments/${file}?w=64`];
+    for (const url of below) expect(await kept(url), url).toBe("private, max-age=3600");
+
+    // Only the space of the page below says something.
+    setFeatures(space, { publicLinks: true });
+    for (const url of [...below, `${address}/pages/${p.sub}`, address]) expect(await kept(url), url).toBe("private, no-store");
+    expect(await kept(`${address}/attachments/${p.file}`)).toBe("private, max-age=3600");
+
+    // Only the space of the public page does.
+    setFeatures(space, { publicLinks: null });
+    setFeatures(borisSpace, { publicLinks: true });
+    for (const url of below) expect(await kept(url), url).toBe("private, no-store");
+  });
+
   describe("to a database, with the views they publish", () => {
     /** A database whose first view leaves out a row and a column. The other view shows everything. */
     async function tasks(space = borisSpace, parentId: string | null = null) {
