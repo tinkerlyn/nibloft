@@ -122,3 +122,4 @@ Newest last. Keep this list up to date with each significant change.
   (off by default).
 - 2026-12-24: on the iPad, an unsent draft of a page that is visible but can't be edited shows only what the person typed,
   not other people's text.
+- 2026-12-24: an open team invitation ends once the person it went to belongs to the team, however they joined.

@@ -335,3 +335,46 @@ it("keeps the pending e-mail links of 0089, and ends only links that confirm the
     expect(sqlite.pragma("foreign_key_check")).toEqual([]);
   });
 });
+
+it("ends the open invitations of proven members from 0090, and nobody else's", () => {
+  withMigrationPrefix("0090_email_confirm_only", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash, email_verified) VALUES
+        ('proven', 'Proven', 'Proven@example.test', 'unused', 1),
+        ('off', 'Off', 'off@example.test', 'unused', 1),
+        ('flag', 'Flag', 'flag@example.test', 'unused', 1),
+        ('unconfirmed', 'Unconfirmed', 'unconfirmed@example.test', 'unused', 0),
+        ('outside', 'Outside', 'outside@example.test', 'unused', 1);
+      UPDATE users SET disabled = 1 WHERE id = 'off';
+      INSERT INTO account_mailboxes (user_id, email) VALUES
+        ('proven', 'proven@example.test'), ('off', 'off@example.test'), ('outside', 'outside@example.test');
+      INSERT INTO teams (id, name) VALUES ('team', 'Team'), ('other', 'Other'), ('quiet', 'Quiet');
+      INSERT INTO team_members (team_id, user_id, role) VALUES
+        ('team', 'proven', 'member'), ('team', 'off', 'member'), ('team', 'flag', 'member'), ('team', 'unconfirmed', 'member'), ('quiet', 'proven', 'member');
+      INSERT INTO team_invitations (id, team_id, email, role) VALUES
+        ('a-proven', 'team', 'proven@EXAMPLE.test', 'admin'), ('b-off', 'team', 'off@example.test', 'member'),
+        ('c-flag', 'team', 'flag@example.test', 'member'), ('d-unconfirmed', 'team', 'unconfirmed@example.test', 'member'),
+        ('e-outside', 'team', 'outside@example.test', 'member'), ('f-other', 'other', 'proven@example.test', 'member');
+      INSERT INTO team_invitations (id, team_id, email, role, created_at, expires_at) VALUES
+        ('g-over', 'quiet', 'proven@example.test', 'member', 1000, 2000);
+    `);
+    const revisions = () => Object.fromEntries(sqlite.prepare("SELECT team_id, revision FROM team_revisions").raw().all() as [string, string][]);
+    const members = sqlite.prepare("SELECT * FROM team_members ORDER BY team_id, user_id");
+    const statuses = () => Object.fromEntries(sqlite.prepare("SELECT id, status FROM team_invitations ORDER BY id").raw().all() as [string, string][]);
+    const [before, people] = [revisions(), members.all()];
+    upgrade();
+    const open = { "c-flag": "pending", "d-unconfirmed": "pending", "e-outside": "pending", "f-other": "pending" };
+    // One that ran out is closed as expired by the next read, as before.
+    expect(statuses()).toEqual({ "a-proven": "revoked", "b-off": "revoked", ...open, "g-over": "pending" });
+    expect(members.all()).toEqual(people);
+    const after = revisions();
+    expect(after.team).not.toBe(before.team);
+    expect({ ...after, team: "" }).toEqual({ ...before, team: "" });
+
+    // From now on they end by themselves.
+    sqlite.exec("INSERT INTO team_members (team_id, user_id, role) VALUES ('team', 'outside', 'member')");
+    sqlite.exec("INSERT INTO account_mailboxes (user_id, email) VALUES ('flag', 'flag@example.test'), ('unconfirmed', 'unconfirmed@example.test')");
+    expect(statuses()).toMatchObject({ "c-flag": "revoked", "d-unconfirmed": "pending", "e-outside": "revoked", "f-other": "pending" });
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});

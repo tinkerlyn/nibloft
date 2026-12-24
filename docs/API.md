@@ -1416,7 +1416,8 @@ whitespace. The server stores it in lowercase. The API sends an email link on in
 [accepts it](#accepting-an-account-invitation) with a password they choose or through single sign-on. The API
 returns only invitation metadata. An existing account
 returns `409 email_taken`, and disabled mail returns `409 mail_unavailable`. A `201` confirms the invitation
-record was created, regardless of subsequent mail delivery. An idempotent replay does not resend mail.
+record was created, regardless of mail delivery: the email can arrive after the `201`, or not at all, and the answer
+doesn't tell. An idempotent replay does not resend mail.
 
 Disabling an account ends its browser and device sessions and pending sign-in challenges and triggers an
 access recheck for live editing. Personal and app tokens are refused while the account is disabled. Restore
@@ -1541,7 +1542,7 @@ Machine activity records the action and status without the supplied identity val
 | `GET`, `POST /teams/:teamId/member-approvals`, `GET`, `DELETE …/:approvalId` and `POST …/evidence` | See [Approval of new members](#approval-of-new-members). |
 | `DELETE /teams/:teamId/members/:accountId` | `204` with an empty body. Without a membership, withdraws the account's waiting addition. If there is neither, 404. |
 | `GET /teams/:teamId/invitations` | `200 { invitations: [{ id, email, role, status: "pending", createdAt, expiresAt }, ...] }`. Unexpired pending records, oldest first by creation time and ID. |
-| `POST /teams/:teamId/invitations` | `{ email, role? }` → `201 { id, email, role, status: "pending", expiresAt }`. If the address already has an unexpired pending record, updates its role and returns 200 with the same ID and expiry. |
+| `POST /teams/:teamId/invitations` | `{ email, role? }` → `201 { id, email, role, status: "pending", expiresAt }`. If the address already has an unexpired pending record, updates its role and returns 200 with the same ID and expiry. A [member who proved the address](#invitations-of-people-who-already-joined) returns `409 already_member`. |
 | `DELETE /teams/:teamId/invitations/:invitationId` | `204` with an empty body. An absent, expired, non-pending or other team's invitation returns 404. |
 
 These reads return a strong, opaque team `ETag` of the form `"team-<32 lowercase hexadecimal digits>"`. The
@@ -1582,6 +1583,27 @@ Team invitation roles are `admin` and `member` (default). Send a valid address o
 surrounding whitespace. The server stores it in lowercase. Invitations expire seven days after creation. Issuing
 one after its predecessor expires creates a new ID. Legacy invitations receive the remainder of their original
 seven days. The machine endpoint records the offer for the [recipient's inbox](#accepting-team-invitations).
+
+#### Invitations of people who already joined
+
+An open invitation ends as soon as the person it went to is a member of that team, however they joined: with a member
+PUT, an activation, or any other way. It becomes `revoked` in the transaction that adds them, so the roster, the pending
+invitation list, the capacity and the team `ETag` all change at once. It isn't `accepted`, as the person agreed to nothing.
+
+- **Role.** They keep the role they were added with, also when the invitation offered a higher one. Nobody is promoted
+  by an offer they didn't accept. The activity log keeps what was offered, and a member PUT can give them that role. An
+  invitation offers nothing but a role, so no workspace, group or second place is lost or gained.
+- **Whose address it is.** Only the [mailbox proof](#accepting-team-invitations) that accepting needs counts, whatever
+  the case of the address. `emailVerified` alone doesn't: it can be set by an administrator or a directory. Until a
+  member proves the address, an invitation to it stays open, as it may be meant for someone else. It ends when they
+  confirm it, also when they move to that address later. Removing a member revokes an invitation to their address in
+  either case.
+- **Who counts as a member.** Everyone in the roster, also while their account is disabled or they wait to return.
+  Someone who waits for an addition, or whose account isn't activated, isn't a member yet, so their invitation stays.
+- **Afterwards.** Invitations of other teams are left alone. Inviting a member who proved the address returns
+  `409 already_member`. Once they have left, they can be invited again, and that new invitation is open.
+
+An upgrade ends the invitations that were still open for such members in the same way, without an activity entry.
 
 Removing a member revokes access to workspaces explicitly owned by that team. The same transaction removes
 their direct workspace and page grants and all assignments to that team’s groups. It disables access through instance groups and foreign-workspace page
@@ -2042,7 +2064,10 @@ if one was used. [Approvals](#approval-of-new-members) are `member.approved` and
 Reading [who waits twice](#someone-who-waits-twice) is `member_capacity.overlaps_read` with the action `members:match`,
 without what it answered. A refused attempt is `request.refused`, with the action the key lacks if that was the reason.
 An acceptance that
-has to wait is `team_invitation.waiting` in the instance's activity log, once per version of the offer.
+has to wait is `team_invitation.waiting` in the instance's activity log, once per version of the offer. An invitation
+that ended because its person [joined another way](#invitations-of-people-who-already-joined) is `team_invitation.closed`
+there, with the offered `role` and the `memberRole` they have. The machine log's `member.added` or `member.activated` then
+names it as `closedInvitationId`, with the `offeredRole`.
 Requests rejected before machine authentication, including an invalid key, have no machine audit entry.
 Reads of the machine log can themselves add entries. Keep secrets out of key names, idempotency keys
 and reason text. The log stores request metadata and selected facts. Retention follows the instance's
@@ -2158,6 +2183,7 @@ Use the status and code for handling, and treat message text as display text.
 | 404 | `not_found` | Missing or unavailable resource. The response cannot establish that the object never existed or that access was revoked. |
 | 409 | `email_taken`, `invitation_pending`, `mail_unavailable`, `sso_only`, `team_owner_protected`, `last_owner`, `guest_not_allowed`, `account_disabled` | State conflicts described by the applicable routes. |
 | 409 | `team_member_limit`, `team_request_ended` | The team is full or approves new members first, or a retried request to join it no longer waits. See [Member limit](#member-limit). |
+| 409 | `already_member` | The team invitation is for someone who [already belongs to the team](#invitations-of-people-who-already-joined). |
 | 409 | `team_approval_off` | The team doesn't ask for [approvals](#approval-of-new-members). |
 | 412 | `policy_revision_conflict` | Stale policy write. Body includes the current `revision`. |
 | 412 | `team_revision_conflict` | Stale membership, invitation or group write. Read the team's latest state and ETag. |

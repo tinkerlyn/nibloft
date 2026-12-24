@@ -2,7 +2,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { and, eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { buildApp } from "../src/app.js";
 import { createSession, SESSION_COOKIE } from "../src/auth/sessions.js";
@@ -10,8 +10,10 @@ import { hashToken } from "../src/auth/tokens.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import {
+  accountMailboxes,
   auditEvents,
   emailChanges,
+  machineAudit,
   teamDraftRecoveryScopes,
   teamInvitations,
   teamMembers,
@@ -106,11 +108,11 @@ function expectStatus(response: LightMyRequestResponse, status: number, error?: 
   return status === 204 ? undefined : response.json();
 }
 
-async function verifyRecipient() {
+async function verifyRecipient(email = "recipient@example.test") {
   const token = "mailbox-confirmation-fixture-0123456789";
   app.db
     .insert(emailChanges)
-    .values({ userId: "recipient", email: "recipient@example.test", expiresAt: new Date(Date.now() + 60_000), tokenHash: hashToken(token) })
+    .values({ userId: "recipient", email, expiresAt: new Date(Date.now() + 60_000), tokenHash: hashToken(token) })
     .run();
   expectStatus(await recipient.post("/api/auth/confirm-email", { token }), 200);
 }
@@ -334,4 +336,147 @@ it("reconciles expiry, revocation and address changes without reactivating a pre
   expectStatus(await request("DELETE", `${invites}/${reissued.id}`, undefined, header(etagOf(next))), 204);
   expectStatus(await recipient.post(`${browser}/accept`, acceptBody(reissued.id), header(current)), 404, "not_found");
   expect(app.db.select().from(teamMembers).get()).toBeUndefined();
+});
+
+describe("the open invitation of someone who joins another way", () => {
+  const offers = () => app.db.select().from(teamInvitations).orderBy(teamInvitations.teamId, teamInvitations.createdAt).all();
+  const closed = () => app.db.select().from(auditEvents).where(eq(auditEvents.action, "team_invitation.closed")).all();
+  const otherInvites = `${root}/independent/invitations`;
+
+  it("ends when they are added, in that team only, and gives them nothing it offered", async () => {
+    const request = await machine();
+    await verifyRecipient();
+    // An older client may have kept the address the way it was typed.
+    const offer = expectStatus(await request("POST", invites, { email: "Recipient@Example.TEST", role: "admin" }), 201);
+    app.db.update(teamInvitations).set({ email: "Recipient@Example.TEST" }).run();
+    const elsewhere = expectStatus(await request("POST", otherInvites, { email: "recipient@example.test" }), 201);
+    const colleague = expectStatus(await request("POST", invites, { email: "other@example.test" }), 201);
+    const before = etagOf(await request("GET", invites));
+    const mine = (await recipient.get(browser)).json().invitations;
+    expect(mine).toHaveLength(2);
+
+    const added = await request("PUT", member, { role: "member" });
+    expectStatus(added, 201);
+    const pending = await request("GET", invites);
+    expect(pending.json().invitations.map(({ id }: { id: string }) => id)).toEqual([colleague.id]);
+    const members = await request("GET", roster);
+    // The role they were added with, not the one offered.
+    expect(members.json().members).toEqual([expect.objectContaining({ accountId: "recipient", role: "member", status: "active" })]);
+    expect(etagOf(added)).not.toBe(before);
+    for (const read of [pending, members]) expect(etagOf(read)).toBe(etagOf(added));
+    expect((await recipient.get(browser)).json().invitations.map(({ id }: { id: string }) => id)).toEqual([elsewhere.id]);
+    const { etag } = mine.find(({ id }: { id: string }) => id === offer.id);
+    expectStatus(await recipient.post(`${browser}/accept`, acceptBody(offer.id), header(etag)), 404, "not_found");
+    expectStatus(await request("DELETE", `${invites}/${offer.id}`), 404, "not_found");
+
+    expect(offers().map(({ id, status }) => [id, status])).toEqual(
+      expect.arrayContaining([
+        [offer.id, "revoked"],
+        [elsewhere.id, "pending"],
+        [colleague.id, "pending"],
+      ]),
+    );
+    expect(closed()).toEqual([
+      expect.objectContaining({
+        targetId: offer.id,
+        details: expect.objectContaining({ teamId: "team", role: "admin", reason: "joined", userId: "recipient", memberRole: "member" }),
+      }),
+    ]);
+    const record = app.db.select().from(machineAudit).where(eq(machineAudit.event, "member.added")).get();
+    expect(record?.details).toMatchObject({ role: "member", closedInvitationId: offer.id, offeredRole: "admin" });
+  });
+
+  it("can't be used after they left, unlike a new one", async () => {
+    const request = await machine("team");
+    await verifyRecipient();
+    const body = { email: "recipient@example.test" };
+    const old = expectStatus(await request("POST", invites, body), 201);
+    expectStatus(await request("PUT", member, { role: "member" }), 201);
+    // Whoever removes the row without the API doesn't leave a way back either.
+    app.db.delete(teamMembers).where(eq(teamMembers.userId, "recipient")).run();
+    expect((await recipient.get(browser)).json().invitations).toEqual([]);
+
+    const next = expectStatus(await request("POST", invites, body), 201);
+    expect(next.id).not.toBe(old.id);
+    const [offer] = (await recipient.get(browser)).json().invitations;
+    expect(offer.id).toBe(next.id);
+    expectStatus(await recipient.post(`${browser}/accept`, acceptBody(next.id), header(offer.etag)), 201);
+    // Accepting isn't joining another way.
+    expect(offers().map(({ id, status }) => [id, status])).toEqual([
+      [old.id, "revoked"],
+      [next.id, "accepted"],
+    ]);
+    expect(closed()).toHaveLength(1);
+  });
+
+  it("stays open while nothing proves that the address is theirs, and ends when they prove it", async () => {
+    const request = await machine();
+    // The public flag says verified, as an administrator or a directory can set it.
+    const offer = expectStatus(await request("POST", invites, { email: "recipient@example.test", role: "admin" }), 201);
+    expectStatus(await request("PUT", member, { role: "member" }), 201);
+    const open = await request("GET", invites);
+    expect(open.json().invitations).toEqual([expect.objectContaining({ id: offer.id })]);
+    expect(closed()).toEqual([]);
+    expectStatus(await request("POST", invites, { email: "recipient@example.test", role: "admin" }), 200);
+
+    await verifyRecipient();
+    const pending = await request("GET", invites);
+    expect(pending.json().invitations).toEqual([]);
+    expect(etagOf(pending)).not.toBe(etagOf(open));
+    expect(etagOf(await request("GET", roster))).toBe(etagOf(pending));
+    expect(closed().map(({ targetId, details }) => [targetId, details])).toEqual([
+      [offer.id, expect.objectContaining({ role: "admin", userId: "recipient", memberRole: "member" })],
+    ]);
+  });
+
+  it("belongs to the address: a member who moves to it ends it, and one who had it before doesn't", async () => {
+    const request = await machine("team");
+    await verifyRecipient();
+    expectStatus(await request("PUT", member, { role: "member" }), 201);
+    const offer = expectStatus(await request("POST", invites, { email: "new@example.test" }), 201);
+    // An administrator can change the address, which proves nothing about the mailbox.
+    expectStatus(await admin.patch("/api/admin/users/recipient", { email: "new@example.test" }), 200);
+    expect((await request("GET", invites)).json().invitations).toHaveLength(1);
+    await verifyRecipient("new@example.test");
+    expect((await request("GET", invites)).json().invitations).toEqual([]);
+    expect(offers().find(({ id }) => id === offer.id)?.status).toBe("revoked");
+
+    // Their old address is somebody else's now, for all the team knows.
+    const old = expectStatus(await request("POST", invites, { email: "recipient@example.test" }), 201);
+    expectStatus(await request("PUT", member, { role: "admin" }), 200);
+    expect((await request("GET", invites)).json().invitations).toEqual([expect.objectContaining({ id: old.id })]);
+  });
+
+  it("isn't made for a member who is known to have the address, also while their account is disabled", async () => {
+    const request = await machine();
+    await verifyRecipient();
+    expectStatus(await request("PUT", member, { role: "member" }), 201);
+    const before = etagOf(await request("GET", invites));
+    const body = { email: "RECIPIENT@example.test", role: "admin" };
+    expectStatus(await request("POST", invites, body), 409, "already_member");
+    app.db.update(users).set({ disabled: true }).where(eq(users.id, "recipient")).run();
+    expectStatus(await request("POST", invites, body), 409, "already_member");
+    app.db.update(users).set({ disabled: false }).where(eq(users.id, "recipient")).run();
+    expect(offers()).toEqual([]);
+    expectStatus(await request("POST", otherInvites, body), 201);
+    expect(before).toMatch(/^"team-/);
+  });
+
+  it("ends for writes that don't go through a route", async () => {
+    const request = await machine();
+    await verifyRecipient();
+    for (const url of [invites, otherInvites]) expectStatus(await request("POST", url, { email: "recipient@example.test" }), 201);
+    app.db.insert(teamMembers).values({ teamId: "team", userId: "recipient", role: "member" }).run();
+    expect(offers().map(({ teamId, status }) => [teamId, status])).toEqual([
+      ["independent", "pending"],
+      ["team", "revoked"],
+    ]);
+    // Someone else's proof says nothing about this address.
+    expectStatus(await request("POST", invites, { email: "other@example.test" }), 201);
+    app.db.insert(teamMembers).values({ teamId: "team", userId: "other", role: "member" }).run();
+    app.db.insert(accountMailboxes).values({ userId: "other", email: "somebody-else@example.test" }).run();
+    expect((await request("GET", invites)).json().invitations).toHaveLength(1);
+    app.db.update(accountMailboxes).set({ email: "other@example.test" }).where(eq(accountMailboxes.userId, "other")).run();
+    expect((await request("GET", invites)).json().invitations).toEqual([]);
+  });
 });

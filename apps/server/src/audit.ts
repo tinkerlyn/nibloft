@@ -11,7 +11,7 @@ import { isOperatorRequest } from "./mobile/parity/account-admin/operator.js";
 type Person = { id: string; name: string; email: string };
 
 export interface AuditEntry {
-  action: AuditAction | `team_draft_recovery.${"requested" | "approved" | "denied"}` | `team_invitation.${"accepted" | "waiting"}`;
+  action: AuditAction | `team_draft_recovery.${"requested" | "approved" | "denied"}` | `team_invitation.${"accepted" | "waiting" | "closed"}`;
   /** Who did it; the signed-in person by default. `null` for someone unknown (a failed sign-in). */
   actor?: Person | null;
   target?: {
