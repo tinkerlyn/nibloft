@@ -99,7 +99,7 @@ export const setupRoutes: FastifyPluginAsync = async (app) => {
       sso: sso ? sso.label : null,
       backups: !!app.backups.get(),
       plugins: { enabled: plugins.filter((p) => p.enabled).length, total: plugins.length },
-      assistant: { installed: !!assistant, enabled: !!assistant?.enabled },
+      assistant: { installed: !!assistant, enabled: !!assistant?.enabled, provider: app.plugins.assistantProvider() },
       members:
         db
           .select({ n: count() })

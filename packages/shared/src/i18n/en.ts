@@ -2546,7 +2546,7 @@ export const en = {
   "passkeys.unknown": "This passkey is not known here: it may have been removed from your account.",
   "passkeys.unsupported": "This browser or app cannot use passkeys. Your password still works.",
   "plugins.assistantProvider":
-    "Summarise, translate, improve or continue a passage, ask a question about it, or chat about a page. This server sends the text to its AI service at {host}, which sets the models and limits. The Assistant’s own service, key and model settings are not used.",
+    "Summarise, translate, improve or continue a passage, ask a question about it, or chat about a page. This server sends the text to its AI provider at {host}, which sets the models and its own limits. The provider is set up in the server’s environment variables (AI_PROVIDER_…), not here. Of the Assistant’s settings, only the requests per person per day still count. Its own service, key, model, address and guest settings are not used, and guests can’t use it.",
   "plugins.blockCrashed": "The “{block}” block crashed: {error}",
   "plugins.blockDisabled": "“{block}” block: the “{plugin}” plugin is turned off.",
   "plugins.broken": "Unreadable plugin in {dir}: {error}",
@@ -2564,7 +2564,8 @@ export const en = {
   "plugins.passwordKept": "saved; leave empty to keep it",
   "plugins.saveSettings": "Save settings",
   "plugins.search": "Search plugins…",
-  "plugins.settingManaged": "“{name}” can’t be changed: this server sends the Assistant’s requests to its AI service.",
+  "plugins.settingManaged":
+    "“{name}” can’t be changed: this server sends the Assistant’s requests to the AI provider set in its environment variables (AI_PROVIDER_ASSISTANT).",
   "plugins.settingsCount": { one: "{count} setting", other: "{count} settings" },
   "print.breaks": "New sheet before",
   "print.breaksH1": "Each heading 1",
@@ -2887,6 +2888,8 @@ export const en = {
   "setup.title": "Welcome to Nibloft",
   "setupWizard.assistant.intro":
     "Summarise, translate, improve or continue a passage, and chat about a page. Off by default: turn it on and give a key (Anthropic, OpenAI, Mistral…) or the address of a model on your network (Ollama).",
+  "setupWizard.assistant.introProvider":
+    "Summarise, translate, improve or continue a passage, and chat about a page. Off by default: turn it on here. It needs no key: this server uses its own AI provider at {host}, set in its environment variables (AI_PROVIDER_…). Only the requests per person per day are set here.",
   "setupWizard.assistant.title": "AI assistant",
   "setupWizard.backups.intro":
     "Keep a copy of everything somewhere else: a folder, a NAS or a bucket, every day or every week. A backup can also be downloaded at any time from Administration.",

@@ -2569,7 +2569,7 @@ export const es: Catalogue = {
   "passkeys.unknown": "Esta llave de acceso no se conoce aquí: puede que se haya quitado de tu cuenta.",
   "passkeys.unsupported": "Este navegador o app no puede usar llaves de acceso. Tu contraseña sigue funcionando.",
   "plugins.assistantProvider":
-    "Resumir, traducir, mejorar o continuar un pasaje, hacer una pregunta sobre él o conversar sobre una página. Este servidor envía el texto a su servicio de IA en {host}, que fija los modelos y los límites. No se usan los ajustes propios del asistente: servicio, clave y modelo.",
+    "Resumir, traducir, mejorar o continuar un pasaje, hacer una pregunta sobre él o conversar sobre una página. Este servidor envía el texto a su proveedor de IA en {host}, que fija los modelos y sus propios límites. El proveedor se configura en las variables de entorno del servidor (AI_PROVIDER_…), no aquí. De los ajustes del asistente, solo siguen contando las solicitudes por persona y día. No se usan sus propios ajustes de servicio, clave, modelo, dirección e invitados, y los invitados no pueden usarlo.",
   "plugins.blockCrashed": "El bloque «{block}» falló: {error}",
   "plugins.blockDisabled": "Bloque «{block}»: el plugin «{plugin}» está desactivado.",
   "plugins.broken": "Plugin ilegible en {dir}: {error}",
@@ -2587,7 +2587,8 @@ export const es: Catalogue = {
   "plugins.passwordKept": "guardada; déjalo vacío para conservarla",
   "plugins.saveSettings": "Guardar los ajustes",
   "plugins.search": "Buscar plugins…",
-  "plugins.settingManaged": "«{name}» no se puede cambiar: este servidor envía las solicitudes del asistente a su servicio de IA.",
+  "plugins.settingManaged":
+    "«{name}» no se puede cambiar: este servidor envía las solicitudes del asistente al proveedor de IA definido en sus variables de entorno (AI_PROVIDER_ASSISTANT).",
   "plugins.settingsCount": { one: "{count} ajuste", other: "{count} ajustes" },
   "print.breaks": "Nueva hoja antes de",
   "print.breaksH1": "Cada título 1",
@@ -2911,6 +2912,8 @@ export const es: Catalogue = {
   "setup.title": "Te damos la bienvenida a Nibloft",
   "setupWizard.assistant.intro":
     "Resumir, traducir, mejorar o continuar un pasaje, y conversar sobre una página. Desactivado por defecto: actívalo e indica una clave (Anthropic, OpenAI, Mistral…) o la dirección de un modelo en tu red (Ollama).",
+  "setupWizard.assistant.introProvider":
+    "Resumir, traducir, mejorar o continuar un pasaje, y conversar sobre una página. Desactivado por defecto: actívalo aquí. No necesita clave: este servidor usa su propio proveedor de IA en {host}, definido en sus variables de entorno (AI_PROVIDER_…). Aquí solo se ajustan las solicitudes por persona y día.",
   "setupWizard.assistant.title": "Asistente de IA",
   "setupWizard.backups.intro":
     "Guarda una copia de todo en otro lugar: una carpeta, un NAS o un bucket, cada día o cada semana. También se puede descargar una copia en cualquier momento desde la administración.",

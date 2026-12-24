@@ -46,6 +46,7 @@ the Assistant through it as well, set `AI_PROVIDER_ASSISTANT=true` next to `AI_P
 
 While it is on:
 
+- Administration and the setup assistant name the provider instead of asking for a key.
 - The service, key, model, address and guest settings of the Assistant are not shown and can't be changed. Nothing falls
   back to them after an error. What was saved comes back when the mode is turned off. The limit per person and day stays.
 - Every request is made on a page, and the owner of that page is charged: an account, or the team its space belongs to.

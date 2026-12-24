@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { Writable } from "node:stream";
 import type { AddressInfo } from "node:net";
+import { LOCALES, type Locale } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { LightMyRequestResponse } from "fastify";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -14,7 +15,7 @@ import { createSession, SESSION_COOKIE } from "../src/auth/sessions.js";
 import { hashToken } from "../src/auth/tokens.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
-import { aiProviderRequests, auditEvents, plugins, workspaceOwnership } from "../src/db/schema.js";
+import { aiProviderRequests, auditEvents, plugins, users, workspaceOwnership } from "../src/db/schema.js";
 import { patchPolicy, readPolicy, type PolicyScope } from "../src/policy.js";
 import { periodUsage } from "../src/usage-limits.js";
 import { insertUser } from "../src/users.js";
@@ -85,7 +86,7 @@ async function server({ assistant = true, disk = false } = {}) {
     outcome: (_id: string): Outcome | undefined => undefined,
   };
   const state = { ...initial };
-  const start = () =>
+  const start = (provider = assistant) =>
     buildApp({
       db: openDb(file),
       config: loadConfig({
@@ -95,7 +96,7 @@ async function server({ assistant = true, disk = false } = {}) {
         DEMO_PAGE: "false",
         AI_PROVIDER_ORIGIN: origin,
         AI_PROVIDER_CREDENTIAL: credential,
-        ...(assistant ? { AI_PROVIDER_ASSISTANT: "true" } : {}),
+        ...(provider ? { AI_PROVIDER_ASSISTANT: "true" } : {}),
       }),
       aiClock: () => clock.time,
       aiTransport: async (url, init) => {
@@ -129,9 +130,9 @@ async function server({ assistant = true, disk = false } = {}) {
     state,
     disk,
     close,
-    async restart() {
+    async restart(provider?: boolean) {
       await close();
-      app = await start();
+      app = await start(provider);
     },
     reset() {
       calls.length = 0;
@@ -382,6 +383,46 @@ it("hides and refuses the Assistant's own provider settings, and never falls bac
   problem(await f.run(), 503, "disabled", "not available at the moment");
   expect(f.chats()).toHaveLength(1);
   expect(f.usageOf().requests).toBe(0);
+});
+
+it("tells administrators that the server's provider is in use, and takes the saved key back when it is not", async () => {
+  const f = await fixture({ disk: true, assistant: false });
+  const admin = (method: string, url: string, body?: object) => new Client(f.app).request(method, url, body, { cookie: f.admin.cookie });
+  const speak = (locale: Locale) => f.app.db.update(users).set({ locale }).where(eq(users.role, "admin")).run();
+  speak("en");
+  const state = async () => {
+    const plugin = (await admin("GET", "/api/admin/plugins")).json().plugins.find((p: { id: string }) => p.id === "assistant");
+    return { plugin, setup: (await admin("GET", "/api/admin/setup")).json().assistant, info: (await admin("GET", `${A}/info`)).json() };
+  };
+  expect((await admin("PATCH", "/api/admin/plugins/assistant", { values: { apiKey: "sk-own", model: "own-model" } })).statusCode).toBe(200);
+  const own = await state();
+  expect(own.plugin.description).toContain("With your own key");
+  expect(own.plugin.values).toMatchObject({ apiKey: { set: true }, model: "own-model" });
+  expect(own.setup).toEqual({ installed: true, enabled: true });
+  expect(own.info).toMatchObject({ configured: true, model: "own-model" });
+
+  await f.restart(true);
+  const { plugin, setup } = await state();
+  expect(setup).toEqual({ installed: true, enabled: true, provider: "provider.example.test" });
+  // Which provider, where it is set up, and the one setting that still counts, which is also the only one listed.
+  expect(plugin.description).not.toContain("your own key");
+  for (const part of ["provider.example.test", "AI_PROVIDER_", "requests per person per day"]) expect(plugin.description).toContain(part);
+  expect(plugin.settings.map((s: { label: string }) => s.label)).toEqual(["Requests per person per day"]);
+  problem(await admin("PATCH", "/api/admin/plugins/assistant", { values: { apiKey: "sk-other" } }), 409, "setting_managed", "AI_PROVIDER_ASSISTANT");
+  for (const locale of LOCALES) {
+    speak(locale);
+    const { description } = (await state()).plugin;
+    for (const part of ["provider.example.test", "AI_PROVIDER_"]) expect(description).toContain(part);
+    expect(description).not.toContain("Anthropic");
+  }
+  speak("en");
+  // Turned off, the assistant still says so.
+  expect((await admin("PATCH", "/api/admin/plugins/assistant", { enabled: false })).statusCode).toBe(200);
+  expect((await admin("GET", "/api/admin/setup")).json().assistant).toEqual({ installed: true, enabled: false, provider: "provider.example.test" });
+  expect((await admin("PATCH", "/api/admin/plugins/assistant", { enabled: true })).statusCode).toBe(200);
+
+  await f.restart(false);
+  expect(await state()).toEqual(own);
 });
 
 it.each([

@@ -2576,7 +2576,7 @@ export const de: Catalogue = {
   "passkeys.unknown": "Dieser Passkey ist hier nicht bekannt: Vielleicht wurde er aus deinem Konto entfernt.",
   "passkeys.unsupported": "Dieser Browser oder diese App kann keine Passkeys verwenden. Dein Passwort funktioniert weiterhin.",
   "plugins.assistantProvider":
-    "Einen Abschnitt zusammenfassen, übersetzen, verbessern oder fortsetzen, eine Frage dazu stellen oder über eine Seite chatten. Dieser Server sendet den Text an seinen KI-Dienst unter {host}, der die Modelle und Grenzen festlegt. Die eigenen Einstellungen des Assistenten für Dienst, Schlüssel und Modell werden nicht verwendet.",
+    "Einen Abschnitt zusammenfassen, übersetzen, verbessern oder fortsetzen, eine Frage dazu stellen oder über eine Seite chatten. Dieser Server sendet den Text an seinen KI-Anbieter unter {host}, der die Modelle und seine eigenen Grenzen festlegt. Der Anbieter wird in den Umgebungsvariablen des Servers eingerichtet (AI_PROVIDER_…), nicht hier. Von den Einstellungen des Assistenten zählen nur noch die Anfragen pro Person und Tag. Seine eigenen Einstellungen für Dienst, Schlüssel, Modell, Adresse und Gäste werden nicht verwendet, und Gäste können ihn nicht nutzen.",
   "plugins.blockCrashed": "Der Block „{block}“ ist abgestürzt: {error}",
   "plugins.blockDisabled": "Block „{block}“: Das Plugin „{plugin}“ ist ausgeschaltet.",
   "plugins.broken": "Unlesbares Plugin in {dir}: {error}",
@@ -2594,7 +2594,8 @@ export const de: Catalogue = {
   "plugins.passwordKept": "gespeichert; leer lassen, um es zu behalten",
   "plugins.saveSettings": "Einstellungen speichern",
   "plugins.search": "Plugins suchen…",
-  "plugins.settingManaged": "„{name}“ lässt sich nicht ändern: Dieser Server sendet die Anfragen des Assistenten an seinen KI-Dienst.",
+  "plugins.settingManaged":
+    "„{name}“ lässt sich nicht ändern: Dieser Server sendet die Anfragen des Assistenten an den KI-Anbieter aus seinen Umgebungsvariablen (AI_PROVIDER_ASSISTANT).",
   "plugins.settingsCount": { one: "{count} Einstellung", other: "{count} Einstellungen" },
   "print.breaks": "Neues Blatt vor",
   "print.breaksH1": "Jeder Überschrift 1",
@@ -2918,6 +2919,8 @@ export const de: Catalogue = {
   "setup.title": "Willkommen bei Nibloft",
   "setupWizard.assistant.intro":
     "Einen Abschnitt zusammenfassen, übersetzen, verbessern oder fortsetzen und über eine Seite chatten. Standardmäßig aus: Schalte ihn ein und gib einen Schlüssel an (Anthropic, OpenAI, Mistral…) oder die Adresse eines Modells in deinem Netz (Ollama).",
+  "setupWizard.assistant.introProvider":
+    "Einen Abschnitt zusammenfassen, übersetzen, verbessern oder fortsetzen und über eine Seite chatten. Standardmäßig aus: Schalte ihn hier ein. Ein Schlüssel ist nicht nötig: Dieser Server nutzt seinen eigenen KI-Anbieter unter {host}, der in seinen Umgebungsvariablen steht (AI_PROVIDER_…). Hier werden nur die Anfragen pro Person und Tag eingestellt.",
   "setupWizard.assistant.title": "KI-Assistent",
   "setupWizard.backups.intro":
     "Bewahre eine Kopie von allem woanders auf: ein Ordner, ein NAS oder ein Bucket, täglich oder wöchentlich. Eine Sicherung lässt sich auch jederzeit in der Administration herunterladen.",

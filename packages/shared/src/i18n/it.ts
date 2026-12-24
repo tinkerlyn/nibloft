@@ -2569,7 +2569,7 @@ export const it: Catalogue = {
   "passkeys.unknown": "Questa passkey non è conosciuta qui: forse è stata rimossa dal tuo account.",
   "passkeys.unsupported": "Questo browser o app non può usare le passkey. La password continua a funzionare.",
   "plugins.assistantProvider":
-    "Riassumere, tradurre, migliorare o continuare un passaggio, fare una domanda su di esso o chattare su una pagina. Questo server invia il testo al suo servizio di IA su {host}, che stabilisce i modelli e i limiti. Le impostazioni proprie dell’assistente (servizio, chiave e modello) non vengono usate.",
+    "Riassumere, tradurre, migliorare o continuare un passaggio, fare una domanda su di esso o chattare su una pagina. Questo server invia il testo al suo fornitore di IA su {host}, che stabilisce i modelli e i propri limiti. Il fornitore si configura nelle variabili d’ambiente del server (AI_PROVIDER_…), non qui. Tra le impostazioni dell’assistente contano ancora solo le richieste per persona al giorno. Le sue impostazioni di servizio, chiave, modello, indirizzo e ospiti non vengono usate, e gli ospiti non possono usarlo.",
   "plugins.blockCrashed": "Il blocco «{block}» si è bloccato: {error}",
   "plugins.blockDisabled": "Blocco «{block}»: il plugin «{plugin}» è disattivato.",
   "plugins.broken": "Plugin illeggibile in {dir}: {error}",
@@ -2587,7 +2587,8 @@ export const it: Catalogue = {
   "plugins.passwordKept": "salvata; lascia vuoto per mantenerla",
   "plugins.saveSettings": "Salva le impostazioni",
   "plugins.search": "Cerca plugin…",
-  "plugins.settingManaged": "«{name}» non può essere modificato: questo server invia le richieste dell’assistente al suo servizio di IA.",
+  "plugins.settingManaged":
+    "«{name}» non può essere modificato: questo server invia le richieste dell’assistente al fornitore di IA definito nelle sue variabili d’ambiente (AI_PROVIDER_ASSISTANT).",
   "plugins.settingsCount": { one: "{count} impostazione", other: "{count} impostazioni" },
   "print.breaks": "Nuovo foglio prima di",
   "print.breaksH1": "Ogni titolo 1",
@@ -2911,6 +2912,8 @@ export const it: Catalogue = {
   "setup.title": "Benvenuto in Nibloft",
   "setupWizard.assistant.intro":
     "Riassumere, tradurre, migliorare o continuare un passaggio, e chattare su una pagina. Disattivato di default: attivalo e indica una chiave (Anthropic, OpenAI, Mistral…) o l'indirizzo di un modello nella tua rete (Ollama).",
+  "setupWizard.assistant.introProvider":
+    "Riassumere, tradurre, migliorare o continuare un passaggio, e chattare su una pagina. Disattivato di default: attivalo qui. Non serve una chiave: questo server usa il proprio fornitore di IA su {host}, definito nelle sue variabili d'ambiente (AI_PROVIDER_…). Qui si impostano solo le richieste per persona al giorno.",
   "setupWizard.assistant.title": "Assistente IA",
   "setupWizard.backups.intro":
     "Tieni una copia di tutto altrove: una cartella, un NAS o un bucket, ogni giorno o ogni settimana. Un backup si può anche scaricare in qualsiasi momento dall'amministrazione.",

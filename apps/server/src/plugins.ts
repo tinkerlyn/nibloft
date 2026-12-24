@@ -394,6 +394,12 @@ export class PluginManager {
     return p.builtin && p.manifest.id === "assistant" && !!this.opts.aiProvider;
   }
 
+  /** The host of the server's AI provider, when the Assistant uses it. */
+  assistantProvider(): string | undefined {
+    const p = this.installed.get("assistant");
+    return p && this.usesProvider(p) ? this.opts.aiProvider!.host : undefined;
+  }
+
   /** The settings in force: all of them, but for those the server's AI provider replaces. */
   private activeSettings(p: Installed) {
     return this.usesProvider(p) ? p.manifest.settings.filter((s) => !PROVIDER_MANAGED.has(s.key)) : p.manifest.settings;

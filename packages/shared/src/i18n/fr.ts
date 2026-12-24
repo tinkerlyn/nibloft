@@ -2573,7 +2573,7 @@ export const fr: Messages = {
   "passkeys.unknown": "Cette clé d'accès n'est pas connue ici : elle a peut-être été retirée de votre compte.",
   "passkeys.unsupported": "Ce navigateur ou cette application ne sait pas utiliser les clés d'accès. Votre mot de passe marche toujours.",
   "plugins.assistantProvider":
-    "Résumer, traduire, améliorer ou continuer un passage, poser une question à son sujet ou discuter d’une page. Ce serveur envoie le texte à son service d’IA sur {host}, qui fixe les modèles et les limites. Les réglages propres à l’assistant (service, clé et modèle) ne sont pas utilisés.",
+    "Résumer, traduire, améliorer ou continuer un passage, poser une question à son sujet ou discuter d’une page. Ce serveur envoie le texte à son fournisseur d’IA sur {host}, qui fixe les modèles et ses propres limites. Le fournisseur se configure dans les variables d’environnement du serveur (AI_PROVIDER_…), pas ici. Parmi les réglages de l’assistant, seul le nombre de demandes par personne et par jour compte encore. Ses propres réglages de service, de clé, de modèle, d’adresse et d’invités ne sont pas utilisés, et les invités ne peuvent pas l’utiliser.",
   "plugins.blockCrashed": "Le bloc « {block} » a planté : {error}",
   "plugins.blockDisabled": "Bloc « {block} » : le plugin « {plugin} » est désactivé.",
   "plugins.broken": "Plugin illisible dans {dir} : {error}",
@@ -2591,7 +2591,8 @@ export const fr: Messages = {
   "plugins.passwordKept": "enregistré ; laissez vide pour le garder",
   "plugins.saveSettings": "Enregistrer les réglages",
   "plugins.search": "Rechercher un plugin…",
-  "plugins.settingManaged": "« {name} » ne peut pas être modifié : ce serveur envoie les demandes de l’assistant à son service d’IA.",
+  "plugins.settingManaged":
+    "« {name} » ne peut pas être modifié : ce serveur envoie les demandes de l’assistant au fournisseur d’IA défini dans ses variables d’environnement (AI_PROVIDER_ASSISTANT).",
   "plugins.settingsCount": { one: "{count} réglage", other: "{count} réglages" },
   "print.breaks": "Nouvelle feuille avant",
   "print.breaksH1": "Chaque titre 1",
@@ -2915,6 +2916,8 @@ export const fr: Messages = {
   "setup.title": "Bienvenue sur Nibloft",
   "setupWizard.assistant.intro":
     "Résumer, traduire, améliorer ou continuer un passage, et discuter d'une page. Désactivé par défaut : activez-le et donnez une clé (Anthropic, OpenAI, Mistral…) ou l'adresse d'un modèle sur votre réseau (Ollama).",
+  "setupWizard.assistant.introProvider":
+    "Résumer, traduire, améliorer ou continuer un passage, et discuter d'une page. Désactivé par défaut : activez-le ici. Aucune clé n'est nécessaire : ce serveur utilise son propre fournisseur d'IA sur {host}, défini dans ses variables d'environnement (AI_PROVIDER_…). Seul le nombre de demandes par personne et par jour se règle ici.",
   "setupWizard.assistant.title": "Assistant IA",
   "setupWizard.backups.intro":
     "Gardez une copie de tout ailleurs : un dossier, un NAS ou un bucket, chaque jour ou chaque semaine. Une sauvegarde se télécharge aussi à tout moment depuis l'administration.",

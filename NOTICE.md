@@ -125,3 +125,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-24: an open team invitation ends once the person it went to belongs to the team, however they joined.
 - 2026-12-24: a change to one member of a team, or to an unrelated setting, no longer ends an AI answer that somebody else
   is waiting for.
+- 2026-12-24: while the server's AI provider is in use, the setup assistant and the Assistant's plugin settings say so,
+  and no longer ask for a key.

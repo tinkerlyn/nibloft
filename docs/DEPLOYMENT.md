@@ -312,6 +312,7 @@ approval as unused that was used after the backup was made. See [Approval of new
 | `NIBLOFT_ROTATE_SYNC_INCARNATION` | no | Set to `1` for the first startup after restoring a raw database or filesystem snapshot. |
 | `API_RATE_LIMIT` | no | Requests a personal API token can make per minute (default `300`). See [API.md](API.md). |
 | `BACKUP_DESTINATIONS_FILE` | no | Path of a JSON file listing where backups of an account or a team may go. Off by default. See [Backup destinations for accounts and teams](#backup-destinations-for-accounts-and-teams). |
+| `AI_PROVIDER_ORIGIN` … | no | One AI provider for the whole server. Off by default. See [AI provider of the server](#ai-provider-of-the-server). |
 | `FILES_S3_BUCKET` … | no | Keeps attached files in an S3-compatible bucket instead of `/data/uploads`. See [Attached files in S3-compatible storage](#attached-files-in-s3-compatible-storage). |
 
 Turning off `MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME` keeps existing iPad sessions signed in and able to refresh. To sign out
@@ -346,8 +347,8 @@ Open `APP_URL` in the browser: the page that creates the administrator account s
 Once the account exists, the setup assistant goes through the main settings one step at a time: e-mail, sign-in and
 security (passkeys, single sign-on), backups, the AI assistant, plugins and the team. Every step can be skipped and
 everything stays in Administration; "Finish later" leaves a card there to resume it, and `/admin/setup` opens it
-again at any time. Settings that come from variables (`APP_URL`, `FILES_S3_*`) are shown, not changed, by the
-assistant. Each new account then gets a short guided tour of the features, which My account opens again.
+again at any time. Settings that come from variables (`APP_URL`, `FILES_S3_*`, `AI_PROVIDER_*`) are shown, not
+changed, by the assistant. Each new account then gets a short guided tour of the features, which My account opens again.
 
 [`docker-compose.yml`](../docker-compose.yml) keeps the data in a named Docker volume, `nibloft-data`.
 To keep it in a folder of the host instead (easier to back up), replace the volume with
@@ -590,6 +591,30 @@ included, can change or delete a line from the interface.
 The API offers the same for scripts run by an administrator: `GET /api/admin/audit` (parameters `category`,
 `action`, `actorId`, `q`, `from`, `to`, `limit`, and `before` with the `next` value of the previous answer) and
 `GET /api/admin/audit/export` for the CSV.
+
+## AI provider of the server
+
+By default the built-in Assistant uses the service and key an administrator types in Administration › Plugins. A server
+can use one AI provider of its own instead. It is off by default, and is set in the environment only:
+
+| Variable | Description |
+|---|---|
+| `AI_PROVIDER_ORIGIN` | The provider's HTTPS address, without a path. |
+| `AI_PROVIDER_CREDENTIAL` | The secret Nibloft sends to the provider. Keep it in `.env`, never in a file you share. |
+| `AI_PROVIDER_ASSISTANT` | `true` to send the Assistant through the provider. Default: `false`. |
+
+The Assistant needs all three. With only the first two, the provider answers the
+[text inference](API.md#text-inference) requests and the Assistant keeps its own settings. If one of the first two is
+missing, or `AI_PROVIDER_ASSISTANT` is `true` without them, the server doesn't start and says why. Run
+`docker compose up -d` after a change.
+
+Nibloft's server, not the browser, then sends to that address and no other: the selected text, or the page's title and
+text with the conversation in the chat, only after the person confirms. Each request also carries the ID of the server
+and of the page, and a short-lived proof with which the provider can ask Nibloft who is asking and which account or team
+owns the page. The provider has to support [Nibloft's requests](API.md#provider-http-integration): the address of OpenAI
+or Anthropic doesn't work here.
+
+What changes for people, and which settings still count: [AI_ASSISTANT.md](AI_ASSISTANT.md#through-the-servers-ai-provider).
 
 ## Attached files in S3-compatible storage
 
