@@ -2492,7 +2492,7 @@ Actions is off for this repository). A change to the editor session, the journal
   (`apps/mobile/vitest.mixed.config.mts`, files `test/document/mixed/*.mixed.mjs`), outside the default `pnpm test`.
   Chromium comes from Playwright's cache, not the repository: install it once with
   `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`. Each file and each scenario runs
-  alone (`test:mixed <file> -t <name>`). A whole run is 213 scenarios, three files at a time. On an Apple M3 Pro kept busy
+  alone (`test:mixed <file> -t <name>`). A whole run is 214 scenarios, three files at a time. On an Apple M3 Pro kept busy
   by other work (load average 10 to 25), it took 10 to 20 minutes warm (Chromium installed; every run builds the web app
   again). It was not timed on an idle Mac since it had 96 scenarios, which took 114–116 seconds. A
   cold run was not timed separately: it also reads everything from disk, and the first one on a machine needs the
