@@ -114,6 +114,46 @@ describe("page history", { timeout: 20000 }, () => {
     expect(await versions(page)).toEqual(restored);
   });
 
+  const HREF = "https://example.org/a";
+  it.each([
+    ["with a link of the four attributes an earlier server wrote", { href: HREF, target: "_blank", rel: "noopener noreferrer nofollow", class: null }],
+    ["with a link of the six the editor writes", { href: HREF, target: "_blank", rel: "noopener noreferrer nofollow", class: null, title: null, icon: null }],
+    ["without a link", null],
+  ])("adds one version for a restore, and none for only opening the page after it, when people's visits made the versions: a page %s", async (_name, link) => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Notes");
+    // Stored as it was given, as an earlier server or a browser left it.
+    const body = new Y.Doc();
+    write(body, "Read ");
+    const text = (doc: Y.Doc) => (doc.getXmlFragment("default").get(0) as Y.XmlElement).get(0) as Y.XmlText;
+    text(body).insert(5, "here", link ? { link } : {});
+    app.db
+      .update(pages)
+      .set({ contentState: Buffer.from(Y.encodeStateAsUpdate(body)) })
+      .where(eq(pages.id, page))
+      .run();
+    const visit = async (typed?: string) => {
+      const { doc, synced, close } = connect(boris, page);
+      expect(await synced).toBe(true);
+      if (typed) {
+        text(doc).insert(0, typed);
+        await expect.poll(() => text(app.collab.documents.get(page)!).toString(), { timeout: 5000 }).toContain(typed);
+      }
+      close();
+      await expect.poll(() => app.collab.documents.has(page), { timeout: 5000 }).toBe(false);
+    };
+    await visit("First. ");
+    const [first] = await versions(page);
+    await visit("Second. ");
+    expect(await versions(page)).toHaveLength(2);
+    expect((await boris.post(`/api/pages/${page}/history/${first.id}/restore`)).statusCode).toBe(200);
+    const restored = await versions(page);
+    expect(restored).toHaveLength(3);
+    expect(restored[0].restoredFrom).toBe(first.createdAt);
+
+    await visit();
+    expect(await versions(page)).toEqual(restored);
+  });
+
   it("restores a version, keeping the current one, also into an open editor", async () => {
     const ws = await boris.personalWorkspace();
     const page = await boris.createPage(ws, "Recette");
