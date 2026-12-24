@@ -3203,11 +3203,10 @@ rule reads for. Enter in the middle of a paragraph the server holds reads before
 collected, the limits named as such), `test/moves.budget.test.ts` and `test/edits.test.ts`;
 `apps/web/test/documentModelMoves.test.ts` with the web's real binding; `settle.test.ts` (a copy whose text the server
 shows nowhere, with the page open, closed, downloaded again and after a relaunch); `session.moves.test.ts` (offline and
-online, a kill between the move and the read, and between the stored read and a rescue, undo, two iPads, the ten-second
-read, the request count; a kill between the stored read and a settle is not covered, see [Not yet
-supported](#not-yet-supported)); the harness's `moves.mixed.mjs`, `access.mixed.mjs` and the formerly pinned scenarios
-of `faults` and `parity`; the structural walk in `random.test.ts`; and the walk of the browser's Enter, join and removal
-against the iPad's unsent typing in `unsent.random.test.ts`.
+online, a kill between the move and the read, and between a read and the rescue or settle it leads to, undo, two iPads,
+the ten-second read, the request count); the harness's `moves.mixed.mjs`, `access.mixed.mjs` and the formerly pinned
+scenarios of `faults` and `parity`; the structural walk in `random.test.ts`; and the walk of the browser's Enter, join
+and removal against the iPad's unsent typing in `unsent.random.test.ts`.
 
 The walk runs an iPad's editing context, pane and tracker, a browser written as y-prosemirror writes, and a server that
 collects garbage. The browser types (rewriting a paragraph's text into its first text node), presses Backspace and
@@ -4378,17 +4377,10 @@ Four rules hold for all steps:
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Nine things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
-  built: the first two found in the second review, the third with the rule for copies the server may show nowhere, the
-  fourth in the review of the two characters that no text holds, the fifth with the rule for a line put back, and the
+- Eight things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
+  built: the first found in the second review, the second with the rule for copies the server may show nowhere, the
+  third in the review of the two characters that no text holds, the fourth with the rule for a line put back, and the
   last four in the review of that rule. The last three are the same on `main`:
-  - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before
-    the repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the
-    browser deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild
-    applies every acknowledged row before the unacknowledged ones, so it never sees the state the live settle saw, and
-    the copies a settle kept (`keptCopies`) are not stored. Replaying the rows in their stored order would fix the
-    first (the review's patch did, in its probe); that assumes the stored order is the order the edits happened in,
-    which has to be checked against `prependLocalDocumentUpdate` and the journal's row moves and merging first.
   - **Slower sends while typing, against a server without strict updates.** The read before a send counts against the
     same request budget as the sends, so a page edited all the time sends about half as often: an Enter every three
     seconds for three minutes made 29 sends, the longest gap 36 seconds. With [strict updates](#strict-updates) the
