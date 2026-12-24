@@ -21,6 +21,16 @@ import { registerSsoLinkRoutes } from "./sso-link.js";
 
 const STATE_COOKIE = "nibloft_sso";
 const STATE_PATH = "/api/auth/sso";
+/** The query can hold an invitation's token, which works until someone signs up with it: it stays out of the logs. */
+const withoutQuery = {
+  req: (req: FastifyRequest) => ({
+    method: req.method,
+    url: req.url.split("?", 1)[0],
+    host: req.host,
+    remoteAddress: req.ip,
+    remotePort: req.socket?.remotePort,
+  }),
+};
 type LoginFailure = "no_account" | "disabled" | "no_email" | "unverified_email" | "not_linked" | "failed";
 type NewAccount = {
   input: Omit<Parameters<typeof insertUser>[1], "passwordHash" | "role">;
@@ -79,7 +89,7 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Querystring: { next?: string; invite?: string } }>(
     "/start",
-    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } }, logSerializers: withoutQuery },
     async (req, reply) => {
       const next = safeNext(req.query.next);
       const freshSince = stepUpSsoStart(req, next) ? Date.now() : undefined;
@@ -161,8 +171,9 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
           if (!provider) return "failed";
           if (browserNeedsSetup(tx) || linkedAccount(tx, who) || accountsByEmail(tx, input.email).length) return "no_account";
           if (role === "guest" && !guestsAllowed(tx)) return "no_account";
+          // As with a password, the link followed proves the mailbox only if it is the one mailed for this invitation.
           const user = invitationId
-            ? redeemInvitation(db, invitationId, { ...input, passwordHash })
+            ? redeemInvitation(db, invitationId, { ...input, passwordHash }, invite && hashToken(invite))
             : insertUser(tx, { ...input, passwordHash, role });
           if (!user) return "no_account";
           bindIdentity(tx, user.id, who);

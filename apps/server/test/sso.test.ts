@@ -3,8 +3,9 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { ssoSettingsInput } from "@nibloft/shared";
 import * as passwords from "../src/auth/password.js";
-import { invitations, pagePermissions, ssoIdentities, users } from "../src/db/schema.js";
+import { invitations, pagePermissions, ssoIdentities, teams, users } from "../src/db/schema.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { pauseAfter } from "./mobile-sharing-fixtures.js";
 import { startFakeOidc, type FakeOidc } from "./oidc-fake.js";
 
@@ -12,7 +13,7 @@ let app: FastifyInstance;
 let idp: FakeOidc;
 let boris: Client;
 let alice: Client;
-let mails: { to: string }[];
+let mails: { to: string; text: string }[];
 
 const settings = (extra: Record<string, unknown> = {}) => ({
   label: "Microsoft",
@@ -632,6 +633,210 @@ describe("single sign-on", () => {
       { name: "Zoe", email: "zoe@example.com", password: "zoe-password" },
     );
     expect(accept.statusCode).toBe(403);
+  });
+});
+
+describe("mailbox proof for team invitations", () => {
+  const INBOX = "/api/auth/team-invitations";
+  const DEVICE_INBOX = "/api/mobile/v1/account/team-invitations";
+  const email = "jen@example.com";
+  const who = { sub: "sub-jen", email, email_verified: true };
+  const unproven = { mailboxVerified: false, invitations: [] };
+  const inbox = async (client: Client) => (await client.get(INBOX)).json();
+
+  /** The token of the last mailed link to this path. */
+  const mailedToken = (path: string) =>
+    mails
+      .map(({ text }) => new RegExp(`/${path}([\\w-]+)`).exec(text)?.[1])
+      .filter((token) => token !== undefined)
+      .at(-1)!;
+
+  async function invite(address: string) {
+    const res = await boris.post("/api/admin/invitations", { email: address });
+    expect(res.statusCode, res.body).toBe(200);
+    const { invitation, url } = res.json();
+    return { id: invitation.id as string, copyable: url.split("/invite/")[1] as string, mailed: mailedToken("invite/") };
+  }
+
+  async function configure() {
+    const smtp = { host: "smtp.example.com", port: 587, security: "starttls", user: "" };
+    expect((await boris.put("/api/admin/mail", { provider: "smtp", from: "n@example.com", smtp })).statusCode).toBe(200);
+    expect((await boris.put("/api/admin/sso", settings())).statusCode).toBe(200);
+  }
+  beforeEach(configure);
+
+  it.each(["a password", "single sign-on"])("lets someone who signs up with %s through the mailed link join a team", async (method) => {
+    const key = { name: "Invitations", scope: { kind: "instance" }, actions: ["accounts:write", "members:write"] };
+    const machine = bearer((await boris.post("/api/admin/machine-keys", key)).json().secret);
+    app.db.insert(teams).values({ id: "team", name: "Team" }).run();
+    const anon = new Client(app);
+    const invited = await anon.post("/api/machine/v1/accounts/invitations", { email }, machine);
+    expect(invited.statusCode, invited.body).toBe(201);
+    const token = mailedToken("invite/");
+    expect((await anon.post("/api/machine/v1/teams/team/invitations", { email }, machine)).statusCode).toBe(201);
+
+    let jen = new Client(app);
+    if (method === "single sign-on") jen = (await ssoLogin(who, `?invite=${token}`)).client;
+    else expect((await jen.post(`/api/invitations/${token}/accept`, { name: "Jen", email, password: "jen-password" })).statusCode).toBe(200);
+    expect((await jen.get("/api/auth/me")).json().user).toMatchObject({ email, emailVerified: true, role: "member" });
+
+    const offers = await inbox(jen);
+    expect(offers).toMatchObject({ mailboxVerified: true, invitations: [{ teamId: "team", role: "member" }] });
+    const device = bearer((await signInDevice(anon, jen)).access_token);
+    expect((await anon.request("GET", DEVICE_INBOX, undefined, device)).json()).toEqual(offers);
+    const [offer] = offers.invitations;
+    const joined = await jen.post(`${INBOX}/accept`, { invitationId: offer.id, consent: true }, { "if-match": offer.etag });
+    expect(joined.statusCode, joined.body).toBe(201);
+    expect(joined.json().membership).toMatchObject({ teamId: "team", role: "member" });
+  });
+
+  it.each<[string, () => Promise<string | undefined>]>([
+    ["a verified address alone", async () => undefined],
+    [
+      "an invitation found by address",
+      async () => {
+        await invite(email);
+        return undefined;
+      },
+    ],
+    ["the copyable link", async () => (await invite(email)).copyable],
+    ["a link that is open to anyone", async () => (await boris.post("/api/admin/invitations", {})).json().url.split("/invite/")[1]],
+    [
+      "a mailed link that a newer invitation replaced",
+      async () => {
+        const { id, mailed } = await invite(email);
+        expect((await boris.delete(`/api/admin/invitations/${id}`)).statusCode).toBe(200);
+        await invite(email);
+        return mailed;
+      },
+    ],
+    [
+      "an expired mailed link",
+      async () => {
+        const { id, mailed } = await invite(email);
+        app.db
+          .update(invitations)
+          .set({ expiresAt: new Date(Date.now() - 1000) })
+          .where(eq(invitations.id, id))
+          .run();
+        return mailed;
+      },
+    ],
+    ["a link mailed to another address", async () => (await invite("other@example.com")).mailed],
+    [
+      "a mailed link that someone else used",
+      async () => {
+        const { mailed } = await invite("other@example.com");
+        const other = await ssoLogin({ sub: "sub-other", email: "other@example.com", email_verified: true }, `?invite=${mailed}`);
+        expect((await inbox(other.client)).mailboxVerified).toBe(true);
+        return mailed;
+      },
+    ],
+  ])("doesn't take %s as proof when single sign-on makes the account", async (_evidence, prepare) => {
+    expect((await boris.put("/api/admin/sso", settings({ signup: "anyone" }))).statusCode).toBe(200);
+    const token = await prepare();
+    const { client } = await ssoLogin(who, token ? `?invite=${token}` : "");
+    expect((await client.get("/api/auth/me")).json().user).toMatchObject({ email, emailVerified: true });
+    expect(await inbox(client)).toEqual(unproven);
+  });
+
+  it("adds no proof when the mailed link only signs in to an existing account", async () => {
+    const { id, mailed } = await invite("alice@example.com");
+    const { client } = await ssoLogin({ sub: "sub-alice", email: "alice@example.com", email_verified: true }, `?invite=${mailed}`);
+    expect(await client.id()).toBe(await alice.id());
+    expect(await inbox(client)).toEqual(unproven);
+    expect(app.db.select().from(invitations).where(eq(invitations.id, id)).get()?.usedAt).toBeNull();
+  });
+
+  it("ends the proof when the account's address changes, whatever the provider or the used link says", async () => {
+    const { mailed } = await invite(email);
+    const { client } = await ssoLogin(who, `?invite=${mailed}`);
+    const id = await client.id();
+    // Another address at the provider leaves the account's own, and its proof, as they are.
+    expect(await (await ssoLogin({ ...who, email: "jen@other.example" })).client.id()).toBe(id);
+    expect((await inbox(client)).mailboxVerified).toBe(true);
+    for (const address of ["new@example.com", email]) {
+      expect((await boris.patch(`/api/admin/users/${id}`, { email: address })).json().user).toMatchObject({ email: address, emailVerified: true });
+      expect(await inbox(client)).toEqual(unproven);
+    }
+    expect(await (await ssoLogin(who, `?invite=${mailed}`)).client.id()).toBe(id);
+    expect(await inbox(client)).toEqual(unproven);
+  });
+
+  it("can't confirm the address of an account made through single sign-on, whose password nobody knows", async () => {
+    expect((await boris.put("/api/admin/sso", settings({ signup: "anyone" }))).statusCode).toBe(200);
+    const { client } = await ssoLogin(who);
+    expect((await client.patch("/api/auth/me", { email, currentPassword: "a-guess" })).json().error).toBe("bad_password");
+    const without = await client.patch("/api/auth/me", { email });
+    expect([without.statusCode, without.json().emailConfirmationPending]).toEqual([200, undefined]);
+    expect(mails).toHaveLength(0);
+    expect(await inbox(client)).toEqual(unproven);
+  });
+
+  it("lets someone who signed in through single sign-on and knows their password confirm their current address", async () => {
+    const address = "alice@example.com";
+    const { client } = await ssoLogin({ sub: "sub-alice", email: address, email_verified: true });
+    expect(await client.id()).toBe(await alice.id());
+    const requested = await client.patch("/api/auth/me", { email: address, currentPassword: "alice-password" });
+    expect(requested.json()).toMatchObject({ user: { email: address, emailVerified: true }, emailConfirmationPending: true });
+    const token = mailedToken("confirm-email#");
+    expect(mails.find(({ text }) => text.includes(token))?.to).toBe(address);
+    expect(requested.body).not.toContain(token);
+    expect(await inbox(client)).toEqual(unproven);
+
+    // Only a browser session of the same account can use the link: not another account, a personal token or an iPad.
+    const anon = new Client(app);
+    const confirm = (from: Client, headers?: Record<string, string>) => from.post("/api/auth/confirm-email", { token }, headers);
+    expect((await confirm(anon)).statusCode).toBe(401);
+    expect((await confirm(boris)).json().error).toBe("invalid_link");
+    const issued = await client.post("/api/tokens", { name: "Script", workspaceIds: [await client.personalWorkspace()], readOnly: false, expiresInDays: null });
+    expect(issued.statusCode, issued.body).toBe(200);
+    expect((await confirm(anon, bearer(issued.json().token))).json().error).toBe("token_not_allowed");
+    const device = bearer((await signInDevice(anon, client)).access_token);
+    expect((await confirm(anon, device)).json().error).toBe("mobile_route_not_allowed");
+    expect(await inbox(client)).toEqual(unproven);
+
+    const confirmed = await confirm(client);
+    expect([confirmed.statusCode, confirmed.json()]).toEqual([200, { ok: true }]);
+    expect(await inbox(client)).toEqual({ mailboxVerified: true, invitations: [] });
+    expect((await anon.request("GET", DEVICE_INBOX, undefined, device)).json()).toEqual({ mailboxVerified: true, invitations: [] });
+    expect((await confirm(client)).json().error).toBe("invalid_link");
+    // Nothing is left to confirm.
+    const again = await client.patch("/api/auth/me", { email: address, currentPassword: "alice-password" });
+    expect([again.statusCode, again.json().emailConfirmationPending]).toEqual([200, undefined]);
+  });
+
+  it("lets a member who knows their password confirm while only single sign-on signs members in", async () => {
+    expect((await boris.put("/api/admin/sso", settings({ passwordLogin: false }))).statusCode).toBe(200);
+    const requested = await alice.patch("/api/auth/me", { email: "alice@example.com", currentPassword: "alice-password" });
+    expect(requested.json().emailConfirmationPending).toBe(true);
+    expect((await alice.post("/api/auth/confirm-email", { token: mailedToken("confirm-email#") })).statusCode).toBe(200);
+    expect(await inbox(alice)).toEqual({ mailboxVerified: true, invitations: [] });
+  });
+
+  it("keeps the mailed link's token out of the logs, the provider's address and the activity log", async () => {
+    await app.close();
+    const logs: string[] = [];
+    const logger = { level: "trace", stream: { write: (line: string) => void logs.push(line) } };
+    app = await makeApp(undefined, {}, { logger, mailSender: async (m) => void mails.push(m) });
+    boris = await setupAdmin(app);
+    await configure();
+    const { mailed } = await invite(email);
+    logs.length = 0;
+
+    const query = `?next=/page/abc&invite=${mailed}`;
+    const start = await app.inject({ method: "GET", url: `/api/auth/sso/start${query}` });
+    expect(start.headers["referrer-policy"]).toBe("same-origin");
+    expect(start.headers.location).not.toContain(mailed);
+    expect((await app.inject({ method: "HEAD", url: `/api/auth/sso/%73tart${query}` })).statusCode).toBe(302);
+    const { client, location } = await ssoLogin(who, query);
+    expect(location).toBe("/page/abc");
+    expect((await inbox(client)).mailboxVerified).toBe(true);
+
+    const requests = logs.map((line) => JSON.parse(line)).filter(({ msg }) => msg === "incoming request");
+    expect(requests.map(({ req }) => req.url.split("?")[0]).slice(0, 3)).toEqual(["/api/auth/sso/start", "/api/auth/sso/%73tart", "/api/auth/sso/start"]);
+    expect(logs.join("")).not.toContain(mailed);
+    expect(JSON.stringify(app.db.$client.prepare("SELECT * FROM audit_events").all())).not.toContain(mailed);
   });
 });
 

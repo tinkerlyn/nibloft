@@ -190,6 +190,9 @@ Notes:
   HTTPS. People's browsers go there anyway.
 - Use the Entra directory tenant ID in the issuer. Entra's shared authority endpoints are rejected.
 - Accounts made through SSO have no password. "Forgot password" sends nothing to them while passwords are off.
+- People who will be invited to teams should sign up through the [invitation link](API.md#accepting-an-account-invitation)
+  mailed to them, also with SSO. That proves their mailbox, which team invitations need and the provider's word doesn't
+  replace.
 
 ### Integrating a separate identity provider
 
@@ -280,7 +283,9 @@ SSO off and returns `{ "ok": true }`.
 
 `GET /api/auth/sso/start` answers `302` to the provider's authorization endpoint and sets the signed cookie
 `nibloft_sso`, which lasts ten minutes and is needed by the callback. Both query parameters are optional: `next`, a
-path of the instance to open afterwards (anything else becomes `/`), and `invite`, the token of an invitation link.
+path of the instance to open afterwards (anything else becomes `/`), and `invite`, the token of an
+[invitation link](API.md#accepting-an-account-invitation). A new account's mailbox is proven only when that is the link
+mailed for the invitation it uses, never by the provider's claims.
 The `Location` carries:
 
 | Parameter | Value |

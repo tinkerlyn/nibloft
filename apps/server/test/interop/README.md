@@ -118,6 +118,7 @@ Then it can try what people do:
 | --- | --- |
 | Password sign-in and reset | [Signing in](../../../../docs/API.md#signing-in-with-a-password), [resetting](../../../../docs/API.md#resetting-a-forgotten-password). The link in `mail/` is `https://shared.signup.test/reset/<token>`. |
 | SSO sign-in | [Requests and redirects](../../../../docs/SSO.md#sign-in-requests-and-redirects), and [what the issuer has to provide](../../../../docs/SSO.md#integrating-a-separate-identity-provider). |
+| Mailbox proof and teams | [Accepting an account invitation](../../../../docs/API.md#accepting-an-account-invitation), [confirming an address](../../../../docs/API.md#confirming-an-e-mail-address), [joining a team](../../../../docs/API.md#accepting-team-invitations). The links in `mail/` end with `/invite/<token>` and `/confirm-email#<token>`. |
 | Linking an account | [The four steps](../../../../docs/SSO.md#link-an-account-over-http). |
 | iPad approval | [The request and its answer](../../../../docs/mobile/sessions.md#browser-approval-request). The only callback here is `https://nibloft.com/ipad/callback`: read the code from `redirectUrl` and never open that address. |
 | Desktop approval | [Its two endpoints](../../../../docs/API.md#desktop-app-sign-in). |

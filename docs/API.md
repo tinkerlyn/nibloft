@@ -539,6 +539,86 @@ A reset signs the account out everywhere: browsers, iPads and unfinished two-fac
 two-factor sign-in off, verify the address or revoke API tokens. Sign in afterwards with `POST /api/auth/login`. Until
 it is used, the link is as good as the password: keep it out of logs, and don't forward it.
 
+### Accepting an account invitation
+
+An account invitation makes one new account, within seven days. It can have two links. Both look like
+`<APP_URL>/invite/<token>`, but only the mailed one proves that the person reads the invited mailbox:
+
+- The **mailed link** goes to the invited address, if e-mail is set up, and is shown to nobody else, not even the
+  inviter. Signing up with it proves the mailbox, which [team invitations](#accepting-team-invitations) need.
+- The **copyable link** is shown once to the person who invites. It makes the same account, without that proof. The
+  [machine API](#accounts-and-invitations) returns neither link.
+
+`GET /api/invitations/<token>` returns `200 { "email", "sso", "guest", "pageTitle" }` while the link works, without
+using it up. `email` is the invited address, or `null` if anyone with the link may use it. `sso` is
+`{ "label", "passwordLogin" }` or `null`. `guest` is `true` for someone invited on a page, whose title is `pageTitle`.
+Then the person signs up in one of two ways:
+
+- **With a password.** `POST /api/invitations/<token>/accept` with `{ "name", "email", "password", "locale"? }`: a name
+  of 1 to 100 characters, the invited address and a password of 8 to 256 characters. It returns `200 { "user": User }`
+  and the `nibloft_session` cookie. `emailVerified` is `true` with the mailed link and `false` with the copyable one.
+- **With single sign-on.** Open `GET /api/auth/sso/start?invite=<token>` and follow the
+  [redirects](SSO.md#sign-in-requests-and-redirects) with the same cookies. The invitation is only used if the provider
+  gives the invited address, [verified](SSO.md#linking-existing-accounts). `emailVerified` is then `true` with either
+  link, because the provider vouched for the address: it doesn't tell whether the mailbox is proven.
+
+| Error of `POST …/accept` | Meaning |
+| --- | --- |
+| `400 invalid_input` | A field is missing or malformed. |
+| `400 email_mismatch` | The invitation is for another address. |
+| `403 sso_only` | This person has to use single sign-on. |
+| `404 invalid_invitation` | The link is unknown, used, withdrawn or expired, or a guest can't be let in any more. `GET` answers the same. |
+| `409 email_taken` | The address already has an account. |
+| `429` | More than 10 requests a minute from one address. |
+
+Except after a `404`, the link can be tried again. Signing in to an existing account with `?invite=` neither uses the
+invitation nor proves the mailbox: [confirming the address](#confirming-an-e-mail-address) does.
+
+Until it is used, the mailed link lets whoever has it sign up as the invited person: don't forward it, and keep it out
+of logs. Nibloft leaves the token out of its own request log at each of these addresses. A proxy in front of it may log
+the whole address, `?invite=` included.
+
+### Confirming an e-mail address
+
+An existing account confirms its current address, or moves to another one, with a message sent there. It needs e-mail to
+be set up, the current password and a browser session, however that session was opened.
+
+1. `PATCH /api/auth/me` with the address to confirm:
+
+   ```json
+   { "email": "alice@example.test", "currentPassword": "…" }
+   ```
+
+   `200 { "user": User, "emailConfirmationPending": true }` means that the message was sent. Until step 3, `user` keeps
+   its address and its `emailVerified`. Without `emailConfirmationPending`, nothing was sent. Either the current
+   address is already proven, or it is marked verified and `currentPassword` was left out, or e-mail isn't set up. In
+   that last case, a new address applies at once, unverified.
+2. The message holds the link `<APP_URL>/confirm-email#<token>`, with a token like the one of a password reset. It lasts
+   an hour and works once. Asking again replaces it, and changing the account's address or password ends it.
+3. `POST /api/auth/confirm-email` with `{ "token" }`, from a browser session of the same account, returns
+   `200 { "ok": true }`. The address is now the account's, with `emailVerified: true`, and its mailbox is proven.
+   Sessions stay as they are.
+
+| Error | Step | Meaning |
+| --- | --- | --- |
+| `400 invalid_input` | 1, 3 | A field has a wrong value. Step 1 also refuses unknown fields. |
+| `400 bad_password` | 1 | The current password is wrong or missing. |
+| `401 unauthorized` | 1, 3 | No browser session. |
+| `404 invalid_link` | 3 | The token is unknown, used, replaced or too old, or another account asked for it. |
+| `409 email_taken` | 1, 3 | Another account has the address. |
+| `400 mail_secret`, `502 mail_failed` | 1 | The message couldn't be sent. Nothing changed. |
+| `429` | 1, 3 | More than 10 requests a minute from one address, for each step. |
+
+A device session can't do this. On an iPad, the person confirms in a browser signed in to the same account, and the
+proof then counts for all of the account's sessions.
+
+**An account made through single sign-on** has no password that its person knows, so it can't go through step 1. Its
+mailbox is proven when it signs up, with the [link mailed for its invitation](#accepting-an-account-invitation). Someone
+who does know their password can confirm even while only single sign-on signs members in (`passwordLogin: false`).
+
+The proof belongs to the address. It ends when the address changes, whoever changes it, and changing it back doesn't
+restore it.
+
 ### E-mail settings
 
 `GET`, `PUT` and `DELETE /api/admin/mail` need an administrator's browser session (`401` without one, `403 forbidden`
@@ -1173,8 +1253,9 @@ sign-in is unavailable, respectively. If delivery fails after creation, the pers
 when mail is working again. Keep reset URLs out of access logs.
 
 An account invitation expires after seven days. Send a valid address of up to 254 characters without surrounding
-whitespace. The server stores it in lowercase. The API sends an email link on initial creation and the
-recipient chooses their password on acceptance. The API returns only invitation metadata. An existing account
+whitespace. The server stores it in lowercase. The API sends an email link on initial creation, and the recipient
+[accepts it](#accepting-an-account-invitation) with a password they choose or through single sign-on. The API
+returns only invitation metadata. An existing account
 returns `409 email_taken`, and disabled mail returns `409 mail_unavailable`. A `201` confirms the invitation
 record was created, regardless of subsequent mail delivery. An idempotent replay does not resend mail.
 
@@ -1669,12 +1750,25 @@ use the issuing instance's [device bearer](mobile/sessions.md). Both surfaces su
 
 The inbox returns `200 { mailboxVerified, invitations }`. Each invitation contains `id`, `teamId`, `teamName`,
 `role`, `expiresAt` and `etag`. Invitations belong to the signed-in, enabled non-guest account's current address.
-`mailboxVerified: false` returns an empty inbox. Proof comes from the existing account email confirmation flow
-or an account signup that redeemed the link delivered to its mailbox. This mailbox proof is tracked separately
-from legacy, administrator-set, directory-set and provider verification flags.
-For password accounts with mail configured, submitting the current email and current password to `PATCH /api/auth/me`
-can request the existing confirmation even when the profile displays a legacy verified status. Refresh the inbox
-after confirmation. Scope inbox state to the current instance, account and session.
+`mailboxVerified: false` returns an empty inbox. Proof comes from
+[confirming the account's address](#confirming-an-e-mail-address), or from a signup, with a password or through single
+sign-on, that redeemed the [account invitation link mailed to it](#accepting-an-account-invitation). This mailbox proof
+is tracked separately from `emailVerified`, which can also be a legacy, administrator-set, directory-set or provider
+verification flag. A copyable link, an invitation matched by address and a single sign-on signup without the mailed
+link's token are no proof either. Someone who knows their account's password can confirm its current address even when
+the profile already displays a verified status. Refresh the inbox after confirmation. Scope inbox state to the current
+instance, account and session.
+
+For someone without an account, the whole sequence is:
+
+1. Invite them to the instance with `POST /api/machine/v1/accounts/invitations` (`accounts:write`), and to the team with
+   `POST /api/machine/v1/teams/:teamId/invitations` (`members:write`), both with the same `email`.
+2. They open the link mailed for the first one and [sign up](#accepting-an-account-invitation) with a password, or
+   through single sign-on with that link's token as `invite`.
+3. In that session, the inbox answers `mailboxVerified: true` with the team's offer, which they accept as below.
+
+Someone who knows their account's password and whose inbox answers `mailboxVerified: false`
+[confirms their address](#confirming-an-e-mail-address), then reads the inbox again. The offer waits until it expires.
 
 Show the team name and offered role and wait for an explicit join action. Send `{ "invitationId": "…", "consent": true }`
 and the selected offer's `etag` as `If-Match`. This tag belongs to the offer. A usable invitation with a missing
