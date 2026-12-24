@@ -380,3 +380,117 @@ describe("a join into the page's first paragraph of one with a hard break, which
       expect(await d.recovered()).toBeUndefined();
     });
 });
+
+/**
+ * The read that keeps the copy is stored with the repair it calls for, in one write, and a build never settles (the
+ * README, "Storing a read"; "A body stored under unsent rows"). The tracker is told what the server held before such a
+ * read is applied: at a build the body and the stored rows, at a read or a body write nothing newer until it is
+ * applied. Told the read's state first, a build would see nothing collected since and take the copy.
+ */
+describe("the read that kept the iPad's copy, through the replica's writes", () => {
+  type Tx = { run: (...args: unknown[]) => unknown };
+  type Writes = { write: (task: (tx: Tx) => Generator<unknown, unknown, unknown>) => Promise<unknown> };
+
+  it("killed as soon as the write that stores the read commits: the relaunch's build and reads keep it", async () => {
+    const s = await scene();
+    const { d } = await joined(s);
+    const replica = d.replica as unknown as Writes;
+    const write = replica.write.bind(replica);
+    replica.write = (task) => {
+      let read = false;
+      return write(function* (tx) {
+        const run = tx.run.bind(tx);
+        tx.run = (...args: unknown[]) => {
+          if (String(args[1]).includes("INSERT INTO document_heads(page_id, generation, sequence, revision)")) read = true;
+          return run(...args);
+        };
+        return yield* task(tx);
+      }).then((result) => {
+        if (read) d.kill();
+        return result;
+      });
+    };
+    cleanup.push(async () => void (replica.write = write));
+    s.browser.join(1, 2);
+    await s.w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(d.alive()).toBe(false);
+    s.browser.type(2, " typed later");
+    const again = await s.w.launch();
+    const b = again.open();
+    await again.settle();
+    await finish(s, again);
+    expect(b.text()).toEqual(["AlphaXYZ", "Omega typed later"]);
+    expect(s.shown()).toEqual(["AlphaXYZ", "Omega typed later"]);
+  });
+
+  it("the write that stores the read fails after the read was applied: the session rebuilds, and its next read keeps it", async () => {
+    const s = await scene();
+    const { d, a, sends } = await joined(s);
+    const replica = d.replica as unknown as Writes;
+    const write = replica.write.bind(replica);
+    let armed = false;
+    replica.write = (task) => {
+      if (!armed) return write(task);
+      armed = false;
+      return Promise.reject(new Error("SQLITE_IOERR: injected interruption"));
+    };
+    cleanup.push(async () => void (replica.write = write));
+    const journal = d.drafts.journal as unknown as { queueRead: (...args: unknown[]) => Promise<void> };
+    const queueRead = journal.queueRead.bind(journal);
+    journal.queueRead = (...args: unknown[]) => {
+      journal.queueRead = queueRead;
+      armed = true;
+      return queueRead(...args);
+    };
+    cleanup.push(async () => void (journal.queueRead = queueRead));
+    s.browser.join(1, 2);
+    await s.w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
+    for (let i = 0; i < 2; i++) {
+      await s.w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(a.text()).toEqual(["AlphaXYZ", "Omega"]);
+    sends();
+    await finish(s, d);
+    expect(s.shown()).toEqual(["AlphaXYZ", "Omega"]);
+  });
+
+  it("the page closed, its newer body stored by the download queue: the body write keeps it, and so do the build and reads after", async () => {
+    const s = await scene();
+    const d = await s.w.launch({ realQueue: true });
+    await d.download();
+    const a = d.open();
+    await d.settle();
+    expect(a.remove(1, 0, 2).status).toBe("applied");
+    expect(joinInto(a, 1).status).toBe("applied");
+    await d.settle();
+    await d.send();
+    await s.w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    const online = d.sendContext.online;
+    d.sendContext.online = () => false;
+    expect(joinInto(a, 1).status).toBe("applied");
+    await d.settle();
+    a.close();
+    await d.settle();
+    s.browser.join(1, 2);
+    const close = d.queue!.viewPage("p");
+    await d.settle();
+    close();
+    const stored = await d.stored();
+    expect(paragraphs(stored)).toEqual(["AlphaXYZ", "Omega"]);
+    stored.destroy();
+    d.kill();
+    const again = await s.w.launch({ realQueue: true });
+    const b = again.open();
+    await again.settle();
+    expect(b.text()).toEqual(["AlphaXYZ", "Omega"]);
+    again.sendContext.online = online;
+    await finish(s, again);
+    expect(b.text()).toEqual(["AlphaXYZ", "Omega"]);
+    expect(s.shown()).toEqual(["AlphaXYZ", "Omega"]);
+  });
+});

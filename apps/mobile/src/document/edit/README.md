@@ -1627,12 +1627,15 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
 - **A write that fails** breaks the session's chain: every row queued behind it is refused too, the controllers refuse
   edits in the same microtask (read-only `failed`), and the session rebuilds from the replica. No committed row can
   follow a lost one; what was shown but not committed is gone, as after a kill. `retry()` reopens editable. Each row is
-  admitted inside its write (`journal.queue(entry, admit)`, the one hook added to `journal.ts`): once the catalog no
+  admitted inside its write (`journal.queue(entry, admit)`; a read and its repair go in as one group,
+  `journal.queueRead`, [Storing a read](#storing-a-read)): once the catalog no
   longer shows the page as a Document, or the page's head is gone, the row and every later one are refused, so nothing
   typed after access ended is stored. Such text is not recovered: it was never committed. **A refused row** breaks
   the chain the same way, but the session does not turn `failed`: whatever reaches it first, the refusal or the
   session's own read of the purge, it rebuilds from the replica, which then shows the page `ended`, `unsupported`,
-  `waiting` or open again. `failed` is only for a write that failed, which `retry()` answers.
+  `waiting` or open again. `failed` is only for a write that failed, which `retry()` answers. A read's group that
+  fails to be written with no typing behind it rebuilds the session editable instead: only server state was lost,
+  which the next read brings again.
 - **The head marks what a build stands on.** Every write that turns a page's rows into recovery text, renumbers
   them or deletes rows the editing document built on deletes its head in the same commit: access ending
   (`endDocumentAccess`), which the sender also runs on `409 unsupported_page_type` while the catalog still lists the
@@ -1649,8 +1652,9 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   `active()` (online and in the foreground). A changed page fetches a snapshot difference with its state vector, or a
   full snapshot when the vector exceeds 4 KiB. A pull belongs to the build that started it: a rebuilt document never
   joins or applies an earlier build's pull, whose difference was taken against the earlier document, and starts its
-  own. One write stores what the reply adds as a remote row, if it adds anything, and advances the head; then it is
-  applied with `SESSION_REMOTE_ORIGIN`, outside any transaction. A full snapshot is stored as `Y.diffUpdate` against
+  own. The reply is applied with `SESSION_REMOTE_ORIGIN`, outside any transaction, and repaired against; then one
+  write stores what it adds as a remote row, if it adds anything, advances the head and stores the repair, in that
+  order ([Storing a read](#storing-a-read)). A full snapshot is stored as `Y.diffUpdate` against
   the editing document's state vector when the reply arrives (the delete set stays whole), so a page with a wide state vector stores the
   change, not the whole state, at every changed probe: an earlier version stored about 254 KB for each 5-character
   paragraph the browser added. The write happens only while the catalog still shows the session's catalog session
@@ -3428,6 +3432,254 @@ for one.
 Two more survive those suites. Stretches shorter than asked for, listed and then dropped, change nothing but memory. The
 settle chain without its step over a redo is `main`'s own, caught by the walk (seed 7390).
 
+#### Storing a read
+
+A read (a pull, the read before a send, a strict round's full read) reaches the editing document and the replica in
+this order (`storeServerState` in `session.ts`). The repair it leads to (a settle, a follow, a rescue) is stored in the
+same write as the read, so a rebuild never has to make one: a build replays the stored rows and never settles. A body
+the queue stores while the page's session has not read the page yet is stored with its repair too ([A body stored
+under unsent rows](#a-body-stored-under-unsent-rows)).
+
+1. Nothing is applied or stored once the build is gone (closed, rebuilt, another session or generation). Nor while a
+   read-only build holds an own move of text the server holds that the server has not settled (`holdsReads`): a
+   read-only build repairs nothing, and a read stored without the settle it calls for could not be settled by any
+   later build. The poller skips such a build too, so the page shows what it showed until it is editable again. A page
+   that is only `incomplete` (not read yet, or a move may be torn) is not held: only a read can make it whole. On a
+   torn page the read is stored without the settle it may call for, as the tracker repairs nothing on an incomplete
+   page, and a kill before a later read makes that settle leaves it unmade ([What remains](#what-remains), "A kill after a read on a
+   torn page").
+2. The reply becomes what the editing document lacks (a full snapshot as `Y.diffUpdate` against its state vector) and is
+   compared with what the iPad knew the server held (`lost`). When this build replaced bodies, what the server holds
+   again of them is read from the replica (`regained`), as on `main`.
+3. In one turn, nothing awaited in between, the steps `main` takes after its write since rows are set aside, in its
+   order: the tracker learns what the server holds (`serverHolds`); the reply is applied with `SESSION_REMOTE_ORIGIN`,
+   and rows set aside are tried again (`placeAside`); the page is marked as one where a move may be torn when rows are
+   still set aside and the stored copy deletes anything the reply's state does not (`torn`); the poller notes the read;
+   the page's `incomplete` follows (`updateIncomplete`); the session's known server state grows by the reply (or
+   becomes it when the server lost something and no move may be torn); and the tracker repairs against that
+   (`repairMoves`), which it does not on an incomplete page, but for the sender's read of a page not read yet where no
+   move may be torn and nothing waits (`first`): the sender's round plans on that repair, and it is stored with the read
+   like any other. What the editing document releases meanwhile, the repair, is collected for step 4, not journaled on
+   its own. Whether a move may be torn is kept as this read left it, for step
+   6: a later read can change it while the group is written.
+4. One journal group (`journal.queueRead`), always one write: the `regained` row, the reply's remote row if it adds
+   anything, the head, then a row with no typed text for each update the repair released. The group is admitted as a
+   row of typing is: while the page is a Document this account may read and the build's head exists. The read itself
+   (`regained`, the remote row, the head) is written while the build's session and generation are the catalog's and no
+   row of an earlier one waits (`current`), as on `main`, and after a sign-in only together with its repair (step 5).
+   Typing released after step 3 queues behind the group, so rows are stored in the order the editing document applied
+   them.
+5. A group refused (the page left the catalog, or its head is gone) rebuilds the session, as a refused row does, and
+   the typing queued behind it is refused with it, as behind any refused row. When the catalog moved on as the group
+   was written (signed in again, or the server restored), or a row of an earlier session waits, the session rebuilds,
+   and the typing queued behind the group is kept for the reconciliation, as on `main`. A repair is stored only
+   together with the read it was made against: stored alone, a further change to the same text finds it without its
+   source. After a sign-in, a browser that joined the paragraph once more, or a server that lost what the read brought,
+   then lost typing that followed a join, or a whole joined paragraph with the browser's typing in it
+   (`catalog.reads.test.ts`). So, within the same restore generation, a read that released a repair is stored with it,
+   unless an editor row of another generation waits: the iPad's own clocks go on without a gap, and a settle stays
+   with the move it settles. That last condition is a precaution, not a tested rule: none of the 34 cases tried ends
+   otherwise without it. Dropped, the typing after a follow could not be placed and became recovery text, and a
+   join the browser made too showed twice. A read that released no repair is left out, as on `main`, where such a read
+   is dropped. Typing kept beside the text of a read left out waits for it, and so does a repair stored with a second
+   read behind it: that build opens `incomplete`, not knowing what the server holds (`known`), and compares and repairs
+   nothing. Once a read makes the page whole, the session builds it again from the replica (`waited`), so that it is
+   compared and repaired from then on like any other (`waited.test.ts`). After a restore the read, and so its repair, is another server's: both are left out, and typing written
+   after the read's text becomes recovery text at the reconciliation, as typing after any read stored before the
+   restore does (`session.moves.test.ts`, "a read whose group is written after the catalog moved on"). A restore that
+   comes after the group's write, before the repair's rows are sent, takes the read away and leaves the rows: a settle
+   among them then deletes the text it settled, as on `main` without a sign-in ([Not yet
+   supported](#not-yet-supported), the first item). So a read stored after a sign-in ends as it does when nobody signs
+   in, faults of that case included, where `main`, dropping the read and making no repair, can end otherwise: in the
+   second review's catalog walk (`catalog.random.test.ts`), seed 301 (strict) shows a browser's text twice after a
+   rescue as `main` does without the sign-in, and `main` with it does not. Both are worse than `main` in that order,
+   and must be fixed before the editor is switched on ([Not yet supported](#not-yet-supported), the first item). A failed write fails every
+   row queued behind it: with typing among them the session is `failed`, as after any failed write of typing; with
+   none it rebuilds editable, as `main`'s session stays editable after a read it failed to store. Either way the page
+   shows the replica again, without the read, and the next read brings it back. Resolved `false`, the read before a
+   send stores nothing for the sender, and a strict round whose read did not reach the editing document writes
+   nothing, as before. Any other send then lets the page's rows go as they are, an unsent join without the repair the
+   read called for, which can lose a browser's words where `main` keeps them ([Not yet supported](#not-yet-supported),
+   "One failed write of a read can cost a browser's words").
+6. Once stored, and only while the build that read is still there, what the server lost is journaled from the replica
+   (`restoreLost`), as on `main`, unless a move may be torn as the read left the page: then nothing the server lost is
+   sent. The check of the build is `main`'s after its write. Here the apply comes before the write, so the check guards
+   `restoreLost` and what the read resolves: a build closed, rebuilt or ended as the group was written journals nothing
+   of the loss, the build of the page opened again finds it from the stored read and sends it once
+   (`catalog.reads.test.ts`, "the page closes while a read that found a loss is written"), and the read before a send
+   resolves `false`, so the strict round writes nothing, as on `main`. `restoreLost` checks the build again before it
+   journals, and a closed pane journals nothing at all, so for the journal the check is a second guard: no test tells
+   it apart, removed alone or together with `restoreLost`'s own check.
+
+A kill before the group's write leaves nothing of the read: the relaunch shows the state before it, reads again and
+settles. A kill after it finds the read and the settle stored, and settles nothing again (`session.moves.test.ts`, "a
+kill between a read and the settle it leads to"; `session.test.ts`, "keeps neither what the server got back nor the
+pull's row across a kill"; `send.strict.test.ts`, "writes nothing when the write of its read fails"). The strict
+round's own writes (the naming row, the recovery text) follow the stored read as before.
+
+Three rules of this order. A torn page repairs nothing: allowed to settle, the iPad deletes its copy
+of a paragraph for a browser's, and when the server then loses the browser's join, the paragraph is on no device
+(`torn-repairs.test.ts`). Its cost, on `main` too: a join both made shows twice, and typing in a paragraph a browser
+joined while the page is torn does not follow it. Whether a move may be torn is kept as the read left it (step 6): read
+again after the write, a second read that tore the page meanwhile would keep what the first found missing from ever
+being sent back (the same file). `torn` is worked out after the apply, and worked out before it ends the same: the
+read's own deletions apply first, so a deletion a placed row still makes is none of the server's, and `placeAside`
+marks the page itself.
+
+A build applies the server's rows before this iPad's unsent ones (`openTracked`): an own move whose source another
+device deleted or moved is replayed after that source is gone, so the tracker pairs nothing of it and has nothing to
+settle. Settle decisions are made only where another device's change is applied after the own move: a session's read,
+the sender's read before a send, and the body write (below), each stored with its read. Checked by logging every settle
+the tracker made through the editor's session, sender, access, rebuild and body tests and the session walk with joins
+(seeds 401-410, plain and strict): all came at reads, none at a build.
+
+What the tracker is told the server held (`serverHolds`), which is where a repair compares from: at a build, the body
+and then the stored rows the server acknowledged, each with its delete set, before this iPad's unsent rows are
+replayed; at a read (the session's, the sender's) and at the body write, only the reply's state vector before it is
+applied, never its delete set, so the repair compares against the state before the read. Told a read's state with its
+delete set before applying it, a build or a read would see nothing that arrived since, collected units included.
+
+The catalog walk (`catalog.random.test.ts`, written in the second review: seeds 320-325 in both modes by default,
+`NIBLOFT_CATALOG_SEED_FROM`, `NIBLOFT_CATALOG_SEEDS` and `NIBLOFT_CATALOG_STRICT` for ranges) types, splits, joins and
+undoes in an open editor while a browser types, joins and deletes, and at some reads changes the catalog as the read's
+group is written: a sign-in, or with `NIBLOFT_CATALOG_RESTORE=1` a restore, `NIBLOFT_CATALOG_LOSS=1` a server that loses
+what the browser did, `NIBLOFT_CATALOG_NOCHANGE=1` nothing. Every token typed must end on the page or in the recovery
+text once, no browser's token in the recovery text. The hook around the read's write is the same on `main`, so a seed
+takes the same steps there until the versions part: at a sign-in `main` drops the read, so the person types elsewhere
+from then on. On seeds 331-360 with the sign-in, beside `main` at `17b59d0c`: plain sends fail 12 seeds here and 16
+there, strict sends 3 and 2. With plain sends seven seeds lose the same tokens on both, two lose fewer here, and six
+fail on `main` only; with strict sends one fails on `main` only. Three end worse here, in both modes. 351 loses one
+of the browser's words more, as seed 301 shows text twice: both versions lose it without the sign-in, so it is the
+case of [Not yet supported](#not-yet-supported), the first item. 347 showed a list item's text twice because the page,
+opened waiting for the read left out, was never repaired again; it passes since the session builds such a page again
+once it is whole (step 5). 354 shows one twice too: a rescue stored with its read, then the page built again before the
+browser joins the text once more (the same item). On seeds 361-408 in the third review, plain sends fail 21 seeds here
+and 33 on `main`, strict sends 7 and 7. Three end worse here, in both modes, each replayed with the same steps on both
+versions. 371 shows two of the browser's words twice, where `main` in those steps puts the person's typing inside a
+browser's word, or loses it when the words are unlike: the same item's kind (a sign-in, a repair and a further change
+to the same text). 375 shows one word twice, and `main` another; the same steps without the sign-in end alike. 408
+loses nothing, but the person's typing lands inside a browser's word: the move tracker pairs short pieces of the walk's
+look-alike tokens, `main` does the same after a sign-in in other steps, and that code is not in this change. On seeds
+411-450 in the fifth round, plain sends fail 16 seeds here and 26 on `main`, strict sends 2 and 1. Two end worse here,
+in both modes, and are the first item's kind too, each replayed with the same steps on both versions: 413 shows a
+browser's word twice, a rescue stored with its read and the browser's join on top, as `main` does when the page is
+closed and opened, or the app killed, instead of the sign-in; 419 shows eight words twice, as `main` does without the
+sign-in. Two more lose other words than `main`, and with the same steps `main` loses those and one more (423, 427).
+
+#### A body stored under unsent rows
+
+The server collects what is deleted, so a paragraph another device joined away reaches the iPad in a newer body as a
+placeholder holding nothing, and unsent typing replayed onto it lands nowhere: on no device, and lost once a plain send
+puts it there. A session that has read the page applies a newer body itself and repairs (`refreshBody`). For a page no
+session holds, or whose session has not read it yet:
+
+1. **Follow at the body write.** In the download queue's write that stores the newer body, before the body is replaced
+   (`followBody` in `bodies.ts`), a page with unsent editor rows of the catalog's session and generation and no
+   draft that has not retired is built from the body before and every stored row (`openTracked`), the newer body is
+   applied to it as another device's change, and the tracker's repair is journaled as a row with no typed text. Typing
+   the browser joined away follows its copy, and a settle the newer body calls for is made, as in an open session. The
+   repair counts as the server's what the stored reads and acknowledged rows show as well as the body, so a read newer
+   than the body, stored without its repair (a kill between the two before this change), is followed too. A broken or
+   incomplete build, one that set rows aside (half of a move can wait in one, so nothing is repaired, as in the session
+   and the sender), a repair over a row (128 KiB) or nothing to repair writes no row. What the rule for rows set aside
+   gives up: on such a page typing the browser joined away neither follows the join nor becomes recovery text (step 2
+   builds the page too, and waits for the row), so it is lost once sent, as on `main`, in both modes and whether the
+   page opens before the send or not. While the row stays set aside nothing repairs it later: the session's build
+   replays the join from its body and never follows or settles, its own recovery (`holdsPlaceless`) waits for the row
+   too, the sender repairs nothing on such a page, and the row stays until a body covers it, a new restore generation,
+   the end of access, the trash or signing out, when the join is long in the stored body. When the row finds its
+   place, in the newer body itself or in a read while the page is open before the send, the typing is recovered: of 54
+   cases built in the third review (three changes of the browser's; the page closed, opened before the send or open
+   throughout; the row staying aside or finding its place; both modes) the typing is kept once in 24 here and in 6 on
+   `main`, and in none does `main` keep what this change loses. Without the rule the typing follows the browser's copy
+   and is kept; it stays because the follow and a settle come from one repair, and on a page where half of a move may
+   wait a settle can take a paragraph from every device, the rule of pull request 74 ([Storing a
+   read](#storing-a-read), `torn-repairs.test.ts`). Pinned in `session.moves.test.ts`, "FAULT: with a row set aside,
+   the typing the browser joined away ...", four cases.
+2. **Typing whose place is gone becomes recovery text.** Then, in the same write (`recoverPlaceless`): units of text
+   the page's unsent editor rows inserted that a build from the newer body and the rows holds only as collected
+   placeholders, that no stored row deletes and that the server never held. A unit the server holds (sent, its reply
+   lost) was there for the device that deleted or moved it: delete wins, and that device's copy may show it. Only the
+   person's own typing is taken: a unit a row inserted as a copy (Enter, a join, an undo or redo writing text again)
+   is followed back to the typing it copied (`copiedFrom`, as the strict plan does) on the page built from the body
+   before, and its text is read from the row that typed it; a copy of text this iPad did not type, another person's
+   word that Enter moved, is left out. A row that inserted more text than it typed holds a copy that could not be
+   followed (its source collected): none of that row's text is taken, and it is sent as it is, as on `main`, where a
+   plain send loses it and a strict round recovers it. The text is read from the rows' own bytes in the order it was
+   typed, so typing out of order at one place is found too, a row's piece on a line of its own, and typing that goes
+   on in a later row from where the row before stopped is one piece. Each piece is taken out of the typed text of the
+   row that typed it (`moveTypedToRecovery`), so access ending later does not offer it twice, and a naming row deletes
+   its units, so a strict send of the rows is taken. The same holds for a paragraph the browser deleted and a list it
+   removed whole, typing Enter moved there included (`session.moves.test.ts`, plain and strict). The naming row
+   passes the strict round's guard (`namingGuard` in `strict.ts`, the same implementation) or nothing of the recovery
+   is written (`bodies.guard.test.ts`): it names only units the page's own unsent rows inserted, each deleted or
+   collected in the server's state with the rows applied; acknowledged typing is never named. A piece whose text is
+   not in its row's typed text stays as it is. Run again, it finds nothing more, so a kill anywhere leaves it whole or
+   not begun. A server restored afterwards to before the deletion leaves the recovered typing in the recovery text,
+   where `main` would put it back on the page; it shows once either way.
+3. **Elsewhere.** The same recovery runs where the sender reconciles rows against a base (`reconcile` in `send.ts`,
+   after `reconcileDocumentRows`), and in a write of its own at an editing session's build that holds such typing
+   (`holdsPlaceless`): a body stored before this change, or one an open session applied and a kill stopped before its
+   repair was journaled. There no body before is at hand, so a copy is followed only to typing in the rows themselves,
+   and a row with a copy of anything else is left as it is. It does not tell a join from a deletion: typing into a
+   paragraph another device deleted,
+   which the server never had, becomes recovery text there too, as a strict round makes it, where a plain send on
+   `main` loses it (`access.test.ts`, "reconciliation after a restore").
+4. **Every other page.** The write reads one row of `document_edits` and stores the body as before, byte for byte
+   (`bodies.test.ts`). Every statement the queue runs as it stores and refreshes bodies of every page type, Documents,
+   Files, notebooks, whiteboards and databases, is the queue's on `main`, in order, but for that one look per Document
+   body (`test/downloads/body-writes.test.ts`, against statements recorded from `main`).
+5. **The page opened as the body is stored.** The queue asks each hold on the page (`holdForEditing`) in its write
+   whether its session applies a newer body itself; a session says so from the write that reads the page for its
+   build until the build goes (a rebuild, the page closed, or that write failing). A body stored after the pane opened
+   but before the session read the page is followed here, and the build reads it with its repair; one stored after the
+   read the session applies (`refreshBody`), or, stored before the build shows, reaches with the next read. Before
+   this, the hold alone skipped the rebuild, and the build then opened from the newer body without the settle: moved
+   text showed twice, or typing in a deleted paragraph was lost (`session.moves.test.ts`, "the page opened as the newer
+   body is stored", each order forced: the body before the read, between the read and the build, before a rebuild reads
+   again, and after a read whose write failed). A deletion in a body the session applies still loses typing, as on
+   `main` ([What remains](#what-remains), "A deletion that reaches an editing session in a body").
+
+Measured on the 6,015-block Document (`session.measure.test.ts`, "stores a newer body under unsent editor rows", on a
+Mac busy with other test runs): with no rows the body write takes 112 ms, then 85 ms (median of six later writes), as
+on `main`; with unsent typing at the end of a list item the browser joins into the one before, 209 ms for the write
+that follows the join and 193 ms (median of six) for later bodies that only add a paragraph, at a load average of
+about 17. So the rebuild adds about 110 ms to such a write. An earlier run at a load average of about 28 measured 125
+and 402 ms. Timed alone then, `followBody` took 123 ms (median of seven, 71 to 198): the build from the body before
+and the rows 25 ms, the newer body applied to it 12 ms, the build that looks for typing whose place is gone 30 ms, the
+rest reading the rows and the newer body's state. The write holds the replica that long only for a page with unsent
+editor rows, while no session has read it. The queue stores the bodies of up to 48 pages in one write
+(`metadataBatchSize`): with several such pages among them, each adds its own rebuild, so a write could hold the
+replica's only writer for seconds, typing on any page waiting behind it. Not measured, and not timed on an iPad.
+
+The closed-page walk (`closed.random.test.ts`, written in review: six seeds in both modes by default,
+`NIBLOFT_CLOSED_SEED_FROM`, `NIBLOFT_CLOSED_SEEDS` and `NIBLOFT_CLOSED_STRICT` for ranges) types, splits and joins
+offline, closes the page, lets a browser type, join, delete and clear, and stores newer bodies alone or beside a send,
+with lost requests, lost replies and kills. On seeds 1-260 it fails 16 seeds plain and 3 strict, the same as before
+the review's fixes, against 84 and 77 on `main`; on 261-360, 8 and 1 against 35 and 31. No seed shows text twice
+(`main` does in 51, 116 and 343). Each token lost here is lost on `main` in the same seed, but for seed 74, where `main`
+goes another way after losing three earlier tokens. Classified:
+
+- **Sent into a removed node** ([What remains](#what-remains), the first item): typing unsent when the browser deleted
+  or joined away its paragraph or list, sent plain, or with its reply lost, before the newer body was stored. Plain
+  27, 35, 39, 55 (q5x), 72, 85, 139, 140, 174, 177, 228 (q4x), 235, 243 and 258.
+- **Gone with its paragraph**: the iPad's own Backspace moved sent text into a paragraph the browser then deleted
+  without having read the move. 55 (q3x, plain and strict) and 228 (q3x, plain).
+- **Not lost**: 74, both modes. Every character of " q6x" is on the page once; the browser's later " w8x" landed
+  inside it where a rescue had written it again (" q6 w8xx"), so the walk's pattern no longer finds the token.
+- **None of these**: 143, both modes, reduced in `bodies.followed.test.ts`. The person types in a paragraph offline
+  and closes the page; a browser joins the paragraph into the block before; the iPad hears of it and the typing
+  follows into the browser's copy; the browser then deletes that block before the iPad sends, and the iPad hears of
+  that too. Heard in five orders (a body stored with the page closed, or a read with it open), with typing alone or
+  followed by Enter, joined into a paragraph or a list: the typing is kept only when a read brings the join and a body
+  the deletion, and, with strict updates, when two reads do. In every other order both modes lose it: on no device
+  and not in the recovery text. The follow is what loses it: without the follow's row the typing would have become
+  recovery text. The follow's row carries no typed text, and the newer body has collected the text it copied, so
+  neither the body write's recovery nor the strict round can trace the copy back to the person's typing. `main` loses
+  it earlier, at the join's body, in every order but two reads with strict updates. To be fixed with the record of
+  what was typed and what was copied ([Not yet supported](#not-yet-supported)); each order that loses it is a
+  `FAULT:` test.
+
 ### What remains
 
 - **Typing sent into a node the server had deleted.** The iPad's typing that reaches the server after another device
@@ -3580,16 +3832,43 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
   8263 and 8346, outside the measured ranges, at a send, with the tracker, with the reads alone
   (`EDITOR_MOVES_TRACKER=reads`) and with neither (`EDITOR_MOVES_TRACKER=0`); 8186, 8263 and 8346 also with `main`'s
   Enter, which keeps the left half: Yjs's merge of concurrent edits doubles it, as on `main`, not a repair or a read.
-- **A join that reaches the iPad only in a body.** Unsent typing in a paragraph another device joined away follows the
-  copy when the iPad sees the join change text it holds: a read or a newer body applied to the open session. A body
-  stored while no session has the page open (the trash ended it, a relaunch, a reconcile) replaces the one before, and
-  the server has collected the joined paragraph's text, so the build that replays the typing onto it has nothing to
-  match the copy against: the typing goes, as on `main`. Keeping it means keeping that text past the body it was in
-  (see [Not yet supported](#not-yet-supported), replaced bodies). Pinned as a failing test in `session.moves.test.ts`
-  ("FAULT: is followed into the joined paragraph by the next build"). The session walk with the browser's Backspace
-  (`NIBLOFT_SESSION_JOINS=1`) loses a token this way in seeds 9, 25 and 30 of 1-40, so the option stays off by
-  default; its other losses with the option on are typing sent before the iPad stored a read with the join (the first
-  item of this list), which the walk counts (`sentIntoJoined`).
+- **A join that reaches the iPad only in a body** follows at the body write ([A body stored under unsent
+  rows](#a-body-stored-under-unsent-rows)); where the body before is gone or the rows wait for their reconciliation, the
+  typing becomes recovery text ([Not yet supported](#not-yet-supported)). The session walk with the browser's Backspace
+  (`NIBLOFT_SESSION_JOINS=1`, off by default) no longer loses a token on seeds 9, 25 and 30 of 1-40, nor on 312, 318,
+  349 and 353 of 301-360, and with strict updates on none of those nor on 339 and 346. Without strict updates, 339 and
+  346 still lose one token each, as on `main`, both through paths this does not change: in 339 the browser typed into
+  a paragraph and joined it away between two reads of the iPad, so its copy holds more of its own text than of what
+  the iPad saw and is no move ([Thresholds](#what-remains)), and the iPad's typing there goes with the paragraph; in
+  346 the join reached an editing session that was read-only (the page in the trash), which applies and stores reads
+  but repairs nothing. Both iPads then send the typing into the collected paragraph: with strict updates the round
+  recovers it.
+- **A deletion that reaches an editing session in a body** (must be fixed before the switch). A body stored after the
+  session read the page, applied by `refreshBody` once the page shows or with the next read when it came before the
+  build showed, replaces the read row that brought another device's deletion (`dropCovered`), and the rows then read
+  as typed after it: typing in a paragraph the browser deleted is lost, with strict updates too, where after a read
+  alone the strict round recovers it (a plain send loses it either way, as above). As on `main`, in both orders (a probe of the three orders beside `main`; the branch
+  differs only before the read, where it now recovers the typing). Pinned as two `FAULT:` tests in
+  `session.moves.test.ts`. A fix needs the session's own body path to do what the body write does for a session that
+  has not read the page: recover the own typing the newer body leaves without a place (`recoverPlaceless`, against the
+  body before) in the write that applies the body, before the read row goes. The queue's write leaves those rows alone
+  because the session's build holds them: following them there anyway recovers this typing, but shows typing the
+  browser joined away twice, in both modes (a mutant that does so fails "the rows are left to the session").
+- **A kill after a read on a torn page.** On a page where a move may be torn (`torn`), a read is applied and stored,
+  and the tracker repairs nothing. When that read calls for a settle (a join the browser made too,
+  the iPad's unsent), the settle is made by the first read after the page is whole again. A kill in between stores
+  nothing that makes it: the relaunch's build never settles, so the join shows its text twice ("charliedeltadelta"), in
+  both modes. `main` does the same since rows are set aside, with its read stored first. Holding reads on such a page,
+  as a read-only build holds them (`holdsReads`), is no cure: only a read can bring the text the rows wait for, so the
+  page would stay read-only. A cure stores what the settle needs with the read, or lets a build settle against reads
+  it replays. Pinned in `torn-reads.test.ts`, "FAULT: killed after that read ..."; the same without the kill passes.
+- **A body an open session applies** is stored by the queue's write, and the session's repair follows in a write of
+  its own (`refreshBody`), as on `main`: a kill between the two leaves the newer body without the settle it called
+  for, and the relaunch's build never settles, so moved text can show twice. Closing the page between the two does the
+  same: a join the browser made too shows "Beta line" twice, in both modes (`bodies.close.test.ts`, 24 cases: 4 fail
+  here and 10 on `main`, the 4 among them; the other two are typing in a paragraph the browser deleted, the item
+  above). A body stored between the session's read
+  of the page and its build showing reaches the editing document with the next read, not through `refreshBody`.
 
 ## Records of edits
 
@@ -3654,6 +3933,41 @@ Four rules hold for all steps:
 
 ## Not yet supported
 
+- **A read stored after a sign-in can lose a paragraph `main` keeps, or show text twice: to fix before the Document
+  editor is switched on** (accepted in review as a known exception; worse than `main`). Signed in again as a read is
+  written, in the same restore generation, the read is stored with its repair ([Storing a read](#storing-a-read), step
+  5), where `main` drops it and repairs nothing. Two cases end worse than `main` in the same order. A join the browser
+  made too, the server then restored to before the browser's change: "Beta line" is on no device, in both modes
+  (`catalog.reads.test.ts`, "FAULT: a join the browser made too ...; the server restored to before the browser's change
+  right after the sign-in"), where `main` keeps it. And the catalog walk's seed 301 with strict updates
+  (`catalog.random.test.ts`): a browser's two words show twice after a rescue, where `main` shows them once. Each needs
+  a sign-in during the read's write, a read that releases a repair, and a restore or a further change to the same text
+  before the repair is sent. Without the sign-in, `main` loses the same paragraph and shows the same words twice, as
+  this change does; storing the read with its repair does not cause it, it lets the fault without a sign-in happen with
+  one. The first case is the fault of "Repair rows across a restore lose text" below, which step D of [Records of
+  edits](#records-of-edits) cures (a row placed in another restore generation stops deleting a copy whose source is
+  alive there); seed 301 is one of the
+  catalog walk's faults without a sign-in (it loses a word and shows two twice there, on `main` too), not classified
+  further, and so is seed 351, which loses a browser's word in both modes as both versions do without the sign-in.
+  Seed 354 of the same walk is of this kind, and shows a list item's text twice in both modes: a read is stored with the
+  rescue it called for, the page is built again, and the browser then joins the text on once more. The settle takes the
+  iPad's first copy, not the rescued one. Closed and opened, or killed, at that point, both versions do the same without
+  a sign-in; the sign-in builds the page again too, and `main` with it has stored no rescue. Seed 371 is of this kind
+  too: two of the browser's words show twice after a sign-in, a repair and a further change to the same text
+  ([Storing a read](#storing-a-read), the catalog walk), and so are seeds 413 and 419.
+- **One failed write of a read can cost a browser's words: to fix before the Document editor is switched on**
+  (accepted in review as a known exception; worse than `main`). The iPad has an unsent join of a paragraph a browser
+  typed into. The read that brings the browser's typing is applied and repaired, and the write of its group fails once
+  (a disk error at that write): the page shows the replica again, without the read, and the read before the send lets
+  the rows go as they are ([Storing a read](#storing-a-read), step 5). The join leaves without the repair the read
+  called for, and the browser's words in the joined paragraph are on no device. When the person typed beside that text
+  meanwhile, the page is `failed` too, and that typing, queued behind the group, is neither sent nor recovery text,
+  where `main` keeps it. Of 8 cases (the page's read failing with the sender's read behind it, or the sender's read
+  failing alone; the person typing or not; both modes) 6 lose the browser's words here and 2 on `main`. When the
+  typing's own write fails instead, `main` loses them in both modes and this change in neither. Both versions have the
+  weakness, the sender's rule that rows go as they are when the read before them could not be stored. The cure: after
+  a failed write of a read's group, the page's own rows are not sent without the repair. Pinned in
+  `read-write-fails.test.ts`, "FAULT: ...", six cases.
 - **Repair rows across a restore lose text: to fix before the Document editor is switched on.** A naming row and a
   settle row are worked out against the server's state of one restore generation. When a restore to a new generation
   brings back the source of a copy one of them names, the iPad's move deletes the source again and the row deletes the
@@ -3661,12 +3975,41 @@ Four rules hold for all steps:
   server is restored from still has them, and the page ends as "Alpha". Settle rows had this before strict updates;
   naming rows add to it. The cure is a marker that drops such rows when they are placed in a new generation, and the
   rule for dropping them; it may need replica migration 608. Pinned in `send.strict.test.ts`, "FAULT: a copy the
-  naming row named ..." and "FAULT: a copy the tracker's settle row deleted ...".
+  naming row named ..." and "FAULT: a copy the tracker's settle row deleted ...". The same settle row loses text when
+  a restore to before a join the browser made too comes while the settle is unsent: the restore takes the browser's
+  copy away, and the settle, sent with the iPad's join, deletes the iPad's copy (`catalog.reads.test.ts`, "FAULT: a
+  join the browser made too ...", with the rows unsent and no sign-in, as on `main`). Since this change it happens
+  after a sign-in as the read is written too (the item above).
+- **Typing that followed a join is lost when the browser then deletes the block it followed into: to fix before the
+  Document editor is switched on.** Closed-page walk seed 143, reduced in `bodies.followed.test.ts`: in every order
+  but a read of the join and a body of the deletion (and two reads with strict updates), both modes lose the typing,
+  on no device and not in the recovery text. The follow is what loses it; `main` loses it earlier, at the join's body
+  ([A body stored under unsent rows](#a-body-stored-under-unsent-rows), the walk's classes). Not by comparing text:
+  the record of what was typed and what was copied, designed and being built under replica migration 608, is what will
+  carry the typing along with its copy.
 - **A hard break in a paragraph someone else joins away or deletes is lost** (decided). Under [strict
   updates](#strict-updates) the naming row names a hard break, and other structure with no text in it, that the iPad
   added in a node another device joined away or deleted, together with the copy the break made: the text stays once,
   the line break goes. The cure is the tracker carrying such a break into the other device's copy, as it carries text.
   Pinned in `strict.test.ts` and `strict.mixed.mjs`, "decided: a hard break ...".
+- **Typing in a paragraph another device joined away, when the newer body comes after a trash purge, a restore
+  generation or signing in again** (accepted in review). The body before is gone with the purge, or the rows wait for
+  the sender to reconcile them when the body is stored, so nothing can follow the join: a person finds the typing in the
+  recovery list, once, and the page shows the joined paragraph without it. Pinned in `session.moves.test.ts`, "... the
+  typing is in the recovery text exactly once".
+- **Settles due when server state is stored first, or on `regained`** (accepted in review). A row the sender stores
+  ahead of the unsent rows (`serverStateFirst`: signing in again, a restore generation) and the `regained` row are
+  stored without a repair, and a build replays them before the iPad's own moves, so no build settles against them:
+  the iPad's copy of text another device deleted stays, and a person sees that text again, once, on every device, as on
+  `main`.
+- **A newer body an open session applies** (`refreshBody`) is stored by the download queue, and the session's repair
+  is journaled in a later write: a kill between the two leaves the body without the repair. The next build turns
+  typing whose place is gone into recovery text instead of following it, and makes no settle the body called for: the
+  copy stays, as on `main`.
+- **A read-only build** (the page in the trash, a failed write of typing, a sender's block) that holds an own move of
+  text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
+  was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
+  repairing them, as on `main` (walk seed 346, [What remains](#what-remains)).
 - Selection, replacement, paste and deletion across several blocks; moving blocks; undo kept across remote edits;
   live reads, presence and remote carets.
 - Editing callouts, toggles and code blocks; inserting link chips, cards and mentions; jumps to headings and contents.
@@ -3929,15 +4272,18 @@ Four rules hold for all steps:
   Another way there needs one loss only, and `main` fails it too: the browser's word also builds on text the server
   lost, so the server's copy keeps it waiting until the iPad has sent that text back. The three parts cure that as well.
   Pinned in `rounds.test.ts`, "FAULT: keeps what a browser typed behind text the iPad moved ...".
-- **Typing in a paragraph someone deleted is lost once the page was downloaded again: to fix before the Document editor
-  is switched on** (`main` does the same, on any page and with nothing lost on the server). The person types offline
-  into a paragraph and closes the page; a browser deletes the paragraph; the iPad is online again, and the page's new
-  body is stored before the typing leaves. Yjs has collected the paragraph in that body and holds only its length, and
-  what is typed into it arrives without its content. The round after the strict refusal does not find the typing
-  (`planNames`), so the batch is `unaccounted` and goes plain: the typing is hidden, with no recovery text. When the
-  send comes before the download it is recovery text. The cure would be to read the typing from its row's own update,
-  which holds it; it has not been tried. Pinned in `known-losses.test.ts`, "FAULT: is recovery text when the page was
-  downloaded again before the send".
+- **Typing in a paragraph someone deleted is lost once the open page was downloaded again: to fix before the Document
+  editor is switched on** (`main` does the same, with the page closed too, and with nothing lost on the server). The
+  person types offline into a paragraph; a browser deletes the paragraph; the iPad is online again, and the page's new
+  body is stored, and applied by the open session, before the typing leaves. Yjs has collected the paragraph in that
+  body and holds only its length, and what is typed into it arrives without its content. The round after the strict
+  refusal does not find the typing (`planNames`), so the batch is `unaccounted` and goes plain: the typing is hidden,
+  with no recovery text. With the page closed this change cures it: the body write makes the typing recovery text as it
+  stores the body ([A body stored under unsent rows](#a-body-stored-under-unsent-rows), step 2). When the send comes
+  before the download it is recovery text either way. The cure for the open page would be to read the typing from its
+  row's own update, which holds it, or to recover it where the session applies the body ([What remains](#what-remains),
+  "A deletion that reaches an editing session in a body"). Pinned in `known-losses.test.ts`, "FAULT: is recovery text
+  when the page was downloaded again before the send" (the page closed: false); with the page closed it passes.
 - **Typing a strict server refuses while a change of the server's has no place on the page is lost: to fix before the
   Document editor is switched on** (`main` does the same, with nothing lost on the server). The person types into a
   paragraph, the row does not leave, and a browser deletes the paragraph. A change arrives that builds on text the

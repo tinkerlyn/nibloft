@@ -330,7 +330,25 @@ export function* setHeadBlock(tx: WriteTransaction, pageId: string, generation: 
  */
 export type JournalAdmit = (tx: ReadTransaction) => Task<boolean>;
 
-type Waiter = { entry: JournalEntry & { operationId: string }; admit?: JournalAdmit; resolve: () => void; reject: (error: unknown) => void };
+/**
+ * Writes a read's server state (its remote rows and head) in the write of its group (`queueRead`), and says what of the
+ * group follows it: `true`, the rows after it; `false`, nothing more (the read left itself out, and the group's rows go
+ * with it). Either way the group commits with the write, admitted.
+ */
+export type JournalRead = (tx: WriteTransaction) => Task<boolean>;
+
+/**
+ * One call's rows. `read`, when there is one, writes server state the editing session applied before it is stored (its
+ * remote rows and head), ahead of `entries`, the rows that follow from it: all of them commit in one write or none.
+ */
+type Waiter = {
+  pageId: string;
+  read?: JournalRead;
+  entries: (JournalEntry & { operationId: string })[];
+  admit?: JournalAdmit;
+  resolve: () => void;
+  reject: (error: unknown) => void;
+};
 
 /**
  * Queues the session's local updates. Each call issues its write in the same turn, so rows commit in call order.
@@ -350,7 +368,21 @@ export class DocumentJournal {
   queue(entry: JournalEntry, admit?: JournalAdmit): Promise<string> {
     const operationId = this.options.newId();
     return new Promise<string>((resolve, reject) => {
-      this.queued.push({ entry: { ...entry, operationId }, admit, resolve: () => resolve(operationId), reject });
+      this.queued.push({ pageId: entry.pageId, entries: [{ ...entry, operationId }], admit, resolve: () => resolve(operationId), reject });
+      this.writing ??= this.drain();
+    });
+  }
+
+  /**
+   * A read the editing session applied to its document before storing it (the README, "Storing a read"): `read` writes
+   * its remote rows and head, and `entries`, the repair it called for, follow it as editor rows unless `read` leaves
+   * them out. All commit in one write, in queue order with every other row, or none does; `admit` decides for all of
+   * them. Resolves once committed.
+   */
+  queueRead(pageId: string, read: JournalRead, entries: readonly JournalEntry[], admit: JournalAdmit): Promise<void> {
+    const rows = entries.map((entry) => ({ ...entry, operationId: this.options.newId() }));
+    return new Promise<void>((resolve, reject) => {
+      this.queued.push({ pageId, read, entries: rows, admit, resolve, reject });
       this.writing ??= this.drain();
     });
   }
@@ -365,13 +397,20 @@ export class DocumentJournal {
     while (this.queued.length) {
       const batch = this.queued.splice(0);
       const refused = new Set<Waiter>();
+      const written = new Set<Waiter>();
       try {
         await this.replica.write(function* (tx) {
           refused.clear();
+          written.clear();
           if (!available() || (yield* recoveryLocked(tx))) throw new ConnectionError("cancelled");
           for (const waiter of batch) {
-            if (waiter.admit && !(yield* waiter.admit(tx))) refused.add(waiter);
-            else yield* appendDocumentEdit(tx, waiter.entry);
+            if (waiter.admit && !(yield* waiter.admit(tx))) {
+              refused.add(waiter);
+              continue;
+            }
+            if (waiter.read && !(yield* waiter.read(tx))) continue;
+            for (const entry of waiter.entries) yield* appendDocumentEdit(tx, entry);
+            if (waiter.entries.length) written.add(waiter);
           }
           guardCommit(tx, () => {
             if (!available()) throw new ConnectionError("cancelled");
@@ -385,8 +424,7 @@ export class DocumentJournal {
         if (refused.has(waiter)) waiter.reject(new ConnectionError("forbidden"));
         else waiter.resolve();
       }
-      const written = batch.filter((waiter) => !refused.has(waiter));
-      if (written.length) this.options.written?.([...new Set(written.map(({ entry }) => entry.pageId))]);
+      if (written.size) this.options.written?.([...new Set([...written].map(({ pageId }) => pageId))]);
     }
     this.writing = undefined;
   }

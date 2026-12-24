@@ -2,6 +2,7 @@ import { CryptoDigestAlgorithm, digest } from "expo-crypto";
 import { AppState } from "react-native";
 import { connectionKeychain } from "../../modules/connection-keychain";
 import { connection } from "../connection/runtime";
+import { newUuid } from "../ink/sync/uuid";
 import { accountKey, type AccountIdentity } from "../connection/types";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
 import { getRecoverySnapshot, openAccountDatabaseModel, openDocumentDrafts, subscribeRecovery } from "../sync/native";
@@ -76,6 +77,7 @@ export function observeAccountDownloads(identity: AccountIdentity, update: (queu
             now: Date.now,
             freeBytes: async () => connectionKeychain.downloadFreeBytes(),
             randomId: expoReplicaFiles.randomId,
+            newId: () => newUuid(),
             digest: expoReplicaFiles.digest,
             fingerprint: expoReplicaFiles.fingerprint,
             network,

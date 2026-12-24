@@ -730,9 +730,9 @@ async function run(seed: number, steps: number) {
     const kind = unmarked ? picked : "paragraph";
     // With NIBLOFT_SESSION_JOINS=1, every third new paragraph is a Backspace at the start of one instead, as
     // y-prosemirror writes it: its text, with its marks, goes to the end of the paragraph before, and it is deleted. No
-    // draw of its own: the walk up to it stays as it was. Off by default while seeds 9, 25 and 30 lose a journaled token
-    // with it on: the join reaches the iPad in a body stored while no session had the page open, and the next build has
-    // nothing to match the copy against (the FAULT test in session.moves.test.ts, and the edit README, "What remains").
+    // draw of its own: the walk up to it stays as it was. Off by default: without strict updates, seeds 339 and 346 of
+    // 301-360 lose a journaled token with it on, as on `main` (the edit README, "What remains", a join that reaches the
+    // iPad only in a body).
     const children = fragment.toArray();
     const joined =
       JOINS && kind === "paragraph" && serial % 3 === 0

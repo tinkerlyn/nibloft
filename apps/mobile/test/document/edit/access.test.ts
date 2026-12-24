@@ -754,7 +754,7 @@ describe("reconciliation after a restore", () => {
     expect(await d.recovered()).toBe(" typed");
   });
 
-  it("sends a row typed into a paragraph the restored body deleted: it integrates as deleted content, and nothing is recovered", async () => {
+  it("sends a row typed into a paragraph the restored body deleted: it integrates as deleted content, and the typing, which the server never had, is recovered once", async () => {
     const d = await device();
     const web = author();
     const ipad = author();
@@ -774,9 +774,11 @@ describe("reconciliation after a restore", () => {
     d.server.restoreGeneration(RESTORED);
     await d.publish([page("p")], { generation: RESTORED });
     await d.flush();
-    expect(d.server.accepted).toHaveLength(1);
+    // The reconciliation finds the typing's place gone (the README, "A body stored under unsent rows"): the row, then the
+    // naming row that deletes its units, as a strict round would. On `main` the typing is lost.
+    expect(d.server.accepted).toHaveLength(2);
     expect(d.server.text("p")).toBe("");
-    expect(await d.recovered()).toBeUndefined();
+    expect(await d.recovered()).toBe(" world");
   });
 });
 
