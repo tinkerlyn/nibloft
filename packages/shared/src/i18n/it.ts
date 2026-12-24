@@ -3574,9 +3574,11 @@ export const it: Catalogue = {
   "tour.art.tomorrow": "domani",
   "tour.art.translate": "Traduci in…",
   "tour.art.widgets": "Widget",
-  "tour.assistant.body": "L'amministratore ha attivato l'assistente IA. Nulla viene inviato senza un clic, e solo il testo che scegli.",
-  "tour.assistant.tipChat": "Il pulsante rotondo <b>✨</b> in basso a destra di una pagina apre una chat su di essa.",
-  "tour.assistant.tipSelection": "Seleziona del testo, poi <b>✨ IA</b>: riassumere, tradurre, migliorare lo stile, continuare o fare una domanda.",
+  "tour.assistant.body": "L'amministratore ha attivato l'assistente IA. Nulla viene inviato finché non lo chiedi, e il menu e la chat indicano dove va.",
+  "tour.assistant.tipChat":
+    "Il pulsante rotondo <b>✨</b> in basso a destra di una pagina apre una chat su di essa. Ogni domanda invia il titolo e il testo della pagina insieme alla conversazione.",
+  "tour.assistant.tipSelection":
+    "Seleziona del testo, poi <b>✨ IA</b>: riassumere, tradurre, migliorare lo stile, continuare o fare una domanda. Così vengono inviati il testo selezionato e ciò che scrivi con esso.",
   "tour.assistant.title": "L'assistente IA",
   "tour.collab.body":
     "Modifica le pagine con altri in tempo reale, discuti nei commenti e tieni spazi condivisi per il team. Ogni versione resta nella cronologia.",

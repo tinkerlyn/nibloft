@@ -3577,9 +3577,12 @@ export const fr: Messages = {
   "tour.art.tomorrow": "demain",
   "tour.art.translate": "Traduire en…",
   "tour.art.widgets": "Widgets",
-  "tour.assistant.body": "Votre administrateur a activé l'assistant IA. Rien ne part sans un clic, et seulement le texte que vous choisissez.",
-  "tour.assistant.tipChat": "Le bouton rond <b>✨</b> en bas à droite d'une page ouvre une discussion à son sujet.",
-  "tour.assistant.tipSelection": "Sélectionnez du texte, puis <b>✨ IA</b> : résumer, traduire, améliorer le style, continuer ou poser une question.",
+  "tour.assistant.body":
+    "Votre administrateur a activé l'assistant IA. Rien n'est envoyé tant que vous ne demandez rien, et le menu et la discussion disent où cela part.",
+  "tour.assistant.tipChat":
+    "Le bouton rond <b>✨</b> en bas à droite d'une page ouvre une discussion à son sujet. Chaque question envoie le titre et le texte de la page avec la conversation.",
+  "tour.assistant.tipSelection":
+    "Sélectionnez du texte, puis <b>✨ IA</b> : résumer, traduire, améliorer le style, continuer ou poser une question. Le texte sélectionné et ce que vous tapez avec sont alors envoyés.",
   "tour.assistant.title": "L'assistant IA",
   "tour.collab.body":
     "Modifiez les pages à plusieurs en temps réel, discutez en commentaires et gardez des espaces partagés pour l'équipe. Chaque version est gardée dans l'historique.",

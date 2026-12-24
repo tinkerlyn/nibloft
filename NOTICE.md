@@ -127,3 +127,5 @@ Newest last. Keep this list up to date with each significant change.
   is waiting for.
 - 2026-12-24: while the server's AI provider is in use, the setup assistant and the Assistant's plugin settings say so,
   and no longer ask for a key.
+- 2026-12-24: the welcome tour and the Assistant's description say what is sent: the selected text from the menu, and the
+  page's title and text with the conversation from the page's chat.

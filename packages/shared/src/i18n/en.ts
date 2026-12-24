@@ -3546,9 +3546,11 @@ export const en = {
   "tour.art.tomorrow": "tomorrow",
   "tour.art.translate": "Translate to…",
   "tour.art.widgets": "Widgets",
-  "tour.assistant.body": "Your administrator turned on the AI assistant. Nothing is sent without a click, and only the text you choose.",
-  "tour.assistant.tipChat": "The round <b>✨</b> button at the bottom right of a page opens a chat about it.",
-  "tour.assistant.tipSelection": "Select text, then <b>✨ AI</b>: summarise, translate, improve the writing, continue, or ask a question.",
+  "tour.assistant.body": "Your administrator turned on the AI assistant. Nothing is sent until you ask, and the menu and the chat say where it goes.",
+  "tour.assistant.tipChat":
+    "The round <b>✨</b> button at the bottom right of a page opens a chat about it. Each question sends the page's title and text with the conversation.",
+  "tour.assistant.tipSelection":
+    "Select text, then <b>✨ AI</b>: summarise, translate, improve the writing, continue, or ask a question. This sends the selected text and what you type with it.",
   "tour.assistant.title": "The AI assistant",
   "tour.collab.body": "Edit pages with others in real time, discuss in comments and keep shared spaces for the team. Every version is kept in the history.",
   "tour.collab.tipHistory": "The page's history shows who changed what, and brings back any version.",

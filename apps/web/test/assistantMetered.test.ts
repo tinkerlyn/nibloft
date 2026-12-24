@@ -1,4 +1,7 @@
+import { LOCALES, tIn } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { CATALOGUES } from "../../../packages/shared/src/i18n/index.js";
+import manifest from "../../server/plugins/assistant/manifest.json";
 // @ts-expect-error The built-in plugin is shipped as a JavaScript module.
 import { activate } from "../../server/plugins/assistant/client.js";
 
@@ -106,7 +109,11 @@ const thorough = { id: "thorough", mode: "own-key", availability: "available", o
 const line = (piece: object) => `${JSON.stringify(piece)}\n`;
 const refusal = (status: number, message: string) => Object.assign(new Error(message), { status });
 
+const metered = { available: true, metered: true, configured: true, host: "ai.example.test", limit: 20, used: 3 };
+const ownService = { available: true, configured: true, provider: "Example", model: "own-model", host: "own.example.test", local: false, limit: 0, used: 0 };
+
 let locale = "en";
+let info: object = metered;
 let ui: ReturnType<typeof host>;
 let sent: { path: string; body: any; signal: AbortSignal }[];
 let asked: { path: string; body: any }[];
@@ -134,7 +141,7 @@ async function begin() {
     locale,
     api: async (path: string, init?: { body: any }) => {
       asked.push({ path, body: init?.body });
-      if (path === "/info") return { available: true, metered: true, configured: true, host: "ai.example.test", limit: 20, used: 3 };
+      if (path === "/info") return info;
       if (path === "/models") return { models };
       if (path === "/status") return outcome();
       return { content: [] };
@@ -149,6 +156,7 @@ async function begin() {
 }
 afterEach(() => {
   locale = "en";
+  info = metered;
   ui.show(null);
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -335,4 +343,70 @@ it.each(["en", "fr", "de", "es", "it"])("has every text in %s", async (language)
     seen.push(ui.text());
   }
   for (const text of seen) expect(text).not.toMatch(/undefined|\{\w+\}/);
+});
+
+// What the welcome tour, the plugin's description and the docs say about privacy rests on these.
+it.each([
+  ["the server's provider", metered],
+  ["its own service", ownService],
+])("sends nothing until asked, then the selection, or the page with the conversation, through %s", async (name, service) => {
+  info = service;
+  await begin();
+  if (service === ownService) reply = () => new Response("All of it.");
+  /** The parts of a request that carry someone's text. */
+  const texts = () => sent.map(({ body: { pageId: _, action: _a, requestId: _r, model: _m, rateId: _i, outputLimit: _o, ...rest } }) => rest);
+
+  await open("ask");
+  expect(sent).toHaveLength(0);
+  ui.all()
+    .find((el) => el.props.id === "ai-input")!
+    .props.onChange({ target: { value: "Why?" } });
+  await settle();
+  await submit();
+  expect(texts()).toEqual([{ text: "Some text", question: "Why?" }]);
+
+  // Without anything to type, the click is the request with its own service. The provider's rate is confirmed first.
+  sent = [];
+  ui.show(null);
+  await open("summarize");
+  expect(sent).toHaveLength(service === ownService ? 1 : 0);
+  if (service === metered) await submit();
+  expect(texts()).toEqual([{ text: "Some text" }]);
+
+  sent = [];
+  ui.show(null);
+  ui.show(panel.render({ pageId: `page-${name}`, title: () => "Notes", text: () => "Page text", canEdit: true, insert: vi.fn() }));
+  await settle();
+  expect(sent).toHaveLength(0);
+  ui.button("Summarise this page").onClick();
+  await settle();
+  ui.all()
+    .find((el) => el.type === "textarea")!
+    .props.onChange({ target: { value: "And then?", style: {} } });
+  await settle();
+  await submit();
+  const first = { role: "user", content: "Summarise this page" };
+  expect(texts()).toEqual([
+    { title: "Notes", text: "Page text", messages: [first] },
+    { title: "Notes", text: "Page text", messages: [first, { role: "assistant", content: "All of it." }, { role: "user", content: "And then?" }] },
+  ]);
+});
+
+it("tells people what is sent, in every language", () => {
+  // The page's title, its text and the conversation; the selected text; and the claims that were not true.
+  const words = {
+    en: [/title and text with the conversation/, /selected text/, /only the text you choose|sent without a click/],
+    fr: [/titre et le texte de la page avec la conversation/, /texte sélectionné/, /seulement le texte que|sans un clic/],
+    de: [/Titel und den Text der Seite zusammen mit der Unterhaltung/, /markierte[rn]? Text/, /nur der Text, den|ohne Klick/],
+    es: [/título y el texto de la página junto con la conversación/, /texto seleccionado/, /solo el texto que|sin un clic/],
+    it: [/titolo e il testo della pagina insieme alla conversazione/, /testo selezionato/, /solo il testo che|senza un clic/],
+  };
+  for (const language of LOCALES) {
+    const [page, selected, untrue] = words[language] as [RegExp, RegExp, RegExp];
+    expect(tIn(language, "tour.assistant.tipChat")).toMatch(page);
+    expect(tIn(language, "tour.assistant.tipSelection")).toMatch(selected);
+    expect(manifest.description[language]).toMatch(page);
+    expect(manifest.description[language]).toMatch(selected);
+    for (const text of [JSON.stringify(CATALOGUES[language]), manifest.description[language]]) expect(text).not.toMatch(untrue);
+  }
 });

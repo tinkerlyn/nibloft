@@ -608,10 +608,10 @@ The Assistant needs all three. With only the first two, the provider answers the
 missing, or `AI_PROVIDER_ASSISTANT` is `true` without them, the server doesn't start and says why. Run
 `docker compose up -d` after a change.
 
-Nibloft's server, not the browser, then sends to that address and no other: the selected text, or the page's title and
-text with the conversation in the chat, only after the person confirms. Each request also carries the ID of the server
-and of the page, and a short-lived proof with which the provider can ask Nibloft who is asking and which account or team
-owns the page. The provider has to support [Nibloft's requests](API.md#provider-http-integration): the address of OpenAI
+Nibloft's server, not the browser, then sends to that address and no other, when a person asks: the selected text with
+what they typed about it, or, for each question in the chat, the page's title and text with the conversation. Each
+request also carries the ID of the server and of the page, and a short-lived proof with which the provider can ask
+Nibloft who is asking and which account or team owns the page. The provider has to support [Nibloft's requests](API.md#provider-http-integration): the address of OpenAI
 or Anthropic doesn't work here.
 
 What changes for people, and which settings still count: [AI_ASSISTANT.md](AI_ASSISTANT.md#through-the-servers-ai-provider).

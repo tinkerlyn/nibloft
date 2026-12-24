@@ -98,11 +98,14 @@ people editing the page at the same time see nothing until the answer is accepte
 
 ## What is sent, and where
 
-- Nothing leaves the server without a click on an entry of the menu (and, for a translation or a question, on
-  "Translate" or "Send").
-- From the selection menu, only the selected passage is sent (30,000 characters at most), with the instruction of
-  the entry chosen: not the rest of the page, its title or who wrote it. From the chat, the page's title and text
-  (its first 30,000 characters, the chat says when it is cut) are sent with the conversation, at each question.
+- No text is sent until a person asks. With the Assistant's own service, **Summarise**, **Improve the writing**,
+  **Continue** and every **Try again** send at once; a translation or a question waits for "Translate" or "Send".
+  Through the server's AI provider, the menu waits for **Send** every time. In the chat, each question and each
+  suggestion is sent at once.
+- From the selection menu, only the selected passage is sent (30,000 characters at most), with the instruction of the
+  entry chosen and the language or question typed: not the rest of the page, its title or who wrote it.
+- From the chat, the page's title and text (its first 30,000 characters, the chat says when it is cut) are sent with
+  the conversation, at each question.
 - The menu and the panel say where the text goes: "The selected text is sent to Anthropic (claude-opus-5-5)", or
   "to the model at nas.local:11434" for a local one.
 - Requests go from the server, not from the browser: the key never reaches the browser. The server reaches the

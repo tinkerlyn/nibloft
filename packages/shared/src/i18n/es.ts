@@ -3574,9 +3574,11 @@ export const es: Catalogue = {
   "tour.art.tomorrow": "mañana",
   "tour.art.translate": "Traducir a…",
   "tour.art.widgets": "Widgets",
-  "tour.assistant.body": "Tu administrador ha activado el asistente de IA. No se envía nada sin un clic, y solo el texto que eliges.",
-  "tour.assistant.tipChat": "El botón redondo <b>✨</b> abajo a la derecha de una página abre un chat sobre ella.",
-  "tour.assistant.tipSelection": "Selecciona texto y luego <b>✨ IA</b>: resumir, traducir, mejorar la redacción, continuar o hacer una pregunta.",
+  "tour.assistant.body": "Tu administrador ha activado el asistente de IA. No se envía nada hasta que lo pides, y el menú y el chat indican adónde va.",
+  "tour.assistant.tipChat":
+    "El botón redondo <b>✨</b> abajo a la derecha de una página abre un chat sobre ella. Cada pregunta envía el título y el texto de la página junto con la conversación.",
+  "tour.assistant.tipSelection":
+    "Selecciona texto y luego <b>✨ IA</b>: resumir, traducir, mejorar la redacción, continuar o hacer una pregunta. Así se envían el texto seleccionado y lo que escribas con él.",
   "tour.assistant.title": "El asistente de IA",
   "tour.collab.body":
     "Edita páginas con otras personas en tiempo real, conversa en comentarios y mantén espacios compartidos para el equipo. Cada versión se guarda en el historial.",
