@@ -57,7 +57,7 @@ async function run(strict: boolean, twice: boolean, fault: Break) {
     expect(a.edit({ type: "joinBackward", at: { block: a.view!.blocks[at]!.ref, offset: 0 } }).status).toBe("applied");
     await d.settle();
   }
-  const before = { shown: a.text(), rows: (await d.allRows()).length, body: await bodyOf(d) };
+  const before = { shown: a.text(), rows: await rowsOf(d), body: await bodyOf(d) };
 
   const seen = breakBodyWrite(d, {
     ...fault,
@@ -71,7 +71,7 @@ async function run(strict: boolean, twice: boolean, fault: Break) {
   const result = { stored: await stored, ...seen };
   await d.settle();
   // All of it is on the disk, or nothing is.
-  const after = { rows: (await d.allRows()).length, body: await bodyOf(d) };
+  const after = { rows: await rowsOf(d), body: await bodyOf(d) };
   const state = d.sessions.session("p")?.state;
   const shown = a.text();
   if (fault.kill) {
@@ -95,10 +95,19 @@ async function run(strict: boolean, twice: boolean, fault: Break) {
   return { ...result, page, recovered: await d.recovered(), before, after, state, shown };
 }
 
+/** Every row of the page on the disk, in order: whose change it is, and "sent" once the server confirmed it. */
+const rowsOf = async (d: Launch) => (await d.allRows()).map(({ origin, acknowledged }) => (acknowledged ? `${origin}, sent` : origin));
+
 async function bodyOf(d: Launch) {
   const [row] = await d.replica.read<{ version: string }>("SELECT version FROM download_pages WHERE page_id = 'p'");
   return row!.version;
 }
+
+/**
+ * What is on the disk when the body was not stored. With the sender at work ("twice"), its own read of the page is there,
+ * the repair that read calls for, and nothing else: all of it sent.
+ */
+const without = (twice: boolean, before: string[]) => (twice ? ["local, sent", "remote, sent", "local, sent", "local, sent"] : before);
 
 const kept = { page: "Alpha lineMid lineBeta line", recovered: undefined };
 
@@ -117,9 +126,8 @@ describe.each([
   it("their write fails twice: neither is stored, the page is as before and editable, and Beta shows once", async () => {
     const result = await run(strict, twice, { at: "commit", times: 2 });
     expect(result).toMatchObject({ ...kept, stored: false, broken: 2, applied: true, state: { status: "open", readOnly: null } });
-    expect({ ...result.after, shown: result.shown }).toEqual({ ...result.before, rows: result.after.rows });
-    // The sender's own read is stored, with the repair it calls for.
-    if (!twice) expect(result.after.rows).toBe(result.before.rows);
+    expect(result.before.rows).toEqual(twice ? ["local", "local"] : ["local"]);
+    expect({ ...result.after, shown: result.shown }).toEqual({ ...result.before, rows: without(twice, result.before.rows) });
   });
 
   it("their write fails twice with typing behind it: the page is failed until Retry, and Beta shows once", async () => {
@@ -137,7 +145,7 @@ describe.each([
         const { before, after, ...result } = await run(strict, twice, { at, kill });
         expect({ at, broken: result.broken, page: result.page, recovered: result.recovered }).toEqual({ at, broken: 1, ...kept });
         if (result.stored) expect({ at, applied: result.applied, body: after.body === before.body }).toEqual({ at, applied: true, body: false });
-        else expect({ at, body: after.body, rows: twice ? before.rows : after.rows }).toEqual({ at, body: before.body, rows: before.rows });
+        else expect({ at, ...after }).toEqual({ at, body: before.body, rows: without(twice && !kill, before.rows) });
         // Before the page applied the body, a failure leaves the body to a later download; after, the write is made again.
         if (!kill) expect({ at, stored: result.stored }).toEqual({ at, stored: result.applied });
       }

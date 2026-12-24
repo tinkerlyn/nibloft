@@ -441,8 +441,10 @@ describe("the download queue and the open page", { timeout: 30_000 }, () => {
     },
   );
 
-  it("typing on a body that was refused on its second try is kept: as recovery text, once a read brings the body again", async () => {
-    const { w, d, a } = await typesOnIt(true);
+  /** The queue refused the body on its second try with "Late " typed on it, and a read brings the body again. */
+  const readAgain = async () => {
+    const opened = await typesOnIt(true);
+    const { w, d } = opened;
     // It builds on the repair, which went with the body: a stored page a row does not fit takes no edits.
     expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "incomplete" });
     expect((await d.rows()).map(({ typed }) => typed)).toEqual(["Mine ", "Late "]);
@@ -455,8 +457,20 @@ describe("the download queue and the open page", { timeout: 30_000 }, () => {
       await d.settle();
     }
     expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
+    expect(await d.rows()).toHaveLength(0);
+    return opened;
+  };
+
+  it("typing on a body that was refused on its second try is kept: as recovery text, once a read brings the body again", async () => {
+    const { d, a } = await readAgain();
     expect(a.text()).toEqual(["Alpha line Mid line"]);
     expect(await d.recovered()).toBe("Mine Late ");
-    expect(await d.rows()).toHaveLength(0);
+  });
+
+  // "Late " was typed in "Alpha line", which is on the page all the time. The message above the recovered text says that the
+  // part of the page it was typed in is no longer there. Before the editor is switched on (README, Not yet supported).
+  it.fails("FAULT: typing on a body that was refused on its second try goes back into its line, which is still there", async () => {
+    const { a } = await readAgain();
+    expect(a.text()[0]).toContain("Late ");
   });
 });
