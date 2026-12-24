@@ -30,7 +30,7 @@ import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { ViewModel } from "../edit/view";
 import { plainText, sameSeen, seen } from "./model.mjs";
-import { limited, waitUntil, within } from "./wait.mjs";
+import { limited, stopAll, waitUntil, within } from "./wait.mjs";
 import { launchBrowser, webPerson } from "./web.mjs";
 
 export { PROBE_INTERVAL };
@@ -53,7 +53,7 @@ export async function mixedWorld() {
   const stack = [];
   onTestFinished(async () => {
     vi.restoreAllMocks();
-    for (const { stop, what } of stack.splice(0).reverse()) await within(Promise.resolve(stop()), `${what} to stop, after the test`);
+    await stopAll(stack.splice(0).reverse());
   });
   const cleanup = (stop, what) => stack.push({ stop, what });
 

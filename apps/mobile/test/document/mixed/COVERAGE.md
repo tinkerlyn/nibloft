@@ -262,5 +262,6 @@ NIBLOFT_MIXED_FAMILY=tod,quo pnpm --filter @nibloft/mobile test:mixed together.t
 The `together.*` scenarios put every family on one page to save time; `NIBLOFT_MIXED_FAMILY` (the names are the keys of
 `FAMILIES` in `together.mjs`) runs some alone, to reduce a failure.
 
-Every wait of the harness has a limit and names what it waited for: "No answer within 60000 ms: the page helper "ready" in
-the browser". A test that stops without such a message hangs outside the harness.
+Every call of the harness to the browser, the server or the iPad's code has a limit and names itself when it passes
+(`wait.mjs`, held by `waits`): "No answer within 60000 ms: the page helper "ready" in the browser". A test that stops
+without such a message hangs outside the harness.

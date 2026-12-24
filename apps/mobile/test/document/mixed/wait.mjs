@@ -20,6 +20,17 @@ export async function within(promise, what, limit = CALL_LIMIT) {
   }
 }
 
+/**
+ * Stops everything a test started, in this order: `{ stop, what }` each. One that fails or does not answer keeps none of
+ * the others from being stopped; the errors come at the end.
+ */
+export async function stopAll(started, limit = 30_000) {
+  const errors = [];
+  for (const { stop, what } of started) await within((async () => stop())(), `${what} to stop, after the test`, limit).catch((error) => errors.push(error));
+  if (errors.length > 1) throw new AggregateError(errors, errors.map(({ message }) => message).join("; "));
+  if (errors.length) throw errors[0];
+}
+
 const thenable = (value) => typeof value?.then === "function";
 
 /**
@@ -49,14 +60,14 @@ export function limited(target, name, { deep = [], chained = false, limit = CALL
 /**
  * Waits on observable state, never on time alone: `check` is polled until it returns something truthy, which is
  * returned. A failure names what it waited for and the last value or error it saw. A check that never answers counts
- * against the same limit (it has at least five seconds of its own).
+ * against the same limit (it has at least `least` milliseconds of its own).
  */
-export async function waitUntil(check, { what = "a condition", timeout = 20_000, interval = 20 } = {}) {
+export async function waitUntil(check, { what = "a condition", timeout = 20_000, interval = 20, least = 5_000 } = {}) {
   const end = performance.now() + timeout;
   let last;
   for (;;) {
     try {
-      const value = await within((async () => check())(), `one check of ${what}`, Math.max(end - performance.now(), 5_000));
+      const value = await within((async () => check())(), `one check of ${what}`, Math.max(Math.ceil(end - performance.now()), least));
       if (value) return value;
       last = value;
     } catch (error) {
