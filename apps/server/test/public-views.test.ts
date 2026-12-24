@@ -763,6 +763,29 @@ describe("linked views in the content visitors get", () => {
     const name = createHash("sha256").update(`${source}:b1`).digest("hex").slice(0, 32);
     for (const block of ["b1", name]) expect((await read(token, r.db.id, `?page=${page}&block=${block}`)).body).not.toContain("Hers");
   });
+
+  it("publish nothing in a synced block that no published page shows any more", async () => {
+    const page = await boris.createPage(ws, "Site");
+    const r = await roadmap(page);
+    const source = await createSynced(page, [databaseBlock(r.db.id, "b1")]);
+    const around = await createSynced(page, [synced(source)]);
+    await place(r.db.id, source, "b1", "Everything", {});
+    const { token } = await publish(page);
+    const rival = `/api/public/${token}/pages/${r.hidden.id}`;
+    setContent(page, [nested("columns", "column", synced(source))]);
+    expect(await status(rival)).toBe(200);
+    setContent(page, [synced(around)]);
+    expect(await status(rival)).toBe(200);
+    setContent(page, []);
+    expect(await status(rival)).toBe(404);
+    // Shown elsewhere under the link, it counts again; on a private page, or a row's, it doesn't.
+    const other = await boris.createPage(ws, "Elsewhere");
+    setContent(other, [synced(source)]);
+    setContent(r.pub.id, [synced(source)]);
+    expect(await status(rival)).toBe(404);
+    app.db.update(pages).set({ parentId: page }).where(eq(pages.id, other)).run();
+    expect(await status(rival)).toBe(200);
+  });
 });
 
 describe("what a link answered before", () => {

@@ -45,7 +45,7 @@ export async function createSyncedBlock(
 }
 
 /** Whether a node is (or holds) a synced block showing `id`. */
-function shows(node: ProseMirrorNode, id: string): boolean {
+export function shows(node: ProseMirrorNode, id: string): boolean {
   if (node.type === SYNCED_NODE && node.attrs?.sourceId === id) return true;
   return (node.content ?? []).some((c) => shows(c, id));
 }

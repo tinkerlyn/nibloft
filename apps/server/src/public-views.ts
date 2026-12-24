@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import {
   applyView,
   boardGroupProp,
@@ -43,7 +43,7 @@ import {
 } from "./databases.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
 import { getChain, isTrashed, type ChainEntry } from "./permissions.js";
-import { inlineSyncedBlocks } from "./synced-blocks.js";
+import { inlineSyncedBlocks, shows } from "./synced-blocks.js";
 
 /**
  * What a public link publishes of the databases it reaches. Every public route asks here, so that a row or a column
@@ -251,10 +251,31 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
   };
   const ownViews = (databaseId: string) => pick(databaseId, chosenViews(link, databaseId, listViews(db, databaseId)));
 
+  /**
+   * Whether the link publishes what is placed on the page: not on a row's page, nor in a synced block that no such page
+   * shows any more (its hidden page stays where the block was made).
+   */
+  const publishesPlaced = (pageId: string, seen: string[] = []): boolean => {
+    const path = pathOf(pageId);
+    if (!path || path.some((c) => c.kind === "row") || seen.includes(pageId)) return false;
+    if (path[0]?.kind !== "block") return true;
+    const showsIt = (id: string, content: unknown) => !!content && shows(content as ProseMirrorNode, pageId) && publishesPlaced(id, [...seen, pageId]);
+    const contentOfPage = (id: string) => db.select({ content: pages.contentJson }).from(pages).where(eq(pages.id, id)).get()?.content;
+    // Most often where it was made; only then is every page looked through.
+    const host = path[1]?.id ?? link.pageId;
+    if (showsIt(host, contentOfPage(host))) return true;
+    return db
+      .select({ id: pages.id, content: pages.contentJson })
+      .from(pages)
+      .where(and(isNull(pages.deletedAt), sql`instr(${pages.contentJson}, ${pageId}) > 0`))
+      .all()
+      .some((p) => showsIt(p.id, p.content));
+  };
+
   const publishing = new Map<string, EvaluatedView[]>();
   /**
-   * The views that publish rows of a database: its own published views, and its views placed on published pages, while
-   * their block is there (asking for the views of any block makes them).
+   * The views that publish rows of a database: its own published views, and its views placed on published pages and in
+   * the synced blocks these show, while their block is there (asking for the views of any block makes them).
    * Views placed on a row's page publish nothing more: whether that row is published may depend on this very answer.
    */
   const publishingViews = (databaseId: string): EvaluatedView[] => {
@@ -265,7 +286,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
         .from(databaseViews)
         .where(and(eq(databaseViews.databaseId, databaseId), isNotNull(databaseViews.ownerPageId), isNull(databaseViews.orphanedAt)))
         .all()
-        .filter((v) => pathOf(v.pageId!)?.every((c) => c.kind !== "row") && embeds(db, v.pageId!, databaseId, v.blockId!));
+        .filter((v) => publishesPlaced(v.pageId!) && embeds(db, v.pageId!, databaseId, v.blockId!));
       publishing.set(databaseId, (views = [...ownViews(databaseId), ...pick(databaseId, placed)]));
     }
     return views;

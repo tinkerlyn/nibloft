@@ -298,7 +298,7 @@ With `wholeDatabases`, it returns every row and column. Otherwise:
   the pages under it, its files and its surface.
 - A column of a row is published when one of the views showing that row shows it. Columns a view uses to group its rows, or
   to place them on a calendar or timeline, count as shown. A file kept only in an unpublished column gives `404 not_found`.
-- Linked views count while their block is in the page, or in one of its synced blocks. On a row's page,
+- Linked views count while their block is in the page, or in a synced block that a published page shows. On a row's page,
   and in a synced block made outside what the link publishes, they show published rows and columns only.
 - Views come without their filters and sorts. `rowIds` gives each view's rows in order.
 - A filter whose column or option was deleted, or whose column has a type its condition doesn't fit, lets no row through.
