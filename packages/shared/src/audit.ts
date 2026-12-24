@@ -12,6 +12,7 @@ export const AUDIT_CATEGORIES = {
     "account.password_changed",
     "account.password_reset",
     "account.email_changed",
+    "account.email_confirmed",
     "account.two_factor_enabled",
     "account.two_factor_disabled",
     "account.passkey_added",

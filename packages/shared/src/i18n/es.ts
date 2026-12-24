@@ -171,6 +171,7 @@ export const es: Catalogue = {
   "audit.action.account.created": "Cuenta creada",
   "audit.action.account.deleted": "Cuenta eliminada",
   "audit.action.account.email_changed": "Dirección de correo cambiada",
+  "audit.action.account.email_confirmed": "Dirección de correo confirmada",
   "audit.action.account.passkey_added": "Llave de acceso añadida",
   "audit.action.account.passkey_removed": "Llave de acceso quitada",
   "audit.action.account.password_changed": "Contraseña cambiada",
@@ -3059,6 +3060,18 @@ export const es: Catalogue = {
   "sso.link.conflict": "Esta cuenta de Nibloft o la identidad del proveedor ya tiene un vínculo. Pide ayuda a un administrador.",
   "sso.link.localSession": "Para empezar, inicia sesión en Nibloft con tus credenciales locales en este navegador.",
   "sso.link.openBrowser": "Abre estos ajustes de la cuenta en el navegador del sistema para vincular tu cuenta.",
+  "sso.mailbox.help":
+    "Vuelve a iniciar sesión con {provider} y enviaremos un enlace de confirmación a {email}. No necesitas una contraseña de Nibloft y tu dirección no cambia.",
+  "sso.mailbox.start": "Confirmar con {provider}",
+  "sso.mailbox.sent":
+    "Enviamos un enlace de confirmación a {email}. Funciona una sola vez, durante una hora. Ábrelo en un navegador donde hayas iniciado sesión con esta cuenta.",
+  "sso.mailbox.failed": "La solicitud terminó o el proveedor no pudo verificar un nuevo inicio de sesión. Empieza de nuevo en este navegador.",
+  "sso.mailbox.otherIdentity": "Iniciaste sesión en el proveedor con una cuenta distinta de la vinculada a esta cuenta de Nibloft. No se envió ningún enlace.",
+  "sso.mailbox.mailFailed": "No se pudo enviar el mensaje de confirmación. Inténtalo más tarde o pide ayuda a un administrador.",
+  "sso.mailbox.mailOff":
+    "Este servidor no puede enviar correos, así que tu dirección todavía no se puede confirmar. Pide a un administrador que configure el correo.",
+  "sso.mailbox.notLinked": "Esta cuenta no está vinculada a ninguna identidad SSO.",
+  "sso.mailbox.openBrowser": "Para confirmar con {provider}, abre esta página en el navegador del sistema.",
   "sso.linkByEmail": "Vincular las cuentas existentes por su dirección de correo",
   "sso.linkByEmailHelp":
     "El primer inicio de sesión con SSO puede vincular una cuenta existente si Nibloft y el proveedor confirman la misma dirección de correo.",

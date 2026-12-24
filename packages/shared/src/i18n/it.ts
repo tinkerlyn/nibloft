@@ -170,6 +170,7 @@ export const it: Catalogue = {
   "audit.action.account.created": "Account creato",
   "audit.action.account.deleted": "Account eliminato",
   "audit.action.account.email_changed": "Indirizzo email cambiato",
+  "audit.action.account.email_confirmed": "Indirizzo email confermato",
   "audit.action.account.passkey_added": "Passkey aggiunta",
   "audit.action.account.passkey_removed": "Passkey rimossa",
   "audit.action.account.password_changed": "Password cambiata",
@@ -3053,6 +3054,19 @@ export const it: Catalogue = {
   "sso.link.conflict": "Questo account Nibloft o l’identità del provider ha già un collegamento. Chiedi aiuto a un amministratore.",
   "sso.link.localSession": "Per iniziare, accedi a Nibloft in questo browser con le tue credenziali locali.",
   "sso.link.openBrowser": "Apri queste impostazioni nel browser di sistema per collegare il tuo account.",
+  "sso.mailbox.help":
+    "Accedi di nuovo con {provider} e invieremo un link di conferma a {email}. Non serve una password di Nibloft e il tuo indirizzo resta lo stesso.",
+  "sso.mailbox.start": "Conferma con {provider}",
+  "sso.mailbox.sent":
+    "Abbiamo inviato un link di conferma a {email}. Funziona una sola volta, entro un’ora. Aprilo in un browser in cui hai effettuato l’accesso con questo account.",
+  "sso.mailbox.failed": "La richiesta è terminata o il provider non ha potuto verificare un nuovo accesso. Ricomincia in questo browser.",
+  "sso.mailbox.otherIdentity":
+    "Hai effettuato l’accesso al provider con un account diverso da quello collegato a questo account Nibloft. Non è stato inviato alcun link.",
+  "sso.mailbox.mailFailed": "Impossibile inviare il messaggio di conferma. Riprova più tardi o chiedi aiuto a un amministratore.",
+  "sso.mailbox.mailOff":
+    "Questo server non può inviare email, quindi il tuo indirizzo non può ancora essere confermato. Chiedi a un amministratore di configurare l’email.",
+  "sso.mailbox.notLinked": "Questo account non è collegato a nessuna identità SSO.",
+  "sso.mailbox.openBrowser": "Per confermare con {provider}, apri questa pagina nel browser di sistema.",
   "sso.errorUnverifiedEmail": "Il provider non ha confermato il tuo indirizzo email. Verificalo con il provider o chiedi a un amministratore.",
   "sso.help":
     "Consenti l'accesso con l'account aziendale, tramite un provider OpenID Connect: Microsoft Entra ID, Google Workspace, Okta, Keycloak, Authentik…",

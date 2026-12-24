@@ -10,7 +10,7 @@ import type { DbLike } from "../db/index.js";
 import { browserNeedsSetup } from "../first-run.js";
 import { parseBody, requireAdmin } from "../http.js";
 import { requestLocale } from "../i18n.js";
-import { SSO_LINK_STATE_PREFIX, type SsoIdentity } from "../sso.js";
+import { SSO_LINK_STATE_PREFIX, SSO_MAILBOX_STATE_PREFIX, type SsoIdentity } from "../sso.js";
 import { guestsAllowed, isGuest } from "../guests.js";
 import { invitationAcceptanceStatus, openInvitation, redeemInvitation } from "../invitations.js";
 import { insertUser, type UserRow } from "../users.js";
@@ -18,6 +18,7 @@ import { stepUpSsoStart } from "../mobile/parity/account-admin/step-up.js";
 import { startSession } from "./session-cookie.js";
 import { audit, changedKeys, settingsTarget } from "../audit.js";
 import { registerSsoLinkRoutes } from "./sso-link.js";
+import { registerSsoMailboxRoutes } from "./sso-mailbox.js";
 
 const STATE_COOKIE = "nibloft_sso";
 const STATE_PATH = "/api/auth/sso";
@@ -83,6 +84,7 @@ export const ssoAdminRoutes: FastifyPluginAsync = async (app) => {
 export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
   const { db, sso } = app;
   const linkCallback = registerSsoLinkRoutes(app);
+  const mailboxCallback = registerSsoMailboxRoutes(app);
   const secure = app.config.appUrl.startsWith("https://");
   const back = (reply: FastifyReply, error: string) =>
     reply.redirect(`/login?sso_error=${error}`);
@@ -120,6 +122,9 @@ export const ssoLoginRoutes: FastifyPluginAsync = async (app) => {
     async (req, reply) => {
       if (typeof req.query.state === "string" && req.query.state.startsWith(SSO_LINK_STATE_PREFIX)) {
         return linkCallback(req, reply);
+      }
+      if (typeof req.query.state === "string" && req.query.state.startsWith(SSO_MAILBOX_STATE_PREFIX)) {
+        return mailboxCallback(req, reply);
       }
       const raw = req.cookies[STATE_COOKIE];
       reply.clearCookie(STATE_COOKIE, { path: STATE_PATH });

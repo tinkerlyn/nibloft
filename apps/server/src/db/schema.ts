@@ -1291,6 +1291,11 @@ export const passwordResets = sqliteTable(
   (t) => [index("password_resets_user_idx").on(t.userId)],
 );
 
+/**
+ * One pending link per account, sent to `email`. `confirmOnly`: requested through single sign-on to prove the mailbox of
+ * the address the account already has. It never changes the address, and a trigger removes it when the address changes
+ * or the account is disabled.
+ */
 export const emailChanges = sqliteTable("email_changes", {
   userId: text("user_id")
     .primaryKey()
@@ -1298,6 +1303,7 @@ export const emailChanges = sqliteTable("email_changes", {
   email: text("email").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  confirmOnly: integer("confirm_only", { mode: "boolean" }).notNull().default(false),
 });
 
 export const ssoSettings = sqliteTable("sso_settings", {

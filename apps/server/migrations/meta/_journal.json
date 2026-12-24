@@ -610,6 +610,13 @@
       "when": 1798076990770,
       "tag": "0088_team_approval_receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 89,
+      "version": "6",
+      "when": 1798106144894,
+      "tag": "0089_email_confirm_only",
+      "breakpoints": true
     }
   ]
 }

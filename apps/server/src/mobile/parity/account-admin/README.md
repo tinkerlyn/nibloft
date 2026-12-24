@@ -25,11 +25,13 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /api/auth/reset/:token` | No | Reset link | — | — | Browser flow. |
 | `POST /api/auth/reset` | No | Reset link | — | — | Browser flow. |
 | `GET /api/auth/sso/start` | No | Public | — | — | Browser flow. |
-| `GET /api/auth/sso/callback` | No | SSO browser challenge and IdP | — | — | A linking callback also requires the same local browser session that started the link. |
+| `GET /api/auth/sso/callback` | No | SSO browser challenge and IdP | — | — | A linking or address confirmation callback also requires the same browser session that started it. |
 | `GET /api/auth/sso/link` | No | Browser cookie | — | — | Reads the signed-in account's own link status and any review for this session. |
 | `HEAD /api/auth/sso/link` | No | Browser cookie | — | — | Uses the same admission as GET and returns no body. |
 | `POST /api/auth/sso/link/start` | No | Local browser cookie and password | — | — | Requires the account's second factor if enabled. Starts fresh provider authentication. |
 | `POST /api/auth/sso/link/confirm` | No | Local browser cookie and link review | — | — | Requires the originating session's unexpired review. |
+| `GET /api/auth/sso/mailbox` | No | Browser cookie | — | — | Whether the signed-in account, which has an SSO identity, still has to prove its mailbox. A device opens `/account/profile?confirmMailbox=1` in the browser instead. |
+| `POST /api/auth/sso/mailbox/start` | No | Browser cookie of an account with an SSO identity | — | — | Starts fresh provider authentication, after which a confirmation link goes to the account's current address. |
 | `GET /api/auth/passkeys` | Yes | Account | No | Yes | |
 | `POST /api/auth/passkeys/options` | Yes | Account | `account-security` | Yes | The device sends no password. |
 | `POST /api/auth/passkeys` | Yes | Account | `account-security` | Yes | |

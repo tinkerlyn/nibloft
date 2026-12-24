@@ -46,6 +46,8 @@ const browserRoles = new Map([
   ["HEAD /api/auth/sso/link", "Browser cookie"],
   ["POST /api/auth/sso/link/start", "Local browser cookie and password"],
   ["POST /api/auth/sso/link/confirm", "Local browser cookie and link review"],
+  ["GET /api/auth/sso/mailbox", "Browser cookie"],
+  ["POST /api/auth/sso/mailbox/start", "Browser cookie of an account with an SSO identity"],
   ["OPTIONS /api/oauth/*", "Public"],
   ["POST /api/oauth/register", "Public client"],
   ["POST /api/oauth/token", "OAuth grant"],

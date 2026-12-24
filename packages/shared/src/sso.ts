@@ -62,3 +62,13 @@ export interface SsoLinkStatus {
   twoFactor: boolean;
   review: { confirmation: string; issuer: string; subject: string; email: string | null; expiresAt: number } | null;
 }
+
+/** How the signed-in account, which has an SSO identity, can prove that it reads the mailbox of its current address. */
+export interface SsoMailboxStatus {
+  provider: SsoLinkStatus["provider"];
+  email: string;
+  verified: boolean;
+  mailEnabled: boolean;
+  /** A link was sent to the address and still works. */
+  linkSent: boolean;
+}

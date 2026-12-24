@@ -309,3 +309,29 @@ it("keeps the approvals of 0087, and ends a receipt with its approval however th
     expect(sqlite.pragma("foreign_key_check")).toEqual([]);
   });
 });
+
+it("keeps the pending e-mail links of 0088, and ends only links that confirm the current address when it changes", () => {
+  withMigrationPrefix("0088_team_approval_receipts", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO users (id, name, email, password_hash) VALUES ('old', 'Old', 'old@example.test', 'unused'), ('a', 'A', 'a@example.test', 'unused'),
+        ('b', 'B', 'b@example.test', 'unused'), ('c', 'C', 'c@example.test', 'unused');
+      INSERT INTO email_changes (user_id, email, token_hash, expires_at) VALUES ('old', 'next@example.test', 'old', 9);
+    `);
+    upgrade();
+    expect(sqlite.prepare("SELECT * FROM email_changes").all()).toEqual([
+      { user_id: "old", email: "next@example.test", token_hash: "old", expires_at: 9, confirm_only: 0 },
+    ]);
+    const pending = () => sqlite.prepare("SELECT user_id FROM email_changes ORDER BY user_id").pluck().all();
+    sqlite.exec(`
+      INSERT INTO email_changes (user_id, email, token_hash, expires_at, confirm_only)
+      SELECT id, email, id, 9, 1 FROM users WHERE id <> 'old';
+      UPDATE users SET name = 'Renamed', email = email, email_verified = 1, disabled = 0;
+    `);
+    expect(pending()).toEqual(["a", "b", "c", "old"]);
+    sqlite.exec("UPDATE users SET email = 'moved@example.test' WHERE id = 'a'; UPDATE users SET disabled = 1 WHERE id IN ('b', 'old')");
+    expect(pending()).toEqual(["c", "old"]);
+    sqlite.exec("DELETE FROM users WHERE id = 'c'");
+    expect(pending()).toEqual(["old"]);
+    expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+  });
+});

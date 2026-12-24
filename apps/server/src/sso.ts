@@ -20,6 +20,7 @@ const OIDC_CLOCK_TOLERANCE_SECONDS = 60;
 /** Where the provider sends people back. */
 export const SSO_CALLBACK = "/api/auth/sso/callback";
 export const SSO_LINK_STATE_PREFIX = "link.";
+export const SSO_MAILBOX_STATE_PREFIX = "mailbox.";
 export const SCIM_PATH = "/api/scim/v2";
 
 interface Discovery {
@@ -196,7 +197,7 @@ export function createSso(opts: {
   }
 
   /** Where to send the browser, and what to remember until it comes back. */
-  async function begin(fresh = false, linkRevision?: string): Promise<{
+  async function begin(fresh = false, boundRevision?: string, statePrefix = boundRevision === undefined ? "" : SSO_LINK_STATE_PREFIX): Promise<{
     url: string;
     state: string;
     nonce: string;
@@ -207,10 +208,10 @@ export function createSso(opts: {
     if (!r) throw new HttpError(404, "sso_off", t("sso.off"));
     const c = settings(r);
     const revision = loginRevision(r);
-    if (linkRevision !== undefined && linkRevision !== revision) throw new HttpError(409, "sso_changed", t("sso.errorExpired"));
+    if (boundRevision !== undefined && boundRevision !== revision) throw new HttpError(409, "sso_changed", t("sso.errorExpired"));
     const { doc } = await discover(c.issuer, revision);
     if (!callbackConfig(revision)) throw new HttpError(409, "sso_changed", t("sso.errorExpired"));
-    const state = (linkRevision === undefined ? "" : SSO_LINK_STATE_PREFIX) + b64url(randomBytes(24));
+    const state = statePrefix + b64url(randomBytes(24));
     const nonce = b64url(randomBytes(24));
     const verifier = b64url(randomBytes(32));
     const url = new URL(doc.authorization_endpoint);

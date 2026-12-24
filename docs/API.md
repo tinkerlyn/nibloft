@@ -581,7 +581,8 @@ the whole address, `?invite=` included.
 ### Confirming an e-mail address
 
 An existing account confirms its current address, or moves to another one, with a message sent there. It needs e-mail to
-be set up, the current password and a browser session, however that session was opened.
+be set up, the current password and a browser session, however that session was opened. Someone who signs in through
+single sign-on can confirm the current address [without a password](#confirming-without-a-password).
 
 1. `PATCH /api/auth/me` with the address to confirm:
 
@@ -613,11 +614,65 @@ A device session can't do this. On an iPad, the person confirms in a browser sig
 proof then counts for all of the account's sessions.
 
 **An account made through single sign-on** has no password that its person knows, so it can't go through step 1. Its
-mailbox is proven when it signs up, with the [link mailed for its invitation](#accepting-an-account-invitation). Someone
-who does know their password can confirm even while only single sign-on signs members in (`passwordLogin: false`).
+mailbox is proven when it signs up with the [link mailed for its invitation](#accepting-an-account-invitation), or
+afterwards [without a password](#confirming-without-a-password). Someone who does know their password can confirm even
+while only single sign-on signs members in (`passwordLogin: false`).
 
 The proof belongs to the address. It ends when the address changes, whoever changes it, and changing it back doesn't
 restore it.
+
+#### Confirming without a password
+
+For an account with an SSO identity, a new sign-in at the provider stands in for the password. It never changes the
+address: the message goes to the one the account has, whatever address the provider gives, and only following its link
+proves the mailbox. **My account > Profile** and the team invitations do this in the web app. Send the same
+`nibloft_session` cookie with every request, including the callback, and no `Authorization` header.
+
+1. `GET /api/auth/sso/mailbox` returns `null` when SSO is off or the account has no SSO identity, and otherwise:
+
+   ```json
+   {
+     "provider": { "label": "Example ID", "issuer": "https://id.example.test", "revision": "…" },
+     "email": "alice@example.test",
+     "verified": false,
+     "mailEnabled": true,
+     "linkSent": false
+   }
+   ```
+
+   `verified` says whether the mailbox is proven, `mailEnabled` whether the server can send e-mail, and `linkSent`
+   whether a link from step 3 still works.
+2. `POST /api/auth/sso/mailbox/start` with `{ "revision" }`, the value just read, returns `200 { "url" }`: the provider's
+   address to open, with `max_age=0`. The person has five minutes to come back. Starting again in the same browser
+   session replaces its earlier request.
+3. The provider sends the browser to the [callback](SSO.md#sign-in-requests-and-redirects), which sends the message and
+   answers `302` to `/account/profile?confirmMailbox=1`. No cookie is set. Adding `&mailbox=<reason>`, it says why
+   nothing was sent:
+
+   | `mailbox` | Meaning |
+   | --- | --- |
+   | `failed` | Refused at the provider, not a fresh sign-in, another browser session, an answer used before, too late, or the settings, address or identity changed meanwhile. `auth_time` is checked [without tolerance](SSO.md#link-an-account-over-http). |
+   | `other_identity` | The person signed in at the provider as someone else than the identity of this account. |
+   | `mail_failed` | The message couldn't be sent. |
+
+4. The message and `POST /api/auth/confirm-email` are the ones above, except that the link also ends when the account is
+   disabled, and leaves a pending password reset as it is. An account has one pending link: a newer one, asked for in
+   either way, replaces it.
+
+| Error | Step | Meaning |
+| --- | --- | --- |
+| `400 invalid_input` | 2 | The revision is missing, or there are unknown fields. |
+| `400 mail_off` | 2 | E-mail isn't set up on this server. |
+| `401 unauthorized` | 1, 2 | No browser session. |
+| `403 bad_origin` | 2 | The `Origin` is another site's. |
+| `404 sso_off`, `409 sso_changed` | 2 | SSO is off, or its settings were saved since step 1. |
+| `409 sso_not_linked` | 2 | The account has no SSO identity. |
+| `409 mailbox_verified` | 2 | Nothing is left to confirm. |
+| `429` | 2 | More than 10 requests a minute from one address, or 10 in 15 minutes for one account. |
+| `502 sso_unreachable` | 2 | The provider's discovery failed. |
+
+An app without a browser session opens `<APP_URL>/account/profile?confirmMailbox=1` in the system browser, where the
+person signs in to the same account and goes on. The app reads its invitations again when they return.
 
 ### E-mail settings
 
@@ -1817,8 +1872,9 @@ For someone without an account, the whole sequence is:
    through single sign-on with that link's token as `invite`.
 3. In that session, the inbox answers `mailboxVerified: true` with the team's offer, which they accept as below.
 
-Someone who knows their account's password and whose inbox answers `mailboxVerified: false`
-[confirms their address](#confirming-an-e-mail-address), then reads the inbox again. The offer waits until it expires.
+Someone who has an account and whose inbox answers `mailboxVerified: false`
+[confirms their address](#confirming-an-e-mail-address), with their password or
+[through single sign-on](#confirming-without-a-password), then reads the inbox again. The offer waits until it expires.
 
 Show the team name and offered role and wait for an explicit join action. Send `{ "invitationId": "…", "consent": true }`
 and the selected offer's `etag` as `If-Match`. This tag belongs to the offer. A usable invitation with a missing

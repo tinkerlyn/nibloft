@@ -3,6 +3,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExtern
 import { useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { intlLocale, t, type PublicUser } from "@nibloft/shared";
+import { SsoMailbox } from "../components/SsoMailbox";
 import { Button, Modal } from "../components/ui";
 import { useRetryWaiting } from "../components/useRetryWaiting";
 import { keys } from "../lib/queries";
@@ -145,9 +146,12 @@ function Inbox({ id, email }: Recipient) {
         {inbox && (inbox.mailboxVerified ? !inbox.invitations.length && <p>{text("empty")}</p> : <p>{text("verify")}</p>)}
       </div>
       {inbox && !inbox.mailboxVerified && (
-        <Link className="inline-block text-sm font-medium underline underline-offset-2" to="/account/profile?confirmMailbox=1">
-          {text("settings")}
-        </Link>
+        <>
+          <SsoMailbox userId={id} />
+          <Link className="inline-block text-sm font-medium underline underline-offset-2" to="/account/profile?confirmMailbox=1">
+            {text("settings")}
+          </Link>
+        </>
       )}
       {!!inbox?.invitations.length && (
         <ul className="space-y-2">

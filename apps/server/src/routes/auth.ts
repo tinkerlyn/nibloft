@@ -16,6 +16,7 @@ import { changeLocalImage } from "../image-storage.js";
 import { clearSessionCookie, startSession } from "./session-cookie.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
 import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
+import { EMAIL_LINK_MS } from "./sso-mailbox.js";
 import { startTwoFactorChallenge } from "./two-factor.js";
 import { recheckMobileAccess } from "../mobile/access.js";
 import { deleteAccount } from "../mobile/parity/account-admin/delete-account.js";
@@ -25,8 +26,6 @@ import { audit } from "../audit.js";
 import { clientPolicyRoutes } from "../client-policy.js";
 import { browserTeamInvitationRoutes } from "./team-invitations.js";
 import { browserTeamDiscoveryRoutes } from "./team-discovery.js";
-
-const EMAIL_CHANGE_TTL_MS = 60 * 60_000;
 
 export const authRoutes: FastifyPluginAsync = async (app) => {
   await app.register(clientPolicyRoutes);
@@ -146,7 +145,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       if (set.email) assertEmailAvailable(tx, user.id, set.email);
       if (set.email || set.passwordHash) revokeAccountLinks(tx, user.id);
       if (email && token) {
-        const values = { email, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + EMAIL_CHANGE_TTL_MS) };
+        const values = { email, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + EMAIL_LINK_MS), confirmOnly: false };
         tx.insert(emailChanges).values({ userId: user.id, ...values }).onConflictDoUpdate({ target: emailChanges.userId, set: values }).run();
       }
       if (set.passwordHash) deleteUserSessions(tx, user.id, req, "password_changed");
@@ -167,22 +166,37 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     if (!cookie || req.tokenScope || req.mobilePrincipal) throw unauthorized();
     const { token } = parseBody(confirmEmailInput, req.body);
     const { db } = app;
-    const email = db.transaction((tx) => {
-      if (browserSessionCredential(tx, hashToken(cookie))?.user.id !== user.id) throw unauthorized();
+    const invalid = () => new HttpError(404, "invalid_link", t("account.emailLinkInvalid"));
+    const { email, confirmOnly } = db.transaction((tx) => {
+      const account = browserSessionCredential(tx, hashToken(cookie))?.user;
+      if (account?.id !== user.id) throw unauthorized();
       // The recipient must be signed in to the account that requested the change.
       const pending = tx
         .select()
         .from(emailChanges)
         .where(and(eq(emailChanges.userId, user.id), eq(emailChanges.tokenHash, hashToken(token)), gt(emailChanges.expiresAt, new Date())))
         .get();
-      if (!pending) throw new HttpError(404, "invalid_link", t("account.emailLinkInvalid"));
+      if (!pending) throw invalid();
+      if (pending.confirmOnly && pending.email !== account.email) throw invalid();
       assertEmailAvailable(tx, user.id, pending.email);
-      revokeAccountLinks(tx, user.id);
-      tx.update(users).set({ email: pending.email, emailVerified: true }).where(eq(users.id, user.id)).run();
+      if (pending.confirmOnly) {
+        // Requested through single sign-on: it proves the mailbox and leaves the address, and other links, as they are.
+        tx.delete(emailChanges).where(eq(emailChanges.userId, user.id)).run();
+        tx.update(users).set({ emailVerified: true }).where(eq(users.id, user.id)).run();
+      } else {
+        revokeAccountLinks(tx, user.id);
+        tx.update(users).set({ email: pending.email, emailVerified: true }).where(eq(users.id, user.id)).run();
+      }
       verifyAccountMailbox(tx, user.id, pending.email);
-      return pending.email;
+      return pending;
     }, { behavior: "immediate" });
-    audit(db, req, { action: "account.email_changed", details: { from: user.email, to: email } });
+    audit(
+      db,
+      req,
+      confirmOnly
+        ? { action: "account.email_confirmed", details: { email } }
+        : { action: "account.email_changed", details: { from: user.email, to: email } },
+    );
     return { ok: true };
   });
 

@@ -112,3 +112,5 @@ Newest last. Keep this list up to date with each significant change.
   having received the answer to it.
 - 2026-12-24: a team's own machine key can be allowed to find out which waiting requests belong to the same account, with
   a separate action that no key has unless it is selected.
+- 2026-12-24: people who sign in through single sign-on and have no password can confirm their current e-mail address,
+  with a new sign-in at the provider and a link mailed to that address, and then accept team invitations.

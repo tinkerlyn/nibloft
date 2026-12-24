@@ -43,6 +43,7 @@ import { setLocale } from "../lib/i18n";
 import { NotionImport } from "../components/NotionImport";
 import { PasskeysPanel } from "../components/Passkeys";
 import { SsoLink } from "../components/SsoLink";
+import { SsoMailbox } from "../components/SsoMailbox";
 import { startTour } from "../lib/onboarding";
 import { FileImportSection } from "../components/FileImport";
 import { AgentActivityList, ApiTokens, McpConnect } from "../components/ApiTokens";
@@ -410,6 +411,7 @@ function EmailSection({ user }: { user: PublicUser }) {
           </Link>
         )}
       </form>
+      {(user.role !== "guest" || !user.emailVerified) && <SsoMailbox userId={user.id} />}
     </Section>
   );
 }

@@ -77,7 +77,8 @@ does not affect a confirmed link. [OpenID Connect identifier stability](https://
 
 - **In Nibloft**, accepting an invitation using the link sent to the mailbox verifies the address. Copyable
   invitation links can create accounts with unverified addresses. In **My account**, users can confirm their
-  existing address or request a change with their current password. If e-mail sending is set up, a change takes
+  existing address or request a change with their current password. Someone who signs in through SSO can confirm the
+  existing address with a new sign-in there instead. If e-mail sending is set up, a change takes
   effect after they confirm the new address. Without e-mail sending, a self-service change saves an unverified
   address. Administrators can check and assign a verified address to another account in **Administration**.
 - **At the provider**, Nibloft requires a verified address for first-time SSO sign-in, including sign-up and
@@ -192,7 +193,9 @@ Notes:
 - Accounts made through SSO have no password. "Forgot password" sends nothing to them while passwords are off.
 - People who will be invited to teams should sign up through the [invitation link](API.md#accepting-an-account-invitation)
   mailed to them, also with SSO. That proves their mailbox, which team invitations need and the provider's word doesn't
-  replace.
+  replace. Someone who already has an account and no password can prove it later under **My account > Profile**, with a
+  new sign-in at the provider and a link mailed to their address. That needs [e-mail](API.md#e-mail-settings) to be set
+  up, and a provider that returns `auth_time` when asked for a fresh sign-in.
 
 ### Integrating a separate identity provider
 
@@ -301,7 +304,8 @@ is JSON: `404 sso_off`, `502 sso_unreachable` (discovery failed, or it advertise
 (settings saved meanwhile), or `429` over 30 requests a minute from one address.
 
 The provider sends the browser back to `GET /api/auth/sso/callback` with `code` and `state`, or with `error`. Return
-`state` unchanged: a value starting with `link.` belongs to [linking](#link-an-account-over-http). For a sign-in, the
+`state` unchanged: a value starting with `link.` belongs to [linking](#link-an-account-over-http), and one starting with
+`mailbox.` to [confirming an address](API.md#confirming-without-a-password). For a sign-in, the
 answer is a `302` to a path of the instance: `next`, with a `nibloft_session` cookie that lasts `sessionHours`, or
 `/login?sso_error=<reason>` without a session:
 

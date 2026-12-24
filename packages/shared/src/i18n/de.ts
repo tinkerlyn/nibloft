@@ -171,6 +171,7 @@ export const de: Catalogue = {
   "audit.action.account.created": "Konto erstellt",
   "audit.action.account.deleted": "Konto gelöscht",
   "audit.action.account.email_changed": "E-Mail-Adresse geändert",
+  "audit.action.account.email_confirmed": "E-Mail-Adresse bestätigt",
   "audit.action.account.passkey_added": "Passkey hinzugefügt",
   "audit.action.account.passkey_removed": "Passkey entfernt",
   "audit.action.account.password_changed": "Passwort geändert",
@@ -3066,6 +3067,19 @@ export const de: Catalogue = {
   "sso.link.conflict": "Dieses Nibloft-Konto oder diese Anbieteridentität ist bereits verknüpft. Bitte einen Administrator um Hilfe.",
   "sso.link.localSession": "Melde dich in diesem Browser mit deinen lokalen Zugangsdaten bei Nibloft an, um die Verknüpfung zu starten.",
   "sso.link.openBrowser": "Öffne diese Kontoeinstellungen im Systembrowser, um dein Konto zu verknüpfen.",
+  "sso.mailbox.help":
+    "Melde dich noch einmal bei {provider} an, dann senden wir einen Bestätigungslink an {email}. Du brauchst kein Nibloft-Passwort, und deine Adresse bleibt dieselbe.",
+  "sso.mailbox.start": "Mit {provider} bestätigen",
+  "sso.mailbox.sent":
+    "Wir haben einen Bestätigungslink an {email} gesendet. Er funktioniert einmal und eine Stunde lang. Öffne ihn in einem Browser, in dem du mit diesem Konto angemeldet bist.",
+  "sso.mailbox.failed": "Die Anfrage ist beendet, oder der Anbieter konnte keine neue Anmeldung bestätigen. Beginne in diesem Browser noch einmal.",
+  "sso.mailbox.otherIdentity":
+    "Du hast dich beim Anbieter mit einem anderen Konto angemeldet als dem, das mit diesem Nibloft-Konto verknüpft ist. Es wurde kein Link gesendet.",
+  "sso.mailbox.mailFailed": "Die Bestätigungsnachricht konnte nicht gesendet werden. Versuche es später noch einmal oder bitte einen Administrator um Hilfe.",
+  "sso.mailbox.mailOff":
+    "Dieser Server kann keine E-Mails senden, deshalb kann deine Adresse noch nicht bestätigt werden. Bitte einen Administrator, E-Mail einzurichten.",
+  "sso.mailbox.notLinked": "Dieses Konto ist mit keiner SSO-Identität verknüpft.",
+  "sso.mailbox.openBrowser": "Öffne diese Seite im Systembrowser, um deine Adresse mit {provider} zu bestätigen.",
   "sso.linkByEmail": "Vorhandene Konten über ihre E-Mail-Adresse verknüpfen",
   "sso.linkByEmailHelp":
     "Bei der ersten SSO-Anmeldung kann ein vorhandenes Konto verknüpft werden, wenn Nibloft und der Anbieter dieselbe E-Mail-Adresse bestätigen.",
