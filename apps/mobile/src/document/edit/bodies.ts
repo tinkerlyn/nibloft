@@ -31,6 +31,9 @@ function* editorTarget(tx: ReadTransaction, pageId: string, rows: readonly Pendi
   return target;
 }
 
+/** The page's editor rows a request has left with, for `followBody`: read before the body is asked for. */
+export const dispatchedRows = "SELECT operation_id FROM document_edits WHERE page_id = ? AND dispatched = 1";
+
 /** Every item and deletion of a whole-state update. */
 function stateOf(update: Uint8Array): Y.Snapshot {
   return serverSnapshot(update, Y.encodeStateVectorFromUpdate(update));
@@ -47,9 +50,9 @@ function union(a: Y.Snapshot, b: Y.Snapshot): Y.Snapshot {
  * page as a build opens it from the body before and the stored rows, with the newer body applied as another replica's
  * change. Undefined when there is nothing to repair, when the build is broken or waits for something, when it set rows
  * aside (half of a move can wait in one: nothing is repaired on such a document, as in the session and the sender), or
- * when the repair is larger than a row.
+ * when the repair is larger than a row. `meanwhile` are the page's unacknowledged rows that left after the body was asked for.
  */
-function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint8Array): Uint8Array | undefined {
+function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint8Array, meanwhile: readonly Uint8Array[]): Uint8Array | undefined {
   const { doc, tracker, known, broken, aside } = openTracked(previous, rows);
   try {
     if (broken || !known || pending(doc) || aside.length) return;
@@ -64,8 +67,10 @@ function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint
     doc.on("update", record);
     try {
       // Own copies go only for what the newest known state deleted (`MoveTracker.repair`): the body's, unless a stored
-      // read is newer than it.
-      tracker.repair(union(known, server), covers(server, known) ? server : null);
+      // read is newer than it. Or an own row can be: it left while the body was on its way, and the body lacks it. The
+      // server can have taken it after it made this body, and a browser can have deleted its own copy for the iPad's since.
+      const newest = covers(server, known) && meanwhile.every((row) => Y.snapshotContainsUpdate(server, row));
+      tracker.repair(union(known, server), newest ? server : null);
     } finally {
       doc.off("update", record);
     }
@@ -85,9 +90,10 @@ function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint
  * the body before still stored, the newer body is applied to the page built from it and the rows, as another replica's
  * change, and the tracker's repair is journaled: typing a browser joined away follows the browser's copy, and a settle
  * the newer body calls for is made. Then typing whose place is gone becomes recovery text (`recoverPlaceless`). A page
- * without unsent editor rows is only read: its body is stored as it would be without this.
+ * without unsent editor rows is only read: its body is stored as it would be without this. `left` are the rows that had
+ * left when the body was asked for (`dispatchedRows`).
  */
-export function* followBody(tx: WriteTransaction, pageId: string, body: Uint8Array, newId: () => string): Task<void> {
+export function* followBody(tx: WriteTransaction, pageId: string, body: Uint8Array, newId: () => string, left: ReadonlySet<string>): Task<void> {
   if (!(yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? LIMIT 1", [pageId])).length) return;
   const rows = yield* readPendingRows(tx, pageId);
   if (!rows.some((row) => row.edit && !row.server)) return;
@@ -95,7 +101,8 @@ export function* followBody(tx: WriteTransaction, pageId: string, body: Uint8Arr
   if (!target) return;
   const [previous] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
   if (previous) {
-    const repair = bodyRepair(previous.body, yield* readStoredRows(tx, pageId), body);
+    const meanwhile = rows.flatMap((row) => (row.dispatched && !row.server && !left.has(row.operationId) ? [row.bytes] : []));
+    const repair = bodyRepair(previous.body, yield* readStoredRows(tx, pageId), body, meanwhile);
     if (repair) yield* appendDocumentEdit(tx, { pageId, ...target, update: repair, typed: "", operationId: newId() });
   }
   yield* recoverPlaceless(tx, pageId, body, newId, target, previous?.body);

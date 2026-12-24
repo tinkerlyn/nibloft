@@ -14,13 +14,15 @@ import { catalog, fixture, page, space } from "./fixtures";
  * compared, in order, with what the queue ran on `main` (506da625) in the same scenario, recorded in
  * `body-writes.main.json`. The pages are a Document, a File with its original (how a PDF is stored, its asset fetched
  * in chunks), a notebook, a whiteboard, a database, a database row's Document body, two more Documents stored in the
- * same write as others, and a page of a type the iPad does not support. The one statement added is the look for editor
- * rows of a Document body, one per Document body write, which finds none: without editor rows nothing else runs.
+ * same write as others, and a page of a type the iPad does not support. Two statements are added, each a look for editor
+ * rows that finds none: one before a Document body is asked for, one in its write. Without editor rows nothing else runs.
  * `NIBLOFT_RECORD_BODY_WRITES=1` writes the file again from the queue it runs on; record it only from `main`'s sources.
  */
 
 const RECORDED = new URL("./body-writes.main.json", import.meta.url);
 const LOOK = "SELECT 1 FROM document_edits WHERE page_id = ? LIMIT 1";
+/** Before a Document body is asked for: which editor rows had left by then. */
+const LEFT = "SELECT operation_id FROM document_edits WHERE page_id = ? AND dispatched = 1";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -66,7 +68,7 @@ const adapter = (kind: BodyKind, version: () => string): BodyDownloader => ({
   bytes: (body) => body.bytes.length,
 });
 
-it("stores and refreshes bodies of every page type with the statements the queue on main ran, and one look for editor rows per Document body", async () => {
+it("stores and refreshes bodies of every page type with the statements the queue on main ran, and two looks for editor rows per Document body", async () => {
   const root = makeTestTempDir("nibloft-body-writes-");
   cleanup.push(async () => removeTestTempDir(root));
   let version = "1";
@@ -95,7 +97,8 @@ it("stores and refreshes bodies of every page type with the statements the queue
   await f.queue.settled();
   const ran = statements.slice(from);
   const looks = ran.filter((statement) => statement.startsWith(`all ${LOOK} `)).length;
-  const rest = ran.filter((statement) => !statement.startsWith(`all ${LOOK} `));
+  const asked = ran.filter((statement) => statement.startsWith(`all ${LEFT} `)).length;
+  const rest = ran.filter((statement) => ![LOOK, LEFT].some((sql) => statement.startsWith(`all ${sql} `)));
   if (process.env.NIBLOFT_RECORD_BODY_WRITES === "1") writeFileSync(RECORDED, `${JSON.stringify(rest, null, 1)}\n`);
   const recorded = JSON.parse(readFileSync(RECORDED, "utf8")) as string[];
   const bodyWrites = (id: string) =>
@@ -118,6 +121,7 @@ it("stores and refreshes bodies of every page type with the statements the queue
     expect(bodyWrites(id), id).toBe(times);
   const documents = ["doc", "row", "doc2", "doc3"];
   expect(looks).toBe(documents.reduce((total, id) => total + bodyWrites(id), 0));
+  expect(asked).toBe(looks);
   // Several bodies in one write, Documents among them: the most body writes between a BEGIN and its COMMIT.
   let most = 0;
   let inWrite = 0;

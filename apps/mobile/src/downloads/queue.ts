@@ -1,7 +1,7 @@
 import { canDisplayPdf, pdfCanvases, rememberPdf } from "../ink/sync/fileCheckpoint";
 import { inkGrant, inkInvalidated } from "../ink/sync/cache";
 import { cellDraftRetention } from "../database/draftRetention";
-import { followBody } from "../document/edit/bodies";
+import { dispatchedRows, followBody } from "../document/edit/bodies";
 import { readShownDocument, ShownCache } from "../document/edit/shown";
 import { indexableDocument } from "../search/document";
 import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
@@ -1240,6 +1240,8 @@ export class DownloadQueue {
         ? await this.replica.read<{ body: Uint8Array | null }>("SELECT body FROM download_pages WHERE page_id = ?", [input.pageId])
         : [];
     if (kind !== "file" && (await this.services.freeBytes()) < freeSpaceFloor + 2) throw new DownloadFailure("free_space");
+    // A row of the page that leaves while the body is on its way may be on the server though the body lacks it (`followBody`).
+    const left = kind === "document" && this.services.newId ? await this.replica.read<{ operation_id: string }>(dispatchedRows, [input.pageId]) : [];
     await input.beforeSend?.();
     const result = await adapter.fetch({
       ...input,
@@ -1286,7 +1288,7 @@ export class DownloadQueue {
       // Unsent editor rows under the body: the rebuild an editing session would make. A session that has read the page
       // applies the body and repairs itself (`refreshBody`); one still opening reads what this write stores.
       if (kind === "document" && newId && ![...(applying.get(input.pageId) ?? [])].some((applies) => applies()))
-        yield* followBody(tx, input.pageId, result.bytes, newId);
+        yield* followBody(tx, input.pageId, result.bytes, newId, new Set(left.map((row) => row.operation_id)));
       yield* tx.run(
         { table: "download_pages", key: input.pageId },
         `UPDATE download_pages SET version = ?, wanted_version = NULL, body = coalesce(?, x''),

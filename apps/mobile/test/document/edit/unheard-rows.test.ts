@@ -180,3 +180,149 @@ describe.each([false, true])("rows the server took without the iPad hearing back
 it.each(["while closed", "while open"] as const)("the browser moves the line put back and then keeps the iPad's; an older body stored: %s", (older) =>
   run(false, { browser: "deletes Alpha", lost: "the reply", older, killed: true, moves: true }),
 );
+
+/**
+ * A body made before the iPad's join reached the server, stored after its reply was lost, with the page closed and nothing
+ * read since: the body holds all the iPad knows, and still says nothing of the join. The browser had moved the line by then;
+ * once it saw both, it kept the iPad's.
+ */
+it.each([false, true])(
+  "the browser moves the line before the join arrives, then keeps the iPad's; a body from between is stored (killed: %s)",
+  async (killed) => {
+    const w = await world(cleanup);
+    const [seed, web] = [new Y.Doc(), author(2)];
+    cleanup.push(async () => [seed, web].forEach((doc) => doc.destroy()));
+    writeContent(
+      seed.getXmlFragment(DOCUMENT_FIELD),
+      ["Title", "Alpha", "Beta", "Omega"].map((line) => content.paragraph(null, line)),
+    );
+    w.server.web("p", Y.encodeStateAsUpdate(seed));
+    const change = (act: (lines: Y.XmlFragment) => void) => {
+      web.receive(Y.encodeStateAsUpdate(w.server.doc("p"), Y.encodeStateVector(web.doc)));
+      const before = Y.encodeStateVector(web.doc);
+      web.doc.transact(() => act(web.doc.getXmlFragment(DOCUMENT_FIELD)));
+      w.server.web("p", Y.encodeStateAsUpdate(web.doc, before));
+    };
+    let [online, sends] = [true, false];
+    const launch = async () => {
+      const d = await w.launch();
+      d.setOnline(() => online);
+      d.sendContext.online = () => d.alive() && online && sends;
+      return d;
+    };
+    let d = await launch();
+    await d.download();
+    let a = d.open();
+    await d.settle();
+    online = false;
+    expect(a.edit({ type: "joinBackward", at: { block: a.view!.blocks[2]!.ref, offset: 0 } }).status).toBe("applied");
+    await d.settle();
+    change((lines) => {
+      lines.delete(2, 1);
+      writeContent(lines, [content.paragraph(null, "Beta")]);
+    });
+    const { snapshot, sequence } = w.server;
+    const [update, at] = [w.server.snapshot("p").update, w.server.sequence("p")];
+    // The read before the send fails, so the join leaves as it is; the server takes it, and its reply is lost.
+    online = sends = true;
+    w.fault.senderSnapshot = w.fault.send = () => "lose";
+    await d.send();
+    await d.settle();
+    [w.fault.senderSnapshot, w.fault.send, sends] = [undefined, undefined, false];
+    expect(shown(w.server.doc("p"))).toEqual(["Title", "AlphaBeta", "Omega", "Beta"]);
+    change((lines) => lines.delete(3, 1));
+    if (killed) {
+      d.kill();
+      d = await launch();
+    } else {
+      a.close();
+      await d.settle();
+    }
+    w.server.snapshot = (page) => ({ ...snapshot.call(w.server, page), update });
+    w.server.sequence = () => at;
+    // Asked for before the join left.
+    await d.download("p", new Set());
+    Object.assign(w.server, { snapshot, sequence });
+    sends = true;
+    a = d.open();
+    await d.settle();
+    for (let i = 0; i < 4; i++) {
+      d.drafts.sender.resume();
+      await d.send();
+      await w.time.advance(PROBE_INTERVAL);
+      await d.settle();
+    }
+    expect(shown(w.server.doc("p"))).toEqual(["Title", "AlphaBeta", "Omega"]);
+    expect(a.text()).toEqual(["Title", "AlphaBeta", "Omega"]);
+    expect(await d.rows()).toEqual([]);
+  },
+);
+
+it("the same through the download queue: the join leaves while the body is on its way", { timeout: 30_000 }, async () => {
+  const w = await world(cleanup);
+  const [seed, web] = [new Y.Doc(), author(2)];
+  cleanup.push(async () => [seed, web].forEach((doc) => doc.destroy()));
+  writeContent(
+    seed.getXmlFragment(DOCUMENT_FIELD),
+    ["Title", "Alpha", "Beta", "Omega"].map((line) => content.paragraph(null, line)),
+  );
+  w.server.web("p", Y.encodeStateAsUpdate(seed));
+  const change = (act: (lines: Y.XmlFragment) => void) => {
+    web.receive(Y.encodeStateAsUpdate(w.server.doc("p"), Y.encodeStateVector(web.doc)));
+    const before = Y.encodeStateVector(web.doc);
+    web.doc.transact(() => act(web.doc.getXmlFragment(DOCUMENT_FIELD)));
+    w.server.web("p", Y.encodeStateAsUpdate(web.doc, before));
+  };
+  let sends = false;
+  const d = await w.launch({ realQueue: true });
+  d.sendContext.online = () => d.alive() && sends;
+  await d.replica.write((tx) => tx.run({ table: "download_pins" }, "INSERT INTO download_pins(kind, id) VALUES ('page', 'p')"));
+  const a = d.open();
+  await d.settle();
+  expect(a.edit({ type: "joinBackward", at: { block: a.view!.blocks[2]!.ref, offset: 0 } }).status).toBe("applied");
+  await d.settle();
+  a.close();
+  await d.settle();
+  change((lines) => {
+    lines.delete(2, 1);
+    writeContent(lines, [content.paragraph(null, "Beta")]);
+  });
+  // The queue's answer is made; before it is stored, the join leaves without its read, arrives, and its reply is lost.
+  const snapshot = w.server.snapshot.bind(w.server);
+  let meanwhile: Promise<void> | undefined;
+  w.server.snapshot = (page) => {
+    const made = snapshot(page);
+    w.server.snapshot = snapshot;
+    sends = true;
+    w.fault.senderSnapshot = w.fault.send = () => "lose";
+    d.drafts.sender.resume();
+    meanwhile = d.send().then(() => {
+      [w.fault.senderSnapshot, w.fault.send, sends] = [undefined, undefined, false];
+      expect(shown(w.server.doc("p"))).toEqual(["Title", "AlphaBeta", "Omega", "Beta"]);
+      change((lines) => lines.delete(3, 1));
+    });
+    return made;
+  };
+  const replica = d.replica as unknown as { write: (...args: unknown[]) => Promise<unknown> };
+  const write = replica.write.bind(replica);
+  replica.write = async (...args) => {
+    // The queue's write of finished bodies, by its call of each body's own.
+    if (/\bwrite\(tx\)/.test(String(args[0]))) await meanwhile;
+    return write(...args);
+  };
+  await w.time.advance(300_000);
+  d.queue!.wake();
+  await d.settle();
+  expect(meanwhile).toBeDefined();
+  sends = true;
+  d.open();
+  await d.settle();
+  for (let i = 0; i < 4; i++) {
+    d.drafts.sender.resume();
+    await d.send();
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+  }
+  expect(shown(w.server.doc("p"))).toEqual(["Title", "AlphaBeta", "Omega"]);
+  expect(await d.rows()).toEqual([]);
+});

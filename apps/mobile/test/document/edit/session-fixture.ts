@@ -4,7 +4,7 @@ import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-
 import { ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
 import { pendingDocumentEdits, readRecoveredText } from "../../../src/document/edit/access";
-import { followBody } from "../../../src/document/edit/bodies";
+import { dispatchedRows, followBody } from "../../../src/document/edit/bodies";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { readPendingRows } from "../../../src/document/edit/journal";
 import type { RemoteWire } from "../../../src/document/edit/remote";
@@ -507,14 +507,17 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
       /**
        * Stores the server's current state of the page as its downloaded body, at the server's sequence, as the download
        * queue's write does: under unsent editor rows of a page whose session, if any, has not read it yet, with the
-       * rebuild (`followBody`).
+       * rebuild (`followBody`). `left`: the rows that had left when the body was asked for, all of them by default.
        */
-      async download(pageId = "p") {
+      async download(pageId = "p", left?: ReadonlySet<string>) {
         const { update } = server.snapshot(pageId);
         const version = server.sequence(pageId);
         reads.push({ kind: "body", pageId, order: Number(version) });
         await replica.write(function* (tx) {
-          if (![...(applying.get(pageId) ?? [])].some((applies) => applies())) yield* followBody(tx, pageId, update, newId);
+          if (![...(applying.get(pageId) ?? [])].some((applies) => applies())) {
+            const dispatched = yield* tx.all<{ operation_id: string }>(dispatchedRows, [pageId]);
+            yield* followBody(tx, pageId, update, newId, left ?? new Set(dispatched.map((row) => row.operation_id)));
+          }
           yield* saveBody(tx, pageId, update, catalog.generation);
           yield* tx.run({ table: "download_pages", key: pageId }, "UPDATE download_pages SET version = ? WHERE page_id = ?", [version, pageId]);
         });

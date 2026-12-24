@@ -3569,7 +3569,11 @@ everyone: what a browser typed into the joined line, or a line put back. A repai
 lines put back, only for what the server had deleted at one moment whose state vector is known (`moment` in
 `MoveTracker.repair`): a read's reply, or a downloaded body that holds all the iPad knows of the server (`covers`). A
 body older than a stored read does not say what became of the text since: the server may have taken the join, and a
-browser may have deleted its own copy for the iPad's. At a build there is no such state. The next read decides then.
+browser may have deleted its own copy for the iPad's. Nor does a body the queue asked for before a row of the page left,
+when it lacks that row: the server can have taken the row since, and its lost reply is all that would have said so. So
+the queue notes which rows had left before it asks for a body (`dispatchedRows`). An open session that applies such a
+body itself does not know that, and neither does a read whose answer is older than a row the server took meanwhile: both
+still settle, as on `main`. At a build there is no such state. The next read decides then.
 Pinned in `unheard-rows.test.ts` and, for the tracker alone, `moves.putback.test.ts`.
 
 1. Nothing is applied or stored once the build is gone (closed, rebuilt, another session or generation). Nor while a
@@ -3759,7 +3763,9 @@ session holds, or whose session has not read it yet:
    (`followBody` in `bodies.ts`), a page with unsent editor rows of the catalog's session and generation and no
    draft that has not retired is built from the body before and every stored row (`openTracked`), the newer body is
    applied to it as another device's change, and the tracker's repair is journaled as a row with no typed text. Typing
-   the browser joined away follows its copy, and a settle the newer body calls for is made, as in an open session. The
+   the browser joined away follows its copy, and a settle the newer body calls for is made, as in an open session, unless
+   the iPad has something the body may be older than: a stored read, or a row that left while the body was on its way
+   ([Storing a read](#storing-a-read)). The
    repair counts as the server's what the stored reads and acknowledged rows show as well as the body, so a read newer
    than the body, stored without its repair (a kill between the two before this change), is followed too. A broken or
    incomplete build, one that set rows aside (half of a move can wait in one, so nothing is repaired, as in the session
@@ -3812,7 +3818,8 @@ session holds, or whose session has not read it yet:
 4. **Every other page.** The write reads one row of `document_edits` and stores the body as before, byte for byte
    (`bodies.test.ts`). Every statement the queue runs as it stores and refreshes bodies of every page type, Documents,
    Files, notebooks, whiteboards and databases, is the queue's on `main`, in order, but for that one look per Document
-   body (`test/downloads/body-writes.test.ts`, against statements recorded from `main`).
+   body, and one before the body is asked for (`dispatchedRows`; `test/downloads/body-writes.test.ts`, against statements
+   recorded from `main`).
 5. **The page opened as the body is stored.** The queue asks each hold on the page (`holdForEditing`) in its write
    whether its session applies a newer body itself; a session says so from the write that reads the page for its
    build until the build goes (a rebuild, the page closed, or that write failing). A body stored after the pane opened
