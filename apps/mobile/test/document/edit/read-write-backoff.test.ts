@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { ConnectionError } from "../../../src/connection/errors";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
@@ -102,5 +103,31 @@ describe.each([false, true])("the backoff of a page whose repair was not stored 
     await d.settle();
     expect((await d.rows()).length).toBe(0);
     expect(count(paragraphs(w.server.doc("p")).join("|"), " wone")).toBe(1);
+  });
+
+  it.each(["Retry", "the page closes", "a read is stored with its repair"] as const)("stays for a server that fails, with no repair lost: %s", async (then) => {
+    const { w, d, a, text, save } = await opened(strict);
+    expect(a.edit({ type: "joinBackward", at: { block: a.view!.blocks[1]!.ref, offset: 0 } }).status).toBe("applied");
+    await d.settle();
+    w.fault.send = () => new ConnectionError("server_error", { status: 500 });
+    d.sendContext.online = () => d.alive();
+    d.drafts.sender.edited(["p"]);
+    for (let i = 0; i < 10; i++) await w.time.advance(30_500);
+    const sends = () => w.log.filter(({ kind }) => kind === "send").length;
+    const before = sends();
+    expect(before).toBeGreaterThan(3);
+    if (then === "Retry") d.sessions.session("p")!.retry();
+    else if (then === "the page closes") a.close();
+    else {
+      save(() => text(1).insert("Beta line".length, " wone"));
+      d.setOnline(() => true);
+      await w.time.advance(PROBE_INTERVAL);
+      expect(a.text()[0]).toContain(" wone");
+    }
+    await w.time.advance(100);
+    await d.settle();
+    await w.time.advance(100);
+    expect(sends()).toBe(before);
+    expect((await d.rows()).length).toBeGreaterThan(0);
   });
 });
