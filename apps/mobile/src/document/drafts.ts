@@ -56,7 +56,10 @@ type DraftRead = {
    * Discard deletes it too.
    */
   missing?: true;
-  /** Unsent rows that give back text the server lost are among those Discard deletes, which its confirmation then says. */
+  /**
+   * Unsent rows that give back text the server lost are among those Discard deletes. With `text`, its confirmation says
+   * so. Without, such rows are all there is to tell of: the reader says that instead, and never shows that text.
+   */
   server?: true;
   /**
    * The page's body is to be downloaded again (`partial`): the reader shows the page loading, offers no text and takes
@@ -212,12 +215,15 @@ function* recovered(tx: ReadTransaction, id: string): Task<DraftRead | undefined
 /**
  * The typing in the unsent editor rows of a page the reader cannot show (`hiddenTyping`): in the trash, or a database
  * row that is held or cannot be read for now. The reader offers it as it offers a held draft's, with Retry, Copy and
- * Discard, until the page can be read again and its rows are sent, or access ends and it becomes recovery text.
+ * Discard, until the page can be read again and its rows are sent, or access ends and it becomes recovery text. Rows that
+ * typed nothing and give back text the server lost are only named, with Discard: that text is not the person's.
  */
 function* hiddenEdits(tx: ReadTransaction, id: string): Task<DraftRead | undefined> {
   if (!(yield* readCatalogState(tx)) || (yield* recoveryLocked(tx))) return;
   const typing = yield* hiddenTyping(tx, id);
-  return typing && { text: typing.text, issue: "forbidden", ...(typing.server && { server: true as const }) };
+  if (!typing) return;
+  if (typing.text === undefined) return { text: "", issue: "gone", server: true };
+  return { text: typing.text, issue: "forbidden", ...(typing.server && { server: true as const }) };
 }
 
 function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {

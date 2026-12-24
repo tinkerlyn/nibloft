@@ -62,6 +62,11 @@ export function author() {
       target.insert(target.length, text);
       return updates.pop()!;
     },
+    /** Deletes the text of the paragraph that holds just `text`. */
+    erase(text: string) {
+      textAt(text).delete(0, text.length);
+      return updates.pop()!;
+    },
     /** Enter after `offset` characters: the tail of the paragraph moves into a new paragraph, as new items. */
     split(index: number, offset: number) {
       doc.transact(() => {

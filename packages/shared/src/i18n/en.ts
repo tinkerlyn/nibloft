@@ -4023,6 +4023,7 @@ export const en = {
   "documentReader.draft.rich": "This page has formatting that requires editing on the web.",
   "documentReader.draft.upgrade": "Update the server to sync this draft.",
   "documentReader.typedTextMissing": "Some of what you typed may be missing here.",
+  "documentReader.serverLostText": "This iPad still has text from this page that the server lost, and tries to send it back if the page returns.",
   "mobileDownloads.ready": "Ready offline",
   "mobileDownloads.full": "Ready offline (full copy)",
   "mobileDownloads.partial": "Partial copy",

@@ -9,6 +9,7 @@ import {
   endDocumentAccess,
   endDraftAccess,
   endedAccessText,
+  givesBackText,
   holdTrashedDocument,
   releaseTrashHold,
   serverStateRows,
@@ -47,7 +48,8 @@ import {
  *   database there (`endDeletedRowBodies`).
  *
  * A row deleted for good on the web, or by another device, stays held until one of those: its typing, in a draft's rows
- * or in editor rows (`hiddenTyping`), is listed in the recovery list and offered in the reader with Discard.
+ * or in editor rows (`hiddenTyping`), is listed in the recovery list and offered in the reader with Discard. So is a row
+ * whose only unsent rows give back text the server lost, without that text.
  *
  * A row page the catalog lists itself (shared directly, a favourite, one of the recents, the home page or the capture
  * target) is the catalog's while it does. Dropped with unsent work, it becomes a row body like any other: the catalog
@@ -113,21 +115,29 @@ export function* trashRequested(tx: ReadTransaction): Task<ReadonlySet<string>> 
  * The typing in the unsent editor rows of a page the reader cannot show (`outOfView`), or that the app shows no more
  * while this iPad's own request to trash it waits (`requested`, `trashRequested`): what an end of access would leave of
  * the page (`endedAccessText`), its draft's typing included when it has both, each once. `server`: some of those rows
- * give back text the server lost, which Discard deletes too. Undefined for any other page, and when its rows typed
- * nothing: an end of access would then offer nothing either.
+ * give back text the server lost, which Discard deletes too. No `text`: the rows typed nothing, and some give back text
+ * the server lost (`givesBackText`). That is not the person's, so it is never read out here; an end of access deletes
+ * it. Only while the page is held: until then the iPad still stores the page's body or its acknowledged rows, which the
+ * text came from, so Discard would leave it there and the next editing session would send it back, and the page may only
+ * be out of view for now. Undefined for any other page, and when its rows do neither: an end of access would then offer
+ * nothing either.
  */
 export function* hiddenTyping(
   tx: ReadTransaction,
   pageId: string,
   requested?: ReadonlySet<string>,
-): Task<{ text: string; server: boolean } | undefined> {
+): Task<{ text?: string; server: boolean } | undefined> {
   if (!(yield* rowSources(tx)) || !(yield* unsentEditorRows(tx, pageId))) return;
   if (!(yield* outOfView(tx, pageId)) && !(requested ?? (yield* trashRequested(tx))).has(yield* rowDatabase(tx, pageId))) return;
   const text = yield* endedAccessText(tx, pageId);
-  return text === undefined ? undefined : { text, server: (yield* serverStateRows(tx, pageId)).size > 0 };
+  if (text === undefined) {
+    if (!(yield* tx.all("SELECT 1 FROM document_trash WHERE page_id = ?", [pageId])).length) return;
+    if (!(yield* givesBackText(tx, pageId, (yield* readCatalogState(tx))?.watermark.incarnation))) return;
+  }
+  return { text, server: (yield* serverStateRows(tx, pageId)).size > 0 };
 }
 
-/** The pages whose unsent editor rows hold typing the reader cannot show in place, for the sidebar's recovery list. */
+/** The pages with unsent editor rows that the reader offers out of place (`hiddenTyping`), for the sidebar's recovery list. */
 export function* hiddenTypingPages(tx: ReadTransaction): Task<string[]> {
   const pages: string[] = [];
   const edited = yield* tx.all<{ page_id: string }>("SELECT DISTINCT page_id FROM document_edits ORDER BY 1");

@@ -1,10 +1,14 @@
+import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { act, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { Doc } from "yjs";
+import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement } from "yjs";
 import { LocalDocument } from "../../src/document/LocalDocument";
 import { draftParagraphs, draftText, editDraft } from "../../src/document/draftText";
+import { DOCUMENT_FIELD } from "../../src/reuse/document";
 import { LOCALES, tIn } from "../../src/reuse/i18n";
+import { page } from "../downloads/fixtures";
+import { author, device } from "./edit/access-fixture";
 
 type Input = { value: string; editable: boolean; onChangeText(value: string): void };
 const h = vi.hoisted(() => ({
@@ -19,6 +23,12 @@ const h = vi.hoisted(() => ({
   store: {
     authored: vi.fn(async () => true), read: vi.fn(),
     retain: vi.fn(), subscribe: vi.fn(), save: vi.fn(), retry: vi.fn(), discard: vi.fn(),
+  },
+}));
+vi.mock("expo-crypto", () => ({
+  getRandomValues: (bytes: Uint8Array) => {
+    bytes.set(randomBytes(bytes.length));
+    return bytes;
   },
 }));
 vi.mock("react", async () => {
@@ -174,6 +184,74 @@ it.each(LOCALES)("says before Discard that text the server lost goes with the ty
     await act(async () => h.buttons.get(tIn(locale, "documentReader.discardDraft"))?.());
     expect(h.alert.mock.lastCall?.[1]).toBe(said);
   }
+});
+
+it.each(LOCALES)("names text the server lost without showing it: no field, Copy or Retry, and Discard only once confirmed (%s)", async (locale) => {
+  h.t = (key) => tIn(locale, key as Parameters<typeof tIn>[1]);
+  h.store.read.mockResolvedValue({ text: "", issue: "gone", server: true });
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.discard.mockResolvedValue(undefined);
+  await act(async () => root.render(show()));
+  // One text is one VoiceOver element: why the page is not here, then what the iPad still has of it.
+  const sentence = tIn(locale, "documentReader.serverLostText");
+  if (locale !== "en") expect(sentence).not.toBe(tIn("en", "documentReader.serverLostText"));
+  expect([...h.labels].filter((label) => !h.buttons.has(label))).toEqual([`${h.t("documentReader.draft.gone")} ${sentence}`]);
+  expect(h.input).toBeUndefined();
+  expect([...h.buttons.keys()]).toEqual([h.t("documentReader.discardDraft")]);
+  await act(async () => h.buttons.get(h.t!("documentReader.discardDraft"))?.());
+  // Changes of the person's that typed nothing go too, and nothing above says that they are there.
+  expect(h.alert.mock.lastCall?.[1]).toBe(`${h.t("mobileDocumentEditor.confirmDiscard")} ${h.t("mobileDocumentEditor.confirmDiscardServer")}`);
+  expect(h.store.discard).not.toHaveBeenCalled();
+  const [cancel, confirm] = h.alert.mock.lastCall![2] as { style: string; onPress?: () => void }[];
+  expect([cancel!.style, cancel!.onPress, confirm!.style]).toEqual(["cancel", undefined, "destructive"]);
+  await act(async () => confirm!.onPress!());
+  expect(h.store.discard).toHaveBeenCalledWith("page");
+  expect([...h.buttons.keys()]).toEqual([]);
+  expect([...h.labels].some((label) => label.includes(sentence))).toBe(false);
+});
+
+it("asks about the person's own unsent image, which Discard deletes with the text the server lost", async () => {
+  h.t = (key) => tIn("en", key as Parameters<typeof tIn>[1]);
+  const d = await device([page("p")]);
+  d.server.web("p", author().append("alpha"));
+  await d.download(d.server.snapshot("p").update);
+  const ipad = new Doc();
+  applyUpdate(ipad, d.server.snapshot("p").update);
+  const before = encodeStateVector(ipad);
+  const image = new XmlElement("image");
+  image.setAttribute("src", "/api/files/mine.png");
+  ipad.getXmlFragment(DOCUMENT_FIELD).push([image]);
+  await d.type(encodeStateAsUpdate(ipad, before), "");
+  const browser = author();
+  browser.receive(d.server.snapshot("p").update);
+  await d.drafts.journal.queue({ pageId: "p", session: d.session(), generation: d.generation(), update: browser.append("The server lost this"), typed: "", server: true });
+  await d.drafts.journal.settled();
+  await d.publish([], { trash: ["p"] });
+  expect(await d.rows()).toHaveLength(2);
+
+  h.store.read.mockImplementation((id: string) => d.drafts.read(id));
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.discard.mockImplementationOnce((id: string) => d.drafts.discard(id));
+  await act(async () => root.render(show("p")));
+  await vi.waitFor(() => act(async () => expect([...h.buttons.keys()]).toEqual(["Discard draft"])));
+  await act(async () => h.buttons.get("Discard draft")!());
+  const [, question, choices] = h.alert.mock.lastCall as [string, string, { onPress?: () => void }[]];
+  // "The edits to this page" covers the image, as "the text that hasn't synced" did not; nothing else on the page names it.
+  expect(question).toBe(
+    "Discard the edits to this page that haven’t been sent from this iPad? They can’t be brought back. This also removes text the server lost that this iPad was sending back.",
+  );
+  expect(await d.rows()).toHaveLength(2);
+  await act(async () => choices[1]!.onPress!());
+  await vi.waitFor(async () => expect(await d.rows()).toEqual([]));
+});
+
+it("says nothing of text the server lost beside a refused draft that has none", async () => {
+  h.store.read.mockResolvedValue({ text: "", issue: "gone" });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  expect(h.labels.has("documentReader.draft.gone")).toBe(true);
+  expect(h.input).toMatchObject({ value: "", editable: false });
+  expect(h.buttons.has("mobileDiscussion.retry")).toBe(true);
 });
 
 /** Words of the sentence that says typed text may be missing, and of what Discard's question then adds. */
