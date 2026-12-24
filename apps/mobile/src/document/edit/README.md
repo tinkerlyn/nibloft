@@ -3599,7 +3599,12 @@ when it lacks that row: the server can have taken the row since, and its lost re
 the queue notes which rows had left before it asks for a body (`dispatchedRows`). An open session that applies such a
 body itself does not know that, and neither does a read whose answer is older than a row the server took meanwhile: both
 still settle, as on `main`. At a build there is no such state. The next read decides then.
-Pinned in `unheard-rows.test.ts` and, for the tracker alone, `moves.putback.test.ts`.
+Until then a repair without a moment changes nothing the next one decides with. It keeps what other replicas wrote and
+no line shows here, and what the server lost, which can come back. Forgotten, the next read would take the iPad's copy
+for one that shows elsewhere, and the line would be gone for everyone: the person deletes "gone" and joins "second" to
+"alpha", a browser joins "second" to "gone", and the server loses something unrelated.
+Pinned in `unheard-rows.test.ts` and `loss-reads.test.ts` and, for the tracker alone, `moves.putback.test.ts` and
+`moves.unsure.test.ts`.
 
 The rule for a line put back ("A line put back", under [Edits that move text](#edits-that-move-text)) needs this one:
 without it a browser's words can be lost for everyone. The iPad joins a line, the server takes it and the iPad does not
@@ -4668,11 +4673,11 @@ Four rules hold for all steps:
   some twenty seconds, and a read in that time shows the word to the tracker. Of 96 variants (plain and strict, the page
   open or closed, nothing typed or typing before or after the join, the reply taken, lost once, lost twice or failed
   once, with and without the second loss) `main` keeps the word in 16, all with the page open and typing behind the lost
-  text, and this change in none. Seed 530997 of the closed walk with strict sends ends there. There are two causes, and
+  text, and this change in none. Seed 530997 of the closed walk with strict sends ends there. There were two causes, and
   the cure has three parts:
-  1. The move tracker takes text of another replica that the server does not hold for deleted there (`planRescues` in
-     `packages/document-model/src/moves.ts`, the test `!visibleIn(server, id)`) and never considers it again. It has to
-     stay a candidate until a read shows it.
+  1. Done: the move tracker took text of another replica that the server does not hold for deleted there and never
+     considered it again. It now stays a candidate until a read shows it, or shows that it is deleted (`planRescues` in
+     `packages/document-model/src/moves.ts`).
   2. The order of the rows after a round (`serverStateFirst`) puts the word and the person's join into one request, so
      no read comes between them. What the server lost has to leave in a request of its own.
   3. A read has to come before the person's rows then, also when the last one is recent (`MOVE_READ_FRESH_MS`).
@@ -4682,7 +4687,8 @@ Four rules hold for all steps:
   keep it in 20, without the 16; the first alone in none. Eight existing tests expect the single request: seven of "a
   second loss while the first one's row waits for its reply" in `rounds.test.ts`, and "sends what the iPad's stored copy
   holds ahead of the typing that needs it when the editor is closed" in `session.test.ts`. It is a change of its own.
-  Pinned in `known-losses.test.ts`, "FAULT: is copied behind the moved text" and "FAULT: copies it at a later read ...".
+  Pinned in `known-losses.test.ts`, "FAULT: is copied behind the moved text"; the first part by "copies it at a later
+  read ...".
   Another way there needs one loss only, and `main` fails it too: the browser's word also builds on text the server
   lost, so the server's copy keeps it waiting until the iPad has sent that text back. The three parts cure that as well.
   Pinned in `rounds.test.ts`, "FAULT: keeps what a browser typed behind text the iPad moved ...".
