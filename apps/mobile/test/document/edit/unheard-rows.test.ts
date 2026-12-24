@@ -26,7 +26,7 @@ type Case = {
   browser: "types into Beta" | "deletes Alpha" | "deletes Alpha, a mention joined into it";
   lost: "the reply" | "the write that stores the reply";
   /** When a body the download queue fetched before the rows arrived is stored: after the later read, if at all. */
-  older: "never" | "while closed" | "while open";
+  older: "never" | "while closed" | "while open" | "no, a newer one, with the rows in it";
   killed: boolean;
   /** The browser moves the line as the iPad sends, unread by it, and deletes its own copy once it sees both. */
   moves?: boolean;
@@ -136,6 +136,10 @@ async function run(strict: boolean, { browser, lost, older, killed, moves = fals
     a.close();
     await d.settle();
   }
+  if (older === "no, a newer one, with the rows in it") {
+    await d.download();
+    await d.settle();
+  }
   const storeOlder = async () => {
     const { snapshot, sequence } = w.server;
     w.server.snapshot = (page) => ({ ...snapshot.call(w.server, page), update: fetched.update });
@@ -181,6 +185,7 @@ const cases: Case[] = (["types into Beta", "deletes Alpha", "deletes Alpha, a me
     { browser, lost: "the reply", older: "never", killed } as const,
     { browser, lost: "the reply", older: "while closed", killed } as const,
     { browser, lost: "the reply", older: "while open", killed } as const,
+    { browser, lost: "the reply", older: "no, a newer one, with the rows in it", killed } as const,
     { browser, lost: "the write that stores the reply", older: "never", killed } as const,
   ]),
 );
