@@ -1979,9 +1979,9 @@ The next slice mounts the session in a screen. What the screen has to handle:
   row waits, on an editable page, before old edits are matched with the server and after the trash gave the page back;
   through a relaunch and offline; once, however often the sender tries; not when the server takes the edits, when the
   read fails for another reason, when only the read for a move is refused or when only text the server lost waits; and
-  what signing out, the recovery list, Copy and Discard do with these edits. Two expected failures (`FAULT:`): the
-  typing lost once a page that has lost its text has become smaller, with the page open and closed ([Not yet
-  supported](#not-yet-supported)).
+  what signing out, the recovery list, Copy and Discard do with these edits. One expected failure (`FAULT:`): the
+  typing lost once a page that has lost its text has become smaller while it was closed ([Not yet
+  supported](#not-yet-supported)). With the page open it becomes recovery text.
 - **`first-read.test.ts`**: typing a strict server refuses on a page where a stored row waits, before or after the
   page's first read: typed before the loss or after it; that read failing, slow or working; the waiting row half of a
   move or typing; the moved text back or not; and with a further change that has no place. It is recovery text once, and
@@ -4607,13 +4607,14 @@ Four rules hold for all steps:
 - What a page over 4 MiB still does not say. Without unsent edits, one that has to be read first says that a part of it
   has not arrived (`incomplete`), and not that the page has to be smaller for that. After the page has become smaller and
   its edits have left, an open one says so too until it is opened again.
-- **Typing a strict server refuses is lost when its page has lost its text: to fix before the Document editor is switched
-  on** (`main` does the same). The trash deletes the page's text from the iPad and keeps the unsent rows. While the
-  server does not answer the page whole, the rows wait, with the page closed or open. Once it does, nothing on the iPad
-  names the paragraph the typing was in, as on a page downloaded again, so the round sends the row plain. The banner says
-  until then that the iPad tries to send the edits again, and goes without a word about the typing that is lost: Copy is
-  the only way to keep it. Pinned in `large-page.test.ts`, "typing a strict server refuses, on an open page that takes no
-  read", with the page open and closed.
+- **Typing a strict server refuses is lost when its page has lost its text and is closed: to fix before the Document
+  editor is switched on** (`main` does the same). The trash deletes the page's text from the iPad and keeps the unsent
+  rows. While the server does not answer the page whole, the rows wait, with the page closed or open. Once it does, an
+  open page keeps the typing as recovery text. With the page closed it is lost: nothing on the iPad names the paragraph
+  the typing was in, as on a page downloaded again, so the round sends the row plain. The banner, which only an open page
+  shows, says that the iPad tries to send the edits again and does not mention this loss; Copy, while the page is open,
+  keeps the typing. Pinned in `large-page.test.ts`, "FAULT: is recovery text after that page has become smaller while it
+  was closed, not lost".
 
   For whoever changes the sender next: `AccountSender` makes the rows of an open page wait only while the server does not
   answer that page whole (`if (waits)` in `asking`). Were they to wait in every round for which the open editor asks for
