@@ -407,9 +407,9 @@ describe.each([false, true])("typing a strict server refuses in a paragraph a br
   }
 
   // Yjs keeps nothing of what is typed into a paragraph it has collected, so the naming plan does not find the typing.
-  // With the page closed, the body write makes it recovery text as it stores the newer body (the README, "A body stored
-  // under unsent rows"); with the page open, the session applies the body, and the typing is still lost.
-  (closed ? it : it.fails)(`${closed ? "" : "FAULT: "}is recovery text when the page was downloaded again before the send`, async () => {
+  // The write that stores the newer body makes it recovery text (the README, "A body stored under unsent rows" and "A
+  // body stored under an open page").
+  it("is recovery text when the page was downloaded again before the send", async () => {
     expect(await (await refused(true)).recovered()).toBe(" mine");
   });
 

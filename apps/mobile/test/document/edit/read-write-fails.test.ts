@@ -6,6 +6,7 @@ import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { page } from "../../downloads/fixtures";
+import { breakBodyWrite } from "./body-fault";
 import { author, paragraphs, world, type Launch, type World } from "./session-fixture";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.set(randomBytes(bytes.length)), bytes) }));
@@ -173,7 +174,7 @@ async function typedAndJoined(strict: boolean) {
 }
 
 /** Fails the next `count` writes of the replica once the journal is handed a repair, and calls `then` in that turn. */
-function failRepair(d: Launch, count: number, then: () => void = () => undefined, only: (write: string) => boolean = () => true) {
+function failRepair(d: Launch, count: number, then: () => void = () => undefined) {
   const { journal } = d.drafts;
   const queue = journal.queue.bind(journal);
   const queueRead = journal.queueRead.bind(journal);
@@ -196,7 +197,7 @@ function failRepair(d: Launch, count: number, then: () => void = () => undefined
     return queueRead(...args);
   };
   replica.write = (...args: unknown[]) => {
-    if (!left || !only(String(args[0]))) return write(...args);
+    if (!left) return write(...args);
     left--;
     seen.failed++;
     return Promise.reject(new Error("disk I/O error"));
@@ -204,8 +205,17 @@ function failRepair(d: Launch, count: number, then: () => void = () => undefined
   return seen;
 }
 
-/** The journal's own writes: a body's repair is written beside other writes of the page (`dropCovered`, the reload). */
-const journals = (write: string) => write.includes("recoveryLocked");
+/** Fails the next build's own write, which reads the page. */
+function failReload(d: Launch) {
+  const replica = d.replica as unknown as { write: (...args: unknown[]) => Promise<unknown> };
+  const write = replica.write.bind(replica);
+  let failed = false;
+  replica.write = (...args: unknown[]) => {
+    if (failed || !String(args[0]).includes("readSession")) return write(...args);
+    failed = true;
+    return Promise.reject(new Error("disk I/O error"));
+  };
+}
 
 /** Sends and polls until all is quiet. */
 async function rounds(w: World, d: Launch, times = 4) {
@@ -333,12 +343,12 @@ for (const strict of [false, true]) {
       await kept(w, d, a, ["Alpha", "Beta line", "Gamma", "wone", "wtwo"]);
     });
 
-    it("a body stored under the open page calls for it, and its write fails once: it is written again", async () => {
+    it("a body stored under the open page calls for it, and their write fails once: it is written again", async () => {
       const { w, d, a } = await joined(strict);
-      const seen = failRepair(d, 1);
-      await d.download();
+      const seen = breakBodyWrite(d, { at: "commit" });
+      expect(await d.download()).toBe(true);
       await d.settle();
-      expect(seen).toEqual({ armed: true, failed: 1 });
+      expect(seen).toMatchObject({ broken: 1, applied: true });
       expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
       online(d, true);
       await rounds(w, d);
@@ -369,21 +379,42 @@ for (const strict of [false, true]) {
     });
 
     for (const reload of [false, true])
-      it(`a body stored under the open page calls for it, and its write fails twice${reload ? ", as does the reload's" : ""}: the join waits for Retry, and the browser's words are kept`, async () => {
+      it(`a body stored under the open page calls for it, and their write fails twice${reload ? ", as does the reload's" : ""}: the page is as before the body, the join waits for a read, and the browser's words are kept`, async () => {
         const { w, d, a } = await joined(strict);
-        const seen = failRepair(d, reload ? 3 : 2, undefined, reload ? (write) => journals(write) || write.includes("readSession") : journals);
-        await d.download();
+        const seen = breakBodyWrite(d, { at: "commit", times: 2 });
+        if (reload) failReload(d);
+        expect(await d.download()).toBe(false);
         await d.settle();
-        expect(seen).toEqual({ armed: true, failed: reload ? 3 : 2 });
-        online(d, true);
-        await rounds(w, d);
-        if (!reload) expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "failed" });
+        expect(seen).toMatchObject({ broken: 2, applied: true });
+        expect(d.sessions.session("p")?.state).toEqual(reload ? { status: "ended" } : { status: "open", readOnly: null });
+        if (reload) d.sessions.session("p")!.retry();
+        await d.settle();
+        expect(a.text()).toEqual(["Alpha lineBeta line", "Gamma line"]);
+        w.fault.senderSnapshot = () => new ConnectionError("offline");
+        d.sendContext.online = () => true;
+        await d.send();
         expect(onServer(w)).toBe("Alpha line|Beta line wone|Gamma line");
-        d.sessions.session("p")!.retry();
-        await d.settle();
+        w.fault.senderSnapshot = undefined;
+        online(d, true);
         await rounds(w, d);
         await kept(w, d, a, ["Alpha", "Beta line", "Gamma", "wone"]);
       });
+
+    it("a body stored under the open page calls for it, and their write fails twice with typing behind it: the page is failed, and the join waits for Retry", async () => {
+      const { w, d, a } = await joined(strict);
+      const seen = breakBodyWrite(d, { at: "commit", times: 2, applied: () => expect(a.type(" two", 1).status).toBe("applied") });
+      expect(await d.download()).toBe(false);
+      await d.settle();
+      expect(seen).toMatchObject({ broken: 2, applied: true });
+      online(d, true);
+      await rounds(w, d);
+      expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "failed" });
+      expect(onServer(w)).toBe("Alpha line|Beta line wone|Gamma line");
+      d.sessions.session("p")!.retry();
+      await d.settle();
+      await rounds(w, d);
+      await kept(w, d, a, ["Alpha", "Beta line", "Gamma", "wone"]);
+    });
 
     it("a body stored under the open page calls for it, and it is stored: a failed write of typing after it holds nothing back", async () => {
       const { w, d, a } = await joined(strict);
@@ -401,14 +432,12 @@ for (const strict of [false, true]) {
       expect(await d.rows()).toEqual([]);
     });
 
-    it("lost for a body, with typing alone unsent: after Retry a read ends the wait, though a strict send needs none and the server has nothing new", async () => {
+    it("lost for a body, with typing alone unsent: a read ends the wait, though a strict send needs none and the server has nothing new", async () => {
       const { w, d } = await typedAndJoined(strict);
-      const seen = failRepair(d, 2, undefined, journals);
-      await d.download();
+      const seen = breakBodyWrite(d, { at: "commit", times: 2 });
+      expect(await d.download()).toBe(false);
       await d.settle();
-      expect(seen).toEqual({ armed: true, failed: 2 });
-      d.sessions.session("p")!.retry();
-      await d.settle();
+      expect(seen).toMatchObject({ broken: 2, applied: true });
       d.sendContext.online = () => true;
       for (let i = 0; i < 3; i++) {
         d.drafts.sender.resume();
@@ -536,10 +565,10 @@ describe("the sender while a repair is not stored", { timeout: 30_000 }, () => {
     expect(panes[2]!.type(" own", 2).status).toBe("applied");
     await d.settle();
     for (const id of ["p", "q"]) {
-      const seen = failRepair(d, 2, undefined, journals);
-      await d.download(id);
+      const seen = breakBodyWrite(d, { at: "commit", times: 2, applied: () => void panes[id === "p" ? 0 : 1]!.type(" two", 1) });
+      expect(await d.download(id)).toBe(false);
       await d.settle();
-      expect(seen).toEqual({ armed: true, failed: 2 });
+      expect(seen).toMatchObject({ broken: 2, applied: true });
       expect(d.sessions.session(id)?.state).toEqual({ status: "open", readOnly: "failed" });
     }
     d.sendContext.online = () => true;

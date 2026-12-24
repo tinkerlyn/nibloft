@@ -1849,7 +1849,7 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
     });
 
     /** Runs `after` once the session's write that reads the page has run, before the session goes on with what it read. */
-    function afterTheRead(d: Launch, after: () => Promise<void>) {
+    function afterTheRead(d: Launch, after: () => Promise<unknown>) {
       const replica = d.replica as unknown as { write: (...args: unknown[]) => Promise<unknown> };
       const write = replica.write.bind(replica);
       let armed = true;
@@ -1868,8 +1868,12 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
 
     /** Opens the page with the newer body stored `when`, then sends and reads until nothing is left to send. */
     async function storedAround(w: World, d: Launch, senderOnline: () => boolean, when: "between" | "after") {
-      if (when === "between") afterTheRead(d, () => d.download());
+      // Between, the queue asks the session, which answers once it has built.
+      let body: Promise<unknown> | undefined;
+      if (when === "between") afterTheRead(d, async () => void (body = d.download()));
       const b = d.open();
+      await d.settle();
+      await body;
       await d.settle();
       if (when === "after") {
         await d.download();
@@ -1896,13 +1900,13 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
         });
       }
 
-    // The newer body replaces the read that brought the deletion (`dropCovered`), so the typing reads as typed after
-    // it and the strict round lets delete win; a read alone recovers it. As on `main`; must be fixed before the switch.
+    // Recovery text in the write that stores the body. Otherwise the newer body would replace the read that brought the
+    // deletion (`dropCovered`), so that the typing reads as typed after it and the strict round lets delete win.
     for (const [when, stored] of [
       ["between", "between the session's read and its build"],
       ["after", "once the session is open"],
     ] as const)
-      it.fails(`FAULT: typing in a paragraph the browser deletes, the newer body stored ${stored}: the typing is recovered (strict)`, async () => {
+      it(`typing in a paragraph the browser deletes, the newer body stored ${stored}: the typing is recovered (strict)`, async () => {
         const { w, d, senderOnline } = await closedJoin({ strict: true, act: (web) => web.remove(1) });
         const b = await storedAround(w, d, senderOnline, when);
         expect(b.text()).toEqual(["Alpha line"]);
@@ -1978,7 +1982,7 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       // From the round's full read on, the first snapshot of the replica that reads the plan with its rows: the body
       // write is queued as that read ends, ahead of the round's write.
       let armed = false;
-      let body: Promise<void> | undefined;
+      let body: Promise<unknown> | undefined;
       const replica = d.replica as unknown as { readSnapshot: (...args: unknown[]) => Promise<unknown> };
       const read = replica.readSnapshot.bind(replica);
       replica.readSnapshot = async (...args: unknown[]) => {
@@ -2244,43 +2248,39 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       expect((await d.edits()).map(({ typed }) => typed)).toEqual(["tea\n"]);
     });
 
-    // What is still lost with a row set aside is lost without one: a body an open session applies takes the typing's
-    // paragraph away (the README, "What remains", "A deletion that reaches an editing session in a body").
+    // Recovery text in the write that stores the body, with a row set aside as without one.
     for (const strict of [false, true])
       for (const { what, act } of gone.slice(1))
         for (const aside of [true, false])
-          it.fails(
-            `FAULT: ${aside ? "with" : "without"} a row set aside, typing in a paragraph and the browser ${what}, the page open throughout: on the page or recovery text once${strict ? " (strict)" : ""}`,
-            async () => {
-              const w = await world(cleanup, undefined, { strict });
-              seed(w, [p("Alpha line"), p("Beta line")]);
-              const d = await w.launch();
-              await d.download();
-              if (aside) await waitingRow(d);
-              const a = d.open();
-              await d.settle();
+          it(`${aside ? "with" : "without"} a row set aside, typing in a paragraph and the browser ${what}, the page open throughout: on the page or recovery text once${strict ? " (strict)" : ""}`, async () => {
+            const w = await world(cleanup, undefined, { strict });
+            seed(w, [p("Alpha line"), p("Beta line")]);
+            const d = await w.launch();
+            await d.download();
+            if (aside) await waitingRow(d);
+            const a = d.open();
+            await d.settle();
+            await w.time.advance(PROBE_INTERVAL);
+            await d.settle();
+            const senderOnline = d.sendContext.online;
+            d.sendContext.online = () => false;
+            d.setOnline(() => false);
+            expect(a.type(" ipadtyped").status).toBe("applied");
+            await d.settle();
+            act(browser(w));
+            await d.download();
+            await d.settle();
+            d.setOnline(() => true);
+            d.sendContext.online = senderOnline;
+            for (let i = 0; i < 3; i++) {
+              await d.send();
               await w.time.advance(PROBE_INTERVAL);
               await d.settle();
-              const senderOnline = d.sendContext.online;
-              d.sendContext.online = () => false;
-              d.setOnline(() => false);
-              expect(a.type(" ipadtyped").status).toBe("applied");
-              await d.settle();
-              act(browser(w));
-              await d.download();
-              await d.settle();
-              d.setOnline(() => true);
-              d.sendContext.online = senderOnline;
-              for (let i = 0; i < 3; i++) {
-                await d.send();
-                await w.time.advance(PROBE_INTERVAL);
-                await d.settle();
-              }
-              // Everything but the last holds: nothing waits, and the page is what the server has.
-              if ((await d.rows()).length || a.text().join("\n") !== text(w).join("\n")) return;
-              expect(occurrences(text(w).join("\n"), " ipadtyped") + occurrences((await d.recovered()) ?? "", " ipadtyped")).toBe(1);
-            },
-          );
+            }
+            expect(await d.rows()).toEqual([]);
+            expect(a.text().join("\n")).toBe(text(w).join("\n"));
+            expect(occurrences(text(w).join("\n"), " ipadtyped") + occurrences((await d.recovered()) ?? "", " ipadtyped")).toBe(1);
+          });
 
     it("a build that a stored row breaks: the body write neither repairs nor recovers", async () => {
       const { d } = await closedJoin();

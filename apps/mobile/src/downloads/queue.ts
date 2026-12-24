@@ -104,7 +104,27 @@ const maxBackoff = 5 * 60_000;
 const selectionTables = new Set([...dispatchTables, "download_settings", "ink_access"]);
 const auditInterval = 7 * 24 * 60 * 60_000;
 type Network = "online" | "offline";
-type MetadataWrite = { signal: AbortSignal; key: string; job: Exclude<FetchJob, { kind: "asset" }>; write: (tx: WriteTransaction) => Task<void> };
+/** A Document's downloaded body. */
+export type FetchedBody = { bytes: Uint8Array; version: string };
+type MetadataWrite = {
+  signal: AbortSignal;
+  key: string;
+  job: Exclude<FetchJob, { kind: "asset" }>;
+  /** `applied`: the write is an editing session's, which stores what follows from `body` itself (`EditingHold.store`). */
+  write: (tx: WriteTransaction, applied?: boolean) => Task<void>;
+  body?: FetchedBody;
+};
+/** An editing session that holds a page (`holdForEditing`). */
+export type EditingHold = {
+  /** Whether a newer body is stored through `store`: the session has read the page, and stores what it calls for. */
+  applies: () => boolean;
+  /**
+   * Stores a newer body in one write with everything that follows from it: `write` is the queue's part, and returns
+   * whether it stored the body. Resolves with that, or with undefined when the session did not apply the body: the queue
+   * asks again. Rejects as the queue's own write would.
+   */
+  store: (body: FetchedBody, write: (tx: WriteTransaction) => Task<boolean>) => Promise<boolean | undefined>;
+};
 function propertyTarget(job: FetchJob, data: DownloadData, live: DownloadData, plan: ReturnType<typeof planDownloads>) {
   if (job.kind !== "properties") return true;
   const {
@@ -206,11 +226,8 @@ export class DownloadQueue {
   private refreshDue = new Map<string, number>();
   /** Pages an editing session holds, with the number of holds: their routine refresh is the session's. */
   private editing = new Map<string, number>();
-  /**
-   * Per held page, whether each hold's session applies newer bodies itself (`holdForEditing`): a body stored while none
-   * does is stored with the rebuild (`followBody`).
-   */
-  private applying = new Map<string, Set<() => boolean>>();
+  /** Per held page, its sessions (`holdForEditing`): a newer body is stored through one that applies it itself. */
+  private holds = new Map<string, Set<EditingHold>>();
   /** The layered reads of pages with editor rows (`readShownDocument`), dropped as their rows, body or access change. */
   private readonly shown = new ShownCache();
   private invalid = true;
@@ -808,49 +825,87 @@ export class DownloadQueue {
       const guard = this.guard({ pageId: "", generation: data.generation, signal });
       const { evicted, revoked, liveSelection, held, budget } = this;
       const getRevocationCount = () => this.revocationCount;
-      const accepted = await this.replica.write(function* (tx) {
-        const plan = yield* liveSelection(tx, data.generation, guard, staged);
-        const { selected, pinned, roots, live } = plan;
-        const accepted: string[] = [];
-        const [settings] = yield* tx.all<{ grant_epoch: number }>("SELECT grant_epoch FROM download_settings");
-        // A feature stage can span grants. It needs the exact epoch. For
-        // page-local metadata allow only known revocations on other pages.
-        if (settings?.grant_epoch !== data.grantEpoch + (staged ? 0 : getRevocationCount())) return accepted;
-        for (const { key, job, write, signal: pageSignal } of batch) {
-          if (pageSignal.aborted) continue;
-          if (revoked.has(job.page.id) || ((job.kind === "manifest" || job.kind === "properties") && revoked.size)) continue;
-          if (!propertyTarget(job, data, live, plan)) continue;
-          if (needsPin(job) && !pinned.has(job.page.id)) continue;
-          if (job.page.kind === "database" && (!roots.has(job.page.id) || revoked.size)) continue;
-          if (evicted.has(job.page.id) || !selected.has(job.page.id) || !sameTarget(data, live, job.page.id)) continue;
-          // A foreground read may have grown another source after reservation.
-          // Under the writer lock count its live bytes and all pending growth.
-          if (staged && (held.get(key)?.delta ?? 0) > 0) {
-            let used = downloadView(live, plan, { catalogSpaces: live.catalogSpaces, settings: live.settings, budget: budget! }, []).account.used;
-            for (const reservation of held.values()) used += Math.max(0, reservation.delta);
-            if (used > budget!) throw new DownloadFailure("budget", false, held.get(key)!.remaining);
+      const session = ({ body, job }: MetadataWrite) => (body ? this.session(job.page.id) : undefined);
+      /** `applied`: the bodies a session has to apply, left out of the queue's own write. None: the write is the session's. */
+      const transaction = (entries: readonly MetadataWrite[], applied?: MetadataWrite[]) =>
+        function* (tx: WriteTransaction): Task<string[]> {
+          const plan = yield* liveSelection(tx, data.generation, guard, staged);
+          const { selected, pinned, roots, live } = plan;
+          const accepted: string[] = [];
+          const [settings] = yield* tx.all<{ grant_epoch: number }>("SELECT grant_epoch FROM download_settings");
+          // A feature stage can span grants. It needs the exact epoch. For
+          // page-local metadata allow only known revocations on other pages.
+          if (settings?.grant_epoch !== data.grantEpoch + (staged ? 0 : getRevocationCount())) return accepted;
+          for (const entry of entries) {
+            const { key, job, write, signal: pageSignal } = entry;
+            if (pageSignal.aborted) continue;
+            if (revoked.has(job.page.id) || ((job.kind === "manifest" || job.kind === "properties") && revoked.size)) continue;
+            if (!propertyTarget(job, data, live, plan)) continue;
+            if (needsPin(job) && !pinned.has(job.page.id)) continue;
+            if (job.page.kind === "database" && (!roots.has(job.page.id) || revoked.size)) continue;
+            if (evicted.has(job.page.id) || !selected.has(job.page.id) || !sameTarget(data, live, job.page.id)) continue;
+            // A foreground read may have grown another source after reservation.
+            // Under the writer lock count its live bytes and all pending growth.
+            if (staged && (held.get(key)?.delta ?? 0) > 0) {
+              let used = downloadView(live, plan, { catalogSpaces: live.catalogSpaces, settings: live.settings, budget: budget! }, []).account.used;
+              for (const reservation of held.values()) used += Math.max(0, reservation.delta);
+              if (used > budget!) throw new DownloadFailure("budget", false, held.get(key)!.remaining);
+            }
+            // A session has read the page since: what this body calls for is made on the body it replaces.
+            if (applied && session(entry)) {
+              applied.push(entry);
+              continue;
+            }
+            const state = data.stored.get(job.page.id);
+            try {
+              // Validate the frame before replacing the old row.
+              yield* fence(tx, data.generation, job.page.id);
+            } catch (error) {
+              if (!(error instanceof DownloadFenced)) throw error;
+              continue;
+            }
+            // Once a mutation starts, even a fence from a feature must roll back.
+            if (state && (state.generation !== data.generation || state.kind !== bodyKind(job.page))) yield* removePage(tx, job.page.id);
+            yield* ensurePage(tx, job.page, data.generation);
+            yield* write(tx, !applied);
+            accepted.push(key);
           }
-          const state = data.stored.get(job.page.id);
-          try {
-            // Validate the frame before replacing the old row.
-            yield* fence(tx, data.generation, job.page.id);
-          } catch (error) {
-            if (!(error instanceof DownloadFenced)) throw error;
-            continue;
-          }
-          // Once a mutation starts, even a fence from a feature must roll back.
-          if (state && (state.generation !== data.generation || state.kind !== bodyKind(job.page))) yield* removePage(tx, job.page.id);
-          yield* ensurePage(tx, job.page, data.generation);
-          yield* write(tx);
-          accepted.push(key);
+          guard();
+          return accepted;
+        };
+      let accepted: string[] = [];
+      const consume = () => {
+        for (const key of accepted) this.consumed += this.held.get(key)?.delta ?? 0;
+      };
+      let rest: readonly MetadataWrite[] = batch;
+      while (rest.length) {
+        const applied = rest.filter(session);
+        const own = applied.length ? rest.filter((entry) => !applied.includes(entry)) : rest;
+        if (own.length) {
+          accepted = await this.replica.write(transaction(own, applied));
+          consume();
         }
-        guard();
-        return accepted;
-      });
-      for (const key of accepted) this.consumed += this.held.get(key)?.delta ?? 0;
+        const again: MetadataWrite[] = [];
+        for (const entry of applied) {
+          accepted = [];
+          const stored = await session(entry)?.store(entry.body!, function* (tx) {
+            accepted = yield* transaction([entry])(tx);
+            return accepted.length > 0;
+          });
+          if (stored) consume();
+          else if (stored === undefined) again.push(entry);
+        }
+        rest = again;
+      }
     } finally {
       for (const { key } of batch) this.held.delete(key);
     }
+  }
+
+  /** The editing session a newer body of the page is stored through, if any (`EditingHold.applies`). */
+  private session(pageId: string) {
+    for (const hold of this.holds.get(pageId) ?? []) if (hold.applies()) return hold;
+    return undefined;
   }
 
   private async collect() {
@@ -1027,9 +1082,9 @@ export class DownloadQueue {
         await this.asset(key, input, job.asset, progress, guard, data);
         this.consumed += this.held.get(key)?.delta ?? 0;
       } else if (job.kind === "body") {
-        const { write, staged, size, replacement } = await this.body(job.kindOfBody, state, input, guard);
+        const { write, staged, size, replacement, body } = await this.body(job.kindOfBody, state, input, guard);
         replacedPdf = replacement;
-        const entry = { key, job, write, signal };
+        const entry = { key, job, write, signal, body };
         // Fetch concurrently, but keep the capacity slot through isolated
         // feature COMMIT or rollback. The next worker sees its actual cost.
         await this.capacity.add(async () => {
@@ -1039,7 +1094,8 @@ export class DownloadQueue {
             if (error instanceof DownloadFailure) throw new DownloadFailure(error.reason, error.permanent, size);
             throw error;
           }
-          if (staged || isolated) await this.saveMetadata([entry], data, signal, staged);
+          // So does a body an editing session applies: a failure to store it is this page's alone.
+          if (staged || isolated || (body && this.holds.has(pageId))) await this.saveMetadata([entry], data, signal, staged);
           else batch!.push(entry);
         });
       } else if (job.kind === "properties") {
@@ -1278,16 +1334,15 @@ export class DownloadQueue {
       ((state.version?.startsWith("pdf:") && state.requiredAssets[0] !== result.requiredAssets[0]) ||
         !matchesPdf({ kind, version: result.version, requiredAssets: result.requiredAssets }, state.assets));
     const entries = kind === "document" ? indexableDocument(result.bytes) : undefined;
-    const { applying } = this;
     const { newId } = this.services;
-    function* write(tx: WriteTransaction) {
+    function* write(tx: WriteTransaction, applied = false) {
       guard();
       if (stage) yield* stage.publish(tx);
       if (replacement)
         yield* tx.run({ table: "download_assets", key: input.pageId }, "UPDATE download_assets SET grant_pending = 1 WHERE page_id = ?", [input.pageId]);
-      // Unsent editor rows under the body: the rebuild an editing session would make. A session that has read the page
-      // applies the body and repairs itself (`refreshBody`); one still opening reads what this write stores.
-      if (kind === "document" && newId && ![...(applying.get(input.pageId) ?? [])].some((applies) => applies()))
+      // Unsent editor rows under the body: the rebuild an editing session would make. A session that applies the body
+      // makes it itself, in this same write (`EditingHold.store`); one still opening reads what this write stores.
+      if (kind === "document" && newId && !applied)
         yield* followBody(tx, input.pageId, result.bytes, newId, new Set(left.map((row) => row.operation_id)));
       yield* tx.run(
         { table: "download_pages", key: input.pageId },
@@ -1299,7 +1354,7 @@ export class DownloadQueue {
       );
       if (entries) yield* indexDocumentEntries(tx, input.pageId, entries);
     }
-    return { write, staged: !!stage, size, replacement };
+    return { write, staged: !!stage, size, replacement, body: kind === "document" ? { bytes: result.bytes, version: result.version } : undefined };
   }
 
   private async manifest(input: BodyRequest, state: DownloadPage | undefined, guard: () => void) {
@@ -1671,21 +1726,21 @@ export class DownloadQueue {
    * While any hold lasts, the queue checks the page for nothing newer, whatever made it due (the routine refresh, the
    * session's journal writes, a reconnect): the session probes the page itself. Releasing the last hold asks for a
    * refresh at once, so that the body catches up with what the session merged; a page that no pin or reader keeps
-   * selected then is refreshed when a reader next opens it. `applies`: whether the session has read the page and applies
-   * a newer body itself, checked in the write that stores one; until then, or without it, as the session says.
+   * selected then is refreshed when a reader next opens it. `hold`: the session, which a newer body is stored through
+   * while it applies one itself, asked in the write that stores it; without it, the queue stores the body with what it
+   * calls for (`followBody`), as for a page no session has open.
    */
-  holdForEditing(pageId: string, applies: () => boolean = () => true) {
+  holdForEditing(pageId: string, hold?: EditingHold) {
     this.editing.set(pageId, (this.editing.get(pageId) ?? 0) + 1);
-    const appliers = this.applying.get(pageId) ?? new Set<() => boolean>();
-    appliers.add(applies);
-    this.applying.set(pageId, appliers);
+    const holds = this.holds.get(pageId) ?? new Set<EditingHold>();
+    if (hold) this.holds.set(pageId, holds.add(hold));
     const pane = this.readers.open(pageId, () => {}, true);
     let held = true;
     return () => {
       if (!held) return;
       held = false;
-      appliers.delete(applies);
-      if (!appliers.size && this.applying.get(pageId) === appliers) this.applying.delete(pageId);
+      if (hold) holds.delete(hold);
+      if (!holds.size && this.holds.get(pageId) === holds) this.holds.delete(pageId);
       const remaining = this.editing.get(pageId)! - 1;
       if (remaining) this.editing.set(pageId, remaining);
       else {
