@@ -220,9 +220,10 @@ function StyleButtons({ current, onPick, labels }: { current: LinkStyle; onPick:
 }
 
 /** The link the cursor is in (or the chip that is selected), while the page has the focus. */
-function caretTarget(editor: Editor): LinkTarget | null {
+export function caretTarget(editor: Editor): LinkTarget | null {
   const { selection } = editor.state;
-  if (!editor.view.hasFocus()) return null;
+  // A new editor renders before it is on the page (a reader who becomes an editor): it has no view to ask then.
+  if (editor.isDestroyed || !editor.view.hasFocus()) return null;
   if (selection instanceof NodeSelection) return selection.node.type.name === "linkChip" ? { kind: "chip", pos: selection.from } : null;
   if (!selection.empty) return null;
   const range = getMarkRange(selection.$from, editor.schema.marks.link!);
