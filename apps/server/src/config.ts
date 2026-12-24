@@ -4,6 +4,7 @@ import { mobileRedirectsFromEnv } from "./mobile/sessions/client.js";
 import path from "node:path";
 import { s3SettingsFromEnv, type S3Settings } from "./s3.js";
 import { aiProviderFromEnv, type AiProviderConfig } from "./ai/config.js";
+import { backupDestinationsFromEnv, type BackupDestinationsConfig } from "./machine/backup-destination-config.js";
 
 export interface Config {
   port: number;
@@ -63,6 +64,8 @@ export interface Config {
   mobilePushRelayOrigin?: string;
   feedback?: FeedbackConfig;
   aiProvider?: AiProviderConfig;
+  /** Where account and team backups may go (BACKUP_DESTINATIONS_FILE). Off by default. */
+  backupDestinations?: BackupDestinationsConfig;
 }
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */
@@ -125,6 +128,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ssoStrictLinking: ssoStrictLinking === "true",
     feedback: feedbackFromEnv(env),
     aiProvider: aiProviderFromEnv(env),
+    backupDestinations: backupDestinationsFromEnv(env),
     webDir: env.WEB_DIR ? path.resolve(env.WEB_DIR) : null,
     isProduction,
     maxUploadMb: Number(env.MAX_UPLOAD_MB ?? 50),

@@ -85,9 +85,12 @@ for environment configuration and secrets.
 
 #### Opt-in machine backup jobs
 
-An operator integration can pass
-`machineBackups: backupDestinationBindings(bindings)` to `buildApp`. A standard server startup supplies no
-destinations. The [binding](../apps/server/src/machine/backup-destination-binding.ts) uses verified instance
+Account and team backups can go to destinations [listed in a file](#backup-destinations-for-accounts-and-teams). That
+is all a self-hosted server needs. The rest of this section is about what those destinations must guarantee, and about
+integrations that build the server themselves: they can pass `machineBackups: backupDestinationBindings(bindings)` to
+`buildApp`, also for full backups. Without either, the server has no destinations.
+
+The [binding](../apps/server/src/machine/backup-destination-binding.ts) uses verified instance
 capture and the instance restore adapter for full backups, and the
 [scoped capture adapter](SCOPED-BACKUPS.md#worker-integration) for account and team backups. Each binding has a
 `kind`, an exact account or team `id` where applicable, a `name`, a `generation`
@@ -170,6 +173,91 @@ Before enabling an integration for users, verify key administration and backup s
 direct desktop. Verify device sign-in, generation reset and reconciliation of pending edits on iPad and any
 future native phone clients separately. Run a periodic restore drill against each configured destination.
 
+### Backup destinations for accounts and teams
+
+[Scoped backups](SCOPED-BACKUPS.md) of one account or one team can be sent to S3-compatible storage, and those of a team
+to WebDAV as well. This is off until `BACKUP_DESTINATIONS_FILE` names a JSON file that lists the destinations. The file
+holds credentials: keep it out of the data folder and out of version control, readable by the server's user only.
+
+```json
+{
+  "scratchDir": "/backup-scratch",
+  "destinations": [
+    {
+      "name": "nightly",
+      "generation": "5f0c2f5e-7c1c-4f0a-9a55-0d3f0b6f1a11",
+      "scope": { "kind": "account", "id": "<account ID>" },
+      "s3": {
+        "endpoint": "https://s3.example.com",
+        "region": "eu-central-1",
+        "bucket": "nibloft-backups",
+        "prefix": "accounts/first/",
+        "accessKeyId": "<access key ID>",
+        "secretAccessKey": "<secret access key>",
+        "verifiedCreateOnly": true
+      }
+    },
+    {
+      "name": "nas",
+      "generation": "0b7b0c39-2a42-4b3e-8f0e-6f4f4b0a9d52",
+      "scope": { "kind": "team", "id": "<team ID>" },
+      "webdav": {
+        "endpoint": "https://nas.example.com/nibloft/team/",
+        "address": "192.168.1.20",
+        "certificateSha256": "<64 lowercase hexadecimal digits>",
+        "username": "<user name>",
+        "password": "<password>",
+        "verifiedProvider": true
+      }
+    }
+  ]
+}
+```
+
+| Setting | Description |
+|---|---|
+| `scratchDir` | Absolute path of a working folder outside `DATA_DIR`, for all destinations. It must belong to the user running Nibloft with mode `700`, and is created that way when missing. Leave room for a few times the largest backup. |
+| `name` | 1–64 letters, digits, `_` or `-`. Different for each destination of the same account or team. |
+| `generation` | A UUID of your own (`uuidgen`, in lowercase). Make a new one whenever the storage, its credentials or its certificate change: copies made under the old one stay where they are. |
+| `scope` | `{ "kind": "account" or "team", "id": "…" }`, one account or team for each destination: the same ID as the machine key that will use it. |
+| `s3` | `endpoint` (HTTPS, no path), `region`, `bucket`, `prefix` (ends in `/`), `accessKeyId` and `secretAccessKey`. `pathStyle` is `true` by default; set it to `false` for AWS. `verifiedCreateOnly` must be `true`. |
+| `webdav` | For a team only: `endpoint`, `address`, `certificateSha256`, `username` and `password`, as described [above](#opt-in-machine-backup-jobs). `verifiedProvider` must be `true`. |
+| `maxArtifactBytes` | Optional, in `s3` or `webdav`: the largest backup accepted, in bytes (default and maximum 5,000,000,000). |
+
+`verifiedCreateOnly` and `verifiedProvider` say that you checked the storage's guarantees listed
+[above](#opt-in-machine-backup-jobs): Nibloft can't find them out by itself. Every destination needs its own credentials
+and its own prefix or collection, separate from the other destinations and from the attached files' bucket.
+
+With Docker Compose, in a `docker-compose.override.yml` next to `docker-compose.yml`:
+
+```yaml
+services:
+  nibloft:
+    environment:
+      BACKUP_DESTINATIONS_FILE: /run/nibloft/backup-destinations.json
+    volumes:
+      - ./backup-destinations.json:/run/nibloft/backup-destinations.json:ro
+      - /srv/nibloft-scratch:/backup-scratch
+```
+
+```bash
+sudo install -d -m 700 -o 1000 -g 1000 /srv/nibloft-scratch
+sudo chown 1000 backup-destinations.json && sudo chmod 400 backup-destinations.json
+```
+
+If the storage's certificate comes from an authority of your own, mount that authority's certificate too and name it in
+`NODE_EXTRA_CA_CERTS`.
+
+The file is read and checked at startup only. A mistake stops the server with a message naming the setting, never its
+value. The storage itself isn't contacted then, so try each destination once: make a machine key for that exact account
+or team with the actions `backup:run` and `backup:read`, ask for a `capture`, then for a `verify_restore` of it (see
+[Machine backups](API.md#machine-backups)). Any such key may use all the destinations of its account or team: revoke the
+key or remove the destination to end that. Nibloft makes these backups when asked and has no schedule for them: run the
+request from cron or a similar tool. It never deletes a copy either.
+
+`verify_restore` reads the copy back and imports it into a disposable server, with the `MAX_UPLOAD_MB` and
+`IMPORT_MAX_MB` of this one. It fails for a file larger than today's limits, as importing that copy here would.
+
 ### Enabling page types
 
 In **Administration › Page types**, turn on **File**, **Notebook** or **Whiteboard** independently. All three are
@@ -223,6 +311,7 @@ approval as unused that was used after the backup was made. See [Approval of new
 | `CONTENT_SECURITY_POLICY` | no | Unsafe. Set to `off` only for temporary debugging. The server logs a warning at startup. |
 | `NIBLOFT_ROTATE_SYNC_INCARNATION` | no | Set to `1` for the first startup after restoring a raw database or filesystem snapshot. |
 | `API_RATE_LIMIT` | no | Requests a personal API token can make per minute (default `300`). See [API.md](API.md). |
+| `BACKUP_DESTINATIONS_FILE` | no | Path of a JSON file listing where backups of an account or a team may go. Off by default. See [Backup destinations for accounts and teams](#backup-destinations-for-accounts-and-teams). |
 | `FILES_S3_BUCKET` … | no | Keeps attached files in an S3-compatible bucket instead of `/data/uploads`. See [Attached files in S3-compatible storage](#attached-files-in-s3-compatible-storage). |
 
 Turning off `MOBILE_OAUTH_ALLOW_CUSTOM_SCHEME` keeps existing iPad sessions signed in and able to refresh. To sign out

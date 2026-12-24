@@ -47,9 +47,18 @@ also be active and have a private workspace. Team backup authority is independen
 exact scope and destination grant determine whether it can run a job. Its caller receives job status and has no
 page or archive read capability through the job routes. See [Machine backups](API.md#machine-backups).
 
+## Configuring destinations
+
+A self-hosted server takes its destinations from the file named in `BACKUP_DESTINATIONS_FILE`: S3-compatible storage for
+accounts and teams, WebDAV for teams, each with its own credentials. See
+[Backup destinations for accounts and teams](DEPLOYMENT.md#backup-destinations-for-accounts-and-teams) for the format.
+Every destination listed there can also run the [restore drill](SCOPED-RESTORE.md). Off by default.
+
 ## Worker integration
 
-For S3-compatible storage, pass
+The rest of this page is for integrations that build the server themselves, and for people working on this code.
+[`configuredBackupDestinations`](../apps/server/src/machine/configured-backup-destinations.ts) turns the file above into
+these same bindings. For S3-compatible storage, pass
 [`backupDestinationBindings(bindings)`](../apps/server/src/machine/backup-destination-binding.ts)
 as `buildApp`'s `machineBackups` factory. Bind each target to an exact account or team and supply its live grant
 check and private storage settings. The factory connects [`scopedBackupDataPlane`](../apps/server/src/scoped-backup.ts)

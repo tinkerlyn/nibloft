@@ -19,36 +19,25 @@ export type BackupDestinationS3Settings = Omit<S3Settings, "redirect"> & {
   maxArtifactBytes?: number;
 };
 
-function validateBackupDestinationS3(settings: BackupDestinationS3Settings): number {
-  try {
-    const endpoint = new URL(settings.endpoint);
-    const limit = settings.maxArtifactBytes ?? maxPutBytes;
-    if (
-      endpoint.protocol !== "https:" ||
-      endpoint.username ||
-      endpoint.password ||
-      endpoint.pathname !== "/" ||
-      endpoint.search ||
-      endpoint.hash ||
-      !/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(settings.bucket) ||
-      settings.bucket.split(".").some((part) => !/^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(part)) ||
-      settings.prefix.length > 512 ||
-      !/^(?:[A-Za-z0-9_-]+\/)+$/.test(settings.prefix) ||
-      !/^[A-Za-z0-9-]+$/.test(settings.region) ||
-      !/^[A-Za-z0-9_-]+$/.test(settings.accessKeyId) ||
-      !settings.secretAccessKey ||
-      typeof settings.pathStyle !== "boolean" ||
-      settings.verifiedCreateOnly !== true ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      limit > maxPutBytes
-    ) {
-      throw new Error();
-    }
-    return limit;
-  } catch {
-    throw new Error("Invalid S3 backup destination configuration");
-  }
+/** Says which setting is wrong, never what it holds. */
+export function validateBackupDestinationS3(settings: BackupDestinationS3Settings): number {
+  const limit = settings.maxArtifactBytes ?? maxPutBytes;
+  const endpoint = URL.parse(settings.endpoint);
+  const valid: Record<keyof BackupDestinationS3Settings, boolean> = {
+    endpoint: endpoint?.protocol === "https:" && !endpoint.username && !endpoint.password && endpoint.pathname === "/" && !endpoint.search && !endpoint.hash,
+    bucket:
+      /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(settings.bucket) && settings.bucket.split(".").every((part) => /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(part)),
+    prefix: settings.prefix.length <= 512 && /^(?:[A-Za-z0-9_-]+\/)+$/.test(settings.prefix),
+    region: /^[A-Za-z0-9-]+$/.test(settings.region),
+    accessKeyId: /^[A-Za-z0-9_-]+$/.test(settings.accessKeyId),
+    secretAccessKey: !!settings.secretAccessKey,
+    pathStyle: typeof settings.pathStyle === "boolean",
+    verifiedCreateOnly: settings.verifiedCreateOnly === true,
+    maxArtifactBytes: Number.isSafeInteger(limit) && limit >= 1 && limit <= maxPutBytes,
+  };
+  const wrong = Object.entries(valid).find(([, ok]) => !ok);
+  if (wrong) throw new Error(`Invalid S3 backup destination configuration: ${wrong[0]}`);
+  return limit;
 }
 
 async function makeScratch(scratchRoot: string, dataDir: string) {

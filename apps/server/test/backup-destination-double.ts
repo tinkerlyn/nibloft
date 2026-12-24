@@ -9,9 +9,9 @@ export function fakeBackupDestinationS3() {
   const events: { root: string; key: string; method: string }[] = [];
   const fault: { at?: (method: string, key: string) => Promise<"corrupt" | "lost" | "no_checksum" | "redirect" | void> } = {};
 
-  function target(prefix: string, generation: string, credential = prefix) {
+  function target(prefix: string, generation: string, credential = prefix, endpoint = "https://private-destinations.example.test") {
     const settings = {
-      endpoint: "https://private-destinations.example.test",
+      endpoint,
       bucket: "private-backups",
       region: "fixture-1",
       prefix: `${prefix}/`,

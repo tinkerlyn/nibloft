@@ -7,13 +7,14 @@ import { fileStore } from "./files.js";
 import { purgeOrphanViews } from "./databases.js";
 import { purgeAnnotationTombstones } from "./annotations.js";
 import { loadConfig } from "./config.js";
+import { configuredBackupDestinations } from "./machine/configured-backup-destinations.js";
 import { purgeCreationKeys } from "./page-creation.js";
 import { openDb } from "./db/index.js";
 import { runStorageRecount } from "./storage-quota.js";
 
 const config = loadConfig(process.env);
 const db = openDb(path.join(config.dataDir, "nibloft.db"));
-const app = await buildApp({ db, config, logger: true });
+const app = await buildApp({ db, config, logger: true, machineBackups: configuredBackupDestinations(config.backupDestinations) });
 
 // A bucket that can't be reached is said at once, rather than at the first upload.
 const files = fileStore(config.dataDir);

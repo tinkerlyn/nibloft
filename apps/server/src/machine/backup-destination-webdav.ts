@@ -33,44 +33,33 @@ function isPrivateIPv4(address: string) {
   return first === 10 || (first === 172 && second >= 16 && second <= 31) || (first === 192 && second === 168);
 }
 
-function configuration(settings: BackupDestinationWebDavSettings) {
-  try {
-    const url = new URL(settings.endpoint);
-    const limit = settings.maxArtifactBytes ?? maxBytes;
-    if (
-      url.href !== settings.endpoint ||
-      url.protocol !== "https:" ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(url.hostname) ||
-      isIP(url.hostname) ||
-      url.pathname.length > 512 ||
-      !/^\/(?:[A-Za-z0-9_-]+\/)+$/.test(url.pathname) ||
-      !isPrivateIPv4(settings.address) ||
-      typeof settings.certificateSha256 !== "string" ||
-      settings.certificateSha256.length !== 64 ||
-      /[^a-f0-9]/.test(settings.certificateSha256) ||
-      typeof settings.username !== "string" ||
-      !settings.username ||
-      settings.username.length > 256 ||
-      /[^\x21-\x39\x3b-\x7e]/.test(settings.username) ||
-      typeof settings.password !== "string" ||
-      !settings.password ||
-      settings.password.length > 1024 ||
-      /[^\x21-\x7e]/.test(settings.password) ||
-      settings.verifiedProvider !== true ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      limit > maxBytes
-    ) {
-      throw new Error();
-    }
-    return { url, limit };
-  } catch {
-    throw new Error("Invalid WebDAV backup destination configuration");
-  }
+/** Says which setting is wrong, never what it holds. */
+export function validateBackupDestinationWebDav(settings: BackupDestinationWebDavSettings) {
+  const limit = settings.maxArtifactBytes ?? maxBytes;
+  const url = URL.parse(settings.endpoint);
+  const text = (value: unknown, max: number, forbidden: RegExp) => typeof value === "string" && value !== "" && value.length <= max && !forbidden.test(value);
+  const valid: Record<keyof BackupDestinationWebDavSettings, boolean> = {
+    endpoint:
+      url?.href === settings.endpoint &&
+      url.protocol === "https:" &&
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(url.hostname) &&
+      !isIP(url.hostname) &&
+      url.pathname.length <= 512 &&
+      /^\/(?:[A-Za-z0-9_-]+\/)+$/.test(url.pathname),
+    address: isPrivateIPv4(settings.address),
+    certificateSha256: text(settings.certificateSha256, 64, /[^a-f0-9]/) && settings.certificateSha256.length === 64,
+    username: text(settings.username, 256, /[^\x21-\x39\x3b-\x7e]/),
+    password: text(settings.password, 1024, /[^\x21-\x7e]/),
+    verifiedProvider: settings.verifiedProvider === true,
+    maxArtifactBytes: Number.isSafeInteger(limit) && limit >= 1 && limit <= maxBytes,
+  };
+  const wrong = Object.entries(valid).find(([, ok]) => !ok);
+  if (!url || wrong) throw new Error(`Invalid WebDAV backup destination configuration: ${wrong?.[0] ?? "endpoint"}`);
+  return { url, limit };
 }
 
 async function makeScratch(scratchRoot: string, dataDir: string) {
@@ -106,7 +95,7 @@ export function webDavBackupDestinationStore(options: {
 }): BackupDestinationStore {
   const { generation, scratchRoot, dataDir, transport = requestBackupWebDav } = options;
   const settings = { ...options.settings };
-  const { url, limit } = configuration(settings);
+  const { url, limit } = validateBackupDestinationWebDav(settings);
   if (!backupId.safeParse(generation).success) throw new Error("Invalid backup destination generation");
   const collection = new URL(`${generation}/`, url);
   const auth = `Basic ${Buffer.from(`${settings.username}:${settings.password}`).toString("base64")}`;

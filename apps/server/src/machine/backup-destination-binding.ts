@@ -135,11 +135,13 @@ export function backupDestinationBindings(
     binding.webdav === undefined ? { ...binding, s3: { ...binding.s3 } } : { ...binding, webdav: { ...binding.webdav } },
   );
   const { transport, webDavTransport } = options;
-  const isolationError = () => new Error("Backup destinations require separate storage namespaces and credentials");
+  // Points at the binding by its place in the list: names and storage settings stay out of messages.
+  const isolationError = (index: number) =>
+    new Error(`Backup destinations require separate storage namespaces and credentials: check destination ${index + 1}`);
   return (app) => {
     const seen: BackupDestinationS3Settings[] = [];
     const seenWebDav: BackupDestinationWebDavSettings[] = [];
-    return targets.map((target): MachineBackupDestination => {
+    return targets.map((target, index): MachineBackupDestination => {
       const { name, generation, canAccess, scratchRoot } = target;
       const grant = (db: DbLike, access: BackupAccess) => {
         try {
@@ -166,7 +168,7 @@ export function backupDestinationBindings(
           seen.some((other) => sharesWebDavStorage(webdav, other)) ||
           (app.config.files && sharesWebDavStorage(webdav, app.config.files))
         ) {
-          throw isolationError();
+          throw isolationError(index);
         }
         seenWebDav.push(webdav);
         const scope = { kind: target.kind, id: target.id };
@@ -186,7 +188,7 @@ export function backupDestinationBindings(
         ) ||
         seenWebDav.some((other) => sharesWebDavStorage(other, s3))
       ) {
-        throw isolationError();
+        throw isolationError(index);
       }
       seen.push(s3);
       if (target.kind === "instance") {
