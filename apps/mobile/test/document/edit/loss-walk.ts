@@ -27,6 +27,10 @@ import { paragraphs, world, type Launch, type TestPane } from "./session-fixture
  * often than they saw it (`judge` in loss-judge.ts); nothing stays unsent or blocked, and the iPad shows the server's
  * page. None of the default seeds ends in a fault the README records; other ranges have seeds that do.
  *
+ * With NIBLOFT_LOSS_UNHEARD=1 the server takes what the iPad sends before the loss and every reply is lost, with a read
+ * and the page opened again after many of them, and now and then after the loss too. It draws from numbers of its own, so
+ * without it every seed stays as it was, and is for comparing two versions.
+ *
  * NIBLOFT_LOSS_SEED runs one seed, NIBLOFT_LOSS_SEED_FROM and NIBLOFT_LOSS_SEEDS a range, each with plain and with strict
  * sends; NIBLOFT_LOSS_STRICT=0 or 1 runs one of them; NIBLOFT_LOSS_SHOW=1 prints each seed.
  *
@@ -56,6 +60,7 @@ const WORD = /[swi]\d{3}/g;
 async function run(cleanup: (() => Promise<unknown>)[], seed: number, strict: boolean, closed: boolean): Promise<LossLine> {
   const rng = random(seed);
   const ids = random(seed + 7_000_003);
+  const unheard = env.NIBLOFT_LOSS_UNHEARD === "1" ? random(seed + 15_000_017) : undefined;
   const w = await world(cleanup, undefined, { clientIds: () => 1 + ids.below(2 ** 31), strict });
   const { server, time } = w;
   const steps: string[] = [];
@@ -252,11 +257,31 @@ async function run(cleanup: (() => Promise<unknown>)[], seed: number, strict: bo
   await pull();
 
   // Phase 2: the iPad's unsent edits, offline or while its sends fail.
-  const mode = rng.pick(["offline", "offline", "offline", "failing", "lost reply"]);
+  const drawn = rng.pick(["offline", "offline", "offline", "failing", "lost reply"]);
+  const mode = unheard ? "lost reply" : drawn;
   if (mode === "offline") online = false;
   else w.fault.send = () => (mode === "failing" ? refuse(500, "internal") : "lose");
   steps.push(`-- ${mode}`);
+  /** The rows leave and the reply is lost; the page reads what a browser wrote since, and is opened again. */
+  const sendUnheard = async () => {
+    w.fault.send = () => "lose";
+    d.drafts.sender.resume();
+    await d.send();
+    if (unheard!.chance(0.7)) browse(["word"]);
+    if (unheard!.chance(0.7)) await pull();
+    const how = unheard!.pick(["left open", "closed", "killed"]);
+    if (how === "closed") pane?.close();
+    else if (how === "killed") {
+      d.kill();
+      d = await w.launch();
+      d.setOnline(() => online);
+    }
+    await d.settle();
+    if (how !== "left open") await open();
+    steps.push(`send, reply lost, ${how}`);
+  };
   for (let i = 3 + rng.below(10); i > 0; i--) {
+    if (unheard?.chance(0.35)) await sendUnheard();
     const roll = rng.next();
     if (roll < 0.74) await edit();
     else if (roll < 0.82) {
@@ -387,8 +412,9 @@ async function run(cleanup: (() => Promise<unknown>)[], seed: number, strict: bo
   const floor = paragraphs(server.doc("p"));
 
   // Phase 4: online until nothing is left to send.
-  w.fault.send = undefined;
   online = true;
+  if (unheard && !closed && unheard.chance(0.4)) await sendUnheard();
+  w.fault.send = undefined;
   d.drafts.sender.resume();
   const requests = w.log.filter(({ kind }) => kind === "send").length;
   let passes = 0;

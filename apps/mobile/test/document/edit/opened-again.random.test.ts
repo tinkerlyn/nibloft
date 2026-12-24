@@ -81,6 +81,21 @@ describe("a page opened again ends as one that stayed open", () => {
     expect(seeds.filter((seed) => walk(seed, { ...kind, again }).lost)).toEqual([]);
   });
 
+  // One build keeps this text only because it settles nothing there, and shows it twice until a copy is deleted.
+  it("text that only one build keeps goes on a page that stayed open too", () => {
+    const all = ends([974, 2681, 5125, 5360, 5435, 5964], KINDS[0][1]);
+    expect(all.filter(({ opened }) => !opened.lost)).toEqual([]);
+    expect(all.map(({ opened }) => opened.lines)).toEqual(all.map(({ open }) => open.lines));
+  });
+
+  // The README, "Not yet supported", "What a repair knew is not stored": the page that stayed open knows that it left the copy.
+  it.fails.each([KINDS[0], KINDS[2]])("FAULT: a copy that a repair left because its text may show nowhere else stays, on a page that %s", (_, kind) => {
+    expect(walk(7001974, { ...kind, again }).lost).toBe("");
+  });
+  it.each([KINDS[0], KINDS[2]])("such a copy stays on a page left open, that %s", (_, kind) => {
+    expect(walk(7001974, { ...kind, stays: true }).lost).toBe("");
+  });
+
   it.runIf(SEEDS)("compared", { timeout: 1_800_000 }, () => {
     for (const [name, kind] of KINDS) {
       const all = ends(

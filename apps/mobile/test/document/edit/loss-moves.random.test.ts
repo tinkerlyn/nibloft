@@ -38,6 +38,10 @@ import { author, paragraphs, world, type TestPane } from "./session-fixture";
  * With NIBLOFT_LOSS_JOINS=1, alone or with the others, the person now and then joins a line to the one before, and a
  * browser joins lines too, often the same ones. Numbers of its own again, and for comparing: a line both joined can show
  * twice on a page that waits (the README, "What it leaves").
+ *
+ * With NIBLOFT_LOSS_UNHEARD=1, alone or with the others, the reply to many sends is lost, also while the iPad is alone: the
+ * server takes the rows, and the iPad sends them again later. A browser then writes, the page reads that, and now and then it
+ * is closed or the app killed and opened again. Numbers of its own, and for comparing.
  */
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -68,6 +72,7 @@ async function run(seed: number): Promise<MovesLine> {
   const reads = env.NIBLOFT_LOSS_READS === "1" ? random(seed + 9_000_011) : undefined;
   const waits = env.NIBLOFT_LOSS_WAITS === "1" ? random(seed + 11_000_027) : undefined;
   const joins = env.NIBLOFT_LOSS_JOINS === "1" ? random(seed + 13_000_027) : undefined;
+  const unheard = env.NIBLOFT_LOSS_UNHEARD === "1" ? random(seed + 15_000_017) : undefined;
   // Every request the server took, and the rows it took under a new ID that changed nothing.
   let requests = 0;
   let idle = 0;
@@ -337,10 +342,42 @@ async function run(seed: number): Promise<MovesLine> {
     steps.push(`${count} sends, the page's ${late ? "read late" : "reads failing"}`);
   }
 
+  /** The server takes what the iPad sends, whose reply is lost; the page reads what a browser wrote since, and is opened again. */
+  async function unheardSends() {
+    w.fault.send = () => "lose";
+    pane ??= d.open();
+    await d.settle();
+    if (joins?.chance(0.6)) await joinLine();
+    await send();
+    const value = word("w");
+    web.receive(server.snapshot("p").update);
+    const index = unheard!.below(paragraphs(web.doc).length + 1);
+    if (joins && unheard!.chance(0.4)) joinParagraphs();
+    else if (index < paragraphs(web.doc).length) change((doc) => append(doc, index, ` ${value}`));
+    else server.web("p", web.append(value));
+    states.push(server.snapshot("p").update);
+    Y.applyUpdate(everything, Y.encodeStateAsUpdate(web.doc));
+    if (unheard!.chance(0.8)) await pull();
+    const how = unheard!.pick(["left open", "closed", "killed"]);
+    if (how === "killed") {
+      d.kill();
+      d = await w.launch();
+    } else if (how === "closed") {
+      pane.close();
+      await d.settle();
+    }
+    if (how !== "left open") {
+      pane = d.open();
+      await d.settle();
+    }
+    steps.push(`the reply is lost, browser ${value} at ${index}, ${how}`);
+  }
+
   /** The iPad alone, online and with the page open, until it has nothing left to do. */
   async function check(label: string) {
     if (reads?.chance(0.6)) await sendsFirst();
     online(true);
+    for (let i = unheard ? unheard.below(3) : 0; i > 0; i--) await unheardSends();
     w.fault.send = undefined;
     pane ??= d.open();
     await d.settle();
@@ -371,7 +408,8 @@ async function run(seed: number): Promise<MovesLine> {
       else if (roll < 7) await pull();
       if (rng.chance(0.35)) {
         await edit();
-        const reply = rng.pick(["taken", "reply lost", "failed"]);
+        const drawnReply = rng.pick(["taken", "reply lost", "failed"]);
+        const reply = unheard?.chance(0.6) ? "reply lost" : drawnReply;
         w.fault.send = reply === "taken" ? undefined : reply === "failed" ? failing : () => "lose";
         await send();
         steps.push(`send, ${reply}`);
