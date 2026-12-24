@@ -4636,6 +4636,7 @@ export const fr: Messages = {
   "mobileDocumentEditor.incomplete": "Une partie de cette page n’est pas encore arrivée ; elle est donc en lecture seule jusqu’à son arrivée.",
   "mobileDocumentEditor.restored": "Cet iPad a été restauré à partir d’une sauvegarde ; la page est donc en lecture seule jusqu’à sa synchronisation avec le serveur.",
   "mobileDocumentEditor.tooLargePage": "Cette page est trop volumineuse pour être modifiée sur iPad. Vous pouvez la lire ici et la modifier sur le Web.",
+  "mobileDocumentEditor.tooLargeUnsent": "Cette page est trop volumineuse pour être chargée en entier ; vos modifications n’ont donc pas encore été envoyées. Elles restent sur cet iPad, qui réessaiera de les envoyer dès que quelqu’un aura raccourci la page sur le Web.",
   "mobileDocumentEditor.ended": "Cette page n’est plus modifiable sur cet iPad.",
   "mobileDocumentEditor.reconciling": "Des modifications antérieures de cette page sont d’abord rapprochées du serveur. La page sera modifiable une fois cette étape terminée.",
   "mobileDocumentEditor.discard": "Abandonner les modifications",

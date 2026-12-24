@@ -4636,6 +4636,7 @@ export const de: Catalogue = {
   "mobileDocumentEditor.incomplete": "Ein Teil dieser Seite ist noch nicht angekommen, daher ist sie schreibgeschützt, bis er da ist.",
   "mobileDocumentEditor.restored": "Dieses iPad wurde aus einem Backup wiederhergestellt, daher ist die Seite schreibgeschützt, bis sie mit dem Server synchronisiert wurde.",
   "mobileDocumentEditor.tooLargePage": "Diese Seite ist zu groß, um sie auf dem iPad zu bearbeiten. Du kannst sie hier lesen und im Web bearbeiten.",
+  "mobileDocumentEditor.tooLargeUnsent": "Diese Seite ist zu groß, um sie vollständig zu laden, daher wurden deine Änderungen noch nicht gesendet. Sie sind weiterhin auf diesem iPad, das erneut versucht, sie zu senden, sobald jemand die Seite im Web kürzt.",
   "mobileDocumentEditor.ended": "Diese Seite kann auf diesem iPad nicht mehr bearbeitet werden.",
   "mobileDocumentEditor.reconciling": "Frühere Änderungen an dieser Seite werden zuerst mit dem Server abgeglichen. Danach lässt sich die Seite bearbeiten.",
   "mobileDocumentEditor.discard": "Änderungen verwerfen",

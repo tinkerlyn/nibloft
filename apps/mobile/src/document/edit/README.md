@@ -538,7 +538,8 @@ from before, in Set-aside rows under [The session as built](#the-session-as-buil
 were; the server's next refusal starts another round, and the round counts toward the limit below. When no round reached
 the editing document, the third refusal sends the rows plain with no read first (a fallback for `refusals` sets no
 `plainRead`): nothing is repaired, named or recovered, and the server hides what a plain send hides. That is what `main`
-loses in the same situation, where its read before the send cannot reach the editing document either.
+loses in the same situation, where its read before the send cannot reach the editing document either. On a page the
+server does not answer whole the rows wait instead (Edits that wait for a smaller page under [The screen](#the-screen)).
 
 **Fallbacks.** When the plan leaves a unit unaccounted, or the iPad's check says the server would refuse the batch
 still, the rows through the naming row go without `strict` (`unaccounted`). The rows fall back too at the third refusal
@@ -1594,8 +1595,9 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
     change of the server's has no place on it takes no such read (Not yet supported as well). The page takes edits no
     earlier for any of this: that waits for a read of its own (`unread`).
   - **What that read costs.** Until it works the page's rows wait, those the server would take too. The server does not
-    answer a page over 4 MiB whole, so there they wait until the page is smaller, and the person is not told (Not yet
-    supported). The rest `main` does on a page it has read, and here it can also happen before the first read:
+    answer a page over 4 MiB whole, so there they wait until the page is smaller, and the person is told (Edits that
+    wait for a smaller page under [The screen](#the-screen)). The rest `main` does on a page it has read, and here it can
+    also happen before the first read:
     - When the page's own read is answered first and arrives last, what a browser wrote between the two looks lost and
       goes to the server once more, as lost state. The server holds it already, and nothing changes.
     - When the sender's read is answered first and arrives last, it lacks what was deleted since, which looks like half
@@ -1927,8 +1929,15 @@ The next slice mounts the session in a screen. What the screen has to handle:
   same steps: moved text sent as deleted, a word behind text the iPad moved, in the page and in the tracker alone, a
   deletion the sender's repair leaves out, typing that only a replaced body holds, a refusal while a move may be torn,
   and typing a strict server refuses: where the page was downloaded again, where a change of the server's has no place
-  on it, where it is too large to read and where a journal write failed. Each has its entry under [Not yet
-  supported](#not-yet-supported).
+  on it and where a journal write failed. Each has its entry under [Not yet supported](#not-yet-supported). Where the
+  page is too large to read, the typing waits and the person is told.
+- **`large-page.test.ts`**: that message (Edits that wait for a smaller page under [The screen](#the-screen)): while a
+  row waits, on an editable page, before old edits are matched with the server and after the trash gave the page back;
+  through a relaunch and offline; once, however often the sender tries; not when the server takes the edits, when the
+  read fails for another reason, when only the read for a move is refused or when only text the server lost waits; and
+  what signing out, the recovery list, Copy and Discard do with these edits. Two expected failures (`FAULT:`): the
+  typing lost once a page that has lost its text has become smaller, with the page open and closed ([Not yet
+  supported](#not-yet-supported)).
 - **`first-read.test.ts`**: typing a strict server refuses on a page where a stored row waits, before or after the
   page's first read: typed before the loss or after it; that read failing, slow or working; the waiting row half of a
   move or typing; the moved text back or not; and with a further change that has no place. It is recovery text once, and
@@ -2347,6 +2356,7 @@ describer's labels and the cards' readings; the slot closes it when the account 
   | `failed` | `failed` | Retry (the session reloads from the replica, without the edit that was not saved) |
   | `rejected`, `dependencies`, `too-large` from the sender (`413 document_too_large`) | `rejected`, `dependencies`, `tooLargeEdits` | Retry (the sender sends the rows again), Discard edits (confirmed, with `confirmDiscardServer` added when rows giving back text the server lost are among them; the journal drops them and the session reloads), Copy typed text (one line per row, the person's typing only) |
   | `too-large` body (over the snapshot limit) | `tooLargePage` | None: edit it on the web |
+  | Edits that wait for a smaller page (below), while `incomplete`, `too-large`, `reconciling`, `waiting` or editable | `tooLargeUnsent` | Discard edits, Copy typed text; none on an editable page, which shows them |
   | `gone` | `gone`; `goneAgain` when the catalog that listed it is already the current one | None; Retry for `goneAgain` |
   | `locked`, `forbidden`, `not-writable` | `locked`, `forbidden`, `notWritable`; `locked` also for `not-writable` when the catalog frame locks a page the person may otherwise edit | None: the catalog change that ends them reopens the editor |
   | `incomplete` | `incomplete` | None: it ends when the body arrives, or the first read of the server's state |
@@ -2357,6 +2367,20 @@ describer's labels and the cards' readings; the slot closes it when the account 
   A lock usually reaches the iPad with the catalog before any send meets the server's `423`, and the session then
   reports `not-writable`; the screen reads the catalog frame's lock so that the banner says the page is locked rather
   than that the person cannot edit it.
+
+  **Edits that wait for a smaller page.** Some edits leave only after the sender has read the page whole: those a strict
+  server refuses, those that build on text the server lost, and those from before the person signed in again. The server
+  answers `413 document_too_large` for a page over 4 MiB, the sender tries again as after any failed read, and all the
+  page's edits wait. `AccountSender` (`largePages.ts`) notes that answer, and `editorBlock` reports `unsentTooLarge`
+  while the page also holds an edit of the person's; rows that only give back text the server lost do not count. Nor
+  does the read before a send for moves, without which the edits leave too. The banner stays the same through the
+  sender's attempts, so VoiceOver says it once. It ends when the page is read whole, and then the edits leave by
+  themselves. The note is in memory: after a launch the banner comes with the sender's first attempt, so not before the
+  iPad has been online. An open editor that takes no read for the round after a refusal (it has no text, was found too
+  large itself, or holds a change that has no place) does not send the refused typing plain while the banner is up:
+  `AccountSender` asks the server for it, and the rows wait. Once the server answers, they wait for the editor to take the
+  answer or to close. Everywhere else these edits count as any unsent ones: signing out asks first, Remove downloads
+  and moving the page to the trash refuse, the body stays, and the recovery list names the page once it is in the trash.
 
   A refused keystroke (a refused acknowledgment or the input's `refused` event) shows `mobileDocumentEditor.refused.*`
   for five seconds and is announced. Discard runs `DocumentDrafts.discardEdits` and then `session.retry()`: the editing
@@ -4309,13 +4333,22 @@ Four rules hold for all steps:
   `!this.torn`) cures both there, and ends the third walk's seeds 60001-62100 with `NIBLOFT_LOSS_READS=1` no worse than
   this; the other walks have not been run with it. A page that has been read needs the same. Pinned in
   `known-losses.test.ts`, "a strict refusal while a move may be torn".
-- **Nobody is told that typing on a page over 4 MiB is not sent: to fix before the Document editor is switched on.** A
-  stored row waits, so the page has to be read before it takes edits, and the server answers `413 document_too_large`. A
-  strict refusal needs the same read. So none of the page's rows leaves, those the server would take too: not after a
-  day, closing and opening the page, or the next launch. The page shows what any page not read yet shows, and nothing
-  says that typing is unsent. Nothing is lost: once the page is smaller the rows leave by themselves, and the refused
-  typing becomes recovery text. `main` sends the rows plain at the third refusal, which loses the refused typing. Pinned
-  in `known-losses.test.ts`, "FAULT: the page says that it is not sent".
+- What a page over 4 MiB still does not say. Without unsent edits, one that has to be read first says that a part of it
+  has not arrived (`incomplete`), and not that the page has to be smaller for that. After the page has become smaller and
+  its edits have left, an open one says so too until it is opened again.
+- **Typing a strict server refuses is lost when its page has lost its text: to fix before the Document editor is switched
+  on** (`main` does the same). The trash deletes the page's text from the iPad and keeps the unsent rows. While the
+  server does not answer the page whole, the rows wait, with the page closed or open. Once it does, nothing on the iPad
+  names the paragraph the typing was in, as on a page downloaded again, so the round sends the row plain. The banner says
+  until then that the iPad tries to send the edits again, and goes without a word about the typing that is lost: Copy is
+  the only way to keep it. Pinned in `large-page.test.ts`, "typing a strict server refuses, on an open page that takes no
+  read", with the page open and closed.
+
+  For whoever changes the sender next: `AccountSender` makes the rows of an open page wait only while the server does not
+  answer that page whole (`if (waits)` in `asking`). Were they to wait in every round for which the open editor asks for
+  no read, 3 more pinned losses in `known-losses.test.ts` would become recovery text: a change that has no place, and a
+  failed journal write (2 cases). Only that file and `large-page.test.ts` have been run with it, not the walks. It would
+  concern pages of any size, so it belongs in the sender itself (`strictRound`).
 - **Typing a strict server refuses after a journal write failed is lost: to fix before the Document editor is switched
   on** (`main` does the same). When the page cannot write to its journal (the disk is full), it is read-only (`failed`)
   until the person taps Retry or opens it again. Rows written before that still leave. The session takes no read for the
