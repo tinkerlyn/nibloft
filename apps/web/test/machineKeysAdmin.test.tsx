@@ -141,6 +141,7 @@ describe("issuing a key", () => {
     expect(text(form)).toContain(t("machineKeys.action.aiVerifyActor"));
     expect(text(form)).not.toContain("groups:read");
     expect(text(form)).not.toContain("groups:write");
+    expect(text(form)).not.toContain("members:match");
     expect(findAll(form, (el) => el.tag === "span" && text(el) === t("machineKeys.form.changesData"))).toHaveLength(5);
     const scopes = findAll(form, (el) => el.props.type === "radio");
     expect(scopes.map((el) => [el.props.value, el.props.checked])).toEqual([
@@ -165,7 +166,7 @@ describe("issuing a key", () => {
     change(field(m.ui(), t("machineKeys.form.scopeTeam")), true);
     let form = must(m.ui(), (el) => el.tag === "form", "form").children;
     const boxes = findAll(form, (el) => el.props.type === "checkbox");
-    expect(boxes).toHaveLength(10);
+    expect(boxes).toHaveLength(11);
     expect(text(form)).not.toContain("accounts:write");
     expect(text(form)).not.toContain("accounts:identity-check");
     expect(text(form)).not.toContain("teams:write");
@@ -193,6 +194,37 @@ describe("issuing a key", () => {
     expect(options).toContain("Ada Lovelace (ada@example.test)");
     expect(options.join()).not.toContain("Disabled");
     expect(options.join()).not.toContain("Guest");
+  });
+
+  it("offers matching waiting requests on a team key only, on its own and explained, and never ticks it itself", async () => {
+    const m = await loaded([
+      makeKey("old", { name: "Older", scope: { kind: "team", id: "team_a" }, actions: ["members:read", "members:write"] }),
+      makeKey("next", { actions: ["members:read", "future:action"] }),
+    ]);
+    // Keys from before this action, or with one this screen doesn't know, are listed as they are.
+    expect(text(listItem(m.ui(), "old"))).not.toContain("members:match");
+    expect(text(listItem(m.ui(), "next"))).toContain("future:action");
+    await m.press(t("machineKeys.issue"));
+    change(field(m.ui(), t("machineKeys.form.name")), "Matching requests");
+    change(field(m.ui(), t("machineKeys.form.scopeTeam")), true);
+    change(field(m.ui(), t("machineKeys.form.teamId")), "team_a");
+    change(field(m.ui(), "members:read"), true);
+    expect(field(m.ui(), "members:match").props.checked).toBe(false);
+    const option = must(m.ui(), (el) => el.tag === "label" && text(el).startsWith("members:match"), "members:match");
+    // It only reads, so it isn't marked as changing data.
+    expect(text(option)).toBe(`members:match${t("machineKeys.action.membersMatch")}`);
+    change(field(m.ui(), "members:match"), true);
+    submit(must(m.ui(), (el) => el.tag === "form", "issue form"));
+    await m.settle();
+    expect(m.server.keys()[0]).toMatchObject({ scope: { kind: "team", id: "team_a" }, actions: ["members:read", "members:match"] });
+    m.controller.discardSecret();
+
+    // Rotating the older key sends no actions, and it gets none.
+    await m.press(t("machineKeys.rotateKey", { name: "Older" }));
+    submit(must(m.ui(), byAttr("data-rotate-form"), "rotate form"));
+    await m.settle();
+    expect(m.server.calls.find((call) => call.path.endsWith("/rotate"))!.body).toEqual({ overlapMinutes: 60, expiresInDays: 90 });
+    expect(m.server.keys()[0]).toMatchObject({ rotatedFrom: "old", actions: ["members:read", "members:write"] });
   });
 
   it("labels the exact pending member and keeps identity verification separate from policy actions", async () => {

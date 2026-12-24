@@ -221,6 +221,43 @@ describe("machine key client: the HTTP contract", () => {
     }
   });
 
+  it("issues and rotates an exact-team key that matches waiting requests, and changes no other key", async () => {
+    const app = await makeApp();
+    try {
+      const admin = await setupAdmin(app);
+      app.db.insert(teams).values([{ id: "red", name: "Red" }, { id: "blue", name: "Blue" }]).run();
+      const browser = createMachineKeysClient(async (path, init) => {
+        const res = await admin.request(init.method ?? "GET", path, init.body, { ...Object.fromEntries(new Headers(init.headers)), origin: app.config.appUrl });
+        return new Response(res.body, { status: res.statusCode, headers: res.headers as Record<string, string> });
+      });
+      const scope = { kind: "team", id: "red" } as const;
+      const roster = await browser.issue({ name: "Roster", scope, actions: ["members:read"], expiresInDays: 90 });
+      const matcher = await browser.issue({ name: "Matcher", scope, actions: ["members:read", "members:match"], expiresInDays: 90 });
+      const capacity = (teamId: string, token: string, view = "?view=overlaps") =>
+        app.inject({ url: `/api/machine/v1/teams/${teamId}/member-capacity${view}`, headers: { authorization: `Bearer ${token}` } });
+      const renewedRoster = await browser.rotate(roster.key.id, { overlapMinutes: 60, expiresInDays: 90 });
+      const renewedMatcher = await browser.rotate(matcher.key.id, { overlapMinutes: 60, expiresInDays: 90 });
+      for (const { secret } of [roster, renewedRoster]) {
+        expect((await capacity("red", secret)).statusCode).toBe(403);
+        expect((await capacity("red", secret, "")).json()).not.toHaveProperty("overlaps");
+      }
+      for (const { secret } of [matcher, renewedMatcher]) {
+        expect((await capacity("red", secret)).json().overlaps).toEqual({ sameAccount: [], unresolved: [] });
+        expect((await capacity("blue", secret)).statusCode).toBe(404);
+      }
+      const listed = new Map((await browser.list()).map((key) => [key.id, key.actions]));
+      expect(listed.get(renewedRoster.key.id)).toEqual(["members:read"]);
+      expect(listed.get(renewedMatcher.key.id)).toEqual(["members:read", "members:match"]);
+      for (const refused of [{ kind: "instance" }, { kind: "account", id: await admin.id() }] as const) {
+        const issuing = browser.issue({ name: "Wrong scope", scope: refused, actions: ["members:match"], expiresInDays: 90 });
+        await expect(issuing).rejects.toMatchObject({ status: 400 });
+      }
+    } finally {
+      await app.close();
+      app.db.$client.close();
+    }
+  });
+
   it("keeps backup submission and status separate and scoped, with only status metadata visible", async () => {
     const app = await makeApp();
     try {

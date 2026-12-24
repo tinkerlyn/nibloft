@@ -1018,6 +1018,7 @@ Issue a separate key per integration with the scopes and actions it needs.
 | `accounts:identity-check` | instance, account | Verify a supplied sign-in identity against a known account and the current SSO configuration. |
 | `teams:write` | instance | Create a team. |
 | `members:read` | instance, team | List a team's members and pending invitations. |
+| `members:match` | team | Together with `members:read`, tell [which waiting requests belong to the same account](#someone-who-waits-twice). This can reveal who accepted an invitation. It allows nothing by itself. |
 | `members:write` | instance, team | Add members, change roles, remove members, create and revoke team invitations. It doesn't include [approving new members](#approval-of-new-members). |
 | `groups:read` | team | List group names and assignments in the exact team. |
 | `groups:write` | team | Create, rename and delete team groups and manage their assignments. |
@@ -1029,11 +1030,13 @@ Issue a separate key per integration with the scopes and actions it needs.
 | `audit:read` | instance, team, account | Read machine activity for that resource. |
 | `ai:verify-actor` | instance | Verify an active, page-bound assertion from the configured text inference adapter. |
 
-An instance key reaches resources enabled for its actions. Group actions and approvals of new members require an
-exact team key. Backup actions require the exact scope, including for instance keys. A team
+An instance key reaches resources enabled for its actions. Group actions, approvals of new members and reading
+[who waits twice](#someone-who-waits-twice) require an exact team key. Backup actions require the exact scope,
+including for instance keys. A team
 or account key reaches only the exact team or account it was
-issued for, including when it holds `policy:write`. Select `policy:write` explicitly when issuing a key.
-Already-issued keys keep their actions, including on rotation. Team and account roles do not grant this action
+issued for, including when it holds `policy:write`. Select `policy:write` explicitly when issuing a key, and
+`members:match` too: no other action includes it.
+Already-issued keys keep their actions, including on rotation. Team and account roles do not grant these actions
 or the ability to issue machine keys.
 
 `404 not_found` deliberately covers both missing and out-of-scope resources. A key missing an action receives
@@ -1376,7 +1379,7 @@ Machine activity records the action and status without the supplied identity val
 | --- | --- |
 | `POST /teams` | `{ name, ownerId? }` → `201 { team: { id, name, createdAt } }`. Name is trimmed to 1–100 characters. `ownerId`, if supplied, is a 1–64 character ID of an enabled account with a non-guest role. |
 | `GET /teams/:teamId/members` | `200 { members: [{ accountId, name, email, disabled, role, joinedAt }, ...] }`. Sorted by join time then account ID. Roles are `owner`, `admin` and `member`. A member who [waits for a place](#member-limit) also has `waiting: true`. |
-| `GET /teams/:teamId/member-capacity` | `200 { limit, active, available, waiting }`. See [Member limit](#member-limit). |
+| `GET /teams/:teamId/member-capacity` | `200 { limit, active, available, waiting }`. See [Member limit](#member-limit). With `?view=overlaps`, also [who waits twice](#someone-who-waits-twice). |
 | `PUT /teams/:teamId/members/:accountId` | `{ role: "admin" \| "member" }` → `201` for an addition or `200` for an update, with `{ member: { accountId, name, email, role } }`. In a full team, or one that [approves new members](#approval-of-new-members), `409 team_member_limit` for someone who isn't active yet. |
 | `POST /teams/:teamId/members/:accountId/activate` | `{ waitingId }` → `200 { member: { accountId, name, email, role } }`. Gives a free place to one waiting request. |
 | `GET`, `POST /teams/:teamId/member-approvals`, `GET`, `DELETE …/:approvalId` and `POST …/evidence` | See [Approval of new members](#approval-of-new-members). |
@@ -1489,7 +1492,8 @@ capacity again afterwards.
 | `invitation` | Someone who accepted an invitation while the team was full. | They accept again and join, or the invitation changes, expires or is revoked, or their email address changes. |
 | `membership` | An existing member whose account was enabled again, or stopped being a guest, while the team was full. | They get a place, are removed, or their account is disabled. |
 
-The same person can wait both for an addition and with an invitation. Joining either way ends both.
+The same person can wait both for an addition and with an invitation. Joining either way ends both. The team's own key
+can ask [which entries belong together](#someone-who-waits-twice).
 
 People who wait have no role in the team and no access through it: not to its workspaces, pages, groups, directory or
 sync, including through instance groups and page shares from elsewhere. The account itself, its personal spaces and
@@ -1515,6 +1519,52 @@ the role that the entry shows, and waiting owners stay owners.
 | `404 not_found` | This request no longer waits, or it belongs to someone else or to an invitation. |
 | `409 team_member_limit` | There is still no place. The request keeps waiting. |
 | `409 account_disabled`, `409 guest_not_allowed` | The account can't take a place now. |
+
+#### Someone who waits twice
+
+An invitation in the `waiting` list doesn't say whose account accepted it, so it can be someone who also waits for an
+addition. A system that sets something aside for each person can ask which entries belong together. This needs a key
+issued for exactly this team with both `members:read` and `members:match`:
+
+```http
+GET /api/machine/v1/teams/team_a/member-capacity?view=overlaps HTTP/1.1
+Authorization: Bearer <machine-key>
+```
+
+The answer is the member capacity at the team's `ETag`, unchanged, with one more field:
+
+```json
+{
+  "overlaps": { "sameAccount": [["<waiting id>", "<waiting id>"]], "unresolved": [] }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `sameAccount` | Groups of two or more entries of the `waiting` list, by their `id`. The entries of a group belong to one account, whatever their roles. |
+| `unresolved` | The `id` of each invitation that was accepted before the server recorded by whom. It can be anyone's, also that of someone with another entry. Accepting again resolves it, with a new `id`. |
+
+Every other entry belongs to an account of its own. Both lists are always there and can be empty.
+
+- **Without `overlaps` in the answer, nothing is known about who waits twice.** An older server ignores `view` and
+  answers as if it wasn't sent. Only `overlaps` with an empty `sameAccount` and an empty `unresolved` says that nobody
+  waits twice.
+- An instance key gets `404 not_found` for this view, although it can read the capacity without it, and can't be issued
+  with `members:match`. A key of this team without `members:read` or without `members:match` gets
+  `403 machine_action_not_allowed`. With `members:read` alone, the capacity without `view` stays available.
+- No key has `members:match` unless it was selected when the key was issued. Rotation keeps a key's actions and can't add
+  it. Issue a separate key with only these two actions, so that the keys that add or approve members stay as they are.
+  `GET /instance` lists the actions of the key it is called with, but only `overlaps` in the answer says that the server
+  can tell: an older one ignores an action it doesn't know, and refuses to issue a key with it.
+- A group is valid together with the `waiting` list and the `ETag` it came with. Read it again when the `ETag` changed,
+  also after a restore. An `id` still ends with its request, as described above, and never stands for another person.
+- It only covers requests that wait at the same time. Nothing links a request to one that ended before it was made. An
+  `accountId` stays the same, and a [used approval](#approval-of-new-members) shows it for an invited person too.
+- It approves nothing and changes nobody's place. Each request still needs its own approval or acceptance.
+- A group with an addition tells which account accepted the invitation, and the list of invitations has its address.
+  An invitation in no group is tied to no account. There is no other mark of the person, and nothing to compare between
+  teams.
+- It compares accounts. Someone with two accounts counts as two people, as they do in `active`.
 
 #### Adding a member to a full team
 
@@ -1832,6 +1882,8 @@ Around the [member limit](#member-limit), a kept addition or changed request is 
 repeated one `request.refused`, a withdrawn one `member.request_withdrawn`, and a granted one `member.activated`, or
 `member.added` when it came through the PUT. Their details name the `waitingId` where there is one, and the `approvalId`
 if one was used. [Approvals](#approval-of-new-members) are `member.approved` and `member.approval_revoked`.
+Reading [who waits twice](#someone-who-waits-twice) is `member_capacity.overlaps_read` with the action `members:match`,
+without what it answered. A refused attempt is `request.refused`, with the action the key lacks if that was the reason.
 An acceptance that
 has to wait is `team_invitation.waiting` in the instance's activity log, once per version of the offer.
 Requests rejected before machine authentication, including an invalid key, have no machine audit entry.

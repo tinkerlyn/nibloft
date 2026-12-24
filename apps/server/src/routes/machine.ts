@@ -783,13 +783,15 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
 
   type TeamRequest = FastifyRequest<{ Params: { teamId: string } }>;
   const teamResource = (req: TeamRequest) => ({ kind: "team" as const, id: req.params.teamId });
-  type TeamAction = "members:read" | "members:write" | "groups:read" | "groups:write" | "policy:write";
+  type TeamAction = "members:read" | "members:match" | "members:write" | "groups:read" | "groups:write" | "policy:write";
   const recheckTeam = (tx: DbLike, req: TeamRequest, action: TeamAction, event: string) => {
     const key = requestKey(req, tx);
     if (!key || key.id !== req.machine!.key.id) throw new HttpError(401, "machine_key_invalid", t("error.badToken"));
     req.machine!.key = key;
-    // Groups and approvals are for the exact team's own key.
-    if (!action.startsWith("members:") && key.scopeKind !== "team") throw notFound();
+    // Groups, approvals and matching are for the exact team's own key.
+    if (action !== "members:read" && action !== "members:write" && key.scopeKind !== "team") throw notFound();
+    // Matching adds to what reading members shows, so it never stands in for it.
+    if (action === "members:match") authorize(tx, req, "members:read", teamResource(req), event);
     authorize(tx, req, action, teamResource(req), event);
   };
 
@@ -951,8 +953,12 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
     return readTeam(req, reply, "members.list", (tx) => readTeamMembers(tx, req.params.teamId, req.query.view === "reconciliation"));
   });
 
-  // The team's member limit, how much of it is used and who waits for a place. The same revision as the roster.
-  app.get<{ Params: { teamId: string } }>("/teams/:teamId/member-capacity", async (req, reply) => {
+  // The team's member limit, how much of it is used and who waits for a place. The same revision as the roster. Which of
+  // those requests are the same account's is told only when asked for, and only to the team's own key with `members:match`.
+  app.get<{ Params: { teamId: string }; Querystring: { view?: string } }>("/teams/:teamId/member-capacity", async (req, reply) => {
+    if (req.query.view === "overlaps") {
+      return readTeam(req, reply, "member_capacity.overlaps_read", (tx, now) => memberCapacity(tx, req.params.teamId, now, true), "members:match");
+    }
     return readTeam(req, reply, "member_capacity.read", (tx, now) => memberCapacity(tx, req.params.teamId, now));
   });
 

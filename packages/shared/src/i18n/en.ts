@@ -779,6 +779,7 @@ export const en = {
   "machineKeys.action.backupRead": "Read only backup job status and verification results for the selected resource.",
   "machineKeys.action.backupRun": "Copy data from the selected resource to a preconfigured backup destination or test a restore in isolation.",
   "machineKeys.action.membersRead": "List a team's members and pending invitations.",
+  "machineKeys.action.membersMatch": "Tell which waiting requests in this team belong to the same account. This can reveal who accepted an invitation. Only works together with members:read.",
   "machineKeys.action.groupsRead": "List group names and assignments in this team.",
   "machineKeys.action.groupsWrite": "Create, rename and delete groups in this team and manage their assignments.",
   "machineKeys.action.membersWrite": "Add and remove team members, change their roles, and create or revoke team invitations.",

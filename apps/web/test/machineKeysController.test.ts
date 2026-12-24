@@ -160,6 +160,20 @@ describe("issuing: least privilege and a clear binding", () => {
     expect(s.state().form!.actions).toEqual(["policy:read", "usage:read"]);
   });
 
+  it("keeps matching waiting requests to a team key, and doesn't bring it back", () => {
+    const s = setup();
+    fill(s, { actions: ["policy:read"] });
+    s.controller.toggleAction("members:match", true);
+    expect(s.state().form!.actions).toEqual(["policy:read"]);
+    s.controller.setScope("team");
+    s.controller.toggleAction("members:match", true);
+    expect(s.state().form!.actions).toEqual(["policy:read", "members:match"]);
+    s.controller.setScope("instance");
+    expect(s.state().form).toMatchObject({ actions: ["policy:read"], dropped: true });
+    s.controller.setScope("team");
+    expect(s.state().form!.actions).toEqual(["policy:read"]);
+  });
+
   it("sends the binding and only the actions of the scope, in the server's order, trimmed", async () => {
     const s = setup();
     fill(s, { name: "  Team sync  ", scope: "team", teamId: " team_a ", actions: ["usage:read", "members:read"], days: 30 });
@@ -612,6 +626,7 @@ describe("the form's request body is what the server accepts", () => {
   it.each<[string, Partial<IssueForm>]>([
     ["an instance key", { scope: "instance", actions: ["accounts:read", "accounts:write", "teams:write", "policy:write", "usage:read"] }],
     ["a team key", { scope: "team", teamId: "team_a", actions: ["members:read", "members:write", "policy:read", "audit:read"] }],
+    ["a team key that matches waiting requests", { scope: "team", teamId: "team_a", actions: ["members:read", "members:match"] }],
     ["an account key", { scope: "account", accountId: "grace", actions: ["policy:read", "usage:read", "audit:read"] }],
     ["a key that never expires", { scope: "instance", actions: ["usage:read"], expiresInDays: null }],
     ["a key of a year", { scope: "instance", actions: ["usage:read"], expiresInDays: 365 }],

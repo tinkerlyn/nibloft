@@ -41,6 +41,7 @@ const ACTION_KEYS: Record<MachineAction, MessageKey> = {
   "accounts:identity-check": "machineKeys.action.accountsIdentityCheck",
   "teams:write": "machineKeys.action.teamsWrite",
   "members:read": "machineKeys.action.membersRead",
+  "members:match": "machineKeys.action.membersMatch",
   "members:write": "machineKeys.action.membersWrite",
   "groups:read": "machineKeys.action.groupsRead",
   "groups:write": "machineKeys.action.groupsWrite",

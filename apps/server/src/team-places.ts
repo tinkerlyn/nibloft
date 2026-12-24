@@ -204,12 +204,45 @@ function waitingEntries(db: DbLike, teamId: string, now: Date): WaitingEntry[] {
 }
 
 /**
- * The capacity snapshot for the team's administration. IDs only: no names, addresses or other teams. It is served at the
- * team revision, so it holds nothing that can change without it, such as the policy's revision.
+ * Which of these entries belong to the same account, so that nothing is set aside twice for someone who waits twice. It
+ * only repeats the entries' own IDs, which end with their requests: there is no mark of the person to keep or compare
+ * elsewhere. An invitation's account is the one recorded with this very acceptance, never one found by address. An
+ * acceptance from before the server recorded it can be anyone's, so it is listed as unresolved.
  */
-export function memberCapacity(db: DbLike, teamId: string, now: Date) {
+function waitingOverlaps(db: DbLike, teamId: string, waiting: WaitingEntry[]) {
+  const accepted = new Map(
+    db
+      .select({ id: teamInvitations.waitingId, accountId: teamInvitations.waitingAccountId })
+      .from(teamInvitations)
+      .where(and(eq(teamInvitations.teamId, teamId), isNotNull(teamInvitations.waitingId)))
+      .all()
+      .map(({ id, accountId }) => [id, accountId] as const),
+  );
+  const byAccount = new Map<string, string[]>();
+  const unresolved: string[] = [];
+  for (const entry of waiting) {
+    const accountId = entry.kind === "invitation" ? accepted.get(entry.id) : entry.accountId;
+    if (accountId) byAccount.set(accountId, [...(byAccount.get(accountId) ?? []), entry.id]);
+    else unresolved.push(entry.id);
+  }
+  return { sameAccount: [...byAccount.values()].filter((ids) => ids.length > 1), unresolved };
+}
+
+/**
+ * The capacity snapshot for the team's administration. IDs only: no names, addresses or other teams. It is served at the
+ * team revision, so it holds nothing that can change without it, such as the policy's revision. `overlaps` tells which
+ * account an invited person has when that account also waits another way, so it is only added when asked for.
+ */
+export function memberCapacity(db: DbLike, teamId: string, now: Date, overlaps = false) {
   const { limit, active } = readPlaces(db, teamId);
-  return { limit, active, available: limit === null ? null : Math.max(0, limit - active), waiting: waitingEntries(db, teamId, now) };
+  const waiting = waitingEntries(db, teamId, now);
+  return {
+    limit,
+    active,
+    available: limit === null ? null : Math.max(0, limit - active),
+    waiting,
+    ...(overlaps && { overlaps: waitingOverlaps(db, teamId, waiting) }),
+  };
 }
 
 /** Records that the invited person accepted but can't join yet. True the first time for this person and version of the offer. */

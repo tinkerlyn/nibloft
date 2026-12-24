@@ -879,6 +879,7 @@ export const it: Catalogue = {
   "machineKeys.action.backupRead": "Leggere solo lo stato delle operazioni di backup e i risultati delle verifiche per la risorsa selezionata.",
   "machineKeys.action.backupRun": "Copiare i dati della risorsa selezionata in una destinazione di backup preconfigurata o provare un ripristino in un ambiente isolato.",
   "machineKeys.action.membersRead": "Elencare i membri di un team e i suoi inviti in sospeso.",
+  "machineKeys.action.membersMatch": "Sapere quali richieste in attesa in questo team appartengono allo stesso account. Questo può rivelare chi ha accettato un invito. Funziona solo insieme a members:read.",
   "machineKeys.action.groupsRead": "Elencare i nomi e le assegnazioni dei gruppi di questo team.",
   "machineKeys.action.groupsWrite": "Creare, rinominare ed eliminare i gruppi di questo team e gestirne le assegnazioni.",
   "machineKeys.action.membersWrite": "Aggiungere e rimuovere membri del team, modificarne i ruoli e creare o revocare gli inviti al team.",

@@ -788,6 +788,7 @@ export const fr: Messages = {
   "machineKeys.action.backupRead": "Lire uniquement l’état des tâches de sauvegarde et les résultats de vérification pour la ressource sélectionnée.",
   "machineKeys.action.backupRun": "Copier les données de la ressource sélectionnée vers une destination de sauvegarde préconfigurée ou tester une restauration dans un environnement isolé.",
   "machineKeys.action.membersRead": "Lister les membres d'une équipe et ses invitations en attente.",
+  "machineKeys.action.membersMatch": "Savoir quelles demandes en attente dans cette équipe appartiennent au même compte. Cela peut révéler qui a accepté une invitation. Ne fonctionne qu’avec members:read.",
   "machineKeys.action.groupsRead": "Lister les noms et les affectations des groupes de cette équipe.",
   "machineKeys.action.groupsWrite": "Créer, renommer et supprimer les groupes de cette équipe et gérer leurs affectations.",
   "machineKeys.action.membersWrite": "Ajouter ou retirer des membres de l’équipe, changer leur rôle et créer ou révoquer les invitations à l’équipe.",

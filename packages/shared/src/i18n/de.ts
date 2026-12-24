@@ -883,6 +883,7 @@ export const de: Catalogue = {
   "machineKeys.action.backupRead": "Nur den Status von Sicherungsaufträgen und die Prüfergebnisse für die ausgewählte Ressource lesen.",
   "machineKeys.action.backupRun": "Daten der ausgewählten Ressource an ein vorkonfiguriertes Sicherungsziel kopieren oder eine Wiederherstellung isoliert testen.",
   "machineKeys.action.membersRead": "Mitglieder eines Teams und ausstehende Einladungen auflisten.",
+  "machineKeys.action.membersMatch": "Erkennen, welche wartenden Anfragen in diesem Team zum selben Konto gehören. Das kann verraten, wer eine Einladung angenommen hat. Funktioniert nur zusammen mit members:read.",
   "machineKeys.action.groupsRead": "Gruppennamen und ihre Zuordnungen in diesem Team auflisten.",
   "machineKeys.action.groupsWrite": "Gruppen in diesem Team erstellen, umbenennen und löschen und ihre Zuordnungen verwalten.",
   "machineKeys.action.membersWrite": "Teammitglieder hinzufügen und entfernen, ihre Rollen ändern und Teameinladungen erstellen oder widerrufen.",

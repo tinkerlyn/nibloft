@@ -10,6 +10,7 @@ export const MACHINE_ACTIONS = [
   "accounts:identity-check",
   "teams:write",
   "members:read",
+  "members:match",
   "members:write",
   "groups:read",
   "groups:write",
@@ -25,11 +26,24 @@ export type MachineAction = (typeof MACHINE_ACTIONS)[number];
 
 /**
  * The actions each kind of key may hold. A policy writer can change settings only within its key's scope.
- * Account administration and team creation require an instance key.
+ * Account administration and team creation require an instance key. Groups and matching waiting requests to one account
+ * require a key of the exact team.
  */
 export const ACTIONS_BY_SCOPE: Record<MachineScopeKind, readonly MachineAction[]> = {
-  instance: MACHINE_ACTIONS.filter((action) => action !== "groups:read" && action !== "groups:write"),
-  team: ["members:read", "members:write", "groups:read", "groups:write", "policy:read", "policy:write", "usage:read", "backup:read", "backup:run", "audit:read"],
+  instance: MACHINE_ACTIONS.filter((action) => action !== "groups:read" && action !== "groups:write" && action !== "members:match"),
+  team: [
+    "members:read",
+    "members:match",
+    "members:write",
+    "groups:read",
+    "groups:write",
+    "policy:read",
+    "policy:write",
+    "usage:read",
+    "backup:read",
+    "backup:run",
+    "audit:read",
+  ],
   account: ["accounts:identity-check", "policy:read", "policy:write", "usage:read", "backup:read", "backup:run", "audit:read"],
 };
 
@@ -40,6 +54,7 @@ export const RESOURCES_BY_ACTION: Record<MachineAction, readonly MachineScopeKin
   "accounts:identity-check": ["account"],
   "teams:write": ["instance"],
   "members:read": ["team"],
+  "members:match": ["team"],
   "members:write": ["team"],
   "groups:read": ["team"],
   "groups:write": ["team"],

@@ -15,6 +15,7 @@ export const MACHINE_ACTIONS = [
   "accounts:identity-check",
   "teams:write",
   "members:read",
+  "members:match",
   "members:write",
   "groups:read",
   "groups:write",
@@ -33,8 +34,20 @@ export const SCOPE_KINDS: readonly MachineScopeKind[] = ["instance", "team", "ac
 
 /** The actions available within each key scope. */
 export const ACTIONS_BY_SCOPE: Record<MachineScopeKind, readonly MachineAction[]> = {
-  instance: MACHINE_ACTIONS.filter((action) => action !== "groups:read" && action !== "groups:write"),
-  team: ["members:read", "members:write", "groups:read", "groups:write", "policy:read", "policy:write", "usage:read", "backup:read", "backup:run", "audit:read"],
+  instance: MACHINE_ACTIONS.filter((action) => action !== "groups:read" && action !== "groups:write" && action !== "members:match"),
+  team: [
+    "members:read",
+    "members:match",
+    "members:write",
+    "groups:read",
+    "groups:write",
+    "policy:read",
+    "policy:write",
+    "usage:read",
+    "backup:read",
+    "backup:run",
+    "audit:read",
+  ],
   account: ["accounts:identity-check", "policy:read", "policy:write", "usage:read", "backup:read", "backup:run", "audit:read"],
 };
 

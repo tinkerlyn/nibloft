@@ -110,3 +110,5 @@ Newest last. Keep this list up to date with each significant change.
   active with them are visible to its administration through the machine API.
 - 2026-12-24: whoever approves new members through the machine API can find out what became of an approval, also without
   having received the answer to it.
+- 2026-12-24: a team's own machine key can be allowed to find out which waiting requests belong to the same account, with
+  a separate action that no key has unless it is selected.

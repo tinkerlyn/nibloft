@@ -18,9 +18,11 @@ import {
   groups,
   machineAudit,
   machineIdempotency,
+  machineKeys,
   pagePermissions,
   pages,
   teamApprovalReceipts,
+  teamInvitations,
   teamMemberRequests,
   teamMembers,
   teams,
@@ -183,6 +185,23 @@ const isMember = (id: string, teamId = "team") =>
     .where(and(eq(teamMembers.teamId, teamId), eq(teamMembers.userId, id)))
     .get();
 const machineEvents = (event: string) => app.db.select().from(machineAudit).where(eq(machineAudit.event, event)).all();
+
+/** Goes back to a copy of the database made before `meanwhile`, as a restore does: with another sync incarnation. */
+async function restoreAfter(meanwhile: () => Promise<void>) {
+  const file = path.join(tempDir, "team.sqlite");
+  const copy = path.join(tempDir, "copy.sqlite");
+  await app.db.$client.backup(copy);
+  await meanwhile();
+  await closeApp();
+  for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(file + suffix, { force: true });
+  fs.renameSync(copy, file);
+  vi.stubEnv("NIBLOFT_ROTATE_SYNC_INCARNATION", "1");
+  try {
+    app = await openApp();
+  } finally {
+    vi.unstubAllEnvs();
+  }
+}
 
 describe("the limit", () => {
   it("is absent by default, belongs to the team's policy only, and removes nobody when lowered", async () => {
@@ -1379,23 +1398,6 @@ describe("a team that approves new members", () => {
       expect(await ask(question, rotated)).toMatchObject({ outcome: "unused", reason: "superseded", approvalId: approval.id });
     });
 
-    /** Goes back to a copy of the database made before `meanwhile`, as a restore does: with another sync incarnation. */
-    const restoreAfter = async (meanwhile: () => Promise<void>) => {
-      const file = path.join(tempDir, "team.sqlite");
-      const copy = path.join(tempDir, "copy.sqlite");
-      await app.db.$client.backup(copy);
-      await meanwhile();
-      await closeApp();
-      for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(file + suffix, { force: true });
-      fs.renameSync(copy, file);
-      vi.stubEnv("NIBLOFT_ROTATE_SYNC_INCARNATION", "1");
-      try {
-        app = await openApp();
-      } finally {
-        vi.unstubAllEnvs();
-      }
-    };
-
     it("knows after a restore only what was used before the backup", async () => {
       const spent = await issue("spent", await wait());
       check(await put(late), 201);
@@ -1439,6 +1441,394 @@ describe("a team that approves new members", () => {
     const release = () => app.db.update(teamMembers).set({ waitingId: null, waitingSince: null }).where(eq(teamMembers.userId, first)).run();
     expect(release).toThrow(/team member approval required/);
     expect(await capacity()).toMatchObject({ active: 0, waiting: [{ kind: "membership", accountId: first }] });
+  });
+});
+
+describe("which waiting requests are the same account's", () => {
+  type Overlaps = { sameAccount: string[][]; unresolved: string[] };
+  const none: Overlaps = { sameAccount: [], unresolved: [] };
+  const overlapsUrl = (teamId?: string) => `${capacityUrl(teamId)}?view=overlaps`;
+  let reader: Record<string, string>;
+  let id: string;
+  let other: string;
+  let guest: Client;
+
+  /** What the team's own key is told. Everything else in the answer is what any reader gets without asking for this. */
+  async function overlaps(teamId?: string, headers = reader): Promise<Overlaps> {
+    const response = await call("GET", overlapsUrl(teamId), undefined, headers);
+    const { overlaps: told, ...rest } = check(response, 200);
+    expect(response.headers["cache-control"]).toBe("no-store");
+    expect({ ...rest, etag: etagOf(response) }).toEqual(await capacity(teamId));
+    return told;
+  }
+
+  async function invite(role = "member", name = "invited", teamId?: string) {
+    const response = await call("POST", invitesUrl(teamId), { email: `${name}@example.test`, role });
+    expect([200, 201], response.body).toContain(response.statusCode);
+  }
+  async function accept(client: Client, teamId = "team") {
+    const offers: { id: string; teamId: string; etag: string }[] = check(await client.get(browserInbox), 200).invitations;
+    const { id: invitationId, etag } = offers.find((offer) => offer.teamId === teamId)!;
+    return client.post(`${browserInbox}/accept`, { invitationId, consent: true }, { "if-match": etag });
+  }
+  const invitationOf = async (teamId?: string) => (await capacity(teamId)).waiting.find(({ kind }) => kind === "invitation")!;
+  const additionOf = async (accountId: string, teamId?: string) => (await capacity(teamId)).waiting.find((entry) => entry.accountId === accountId)!;
+
+  /** The same person waits twice: added directly, and with an invitation they accepted. */
+  async function waitTwice(addedAs = "member", invitedAs = "member") {
+    check(await put(id, addedAs), 409);
+    await invite(invitedAs);
+    check(await accept(guest), 409);
+  }
+
+  beforeEach(async () => {
+    reader = await key({ kind: "team", id: "team" }, ["members:read", "members:match"]);
+    id = person("invited");
+    other = person("other");
+    guest = signedIn(id);
+    await verifyMailbox(guest, id, "invited");
+    await setLimit(0);
+  });
+
+  it("is told only when asked for, and only to the team's own key that may match them", async () => {
+    // An empty answer means that nobody waits twice. A server that can't tell leaves the field out instead.
+    expect(await overlaps()).toEqual(none);
+    await waitTwice();
+    const plain = await call("GET", capacityUrl(), undefined, reader);
+    expect(Object.keys(check(plain, 200))).toEqual(["limit", "active", "available", "waiting"]);
+    expect(plain.json().waiting.map((entry: Entry) => Object.keys(entry))).toEqual([
+      ["kind", "id", "accountId", "role", "since", "expiresAt"],
+      ["kind", "id", "invitationId", "role", "since", "expiresAt"],
+    ]);
+    for (const query of ["view=", "view=reconciliation", "view=OVERLAPS", "view=overlaps&view=overlaps", "overlaps=true"]) {
+      const response = await call("GET", `${capacityUrl()}?${query}`, undefined, reader);
+      expect([response.statusCode, response.body, etagOf(response)]).toEqual([200, plain.body, etagOf(plain)]);
+    }
+
+    // An instance key reads the capacity of every team, but not this.
+    expect((await call("GET", capacityUrl())).body).toBe(plain.body);
+    check(await call("GET", overlapsUrl()), 404, "not_found");
+    check(await call("GET", overlapsUrl(), undefined, await key({ kind: "team", id: "other" })), 404, "not_found");
+    const writer = await key({ kind: "team", id: "team" }, ["members:write", "policy:read", "policy:write"]);
+    check(await call("GET", overlapsUrl(), undefined, writer), 403, "machine_action_not_allowed");
+    for (const client of [new Client(app), guest, admin]) check(await client.get(overlapsUrl()), 401, "machine_key_invalid");
+    expect(machineEvents("member_capacity.overlaps_read")).toHaveLength(1);
+
+    expect((await overlaps()).sameAccount).toHaveLength(1);
+    const lines = machineEvents("member_capacity.overlaps_read");
+    expect(lines.map(({ scopeKind, scopeId, targetId, details }) => [scopeKind, scopeId, targetId, details])).toEqual([
+      ["team", "team", null, null],
+      ["team", "team", null, null],
+    ]);
+    check(await call("DELETE", `${M}/key`, undefined, reader), 204);
+    check(await call("GET", overlapsUrl(), undefined, reader), 401, "machine_key_invalid");
+  });
+
+  describe("the action it needs", () => {
+    const own = { kind: "team", id: "team" } as const;
+    type Issued = { id: string; actions: string[]; headers: Record<string, string> };
+    const issued = (response: LightMyRequestResponse): Issued => {
+      const { key: made, secret } = check(response, 200);
+      return { id: made.id, actions: made.actions, headers: bearer(secret) };
+    };
+    const issueKey = async (actions: string[], scope: object = own) => issued(await admin.post("/api/admin/machine-keys", { name: "Fixture", scope, actions }));
+    const rotate = async (of: Issued, overlapMinutes = 60) => issued(await admin.post(`/api/admin/machine-keys/${of.id}/rotate`, { overlapMinutes }));
+    const ask = (from: Issued, url = overlapsUrl()) => call("GET", url, undefined, from.headers);
+    const allButMatch = ["members", "groups", "policy"].flatMap((name) => [`${name}:read`, `${name}:write`]);
+    allButMatch.push("usage:read", "backup:read", "backup:run", "audit:read");
+
+    it("is needed besides reading members, and no other action stands in for it", async () => {
+      await waitTwice();
+      const { body } = await call("GET", capacityUrl());
+      for (const from of [await issueKey(["members:read"]), await issueKey(allButMatch)]) {
+        const refused = await ask(from);
+        check(refused, 403, "machine_action_not_allowed");
+        expect(Object.keys(refused.json()).sort()).toEqual(["error", "message"]);
+        expect((await call("HEAD", overlapsUrl(), undefined, from.headers)).statusCode).toBe(403);
+        // What such a key could read before is as it was.
+        const plain = await ask(from, capacityUrl());
+        expect([plain.statusCode, plain.body]).toEqual([200, body]);
+        check(await ask(from, `${M}/teams/team/members`), 200);
+      }
+      expect((await call("HEAD", overlapsUrl(), undefined, reader)).statusCode).toBe(200);
+      expect((await overlaps()).sameAccount).toHaveLength(1);
+    });
+
+    it("reads and changes nothing by itself", async () => {
+      await waitTwice();
+      const addition = await additionOf(id);
+      const { invitationId } = await invitationOf();
+      const before = await capacity();
+      const { headers } = await issueKey(["members:match"]);
+      const team = `${M}/teams/team`;
+      const roster = [overlapsUrl(), capacityUrl(), `${team}/members`, `${team}/members?view=reconciliation`];
+      const requests = [invitesUrl(), approvalsUrl, `${approvalsUrl}/any`];
+      const others = ["groups", "policy", "policy/effective", "storage-allocations", "storage-usage", "usage", "audit"].map((name) => `${team}/${name}`);
+      for (const url of [...roster, ...requests, ...others]) check(await call("GET", url, undefined, headers), 403, "machine_action_not_allowed");
+      const write = { ...headers, "if-match": before.etag, ...keyed("match-only") };
+      const writes: [string, string, object?][] = [
+        ["PUT", memberUrl(id), { role: "admin" }],
+        ["DELETE", memberUrl(id)],
+        ["POST", `${memberUrl(id)}/activate`, { waitingId: addition.id }],
+        ["POST", invitesUrl(), { email: "new@example.test", role: "member" }],
+        ["DELETE", `${invitesUrl()}/${invitationId}`],
+        ["POST", approvalsUrl, approvalOf(addition)],
+        ["POST", evidenceUrl, { ...approvalOf(addition), reference: "any" }],
+      ];
+      for (const [method, url, body] of writes) check(await call(method, url, body, write), 403, "machine_action_not_allowed");
+      expect(await capacity()).toEqual(before);
+    });
+
+    it("is only for the exact team's key, and only when it was selected", async () => {
+      for (const scope of [{ kind: "instance" }, { kind: "account", id }]) {
+        for (const actions of [["members:match"], ["usage:read", "members:match"]]) {
+          check(await admin.post("/api/admin/machine-keys", { name: "Fixture", scope, actions }), 400, "invalid_input");
+        }
+      }
+      expect((await issueKey(["members:read"])).actions).toEqual(["members:read"]);
+      expect((await issueKey(allButMatch)).actions).toEqual(allButMatch);
+      const both = await issueKey(["members:read", "members:match"]);
+      expect(both.actions).toEqual(["members:read", "members:match"]);
+      // The key can see for itself what it holds, and so can the instance's administrators.
+      expect(check(await ask(both, `${M}/instance`), 200).key).toMatchObject({ id: both.id, scope: own, actions: both.actions });
+      const logged = app.db.select().from(auditEvents).where(eq(auditEvents.action, "settings.changed")).all();
+      expect(logged.map(({ details }) => details)).toContainEqual({ change: "machine_key_issued", scope: "team", scopeId: "team", actions: both.actions });
+
+      // Not even a stored grant opens it to a key of the instance.
+      const instance = await issueKey(["members:read"], { kind: "instance" });
+      app.db.update(machineKeys).set({ actions: both.actions }).where(eq(machineKeys.id, instance.id)).run();
+      check(await ask(instance), 404, "not_found");
+      check(await ask(instance, capacityUrl()), 200);
+    });
+
+    it("is neither added nor lost by a rotation, and ends with the key", async () => {
+      const [old, both] = [await issueKey(["members:read"]), await issueKey(["members:read", "members:match"])];
+      const renewed = await rotate(old);
+      expect(renewed.actions).toEqual(["members:read"]);
+      check(await admin.post(`/api/admin/machine-keys/${old.id}/rotate`, { actions: both.actions }), 400, "invalid_input");
+      for (const from of [old, renewed]) {
+        check(await ask(from), 403, "machine_action_not_allowed");
+        check(await ask(from, capacityUrl()), 200);
+      }
+
+      const second = await rotate(both);
+      expect(second.actions).toEqual(both.actions);
+      for (const from of [both, second]) expect(check(await ask(from), 200).overlaps).toEqual(none);
+      const third = await rotate(second, 0);
+      check(await ask(second), 401, "machine_key_invalid");
+      check(await ask(third), 200);
+      check(await admin.delete(`/api/admin/machine-keys/${third.id}`), 200);
+      check(await ask(third), 401, "machine_key_invalid");
+    });
+
+    it("leaves a line for each answer and refusal, with the action that was missing and nobody's requests", async () => {
+      await waitTwice();
+      const both = await issueKey(["members:read", "members:match"]);
+      const keys = [both, await issueKey(["members:read"]), await issueKey(["members:match"]), await issueKey(["members:read"], { kind: "instance" })];
+      for (const from of keys) await ask(from);
+      const { waiting } = await capacity();
+      expect(waiting).toHaveLength(2);
+      const lines = keys.map(({ id: keyId }) => app.db.select().from(machineAudit).where(eq(machineAudit.keyId, keyId)).all());
+      expect(lines.map((of) => of.map(({ event, action, status, scopeKind }) => [event, action, status, scopeKind]))).toEqual([
+        [["member_capacity.overlaps_read", "members:match", 200, "team"]],
+        [["request.refused", "members:match", 403, "team"]],
+        [["request.refused", "members:read", 403, "team"]],
+        [["request.refused", null, 404, "instance"]],
+      ]);
+      for (const secret of [id, "@example.test", ...waiting.map((entry) => entry.id)]) expect(JSON.stringify(lines)).not.toContain(secret);
+      expect(lines.flat().every(({ targetId, details }) => targetId === null && details === null)).toBe(true);
+    });
+  });
+
+  it("groups one account's requests whatever their roles, and nobody else's", async () => {
+    const third = person("third");
+    const thirdClient = signedIn(third);
+    await verifyMailbox(thirdClient, third, "third");
+    await invite("admin");
+    await invite("admin", "third");
+    // Waiting with an invitation only: nothing tells whose it is.
+    check(await accept(guest), 409);
+    check(await accept(thirdClient), 409);
+    expect(await overlaps()).toEqual(none);
+    const { body } = await call("GET", overlapsUrl(), undefined, reader);
+    for (const secret of [id, third, "@example.test", "Name of"]) expect(body).not.toContain(secret);
+
+    // Someone else asks for the same role as the invitation, and the invited person for another one.
+    check(await put(other, "admin"), 409);
+    expect(await overlaps()).toEqual(none);
+    check(await put(id, "member"), 409);
+    const { sameAccount, unresolved } = await overlaps();
+    expect(unresolved).toEqual([]);
+    expect(sameAccount).toHaveLength(1);
+    const { waiting } = await capacity();
+    const grouped = waiting.filter((entry) => sameAccount[0]!.includes(entry.id));
+    expect(grouped.map(({ kind, role }) => [kind, role])).toEqual([
+      ["invitation", "admin"],
+      ["addition", "member"],
+    ]);
+    // In the order of the waiting list, and with the invitation of this person rather than the other one.
+    expect(sameAccount[0]).toEqual(grouped.map((entry) => entry.id));
+    const invited = check(await call("GET", invitesUrl()), 200).invitations.find((row: { email: string }) => row.email === "invited@example.test");
+    expect(grouped[0]!.invitationId).toBe(invited.id);
+
+    check(await put(third), 409);
+    expect((await overlaps()).sameAccount).toHaveLength(2);
+    // Joining either way ends both requests of that person only.
+    await setLimit(1);
+    check(await accept(guest), 201);
+    const left = await overlaps();
+    expect(left).toEqual({ sameAccount: [expect.any(Array)], unresolved: [] });
+    expect(left.sameAccount[0]).toContain((await additionOf(third)).id);
+    expect(sameAccount[0]!.filter((entry) => JSON.stringify(left).includes(entry))).toEqual([]);
+  });
+
+  it("keeps teams apart, also for someone who waits twice in both", async () => {
+    await setLimit(0, "other");
+    await waitTwice();
+    const elsewhere = await key({ kind: "team", id: "other" }, ["members:read", "members:match"]);
+    check(await put(id, "member", {}, "other"), 409);
+    // One request in each team is no overlap.
+    expect(await overlaps("other", elsewhere)).toEqual(none);
+    await invite("member", "invited", "other");
+    check(await accept(guest, "other"), 409);
+    const [here, there] = [await overlaps(), await overlaps("other", elsewhere)];
+    expect([here.sameAccount[0], there.sameAccount[0]]).toEqual([expect.any(Array), expect.any(Array)]);
+    expect(new Set([...here.sameAccount[0]!, ...there.sameAccount[0]!]).size).toBe(4);
+    check(await call("GET", overlapsUrl(), undefined, elsewhere), 404, "not_found");
+    check(await call("GET", overlapsUrl("other"), undefined, reader), 404, "not_found");
+  });
+
+  it("follows a changed role or offer, a withdrawal, a revocation and a disabled account, each at a new revision", async () => {
+    const etags: string[] = [];
+    const ended: string[] = [];
+    let current: string[] = [];
+    /** After a change, this many of the person's requests wait. An ID that ended never comes back. */
+    const now = async (count: 0 | 1 | 2) => {
+      const { waiting, etag } = await capacity();
+      expect(etags).not.toContain(etag);
+      etags.push(etag);
+      const ids = waiting.map((entry) => entry.id);
+      expect(ids).toHaveLength(count);
+      ended.push(...current.filter((entry) => !ids.includes(entry)));
+      expect(ids.filter((entry) => ended.includes(entry))).toEqual([]);
+      expect(await overlaps()).toEqual({ sameAccount: count === 2 ? [ids] : [], unresolved: [] });
+      current = ids;
+    };
+    await waitTwice();
+    await now(2);
+    const [addition, invitation] = [await additionOf(id), await invitationOf()];
+
+    // Another role is another request, but still the same person's.
+    check(await put(id, "admin"), 409);
+    await now(2);
+    expect(current).toContain(invitation.id);
+    expect(current).not.toContain(addition.id);
+    await invite("admin");
+    await now(1);
+    check(await accept(guest), 409);
+    await now(2);
+
+    check(await call("DELETE", memberUrl(id)), 204);
+    await now(1);
+    check(await put(id), 409);
+    await now(2);
+    check(await call("DELETE", `${invitesUrl()}/${invitation.invitationId}`), 204);
+    await now(1);
+    await invite();
+    check(await accept(guest), 409);
+    await now(2);
+
+    check(await call("POST", `${M}/accounts/${id}/disable`), 200);
+    await now(0);
+    expect(ended).toHaveLength(6);
+  });
+
+  it("ends when either request runs out", async () => {
+    await invite();
+    check(await accept(guest), 409);
+    const { expiresAt } = await invitationOf();
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.parse(expiresAt!) - DAY });
+    check(await put(id), 409);
+    const { etag } = await capacity();
+    expect((await overlaps()).sameAccount).toHaveLength(1);
+    vi.setSystemTime(Date.parse(expiresAt!));
+    expect(await overlaps()).toEqual(none);
+    const later = await capacity();
+    expect(later.waiting).toMatchObject([{ kind: "addition", accountId: id }]);
+    expect(later.etag).not.toBe(etag);
+  });
+
+  it("doesn't tie an offer to whoever had its address before", async () => {
+    await waitTwice();
+    expect((await overlaps()).sameAccount).toHaveLength(1);
+    // The address moves to someone else, who accepts the same offer.
+    check(await admin.patch(`/api/admin/users/${id}`, { email: "moved@example.test" }), 200);
+    expect(await overlaps()).toEqual(none);
+    const successor = signedIn(other);
+    await verifyMailbox(successor, other, "invited");
+    check(await accept(successor), 409);
+    expect((await capacity()).waiting).toHaveLength(2);
+    expect(await overlaps()).toEqual(none);
+    check(await put(other), 409);
+    const expected = (await capacity()).waiting.filter(({ accountId }) => accountId !== id).map((entry) => entry.id);
+    expect(expected).toHaveLength(2);
+    expect(await overlaps()).toEqual({ sameAccount: [expected], unresolved: [] });
+  });
+
+  it("says so when it doesn't know who accepted, without guessing from the address", async () => {
+    await waitTwice();
+    const before = await invitationOf();
+    // As left by a server that didn't record the account yet, see team-access-migration.test.ts.
+    app.db.update(teamInvitations).set({ waitingAccountId: null }).where(eq(teamInvitations.id, before.invitationId!)).run();
+    expect(await overlaps()).toEqual({ sameAccount: [], unresolved: [before.id] });
+    check(await accept(guest), 409);
+    const after = await invitationOf();
+    expect(after.id).not.toBe(before.id);
+    expect(await overlaps()).toEqual({ sameAccount: [(await capacity()).waiting.map((entry) => entry.id)], unresolved: [] });
+  });
+
+  it("approves nothing: each request still needs its own approval, and the person their own acceptance", async () => {
+    await setPolicy({ limits: { activeMembers: null }, features: { memberApproval: true } });
+    await waitTwice();
+    const told = await overlaps();
+    expect(told.sameAccount).toHaveLength(1);
+    const [addition, invitation] = [await additionOf(id), await invitationOf()];
+    check(await approve(addition, {}, reader), 403, "machine_action_not_allowed");
+    check(await approve({ ...addition, id: invitation.id }), 404, "not_found");
+    const { approval } = check(await approve(addition), 201);
+    // Approving changes the revision, not who waits. The other request isn't approved by it.
+    expect(await overlaps()).toEqual(told);
+    check(await accept(guest), 409, "team_member_limit");
+    expect(isMember(id)).toBe(false);
+    check(await activate(addition), 200);
+    expect(await readApproval(approval.id)).toMatchObject({ accountId: id, activatedAt: expect.any(String) });
+    expect(await overlaps()).toEqual(none);
+  });
+
+  it("survives a restart, and is read at a new revision in a restored copy", async () => {
+    await waitTwice();
+    const before = await overlaps();
+    expect(before.sameAccount).toHaveLength(1);
+    const { etag, waiting } = await capacity();
+    await closeApp();
+    app = await openApp();
+    expect(await overlaps()).toEqual(before);
+    expect((await capacity()).etag).toBe(etag);
+
+    let later = "";
+    await restoreAfter(async () => {
+      check(await call("DELETE", memberUrl(id)), 204);
+      check(await put(id, "admin"), 409);
+      expect(await overlaps()).not.toEqual(before);
+      later = (await capacity()).etag;
+    });
+    // The copy only knows the requests from before it was made. Nothing decided on an earlier snapshot goes through.
+    expect(await overlaps()).toEqual(before);
+    expect([etag, later]).not.toContain((await capacity()).etag);
+    await setLimit(5);
+    const addition = waiting.find(({ accountId }) => accountId === id)!;
+    for (const stale of [etag, later]) check(await activate(addition, { etag: stale }), 412, "team_revision_conflict");
+    expect(isMember(id)).toBe(false);
   });
 });
 
