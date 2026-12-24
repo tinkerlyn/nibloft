@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { tIn, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
@@ -29,6 +30,7 @@ import { patchPolicy, type PolicyScope } from "../src/policy.js";
 import { iconsDir } from "../src/routes/icons.js";
 import { readMemberStorage } from "../src/storage-allocations.js";
 import { recountStorage, storageUsage } from "../src/storage-quota.js";
+import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { fakeNotion, IDS, NOTION_FILE_ORIGIN } from "./notion-fake.js";
 
@@ -37,7 +39,7 @@ let boris: Client;
 let notion: ReturnType<typeof fakeNotion>;
 let ws = "";
 
-beforeEach(async () => {
+async function start() {
   notion = fakeNotion();
   const base = await notion.start();
   // Keep the real download and redirect policy while serving the allowlisted host locally.
@@ -49,11 +51,33 @@ beforeEach(async () => {
   app = await makeApp(undefined, { NOTION_API_URL: base, NOTION_REQUEST_INTERVAL: "0" });
   boris = await setupAdmin(app);
   ws = await boris.personalWorkspace();
-});
-afterEach(async () => {
+  // The app looks for files to read once it knows its tools, which takes a while on a busy machine. The files these tests
+  // add have no bytes, so finding them then would mark them as failed in the middle of a test.
+  await app.extractor.drain();
+}
+async function stop() {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await app.close();
   await notion.stop();
+}
+beforeEach(start);
+afterEach(stop);
+
+it("leaves files without bytes alone, however long the app takes to know its tools", async () => {
+  await stop();
+  const tools = makeTestTempDir("slow-document-tools-");
+  try {
+    for (const tool of ["pdftotext", "pdfinfo", "pdftoppm", "tesseract"]) fs.writeFileSync(path.join(tools, tool), "#!/bin/sh\nsleep 0.2\nexit 1\n", { mode: 0o755 });
+    vi.stubEnv("PATH", `${tools}${path.delimiter}${process.env.PATH}`);
+    await start();
+    const pageId = await boris.createPage(ws, "Page");
+    app.db.insert(attachments).values({ id: "no-bytes", pageId, filename: "f.txt", mimeType: "text/plain", size: 1, createdBy: await boris.id() }).run();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(app.db.select().from(attachments).where(eq(attachments.id, "no-bytes")).get()?.textStatus).toBe("pending");
+  } finally {
+    removeTestTempDirSync(tools);
+  }
 });
 
 async function runImport(body: Record<string, unknown> = { token: "secret_good_token" }, expected = "done", who = boris, watcher = who) {
