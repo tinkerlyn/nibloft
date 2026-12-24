@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { at, atomsJson, blockAfter, ipadAuthored, opaqueJson, paste, webAuthored, webOpens, whole } from "./families.mjs";
 import { mixedWorld } from "./harness.mjs";
-import { fingerprint, outline, seen, shown } from "./model.mjs";
+import { fingerprint, merged, outline, seen, shown } from "./model.mjs";
 import { applied, onIpad, onWeb } from "./together.mjs";
 
 // Block-family fixtures there and back: one side writes a family, the other opens it, which writes nothing, and then
@@ -45,7 +45,8 @@ const middle = (value) => [...value].slice(0, Math.ceil([...value].length / 2)).
  * a list or a quote, where Backspace can take the new line out instead of joining it, it undoes the Enter.
  */
 function rewriteOnIpad(pane) {
-  const before = shown(pane.blocks());
+  const display = () => merged(shown(pane.blocks()));
+  const before = display();
   for (let index = 0; index < before.length; index++) {
     const block = () => pane.blocks()[index];
     if (!editable(block())) continue;
@@ -58,7 +59,7 @@ function rewriteOnIpad(pane) {
     applied(pane.batch([{ type: "split", at: { block: block().ref, offset: middle(value) } }]));
     expect(pane.blocks()).toHaveLength(before.length + 1);
     applied(undone ? onIpad.undo(pane) : pane.batch([{ type: "joinBackward", at: { block: pane.blocks()[index + 1].ref, offset: 0 } }]));
-    expect(shown(pane.blocks())).toEqual(before);
+    expect(display()).toEqual(before);
   }
 }
 

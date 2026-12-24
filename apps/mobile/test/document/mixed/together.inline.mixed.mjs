@@ -2,7 +2,7 @@ import { expect, it } from "vitest";
 import { pinnedFault } from "./expect.mjs";
 import { at } from "./families.mjs";
 import { mixedWorld, paragraph } from "./harness.mjs";
-import { count, shown } from "./model.mjs";
+import { count, merged, shown } from "./model.mjs";
 import { applied, atOnce, BROWSER_FIRST, expectSame, IPAD_FIRST, onePage, onIpad, ORDERS, onWeb } from "./together.mjs";
 
 // What sits inside a line, edited on both sides at the same moment: marks, links, line breaks and the inline atoms the
@@ -32,8 +32,6 @@ const marked = (k, [type, attrs]) => ({
   ],
 });
 const plain = (k) => paragraph(`start-${k} one-${k} two-${k} end-${k}`);
-/** The iPad's lines with runs of equal marks side by side written as one: an edit can leave them apart. */
-const merged = (lines) => lines.map((line) => line.replace(/\{([^}]*)\}\[(?=[^\]]*\]\{\1\})/g, "\u0000$1\u0000").replace(/\]\u0000[^\u0000]*\u0000/g, ""));
 
 it.each(ORDERS)("one side sets or removes a mark while the other types inside the marked text, for every mark and links: %s", async (order) => {
   const names = Object.keys(MARKS);

@@ -174,6 +174,8 @@ the iPad's unsent typing is only in the recovery text. Afterwards three probe in
   script, and a browser that never had the page opens the result and writes nothing. `families.roundtrip`: the iPad's copy
   is the server's item for item, opening writes nothing, and after the iPad rewrote every block with edits that cancel out,
   the Document is as before by the parity rule of the model's tests: every element, attribute, mark and character.
+  Neighbouring runs of text with equal marks count as one, in the Document and in the iPad's display: Enter and Backspace
+  inside a marked phrase leave it in two runs that look like one.
 - **Written on the iPad.** `families.ipad`: the iPad writes the family, a browser opens it and writes nothing.
   `families.roundtrip`: what the iPad wrote is what the browser writes for the same content, and it is as before after the
   browser rewrote every block with its own keys.
