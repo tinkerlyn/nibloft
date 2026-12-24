@@ -1449,9 +1449,10 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   (`discardEdits`) or the recovery list's (`discard`). A row that gives back what the server lost
   (`document_edits.server`) is a second copy: the first is in what the iPad stored of the page, the downloaded body or
   rows the server took, and the next editing session would find it there and not on the server, and send it again
-  (`restoreLost`). So when such rows are among those deleted, the same write deletes that copy too (`dropStoredPage`):
-  the snapshot, the acknowledged rows, the downloaded body with its attachments and search entries, and the page's head,
-  so that an open session builds itself again (`headHeld`) and nothing of the old build is stored. The page is then
+  (`restoreLost`): at its first read, or, when only the body holds it, with the next change on the server, showing it
+  until then. So when such rows are among those deleted, the same write deletes that copy too (`dropStoredPage`): the
+  snapshot, the acknowledged rows, the downloaded body with its attachments and search entries, and the page's head, so
+  that an open session builds itself again (`headHeld`) and nothing of the old build is stored. The page is then
   downloaded again, as the server has it. Without such rows the body stays. Every Discard owes a log scrub.
 
   Tests: `hidden-draft.test.ts` (drafts, with random histories in which two people type different letters),

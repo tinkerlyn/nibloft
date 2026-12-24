@@ -120,10 +120,18 @@ describe("the editor's Discard", () => {
       expect(sentText(w)).toBe(false);
       expect(pane.text()).toEqual(["alpha"]);
       expect(await d.rows()).toEqual([]);
-      // The page takes edits again.
+      // The page takes edits again, and other people's: a session compares what it stored with the server at each change.
       pane.type(" and on");
       await run(w, d);
-      expect(paragraphs(w.server.doc("p"))).toEqual(["alpha and on"]);
+      const browser = author();
+      const now = w.server.snapshot("p").update;
+      browser.receive(now);
+      w.server.restore("p", Y.mergeUpdates([now, browser.append("someone else")]));
+      browser.destroy();
+      await run(w, d);
+      expect(paragraphs(w.server.doc("p"))).toEqual(["alpha and on", "someone else"]);
+      expect(pane.text()).toEqual(["alpha and on", "someone else"]);
+      expect(sentText(w)).toBe(false);
     },
   );
 
