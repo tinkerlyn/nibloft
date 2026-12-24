@@ -431,9 +431,13 @@ function storedRuns(segment: TextSegment, diff: ReturnType<typeof simpleDiff>, s
   const stays = (from: number, to: number, shift: number) => {
     let at = 0;
     for (const piece of segment.pieces) {
-      const own = node.marks.map((mark) => piece.marks.find((stored) => stored.eq(mark)) ?? inFull(mark));
-      add(Math.max(at, from) + shift, Math.min(at + piece.size, to) + shift, own);
+      const first = Math.max(at, from) + shift;
       at += piece.size;
+      const last = Math.min(at, to) + shift;
+      // Most pieces are not in this node: a line can have thousands of each, and an edit reads every pair.
+      if (first >= last || last <= start || first >= start + node.nodeSize) continue;
+      const own = node.marks.map((mark) => piece.marks.find((stored) => stored.eq(mark)) ?? inFull(mark));
+      add(first, last, own);
     }
   };
   stays(0, diff.index, 0);
