@@ -251,6 +251,42 @@ test("an edit of the link itself writes it in full, and keeps its title", () => 
   expect(seen(pad.doc)).toEqual(["start one two end"]);
 });
 
+test("text the edit copies, or takes into another text node, has its link in full", () => {
+  const front = (link: Link): Part[] => ["rest", { latex: "x" }, ["one two", link], " end"];
+  const equation = (pad: Native) => {
+    const { block, offset } = pad.at("rest", true);
+    return { from: { block, offset }, to: { block, offset: offset + 1 } };
+  };
+  for (const link of Object.values(STORED)) {
+    const whole = { ...full, ...link };
+    const COPIES: [string, Part[], (pad: Native) => void, Link[]][] = [
+      ["Enter", SHAPES.text(link)[0]!, (pad) => pad.apply({ type: "splitBlock", ...pad.at("two") }), [link, whole]],
+      [
+        "another block type",
+        SHAPES.text(link)[0]!,
+        (pad) => pad.apply({ type: "setBlockType", block: pad.at("one").block, blockType: "heading", level: 1 }),
+        [whole],
+      ],
+      ["an equation before it deleted", front(link), (pad) => pad.apply({ type: "replaceText", range: equation(pad), text: "" }), [whole]],
+      ["an equation before it typed over", front(link), (pad) => pad.apply({ type: "replaceText", range: equation(pad), text: "T" }), [whole]],
+      [
+        "the same words and an equation before it deleted",
+        ["one two", { latex: "x" }, ["one two", link], " end"],
+        (pad) => pad.apply({ type: "replaceText", range: { from: pad.at("one"), to: { ...pad.at("two", true), offset: 8 } }, text: "" }),
+        [whole],
+      ],
+    ];
+    for (const [what, line, edit, expected] of COPIES)
+      for (const unknown of what.includes("equation") ? [false, true] : [false]) {
+        const doc = open(stored(line), 4);
+        if (unknown) (body(doc).get(0) as Y.XmlElement).push([new Y.XmlElement("futureInline")]);
+        const pad = new Native(Y.encodeStateAsUpdate(doc));
+        edit(pad);
+        expect(linksOf(pad.doc), `${what}${unknown ? ", beside content the iPad does not know" : ""}`).toEqual(expected);
+      }
+  }
+});
+
 test("a line whose link has an attribute the iPad does not know stays protected, and typing in the next line leaves it alone", () => {
   const link = { ...old, future: "kept" };
   const pad = new Native(stored(["start ", ["one two", link], " end"], ["below"]));

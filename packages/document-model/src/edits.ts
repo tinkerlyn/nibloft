@@ -81,6 +81,9 @@ function inheritedMarks(segment: TextSegment, offset: number, replacing: boolean
   return [];
 }
 
+/** `mark` with every attribute: of text from another text node, the edit makes a copy (`markAttrs` in wire.ts). */
+const inFull = (mark: Mark) => mark.type.create(mark.attrs);
+
 /**
  * `marks` as the text at `offset` stores them, the text on its left first. Neighbouring runs can have equal marks that are
  * stored differently (`storedAttrs` in wire.ts), and a ProseMirror node joins such runs under the first one's marks.
@@ -91,7 +94,7 @@ function storedAt(segment: TextSegment, offset: number, marks: readonly Mark[]):
     end += piece.size;
     return end - piece.size <= offset && offset <= end;
   });
-  return marks.map((mark) => near.flatMap((piece) => piece.marks).find((stored) => stored.eq(mark)) ?? mark);
+  return marks.map((mark) => near.flatMap((piece) => piece.marks).find((stored) => stored.eq(mark)) ?? inFull(mark));
 }
 
 function replace(entry: Entry, from: number, to: number, text: string): Plan {
@@ -428,7 +431,7 @@ function storedRuns(segment: TextSegment, diff: ReturnType<typeof simpleDiff>, s
   const stays = (from: number, to: number, shift: number) => {
     let at = 0;
     for (const piece of segment.pieces) {
-      const own = node.marks.map((mark) => piece.marks.find((stored) => stored.eq(mark)) ?? mark);
+      const own = node.marks.map((mark) => piece.marks.find((stored) => stored.eq(mark)) ?? inFull(mark));
       add(Math.max(at, from) + shift, Math.min(at + piece.size, to) + shift, own);
       at += piece.size;
     }
