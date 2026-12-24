@@ -364,7 +364,8 @@ line it moved elsewhere shows there, and one it deleted stays deleted.
   server had deleted then, and nothing of a row the server took without this iPad hearing of it. After a lost reply, the
   line that row moved is deleted there because the row did it, and the person's copy is the only one. A read tells the
   two apart. Until then, on an iPad that is offline say, a line a browser joined too shows twice there; the row is sent
-  after that read, so nobody else sees it.
+  after that read, so nobody else sees it twice. The page takes edits meanwhile, and what the person deletes then can
+  take the other copy with it ([Not yet supported](#not-yet-supported), "A line that shows twice until the first read").
 - That order does not come from the sequence. An edit made while a read is being written is stored after the read,
   though the page did not have the read yet; and what is stored ahead of the person's rows puts those behind itself
   again (`prependLocalDocumentUpdate`, and `serverStateFirst` in `access.ts`). An unsent row that carries server state
@@ -2001,8 +2002,10 @@ The next slice mounts the session in a screen. What the screen has to handle:
   same steps: moved text sent as deleted, a word behind text the iPad moved, in the page and in the tracker alone, a
   deletion the sender's repair leaves out, typing that only a replaced body holds, typing a strict server refuses:
   where the page was downloaded again, where it is too large to read and where a journal write failed, a line another
-  device moved, whose copy only a replaced body holds, and a line with a mention or a hard break that the person and a
-  browser both joined to the one above. Each has its entry under [Not yet supported](#not-yet-supported).
+  device moved, whose copy only a replaced body holds, a line with a mention or a hard break that the person and a
+  browser both joined to the one above, what a restored server lost when the stored copy builds on a row not sent yet,
+  and a word typed into a deleted line that a restored server still has. Each has its entry under [Not yet
+  supported](#not-yet-supported).
 - **`first-read.test.ts`**: typing a strict server refuses on a page where a stored row waits, before or after the
   page's first read: typed before the loss or after it; that read failing, slow or working; the waiting row half of a
   move or typing; the moved text back or not; and with a further change that has no place. It is recovery text once, and
@@ -2027,8 +2030,18 @@ The next slice mounts the session in a screen. What the screen has to handle:
   the app killed between that read and its repair, the page opened again or the row sent with it closed; a join made
   while the read was being stored; and what stays: a join or an Enter that the server took without the iPad hearing of
   it, and lines that a browser joined to lines the person had deleted.
+- **`opened-again.pages.test.ts`**: whole pages left open, closed, killed, or killed between a read and its repair, and
+  opened again or sent while closed, with strict updates and without: a join or an Enter whose reply was lost; lines
+  that a browser joined with lines the person had deleted; a line that both joined, joined while the read was being
+  stored, on an offline iPad, killed before its repair, with the page downloaded again, and with one of the two copies
+  deleted before the first read; what a browser typed into a joined line that the browser then moves; and, with the rows
+  merged by a failed send and not, a word the person typed that a line they deleted has too, and a line they joined
+  twice, the first time with a lost reply; a word typed into a line that both had joined, which a restored server
+  has again; and a line the person split, on a server that goes back to a backup. What still goes wrong is pinned
+  beside it (`FAULT:`), with its entry under [Not yet supported](#not-yet-supported).
 - **`opened-again.random.test.ts`**: the walks of a page that is closed and opened again, beside the same page left
-  open ([The loss walks](#the-loss-walks)), and seeds that lost text with the whole page built in stored order.
+  open ([The loss walks](#the-loss-walks)), and seeds that lost text with the whole page built in stored order; the six
+  where one build keeps text, which end as the open page; and the one that loses a copy a repair had left.
 - **`aside-rules.test.ts`**: the conditions behind set-aside rows one by one: which deletions an update keeps for a
   server that holds a part of the text, which the sender's repair sends when nothing waits, when a stored row does (one
   that only deletes too) and when a change waits on the server, what a waiting row's deletion counts for, and that a
@@ -2273,6 +2286,17 @@ there had left the copy, and the page opened again does not know ([Not yet suppo
 after a lost reply, 5360, the page opened again reads before it sends its row and settles the copy, by the same rule as
 the open page, which had sent the row by then.
 
+Seeds 11000001-11006000, not used while any of this was built, give the same picture. In the order of the columns, text
+is there twice only on the page opened again in 433, 332, 278, 867, 416 and 437 seeds with one build, in 52, 30, 23, 93,
+32 and 34 in stored order, and in 93, 50, 39, 125, 47 and 53 as now. Text is lost only there in 12 to 15 seeds a column
+with one build, in 99 and 41 in stored order after lost replies, and in one as now (11002807 with nothing sent, 11005308
+in the other four; both killed between a read and its repair, and lost with one build too). Text that one build keeps is
+lost in 6, 5, 5, 13, 8 and 8 seeds as now, and each ends exactly as the page that stayed open.
+
+A comparison is fair only when each version repairs at the opening as its own session does. The walk repairs there with
+`settle: false`, since a page now settles nothing before its first read. A version whose session settles as the page
+opens has to be walked with `settle` there; walked with `false`, stored order seemed to lose next to nothing.
+
 On whole pages (`loss`, `loss-closed` and `loss-moves`, 18,258 seeds, 6,300 of them new), word by word beside one build:
 the whole page in stored order loses a word that one build keeps in 18 seeds, and the page as it is now in one, 200161
 (`loss-moves` with `READS`, `WAITS`, `JOINS` and `STRICT`). There the server goes back to an older backup twice. The
@@ -2280,6 +2304,31 @@ page now knows its join, so the sender reads first, and that read finds stored r
 the server lost is not given back (`restoreLost`), and the page hides it until the next edit deletes it. One build loses
 other words there. In stored order, 840543 lost a line that nobody deleted, and 820328 the person's joined lines after a
 lost reply.
+
+**Replies lost.** With `NIBLOFT_LOSS_UNHEARD=1`, alone or with the others, the server takes what the iPad sends and the
+reply is lost, many times in a walk, with the page left open, closed or killed after it. This too is for comparing.
+6,000 seeds each, beside one build, as now / the whole page in stored order:
+
+| Walk, seeds from | Text that one build keeps is lost | Text that one build loses is kept | Twice, once with one build | Once, twice with one build |
+| --- | --- | --- | --- | --- |
+| Third, with `READS`, `WAITS` and `JOINS`, strict, 11010001 | 5 / 273 | 9 / 25 | 3 / 13 | 34 / 60 |
+| The same, plain, 11020001 | 11 / 287 | 13 / 36 | 5 / 7 | 24 / 50 |
+| Third, with `JOINS`, strict, 11030001 | 5 / 724 | 3 / 28 | 6 / 22 | 25 / 149 |
+| The same, plain, 11040001 | 13 / 704 | 5 / 23 | 3 / 24 | 31 / 128 |
+| Closed, strict, 11050001 | 38 / 345 | 1 / 62 | 0 / 0 | 0 / 2 |
+| Closed, plain, 11060001 | 34 / 407 | 0 / 45 | 0 / 0 | 1 / 0 |
+| Open, strict, 11070001 | 10 / 250 | 1 / 35 | 0 / 0 | 0 / 2 |
+| Open, plain, 11080001 | 4 / 302 | 0 / 34 | 0 / 1 | 0 / 2 |
+
+In the closed and the open walk `main` and one build end the same in every seed. In 80 of the 86 seeds there that lose
+text as now, a copy settles while the server shows its text nowhere, after the server went back: the deletion there is
+the iPad's own, brought back by the iPad or by the walk's browser ([Not yet supported](#not-yet-supported), "A line the
+person split goes"). The count is too high. The walks' browser sends every deletion it knows with each edit, so it
+brings the iPad's deletion back without the copy; a tab that is connected sends only its own edit. With such a browser
+24 of the 86 still lose text. In the third walk the browser starts afresh after the loss. What goes there goes on a page
+that stays open too, or for a word typed into a line a restored server has again, for rows a send had merged, or for
+what a repair knew; each has its entry under [Not yet supported](#not-yet-supported). In 11043245 a word is only away
+until the browser that moved it is back, and then there once, where one build has it twice.
 
 ## Drafts made on the iPad
 
@@ -3953,9 +4002,10 @@ Four rules hold for all steps:
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Six things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on,
+- Eleven things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on,
   none built: the first two found in the second review, the third with the rule for copies the server may show nowhere,
-  the next two in the review of the two characters that no text holds, the last in that of the sender's read:
+  the next two in the review of the two characters that no text holds, the sixth in that of the sender's read, and the
+  last five with the second build of a page opened again:
   - **What a repair knew is not stored.** A page opened again takes its moves from its rows as they were made ([How a
     page is opened again](#the-editing-document)), so a kill between a read and the settle it leads to no longer brings
     a deleted paragraph back or shows a line twice. Two things a repair knew are in no row. That a row was a repair's:
@@ -3963,11 +4013,17 @@ Four rules hold for all steps:
     copied from, the copy can stay beside the browser's. Of 6,000 walks of the tracker with nothing sent, 91 show text
     twice that a page that stayed open shows once (440 before), most of them for this. And which copies it had left
     because their text may show nowhere else (`keptCopies` and `unseenCopies`): a later repair can delete one, and in 1
-    of 12,000 text is lost that the open page keeps (seed 7001974; 30 before). Records of what a row did ([Records of
-    edits](#records-of-edits)) could hold both.
+    of 12,000 text is lost that the open page keeps (seed 7001974; 30 before). Nor does the page know what another
+    replica wrote that had arrived already collected before it was closed, for which an open page leaves a copy: in the
+    third loss walk with lost replies, seeds 11021494, 11023452 and 11034942 lose text the open page keeps, in the last
+    a whole line until the other tabs are back. Records of what a row did ([Records of edits](#records-of-edits)) could
+    hold the first two. Pinned in `opened-again.pages.test.ts`, "FAULT: shows once on a page ... after the repair and
+    opened again", and in `opened-again.random.test.ts`, "FAULT: a copy that a repair left because its text may show
+    nowhere else stays".
   - **A newer body in place of a stored read.** When the page's body is downloaded again, the reads it covers are
     dropped (`dropCovered`), and the join is replayed after the body that deletes its line. A line that a browser joined
     too then shows twice, as before and as on `main`, once the app is killed between the read and the row of its repair.
+    Pinned in `opened-again.pages.test.ts`, "FAULT: shows once when the page was downloaded again before it was opened".
   - **Slower sends while typing, against a server without strict updates.** The read before a send counts against the
     same request budget as the sends, so a page edited all the time sends about half as often: an Enter every three
     seconds for three minutes made 29 sends, the longest gap 36 seconds. With [strict updates](#strict-updates) the
@@ -4002,6 +4058,68 @@ Four rules hold for all steps:
     remains](#what-remains)); the browser's keeps the upper one and deletes the lower one. Together both are gone, and
     the repair writes back only text. With the person's join alone the line is whole. `main` does the same, on an
     ordinary page, every time. Pinned in `known-losses.test.ts`, "FAULT: is one line, with the node".
+  - **A line that shows twice until the first read is lost when the person deletes one of the two before it. `main`
+    keeps it.** The person joins "second" to "alpha", and a browser does the same. The app is killed between the read
+    that brings this and the row of its repair, or the person joined the line while that read was being stored and the
+    app was killed then. The page opened again shows "alphasecondsecond" and takes edits, while the iPad is offline or
+    the answer to its first read is on its way. The person takes one of the two away. If it is the browser's, the first
+    read settles their own as well, and "second" is gone for everyone, with no recovery text: a settle asks whether the
+    server shows the browser's copy, which it does until the person's deletion is sent, and not whether this page still
+    shows it. If it is their own, the line stays. On `main` the person's copy counts as typing: the line shows twice for
+    everyone until somebody deletes one, and then once. A page that stays open settles as it takes the read in, before
+    the person can edit, and a page closed or killed after its repair was stored shows the line once. A settle that also
+    asks whether the page still shows the other copy has not been tried. Pinned in `opened-again.pages.test.ts`, "FAULT:
+    the other one stays when they delete the browser's".
+  - **Edits that a send merged into one row are replayed as one edit, and text is lost for it. `main` keeps some of what
+    goes now.** Before a send the rows not sent yet are merged. When the send fails, and the page is then closed or the
+    app killed, the page opened again replays them as one edit, and the tracker looks for one move in it. In the cases
+    seen text then goes for everyone, with no recovery text:
+    - The person types " milk" behind "Shopping" and deletes the line "milk" further down: they write it again instead
+      of cutting and pasting. The tracker takes the typed word for a copy of the deleted one. When a browser has deleted
+      that line or moved it elsewhere, the word settles as a moved line would. Words that share only some letters lose
+      those: of " tomorrow morning", typed when "in the morning" was deleted, "omorrow" is left.
+    - The person joins "third" to "second", the reply is lost, and they join the line to "alpha". After signing in again
+      the joins are merged. The tracker sees one copy of "third", from its first place to its last. The server has
+      deleted the first place, as the iPad's first join told it to, and shows that join's copy: that looks like another
+      replica's move, and the last copy settles. Nobody deleted "third", and no browser touched it.
+
+    `main` loses the typed word when a browser deleted the line, and "third" when the page read nothing from a browser
+    in between. It keeps the word when a browser moved the line and the page read that before it was closed, and
+    "third" when the page read anything a browser wrote: it replays the merged row after that read, when the deleted
+    lines are gone already and nothing looks like a move. The second build replays the row before it. A page that stays
+    open keeps the text, and so does one whose rows were not merged. Keeping in a merged row where one edit ends has not
+    been tried. Pinned in `opened-again.pages.test.ts`, under "a word the person typed that a line they deleted has too"
+    and "a line the person joined twice".
+  - **A word that someone types into a line a restored server has again is lost, when the person and a browser had both
+    joined that line. `main` keeps it.** The person joins "bravo" to "alpha", and the reply is lost. A browser joins
+    that line to "charlie", and the page reads it. The server is put back to a backup in which "bravo" stands on its
+    own, and somebody types behind it there. The page is opened again. It should bring the word to where "bravo" is now:
+    a page that stayed open does, and so do one build and stored order. From the second build the page takes the
+    person's own copy, which went with the browser's join, and `finalCopy` asks for own copies before it asks where
+    another replica put the text. So it finds no place for the word, the iPad's join deletes the line on the server, and
+    the word is gone for everyone, with no recovery text. Without strict updates the word goes on `main` and on an open
+    page too. In the loss walks it takes a browser's word in seeds 11031046 and 11023048. Taking no own copy where the
+    page knows another replica's of the same text keeps the word in these seeds and in the pinned cases; nothing else
+    was tried with that. Pinned in `opened-again.pages.test.ts`, "FAULT: the word typed there stays".
+  - **A line the person split goes, when the server goes back to a backup. `main` loses it only on a page left open.** A
+    browser writes the line "alpha bravo". The person types behind it and presses Enter after "alpha", and both replies
+    are lost. The server goes back to a backup without the line. The person's edits need it, so the iPad gives it back
+    first, in a row of its own, and that row carries every deletion the page knows, the one of "alpha" at its first
+    place too. Until the person's own row follows, the server shows "alpha" nowhere. The page takes the deletion for
+    another replica's, though it is its own, and settles the person's copy, the only one there is: "alpha" is gone for
+    everyone, with no recovery text. Where the backup has the line, the server has to go back twice. A page left open
+    loses it on `main` too. A page closed and opened again kept it there when a browser's change had been read after the
+    lost reply, and now ends as the open one: it knows its own move. A joined line goes the same way. Knowing the page's
+    own deletions apart from another replica's has not been tried. How many seeds: [The loss walks](#the-loss-walks),
+    "Replies lost". Pinned in `opened-again.pages.test.ts`, "FAULT: its text stays when that happens".
+  - **A line that a browser joined with lines the person had deleted goes, on a page that stays open.** The person
+    deletes "alpha" and "charlie", unsent. A browser that has not read that joins "charlie" to "bravo", and "bravo" to
+    "alpha". The person's deletion of "alpha" comes first on the page, so the browser's copy lands in a line that is
+    gone, and "bravo", which nobody deleted, is gone everywhere. The person's own typing in such a line goes too on a
+    server without strict updates; with them it becomes recovery text. A page opened again applies what the server holds
+    first and keeps both; not where its rows are sent while it is closed, without strict updates. `main` does the same
+    in each case. Pinned in `opened-again.pages.test.ts`, "FAULT: a line that nobody deleted stays" and "FAULT: the
+    person's own typing in another line that the browser moved stays".
 - Text cut in one save and pasted in a later one into a paragraph gone on the server, while the iPad moved it ([What
   remains](#what-remains)): lost, as on `main`, and nothing the iPad reads tells it. A later improvement, not designed
   further: the server, which decodes every update it takes, notes the text another device wrote into something already
@@ -4161,6 +4279,21 @@ Four rules hold for all steps:
   change before the repair left deletions out. The cure is to compare the page once more after such a round, when
   nothing waits. Found by seeds 1134 and 1198 of the walk in which the browser moves words. Pinned in
   `known-losses.test.ts`, "FAULT: is sent again while the page stays open".
+- **What the server lost is not given back when the stored copy waits for a row not sent yet: to fix before the
+  Document editor is switched on** (`main` does the same). The cause is that of the entry above. The server takes the
+  person's word, the reply is lost, a browser types behind that word, adds a line and deletes one, and the page reads
+  that. The server is then put back to an older backup. The stored copy builds on a row that is unsent as far as the
+  iPad knows, so `restoreLost` cannot tell what the server lost, and leaves it at that. The row is sent and taken, and
+  the page goes on showing what the server does not have, and hiding what the browser had deleted. No later read of the
+  open page compares it again, and nothing says so. Opening the page again gives it back. In seed 200161 of the third
+  loss walk three typed words are lost through this, with no recovery text ([The loss walks](#the-loss-walks)). When
+  nothing the page read builds on such a row, all of it is given back at once. Pinned in `known-losses.test.ts`,
+  "FAULT: what the server lost is given back while the page stays open".
+- **A word typed into a line that a browser deleted goes, when the server is put back to a backup that still has the
+  line** (`main` does the same). The word is not sent yet when the page reads the deletion. With strict updates it would
+  become recovery text at the send. But the server that went back has the line, takes the word, and shows it. The iPad
+  then gives back what the server lost, the browser's deletion of the line with it, and the word goes with the line,
+  with no recovery text. Pinned in `known-losses.test.ts`, "FAULT: the word the person typed becomes recovery text".
 - **A row of lost state that deletes moved text without its copy: to fix before the Document editor is switched on**
   (`main` does the same). A row of lost state holds what the server lost and, as Yjs writes it, every deletion of the
   stored copy. Only a row written while rows are set aside leaves out deletions of text the server holds. Any other can
