@@ -268,6 +268,53 @@ describe("the recovery list's Discard", () => {
     expect(await d.replica.read("SELECT body IS NOT NULL AS body FROM download_pages WHERE page_id = 'r1'")).toEqual([{ body: 1 }]);
   });
 
+  // The sender writes the repair without checking that the rows it was made for are still there (`amend` in send.ts).
+  it.fails("FAULT: of text the server lost is final when it commits between the reading of the sender's repair and its write", async () => {
+    const w = await world(cleanup, [database(), recent]);
+    const browser = author();
+    w.server.web("r1", browser.append("alpha"));
+    const first = browser.state();
+    w.server.web("r1", browser.append("beta"));
+    const second = browser.state();
+    const d = await w.launch();
+    await d.download("r1");
+    const pane = d.open("r1");
+    await d.settle();
+    w.server.web("r1", browser.append(LOST));
+    browser.destroy();
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    w.fault.send = () => refuse(500, "internal");
+    w.server.restore("r1", second);
+    await w.time.advance(PROBE_INTERVAL);
+    await d.settle();
+    pane.type(MINE, 0);
+    await d.settle();
+    pane.close();
+    await d.settle();
+    await onlyInDatabase(w, d);
+    const refused = await requestTrash({ replica: d.replica, session: () => w.catalog.session, generation: () => w.catalog.generation }, DB);
+    // The server loses what the row that gives the text back builds on, and refuses the row.
+    w.server.restore("r1", first);
+    w.fault.send = undefined;
+    w.fault.senderSnapshot = () => {
+      w.fault.senderSnapshot = undefined;
+      const read = d.replica.readSnapshot.bind(d.replica);
+      vi.spyOn(d.replica, "readSnapshot").mockImplementationOnce(async (work) => {
+        const found = await read(work);
+        await d.drafts.discard("r1");
+        return found;
+      });
+      return undefined;
+    };
+    d.drafts.sender.resume();
+    await d.send();
+    await refused();
+    await d.publish({ frames: [database(), recent] });
+    await run(w, d);
+    expect(w.server.text("r1")).not.toContain(LOST);
+  });
+
   // Held, such a page keeps the rows the server took, which its draft is edited on.
   it.each(["with a downloaded body", "without one"])("of a page created on this iPad does not let its own sent text come back that the server lost, %s", async (body) => {
     const w = await world(cleanup, [page("p")]);
