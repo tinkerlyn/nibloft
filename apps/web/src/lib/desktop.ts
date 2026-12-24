@@ -14,6 +14,13 @@ export function isDesktopApp(): boolean {
   return typeof window !== "undefined" && window.nibloftDesktop !== undefined;
 }
 
+export function supportsExternalAccountManagement(): boolean {
+  if (typeof window === "undefined" || window.top !== window) return false;
+  if (isDesktopApp()) return window.nibloftDesktop?.externalAccountManagement === true;
+  // Electron child windows have no preload bridge. Old shells and child windows must not fall through as browsers.
+  return !/\bElectron\//i.test(navigator.userAgent);
+}
+
 /**
  * Calls `onState` with the desktop app's update state now and at every change; returns the function that stops. Listening
  * is also how the app learns that this page shows its updates, so this subscribes before it asks.

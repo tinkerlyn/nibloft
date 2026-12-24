@@ -3,13 +3,15 @@ import { trackerInputSchema, trackerSchema, trackerColumnsValid, type DatabasePr
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../../connection/client";
 import { ConnectionError } from "../../../connection/errors";
 import { accountKey, type AccountIdentity, type ServerProfile } from "../../../connection/types";
-import type { Replica } from "../../../storage";
+import type { ReadTransaction, Replica } from "../../../storage";
+import { workspacePolicyChange } from "../../../policy/file-access";
+import { pendingAccessChange, visibleCommand } from "../../../policy/pending";
 import { readCatalogState } from "../../../sync/catalog";
 import { recoveryLocked } from "../../../sync/outbox";
 import type { SyncEngine } from "../../../sync";
 import type { CommandContext } from "../../../sync/types";
 import { historyKey, listKey, readTrackingCache, trackingCacheTable, writeTrackingCache, type TrackerHistory, type TrackerList } from "./cache";
-import { readTrackerAccess, requeueTrackerLogs, trackerRefreshChange, type TrackerAccess } from "./journal";
+import { readTrackerAccess, requeueTrackerLogs, trackingWorkspace, trackingWorkspaceError, trackerRefreshChange, type TrackerAccess } from "./journal";
 import { localTimerTime } from "./model";
 
 export function hasTimerTracking(profile: ServerProfile | undefined) {
@@ -18,6 +20,9 @@ export function hasTimerTracking(profile: ServerProfile | undefined) {
 }
 
 type Cached<T> = { fetchedAt: number; value: T };
+type TrackerSpace = { id: string; name: string };
+const spacesKey = "template-spaces";
+type TrackingTarget = { tracker: string } | { database: string } | { workspace: string };
 type TrackingView = {
   supported: boolean;
   online: boolean;
@@ -25,6 +30,8 @@ type TrackingView = {
   reuseNotice?: boolean;
   list?: Cached<TrackerList>;
   history?: Cached<TrackerHistory>;
+  workspaces?: TrackerSpace[];
+  policyBlocked?: boolean;
   access?: TrackerAccess;
   permitted?: { edit: string[]; history: string[] };
 };
@@ -41,7 +48,7 @@ export class TrackingRemote {
     private readonly replica: Replica,
     private readonly connection: ConnectionClient,
     private readonly identity: AccountIdentity,
-    private readonly engine: Pick<SyncEngine, "onlineWriteContext" | "sync">,
+    private readonly engine: Pick<SyncEngine, "onlineWriteContext" | "refreshSpaceCatalog" | "sync">,
   ) {}
 
   dispose() {
@@ -64,7 +71,11 @@ export class TrackingRemote {
 
   subscribe = (listener: () => void) => {
     const detach = this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table }) => [trackingCacheTable, "sync_catalog", "sync_frames", "sync_recovery"].includes(table))) listener();
+      if (changes.some(({ table }) => [trackingCacheTable, "sync_catalog", "sync_frames", "sync_recovery", workspacePolicyChange].includes(table))) listener();
+      if (changes.some(({ table }) => table === workspacePolicyChange) && this.connectionState().online) {
+        void this.refresh().catch(() => undefined);
+        void this.workspaces().catch(() => undefined);
+      }
     });
     const connection = this.connection.subscribe(listener);
     return () => {
@@ -77,29 +88,55 @@ export class TrackingRemote {
     const { supported, online, renewal, reuseNotice } = this.connectionState();
     const context = supported && (await this.engine.onlineWriteContext());
     if (!context) return { supported, online };
-    return this.replica.readSnapshot(function* (tx) {
+    const replica = this.replica;
+    return replica.readSnapshot(function* (tx) {
       if (yield* recoveryLocked(tx)) return { supported, online };
       const catalog = yield* readCatalogState(tx);
       if (catalog?.session !== context.session || catalog.reset || catalog.watermark.incarnation !== context.generation) return { supported, online };
       const list = yield* readTrackingCache<TrackerList>(tx, context, listKey);
+      const trackers: TimerTracker[] = [];
+      const databases: TrackerList["databases"] = [];
+      let policyBlocked = false;
       const permitted: { edit: string[]; history: string[] } = { edit: [], history: [] };
       for (const tracker of list?.value.trackers ?? []) {
-        const { reason } = yield* readTrackerAccess(tx, context, tracker.id);
-        if (!reason) permitted.edit.push(tracker.id);
-        if (!reason) permitted.history.push(tracker.id);
+        const access = yield* readTrackerAccess(tx, replica, context, tracker.id);
+        policyBlocked ||= access.reason === "plugins_off";
+        if (access.reason) continue;
+        trackers.push(tracker);
+        permitted.edit.push(tracker.id);
+        permitted.history.push(tracker.id);
       }
-      const access = id ? yield* readTrackerAccess(tx, context, id) : undefined;
+      for (const database of list?.value.databases ?? []) {
+        const workspace = yield* trackingWorkspace(tx, database.id);
+        if (workspace && !(yield* trackingWorkspaceError(tx, replica, context, workspace))) databases.push(database);
+      }
+      const spaces = yield* readTrackingCache<TrackerSpace[]>(tx, context, spacesKey);
+      const workspaces: TrackerSpace[] = [];
+      for (const space of spaces?.value ?? []) {
+        if (!(yield* trackingTargetError(tx, replica, context, { workspace: space.id }))) workspaces.push(space);
+      }
+      const access = id ? yield* readTrackerAccess(tx, replica, context, id) : undefined;
       const history = id && access?.tracker && !access.reason ? yield* readTrackingCache<TrackerHistory>(tx, context, historyKey(id)) : undefined;
-      return { supported, online, renewal, reuseNotice, list, history, access, permitted };
+      return {
+        supported, online, renewal, reuseNotice, list: list && { ...list, value: { trackers, databases } },
+        history, access, permitted, workspaces, policyBlocked,
+      };
     });
   };
 
-  private async request<T>(path: string, context: CommandContext, options?: RequestOptions): Promise<T> {
+  private async request<T>(path: string, context: CommandContext, options?: RequestOptions, ...targets: TrackingTarget[]): Promise<T> {
+    const replica = this.replica;
     const beforeSend = async () => {
       const current = await this.engine.onlineWriteContext();
       const { supported, online } = this.connectionState();
       if (!supported || current?.session !== context.session || current.generation !== context.generation) throw new ConnectionError("cancelled");
       if (!online) throw new ConnectionError("offline");
+      if (targets.length) await replica.readSnapshot(function* (tx) {
+        for (const target of targets) {
+          const reason = yield* trackingTargetError(tx, replica, context, target);
+          if (reason) throw new ConnectionError("forbidden", { status: 403, serverCode: reason });
+        }
+      });
     };
     await beforeSend();
     const result = await this.connection.forAccount(this.identity).request<T>(mobileApiPrefix + "/personal/timer" + path, { ...options, beforeSend });
@@ -148,7 +185,7 @@ export class TrackingRemote {
   watchPendingLogs() {
     const refresh = () => void this.refreshPendingLogs().catch(() => undefined);
     const detach = this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table, key }) => table === "sync_outbox" && key === trackerRefreshChange)) refresh();
+      if (changes.some(({ table, key }) => (table === "sync_outbox" && key === trackerRefreshChange) || table === pendingAccessChange)) refresh();
     });
     refresh();
     return detach;
@@ -160,7 +197,8 @@ export class TrackingRemote {
     const context = await this.online();
     const [pending] = await this.replica.read(
       `SELECT 1 FROM sync_outbox WHERE generation = ? AND state = 'not_sent'
-       AND reason IN ('timer_tracker_needs_refresh', 'timer_log_expired') AND json_extract(effect, '$.timer.log.candidate') IS NOT NULL LIMIT 1`,
+       AND reason IN ('timer_tracker_needs_refresh', 'target_deleted', 'timer_log_expired')
+       AND ${visibleCommand} AND json_extract(effect, '$.timer.log.candidate') IS NOT NULL LIMIT 1`,
       [context.generation],
     );
     if (pending) await this.refresh();
@@ -186,15 +224,15 @@ export class TrackingRemote {
   }
 
   async columns(id: string) {
-    return this.request<{ properties: DatabaseProperty[] }>("/databases/" + segment(id) + "/columns", await this.online());
+    return this.request<{ properties: DatabaseProperty[] }>("/databases/" + segment(id) + "/columns", await this.online(), undefined, { database: id });
   }
 
   private async pickerContext(id: string) {
     const { supported, online } = this.connectionState();
     const context = supported && (await this.engine.onlineWriteContext());
     if (!context) throw new ConnectionError("cancelled");
-    const access = await this.replica.readSnapshot((tx) => readTrackerAccess(tx, context, id));
-    if (!access.tracker || access.reason) throw new ConnectionError("forbidden");
+    const access = await this.replica.readSnapshot((tx) => readTrackerAccess(tx, this.replica, context, id));
+    if (!access.tracker || access.reason) throw new ConnectionError("forbidden", { status: 403, serverCode: access.reason });
     return { context, online, tracker: access.tracker };
   }
 
@@ -221,6 +259,7 @@ export class TrackingRemote {
       "/databases/" + segment(tracker.databaseId) + "/columns",
       await this.online(),
       { method: "POST", body: { durationUnit, whenProperty: whenProperty || null, durationProperty } },
+      { database: tracker.databaseId },
     );
   }
 
@@ -229,24 +268,30 @@ export class TrackingRemote {
     const body = trackerInputSchema.parse(tracker);
     const { properties } = await this.columns(body.databaseId);
     if (!trackerColumnsValid({ ...body, id: tracker.id }, properties)) throw new ConnectionError("api_error", { serverCode: "timer_columns" });
-    await this.request(trackerPath(tracker.id), context, { method: "PUT", body });
+    const list = await this.replica.readSnapshot((tx) => readTrackingCache<TrackerList>(tx, context, listKey));
+    const existing = list?.value.trackers.some(({ id }) => id === tracker.id);
+    await this.request(trackerPath(tracker.id), context, { method: "PUT", body }, { database: body.databaseId }, ...(existing ? [{ tracker: tracker.id }] : []));
     await this.fetchList();
   }
 
   async remove(id: string) {
-    await this.request(trackerPath(id), await this.online(), { method: "DELETE" });
+    await this.request(trackerPath(id), await this.online(), { method: "DELETE" }, { tracker: id });
     await this.fetchList();
   }
 
   async workspaces() {
-    return (await this.request<{ workspaces: { id: string; name: string }[] }>("/template-spaces", await this.online())).workspaces;
+    const context = await this.online();
+    const { workspaces } = await this.request<{ workspaces: TrackerSpace[] }>("/template-spaces", context);
+    await this.persist(context, spacesKey, workspaces);
+    return (await this.read()).workspaces ?? [];
   }
 
   async template(kind: "study" | "work", workspaceId: string) {
     const context = await this.online();
     const { workspaces } = await this.request<{ workspaces: { id: string }[] }>("/template-spaces", context);
     if (!workspaces.some(({ id }) => id === workspaceId)) throw new ConnectionError("forbidden");
-    await this.request("/templates/" + kind, context, { method: "POST", body: { workspaceId } });
+    await this.request("/templates/" + kind, context, { method: "POST", body: { workspaceId } }, { workspace: workspaceId });
+    await this.engine.refreshSpaceCatalog(true);
     await this.fetchList();
   }
 
@@ -254,8 +299,8 @@ export class TrackingRemote {
     const context = await this.online();
     try {
       const [totals, history] = await Promise.all([
-        this.request<Pick<TrackerHistory, "today" | "week">>(trackerPath(id) + "/totals?now=" + segment(localTimerTime(Date.now())), context),
-        this.request<Pick<TrackerHistory, "entries">>(trackerPath(id) + "/history", context),
+        this.request<Pick<TrackerHistory, "today" | "week">>(trackerPath(id) + "/totals?now=" + segment(localTimerTime(Date.now())), context, undefined, { tracker: id }),
+        this.request<Pick<TrackerHistory, "entries">>(trackerPath(id) + "/history", context, undefined, { tracker: id }),
       ]);
       await this.persist(context, historyKey(id), { ...totals, ...history });
     } catch (error) {
@@ -273,7 +318,7 @@ export class TrackingRemote {
   }
 
   async removeEntry(id: string, rowId: string) {
-    await this.request("/log/" + segment(rowId) + "?trackerId=" + segment(id), await this.online(), { method: "DELETE" });
+    await this.request("/log/" + segment(rowId) + "?trackerId=" + segment(id), await this.online(), { method: "DELETE" }, { tracker: id });
     await this.history(id);
   }
 
@@ -284,7 +329,7 @@ export class TrackingRemote {
       selected: Array.isArray(selection) ? selection.join(",") : String(selection ?? ""),
       filter: JSON.stringify(fields),
     });
-    return this.request<Options>(trackerPath(id) + "/options/" + segment(propertyId) + "?" + search, await this.online());
+    return this.request<Options>(trackerPath(id) + "/options/" + segment(propertyId) + "?" + search, await this.online(), undefined, { tracker: id });
   }
 
   async createOption(id: string, propertyId: string, title: string, fields: TrackerFields) {
@@ -292,7 +337,18 @@ export class TrackingRemote {
       await this.request<{ option: Option }>(trackerPath(id) + "/options/" + segment(propertyId), await this.online(), {
         method: "POST",
         body: { title, fields },
-      })
+      }, { tracker: id })
     ).option;
   }
+}
+
+function* trackingTargetError(tx: ReadTransaction, replica: Replica, context: CommandContext, target: TrackingTarget) {
+  if ("tracker" in target) return (yield* readTrackerAccess(tx, replica, context, target.tracker)).reason;
+  const workspace = "database" in target ? yield* trackingWorkspace(tx, target.database) : target.workspace;
+  if (!workspace) return "no_permission";
+  if ("workspace" in target) {
+    const [frame] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ? AND frame->>'role' IN ('editor', 'owner')", ["space:" + workspace]);
+    if (!frame) return "no_permission";
+  }
+  return yield* trackingWorkspaceError(tx, replica, context, workspace);
 }

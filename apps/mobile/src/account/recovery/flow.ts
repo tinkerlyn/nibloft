@@ -1,34 +1,67 @@
-import { captureFromRow, readCaptures } from "../../capture/queue";
-import { endAccountDocumentAccess, exportedDocumentUpdates, exportedDraftTexts, salvagedDraftTexts } from "../../document/edit/access";
+import { hasHeldEdits, readPendingEditHolds, reconcilePendingEdits, rememberPendingEditHolds, visibleCommand, visibleFileCell } from "../../policy/pending";
+import { readCaptures } from "../../capture/queue";
+import { endAccountDocumentAccess, endDocumentAccess, endDraftAccess, exportedDocumentUpdates, exportedDraftTexts } from "../../document/edit/access";
+import { ConnectionError } from "../../connection/errors";
 import { isReauthentication, type AccountRecoveryReason, type ConnectionState } from "../../connection/types";
 import type { FileIntent } from "../../file/create";
+import { holdFilesAtAccountEnd } from "../../file/queue";
+import { quarantinedRecoveryFiles, readRecoveryFiles, type RecoveryFiles } from "../../file/recovery";
 import { purgeInk } from "../../ink/sync/cache";
 import { countInk, readInkExport, salvageInkExport } from "../../ink/sync/recovery";
-import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type ReadTransaction, type Replica, type Task } from "../../storage";
+import { deadlineScopesTable, readFileDeadlineScopes, rememberFileDeadlineScopes } from "../../policy/file-access";
+import { fenceDocumentsForPolicy, hasDocumentEditHolds, personalDocumentsForSignOut, visibleDocumentEdits } from "../../policy/document-access";
+import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type QuarantineSalvage, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import type { ReplicaManager } from "../../storage/manager";
-import { base64url, readCatalogState } from "../../sync/catalog";
+import { guardCommit } from "../../storage/transaction";
+import { base64url, readCatalogState, readFrames } from "../../sync/catalog";
 import type { SyncEngine } from "../../sync/engine";
-import { readOutbox } from "../../sync/outbox";
+import { readOutbox, unsentCommand } from "../../sync/outbox";
 import { scrubPersonal } from "../../sync/personal/store";
+import { damaged, salvagedCaptures, salvagedCommands } from "./salvage";
 
-export type RecoveryPhase = "reauth" | "purge" | "choice" | "confirm" | "discard";
+export type RecoveryPhase = "reauth" | "purge" | "choice" | "confirm" | "discard" | "erase";
 export type RecoveryIntent = {
   reason: AccountRecoveryReason;
   phase: RecoveryPhase;
   scrubbed?: true;
   personalScrubbed?: true;
   inkScrubbed?: true;
-  /** Unsent Document rows became recovery text in the scrub (`endAccountDocumentAccess`); earlier releases kept them. */
+  /** The replica's Document recovery scrub has completed. */
   documentScrubbed?: true;
   deferred?: true;
   expiredSession?: string | null;
   unfinishedImports?: number;
   /** The connection retired the ended session's credential. A later credential belongs to a new sign-in. */
   credentialRetired?: true;
+  /** Some unsent work is locked: it can't be shown, exported or discarded. */
+  locked?: true;
+  /** With phase `erase`: the account whose data the person agreed to erase, locked work included (`eraseLocked`). */
+  eraseConsent?: AccountIdentity;
+  /** With phase `erase`: the data is gone. What is left is to remove the deleted account from the connection. */
+  erased?: true;
 };
 
+const sameAccount = (one: AccountIdentity | undefined, other: AccountIdentity) =>
+  one?.canonicalOrigin === other.canonicalOrigin && one.instanceId === other.instanceId && one.accountId === other.accountId;
+
 /** Every step of the scrub ran, in this release or an earlier one. */
+const accessEnded = (reason?: AccountRecoveryReason) =>
+  reason === "session_revoked" || reason === "session_expired" || reason === "needs_sign_in";
+
+const accountDeleted = (reason: AccountRecoveryReason) => reason === "account_deleted" || reason === "account_deleted_recovered";
+
 const scrubbed = (intent: RecoveryIntent) => !!(intent.scrubbed && intent.personalScrubbed && intent.inkScrubbed && intent.documentScrubbed);
+
+function* fenceRecoveryDocuments(tx: WriteTransaction, replica: Replica, reason?: AccountRecoveryReason) {
+  const catalog = yield* readCatalogState(tx);
+  if (!catalog && (yield* tx.all("SELECT 1 FROM sync_recovery WHERE phase = 'choice'")).length) return;
+  yield* fenceDocumentsForPolicy(tx, replica, yield* readFrames(tx), {
+    session: reason === undefined && !replica.restoredFromBackup && !catalog?.reset ? catalog?.session : undefined,
+    generation: catalog?.watermark.incarnation,
+    recovery: reason !== undefined || replica.restoredFromBackup || !catalog || !!catalog.reset,
+    isolatedPersonalRecovery: reason === "sign_out",
+  });
+}
 
 export interface RecoveryJournal {
   load(): Promise<RecoveryIntent | null>;
@@ -37,9 +70,31 @@ export interface RecoveryJournal {
 }
 
 type CoverExportRow = { command_id: string; hash: string; filename: string; size: number; content_type: string };
-export type RecoveryFile = { name: string; path: string };
+/** `hash` is what a copy of the file must have to count as one. */
+export type RecoveryFile = { name: string; path: string; hash: string };
 
-type ShareRecovery = (content: string, files?: readonly RecoveryFile[]) => Promise<boolean>;
+/**
+ * What an export came to. `incomplete`: it lacks unsent work or files that are locked, unfinished or missing, or that
+ * can't be exported, read or copied. `withheld`: nothing was shared, because such work is all there is. `empty`: nothing
+ * was shared either, and only locked work can be left.
+ */
+export type ExportResult = "exported" | "incomplete" | "withheld" | "empty";
+
+/** The features whose unsent work the export carries. It names the work of any other one only as missing. */
+const exportedWork = ["R02", "R03", "R05", "D02", "Document", "Surface", "Annotations"];
+const unfinishedFiles = "unfinished-files";
+const otherWork = "other-work";
+
+/**
+ * Resolves with whether the person shared the work, or `incomplete` when they shared it without files that could not be
+ * copied. The shared text is then `contentWithout` the names of those files.
+ */
+type ShareRecovery = (
+  content: string,
+  files?: readonly RecoveryFile[],
+  stillAuthorized?: () => Promise<boolean>,
+  contentWithout?: (names: ReadonlySet<string>) => string,
+) => Promise<boolean | "incomplete">;
 
 function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyMap<string, string>) {
   const files = new Map<string, RecoveryFile>();
@@ -47,7 +102,7 @@ function coverAttachmentExport(rows: readonly CoverExportRow[], paths: ReadonlyM
     const path = paths.get(hash);
     const extension = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/avif": "avif" }[content_type];
     const name = extension && /^[a-f0-9]{64}$/.test(hash) ? `Cover-${hash}.${extension}` : undefined;
-    if (path && name) files.set(hash, { name, path });
+    if (path && name) files.set(name, { name, path, hash });
     return { commandId: command_id, hash, filename, size, contentType: content_type, separateFile: path && name ? name : null };
   });
   return { metadata, files: [...files.values()] };
@@ -78,7 +133,7 @@ function fileCellExport(rows: readonly FileCellExportRow[], paths: ReadonlyMap<s
     const path = paths.get(row.hash);
     const extension = /\.([A-Za-z0-9]{1,10})$/.exec(row.filename)?.[1];
     const name = /^[a-f0-9]{64}$/.test(row.hash) ? `FileCell-${row.hash}${extension ? "." + extension.toLowerCase() : ""}` : undefined;
-    if (path && name) files.set(row.hash, { name, path });
+    if (path && name) files.set(name, { name, path, hash: row.hash });
     return {
       keptId: row.id,
       commandId: row.command_id,
@@ -98,36 +153,29 @@ function fileCellExport(rows: readonly FileCellExportRow[], paths: ReadonlyMap<s
   return { metadata, files: [...files.values()], count: rows.filter(({ command_id }) => command_id === null).length };
 }
 
-function fileIntents(rows: readonly { intent?: unknown }[]) {
-  return rows.flatMap(({ intent }) => {
-    if (typeof intent !== "string") return [];
-    try {
-      const { title, destination, file } = JSON.parse(intent) as FileIntent;
-      if (typeof title !== "string" || !destination || file?.contentType !== "application/pdf" || !/^[a-f0-9]{64}$/.test(file.hash)) return [];
-      return [{ title, destination, file }];
-    } catch {
-      // A damaged record in quarantine must not prevent sharing other readable work.
-      return [];
-    }
-  });
-}
-
 function pdfAttachmentExport(intents: readonly FileIntent[], paths: ReadonlyMap<string, string>) {
   const files = new Map<string, RecoveryFile>();
   const metadata = intents.map(({ title, destination, file }) => {
     const path = paths.get(file.hash);
     const name = `File-${file.hash}.pdf`;
-    if (path) files.set(file.hash, { name, path });
+    if (path) files.set(name, { name, path, hash: file.hash });
     return { title, destination, file, separateFile: path ? name : null };
   });
   return { metadata, files: [...files.values()] };
 }
 
 export class AccountRecovery {
+  /** The person has the erase confirmation open. Never stored: after a restart they are asked again. */
+  private reviewingErase = false;
+
   constructor(
     private readonly manager: ReplicaManager,
     private readonly identity: AccountIdentity,
     private readonly journal: RecoveryJournal,
+    /** Reads the server's recorded confirmation that this whole account was permanently deleted. */
+    private readonly deletionConfirmed: () => Promise<boolean> = async () => false,
+    /** Removes the deleted account from the connection. It changes nothing for an account that isn't confirmed deleted. */
+    private readonly finishDeletion: () => Promise<unknown> = async () => {},
   ) {}
 
   getIntent() {
@@ -135,21 +183,52 @@ export class AccountRecovery {
   }
 
   async begin(reason: AccountRecoveryReason, replica?: Replica, unfinishedImports = 0): Promise<void> {
-    const existing = await this.journal.load();
+    const stored = await this.journal.load();
+    // An erase that only missed its last step belongs to the deleted account. If the same person's account is back and
+    // ends again, that is a new recovery with its own unsent work.
+    const existing = stored?.erased && !(await this.deletionConfirmed()) ? null : stored;
     const routine = isReauthentication(reason);
     let intent = existing;
     if (reason === "account_deleted") {
-      intent = { reason, phase: "discard" };
+      // The discard reviewed before the deletion counts once. This runs again at every launch and return to the app, so
+      // keep where recovery got to since, and never turn a choice it offered into that discard.
+      if (existing?.reason !== reason) intent = { reason, phase: "discard" };
+    } else if (
+      reason === "account_deleted_recovered" &&
+      existing?.reason === "account_deleted" &&
+      (existing.phase === "choice" || existing.phase === "confirm" || existing.phase === "erase")
+    ) {
+      // Only the discard reviewed for the deletion no longer counts. What was offered since stays offered, and storage
+      // asks for the server's confirmation again before an erase.
+      intent = { ...existing, reason, phase: existing.phase === "confirm" ? "choice" : existing.phase };
     } else if (!existing || (existing.phase === "reauth" && !routine) || (reason === "account_deleted_recovered" && existing.reason === "account_deleted")) {
       const session = routine && replica ? (await replica.readSnapshot(readCatalogState))?.session : undefined;
       intent = routine ? { reason, phase: "reauth", expiredSession: session ?? null } : { reason, phase: "purge" };
     }
+    // A confirmation that was open belongs to the recovery it was opened in.
+    if (intent !== existing) this.reviewingErase = false;
     if (unfinishedImports || existing?.unfinishedImports) {
       intent = { ...intent!, unfinishedImports: Math.max(unfinishedImports, existing?.unfinishedImports ?? 0) };
     }
+    if (replica && intent!.expiredSession === undefined)
+      intent = { ...intent!, expiredSession: (await replica.readSnapshot(readCatalogState))?.session ?? null };
     await this.journal.save(intent!);
     if (replica) {
       await replica.write(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        if (intent!.reason === "sign_out" && catalog && !catalog.reset && !replica.restoredFromBackup) {
+          const personal = yield* personalDocumentsForSignOut(tx, replica, catalog.session, catalog.watermark.incarnation);
+          for (const { pageId, confirmed } of personal) {
+            guardCommit(tx, () => {
+              if (!confirmed()) throw new ConnectionError("cancelled");
+            });
+            yield* endDocumentAccess(tx, pageId, true);
+            yield* endDraftAccess(tx, pageId, "access", true);
+          }
+        }
+        yield* holdFilesAtAccountEnd(tx, intent!.reason);
+        yield* reconcilePendingEdits(tx, replica, undefined, false, accessEnded(intent!.reason));
+        yield* fenceRecoveryDocuments(tx, replica, intent!.reason);
         yield* tx.run(
           { table: "sync_recovery" },
           "INSERT INTO sync_recovery VALUES (1, ?, 'purge') ON CONFLICT(singleton) DO UPDATE SET reason = excluded.reason",
@@ -174,19 +253,40 @@ export class AccountRecovery {
     return true;
   }
 
-  /** Return true once this account's new session and authorized snapshot are ready. */
+  /**
+   * Whether the cleanup of a deleted account has stopped at its locked choice, with everything else scrubbed and nothing
+   * left to remove. Ask only once the deletion's confirmation has ended: an erase the person confirmed before that is in
+   * the journal, and storage refuses one confirmed after it. It reads the journal alone, so it waits for no queue.
+   */
+  async settledAtLockedChoice(): Promise<boolean> {
+    const intent = await this.journal.load();
+    return intent?.phase === "choice" && !!intent.locked && scrubbed(intent) && !intent.eraseConsent && !intent.erased;
+  }
+
+  /**
+   * Return true once this account's new session and authorized snapshot are ready. Nothing held here is released by
+   * that: it waits for the server's own answer about each page, as after any other ended session.
+   */
   async resumeAfterSignIn(identity: AccountIdentity, engine: SyncEngine): Promise<boolean> {
     const intent = await this.journal.load();
-    if (intent?.phase !== "reauth") return false;
-    const same =
-      identity.canonicalOrigin === this.identity.canonicalOrigin &&
-      identity.instanceId === this.identity.instanceId &&
-      identity.accountId === this.identity.accountId;
-    if (!same) return false;
-    await engine.resumeExpiredSession(intent.expiredSession ?? null);
+    if (!intent || !sameAccount(identity, this.identity)) return false;
+    const deleted = accountDeleted(intent.reason);
+    // A deleted account's choice comes after its credential was removed, so any session found now is a new one.
+    const expired = intent.expiredSession === undefined && (deleted || intent.phase === "reauth") ? null : intent.expiredSession;
+    if (intent.phase !== "reauth" && (intent.phase !== "choice" || expired === undefined || !(await this.heldWork(intent.reason)))) return false;
+    this.reviewingErase = false;
+    if (deleted) {
+      // Some work could still be exported while the account was gone. It too waits for the new session's access to its page.
+      const replica = await this.manager.open(this.identity);
+      await replica.write(function* (tx) {
+        yield* holdFilesAtAccountEnd(tx, "session_revoked");
+        yield* reconcilePendingEdits(tx, replica, undefined, false, true);
+      });
+    }
+    await engine.resumeExpiredSession(expired ?? null);
     const replica = await this.manager.open(this.identity);
     if ((await replica.read("SELECT 1 FROM sync_recovery")).length) return false;
-    if ((await this.journal.load())?.phase !== "reauth") return false;
+    if ((await this.journal.load())?.phase !== intent.phase) return false;
     await this.journal.remove();
     return true;
   }
@@ -197,21 +297,132 @@ export class AccountRecovery {
     await this.journal.save({ ...intent, deferred: defer ? true : undefined });
   }
 
+  /**
+   * Brings an offered choice in line with the locks stored on this iPad, and returns what is left to decide. Only a
+   * complete read that finds nothing locked removes the mark. When the locks can't be read this throws, and the choice
+   * stays as it was: nothing may be concluded from it until a later call succeeds.
+   */
+  async reconcile(): Promise<RecoveryIntent | null> {
+    const intent = await this.journal.load();
+    if (intent?.phase !== "choice" && intent?.phase !== "confirm") return intent;
+    const held = await this.heldWork(intent.reason);
+    const current = await this.journal.load();
+    // The account can end again while the locks are read. The answer was for the recovery before that.
+    if (JSON.stringify(current) !== JSON.stringify(intent)) return this.reconcile();
+    if (!held) {
+      if (intent.locked) await this.finishUnlocked(intent);
+    } else if (!intent.locked || intent.phase === "confirm") {
+      await this.journal.save({ ...intent, phase: "choice", locked: true });
+    }
+    return this.journal.load();
+  }
+
+  /** The choice is stored. Reading its locks can fail without undoing that, and whoever shows it reads them again. */
+  private async settleChoice(): Promise<boolean> {
+    try {
+      return !(await this.reconcile());
+    } catch (error) {
+      const phase = (await this.journal.load())?.phase;
+      if (phase !== "choice" && phase !== "confirm") throw error;
+      return false;
+    }
+  }
+
   async finish(): Promise<boolean> {
     const intent = await this.journal.load();
     if (!intent) return true;
     if (intent.phase === "reauth") return false;
+    if (intent.phase === "erase") return this.finishErase(intent);
     if (intent.phase === "choice" || intent.phase === "confirm") {
       await this.prepareChoice(intent);
-      return false;
+      return this.settleChoice();
+    }
+    if (await this.heldWork(intent.reason)) {
+      await this.prepareChoice({ ...intent, phase: "choice", locked: true });
+      return this.settleChoice();
     }
     try {
       await this.manager.delete(this.identity, { discardUnsent: intent.phase === "discard" });
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "pending-work") throw error;
       await this.prepareChoice({ ...intent, phase: "choice" });
-      return false;
+      return this.settleChoice();
     }
+    if (intent.phase === "discard" && (await this.deletionConfirmed())) return this.finishErased(intent);
+    await this.journal.remove();
+    return true;
+  }
+
+  /**
+   * Opens the separate confirmation to erase this account's data from the iPad, locked work included. It needs the
+   * server's recorded confirmation that the whole account was permanently deleted. The journal's reason and the
+   * discard reviewed before the deletion never stand in for it.
+   */
+  async reviewErase(): Promise<boolean> {
+    this.reviewingErase = false;
+    const intent = await this.journal.load();
+    if (!intent || !(await this.deletionConfirmed())) return false;
+    // An erase that storage interrupted needs no second look at the data, which may be partly gone.
+    const current = intent.phase === "erase" ? intent : await this.reconcile();
+    this.reviewingErase = current?.phase === "erase" || (current?.phase === "choice" && !!current.locked);
+    return this.reviewingErase;
+  }
+
+  /** Leaves the confirmation. An erase that storage has not committed is off, also after a restart. */
+  async cancelErase() {
+    this.reviewingErase = false;
+    const intent = await this.journal.load();
+    if (intent?.phase !== "erase") return;
+    if (intent.erased) return void (await this.finish());
+    await this.withdrawErase(intent);
+    // Storage finishes a removal it had committed before it was interrupted. Don't claim that work is still there.
+    await this.reconcile();
+  }
+
+  /** The person confirmed. The consent is stored first, so an interrupted erase finishes on the next launch. */
+  async eraseLocked(): Promise<boolean> {
+    const intent = await this.journal.load();
+    if (!this.reviewingErase || (intent?.phase !== "choice" && intent?.phase !== "erase") || !(await this.deletionConfirmed())) {
+      throw new Error("Review erasing this account's data first.");
+    }
+    await this.journal.save({ ...intent, phase: "erase", eraseConsent: this.identity, deferred: undefined });
+    return this.finish();
+  }
+
+  /** Nothing is locked any more: what is left is removed, or offered for the usual export or discard. */
+  private async finishUnlocked(intent: RecoveryIntent) {
+    this.reviewingErase = false;
+    // The ended session's credential went before the choice was offered. One found now belongs to a new sign-in.
+    await this.journal.save({ ...intent, phase: "purge", locked: undefined, eraseConsent: undefined, credentialRetired: true });
+    await this.finish();
+  }
+
+  private withdrawErase(intent: RecoveryIntent) {
+    this.reviewingErase = false;
+    return this.journal.save({ ...intent, phase: "choice", locked: true, eraseConsent: undefined });
+  }
+
+  private async finishErase(intent: RecoveryIntent) {
+    if (intent.erased) return this.finishErased(intent);
+    try {
+      if (!sameAccount(intent.eraseConsent, this.identity)) throw new ReplicaError("pending-work", "The erase was confirmed for another account.");
+      // Storage asks for the confirmation again as the removal commits.
+      await this.manager.delete(this.identity, { eraseLocked: this.deletionConfirmed });
+    } catch (error) {
+      if (!(error instanceof ReplicaError) || error.code !== "pending-work") throw error;
+      await this.withdrawErase(intent);
+      return this.settleChoice();
+    }
+    return this.finishErased(intent);
+  }
+
+  /**
+   * The data the person agreed to erase or discard is gone, and the server deleted its account. The journal says so and
+   * goes last, so an interruption never leaves an account to sign in to, and nothing is erased a second time.
+   */
+  private async finishErased(intent: RecoveryIntent) {
+    if (!intent.erased) await this.journal.save({ ...intent, phase: "erase", eraseConsent: this.identity, erased: true });
+    await this.finishDeletion();
     await this.journal.remove();
     return true;
   }
@@ -228,11 +439,16 @@ export class AccountRecovery {
       return this.journal.save(intent);
     }
     await this.begin(intent.reason, replica);
+    const expiredSession = (await this.journal.load())?.expiredSession;
     if (!intent.scrubbed) {
       await replica.write(function* (tx) {
-        // The session ended for good: editor rows become recovery text before the server's data goes.
+        const fileDeadlineScopes = yield* readFileDeadlineScopes(tx);
+        const editHolds = yield* readPendingEditHolds(tx);
         yield* endAccountDocumentAccess(tx);
+        yield* tx.run({ table: "sync_recovery" }, "UPDATE sync_recovery SET phase = 'choice'");
         yield* purgeReplicaDerivedData(tx);
+        yield* rememberFileDeadlineScopes(tx, fileDeadlineScopes);
+        yield* rememberPendingEditHolds(tx, editHolds);
         yield* tx.run({ table: "sync_catalog" }, "DELETE FROM sync_catalog");
         yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");
         yield* scrubPersonal(tx);
@@ -240,7 +456,8 @@ export class AccountRecovery {
         yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state = 'applied'");
         yield* tx.run(
           { table: "sync_outbox" },
-          "UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, wire_command = NULL, base_values = '{}', review_values = '{}'",
+          `UPDATE sync_outbox SET receipt = NULL, receipt_visible = 0, base_values = '{}', review_values = '{}',
+            wire_command = CASE WHEN ${visibleCommand} THEN NULL ELSE wire_command END`,
         );
         yield* tx.run({ table: "sync_page_staging" }, "DELETE FROM sync_page_staging");
         yield* tx.run({ table: "sync_file_purges" }, "DELETE FROM sync_file_purges");
@@ -259,26 +476,50 @@ export class AccountRecovery {
         if (!intent.documentScrubbed) yield* endAccountDocumentAccess(tx);
       });
     }
-    await this.journal.save({ ...intent, scrubbed: true, personalScrubbed: true, inkScrubbed: true, documentScrubbed: true });
+    await this.journal.save({ ...intent, expiredSession, scrubbed: true, personalScrubbed: true, inkScrubbed: true, documentScrubbed: true });
   }
 
   async confirmation(show: boolean) {
-    const intent = await this.journal.load();
+    const intent = show ? await this.reconcile() : await this.journal.load();
+    if (show && intent?.locked) return;
     if (intent?.phase === (show ? "choice" : "confirm")) await this.journal.save({ ...intent, phase: show ? "confirm" : "choice" });
   }
 
   async discard() {
     const intent = await this.journal.load();
     if (intent?.phase !== "confirm") throw new Error("Confirm discarding unsent work first.");
+    if ((await this.reconcile())?.phase !== "confirm") return false;
     await this.journal.save({ ...intent, phase: "discard" });
     return this.finish();
   }
 
-  async export(share: ShareRecovery, summary: (count: number) => string) {
+  /**
+   * Whether an export has anything to offer besides locked work. It takes the export's own path up to the share sheet,
+   * so that both always agree.
+   */
+  async hasExportableWork(): Promise<boolean> {
+    const intent = await this.journal.load();
+    if (intent?.phase !== "choice") return false;
+    let offered = false;
+    await this.sharePendingWork(
+      async () => {
+        offered = true;
+        return false;
+      },
+      String,
+      false,
+      intent.reason,
+    );
+    return offered;
+  }
+
+  /** `onResult` is never called for a share sheet the person closed. */
+  async export(share: ShareRecovery, summary: (count: number) => string, onResult?: (result: ExportResult) => void) {
     const intent = await this.journal.load();
     if (intent?.phase !== "choice") return false;
     if (!scrubbed(intent)) await this.prepareChoice(intent);
-    const { shared, canPurge } = await this.sharePendingWork(share, summary);
+    const { shared, canPurge, result } = await this.sharePendingWork(share, summary, false, intent.reason);
+    if (result) onResult?.(result);
     if (shared && canPurge) {
       await this.journal.save({ ...intent, phase: "discard" });
       await this.finish();
@@ -286,9 +527,14 @@ export class AccountRecovery {
     return shared;
   }
 
-  /** Export before an account deletion is sent, without changing the replica. */
-  async exportBeforeDeletion(share: ShareRecovery, summary: (count: number) => string) {
-    return (await this.sharePendingWork(share, summary, true)).shared;
+  /**
+   * Export before an account deletion is sent, without removing anything. With `onResult`, an export with no work in it
+   * is reported there and not shared. It is never called for a share sheet the person closed.
+   */
+  async exportBeforeDeletion(share: ShareRecovery, summary: (count: number) => string, onResult?: (result: ExportResult) => void) {
+    const { shared, result } = await this.sharePendingWork(share, summary, true, undefined, !!onResult);
+    if (result) onResult?.(result);
+    return shared;
   }
 
   async deletionCounts() {
@@ -309,7 +555,40 @@ export class AccountRecovery {
     };
   }
 
-  private async sharePendingWork(share: ShareRecovery, summary: (count: number) => string, includeUpdatesInCount = false) {
+  private async heldWork(reason: AccountRecoveryReason) {
+    let active = false;
+    let unread: ReplicaError | undefined;
+    try {
+      const replica = await this.manager.open(this.identity);
+      active = true;
+      if (await replica.write(function* (tx) {
+        yield* reconcilePendingEdits(tx, replica, undefined, false, accessEnded(reason));
+        yield* fenceRecoveryDocuments(tx, replica, reason);
+        return (yield* hasDocumentEditHolds(tx)) || (yield* hasHeldEdits(tx)) || (yield* readRecoveryFiles(tx, replica, reason)).locked;
+      })) return true;
+    } catch (error) {
+      if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
+      unread = error;
+    }
+    if (!(await this.manager.hasQuarantine(this.identity))) {
+      // Damage that wasn't set aside for recovery leaves nothing to read the locks from. That is no answer.
+      if (unread) throw unread;
+      return false;
+    }
+    // The active copy holds the account lease. Keep the parked image until it can be checked.
+    if (active) return true;
+    const salvage = await this.manager.salvageQuarantined(this.identity);
+    return quarantinedDocumentsLocked(salvage) || quarantinedEditsLocked(salvage, reason) || quarantinedRecoveryFiles(salvage, reason).locked;
+  }
+
+  private async sharePendingWork(
+    share: ShareRecovery,
+    summary: (count: number) => string,
+    includeUpdatesInCount = false,
+    reason?: AccountRecoveryReason,
+    /** Report an export with nothing in it, even when nothing is left out either. */
+    skipEmpty = false,
+  ): Promise<{ shared: boolean; canPurge: boolean; result?: ExportResult }> {
     let data;
     let coverExport: ReturnType<typeof coverAttachmentExport>;
     let pdfExport: ReturnType<typeof pdfAttachmentExport>;
@@ -317,32 +596,37 @@ export class AccountRecovery {
     let replica: Replica;
     try {
       replica = await this.manager.open(this.identity);
-      data = await readPendingWork(replica, readInkExport, true);
+      await replica.write(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        yield* reconcilePendingEdits(tx, replica, reason === undefined && !replica.restoredFromBackup ? catalog?.session : undefined, false, accessEnded(reason));
+        yield* fenceRecoveryDocuments(tx, replica, reason);
+      });
+      data = await readPendingWork(replica, readInkExport, { reason });
+      const filePages = data.filePages?.files.map(({ file }) => file) ?? [];
       const paths = new Map<string, string>();
-      for (const { hash } of [...data.coverDrafts, ...data.filePages.map(({ file }) => file), ...data.fileCells]) {
-        const path = await replica.originalPath(hash);
+      for (const { hash } of [...data.coverDrafts, ...filePages.map(({ file }) => file), ...data.fileCells]) {
+        const path = await replica.originalPath(hash).catch((error: unknown) => {
+          // One file that can't be reached must not hold back the rest of the work.
+          if (error instanceof ReplicaError && (error.code === "file-io" || error.code === "inaccessible")) return null;
+          throw error;
+        });
         if (path) paths.set(hash, path);
       }
       coverExport = coverAttachmentExport(data.coverDrafts, paths);
-      pdfExport = pdfAttachmentExport(data.filePages, paths);
+      pdfExport = pdfAttachmentExport(filePages, paths);
       fileCells = fileCellExport(data.fileCells, paths);
     } catch (error) {
       if (!(error instanceof ReplicaError) || error.code !== "corrupt") throw error;
       const recovered = await this.manager.salvageQuarantined(this.identity);
-      const ink = salvageInkExport(recovered);
-      const unreadable = [...recovered.unreadable, ...ink.unreadable];
-      const rows = recovered.featureWork.R02?.sync_outbox?.rows ?? [];
-      const commands = rows.flatMap(({ command, effect, reason }) => {
-        try {
-          if (typeof command === "string") return [{ command: JSON.parse(command), effect: typeof effect === "string" ? JSON.parse(effect) : {}, reason }];
-        } catch {
-          // A damaged command must not hide intact ink and other readable work.
-        }
-        if (!unreadable.includes("sync_outbox")) unreadable.push("sync_outbox");
-        return [];
-      });
-      const captures = (recovered.featureWork.R05?.capture_queue?.rows ?? []).map((row) => captureFromRow(row as Parameters<typeof captureFromRow>[0]));
-      const coverDrafts = (recovered.featureWork.R02?.page_cover_drafts?.rows ?? []).flatMap((row) =>
+      const filePages = quarantinedRecoveryFiles(recovered, reason);
+      const editLock = quarantinedEditsLocked(recovered, reason);
+      const ink = editLock ? { fields: {}, count: 0, unreadable: [] } : withoutHeldFileInk(salvageInkExport(recovered), filePages);
+      // While the edits are locked, not even their tables are named.
+      const work = editLock ? undefined : recovered.featureWork;
+      const { commands, whole: wholeCommands } = salvagedCommands(work?.R02?.sync_outbox);
+      const { captures, whole: wholeCaptures } = salvagedCaptures(work?.R05?.capture_queue);
+      const coverRows = work?.R02?.page_cover_drafts;
+      const coverDrafts = (coverRows?.rows ?? []).flatMap((row) =>
         typeof row.command_id === "string" &&
         typeof row.hash === "string" &&
         typeof row.size === "number" &&
@@ -353,40 +637,10 @@ export class AccountRecovery {
       );
       const paths = new Map(recovered.authoredOriginals.map(({ hash, path }) => [hash, path]));
       const covers = coverAttachmentExport(coverDrafts, paths);
-      const pdfs = pdfAttachmentExport(fileIntents(recovered.featureWork.R03?.file_page_outbox?.rows ?? []), paths);
-      const document = recovered.featureWork.Document ?? {};
-      for (const table of ["document_edits", "document_draft_edits", "document_drafts"]) {
-        if (document[table] && !document[table].exact && !unreadable.includes(table)) unreadable.push(table);
-      }
-      const rowsOf = (rows: readonly Record<string, unknown>[]) =>
-        rows.flatMap((row) =>
-          typeof row.page_id === "string" && typeof row.operation_id === "string" && row.bytes instanceof Uint8Array
-            ? [{ page_id: row.page_id, operation_id: row.operation_id, bytes: row.bytes }]
-            : [],
-        );
-      const typedOf = (rows: readonly Record<string, unknown>[] = []) =>
-        rows.flatMap(({ page_id, operation_id, typed }) =>
-          typeof page_id === "string" && typeof operation_id === "string" && typeof typed === "string" ? [{ page_id, operation_id, typed }] : [],
-        );
-      const salvagedUpdates = rowsOf(recovered.documentUpdates);
-      // The storage layer salvages recovery text itself, whatever the features registered.
-      const detached = rowsOf(recovered.detachedUpdates);
-      const edits = typedOf(document.document_edits?.rows);
-      // Draft rows are offered as the text each save typed, never as bytes, as on a readable replica.
-      const drafts =
-        document.document_drafts && document.document_drafts.exact
-          ? document.document_drafts.rows.flatMap(({ page_id, create_id }) =>
-              typeof page_id === "string" && typeof create_id === "string" ? [{ page_id, create_id }] : [],
-            )
-          : document.document_drafts
-            ? undefined
-            : [];
-      const updates = exportedDocumentUpdates(
-        [...salvagedUpdates, ...detached],
-        [...edits, ...salvagedDraftTexts(salvagedUpdates, detached, edits, typedOf(document.document_draft_edits?.rows), drafts)],
-      );
+      const pdfs = pdfAttachmentExport(filePages.files.map(({ file }) => file), paths);
+      const cellRows = work?.D02?.database_file_uploads;
       const cells = fileCellExport(
-        (recovered.featureWork.D02?.database_file_uploads?.rows ?? []).flatMap((row) =>
+        (cellRows?.rows ?? []).flatMap((row) =>
           ["id", "database_id", "row_id", "property_id", "row_title", "property_name", "hash", "filename", "media_type"].every(
             (key) => typeof row[key] === "string",
           ) &&
@@ -397,33 +651,27 @@ export class AccountRecovery {
         ),
         paths,
       );
-      const shared = await share(
-        formatExport(
-          summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count + (includeUpdatesInCount ? updates.length : 0)),
-          {
-            commands,
-            ...ink.fields,
-            documentUpdates: updates.flatMap(({ page_id, operation_id, bytes }) =>
-              bytes instanceof Uint8Array
-                ? [
-                    {
-                      pageId: page_id,
-                      operationId: operation_id,
-                      updateBase64url: base64url(bytes),
-                    },
-                  ]
-                : [],
-            ),
-            ...(captures.length && { captures }),
-            ...(covers.metadata.length && { coverDrafts: covers.metadata }),
-            ...(pdfs.metadata.length && { filePages: pdfs.metadata }),
-            ...(cells.metadata.length && { fileCells: cells.metadata }),
-            unreadable,
-          },
-        ),
-        [...covers.files, ...pdfs.files, ...cells.files],
+      const unreadable: string[] = [...recovered.unreadable, ...ink.unreadable];
+      if (!wholeCommands) unreadable.push("sync_outbox");
+      if (!wholeCaptures) unreadable.push("capture_queue");
+      // An attachment whose record is damaged can't even be listed.
+      if (damaged(coverRows) || coverDrafts.length !== (coverRows?.rows.length ?? 0)) unreadable.push("page_cover_drafts");
+      if (damaged(cellRows) || cells.metadata.length !== (cellRows?.rows.length ?? 0)) unreadable.push("database_file_uploads");
+      if (recovered.authoredStages.length) unreadable.push(unfinishedFiles);
+      const otherTables = Object.entries(recovered.featureWork).flatMap(([owner, tables]) => (exportedWork.includes(owner) ? [] : Object.values(tables)));
+      if (otherTables.some((table) => table.rows.length || damaged(table))) unreadable.push(otherWork);
+      const locked = editLock || filePages.locked || quarantinedDocumentsLocked(recovered);
+      if ((locked || skipEmpty || unreadable.length) && !commands.length && !captures.length && !ink.count &&
+          !covers.metadata.length && !pdfs.metadata.length && !cells.metadata.length)
+        return { shared: false, canPurge: false, result: unreadable.length ? "withheld" : "empty" };
+      const { shared, complete } = await shareExport(
+        share,
+        summary(commands.length + ink.count + captures.length + pdfs.metadata.length + cells.count),
+        { commands, ...ink.fields, documentUpdates: [], ...(captures.length && { captures }), unreadable },
+        { coverDrafts: covers, filePages: pdfs, fileCells: cells },
+        unreadable,
       );
-      return { shared: shared && !unreadable.length, canPurge: false };
+      return { shared: complete, canPurge: false, ...(shared && { result: locked || !complete ? "incomplete" : "exported" }) };
     }
     const commands = data.entries.map(({ command, effect, state, reason }) => ({ command, effect, state, reason }));
     const documentUpdates = data.updates.map(({ page_id, operation_id, bytes }) => ({
@@ -431,71 +679,174 @@ export class AccountRecovery {
       operationId: operation_id,
       updateBase64url: base64url(bytes),
     }));
-    const { captures, ink } = data;
-    const unreadable = [...ink.unreadable];
-    if (await this.manager.hasQuarantine(this.identity)) unreadable.push("quarantine");
-    const shared = await share(
-      formatExport(
-        summary(
-          commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + (includeUpdatesInCount ? documentUpdates.length : 0),
-        ),
-        {
-          commands,
-          ...ink.fields,
-          ...(unreadable.length && { unreadable }),
-          documentUpdates,
-          ...(captures.length && { captures }),
-          ...(coverExport.metadata.length && { coverDrafts: coverExport.metadata }),
-          ...(pdfExport.metadata.length && { filePages: pdfExport.metadata }),
-          ...(fileCells.metadata.length && { fileCells: fileCells.metadata }),
-        },
+    const { captures, filePages } = data;
+    const ink = filePages ? withoutHeldFileInk(data.ink, filePages) : data.ink;
+    // Kept files are listed even when their refused cell edit is not, so look at the list and not at their count.
+    const offered = !!(commands.length || ink.count || captures.length || fileCells.metadata.length || pdfExport.metadata.length || documentUpdates.length);
+    const locked = data.editsLocked || !!filePages?.locked;
+    const unreadable = [...ink.unreadable, ...(await this.leftOut(replica))];
+    // A locked record is why its upload isn't listed. Otherwise a file is kept that no record names.
+    const listed = new Set([...data.coverDrafts, ...data.fileCells, ...(filePages?.files.map(({ file }) => file.file) ?? [])].map(({ hash }) => hash));
+    const unlisted = !locked && data.uploadHashes.some((hash) => !listed.has(hash));
+    const quarantined = await this.manager.hasQuarantine(this.identity);
+    // A quarantined copy can't be read while this one is open, so `heldWork` counts it as locked. Do the same here.
+    if (!offered && (quarantined || locked || skipEmpty || unlisted || unreadable.length))
+      return { shared: false, canPurge: false, result: unlisted || unreadable.length ? "withheld" : "empty" };
+    if (quarantined) unreadable.push("quarantine");
+    const stillAuthorized = offered
+      ? async () => {
+          const current = await replica.write(function* (tx) {
+            const catalog = yield* readCatalogState(tx);
+            yield* reconcilePendingEdits(tx, replica, reason === undefined && !replica.restoredFromBackup ? catalog?.session : undefined, false, accessEnded(reason));
+            yield* fenceRecoveryDocuments(tx, replica, reason);
+            return {
+              documents: new Set((yield* readShareableDocumentUpdates(tx)).map(({ page_id }) => page_id)),
+              edits: new Set((yield* readOutbox(tx, true)).map(({ id }) => id)),
+              ink: (yield* readInkExport(tx)).fields,
+              captures: new Set((yield* readCaptures(tx)).map(({ id }) => id)),
+              fileCells: new Set((yield* tx.all<{ id: string }>(
+                `SELECT id FROM database_file_uploads WHERE ${visibleFileCell("database_file_uploads")}`,
+              )).map(({ id }) => id)),
+            };
+          });
+          return data.entries.every(({ id }) => current.edits.has(id)) &&
+            captures.every(({ id }) => current.captures.has(id)) &&
+            data.fileCells.every(({ id }) => current.fileCells.has(id)) &&
+            data.updates.every(({ page_id }) => current.documents.has(page_id)) &&
+            (!ink.count || JSON.stringify(current.ink) === JSON.stringify(data.ink.fields)) &&
+            (!filePages?.files.length || (await filesStillShareable(replica, filePages, reason) && filePages.allowed()));
+        }
+      : undefined;
+    if (stillAuthorized && !(await stillAuthorized())) return { shared: false, canPurge: false };
+    const { shared, complete } = await shareExport(
+      share,
+      summary(
+        commands.length + ink.count + captures.length + pdfExport.metadata.length + fileCells.count + (includeUpdatesInCount ? documentUpdates.length : 0),
       ),
-      [...coverExport.files, ...pdfExport.files, ...fileCells.files],
+      { commands, ...ink.fields, documentUpdates, ...(captures.length && { captures }) },
+      { coverDrafts: coverExport, filePages: pdfExport, fileCells },
+      unreadable,
+      stillAuthorized,
+      unlisted,
     );
+    // What the export leaves out can also have arrived while the share sheet was open.
+    const whole = complete && !(await this.leftOut(replica)).length;
     // A copy of ink isn't permission to discard it. Also check the live
     // guards after the share sheet closes, in case more work arrived.
-    const complete = shared && !unreadable.length;
     const canPurge =
-      complete &&
+      whole &&
       !includeUpdatesInCount &&
+      !locked &&
       !ink.count &&
       !data.pendingUploads &&
-      !(await replica.hasAuthoredStaging()) &&
       !(await this.manager.hasOtherUnsentWork(replica, "R02", "R05"));
-    return { shared: complete, canPurge };
+    return { shared: whole, canPurge, ...(shared && { result: whole && !locked ? "exported" : "incomplete" }) };
+  }
+
+  /**
+   * The unsent work here that an export only names as missing, never which or how much. The bytes of an unfinished file
+   * were not checked, and nothing says where it was going.
+   */
+  private async leftOut(replica: Replica) {
+    return [
+      ...((await replica.hasAuthoredStaging()) ? [unfinishedFiles] : []),
+      ...((await this.manager.hasOtherUnsentWork(replica, ...exportedWork)) ? [otherWork] : []),
+    ];
   }
 }
 
-function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => Task<T>, includeFiles = false) {
+function quarantinedDocumentsLocked(salvage: QuarantineSalvage) {
+  const pending = (counts: QuarantineSalvage["counts"]["documentUpdates"] | undefined) => !counts?.exact || counts.unreadable > 0 || counts.recovered > 0;
+  return pending(salvage.counts?.documentUpdates) || pending(salvage.counts?.detachedUpdates) ||
+    Object.values(salvage.featureWork.Document ?? {}).some(pending);
+}
+
+function quarantinedEditsLocked(salvage: QuarantineSalvage, reason?: AccountRecoveryReason) {
+  const sync = salvage.featureWork.R02;
+  const journals = [
+    sync?.sync_outbox,
+    salvage.featureWork.R05?.capture_queue,
+    ...Object.values(salvage.featureWork).flatMap((work) => [work?.surface_ink_ops, work?.file_ink_commands, work?.database_file_uploads]),
+  ];
+  const pending = (table: typeof journals[number]) => table && (!table.exact || table.unreadable > 0 || table.rows.length > 0);
+  const hasWork = journals.some(pending) || salvage.unreadable.includes("database");
+  return hasWork && (accessEnded(reason) || pending(sync?.[deadlineScopesTable]) === true);
+}
+
+function withoutHeldFileInk(ink: ReturnType<typeof salvageInkExport>, files: RecoveryFiles) {
+  const { fileInkCommands, ...fields } = ink.fields;
+  if (!fileInkCommands) return ink;
+  const readable = files.unknown ? [] : fileInkCommands.filter(({ page_id }) => !files.heldPageIds.has(String(page_id)));
+  return { ...ink, fields: { ...fields, ...(readable.length && { fileInkCommands: readable }) }, count: ink.count - fileInkCommands.length + readable.length };
+}
+
+async function filesStillShareable(replica: Replica, snapshot: RecoveryFiles, reason?: AccountRecoveryReason) {
+  const current = await replica.readSnapshot((tx) => readRecoveryFiles(tx, replica, reason));
+  return current.allowed() && snapshot.files.every(({ file }) =>
+    current.files.some((entry) => JSON.stringify(entry.file) === JSON.stringify(file)));
+}
+
+function* readShareableDocumentUpdates(tx: ReadTransaction) {
+  // The pending rows and the typed text are read from the same authorized snapshot.
+  const updates = yield* tx.all<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
+    `SELECT page_id, operation_id, bytes FROM (
+       SELECT 0 AS source, sequence, page_id, operation_id, bytes FROM document_updates WHERE origin = 'local' AND acknowledged = 0
+       UNION ALL SELECT 1, sequence, page_id, operation_id, bytes FROM sync_detached_updates
+     ) u WHERE ${visibleDocumentEdits("u.page_id")} GROUP BY page_id, operation_id, bytes ORDER BY min(source), min(sequence)`,
+  );
+  const texts = yield* tx.all<{ page_id: string; operation_id: string; typed: string }>(
+    `SELECT page_id, operation_id, typed FROM document_edits WHERE ${visibleDocumentEdits("document_edits.page_id")}`,
+  );
+  return exportedDocumentUpdates(updates, [...texts, ...(yield* exportedDraftTexts(tx))]);
+}
+
+function readPendingWork<T>(replica: Replica, readInk: (tx: ReadTransaction) => Task<T>, includeFiles?: { reason?: AccountRecoveryReason }) {
   return replica.readSnapshot(function* (tx) {
-    const entries = (yield* readOutbox(tx, true)).filter(
-      (entry) => entry.reason !== "conflicted" || entry.command.type === "page.setCover" || entry.command.type === "page.setIcon",
-    );
-    // Unsent editor and draft rows are offered as the text typed into them, never as bytes.
-    const updates = exportedDocumentUpdates(
-      yield* tx.all<{ page_id: string; operation_id: string; bytes: Uint8Array }>(
-        // A row in both tables is offered once; a page's rows keep their order, which their typed text follows.
-        `SELECT page_id, operation_id, bytes FROM (
-           SELECT 0 AS source, sequence, page_id, operation_id, bytes FROM document_updates WHERE origin = 'local' AND acknowledged = 0
-           UNION ALL SELECT 1, sequence, page_id, operation_id, bytes FROM sync_detached_updates
-         ) GROUP BY page_id, operation_id, bytes ORDER BY min(source), min(sequence)`,
-      ),
-      [
-        ...(yield* tx.all<{ page_id: string; operation_id: string; typed: string }>("SELECT page_id, operation_id, typed FROM document_edits")),
-        ...(yield* exportedDraftTexts(tx)),
-      ],
-    );
-    const [assets] = yield* tx.all<{ count: number }>("SELECT count(*) AS count FROM replica_blob_holds WHERE reason = 'pending_upload'");
+    const unsent = new Set((yield* tx.all<{ id: string }>(`SELECT id FROM sync_outbox WHERE ${unsentCommand}`)).map(({ id }) => id));
+    const entries = (yield* readOutbox(tx, true, undefined, !includeFiles)).filter(({ id }) => unsent.has(id));
+    const updates = yield* readShareableDocumentUpdates(tx);
+    const uploads = yield* tx.all<{ hash: string }>("SELECT hash FROM replica_blob_holds WHERE reason = 'pending_upload'");
+    const editsLocked = (yield* hasDocumentEditHolds(tx)) || (includeFiles && (yield* hasHeldEdits(tx)));
     const coverDrafts = includeFiles
-      ? yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL")
+      ? (yield* tx.all<CoverExportRow>("SELECT command_id, hash, size, filename, content_type FROM page_cover_drafts WHERE hash IS NOT NULL"))
+          .filter(({ command_id }) => entries.some(({ id }) => id === command_id))
       : [];
-    const filePages = includeFiles ? fileIntents(yield* tx.all<{ intent: string }>("SELECT intent FROM file_page_outbox ORDER BY sequence")) : [];
-    const fileCells = includeFiles ? yield* tx.all<FileCellExportRow>(`SELECT ${fileCellColumns} FROM database_file_uploads ORDER BY rowid`) : [];
+    const filePages = includeFiles ? yield* readRecoveryFiles(tx, replica, includeFiles.reason) : undefined;
+    const fileCells = includeFiles ? yield* tx.all<FileCellExportRow>(
+      `SELECT ${fileCellColumns} FROM database_file_uploads WHERE ${visibleFileCell("database_file_uploads")} ORDER BY rowid`,
+    ) : [];
     const ink = yield* readInk(tx);
-    return { entries, updates, ink, captures: yield* readCaptures(tx), pendingUploads: assets!.count, coverDrafts, filePages, fileCells };
+    return { entries, updates, ink, captures: yield* readCaptures(tx, !includeFiles),
+      pendingUploads: uploads.length, uploadHashes: uploads.map(({ hash }) => hash), coverDrafts, filePages, fileCells, editsLocked };
   });
 }
 
-function formatExport(summary: string, data: object): string {
-  return summary + "\n\n" + JSON.stringify({ version: 1, ...data }, null, 2) + "\n";
+/**
+ * Shares the work with its attachments. An entry names its separate file only if that file goes with it. `complete` is
+ * whether the person shared it with every file, and with nothing in `unreadable`: what it can't carry or read.
+ */
+async function shareExport(
+  share: ShareRecovery,
+  summary: string,
+  work: object,
+  attachments: Record<string, { metadata: readonly { separateFile: string | null }[]; files: readonly RecoveryFile[] }>,
+  unreadable: readonly string[],
+  stillAuthorized?: () => Promise<boolean>,
+  /** A kept file is in none of the lists. */
+  unlisted = false,
+) {
+  const lists = Object.entries(attachments).filter(([, { metadata }]) => metadata.length);
+  const missing = unlisted || lists.some(([, { metadata }]) => metadata.some(({ separateFile }) => !separateFile));
+  const contentWithout = (names: ReadonlySet<string>) => {
+    const lacking = [...unreadable, ...(missing || names.size ? ["attachments"] : [])];
+    const listed = lists.map(([list, { metadata }]) => [
+      list,
+      metadata.map((entry) => (entry.separateFile && names.has(entry.separateFile) ? { ...entry, separateFile: null } : entry)),
+    ]);
+    const data = { version: 1, ...work, ...(lacking.length && { unreadable: lacking }), ...Object.fromEntries(listed) };
+    return summary + "\n\n" + JSON.stringify(data, null, 2) + "\n";
+  };
+  const files = lists.flatMap(([, entry]) => entry.files);
+  const result = await share(contentWithout(new Set()), files, stillAuthorized, contentWithout);
+  return { shared: !!result, complete: result === true && !missing && !unreadable.length };
 }

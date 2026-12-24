@@ -1,31 +1,37 @@
-import fs from "node:fs";
-import path from "node:path";
 import { randomBytes } from "node:crypto";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { AVATAR_MAX_BYTES, confirmEmailInput, deleteMeInput, loginInput, sidebarInput, t, tIn, updateMeInput } from "@nibloft/shared";
 import { and, eq, gt } from "drizzle-orm";
+import { hasVerifiedMailbox, verifyAccountMailbox } from "../auth/account-mailbox.js";
 import { loginDevice, rememberLoginDevice } from "../auth/login-device.js";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/password.js";
 import { sharedPasswordAttempts } from "../auth/password-attempts.js";
-import { deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
+import { browserSessionCredential, deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
-import { emailChanges, users } from "../db/schema.js";
+import { emailChanges, teamMembers, users } from "../db/schema.js";
 import { HttpError, parseBody, requireUser, unauthorized } from "../http.js";
-import { assertEmailAvailable, avatarsDir, revokeAccountLinks, toPublicUser } from "../users.js";
+import { assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
 import { imageExtension } from "../images.js";
+import { changeLocalImage } from "../image-storage.js";
 import { clearSessionCookie, startSession } from "./session-cookie.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
 import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
+import { EMAIL_LINK_MS } from "./sso-mailbox.js";
 import { startTwoFactorChallenge } from "./two-factor.js";
 import { recheckMobileAccess } from "../mobile/access.js";
-import { deleteAccount, removeAvatar } from "../mobile/parity/account-admin/delete-account.js";
+import { deleteAccount } from "../mobile/parity/account-admin/delete-account.js";
 import { mobileProfileInput } from "../mobile/parity/account-admin/inputs.js";
 import { normalizeSidebar } from "../mobile/parity/account-admin/preferences.js";
 import { audit } from "../audit.js";
-
-const EMAIL_CHANGE_TTL_MS = 60 * 60_000;
+import { clientPolicyRoutes } from "../client-policy.js";
+import { endMemberInvitation } from "../team-invitations.js";
+import { browserTeamInvitationRoutes } from "./team-invitations.js";
+import { browserTeamDiscoveryRoutes } from "./team-discovery.js";
 
 export const authRoutes: FastifyPluginAsync = async (app) => {
+  await app.register(clientPolicyRoutes);
+  await app.register(browserTeamInvitationRoutes);
+  await app.register(browserTeamDiscoveryRoutes);
   const startAttempt = sharedPasswordAttempts(app.db);
 
   app.post("/login", { preHandler: app.passwordLoginLimit }, async (req, reply) => {
@@ -101,7 +107,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const input = parseBody<ReturnType<typeof updateMeInput.parse>>(req.mobilePrincipal ? mobileProfileInput : updateMeInput, req.body);
     const mailEnabled = app.mailer.enabled();
-    const confirmingCurrentEmail = mailEnabled && !user.emailVerified;
+    const confirmingCurrentEmail = mailEnabled && (!user.emailVerified || (input.currentPassword && !hasVerifiedMailbox(app.db, user)));
     const email = input.email === user.email && !confirmingCurrentEmail ? undefined : input.email;
     if (email || input.newPassword) {
       if (!input.currentPassword || !(await verifyPassword(user.passwordHash, input.currentPassword))) {
@@ -140,7 +146,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       if (set.email) assertEmailAvailable(tx, user.id, set.email);
       if (set.email || set.passwordHash) revokeAccountLinks(tx, user.id);
       if (email && token) {
-        const values = { email, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + EMAIL_CHANGE_TTL_MS) };
+        const values = { email, tokenHash: hashToken(token), expiresAt: new Date(Date.now() + EMAIL_LINK_MS), confirmOnly: false };
         tx.insert(emailChanges).values({ userId: user.id, ...values }).onConflictDoUpdate({ target: emailChanges.userId, set: values }).run();
       }
       if (set.passwordHash) deleteUserSessions(tx, user.id, req, "password_changed");
@@ -157,24 +163,74 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/confirm-email", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
     const user = requireUser(req);
+    const cookie = req.cookies[SESSION_COOKIE];
+    if (!cookie || req.tokenScope || req.mobilePrincipal) throw unauthorized();
     const { token } = parseBody(confirmEmailInput, req.body);
     const { db } = app;
-    const email = db.transaction((tx) => {
+    const invalid = () => new HttpError(404, "invalid_link", t("account.emailLinkInvalid"));
+    const { email, confirmOnly } = db.transaction((tx) => {
+      const account = browserSessionCredential(tx, hashToken(cookie))?.user;
+      if (account?.id !== user.id) throw unauthorized();
       // The recipient must be signed in to the account that requested the change.
       const pending = tx
         .select()
         .from(emailChanges)
         .where(and(eq(emailChanges.userId, user.id), eq(emailChanges.tokenHash, hashToken(token)), gt(emailChanges.expiresAt, new Date())))
         .get();
-      if (!pending) throw new HttpError(404, "invalid_link", t("account.emailLinkInvalid"));
+      if (!pending) throw invalid();
+      if (pending.confirmOnly && pending.email !== account.email) throw invalid();
       assertEmailAvailable(tx, user.id, pending.email);
-      revokeAccountLinks(tx, user.id);
-      tx.update(users).set({ email: pending.email, emailVerified: true }).where(eq(users.id, user.id)).run();
-      return pending.email;
-    });
-    audit(db, req, { action: "account.email_changed", details: { from: user.email, to: email } });
+      if (pending.confirmOnly) {
+        // Requested through single sign-on: it proves the mailbox and leaves the address, and other links, as they are.
+        tx.delete(emailChanges).where(eq(emailChanges.userId, user.id)).run();
+        tx.update(users).set({ emailVerified: true }).where(eq(users.id, user.id)).run();
+      } else {
+        revokeAccountLinks(tx, user.id);
+        tx.update(users).set({ email: pending.email, emailVerified: true }).where(eq(users.id, user.id)).run();
+      }
+      const { email } = pending;
+      const now = new Date();
+      for (const member of tx.select().from(teamMembers).where(eq(teamMembers.userId, user.id)).all()) {
+        endMemberInvitation(tx, req, { ...member, email }, now);
+      }
+      verifyAccountMailbox(tx, user.id, email);
+      return pending;
+    }, { behavior: "immediate" });
+    audit(
+      db,
+      req,
+      confirmOnly
+        ? { action: "account.email_confirmed", details: { email } }
+        : { action: "account.email_changed", details: { from: user.email, to: email } },
+    );
     return { ok: true };
   });
+
+  function updateAvatar(req: FastifyRequest, userId: string, upload: { file: string; data: Buffer } | null) {
+    const updated = changeLocalImage(
+      app.db,
+      app.config.dataDir,
+      "avatars",
+      upload && { ...upload, accountId: userId },
+      (tx) => {
+        if (req.mobilePrincipal) recheckMobileAccess(tx, req);
+        const user = tx.select({ avatar: users.avatar, bytes: users.avatarBytes, disabled: users.disabled }).from(users).where(eq(users.id, userId)).get();
+        if (!user || user.disabled) throw unauthorized();
+        return {
+          previous: user.avatar ? { file: user.avatar, bytes: user.bytes } : undefined,
+          publish: () =>
+            tx
+              .update(users)
+              .set({ avatar: upload?.file ?? null, avatarBytes: upload?.data.length ?? null })
+              .where(eq(users.id, userId))
+              .returning()
+              .get(),
+        };
+      },
+      (err) => req.log.warn({ err }, "Could not remove a superseded or unpublished avatar"),
+    );
+    return { user: toPublicUser(updated) };
+  }
 
   app.post("/me/avatar", async (req) => {
     const user = requireUser(req);
@@ -191,21 +247,13 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     // The type comes from the file content, not from what the browser claims.
     const ext = imageExtension(data);
     if (!ext) throw new HttpError(400, "bad_image", t("error.imageFormat"));
-    if (req.mobilePrincipal) recheckMobileAccess(app.db, req);
-    const dir = avatarsDir(app.config.dataDir);
-    fs.mkdirSync(dir, { recursive: true });
     const name = `${user.id}-${randomBytes(6).toString("hex")}${ext}`;
-    fs.writeFileSync(path.join(dir, name), data);
-    removeAvatar(app.config.dataDir, user.avatar);
-    const updated = app.db.update(users).set({ avatar: name }).where(eq(users.id, user.id)).returning().get();
-    return { user: toPublicUser(updated) };
+    return updateAvatar(req, user.id, { file: name, data });
   });
 
   app.delete("/me/avatar", async (req) => {
     const user = requireUser(req);
-    removeAvatar(app.config.dataDir, user.avatar);
-    const updated = app.db.update(users).set({ avatar: null }).where(eq(users.id, user.id)).returning().get();
-    return { user: toPublicUser(updated) };
+    return updateAvatar(req, user.id, null);
   });
 
   // Deletes the account and everything only it had: its private space, and the spaces nobody else is in.

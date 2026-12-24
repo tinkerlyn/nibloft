@@ -23,6 +23,7 @@ import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
 import { readContent, type Collab, type ProseMirrorNode } from "./collab.js";
 import { canReadAs, evaluateExpression, listProperties, getRowPage, toRow } from "./databases.js";
+import { withPluginFormulaScope } from "./plugin-policy.js";
 import { getPageMeta } from "./pages.js";
 import { requirePageRole } from "./permissions.js";
 import { HttpError, notFound } from "./http.js";
@@ -248,7 +249,8 @@ export function* buttonExecution(
     text.replace(FORMULA_TEMPLATE, (_, expression: string) => {
       if (anonymous) return "";
       try {
-        return escape(formulaText(evaluateExpression(db, expression, ctx.row ?? null, canReadAs(db, user.id), formulaNow)));
+        const value = withPluginFormulaScope(db, ctx.pageId, () => evaluateExpression(db, expression, ctx.row ?? null, canReadAs(db, user.id), formulaNow));
+        return escape(formulaText(value));
       } catch (err) {
         if (err instanceof FormulaError) throw new HttpError(400, "bad_formula", t("button.formulaFailed", { expression: expression.trim(), message: err.message }));
         throw err;

@@ -2,8 +2,8 @@ import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { and, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { atLeast, documentPageReferenceIds, iconText, tIn, type CommentNotification, type Locale } from "@nibloft/shared";
-import { groups, pageMentions, pages, users } from "./db/schema.js";
-import { groupMemberIds } from "./groups.js";
+import { pageMentions, pages, users } from "./db/schema.js";
+import { findGroup, groupMemberIds } from "./groups.js";
 import type { DbLike } from "./db/index.js";
 import { prosemirrorToText, readContent, readStoredContents, type ProseMirrorNode } from "./collab.js";
 import { getPageRole, pageReader, pageRolesForReaders } from "./permissions.js";
@@ -116,7 +116,7 @@ export async function syncMentions(app: FastifyInstance, pageId: string, content
     known.add(f.mentionId);
     // Only someone who can write here can have written the mention.
     const actorId = f.by && atLeast(getPageRole(db, f.by, pageId), "editor") ? f.by : null;
-    const group = f.groupId ? db.select({ name: groups.name }).from(groups).where(eq(groups.id, f.groupId)).get() : undefined;
+    const group = f.groupId ? findGroup(db, f.groupId) : undefined;
     if (f.groupId && !group) continue;
     const targets = f.userId ? [f.userId] : groupMemberIds(db, f.groupId!);
     if (!targets.length) continue;

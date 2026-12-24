@@ -7,11 +7,12 @@ import { hashToken, newToken } from "../auth/tokens.js";
 import { invitations, pagePermissions, pages, users } from "../db/schema.js";
 import { accountSpace, createStarterSpace } from "../own-space.js";
 import { HttpError, notFound, parseBody, requireAdmin } from "../http.js";
-import { assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
+import { administrativeProvisioningState, assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
 import { mobileMembershipInput } from "../mobile/parity/account-admin/inputs.js";
 import { clearTwoFactor } from "./two-factor.js";
 import { audit, personTarget } from "../audit.js";
 import { t } from "@nibloft/shared";
+import { teamsWaitedFor } from "../team-places.js";
 
 export const INVITATION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -32,13 +33,19 @@ function operatorUser(row: typeof users.$inferSelect) {
   return { id, name, email, avatarUrl, role, disabled, createdAt };
 }
 
+function browserAdminUser(row: typeof users.$inferSelect) {
+  const user = toPublicUser(row);
+  if (row.role === "member" && row.disabled && row.provisioningState === "staged") return { ...user, pendingActivation: true };
+  return user;
+}
+
 export const adminRoutes: FastifyPluginAsync = async (app) => {
   app.addHook("preHandler", async (req) => {
     requireAdmin(req);
   });
 
   app.get("/users", async (req) => ({
-    users: app.db.select().from(users).orderBy(users.createdAt).all().map(req.mobilePrincipal ? operatorUser : toPublicUser),
+    users: app.db.select().from(users).orderBy(users.createdAt).all().map(req.mobilePrincipal ? operatorUser : browserAdminUser),
   }));
 
   // Guests, in their own list: with the pages shared with them.
@@ -67,29 +74,24 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
   app.patch<{ Params: { id: string } }>("/users/:id", async (req) => {
     const admin = requireAdmin(req);
     const input = parseBody<ReturnType<typeof updateUserInput.parse>>(req.mobilePrincipal ? mobileMembershipInput : updateUserInput, req.body);
-    const target = app.db.select().from(users).where(eq(users.id, req.params.id)).get();
-    if (!target) throw notFound();
+    const { target, updated, waitingTeamIds } = app.db.transaction((tx) => {
+      const target = tx.select().from(users).where(eq(users.id, req.params.id)).get();
+      if (!target) throw notFound();
 
-    const losesAdmin = target.role === "admin" && (input.role === "member" || input.disabled === true);
-    if (losesAdmin) {
-      const otherAdmins =
-        app.db
-          .select({ n: count() })
-          .from(users)
-          .where(and(eq(users.role, "admin"), eq(users.disabled, false), ne(users.id, target.id)))
-          .get()?.n ?? 0;
-      if (otherAdmins === 0) throw new HttpError(409, "last_admin", t("error.lastAdmin"));
-    }
-    if (target.id === admin.id && input.disabled) {
-      throw new HttpError(409, "self_disable", t("error.selfDisable"));
-    }
-    if (target.id === admin.id && input.email) {
-      throw new HttpError(400, "self_email_change", t("admin.emailOwn"));
-    }
+      const losesAdmin = target.role === "admin" && (input.role === "member" || input.disabled === true);
+      if (losesAdmin) {
+        const otherAdmins =
+          tx.select({ n: count() }).from(users)
+            .where(and(eq(users.role, "admin"), eq(users.disabled, false), ne(users.id, target.id)))
+            .get()?.n ?? 0;
+        if (otherAdmins === 0) throw new HttpError(409, "last_admin", t("error.lastAdmin"));
+      }
+      if (target.id === admin.id && input.disabled) throw new HttpError(409, "self_disable", t("error.selfDisable"));
+      if (target.id === admin.id && input.email) throw new HttpError(400, "self_email_change", t("admin.emailOwn"));
 
-    // A guest made a member (or an administrator) gets a starter space, as a new member would; the pages shared with
-    // them stay shared.
-    const updated = app.db.transaction((tx) => {
+      const identityChanged = (input.role !== undefined && input.role !== target.role) || input.email !== undefined;
+      const provisioningState = administrativeProvisioningState(target, input.disabled, identityChanged);
+      // A guest made a member (or an administrator) gets a starter space and keeps their shared pages.
       if (target.role === "guest" && input.role) {
         tx.update(users).set({ role: input.role }).where(eq(users.id, target.id)).run();
         accountSpace(tx, target.id);
@@ -100,12 +102,20 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
         revokeAccountLinks(tx, target.id);
       }
       if (input.disabled) deleteUserSessions(tx, target.id, req, "account_disabled");
-      return tx.update(users).set({ ...input, ...(input.email ? { emailVerified: true } : {}) }).where(eq(users.id, target.id)).returning().get();
-    });
+      const updated = tx.update(users).set({ ...input, provisioningState, ...(input.email ? { emailVerified: true } : {}) }).where(eq(users.id, target.id)).returning().get();
+      // The account changes in any case; in a team that filled up meanwhile, the membership waits for a place.
+      const returns = !updated.disabled && (target.disabled || (target.role === "guest" && updated.role !== "guest"));
+      return { target, updated, waitingTeamIds: returns ? teamsWaitedFor(tx, target.id) : [] };
+    }, { behavior: "immediate" });
+    const waiting = waitingTeamIds.length ? { waitingTeamIds } : {};
+    // A guest's open pages in a team that has no place for them close now.
+    if (waitingTeamIds.length) app.collab.revalidateUser(target.id);
     const who = personTarget(app.db, target.id);
     if (input.email) audit(app.db, req, { action: "account.email_changed", target: who, details: { from: target.email, to: input.email } });
-    if (input.role && input.role !== target.role) audit(app.db, req, { action: "user.role_changed", target: who, details: { from: target.role, to: input.role } });
-    if (input.disabled !== undefined && input.disabled !== target.disabled) audit(app.db, req, { action: input.disabled ? "user.disabled" : "user.enabled", target: who });
+    if (input.role && input.role !== target.role) audit(app.db, req, { action: "user.role_changed", target: who, details: { from: target.role, to: input.role, ...waiting } });
+    if (input.disabled !== undefined && (input.disabled !== target.disabled || updated.provisioningState !== target.provisioningState)) {
+      audit(app.db, req, { action: input.disabled ? "user.disabled" : "user.enabled", target: who, details: waiting });
+    }
     return { user: req.mobilePrincipal ? operatorUser(updated) : toPublicUser(updated) };
   });
 

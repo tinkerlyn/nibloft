@@ -1,12 +1,14 @@
 import { AppState } from "react-native";
 import { connection } from "../../connection/runtime";
 import { accountKey, type AccountIdentity } from "../../connection/types";
+import { checkStorageRetry } from "../../policy/member-storage";
+import { inkReviewPermission, listedSpace } from "../../policy/pending";
 import { replicaStorage } from "../../storage/expo";
 import type { Replica } from "../../storage";
 import { openAccountSync } from "../../sync/native";
 import { FileInkSync } from "./annotations";
 import { activeFileInk, activeSurfaceInk } from "./cache";
-import { SurfaceInkSync } from "./surface";
+import { SurfaceInkSync, SurfaceUnavailable } from "./surface";
 import { inkTransports } from "./transport";
 
 /** Foreground page refresh without server hints (SURFACE_SYNC.md "Change notification"). */
@@ -88,6 +90,18 @@ export async function fileInkSync(identity: AccountIdentity, pageId: string): Pr
   return sync;
 }
 
+/** The person's Retry of the work on one page that its space had no storage for: one question to the server, then all of it. */
+export async function retryInkStorage(identity: AccountIdentity, pageId: string): Promise<void> {
+  const { replica } = await openAccount(identity);
+  const workspaceId = await replica.readSnapshot(function* (tx) {
+    const permitted = yield* inkReviewPermission(tx, replica, pageId);
+    if (!permitted()) throw new SurfaceUnavailable("read_only");
+    const [source] = yield* tx.all<{ database_id: string }>("SELECT database_id FROM ink_sources WHERE page_id = ?", [pageId]);
+    return yield* listedSpace(tx, pageId, source?.database_id);
+  });
+  await checkStorageRetry(connection, identity, workspaceId);
+  await (await surfaceSync(identity, pageId)).retryStorageRefusals();
+}
 
 /**
  * Send ink journalled on this iPad for pages that are not open, e.g. after a relaunch or reconnecting. Each page's

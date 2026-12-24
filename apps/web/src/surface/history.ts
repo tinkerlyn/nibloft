@@ -193,7 +193,13 @@ export class UndoHistory {
   }
 
   /** Commits a change and records its entry; the entry is forgotten if the store refuses the change. */
-  async record(store: SurfaceStore, mutations: SurfaceMutation[], entry: HistoryEntry, intent?: SurfaceIntent): Promise<CommitResult> {
+  async record(
+    store: SurfaceStore,
+    mutations: SurfaceMutation[],
+    entry: HistoryEntry,
+    intent?: SurfaceIntent,
+    freshInk?: ReturnType<NonNullable<SurfaceStore["beginInkRecovery"]>>,
+  ): Promise<CommitResult> {
     const delta = itemDeltas.get(entry);
     if (delta?.removed.length) {
       const revisions = new Map(mutations.flatMap((m) => (m.op === "delete" ? [[m.id, m.baseRev] as const] : [])));
@@ -203,7 +209,7 @@ export class UndoHistory {
     const oldest = this.undoStack.length === this.limit ? this.undoStack[0] : undefined;
     this.push(entry);
     const version = this.version;
-    const result = await store.commit(mutations, intent);
+    const result = await store.commit(mutations, intent, freshInk);
     if (result.outcome !== "applied") {
       if (this.version === version) {
         this.redoStack = redo;

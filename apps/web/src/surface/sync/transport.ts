@@ -1,3 +1,5 @@
+import { mayUseDraft, verifyDraftAccess } from "../../lib/draft-access";
+import { hasAuthorizationSession } from "../../lib/offline-authorization";
 import type { SurfaceItemsPage, SurfaceOperation, SurfaceOpsResponse } from "@nibloft/surface";
 import type { Manifest } from "./model";
 
@@ -23,6 +25,8 @@ export function httpSurfaceTransport(pageId: string, token?: string): SurfaceTra
   const page = encodeURIComponent(pageId);
   const path = token === undefined ? `/api/pages/${page}/surface` : `/api/public/${encodeURIComponent(token)}/pages/${page}/surface`;
 
+  let verifiedAccount: string | undefined;
+
   async function request(url: string, signal: AbortSignal, init?: RequestInit) {
     const response = await fetch(url, {
       credentials: "same-origin",
@@ -42,6 +46,7 @@ export function httpSurfaceTransport(pageId: string, token?: string): SurfaceTra
     async verify(accountId, signal) {
       const { user } = (await (await request("/api/auth/me", signal)).json()) as { user?: { id: string } };
       if (user?.id !== accountId) throw new SurfaceHttpError(401, "unauthorized");
+      verifiedAccount = accountId;
     },
     async manifest(etag, signal) {
       const answer = await request(path, signal, { headers: etag ? { "If-None-Match": etag } : undefined });
@@ -52,6 +57,15 @@ export function httpSurfaceTransport(pageId: string, token?: string): SurfaceTra
     },
     async send(operations, signal) {
       if (token !== undefined) throw new SurfaceHttpError(403, "forbidden");
+      if (hasAuthorizationSession()) {
+        if (!verifiedAccount || !mayUseDraft(pageId)) throw new SurfaceHttpError(0, "offline_access_locked");
+        try {
+          await verifyDraftAccess(verifiedAccount, pageId, true, signal);
+        } catch {
+          throw new SurfaceHttpError(0, "offline_access_locked");
+        }
+        if (!mayUseDraft(pageId)) throw new SurfaceHttpError(0, "offline_access_locked");
+      }
       return (
         await request(`${path}/ops`, signal, {
           method: "POST",

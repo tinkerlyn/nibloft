@@ -1,4 +1,6 @@
 import { isSidebarItem, PAGE_ROLES, WORKSPACE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, roleRank, type MobileCatalogSidebarVersion } from "@nibloft/shared";
+import { guestInstanceAllowedSql, guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
+import { localTeamSharesOnlySql } from "../../team-access-sql.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
 export function catalogBindings(user: MobilePrincipal["user"]) {
@@ -33,13 +35,14 @@ const captureDestination = `role_rank >= ${roleRank("editor")} AND (page_type IS
  * share subtrees. Each candidate is then walked once from its highest candidate ancestor. Missing parents
  * act as roots. A parent cycle has no root and contributes nothing.
  */
-const members = `
+const workspaceMembers = (guest = "@guest") => `
   members AS MATERIALIZED (
     SELECT workspace_id, max(${workspaceRank}) AS rank
     FROM effective_workspace_members
-    WHERE user_id = @userId AND NOT @guest
+    WHERE user_id = @userId AND NOT (${guest})
     GROUP BY workspace_id
   )`;
+const members = workspaceMembers();
 const personal = `
   visit_candidates AS (
     SELECT page_id, visited_at FROM page_visits WHERE user_id = @userId ORDER BY visited_at DESC LIMIT 100
@@ -48,15 +51,17 @@ const personal = `
     SELECT page_id, position, created_at FROM favorites WHERE user_id = @userId
   )`;
 
-const visibility = (ancestorBudget?: string, candidateBudget?: string, allPages = false) => {
+const visibility = (ancestorBudget?: string, candidateBudget?: string, allPages = false, guest = "@guest") => {
   // CASE guarantees the work counter runs only for actual candidates, regardless of WHERE evaluation order.
   const eligible = allPages ? "1" : candidate;
   const countedCandidate = candidateBudget ? `CASE WHEN ${eligible} THEN ${candidateBudget}(p.id) ELSE 0 END` : eligible;
   return `
 WITH RECURSIVE
-${members},
+${workspaceMembers(guest)},
   grants AS MATERIALIZED (
-    SELECT page_id, max(${pageRank}) AS rank FROM effective_page_permissions WHERE user_id = @userId GROUP BY page_id
+    SELECT page_id, max(${pageRank}) AS rank, max(${pageRank}) FILTER (WHERE NOT local_only) AS foreign_rank
+    FROM effective_page_permissions
+    WHERE user_id = @userId AND ${guestInstanceAllowedSql(guest)} GROUP BY page_id
   ),
 ${
   allPages
@@ -101,30 +106,36 @@ ${
   -- Match the browser's direct-grant row order, then membership and group-grant row order.
   -- These keys stay stable when another page enters or leaves the tree.
   shared_grant_keys(page_id, grant_key) AS MATERIALIZED (
-    SELECT p.page_id, printf('0:%019lld', p.rowid) FROM page_permissions p WHERE p.user_id = @userId
+    SELECT p.page_id, printf('0:%019lld', p.rowid) FROM page_permissions p
+    WHERE p.user_id = @userId AND ${guestInstanceAllowedSql(guest)}
     UNION ALL
     SELECT p.page_id, printf('1:%019lld:%019lld', gm.rowid, p.rowid)
-    FROM group_members gm JOIN page_group_permissions p ON p.group_id = gm.group_id WHERE gm.user_id = @userId
+    FROM group_members gm JOIN page_group_permissions p ON p.group_id = gm.group_id
+    WHERE gm.user_id = @userId AND ${guestInstanceAllowedSql(guest)}
   ),
   ordered_shared_roots AS MATERIALIZED (
     SELECT k.page_id, min(k.grant_key) AS grant_order FROM shared_grant_keys k
+    JOIN grants g ON g.page_id = k.page_id
     JOIN pages p ON p.id = k.page_id WHERE p.workspace_id NOT IN (SELECT workspace_id FROM members) GROUP BY k.page_id
   ),
-  walk(id, workspace_id, depth, trashed, workspace_tree, shared_depth, last_shared, grant_order, shared_tree,
+  walk(id, workspace_id, guest_allowed, depth, trashed, workspace_tree, shared_depth, last_shared, grant_order, shared_tree, mixed_space,
        ${roleRanks.map((n) => `at_${n}`).join(", ")}) AS (
-    SELECT p.id, p.workspace_id, 0,
+    SELECT p.id, p.workspace_id, ${guestWorkspaceAllowedSql("p.workspace_id", guest)}, 0,
       p.deleted_at IS NOT NULL OR coalesce(p.parent_id IN (SELECT id FROM trashed_above), 0),
       p.kind NOT IN ('row', 'block'),
       CASE WHEN shared.page_id IS NOT NULL THEN 0 END,
       CASE WHEN shared.page_id IS NOT NULL THEN 0 END,
       shared.grant_order,
       p.kind <> 'block',
+      0,
       ${roleRanks.map((n) => `CASE WHEN grants.rank = ${n} THEN 0 ELSE -${ancestorLimit + 1} END`).join(",\n      ")}
     FROM roots JOIN pages p ON p.id = roots.id
     LEFT JOIN grants ON grants.page_id = p.id
     LEFT JOIN ordered_shared_roots shared ON shared.page_id = p.id
     UNION ALL
-    SELECT p.id, p.workspace_id, walk.depth + 1,
+    SELECT p.id, p.workspace_id,
+      CASE WHEN p.workspace_id = walk.workspace_id THEN walk.guest_allowed ELSE ${guestWorkspaceAllowedSql("p.workspace_id", guest)} END,
+      walk.depth + 1,
       walk.trashed OR p.deleted_at IS NOT NULL,
       p.kind NOT IN ('row', 'block') AND (p.workspace_id <> walk.workspace_id OR walk.workspace_tree),
       CASE WHEN ${beginsSharedTree} THEN 0 ELSE walk.shared_depth + 1 END,
@@ -132,6 +143,7 @@ ${
       CASE WHEN ${beginsSharedTree} THEN shared.grant_order ELSE walk.grant_order END,
       CASE WHEN ${beginsSharedTree} THEN p.kind <> 'block'
            ELSE walk.shared_tree AND p.kind NOT IN ('row', 'block') END,
+      walk.mixed_space OR p.workspace_id <> walk.workspace_id,
       ${roleRanks.map((n) => `CASE WHEN grants.rank = ${n} THEN walk.depth + 1 ELSE walk.at_${n} END`).join(",\n      ")}
     FROM walk JOIN pages p ON p.parent_id = walk.id JOIN candidates c ON c.id = p.id
     LEFT JOIN grants ON grants.page_id = p.id
@@ -139,9 +151,21 @@ ${
   ),
   visibility AS (
     SELECT walk.*,
-      max(${membershipPageRank}, CASE
+      CASE WHEN guest_allowed THEN max(${membershipPageRank}, CASE
+        WHEN walk.mixed_space THEN coalesce((
+          WITH RECURSIVE lineage(id, parent_id, workspace_id, target_workspace_id, local_only, depth) AS (
+            SELECT p.id, p.parent_id, p.workspace_id, p.workspace_id, ${localTeamSharesOnlySql("p.workspace_id", "@userId")}, 0
+            FROM pages p WHERE p.id = walk.id
+            UNION ALL SELECT p.id, p.parent_id, p.workspace_id, l.target_workspace_id, l.local_only, l.depth + 1
+            FROM lineage l JOIN pages p ON p.id = l.parent_id
+            WHERE l.depth < ${ancestorLimit}${ancestorBudget ? ` AND ${ancestorBudget}(p.id)` : ""}
+          )
+          SELECT max(CASE WHEN l.workspace_id = l.target_workspace_id THEN g.rank
+            WHEN NOT l.local_only THEN g.foreign_rank END)
+          FROM lineage l JOIN grants g ON g.page_id = l.id
+        ), 0)
         ${roleRanks.map((n) => `WHEN depth - at_${n} <= ${ancestorLimit} THEN ${n}`).join("\n        ")}
-        ELSE 0 END) AS role_rank,
+        ELSE 0 END) ELSE 0 END AS role_rank,
       members.rank IS NOT NULL AS in_space
     FROM walk LEFT JOIN members ON members.workspace_id = walk.workspace_id
   )`;
@@ -149,15 +173,14 @@ ${
 
 // Includes readable rows and synced bodies even when they have no sidebar frame. An inaccessible
 // ancestor remains a dependency while it can change a readable descendant's lifecycle.
-export const stageLibraryReach = `${visibility(undefined, undefined, true)}
+const libraryGuest = "@guest OR EXISTS (SELECT 1 FROM users WHERE id = @userId AND role = 'guest')";
+export const stageLibraryReach = `${visibility(undefined, undefined, true, libraryGuest)}
+  , dependencies AS MATERIALIZED (SELECT DISTINCT id FROM above)
   , graph_pages AS MATERIALIZED (SELECT value FROM json_each(@graph))
 INSERT INTO mobile_library_reach(session, id, allowed, graph, kind, parent)
-SELECT @session, p.id, v.role_rank > 0 AND NOT v.trashed, g.value IS NOT NULL, p.kind, p.parent_id
-FROM visibility v JOIN pages p ON p.id = v.id
-LEFT JOIN graph_pages g ON g.value = p.id
-UNION ALL
-SELECT @session, a.id, 0, 0, NULL, NULL FROM above a
-WHERE NOT EXISTS (SELECT 1 FROM visibility v WHERE v.id = a.id)`;
+SELECT @session, coalesce(v.id, a.id), coalesce(v.role_rank > 0 AND NOT v.trashed, 0), g.value IS NOT NULL, p.kind, p.parent_id
+FROM visibility v FULL JOIN dependencies a ON a.id = v.id
+LEFT JOIN pages p ON p.id = v.id LEFT JOIN graph_pages g ON g.value = v.id`;
 
 /** Bulk live reauthorization following a structural move. Deletion or trash alone leaves a frozen snapshot intact. */
 export const accessLost = `${visibility()}

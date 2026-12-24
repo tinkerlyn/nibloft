@@ -1,8 +1,11 @@
 // "nextcloud" plugin, server side: each user connects their Nextcloud account (Login Flow v2, an app password),
 // then browses and searches their files over WebDAV, and copies the ones they pick into Nibloft.
 
+import { Readable } from "node:stream";
+
 const TIMEOUT_MS = 15000;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+const CELL_COPY_MAX_BYTES = 50 * 1024 * 1024;
 /** Connections waiting for the user to log in to Nextcloud, by user id. */
 const pending = new Map();
 
@@ -29,7 +32,16 @@ const TEXTS = {
   },
 };
 
+const CELL_COPY_TOO_LARGE = {
+  en: "Choose up to 50 MiB of files at a time.",
+  fr: "Choisissez au plus 50 Mio de fichiers à la fois.",
+  de: "Wähle Dateien mit insgesamt höchstens 50 MiB aus.",
+  es: "Selecciona hasta 50 MiB de archivos a la vez.",
+  it: "Seleziona fino a 50 MiB di file alla volta.",
+};
+
 export function activate(nibloft) {
+  let active = true;
   const base = cleanUrl(nibloft.settings.url);
   const browserBase = cleanUrl(nibloft.settings.browserUrl) ?? base;
   const text = (key, vars = {}) => (TEXTS[nibloft.locale()] ?? TEXTS.en)[key].replace(/\{(\w+)\}/g, (_, k) => vars[k] ?? "");
@@ -188,7 +200,7 @@ export function activate(nibloft) {
     return nibloft.binary(Buffer.from(await res.arrayBuffer()), (res.headers.get("content-type") ?? "").split(";")[0]);
   });
 
-  /** Copies files into the page (or database row), as attachments. */
+  /** Copies files into a page as ordinary attachments. */
   nibloft.route("POST", "/import", async ({ user, body }) => {
     const acc = account(user);
     const pageId = String(body?.pageId ?? "");
@@ -212,11 +224,82 @@ export function activate(nibloft) {
     return { attachments };
   });
 
+  /** Returns private source bytes to the picker. The regular Files-cell API handles storage and publication. */
+  nibloft.route("POST", "/file-cell-source", async ({ user, body, recheck }) => {
+    const { databaseId, rowId, propertyId, path, maxBytes } = body ?? {};
+    const notFound = () => fail(404, "not_found", "notFound");
+    const tooLarge = () => new nibloft.HttpError(413, "too_large", CELL_COPY_TOO_LARGE[nibloft.locale()] ?? CELL_COPY_TOO_LARGE.en);
+    const copyFailed = () => fail(502, "nextcloud_refused", "refused", { status: 502 });
+    if (![databaseId, rowId, propertyId].every((id) => typeof id === "string" && /^[\w-]{1,200}$/.test(id))) throw notFound();
+    if (typeof path !== "string" || !path.startsWith("/") || normalizePath(path) !== path || path === "/") throw notFound();
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > CELL_COPY_MAX_BYTES) throw tooLarge();
+
+    const pagePath = `/pages/${rowId}`;
+    const rowPath = `/databases/${databaseId}/rows/${rowId}`;
+    const canEdit = (role) => role === "editor" || role === "full";
+    async function checkCell() {
+      recheck?.();
+      if (!active || !canEdit(nibloft.pages.role(user.id, rowId))) throw notFound();
+      const { page } = await nibloft.request(user.id, "GET", pagePath);
+      const { row, role, properties } = await nibloft.request(user.id, "GET", rowPath);
+      if (
+        !active ||
+        page?.id !== rowId ||
+        page.kind !== "row" ||
+        page.parentId !== databaseId ||
+        page.template ||
+        page.locked !== false ||
+        !canEdit(role) ||
+        row?.id !== rowId ||
+        !properties.some((column) => column.id === propertyId && column.type === "file") ||
+        !canEdit(nibloft.pages.role(user.id, rowId))
+      )
+        throw notFound();
+      recheck?.();
+      return page.workspaceId;
+    }
+
+    const workspaceId = await checkCell();
+    const acc = account(user);
+    const response = await call(davUrl(acc, path), { headers: auth(acc) }, DOWNLOAD_TIMEOUT_MS).catch(() => {
+      throw copyFailed();
+    });
+    const chunks = [];
+    try {
+      await checked(response);
+      if (response.status !== 200 || !response.body) throw copyFailed();
+      if (Number(response.headers.get("content-length")) > maxBytes) throw tooLarge();
+      let size = 0;
+      try {
+        for await (const chunk of response.body) {
+          size += chunk.byteLength;
+          if (size > maxBytes) throw tooLarge();
+          chunks.push(chunk);
+        }
+      } catch (error) {
+        if (error instanceof nibloft.HttpError) throw error;
+        throw copyFailed();
+      }
+    } finally {
+      await response.body?.cancel().catch(() => {});
+    }
+
+    if ((await checkCell()) !== workspaceId) throw notFound();
+    const current = account(user);
+    if (current.userId !== acc.userId || current.loginName !== acc.loginName || current.appPassword !== acc.appPassword) {
+      throw fail(409, "nextcloud_not_connected", "notConnected");
+    }
+    return nibloft.stream(Readable.from(chunks, { objectMode: false }), "application/octet-stream");
+  });
+
   function withUrl(e) {
     return { ...e, url: e.fileId ? `${browserBase}/index.php/f/${e.fileId}` : null };
   }
 
-  return () => pending.clear();
+  return () => {
+    active = false;
+    pending.clear();
+  };
 }
 
 const PROPS = `<d:prop><d:displayname/><d:getcontentlength/><d:getcontenttype/><d:getlastmodified/><d:resourcetype/><oc:fileid/><oc:size/><nc:has-preview/></d:prop>`;

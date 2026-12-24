@@ -1,5 +1,7 @@
 import { PAGE_ROLES, WORKSPACE_ROLE_TO_PAGE_ROLE, WORKSPACE_ROLES, roleRank } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
+import { guestInstanceAllowedSql, guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
+import { inheritedTeamShareAllowedSql } from "../../team-access-sql.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
 const pageRank = `CASE role ${PAGE_ROLES.map((role) => `WHEN '${role}' THEN ${roleRank(role)}`).join(" ")} END`;
@@ -25,8 +27,10 @@ export function catalogRelevance(sqlite: Db["$client"]) {
     members(id, rank) AS MATERIALIZED (
       SELECT workspace_id, max(${workspaceRank}) FROM effective_workspace_members WHERE user_id = @userId AND NOT @guest GROUP BY workspace_id
     ),
-    grants(id, rank) AS MATERIALIZED (
-      SELECT page_id, max(${pageRank}) FROM effective_page_permissions WHERE user_id = @userId GROUP BY page_id
+    -- Keep raw grant edges for structural events: an unreadable ancestor can still affect a readable descendant.
+    grants(id, rank, local_only) AS MATERIALIZED (
+      SELECT page_id, max(${pageRank}), local_only FROM effective_page_permissions
+      WHERE user_id = @userId AND ${guestInstanceAllowedSql()} GROUP BY page_id, local_only
     ),
     structural(id) AS (
       SELECT DISTINCT entity_id FROM mobile_catalog_changes
@@ -88,14 +92,16 @@ export function catalogRelevance(sqlite: Db["$client"]) {
     ),
     lineage(root, id, parent_id, deleted_at, depth) AS (
       SELECT p.id, p.id, p.parent_id, p.deleted_at, 0 FROM candidates c JOIN pages p ON p.id = c.id
+      WHERE ${guestWorkspaceAllowedSql("p.workspace_id")}
       UNION ALL
       SELECT l.root, p.id, p.parent_id, p.deleted_at, l.depth + 1
       FROM lineage l JOIN pages p ON p.id = l.parent_id WHERE l.depth < 1000
     ),
     current_access(id, rank, trashed) AS MATERIALIZED (
       SELECT l.root, max(coalesce(m.rank, 0), coalesce(max(g.rank), 0)), max(l.deleted_at IS NOT NULL)
-      FROM lineage l JOIN pages p ON p.id = l.root
-      LEFT JOIN grants g ON g.id = l.id LEFT JOIN members m ON m.id = p.workspace_id
+      FROM lineage l JOIN pages p ON p.id = l.root JOIN pages ancestor ON ancestor.id = l.id
+      LEFT JOIN grants g ON g.id = l.id AND ${inheritedTeamShareAllowedSql("p.workspace_id", "ancestor.workspace_id", "@userId", "g.local_only")}
+      LEFT JOIN members m ON m.id = p.workspace_id
       GROUP BY l.root
     ),
     recents(id) AS (

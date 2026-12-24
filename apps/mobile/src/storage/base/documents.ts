@@ -1,4 +1,5 @@
 import { encodeStateVectorFromUpdate, mergeUpdates } from "yjs";
+import { documentEditsHeld } from "../../policy/document-access";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 
 export function* appendDocumentUpdate(
@@ -35,6 +36,7 @@ export function* acknowledgeDocumentUpdate(tx: WriteTransaction, pageId: string,
 
 /** Merges the exact rows read in this write, including every pending local update. */
 export function* compactDocument(tx: WriteTransaction, pageId: string): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   const [previous] = yield* tx.all<{ snapshot: Uint8Array; through_sequence: number }>(
     "SELECT snapshot, through_sequence FROM document_snapshots WHERE page_id = ?",
     [pageId],

@@ -38,8 +38,8 @@ In Administration > Single sign-on (SSO):
 Then:
 
 - **New accounts**: who gets an account the first time they sign in.
-  - *Only existing accounts and invited people* (the default). Existing accounts can link by verified e-mail
-    address. People can also use an invitation link and choose **Sign in with Microsoft**.
+  - *Only existing accounts and invited people* (the default). Existing accounts follow the instance's linking
+    settings. Invited people can use their invitation link and choose **Sign in with Microsoft**.
   - *Anyone with an address in these domains*, e.g. `contoso.com`.
   - *Anyone who can sign in at the provider*: with "Assignment required" in Entra, that is the people and groups
     assigned to the app.
@@ -68,11 +68,17 @@ Save, then click **Try signing in**.
 ### Linking existing accounts
 
 When **Link existing accounts by their e-mail address** is on, a first SSO sign-in can link an account after both
-Nibloft and the provider verify the same address. Later sign-ins recognise the account by the provider's ID.
+Nibloft and the provider verify the same address. This applies to local accounts with no current or legacy SSO link.
+Later sign-ins use the verified issuer and its exact, case-sensitive subject (`iss` and `sub`). With the
+tenant-specific Microsoft Entra v2 issuer shown above, they use its tenant UUID and the directory object UUID
+(`tid` and `oid`). The tenant in the token must match the issuer. A change to the user's e-mail address
+does not affect a confirmed link. [OpenID Connect identifier stability](https://openid.net/specs/openid-connect-core-1_0.html#ClaimStability),
+[Microsoft Entra ID token claims](https://learn.microsoft.com/en-us/entra/identity-platform/id-token-claims-reference).
 
 - **In Nibloft**, accepting an invitation using the link sent to the mailbox verifies the address. Copyable
   invitation links can create accounts with unverified addresses. In **My account**, users can confirm their
-  existing address or request a change with their current password. If e-mail sending is set up, a change takes
+  existing address or request a change with their current password. Someone who signs in through SSO can confirm the
+  existing address with a new sign-in there instead. If e-mail sending is set up, a change takes
   effect after they confirm the new address. Without e-mail sending, a self-service change saves an unverified
   address. Administrators can check and assign a verified address to another account in **Administration**.
 - **At the provider**, Nibloft requires a verified address for first-time SSO sign-in, including sign-up and
@@ -82,8 +88,86 @@ Nibloft and the provider verify the same address. Later sign-ins recognise the a
   control. Review the claims for guest and external accounts before enabling it. An explicit
   `email_verified: false` still blocks first-time sign-in.
 
-On upgrade, Nibloft treats existing account addresses as verified so address matching continues to work.
-This includes addresses that were changed before confirmation was required.
+#### Require a confirmed identity for existing accounts
+
+Set `SSO_STRICT_LINKING=true` in the server process environment to enforce this policy. For Docker Compose,
+pass it through to the Nibloft service environment. It takes precedence over the administration setting
+and defaults to `false`. With strict linking on, a matching address alone cannot link an existing account,
+including an administrator or a SCIM-provisioned account. Confirmed bindings can still sign in. The existing
+invitation and sign-up rules can still create new local accounts after local administrator setup.
+Administrators retain local password recovery.
+
+#### Link your local account
+
+1. Sign in to the instance in a browser using your local Nibloft credentials. Open **My account > Sign-in and security >
+   Single sign-on**.
+2. Enter your current Nibloft password and, if enabled, an authenticator or recovery code. Continue to the
+   provider shown on that page and sign in again.
+3. Back in the same browser session, check the provider identity and choose **Confirm link**. You have five
+   minutes from the password check to finish. You can then sign in with SSO, keeping the same Nibloft account.
+
+The password and any second factor prove control of the local account. The provider has to support fresh
+authentication with `max_age=0` and return a current `auth_time`. Keep the instance and provider clocks in
+sync. Nibloft uses the identity returned in the signed token. The e-mail address shown during review is for
+reference. A settings save, a sign-out, or a server restart can end an unfinished request. When using several
+server processes, send the browser's link requests and provider callback to the same process.
+
+An account with a confirmed identity keeps its binding. To plan a provider change, contact the instance
+administrator before switching. If password sign-in is off, members without a local browser session need
+password sign-in enabled during their migration window. Linking requires a known password. A passkey or an
+SSO session alone cannot substitute for it. Keep a working local administrator password throughout the upgrade.
+
+#### Upgrade existing links
+
+Older releases stored only the subject on the local user. They did not record which issuer or client originally
+established the link. Migration 0075 keeps those values and the original local accounts in place, with an empty
+table for confirmed bindings. Sign-in cannot adopt a legacy subject or attach a new identity to that account
+by matching its e-mail address. The same rule applies if the current settings still show the original provider.
+Browser sign-in attempts started before the upgrade or a settings save need to be restarted.
+
+Anyone with a working local password and any configured second factor can follow the browser linking steps.
+For legacy SSO-only users, an operator with database access can restore an identity after independently
+verifying, per account, that the historical provider identity belongs to that specific local account.
+Use authoritative records that connect the original account to the exact issuer and subject issued to the
+registered OIDC application. Ordinary OIDC subjects are case-sensitive and can be specific to the client.
+Use the exact issuer advertised by discovery, including a trailing slash when present. For Entra, use the canonical tenant v2 issuer
+(`https://login.microsoftonline.com/<lowercase tid>/v2.0`) and lowercase `oid` verified for that same historical
+account. An active provider configuration, a matching address, a SCIM external ID, or a bare legacy subject
+cannot establish that provenance. Leave unresolved links unbound.
+
+1. Apply migration 0075 by starting the upgraded release, then stop Nibloft and make a SQLite backup.
+2. In a private JSON file, list each independently verified mapping. `legacySubject` checks the current
+   local row against the reviewed record. Supply `subject` separately from the verified provider identity.
+
+```json
+[
+  {
+    "userId": "example-local-user-id",
+    "legacySubject": "subject-stored-by-the-old-server",
+    "issuer": "https://id.example.test",
+    "subject": "verified-provider-subject"
+  }
+]
+```
+
+3. On the stopped server's database, run the dry run. The paths inside a standard Docker deployment use
+   `/data/nibloft.db`. Make the mapping file available to the one-off container, preferably read-only. For example,
+   using the same Compose service and data volume as the stopped instance:
+
+   ```sh
+   docker compose run --rm --no-deps --entrypoint node \
+     -v "$PWD/sso-mappings.json:/sso-mappings.json:ro" nibloft \
+     dist/sso-migrate.js /data/nibloft.db /sso-mappings.json
+   ```
+
+   With a source checkout, use `pnpm --filter @nibloft/server exec tsx src/sso-migrate.ts /path/to/nibloft.db /path/to/sso-mappings.json`.
+4. Review the mappings against the independent records, then repeat the command with `--apply <dry-run digest>`
+   at the end. Use the same database and mappings. The command checks all rows again and inserts the batch in
+   one transaction. Duplicate identities, accounts with an existing binding, disabled accounts, and mismatched
+   legacy records reject the batch. The command connects only to SQLite.
+5. Restart the upgraded server and test the restored sign-in with the configured provider. The local user ID,
+   roles, content and legacy subject are kept. Use the upgraded release for OIDC because older servers still
+   read the bare subjects.
 
 ### Other providers
 
@@ -105,11 +189,215 @@ Notes:
 - Nibloft asks the provider for its settings at `<issuer>/.well-known/openid-configuration`, then checks every
   sign-in with the provider's keys: the Nibloft server must be able to reach `login.microsoftonline.com` over
   HTTPS. People's browsers go there anyway.
-- Use the tenant ID in the issuer, not `common` or `organizations`: only accounts of your organization can then
-  sign in.
-- Accounts are recognised by the provider's id after the first sign-in: someone whose address changes keeps their
-  account.
+- Use the Entra directory tenant ID in the issuer. Entra's shared authority endpoints are rejected.
 - Accounts made through SSO have no password. "Forgot password" sends nothing to them while passwords are off.
+- People who will be invited to teams should sign up through the [invitation link](API.md#accepting-an-account-invitation)
+  mailed to them, also with SSO. That proves their mailbox, which team invitations need and the provider's word doesn't
+  replace. Someone who already has an account and no password can prove it later under **My account > Profile**, with a
+  new sign-in at the provider and a link mailed to their address. That needs [e-mail](API.md#e-mail-settings) to be set
+  up, and a provider that returns `auth_time` when asked for a fresh sign-in.
+
+### Integrating a separate identity provider
+
+Register each instance as an OIDC web client with its own client ID, secret and exact
+`https://<instance>/api/auth/sso/callback` redirect URI. Configure the instance through Administration or
+the authenticated administrator endpoint `PUT /api/admin/sso`. The provider supplies discovery, authorization,
+token and JWKS endpoints. Nibloft starts sign-in at `GET /api/auth/sso/start` and uses authorization code flow
+with PKCE S256 and nonce. The token endpoint accepts the client credentials in the form body
+(`client_secret_post`). The signed ID token needs the advertised issuer, the instance's client ID as its
+audience, a stable nonempty subject, issue and expiry times, and the request nonce. New account creation needs
+a verified address under the instance's policy. Fresh sign-in requests use `max_age=0` and need `auth_time`.
+
+The provider must keep issuer and subject stable across e-mail changes. Nibloft owns the local account, role,
+cookie and device approval. Web and phone PWA users can link in **My account > Sign-in and security**. If the PWA returns
+from the provider in a different browser session, start and finish linking in the system browser. Direct desktop
+shows the account settings address to copy into the system browser. On iPad, link in a browser first. Desktop
+and iPad can then sign in using their existing browser approval flows. Native iPhone and Android would need
+their own registered browser approval clients. Test provider sign-in and return on each supported client
+before rollout. The instance uses one configured provider.
+
+#### Configure it over HTTP
+
+`GET`, `PUT` and `DELETE /api/admin/sso` need an administrator's browser session. The rules for cookies, `Origin` and
+errors are in [API.md](API.md#cookies-origin-and-errors). The smallest first `PUT`, here with linking by address
+turned off, is:
+
+```http
+PUT /api/admin/sso HTTP/1.1
+Host: nibloft.example.test
+Cookie: nibloft_session=…
+Origin: https://nibloft.example.test
+Content-Type: application/json
+
+{"label":"Example ID","issuer":"https://id.example.test","clientId":"nibloft-client","clientSecret":"…","linkByEmail":false}
+```
+
+```json
+{
+  "settings": {
+    "label": "Example ID",
+    "issuer": "https://id.example.test",
+    "clientId": "nibloft-client",
+    "signup": "invited",
+    "signupRole": "member",
+    "domains": [],
+    "linkByEmail": false,
+    "trustProviderEmail": false,
+    "passwordLogin": true,
+    "sessionHours": 12,
+    "deviceSessionHours": null,
+    "hasSecret": true,
+    "redirectUri": "https://nibloft.example.test/api/auth/sso/callback",
+    "scim": { "url": "https://nibloft.example.test/api/scim/v2", "enabled": false }
+  }
+}
+```
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `label` | yes | The button's name, 1 to 60 characters. |
+| `issuer` | yes | The issuer URL, up to 300 characters. Trailing slashes are removed. |
+| `clientId` | yes | 1 to 300 characters. |
+| `clientSecret` | the first time, and when `issuer` or `clientId` changes | Up to 1000 characters. Otherwise, leave it out to keep the saved one. |
+| `signup` | no | `invited` (default), `domains` or `anyone`. |
+| `signupRole` | no | `member` (default) or `guest`, for people who arrive without an invitation. |
+| `domains` | with `signup: "domains"` | Up to 50 domains, such as `["example.test"]`. |
+| `linkByEmail` | no | Default `true`. See strict linking below. |
+| `trustProviderEmail` | no | Default `false`. |
+| `passwordLogin` | no | Default `true`. With `false`, only administrators can use a password or reset one. |
+| `sessionHours` | no | 1 to 720, default 12. |
+| `deviceSessionHours` | no | 1 to 2160, or `null` to follow `sessionHours`. Left out, the saved value is kept for the same issuer and client. |
+
+Each `PUT` replaces the settings: apart from `clientSecret` and `deviceSessionHours`, a field left out goes back to
+its default. Wrong or missing values get `400 invalid_input`. The secret is never returned, only `hasSecret`. Register
+the returned `redirectUri` at the provider. `GET` returns `{ "settings": null }` before the first save. `DELETE` turns
+SSO off and returns `{ "ok": true }`.
+
+- **Saving doesn't contact the provider.** A wrong issuer only shows at the first sign-in.
+- **Every save ends unfinished sign-ins and links**, even with the same values. Changing the issuer or the client also
+  ends the iPad sessions approved through SSO.
+- **Strict linking** is set on the server with `SSO_STRICT_LINKING=true`, never over HTTP. The answer then says
+  `"linkByEmail": false` whatever was sent. The value sent is still saved and applies if strict linking is turned off
+  later, so send `false` if a matching address must never link an account.
+- **On an iPad**, an administrator's device session needs
+  [step-up](../apps/server/src/mobile/parity/account-admin/README.md#step-up) for that exact request.
+
+#### Sign-in requests and redirects
+
+`GET /api/auth/sso/start` answers `302` to the provider's authorization endpoint and sets the signed cookie
+`nibloft_sso`, which lasts ten minutes and is needed by the callback. Both query parameters are optional: `next`, a
+path of the instance to open afterwards (anything else becomes `/`), and `invite`, the token of an
+[invitation link](API.md#accepting-an-account-invitation). A new account's mailbox is proven only when that is the link
+mailed for the invitation it uses, never by the provider's claims.
+The `Location` carries:
+
+| Parameter | Value |
+| --- | --- |
+| `response_type`, `scope` | `code`, `openid profile email` |
+| `client_id`, `redirect_uri` | As configured |
+| `state`, `nonce` | New for each request |
+| `code_challenge`, `code_challenge_method` | PKCE, `S256`. The server keeps the verifier in the signed cookie, or in memory for a link, and sends it to the token endpoint. |
+| `max_age=0` | Only when linking an account, or confirming a sensitive action from an iPad |
+
+These replace any query in the advertised `authorization_endpoint`. When there is nowhere to redirect to, the answer
+is JSON: `404 sso_off`, `502 sso_unreachable` (discovery failed, or it advertises another issuer), `409 sso_changed`
+(settings saved meanwhile), or `429` over 30 requests a minute from one address.
+
+The provider sends the browser back to `GET /api/auth/sso/callback` with `code` and `state`, or with `error`. Return
+`state` unchanged: a value starting with `link.` belongs to [linking](#link-an-account-over-http), and one starting with
+`mailbox.` to [confirming an address](API.md#confirming-without-a-password). For a sign-in, the
+answer is a `302` to a path of the instance: `next`, with a `nibloft_session` cookie that lasts `sessionHours`, or
+`/login?sso_error=<reason>` without a session:
+
+| `sso_error` | Meaning |
+| --- | --- |
+| `denied` | The provider returned `error`. |
+| `expired` | The `nibloft_sso` cookie is missing or too old, `state` differs, or there is no `code`. |
+| `failed` | The code exchange or a check of the ID token failed, or the settings were saved meanwhile. The server's log has the reason of a failed exchange or check. |
+| `not_linked` | A local account has this address, and the address alone may not link it. With strict linking, that is always so, even when both sides verified the address. |
+| `no_account` | No account, and the sign-up rules don't allow a new one. |
+| `no_email`, `unverified_email` | This identity isn't linked yet, and the provider gave no address, or didn't say it is verified. |
+| `disabled` | The account is disabled, or guests are turned off. |
+
+The callback also allows 30 requests a minute, then answers `429` in JSON. Each attempt uses up the cookie: start
+again after any failure.
+
+#### Link an account over HTTP
+
+This is what **My account > Sign-in and security** does, with or without strict linking. It takes a local browser
+session (opened with a password or passkey, not through SSO), the current password, and a new sign-in at the provider.
+Send the same `nibloft_session` cookie with every request, including the callback, and no `Authorization` header. All
+answers carry `Cache-Control: no-store`.
+
+**1. Read the status.** `GET /api/auth/sso/link` returns `null` when SSO is off, and otherwise:
+
+```json
+{
+  "provider": { "label": "Example ID", "issuer": "https://id.example.test", "revision": "…" },
+  "linked": false,
+  "localSession": true,
+  "twoFactor": false,
+  "review": null
+}
+```
+
+`provider.revision` is opaque and changes with every save of the settings. `linked` says that the account has a
+confirmed identity, not with which provider: an [identity check](API.md#verify-an-accounts-sign-in-identity) tells
+that. `localSession` has to be `true` to go on. With `twoFactor: true`, step 2 needs a code.
+
+**2. Prove control of the local account.** `POST /api/auth/sso/link/start` takes the revision just read. `code` is an
+authenticator or recovery code, only for accounts with two-factor sign-in:
+
+```json
+{ "revision": "…", "password": "…", "code": "123456" }
+```
+
+`200 { "url" }` is the provider's address to open, with `max_age=0` and the
+[parameters above](#sign-in-requests-and-redirects). The person has five minutes from this request to finish step 4.
+Starting again replaces the session's earlier request.
+
+**3. Come back from the provider.** The callback answers `302` to `/account/security?ssoLink=review`, or to
+`/account/security?ssoLink=failed` for any problem: refused at the provider, another browser session, a `state` used
+before, too late, or an ID token that doesn't pass. Nothing is linked yet, and no cookie is set. `auth_time` has to be
+a whole number of seconds, no earlier than the second in which step 2 was answered and no later than the server's
+clock. Unlike `exp`, which allows 60 seconds, it has **no tolerance** here, so a provider whose clock is off by a
+second or two can fail.
+
+**4. Review and confirm.** Read the status again. `review` now describes what the provider proved:
+
+```json
+{
+  "confirmation": "…",
+  "issuer": "https://id.example.test",
+  "subject": "example-subject",
+  "email": "alice@example.test",
+  "expiresAt": 1767614700000
+}
+```
+
+`issuer` and `subject` are the exact identity that will be linked. The issuer is the one the provider advertises, so
+it can end with a slash that `provider.issuer` lacks. `email` can be `null` and is only there to be shown. `expiresAt`
+is a Unix time in milliseconds. Show the identity to the person, then send their choice to
+`POST /api/auth/sso/link/confirm`:
+
+```json
+{ "confirmation": "…", "accept": true }
+```
+
+`200 { "ok": true }` means linked, or dropped with `"accept": false`. The confirmation works once. The current session
+stays as it is, and from then on `/api/auth/sso/start` signs in to this account.
+
+| Error | Where | Meaning |
+| --- | --- | --- |
+| `400 invalid_input` | 2, 4 | A field is missing, malformed or unknown. |
+| `400 bad_password`, `400 bad_code` | 2 | Wrong password, or a wrong or missing code. |
+| `401 unauthorized` | 1, 2, 4 | No browser session. In steps 2 and 4, also a session opened through SSO. |
+| `403 bad_origin` | 2, 4 | The `Origin` is another site's. |
+| `409 sso_link_expired` | 2, 4 | An old revision or confirmation, more than five minutes, settings saved meanwhile, or the password, second factor or role changed. Read the status and start again. |
+| `409 sso_changed`, `404 sso_off` | 2 | The settings were saved or removed during the request. |
+| `409 sso_link_conflict` | 2, 4 | The account already has a confirmed identity. In step 4, also an identity linked to another account. |
+| `429` | 2, 4 | Too many requests or attempts. Step 2 shares its limits with [password sign-in](API.md#signing-in-with-a-password). Step 4 allows 30 requests a minute from one address. |
+| `502 sso_unreachable` | 2 | The provider's discovery failed. |
 
 ## 3. Disable people who leave, and keep groups: SCIM
 

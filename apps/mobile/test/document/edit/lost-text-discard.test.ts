@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DatabaseReplica } from "../../../src/database/model/replica";
+import { holdDocumentEdits, releaseDocumentEdits } from "../../../src/policy/document-access";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { markReset } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
@@ -124,4 +125,17 @@ it("is final once the page is held: the text is in no file, and is not sent when
   expect(await listed(d)).toEqual([]);
   expect(await scanFiles(d.replica, w.root, [LOST])).toEqual([]);
   expect(await reopen()).toEqual(["alpha"]);
+});
+
+it("is neither listed nor discarded while the page's edits are locked, and is given back once the lock ends", async () => {
+  const { w, d, reopen } = await lostRow();
+  await d.publish({ frames: [], trash: [DB] });
+  expect(await listed(d)).toEqual(["r1"]);
+  await d.replica.write((tx) => holdDocumentEdits(tx, { pageId: "r1", workspaceId: "w", databaseId: DB }, w.catalog.generation));
+  expect(await listed(d)).toEqual([]);
+  expect(await d.drafts.read("r1")).toBeUndefined();
+  await expect(d.drafts.discard("r1")).rejects.toMatchObject({ code: "forbidden" });
+  expect(await scanReplica(d.replica, [LOST])).toEqual(["document_updates.bytes"]);
+  await d.replica.write((tx) => releaseDocumentEdits(tx, "r1"));
+  expect(await reopen()).toEqual(["alpha", LOST]);
 });

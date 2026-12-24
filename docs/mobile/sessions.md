@@ -42,6 +42,71 @@ Choose a callback the installed build handles and the server advertises. Match i
 
    The response carries `access_token`, `token_type: "Bearer"`, `expires_in` (seconds) and `refresh_token`. The code is valid for five minutes and tied to the exact callback, PKCE verifier and still-live approving browser session at the time of exchange. Reusing an exchanged code with the correct callback and verifier revokes the family it issued. If the exchange response is lost, start a new browser authorization.
 
+## Browser approval request
+
+Step 3 above is a page of the instance. After the person chooses, it sends `POST /api/mobile/v1/sessions/authorize`.
+The iPad app never sends this request: it only opens the authorization endpoint and receives the callback. An HTTP
+client that plays the browser in a test can send it itself.
+
+```http
+POST /api/mobile/v1/sessions/authorize HTTP/1.1
+Host: nibloft.example.test
+Cookie: nibloft_session=…
+Origin: https://nibloft.example.test
+Content-Type: application/json
+
+{"clientId":"nibloft-ipad","redirectUri":"https://nibloft.com/ipad/callback","responseType":"code",
+ "codeChallengeMethod":"S256","codeChallenge":"<43 characters>","state":"<state>",
+ "deviceName":"Study iPad","platform":"iPadOS","appVersion":"1.0.0","decision":"allow"}
+```
+
+| Field | Required | Value |
+| --- | --- | --- |
+| `clientId` | yes | `nibloft-ipad`, the `oauthClient.clientId` of discovery. |
+| `redirectUri` | yes | One of discovery's `oauthClient.redirectUris`, character for character. |
+| `responseType`, `codeChallengeMethod` | yes | `code` and `S256`. |
+| `codeChallenge` | yes | Unpadded base64url SHA-256 of the verifier, 43 characters. |
+| `state` | yes | 1 to 512 visible ASCII characters. |
+| `deviceName` | yes | 1 to 80 characters after trimming. |
+| `platform`, `appVersion` | no | Up to 32 and 40 characters. |
+| `decision` | yes | `allow` or `deny`. |
+
+These are the query parameters of step 2 in camel case, plus `decision`. The answer is `200` JSON, not an HTTP
+redirect, with `Cache-Control: no-store`:
+
+```json
+{ "redirectUrl": "https://nibloft.com/ipad/callback?state=<state>&iss=https%3A%2F%2Fnibloft.example.test&code=<code>" }
+```
+
+With `deny`, `error=access_denied` takes the place of `code`. The browser opens `redirectUrl` and the system hands it
+to the app. A test client reads the query and doesn't open the address. Parse it as a URL instead of relying on the
+order of the parameters, check `state` and `iss`, then exchange the code as in step 5. The browser session has to stay
+signed in until then.
+
+| Error | Meaning |
+| --- | --- |
+| `400 invalid_input` | A field is missing or malformed, or `clientId` is another client's. |
+| `401 unauthorized` | No live browser session, for `deny` too. |
+| `403 bad_origin` | The `Origin` is another site's. Without the header the request is accepted, as [elsewhere](../API.md#cookies-origin-and-errors). |
+| `403 token_not_allowed`, `403 mobile_route_not_allowed` | Sent with an API token or an iPad's bearer instead of the cookie. |
+| `404 not_found` | The callback isn't in the list, or the instance's `APP_URL` can't be an issuer. There is no redirect. |
+| `409 browser_sign_in_required` | For `allow`, when the browser's SSO sign-in is too old or from a provider that was replaced or removed. Sign in again in the browser. |
+| `415 invalid_input` | Not `application/json`. |
+| `429` | More than 30 requests a minute from the address. |
+
+The desktop app's approval takes the same fields at its [own endpoint](../API.md#desktop-app-sign-in). The two clients
+can't use each other's:
+
+| | iPad | Desktop |
+| --- | --- | --- |
+| Approval | `/api/mobile/v1/sessions/authorize` | `/api/auth/desktop/authorize` |
+| `clientId` | `nibloft-ipad` | `nibloft-desktop` |
+| `redirectUri` | From discovery, set by the operator | `http://127.0.0.1:<port>/callback`, a listener on the same computer |
+| Code | Five minutes, kept across a restart | Two minutes, lost at a restart, five per account at most (`503 busy` when the server's store is full) |
+| Exchange | `POST /api/oauth/token`, form fields such as `code_verifier` | `POST /api/auth/desktop/token`, JSON fields such as `codeVerifier` |
+| Result | Access and refresh tokens | The `nibloft_session` cookie |
+| Ends | [Its own limits](#credentials-and-refresh-recovery), 90 days at most | When the approving browser session would have ended |
+
 ## Password sign-in
 
 The app can also sign in with its own form, without a browser, where discovery advertises `operations.sessions.password: true`. It issues the same device session as the browser exchange: same client ID, lifetimes, refresh, revocation, terminal lookups, audit events and e-mail notice. Approval policy is the local one (30-day idle, 90-day absolute limit).

@@ -1,5 +1,9 @@
 import { z } from "zod";
 
+const destinationKey = z.string().regex(/^[A-Za-z0-9_-]{1,64}$/);
+export const mobileTimerLogDestination = z.strictObject({ accountId: destinationKey, databaseId: destinationKey, workspaceId: destinationKey });
+export type MobileTimerLogDestination = z.infer<typeof mobileTimerLogDestination>;
+
 export const mobileTimerDurations = z.strictObject({
   focus: z.int(),
   short: z.int(),

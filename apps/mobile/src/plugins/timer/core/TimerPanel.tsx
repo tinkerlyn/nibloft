@@ -331,7 +331,7 @@ export function TimerSheet({ open, onClose, openSavedEntry }: {
 }) {
   const presentation = useAccountPresentation();
   const { scheme, t } = presentation;
-  const { snapshot, controller, tracking, reviews, selectedReview, selectReview, saveReview, discardReview, markUnsupportedReviewShown, foreground } = useTimer();
+  const { snapshot, controller, tracking, reviews, selectedReview, selectReview, saveReview, discardReview, canCopyReview, markUnsupportedReviewShown, foreground } = useTimer();
   const [hiddenPrompt, hidePrompt] = useState<string>();
   const [hiddenReviews, hideReviews] = useState<ReadonlySet<string>>(() => new Set());
   const [visibleUnsupportedReview, setVisibleUnsupportedReview] = useState<string>();
@@ -395,9 +395,11 @@ export function TimerSheet({ open, onClose, openSavedEntry }: {
               {!!notice.intent && <TrackerText>{notice.intent}</TrackerText>}
               {noticeError?.id === review.command.id && <TrackerText status>{t(noticeError.copy ? "mobileSecurity.copyFailed" : "mobileTimer.saveError")}</TrackerText>}
               <View style={controlStyles.row}>
-                {notice.copyText && <TrackerButton title={t("common.copy")} onPress={() => {
+                {notice.copyText && canCopyReview && <TrackerButton title={t("common.copy")} onPress={() => {
                   setNoticeError(undefined);
-                  void copyShellText(notice.copyText!).catch(() => setNoticeError({ id: review.command.id, copy: true }));
+                  void canCopyReview(review.command.id).then((allowed) => {
+                    if (allowed) return copyShellText(notice.copyText!);
+                  }).catch(() => setNoticeError({ id: review.command.id, copy: true }));
                 }} />}
                 {openSavedEntry && !existing.trashed && <TrackerButton title={t("mobileTracker.openSavedEntry")} onPress={() => {
                   closeSheet();

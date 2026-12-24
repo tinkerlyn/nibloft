@@ -11,6 +11,9 @@ import type { InputEvent, Snapshot } from "../../../src/document/input/protocol"
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import type { DownloadQueue } from "../../../src/downloads/queue";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { holdDocumentEdits } from "../../../src/policy/document-access";
+import { markReset } from "../../../src/sync/catalog";
+import { refuse } from "./fake-server";
 import { deleteFirst, LIMIT, rowWaits } from "./large-page-fixture";
 import { world, type Launch, type World } from "./session-fixture";
 
@@ -132,6 +135,7 @@ vi.mock("../../../src/document/read/blocks", () => ({
 }));
 vi.mock("../../../src/document/read/usePageImages", () => ({ usePageImages: () => new Map(), useCardPreviews: () => undefined }));
 
+const { copyShellText } = await import("../../../modules/shell");
 const { DocumentEditing } = await import("../../../src/document/edit/editing");
 const { DocumentReader } = await import("../../../src/document/read/DocumentReader");
 const { loadDocument } = await import("../../../src/document/read/load");
@@ -248,9 +252,10 @@ function shownTokens(tokens: readonly string[], from = 0) {
   return tokens.filter((token) => drawn.includes(token) || handed.includes(token));
 }
 
-/** The page open in the editor with a card's sheet showing and the iPad's typing unsent. */
-async function openWithSheet() {
-  const w = await world(cleanup);
+/** The page open in the editor with a card's sheet showing and the iPad's typing unsent. `team`: a shared space's page. `unsent`: it stays unsent, as every send fails. */
+async function openWithSheet({ team = false, unsent = false } = {}) {
+  const w = await world(cleanup, undefined, { team });
+  if (unsent) w.fault.send = () => refuse(500, "internal");
   seed(w, [paragraph(null, "Owner qzxownertoken words"), node("callout", { emoji: "💡" }, paragraph(null, "Card qzxcardtoken"))]);
   const d = await w.launch({ realQueue: true });
   ui.queue = d.queue;
@@ -401,4 +406,47 @@ it("when the slot destroys the account's editing (recovery, sign-out) and scrubs
   expect(recorded("block")).toEqual([]);
   expect(await loadDocument(d.queue!, "p", ui.account.identity.issuer)).toBeNull();
   expect(await d.recovered()).toBe(` ${OWN}`);
+});
+
+it.each([
+  ["leaves the iPad's unsent typing out of an open read view of a shared page while its access is checked again, and draws it once the catalog is back", true],
+  ["keeps the iPad's unsent typing in an open read view of the account's own page while access is checked again", false],
+])("%s", async (_name, team) => {
+  const { w, d } = await openWithSheet({ team, unsent: true });
+  // The read view again, with the typing still unsent: it draws the body with the editor's rows on it.
+  await show(() => false);
+  await settle(w, d);
+  expect(shownTokens([...FOREIGN, OWN])).toEqual([...FOREIGN, OWN]);
+  expect(w.server.text("p")).not.toContain(OWN);
+  const from = ui.delivered.length;
+  await act(async () => d.replica.write((tx) => markReset(tx, "access_changed")));
+  await settle(w, d);
+  expect(await d.replica.read("SELECT 1 FROM document_edit_holds")).toEqual([]);
+  // What was downloaded stays readable, as everywhere in the app; the unsent typing alone counts as locked.
+  expect(shownTokens([...FOREIGN, OWN], from)).toEqual(team ? FOREIGN : [...FOREIGN, OWN]);
+  await act(async () => d.publish({}));
+  await settle(w, d);
+  expect(shownTokens([...FOREIGN, OWN], from)).toEqual([...FOREIGN, OWN]);
+});
+
+it("takes recovered text off the screen as its page is locked, and a Copy pressed before that copies nothing", async () => {
+  const { w, d } = await openWithSheet();
+  await act(async () => d.publish({ frames: [] }));
+  await settle(w, d);
+  const drawn = () => recorded("text").map((text) => text.children);
+  const copy = () => recorded("button").find((button) => button.accessibilityLabel === "documentReader.copyDraft")?.onPress as (() => void) | undefined;
+  expect(drawn()).toContain(` ${OWN}`);
+  const pressed = copy()!;
+  await act(async () => pressed());
+  await settle(w, d);
+  expect(vi.mocked(copyShellText).mock.calls).toEqual([[` ${OWN}`]]);
+
+  vi.mocked(copyShellText).mockClear();
+  await act(async () => d.replica.write((tx) => holdDocumentEdits(tx, { pageId: "p", workspaceId: "w" }, w.catalog.generation)));
+  await settle(w, d);
+  expect(drawn()).not.toContain(` ${OWN}`);
+  expect(copy()).toBeUndefined();
+  await act(async () => pressed());
+  await settle(w, d);
+  expect(copyShellText).not.toHaveBeenCalled();
 });

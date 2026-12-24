@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { getFocusedPane } from "./panes";
+import { checkAuthorization } from "./offline-authorization";
+import { captureContentAccess } from "./content-access";
 
 /**
  * Printing a page (and "Save as PDF", which is the browser's printer of that name).
@@ -93,6 +95,7 @@ export const isPrinting = () => printing;
 if (typeof window !== "undefined") {
   // Ctrl+P, or the browser's menu: same state as the button, with the options last chosen.
   window.addEventListener("beforeprint", () => {
+    flushSync(checkAuthorization);
     if (!printing) applyOptions(readPrintOptions());
     setPrinting(true);
   });
@@ -105,7 +108,8 @@ const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() 
  * Prints the open page with these options (remembered for the next time). Every row is put on the page first, and
  * the images still loading are awaited a moment, so the sheets aren't printed half filled.
  */
-export async function printPage(options: PrintOptions) {
+export async function printPage(options: PrintOptions, allowed = captureContentAccess()) {
+  if (!allowed()) return;
   saveOptions(options);
   applyOptions(options);
   setPrinting(true);
@@ -113,7 +117,8 @@ export async function printPage(options: PrintOptions) {
   await nextFrame();
   await imagesLoaded(document.querySelector("main") ?? document.body, 3000);
   try {
-    window.print();
+    flushSync(checkAuthorization);
+    if (allowed()) window.print();
   } finally {
     // window.print() returns once the dialog is closed (most browsers); afterprint may not come on all of them.
     setPrinting(false);

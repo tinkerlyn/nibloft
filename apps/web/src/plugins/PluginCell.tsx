@@ -1,16 +1,20 @@
 import type { ReactNode } from "react";
 import { t, type DatabaseProperty } from "@nibloft/shared";
-import { propertyCell } from "./registry";
+import { capturePluginAccess, propertyCell } from "./registry";
 import { PluginBoundary } from "./PluginBoundary";
 
 /** The plugin's component for a cell of its column type; null when the plugin is off (the cell is then a plain text). */
 export function pluginCell(
   prop: DatabaseProperty,
-  props: { value: unknown; editable: boolean; variant: "table" | "panel"; onChange: (value: string | null) => void },
+  props: { value: unknown; editable: boolean; variant: "table" | "panel"; onChange: (value: string | null, pluginId: string) => void },
+  workspaceId: string | null,
+  databaseId?: string,
+  rowId?: string,
 ): ReactNode | null {
   const spec = prop.config.plugin;
-  const Cell = spec ? propertyCell(spec.id, spec.type) : undefined;
-  if (!Cell) return null;
+  const Cell = spec ? propertyCell(spec.id, spec.type, workspaceId, databaseId) : undefined;
+  if (!Cell || !spec) return null;
+  const current = capturePluginAccess(spec.id, workspaceId, rowId);
   const value = typeof props.value === "string" && props.value !== "" ? props.value : null;
   return (
     <div className={`flex h-full min-h-[34px] items-center ${props.variant === "panel" ? "py-1" : "px-2"}`} data-plugin-cell={`${spec!.id}.${spec!.type}`}>
@@ -21,7 +25,14 @@ export function pluginCell(
           </span>
         }
       >
-        <Cell value={value} setValue={props.onChange} editable={props.editable} variant={props.variant} />
+        <Cell
+          value={value}
+          setValue={(next) => {
+            if (props.editable && current()) props.onChange(next, spec.id);
+          }}
+          editable={props.editable}
+          variant={props.variant}
+        />
       </PluginBoundary>
     </div>
   );

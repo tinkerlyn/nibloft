@@ -47,7 +47,8 @@ import { homeRoutes } from "./routes/home.js";
 import { captureRoutes } from "./routes/capture.js";
 import { adminRoutes } from "./routes/admin.js";
 import { invitationRoutes } from "./routes/invitations.js";
-import { workspaceRoutes } from "./routes/workspaces.js";
+import { browserTeamGroupRoutes } from "./routes/team-groups.js";
+import { teamWorkspaceRoutes, workspaceRoutes } from "./routes/workspaces.js";
 import { galleryRoutes } from "./routes/gallery.js";
 import { pageRoutes } from "./routes/pages.js";
 import { commentRoutes } from "./routes/comments.js";
@@ -81,11 +82,13 @@ import { searchRoutes } from "./routes/search.js";
 import { taskRoutes } from "./routes/tasks.js";
 import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
+import { requirePluginRequestRoute, withPluginRequest } from "./plugin-policy.js";
 import { createExtractor, type Extractor } from "./extract.js";
 import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
 import { auditRoutes } from "./routes/audit.js";
+import { browserDraftRecoveryRoutes } from "./routes/team-draft-recovery.js";
 import { admitMobileRequest, recheckMobileAccess, registerMobileScopeRegistry } from "./mobile/access.js";
 import { sidebarStatusStore } from "./mobile/catalog/extras.js";
 import { stepUpRequestHasFlow } from "./mobile/parity/account-admin/step-up.js";
@@ -106,6 +109,13 @@ import { brandIndexHtml, brandManifest, getBranding, logoType } from "./branding
 import { agentAction, findTokenUser, recordActivity, tokenRefusal, withTokenScope, type TokenScope } from "./api-tokens.js";
 import { desktopSignInRoutes } from "./routes/desktop-sign-in.js";
 import { filePageRoutes } from "./routes/file-pages.js";
+import { MACHINE_API_PREFIX, isMachineBackupRoute, machineKeyAdminRoutes, machineRoutes } from "./routes/machine.js";
+import { createMachineBackupJobs } from "./machine/backup-jobs.js";
+import type { MachineBackupDestination } from "./machine/backup-destinations.js";
+import { createPluginUsage, createUsageGate, isViaMcp } from "./usage-limits.js";
+import { AI_ASSERTION_PATH, AI_BROWSER_PREFIX, AI_DEVICE_PREFIX, aiRoutes } from "./ai/routes.js";
+import type { AiTransport } from "./ai/provider.js";
+import { createAiService } from "./ai/service.js";
 
 declare module "fastify" {
   interface FastifyInstance {
@@ -148,6 +158,9 @@ const APP_ENDPOINTS = /^\/api\/oauth\/(token|register|revoke)$/;
  * ("/api/%77orkspaces" reaches "/api/workspaces") and stops at "?" or "#", so a test on the raw address can be dodged.
  */
 const matchedRoute = (req: FastifyRequest): string | null => req.routeOptions.url ?? null;
+
+const isAiRoute = (route: string | null) =>
+  route === `${MACHINE_API_PREFIX}${AI_ASSERTION_PATH}` || route?.startsWith(`${AI_BROWSER_PREFIX}/`) || route?.startsWith(`${AI_DEVICE_PREFIX}/`);
 
 /**
  * The path of a request as routers read it, the server's and the browser app's alike: decoded, without the query or
@@ -245,6 +258,9 @@ export async function buildApp(opts: {
   mailSender?: MailSender;
   /** Stand-ins of the photo libraries, in tests. */
   coverEndpoints?: Partial<CoverEndpoints>;
+  aiTransport?: AiTransport;
+  aiClock?: () => number;
+  machineBackups?: (app: FastifyInstance) => readonly MachineBackupDestination[];
 }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: opts.logger ?? false,
@@ -253,7 +269,8 @@ export async function buildApp(opts: {
       disableRequestLogging: (req) => {
         const path = decodedPath(req.url);
         const invitationLink = /^\/(?:invite|api\/invitations)\/[^/]+(?:\/accept)?\/?$/.test(path);
-        return path.startsWith("/api/mobile/v1/push/") || invitationLink || stepUpRequestHasFlow(path, req.url);
+        const passwordResetLink = /^\/(?:reset|api\/auth\/reset)\/.+/i.test(path);
+        return isAiRoute(path) || isMachineBackupRoute(path) || isMachineBackupRoute(matchedRoute(req)) || path.startsWith("/api/mobile/v1/push/") || invitationLink || passwordResetLink || stepUpRequestHasFlow(path, req.url);
       },
     }),
     trustProxy: opts.config.trustProxy ?? DEFAULT_TRUST_PROXY,
@@ -305,7 +322,13 @@ export async function buildApp(opts: {
   // Single sign-on, once administrators set a provider.
   app.decorate(
     "sso",
-    createSso({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl, deviceSessionsChanged: collab.mobileAccess.deviceSessionsChanged }),
+    createSso({
+      db: opts.db,
+      appSecret: opts.config.appSecret,
+      appUrl: opts.config.appUrl,
+      strictLinking: opts.config.ssoStrictLinking,
+      deviceSessionsChanged: collab.mobileAccess.deviceSessionsChanged,
+    }),
   );
   // Tells administrators when a newer Nibloft is out.
   const sidebarStatus = sidebarStatusStore(opts.db);
@@ -379,7 +402,8 @@ export async function buildApp(opts: {
   const cspEnabled = opts.config.contentSecurityPolicy !== false;
   if (!cspEnabled) app.log.warn("CONTENT_SECURITY_POLICY=off disables the interface's resource restrictions. Use it only for temporary debugging.");
   app.addHook("onRequest", async (req, reply) => {
-    if (req.routeOptions.url?.startsWith("/api/mobile/v1/push/")) reply.header("cache-control", "no-store");
+    if (isAiRoute(matchedRoute(req)) || req.routeOptions.url?.startsWith("/api/mobile/v1/push/")) reply.header("cache-control", "no-store");
+    if (isMachineBackupRoute(matchedRoute(req))) reply.header("cache-control", "no-store");
     // Browsers: don't guess types, don't show Nibloft inside another site (clickjacking), don't tell other sites
     // which page a link was followed from (public links hold their secret in the address), stay on HTTPS.
     reply.header("x-content-type-options", "nosniff").header("referrer-policy", "same-origin");
@@ -411,6 +435,12 @@ export async function buildApp(opts: {
       && !(feedbackRequest && feedbackOrigin(app, origin));
     if (admitMobileRequest(req, reply, tokenLimiter, badOrigin)) return;
     if (badOrigin) throw new HttpError(403, "bad_origin", withLocale(requestLocale(req), () => t("error.badOrigin")));
+    // The machine API authenticates its own keys (routes/machine.ts): never a session cookie or a personal token.
+    if (route?.startsWith(`${MACHINE_API_PREFIX}/`)) return;
+    // The browser AI API takes a real cookie. Reject other credentials before token admission can count a call.
+    if (route?.startsWith(`${AI_BROWSER_PREFIX}/`) && (req.headers.authorization !== undefined || req.headers[INTERNAL_HEADER] !== undefined)) {
+      throw new HttpError(401, "unauthorized", withLocale(requestLocale(req), () => t("error.unauthorized")));
+    }
     const authorization = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization ?? "")?.[1];
     // Personal API tokens ("Authorization: Bearer nt_…"), for scripts and other apps.
     // (SCIM has its own token, checked by its routes.)
@@ -424,6 +454,17 @@ export async function buildApp(opts: {
       const refusal = tokenRefusal(found.scope, req.method, route);
       if (refusal) throw new HttpError(403, `token_${refusal}`, say(refusal === "read_only" ? "error.tokenReadOnly" : "error.tokenNotAllowed"));
       if (!tokenLimiter(found.scope.tokenId)) throw new HttpError(429, "too_many_requests", say("error.tooManyRequests"));
+      // Counted, or refused by policy (the API switched off, an owner's calls per minute used up). Calls the MCP route
+      // makes on a token's behalf were counted there, as MCP calls.
+      if (!isViaMcp(req.headers)) {
+        try {
+          withLocale(requestLocale(req), () => app.usageLimits!.meterToken("api", found.user, found.scope));
+        } catch (err) {
+          const retryAfter = err instanceof HttpError ? err.data?.retryAfterSeconds : undefined;
+          if (typeof retryAfter === "number") reply.header("retry-after", String(retryAfter));
+          throw err;
+        }
+      }
       req.tokenScope = found.scope;
       return;
     }
@@ -463,6 +504,7 @@ export async function buildApp(opts: {
   app.addHook("preValidation", (req, _reply, done) => withLocale(requestLocale(req), () => withTokenScope(req.tokenScope, done)));
   app.addHook("preHandler", async (req) => {
     if (req.mobilePrincipal) req.mobileGrant = recheckMobileAccess(opts.db, req);
+    requirePluginRequestRoute(opts.db, req.method, req.routeOptions.url);
   });
 
   // What apps and agents change with a token is logged, for "My account".
@@ -503,6 +545,17 @@ export async function buildApp(opts: {
     if (err instanceof HttpError && (!operatorRequest || err.statusCode < 500)) {
       if (err instanceof PdfValidationUnavailable) reply.header("retry-after", err.retryAfter);
       return reply.status(err.statusCode).send({ ...err.data, error: err.code, message: err.message });
+    }
+    const backupRequest = isMachineBackupRoute(matchedRoute(req));
+    if (isAiRoute(matchedRoute(req)) || backupRequest) {
+      if (err instanceof HttpError) return reply.code(err.statusCode).send({ error: err.code });
+      const code = (err as { code?: string }).code;
+      if (code === "FST_ERR_CTP_BODY_TOO_LARGE") return reply.code(413).send({ error: "payload_too_large" });
+      if (code === "FST_ERR_CTP_INVALID_MEDIA_TYPE") return reply.code(415).send({ error: "unsupported_media_type" });
+      if ((err as { statusCode?: number }).statusCode === 400) return reply.code(400).send({ error: "invalid_input" });
+      if (code?.startsWith("SQLITE_BUSY")) return reply.code(503).header("retry-after", "1").send({ error: "busy" });
+      req.log.error(backupRequest ? "Machine backup request failed." : "AI endpoint request failed.");
+      return reply.code(500).send({ error: "internal" });
     }
     const surface = /\/surface(?:\/|$)/.test(req.routeOptions.url ?? "");
     if (req.mobilePrincipal || surface) {
@@ -557,19 +610,35 @@ export async function buildApp(opts: {
     // The AGPL's "Source code" link, shown to everyone (signed in or not).
     sourceCodeUrl: app.config.sourceCodeUrl,
   }));
+  // API, MCP and AI usage: counted against policy.ts limits and switches (none set: nothing is refused).
+  app.decorate("usageLimits", createUsageGate(opts.db, (err) => app.log.warn({ err }, "Couldn't save usage counters")));
   await app.register(setupRoutes, { prefix: "/api" });
   await app.register(mobileRoutes, { prefix: "/api/mobile" });
   await app.register(operatorConfirmationPage);
   await app.register(feedbackRoutes, { prefix: FEEDBACK_PATH });
   await app.register(authRoutes, { prefix: "/api/auth" });
+  await app.register(browserDraftRecoveryRoutes, { prefix: "/api/auth/draft-recovery" });
   await app.register(twoFactorRoutes, { prefix: "/api/auth" });
   await app.register(passkeyRoutes, { prefix: "/api/auth" });
   await app.register(adminRoutes, { prefix: "/api/admin" });
   await app.register(groupAdminRoutes, { prefix: "/api/admin/groups" });
   await app.register(groupRoutes, { prefix: "/api/groups" });
   await app.register(auditRoutes, { prefix: "/api/admin/audit" });
+  await app.register(machineKeyAdminRoutes, { prefix: "/api/admin/machine-keys" });
+  const ai = opts.config.aiProvider && createAiService(app, opts.config.aiProvider, opts.config.appSecret, opts.aiTransport, opts.aiClock);
+  if (ai) app.addHook("onClose", async () => ai.close());
+  const backups = createMachineBackupJobs(opts.db, app.log, opts.machineBackups?.(app) ?? []);
+  app.addHook("onReady", async () => backups.start());
+  app.addHook("preClose", async () => backups.stop());
+  await app.register(machineRoutes, { prefix: MACHINE_API_PREFIX, ai, backups });
+  if (ai) {
+    await app.register(aiRoutes, { prefix: AI_BROWSER_PREFIX, service: ai });
+    await app.register(aiRoutes, { prefix: AI_DEVICE_PREFIX, service: ai, device: true });
+  }
   await app.register(invitationRoutes, { prefix: "/api/invitations" });
   await app.register(workspaceRoutes, { prefix: "/api/workspaces" });
+  await app.register(teamWorkspaceRoutes, { prefix: "/api/teams" });
+  await app.register(browserTeamGroupRoutes, { prefix: "/api/teams" });
   await app.register(galleryRoutes, { prefix: "/api" });
   await app.register(pageRoutes, { prefix: "/api/pages" });
   await app.register(filePageRoutes, { prefix: "/api" });
@@ -625,20 +694,23 @@ export async function buildApp(opts: {
     appSecret: opts.config.appSecret,
     log: app.log,
     maxUploadMb: opts.config.maxUploadMb,
+    usage: createPluginUsage(opts.db, (err) => app.log.warn({ err }, "Couldn't save usage counters")),
+    aiProvider: ai && opts.config.aiProvider?.assistant ? { host: new URL(opts.config.aiProvider.origin).host, service: ai } : undefined,
     appUrl: opts.config.appUrl,
     sendEvent: liveEvents.send,
     writeTimerLog: (userId, input) => writeBrowserTimerLog(app, userId, input),
     onAttachment: () => extractor.wake(),
     onSidebarChanged: sidebarStatus.savePlugins,
-    inject: async (userId, method, apiPath, body) => {
-      const res = await app.inject({
-        method,
-        url: `/api${apiPath}`,
-        headers: { [ACT_AS_HEADER]: userId, [INTERNAL_HEADER]: INTERNAL_SECRET, ...(body === undefined ? {} : { "content-type": "application/json" }) },
-        ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
-      });
-      return { status: res.statusCode, json: res.body ? JSON.parse(res.body) : null };
-    },
+    inject: (pluginId, userId, method, apiPath, body) =>
+      withPluginRequest(pluginId, async () => {
+        const res = await app.inject({
+          method,
+          url: `/api${apiPath}`,
+          headers: { [ACT_AS_HEADER]: userId, [INTERNAL_HEADER]: INTERNAL_SECRET, ...(body === undefined ? {} : { "content-type": "application/json" }) },
+          ...(body === undefined ? {} : { payload: JSON.stringify(body) }),
+        });
+        return { status: res.statusCode, json: res.body ? JSON.parse(res.body) : null };
+      }),
   });
   app.decorate("plugins", pluginManager);
   app.addHook("onClose", () => pluginManager.stop());

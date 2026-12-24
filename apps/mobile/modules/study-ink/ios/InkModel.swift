@@ -47,6 +47,7 @@ struct InkCommit: Codable {
   var kind: Kind
   var edits: [InkEdit]
   var scripted = false
+  var recoveryBeganAtMs: Double? = nil
 
   /// A canvas can still be harvesting its old projection during a refresh. Check that original before
   /// changing the view. Undo and redo already checked the view's items in InkHistory.step.

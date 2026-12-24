@@ -14,6 +14,7 @@ export interface IpcDeps {
   mainContents(): WebContents | null;
   platform: BridgeInfo["platform"];
   appVersion: string;
+  directDistribution: boolean;
   /** The sign-in through the system browser (`signin/ipc.ts`): start checks its argument, the focus and the pace. */
   signIn: { start(options: unknown): Promise<unknown>; cancel(): void };
 }
@@ -23,13 +24,14 @@ function text(value: unknown, max: number): string {
   return value;
 }
 
-export function registerIpc({ shell, mainContents, platform, appVersion, signIn }: IpcDeps): void {
+export function registerIpc({ shell, mainContents, platform, appVersion, directDistribution, signIn }: IpcDeps): void {
   const serverOrigin = () => shell.server?.url ?? null;
 
   // Asked synchronously by the preload of every page: the answer decides whether the page gets a bridge at all.
   ipcMain.on(IPC.bridgeInfo, (event) => {
     const kind = trustedSenderKind(event, mainContents(), serverOrigin());
-    event.returnValue = kind ? ({ kind, platform, appVersion } satisfies BridgeInfo) : null;
+    const externalAccountManagement = kind === "server" && directDistribution ? true : undefined;
+    event.returnValue = kind ? ({ kind, platform, appVersion, externalAccountManagement } satisfies BridgeInfo) : null;
   });
 
   const handle = (channel: string, allowed: readonly TrustedKind[], handler: (...args: unknown[]) => unknown) => {

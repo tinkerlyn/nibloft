@@ -85,9 +85,9 @@ export class AccountSender extends DocumentSender {
       snapshot:
         wire.snapshot &&
         (async (...request) => {
-          // The read before a send for moves passes a third argument, a state vector or `undefined`. The edits leave
-          // without it too, but for a page whose repair is not stored (`setMoveRepair`), so it says nothing about them.
-          const whole = request.length === 2;
+          // The edits leave without the read before a send for moves (`moves`) too, but for a page whose repair is not
+          // stored (`setMoveRepair`), so it says nothing about them.
+          const whole = !request[4];
           try {
             const reply = await wire.snapshot!(...request);
             if (whole) this.note(request[0], false);

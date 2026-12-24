@@ -119,13 +119,13 @@ const realTimers: Timers = { setTimeout: (run, ms) => setTimeout(run, ms), clear
 export type PolledPage = {
   readonly pageId: string;
   /** The restore generation and the sequence to probe with, or undefined while the page must not be probed. */
-  position(): { generation: string; sequence: string } | undefined;
+  position(): { generation: string; sequence: string; epoch?: number } | undefined;
   /** The server's sequence moved. Resolves once the page fetched and stored what changed, or gave up. */
   changed(sequence: string): Promise<void>;
   /** The page knows its sequence moved (its own send was acknowledged): it fetches its snapshot without a probe. */
   pending?(): boolean;
   /** The server no longer lets this account read the page in this generation. */
-  unavailable(): void;
+  unavailable(): void | Promise<void>;
 };
 
 export type PollerOptions = {
@@ -246,7 +246,7 @@ export class DocumentPoller {
     const started = this.now();
     this.due = started + PROBE_INTERVAL;
     if (!this.options.active()) return;
-    const byGeneration = new Map<string, Map<string, { page: PolledPage; sequence: string }>>();
+    const byGeneration = new Map<string, Map<string, { page: PolledPage; sequence: string; epoch?: number }>>();
     const direct: { page: PolledPage; sequence: string }[] = [];
     for (const page of this.pages) {
       const position = page.position();
@@ -256,7 +256,7 @@ export class DocumentPoller {
         continue;
       }
       const pages = byGeneration.get(position.generation) ?? new Map();
-      pages.set(page.pageId, { page, sequence: position.sequence });
+      pages.set(page.pageId, { page, sequence: position.sequence, epoch: position.epoch });
       byGeneration.set(position.generation, pages);
     }
     for (const { page, sequence } of direct) {
@@ -289,7 +289,12 @@ export class DocumentPoller {
           return;
         }
         if (result.unavailable.length) {
-          for (const id of result.unavailable) pages.get(id)?.page.unavailable();
+          for (const id of result.unavailable) {
+            const entry = pages.get(id);
+            if (!entry || !this.pages.has(entry.page)) continue;
+            const position = entry.page.position();
+            if (position?.generation === generation && position.epoch === entry.epoch) await entry.page.unavailable();
+          }
           await this.options.refresh?.().catch(() => undefined);
         }
         for (const { id, sequence } of result.changed) {

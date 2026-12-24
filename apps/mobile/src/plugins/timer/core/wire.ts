@@ -2,6 +2,7 @@ import { mobilePersonalCommandSchema, type MobilePersonalCommand } from "../../.
 import { durationLimits, modes, type TimerState } from "./clock";
 import type { LogCandidate } from "../tracking/model";
 import type { TimerPreferences } from "./clock";
+import type { DraftBinding } from "../../../teams/recovery/client";
 
 export const timerRoutes = {
   "timer.start": "start",
@@ -33,6 +34,10 @@ export type TimerEffect = {
     sessionStart?: number;
     trackerName?: string;
     endedElsewhere?: boolean;
+    workspaceGrant?: boolean;
+    originUnverified?: boolean;
+    recovery?: DraftBinding;
+    recovered?: true;
   };
 };
 export type PlannedTimerDraft = TimerDraft & { local?: TimerEffect };

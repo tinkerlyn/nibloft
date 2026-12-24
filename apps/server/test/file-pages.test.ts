@@ -12,6 +12,8 @@ import { attachments, auditEvents, automationRuns, filePageBodies, pageCreationK
 import { fileStore, uploadsDir } from "../src/files.js";
 import { purgeCreationKeys } from "../src/page-creation.js";
 import { insertFilePageRecord } from "../src/file-pages.js";
+import { patchPolicy } from "../src/policy.js";
+import { storageUsage } from "../src/storage-quota.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { snapshot, pull } from "./fixtures/mobile-changes.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
@@ -112,6 +114,15 @@ afterEach(async () => {
 
 describe("File page HTTP creation", () => {
   beforeEach(() => setup());
+
+  it.skipIf(!hasPdfInfo)("refuses a valid PDF when its bytes exceed the instance quota", async () => {
+    const scope = { kind: "instance" } as const;
+    patchPolicy(app.db, scope, 0, { limits: { storageBytes: pdf.length - 1 } });
+    problem(await upload("quota"), 413, "storage_limit");
+    noCreation();
+    expect(await clean()).toEqual([]);
+    expect(storageUsage(app.db, scope)).toEqual({ usedBytes: 0, reservedBytes: 0 });
+  });
 
   it.skipIf(!hasPdfInfo)("accepts an iPad device bearer and replays an ordinary File key", async () => {
     const client = new Client(app);

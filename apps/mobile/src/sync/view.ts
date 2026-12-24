@@ -1,4 +1,5 @@
 import { builtins } from "../gallery/builtins.generated";
+import { visibleDocumentEdits } from "../policy/document-access";
 import { gallerySnapshot, type GallerySnapshot } from "../gallery/creation";
 import type { PendingFile } from "../file/create";
 import { pendingFiles } from "../file/queue";
@@ -9,7 +10,7 @@ import { readCatalogState, readFrames } from "./catalog";
 import { readOutbox, targetId, type Entry } from "./outbox";
 import type { Replica } from "../storage";
 import { readTrashHolds, RECOVERED_TEXT } from "../document/edit/access";
-import { hiddenTypingPages } from "../document/edit/rows";
+import { accessUnknown, hiddenTypingPages } from "../document/edit/rows";
 import type { PageFrame, SpaceFrame } from "./types";
 
 export type PageNode = { page: PageFrame; children: PageNode[] };
@@ -233,7 +234,7 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
     if (recovery.length || !catalog || replica.restoredFromBackup) return { catalogReady: false, frames: [], commands: [] };
     const frames = yield* readFrames(tx);
     const commands = yield* readOutbox(tx);
-    const fileCreates = yield* pendingFiles(tx);
+    const fileCreates = yield* pendingFiles(tx, replica);
     // Keep recovery addresses separate from catalog pages. These IDs grant
     // access to local draft work only, never to the removed page's content.
     // Text recovered from editor rows when access to a page ended or a restore could not place them is listed too,
@@ -246,10 +247,12 @@ export async function readSidebarSnapshot(replica: Replica, frozen = false): Pro
          (d.blocked = 1 OR EXISTS (SELECT 1 FROM sync_detached_updates x WHERE x.page_id = d.page_id)
           OR ((d.generation <> ? OR d.page_id IN (SELECT value FROM json_each(?))) AND EXISTS (
             SELECT 1 FROM document_updates u WHERE u.page_id = d.page_id AND u.origin = 'local' AND u.acknowledged = 0
-          )))
-       UNION SELECT page_id FROM sync_detached_updates WHERE operation_id = ? ORDER BY 1`,
+         ))) AND ${visibleDocumentEdits("d.page_id")}
+       UNION SELECT page_id FROM sync_detached_updates WHERE operation_id = ? AND ${visibleDocumentEdits("sync_detached_updates.page_id")} ORDER BY 1`,
       [catalog.session, JSON.stringify(held), catalog.watermark.incarnation, JSON.stringify(held), RECOVERED_TEXT],
     )).map(({ page_id }) => page_id);
+    // A shared page's is kept but not listed while the catalog awaits a grant check (`accessUnknown`).
+    if (catalog.reset) for (const id of recoverable.splice(0)) if (!(yield* accessUnknown(tx, id))) recoverable.push(id);
     const documentRecovery = [...new Set([...recoverable, ...(yield* hiddenTypingPages(tx))])].sort();
     if (!catalog.reset) {
       const trashScope = frames.some((frame) => frame.type === "sidebar" && frame.trash)

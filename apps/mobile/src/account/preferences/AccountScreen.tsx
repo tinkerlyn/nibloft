@@ -78,7 +78,7 @@ function AccountLayout({
     .filter((id) => sections.some((section) => section.id === id))
     .map((id) => (
       <View key={id} style={id === showing ? styles.detail : styles.hidden}>
-        <Detail id={id} title={compact ? undefined : titles(id)} />
+        <Detail id={id} title={compact ? undefined : titles(id)} visible={id === showing} />
       </View>
     ));
   const list = (
@@ -172,7 +172,7 @@ function ListPane({ list, deviceSignedOut, compact }: { list: ReactNode; deviceS
 const syncedSections: ReadonlySet<AccountSectionId> = new Set(["language", "appearance", "reading", "emails"]);
 
 /** A section's pane in the detail column, under the section's title in a wide window. */
-function Detail({ id, title }: { id: AccountSectionId; title?: string }) {
+function Detail({ id, title, visible }: { id: AccountSectionId; title?: string; visible: boolean }) {
   const { scheme } = useAccountPresentation();
   const { Pane, scrolls } = panes[id];
   const signedIn = useOptionalSettings() !== undefined;
@@ -180,7 +180,7 @@ function Detail({ id, title }: { id: AccountSectionId; title?: string }) {
     <>
       {title !== undefined && <SettingsText kind="title">{title}</SettingsText>}
       {signedIn && syncedSections.has(id) && <SettingsStatus />}
-      <Pane />
+      <Pane visible={visible} />
       {signedIn && syncedSections.has(id) && <SettingsPending />}
     </>
   );
@@ -192,7 +192,7 @@ function Detail({ id, title }: { id: AccountSectionId; title?: string }) {
             <SettingsText kind="title">{title}</SettingsText>
           </View>
         )}
-        <Pane />
+        <Pane visible={visible} />
       </View>
     );
   }

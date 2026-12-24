@@ -8,18 +8,21 @@ import { parse as parseHtmlDom } from "node-html-parser";
 import { FILE_IMPORT_DETAILS_MAX, t, type CellValue, type FileImportJob, type NotionImportDetail } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
-import { fileStore } from "./files.js";
-import { appendContent, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
+import { fileStore, holdFiles, type FileStore } from "./files.js";
+import { readContent, writeInitialContent, type Collab, type ProseMirrorNode } from "./collab.js";
 import { assignUniqueIds } from "./databases.js";
 import { assertMayHaveChildren } from "./page-types.js";
 import { importFileInterchange } from "./import-file-pages.js";
-import { isSurfaceArchiveName, unsupportedSurfaceImport } from "./surface-export.js";
+import { isSurfaceArchiveName } from "./surface-export.js";
+import { importSurfaceWorkspace } from "./import-surface-workspace.js";
+import { assertSurfaceArchiveSize, importSingleSurface, readSurfaceArchive, surfaceImportTarget, unsupportedSurfaceLayout } from "./surface-import.js";
 import { HttpError, notFound } from "./http.js";
 import { requirePageRole } from "./permissions.js";
 import { nextPosition } from "./pages.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport } from "./import.js";
 import { checkContent, parseMarkdown, splitFrontMatter, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
 import { parseHtml } from "./html-in.js";
+import { beginStorageWrites, consumeStorage } from "./storage-quota.js";
 
 /** The job, with what only the server keeps: who started it and the pages it made at the top (for undoing it). */
 export type FileImportServerJob = FileImportJob & { userId: string; parentId: string | null; created: string[] };
@@ -46,6 +49,8 @@ export interface FileImportOptions {
   db: Db;
   collab: Collab;
   dataDir: string;
+  /** Private store supplied by a caller that owns its storage, such as a scoped restore drill. */
+  store?: FileStore;
   /** The files sent: each a page, a database (CSV), a file, or an archive (zip) of them. */
   uploads: { name: string; disk: string; size: number }[];
   /** Folder where archives are unpacked; removed by the caller. */
@@ -57,7 +62,9 @@ export interface FileImportOptions {
   job: FileImportServerJob;
   log?: (message: string, data?: Record<string, unknown>) => void;
   authorize?: (tx: DbLike) => void;
-  writeDocument?: (id: string, doc: ProseMirrorNode, append: boolean) => void;
+  authorizePortable?: (tx: DbLike) => void;
+  /** Persist inside the publication transaction and optionally return a callback for the live room after commit. */
+  writeDocument?: (id: string, doc: ProseMirrorNode, append: boolean, tx: DbLike) => (() => void) | void;
 }
 
 const PAGE_EXT = new Set([".md", ".markdown", ".txt", ".html", ".htm", ".docx"]);
@@ -187,7 +194,7 @@ async function unzip(
       }
       const full = prefix ? `${prefix}/${name}` : name;
       if (isSurfaceArchiveName(full)) {
-        reject(unsupportedSurfaceImport());
+        reject(unsupportedSurfaceLayout());
         return;
       }
       if (SKIPPED.test(full)) {
@@ -496,8 +503,28 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
 
   // --- 1. The files, archives unpacked ----------------------------------------------------------
   step("read", o.uploads.length);
-  if (o.uploads.some(({ name }) => isSurfaceArchiveName(name))) throw unsupportedSurfaceImport();
-  if (await importFileInterchange(o, note)) return;
+  if (o.uploads.some(({ name }) => isSurfaceArchiveName(name))) {
+    if (o.uploads.length !== 1) throw unsupportedSurfaceLayout();
+    const target = { userId: o.userId, workspaceId: o.workspaceId, parentId: o.parentId };
+    surfaceImportTarget(db, target);
+    const upload = o.uploads[0]!;
+    assertSurfaceArchiveSize(upload.size);
+    const archive = readSurfaceArchive(fs.readFileSync(upload.disk));
+    const page = db.transaction(
+      (tx) => {
+        (o.authorizePortable ?? o.authorize)?.(tx);
+        return importSingleSurface(tx, target, archive);
+      },
+      { behavior: "immediate" },
+    );
+    job.created.push(page.id);
+    report[page.kind === "row" ? "rows" : "pages"]++;
+    Object.assign(job, { phase: "pages", total: 1, done: 1 });
+    return;
+  }
+  const interchange = await importFileInterchange(o, note);
+  if (interchange === true) return;
+  if (interchange) return importSurfaceWorkspace(o, interchange, markdownDoc, note);
   if (o.parentId && requirePageRole(db, o.userId, o.parentId, "editor").page.kind !== "page") throw notFound();
   const { roots, word } = await readUploads(o, note);
   const top: ImportNode[] = [];
@@ -542,7 +569,6 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
 
   // --- 2. Pages, databases and rows, so links can point to them -------------------------------------------
   const count = (nodes: ImportNode[]): number => nodes.reduce((s, n) => s + 1 + count(n.children), 0);
-  if (o.parentId) assertMayHaveChildren(requirePageRole(db, o.userId, o.parentId, "editor").page);
   step("pages", count(top));
 
   const titleOf = (n: ImportNode): { title: string; icon: string | null } => {
@@ -570,10 +596,10 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     return { title: n.name, icon: null };
   };
 
-  const insertPage = (n: ImportNode, parentId: string | null, kind: "page" | "row", position: number, props?: Record<string, CellValue>) => {
+  const insertPage = (tx: DbLike, n: ImportNode, parentId: string | null, kind: "page" | "row", position: number, props?: Record<string, CellValue>) => {
     const { title, icon } = titleOf(n);
     const id = randomUUID();
-    db.insert(pages)
+    tx.insert(pages)
       .values({
         id,
         workspaceId: o.workspaceId,
@@ -592,20 +618,20 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     return id;
   };
 
-  const createDatabase = (n: ImportNode, parentId: string | null) => {
+  const createDatabase = (tx: DbLike, n: ImportNode, parentId: string | null) => {
     const id = randomUUID();
-    db.insert(pages)
+    tx.insert(pages)
       .values({
         id,
         kind: "database",
         workspaceId: o.workspaceId,
         parentId,
         title: n.name.slice(0, 500),
-        position: nextPosition(db, o.workspaceId, parentId),
+        position: nextPosition(tx, o.workspaceId, parentId),
         createdBy: o.userId,
       })
       .run();
-    db.insert(databaseViews)
+    tx.insert(databaseViews)
       .values({ id: randomUUID(), databaseId: id, name: t("view.defaultTable"), type: "table", position: 0 })
       .run();
     n.pageId = id;
@@ -621,14 +647,14 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
       config: {},
       position: 0,
     };
-    db.insert(databaseProperties).values({ id: titleProp.id, databaseId: id, name: titleProp.name, type: "title", config: {}, position: 0 }).run();
+    tx.insert(databaseProperties).values({ id: titleProp.id, databaseId: id, name: titleProp.name, type: "title", config: {}, position: 0 }).run();
     if (csv.length - 1 > IMPORT_MAX_ROWS) note("tooManyRows", { where: n.csv!.path, info: String(csv.length - 1) });
-    const plan = planImport(db, [titleProp], csv.length ? csv : [[titleProp.name]], { createColumns: true, canLink: () => false });
+    const plan = planImport(tx, [titleProp], csv.length ? csv : [[titleProp.name]], { createColumns: true, canLink: () => false });
     const newIds = new Map<string, string>();
     plan.newColumns.forEach((c, i) => {
       const colId = randomUUID();
       newIds.set(`new:${c.index}`, colId);
-      db.insert(databaseProperties)
+      tx.insert(databaseProperties)
         .values({ id: colId, databaseId: id, name: c.name, type: c.type, config: c.config, position: i + 1 })
         .run();
     });
@@ -644,10 +670,10 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
         rowPages.delete(row.title.trim().toLowerCase());
         extra.splice(extra.indexOf(page), 1);
         page.rowValues = { title: row.title, values };
-        insertPage(page, id, "row", position, values);
+        insertPage(tx, page, id, "row", position, values);
       } else {
         const rowNode: ImportNode = { name: row.title, kind: "page", children: [], assets: [], isRow: true, rowValues: { title: row.title, values } };
-        insertPage(rowNode, id, "row", position, values);
+        insertPage(tx, rowNode, id, "row", position, values);
       }
       report.rows++;
       job.done++;
@@ -657,46 +683,45 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
     for (const c of extra) {
       if (c.kind === "database") {
         // A database can't hold another one: it goes beside it.
-        createDatabase(c, parentId);
+        createDatabase(tx, c, parentId);
         continue;
       }
-      insertPage(c, id, "row", position++, {});
+      insertPage(tx, c, id, "row", position++, {});
       report.rows++;
       job.done++;
-      createChildren(c);
+      createChildren(tx, c);
     }
-    for (const c of n.children) if (c.pageId && c.isRow && c.kind !== "database" && !extra.includes(c)) createChildren(c);
-    assignUniqueIds(db, id);
+    for (const c of n.children) if (c.pageId && c.isRow && c.kind !== "database" && !extra.includes(c)) createChildren(tx, c);
+    assignUniqueIds(tx, id);
   };
 
-  const createChildren = (n: ImportNode) => {
-    for (const c of n.children) create(c, n.pageId!);
+  const createChildren = (tx: DbLike, n: ImportNode) => {
+    for (const c of n.children) create(tx, c, n.pageId!);
   };
 
-  const create = (n: ImportNode, parentId: string | null) => {
+  const create = (tx: DbLike, n: ImportNode, parentId: string | null) => {
     if (n.kind === "database") {
-      createDatabase(n, parentId);
+      createDatabase(tx, n, parentId);
       job.done++;
       return;
     }
-    insertPage(n, parentId, "page", nextPosition(db, o.workspaceId, parentId));
+    insertPage(tx, n, parentId, "page", nextPosition(tx, o.workspaceId, parentId));
     report.pages++;
     job.done++;
-    createChildren(n);
+    createChildren(tx, n);
   };
-  const publishPages = () => {
-    for (const n of top) create(n, o.parentId);
-  };
-  if (o.authorize) {
-    db.transaction(
-      (tx) => {
-        o.authorize?.(tx);
-        // The shared importer uses the same synchronous SQLite connection throughout this phase.
-        publishPages();
-      },
-      { behavior: "immediate" },
-    );
-  } else publishPages();
+  db.transaction(
+    (tx) => {
+      o.authorize?.(tx);
+      if (o.parentId) {
+        const { page } = requirePageRole(tx, o.userId, o.parentId, "editor");
+        if (page.workspaceId !== o.workspaceId || page.kind !== "page") throw notFound();
+        assertMayHaveChildren(page);
+      }
+      for (const n of top) create(tx, n, o.parentId);
+    },
+    { behavior: "immediate" },
+  );
 
   // --- 3. Contents, with the links between files resolved -------------------------------------------------
   const withContent: ImportNode[] = [];
@@ -709,45 +734,86 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
 
   // Each file is copied once per page that shows it (a file belongs to one page, for its permissions).
   const copies = new Map<string, ImportedFile>();
-  // The conversions are synchronous: a file's row is added at once, the file itself is stored by `storeFiles` right
-  // after (its row keeps it from the orphan cleaner meanwhile).
-  const store = fileStore(o.dataDir);
-  let toStore: { id: string; data: Buffer | null; disk?: string; mimeType: string }[] = [];
-  const storeFiles = async () => {
+  // Conversion assigns URLs synchronously. Each batch reserves and stores its files before publishing their rows.
+  const store = o.store ?? fileStore(o.dataDir);
+  let toStore: { row: typeof attachments.$inferInsert; data: Buffer | null; disk?: string }[] = [];
+  const rootsCreated = new Set(job.created);
+  const checkPage = (tx: DbLike, pageId: string) => {
+    o.authorize?.(tx);
+    const { chain } = requirePageRole(tx, o.userId, pageId, "editor");
+    // An editable page can still have moved outside the destination accepted for this import.
+    for (const entry of chain) {
+      if (entry.workspaceId !== o.workspaceId) break;
+      if (entry.parentId === o.parentId && rootsCreated.has(entry.id)) return;
+    }
+    throw notFound();
+  };
+  const publishDocument = async (pageId: string, doc: ProseMirrorNode, append: boolean) => {
     const batch = toStore;
     toStore = [];
-    for (const [i, f] of batch.entries()) {
-      try {
-        if (f.disk) {
-          const tmp = store.tempPath();
-          await fs.promises.copyFile(f.disk, tmp);
-          await store.putFile(f.id, tmp, f.mimeType);
-        } else await store.putBuffer(f.id, f.data!, f.mimeType);
-      } catch (e) {
-        for (const g of batch.slice(i)) db.delete(attachments).where(eq(attachments.id, g.id)).run();
-        throw e;
-      }
+    copies.clear();
+    const publish = () =>
+      db.transaction(
+        (tx) => {
+          checkPage(tx, pageId);
+          for (const { row } of batch) {
+            consumeStorage(tx, { id: row.id, workspaceId: o.workspaceId, bytes: row.size });
+            tx.insert(attachments).values(row).run();
+          }
+          if (o.writeDocument) return o.writeDocument(pageId, doc, append, tx);
+          const current = append ? readContent(null, tx, pageId) : null;
+          const content = current ? { ...current, content: [...(current.content ?? []), ...(doc.content ?? [])] } : doc;
+          const json = writeInitialContent(tx, pageId, content);
+          return () => o.collab.storeHooks.onStored?.(pageId, json);
+        },
+        { behavior: "immediate" },
+      );
+    if (!batch.length) {
+      publish()?.();
+      return;
     }
+    const updateRoom = await holdFiles(
+      batch.map(({ row }) => row.id),
+      async () => {
+        checkPage(db, pageId);
+        const reservation = beginStorageWrites(
+          db,
+          { workspaceId: o.workspaceId, accountId: o.userId },
+          batch.map(({ row }) => ({ id: row.id, bytes: row.size })),
+        );
+        const attempted: string[] = [];
+        try {
+          for (const { row, disk, data } of batch) {
+            attempted.push(row.id);
+            if (disk) {
+              const tmp = store.tempPath();
+              try {
+                await fs.promises.copyFile(disk, tmp);
+                if ((await store.putFile(row.id, tmp, row.mimeType)) !== row.size) throw new Error("Imported attachment size changed");
+              } finally {
+                await fs.promises.rm(tmp, { force: true });
+              }
+            } else await store.putBuffer(row.id, data!, row.mimeType);
+          }
+          return publish();
+        } catch (error) {
+          await Promise.allSettled(attempted.map((id) => store.remove(id)));
+          throw error;
+        } finally {
+          reservation.close();
+        }
+      },
+    );
+    report.files += batch.length;
+    updateRoom?.();
   };
   const saveFile = (pageId: string, name: string, mimeType: string, data: Buffer | null, disk?: string, cacheKey?: string): ImportedFile | null => {
     const ck = cacheKey ? `${pageId}\n${cacheKey}` : null;
     if (ck && copies.has(ck)) return copies.get(ck)!;
     const id = randomUUID();
-    toStore.push({ id, data, disk, mimeType });
     const size = disk ? fs.statSync(disk).size : data!.length;
     const filename = name.replace(/[\\/\r\n]/g, "_").slice(0, 255) || "file";
-    const insert = (tx: DbLike) => tx.insert(attachments).values({ id, pageId, filename, mimeType, size, createdBy: o.userId }).run();
-    if (o.authorize) {
-      db.transaction(
-        (tx) => {
-          o.authorize?.(tx);
-          requirePageRole(tx, o.userId, pageId, "editor");
-          insert(tx);
-        },
-        { behavior: "immediate" },
-      );
-    } else insert(db);
-    report.files++;
+    toStore.push({ row: { id, pageId, filename, mimeType, size, createdBy: o.userId }, data, disk });
     const file = { url: `/api/attachments/${id}`, name: filename, size, mimeType };
     if (ck) copies.set(ck, file);
     return file;
@@ -842,14 +908,15 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
           doc = parseHtml(result.value, { ...htmlOptions, title: n.title ?? n.name }).doc;
         }
       }
-      await storeFiles();
       if (n.file) {
         const content = safeDoc(doc, o.userId, () => note("truncated", { where: n.file?.path ?? n.dir ?? n.name }));
-        if (o.writeDocument) o.writeDocument(n.pageId!, content, false);
-        else await writeContent(o.collab, db, n.pageId!, content);
+        await publishDocument(n.pageId!, content, false);
       }
     } catch (e) {
-      o.authorize?.(db);
+      toStore = [];
+      copies.clear();
+      if (e instanceof HttpError && e.code === "storage_limit") throw e;
+      checkPage(db, n.pageId!);
       log("File import: a file couldn't be read", { file: n.file?.path, error: e instanceof Error ? e.message : String(e) });
       note("unreadable", { where: n.file?.path ?? n.name, info: e instanceof Error ? e.message.slice(0, 200) : undefined });
     }
@@ -875,17 +942,15 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
             : { type: "fileAttachment", attrs: { url: file.url, name: file.name, size: file.size, mimeType: file.mimeType } },
       );
     }
-    await storeFiles();
     if (blocks.length) {
-      if (o.writeDocument) o.writeDocument(n.pageId!, { type: "doc", content: blocks }, true);
-      else await appendContent(o.collab, db, n.pageId!, blocks);
+      await publishDocument(n.pageId!, { type: "doc", content: blocks }, true);
     }
   }
   for (const f of allFiles) if (!used.has(f.path) && !byPath.get(key(f.path))?.node) note("fileUnused", { where: f.path });
 }
 
 /** A Markdown file as the editor's JSON: its front matter's tags as a line on top, its first heading left out when it is the title. */
-function markdownDoc(n: ImportNode, src: string, links: MarkdownLinks): ProseMirrorNode {
+function markdownDoc(n: Pick<ImportNode, "title" | "name">, src: string, links: MarkdownLinks): ProseMirrorNode {
   const { data, body } = splitFrontMatter(src);
   const lines = body.split("\n");
   const firstAt = lines.findIndex((l) => l.trim());
@@ -932,8 +997,8 @@ function safeDoc(doc: ProseMirrorNode, userId: string, truncated: () => void): P
 }
 
 /** Moves what an import made to the trash. Pages moved elsewhere or already deleted since are left as they are. */
-export function undoFileImport(db: DbLike, job: FileImportServerJob, userId: string, requireLiveTarget = false): number {
-  let count = 0;
+export function undoFileImport(db: DbLike, job: FileImportServerJob, userId: string, requireEdit = false): string[] {
+  const trashed: string[] = [];
   const now = new Date();
   for (const id of job.created) {
     const page = db
@@ -941,13 +1006,10 @@ export function undoFileImport(db: DbLike, job: FileImportServerJob, userId: str
       .from(pages)
       .where(eq(pages.id, id))
       .get();
-    if (!page || page.deletedAt) continue;
-    if (requireLiveTarget) {
-      if (page.workspaceId !== job.workspaceId || page.parentId !== job.parentId) continue;
-      requirePageRole(db, userId, id, "editor");
-    }
+    if (!page || page.deletedAt || page.workspaceId !== job.workspaceId || page.parentId !== job.parentId) continue;
+    if (requireEdit) requirePageRole(db, userId, id, "editor");
     db.update(pages).set({ deletedAt: now, deletedBy: userId }).where(eq(pages.id, id)).run();
-    count++;
+    trashed.push(id);
   }
-  return count;
+  return trashed;
 }

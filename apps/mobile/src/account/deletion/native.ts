@@ -5,6 +5,7 @@ import { t } from "../../reuse/i18n";
 import { finishDeletedAccount } from "../../sync/native";
 import { clearAccountSelection } from "../preferences/runtime";
 import { AccountDeletion } from "./flow";
+import { removalMessage, type RemovalOutcome } from "./outcome";
 
 export const accountDeletion = new AccountDeletion(connection, async (identity, reason) => {
   await clearAccountSelection(identity);
@@ -53,9 +54,9 @@ export function hasRemainingAccount() {
   return connection.getSnapshot().accounts.some(({ state }) => state !== "signed_out" && state !== "needs_sign_in" && state !== "server_identity_changed");
 }
 
-export function presentRecoveredDeletion() {
+export function presentRecoveredDeletion(outcome: RemovalOutcome) {
   if (!hasRemainingAccount()) for (const listener of signInListeners) listener();
-  Alert.alert(t("mobileDeletion.deleted"));
+  Alert.alert(removalMessage(outcome));
 }
 
 export function startDeletionRecovery() {
@@ -70,7 +71,7 @@ export function startDeletionRecovery() {
         .resume(identity)
         .then((result) => {
           if (stopped) return;
-          if (result === "deleted") presentRecoveredDeletion();
+          if (result === "deleted" || result === "removed") presentRecoveredDeletion(result);
           if (result === "unconfirmed") Alert.alert(t("mobileDeletion.unconfirmed"));
           if (result === "kept") Alert.alert(t("mobileDeletion.kept"));
         })

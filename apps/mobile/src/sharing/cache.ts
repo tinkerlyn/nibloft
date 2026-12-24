@@ -5,12 +5,12 @@ import { canReadShares, type ShareList } from "./model";
 import type { ShareAttempt } from "./operation";
 
 export type ShareSnapshot = { list: ShareList; readAt: number };
-export type ShareContext = { role: PageRole; session: string; generation: string; frame: string; reset: string | null };
+export type ShareContext = { role: PageRole; session: string; generation: string; frame: string; reset: string | null; catalogSeq?: number };
 
 function* readContext(tx: ReadTransaction, pageId: string): Task<ShareContext | undefined> {
   const [context] = yield* tx.all<ShareContext>(
     `SELECT json_extract(frame, '$.role') AS role, session, reset,
-            json_extract(watermark, '$.incarnation') AS generation, frame
+            json_extract(watermark, '$.incarnation') AS generation, json_extract(watermark, '$.seq') AS catalogSeq, frame
        FROM sync_catalog JOIN sync_frames ON key = ?
       WHERE NOT EXISTS (SELECT 1 FROM sync_recovery)`,
     ["page:" + pageId],
@@ -64,19 +64,20 @@ export class SharingCache {
     if (this.available()) return snapshot;
   }
 
-  async save(pageId: string, context: ShareContext, snapshot: ShareSnapshot) {
+  async save(pageId: string, context: ShareContext, snapshot: ShareSnapshot, signal?: AbortSignal) {
+    const { team: _team, ...grants } = snapshot.list;
     const available = this.available;
     if (!available()) return false;
     const saved = await this.replica.write(function* (tx) {
       const current = yield* readContext(tx, pageId);
       // The requested page must still have the same catalog frame and access scope.
-      if (!available() || !current || needsCatalogRefresh(current.reset) || !sameSharingScope(current, context)) return false;
+      if (signal?.aborted || !available() || !current || needsCatalogRefresh(current.reset) || !sameSharingScope(current, context)) return false;
       yield* tx.run(
         { table: "sharing_snapshots", key: pageId },
         `INSERT INTO sharing_snapshots VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(page_id) DO UPDATE SET role = excluded.role, session = excluded.session,
          generation = excluded.generation, read_at = excluded.read_at, share_list = excluded.share_list`,
-        [pageId, context.role, context.session, context.generation, snapshot.readAt, JSON.stringify(snapshot.list)],
+        [pageId, context.role, context.session, context.generation, snapshot.readAt, JSON.stringify(grants)],
       );
       return true;
     });

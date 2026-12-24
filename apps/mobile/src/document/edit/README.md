@@ -1024,6 +1024,40 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   acknowledged rows), so a held row typed into text that only that copy held, and that the server lost before the
   page came back, cannot be sent: it becomes recovery text at the third refusal in a row, with the editor open or
   closed (Missing dependencies, above).
+- **Access lost, edits locked** (`policy/document-access.ts`, table `document_edit_holds`). Unsent work of a page whose
+  access can no longer be confirmed is locked before anything else looks at it: in the catalog write that drops the
+  page's grant or its workspace, when the server refuses the page, at the policy deadline and at sign-out. This comes
+  before the trash rules and the end of access below, which then leave the page alone. A locked page keeps its unsent
+  rows, their typed text and its draft as they are stored; only the cached copy goes (body, remote and acknowledged
+  rows, head, snapshot, search entries). `readPlan`, `readPendingRows` and `readRecoveredText` give nothing for it, and
+  `queue`, Discard, a strict round and Copy refuse or give nothing, so it is not shown, copied, exported, discarded or
+  sent. Nor do the recovery list and the reader offer its typing as that of a page out of view (below): `hiddenTyping`
+  and the draft reads beside it give nothing. A read or a send that was under way when the lock came drops its result.
+  While the catalog awaits a grant check (`sync_catalog.reset`), which locks nothing by itself, the unsent work of a
+  page not known to be the account's own counts as locked too (`accessUnknown`), in every form: a draft, its plain-text
+  buffer, recovery text and editor rows. The recovery list leaves the page out, the reads, Copy, Retry and Discard give
+  or do nothing, and the read view shows the downloaded body without the unsent rows (`withheld`). Nothing is changed or
+  deleted, and an open page shows it all again once a catalog has been written; one that drops the page's grant locks
+  it. What `LocalDocument` typed before the check began is still stored (`overtakenDraft`), so that it is not lost with
+  the open page, and is as locked as the rest. The reset is stored, so a relaunch or a failed request does not end it,
+  and being offline does not begin it. Recovery text of a page this iPad deleted for good, itself or with its space, is
+  offered during a check as before it: that the page is gone is known (`deletedHere`).
+  A change that `LocalDocument` typed just before a lock, and whose save comes after it, is not lost with the open page
+  either. That is a shared page, or one of the account's own whose policy deadline passed, which is all that locks it.
+  `save` refuses it, as it refuses everything under a lock, and `keepOvertaken` stores it, on the proof that `typing`
+  gave as it was typed: that this store had the page open to edit then, in this draft, session, restore generation and
+  space. It joins the locked rows, and counts as the person's own only if the live policy confirmed the space as theirs
+  as it was typed. When the page had nothing unsent, nothing was locked and the draft retired with the access: the
+  change is then stored with a lock of its own (`holdOvertakenDocument`), and once that is released the draft waits for
+  the page's body. An event that arrives after the app was told of a commit that can have ended access gets no proof,
+  and is stored nowhere while the page is locked.
+  `SyncEngine.recheckHeldDocuments` alone releases a lock, on the server's exact proof for the page. The rules, and
+  which work counts as the person's own, are in [Client policy](../../../../../docs/CLIENT-POLICY.md).
+  An edit is the person's own only by the record it left when it was typed (`document_personal_origins`,
+  `recordPersonalDocumentOrigin`): in a workspace the live policy confirmed as the account's own, for a database row the
+  one its database is in. When a catalog drops a page, only the person's own work reaches "Access ends" below.
+  `addRecoveredText` takes `exact` (keep a leading line break) and `personal` (every edit of it was the person's own)
+  separately: neither says anything about the other, and text of unknown origin stays unknown when more is added to it.
 - **Access ends** (`endDocumentAccess`, `endDocumentBody`, `endAccountDocumentAccess` in `access.ts`) runs in the same
   write as the purge when the catalog removes a page for any reason but the trash, when its trashed page leaves the
   trash, when a page stops being a Document (in the catalog, or on `409 unsupported_page_type`, which then refreshes
@@ -1198,7 +1232,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   | A catalog lists its database, and its trash shows nothing | Nothing changes | Nothing changes | Held, its database listed |
   | A catalog drops its database, and its trash shows the database | Held | Held, its database not listed | Nothing changes |
   | A catalog drops its database, and its trash shows nothing, complete and with full access | Held | Held, its database not listed | Nothing changes |
-  | This iPad leaves its space, and the next catalog lists neither the space nor anything in it | Held | Held, its database not listed | Nothing changes |
+  | This iPad leaves its space, and the next catalog lists neither the space nor anything in it | Locked | Locked | Locked |
   | A catalog of another restore generation, which lists its database | Unreadable until the next batch\* | Nothing changes | Held, its database listed |
   | A catalog of a new session (signed in again), which lists its database | Unreadable until the next batch\* | Nothing changes | Held, its database listed |
   | This iPad deletes the row for good | Access ends | Access ends | Access ends |
@@ -1218,10 +1252,12 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   released; dropped again, its database decides (the second table below): readable through its projection, nothing
   happens to it; otherwise it is held.
 
-  "Released": the hold goes in that write, and the unsent rows are sent under their IDs once. "Access ends": unsent
-  editor rows and the draft's typing become recovery text, offered once in the recovery list, the reader and the
-  account recovery export; the draft retires, and the row's source is forgotten. "Discarded": as the person asked,
-  nothing of the typing is kept or offered. "The hold goes": nothing is left to keep or send.
+  "Locked": the account lost the workspace, so the row is locked as any page is (Access lost, above) until the server
+  proves access to it again. "Released": the hold goes in that write, and the unsent rows are sent under their IDs
+  once. "Access ends": unsent editor rows and the draft's typing become recovery text, offered once in the recovery
+  list, the reader and the account recovery export; the draft retires, and the row's source is forgotten.
+  "Discarded": as the person asked, nothing of the typing is kept or offered. "The hold goes": nothing is left to keep
+  or send.
 
   Every state and event of a row body with unsent work while the catalog lists the row itself, as the second table of
   `row-hold-table.test.ts` runs it. "Readable": the catalog lists the row under its database, whose projection lists
@@ -1239,7 +1275,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   | The catalog drops it and its database, its trash showing the database or nothing | Held, its database not listed | Held, its database not listed | Held, its database not listed | Held under its own id |
   | The catalog drops it and another row of its database that it listed, without unsent work | Held, its database listed§ | Held, its database listed | Held, its database not listed | Held under its own id |
   | A catalog of another restore generation, or of a new session, which no longer lists it | Held, its database listed‖ | Held, its database listed | Held, its database not listed | Held under its own id |
-  | This iPad leaves its space, and the next catalog lists neither the space nor anything in it | Held, its database not listed | Held, its database not listed | Held, its database not listed | Held under its own id |
+  | This iPad leaves its space, and the next catalog lists neither the space nor anything in it | Locked | Locked | Locked | Locked |
   | A catalog lists it as another page type | Access ends¶ | Access ends¶ | Access ends¶ | Access ends¶ |
   | This iPad deletes the row for good | Access ends | Access ends | Access ends | Access ends |
   | This iPad deletes its database for good | Access ends | Access ends | Still listed◊ | Still listed◊ |
@@ -1322,17 +1358,21 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   drafts, whoever is asking. A page is out of view (`outOfView` in `rows.ts`) when the reader can show nothing of it:
   the catalog does not list it, and no current source projection of its database lists it as a Document. That is a page
   in the trash, a held row, and a row that is not held but cannot be read for now: the account's access is being checked
-  again, the iPad signed in again or another restore generation came, and the row's database has not been fetched since;
+  again (then only a page of the account's own is offered: Access lost, above), the iPad signed in again or another restore generation came, and the row's database has not been fetched since;
   or its database now lists it as another page type. What its unsent rows hold cannot be shown in place, so the reader
   offers it with `documentReader.draft.forbidden`, Retry, Copy and Discard, by the two rules below. The sidebar's
   recovery list has editor typing all that time, and a draft as before: while the trash holds it, once it was refused,
   or after a restore, and not while its row merely cannot be read for now.
 
-  A page the catalog lists, or a row its projection lists, is in view whatever else is true of it, and the principle
-  does not cover it. When its body cannot be read at the moment (the server was restored, commands were reset, access to
-  a locked page is refused), a refused draft of it still shows the copied part of another person's line. It also shows
-  in pieces, one for each save, and can lack a letter typed over the same letter, and the message does not say so. All
-  three are as on `main` ([Not yet supported](#not-yet-supported)).
+  **In view, but not to edit now.** A page the catalog lists, or a row its projection lists, is in view whatever else is
+  true of it. While the account cannot edit it (it is locked, the server was restored, access is being checked again on a
+  page of the account's own), its draft, refused or not, is offered by the same two rules, in a shared space and in the
+  account's own: never the rows' bytes, and a plain-text buffer only as the typing recorded in it. The first rule is
+  narrower there: the unsent rows must be readable on their own, without the draft's acknowledged rows, whose text the
+  page itself shows. The same goes for a refused draft on a page that got formatted text, also when the refusal (a lock,
+  say) comes before the catalog that explains it. Only reading changes: the rows, the buffer and every lock stay as they
+  are, and a page that can be edited again shows its draft whole and sends it once. The buffer still shows whole on a
+  page of the account's own while access is checked again, as that check cannot end access to it.
 
   **A draft out of view** shows as the person left it only when its unsent rows are known to hold nobody else's text;
   otherwise it shows what was typed into it, as an end of access would keep it (`endedAccessText`). Its rows' bytes can
@@ -1484,10 +1524,10 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
 
   Tests: `hidden-draft.test.ts` (drafts, with random histories in which two people type different letters),
   `row-hold-typing.test.ts` (held rows), `hidden-typing.test.ts` (the trash, and rows that are not held),
-  `lost-text-discard.test.ts` (text the server lost, found by the editor's own session and discarded),
-  `discard-final.test.ts` (both Discards, with the editor's own session before and after), `discard-final-own.test.ts`
-  (the person's own edits that the stored copy holds too), `discard-late-body.test.ts` (a download under way) and
-  `stored-copy-costs.test.ts` (what a final Discard costs).
+  `locked-typing.test.ts` (the same in a shared space, once access to it ends), `lost-text-discard.test.ts` (text the
+  server lost, found by the editor's own session and discarded), `discard-final.test.ts` (both Discards, with the
+  editor's own session before and after), `discard-final-own.test.ts` (the person's own edits that the stored copy holds
+  too), `discard-late-body.test.ts` (a download under way) and `stored-copy-costs.test.ts` (what a final Discard costs).
 
   Recovery text of a row shows like any page's: in the sidebar's recovery list, and in the reader with Copy and Discard,
   as `documentReader.draft.gone` while the row is out of view and with the reason for a page that is still there when it
@@ -2444,7 +2484,8 @@ describer's labels and the cards' readings; the slot closes it when the account 
   page loading until it is downloaded again. A page created on this iPad whose draft has not retired (a recovered draft
   whose access ended on an earlier build) is offered no Discard here: its rows follow the drafts' rules, and the
   recovered text above the editor has the drafts' Discard. `discardEdits` throws for such a page rather than report a
-  discard it did not make.
+  discard it did not make, and for a locked page (`forbidden`) before it changes anything, its block included. Copy
+  reads the typed text again when it is pressed, so text on screen from before a lock is never copied.
 - **Recovered typing.** Text that typing could not place (missing dependencies, or access that ended) is offered above
   the editor with Copy and Discard (confirmed), and `mobileDocumentEditor.recoveredNote` says that only the typed
   characters are kept. A reason the screen does not know reads `mobileDocumentEditor.recovered.other`. Where
@@ -4419,12 +4460,6 @@ Four rules hold for all steps:
   draft is still unsent on top of it, then held, would show that person's text. Only an editing session writes such
   rows, so no installed build has one. It needs the mark kept until the draft retires, in the sender's
   acknowledgement. Pinned in `hidden-draft.test.ts`, "FAULT: shows only the typing of a draft on a sent row ...".
-- **A refused draft of a page in view whose body cannot be read, to fix before the Document editor is switched on.** The
-  principle for a page out of view does not reach a page the catalog still lists. When its body cannot be read at the
-  moment (the server was restored, commands were reset, access to a locked page is refused), the reader shows the unsent
-  rows' whole text (`recoverText`), with the copy of the end of another person's line that Enter in the middle of it
-  made, and without saying that a letter typed over the same letter can be missing. `main` shows the same. Pinned in
-  `hidden-draft.test.ts`, "FAULT: shows none of someone else's line in a refused draft of a page that is locked".
 - **How the sidebar shows a page out of view whose only unsent rows give back text the server lost: to settle before the
   Document editor is switched on** (Text the server lost, out of view, under [As built](#as-built)). Two things to do:
   - its button is the drafts', "Recover document draft", though there is no draft, nothing to recover, and only Discard

@@ -15,6 +15,8 @@ import {
 } from "drizzle-orm/sqlite-core";
 import type { CoverCredit } from "@nibloft/shared";
 import type { ProseMirrorNode } from "../collab.js";
+import type { HistoryRetentionPreview } from "../history-retention.js";
+import type { PolicyFeatures, PolicyLimits } from "../policy.js";
 
 const createdAt = () =>
   integer("created_at", { mode: "timestamp_ms" })
@@ -34,8 +36,11 @@ export const users = sqliteTable(
       .notNull()
       .default("member"),
     disabled: integer("disabled", { mode: "boolean" }).notNull().default(false),
+    // Machine provisioning only. A successful activation remains replayable until an administrative change.
+    provisioningState: text("provisioning_state", { enum: ["staged", "activated", "revoked"] }),
     // File name of the profile picture in <data>/avatars, or null.
     avatar: text("avatar"),
+    avatarBytes: integer("avatar_bytes"),
     // Interface language ("en", "fr"…).
     locale: text("locale").notNull().default("en"),
     // Order of day and month in typed and written dates ("dmy", "mdy"); null follows the language.
@@ -51,7 +56,7 @@ export const users = sqliteTable(
     sidebarHidden: text("sidebar_hidden", { mode: "json" }).$type<string[]>().notNull().default([]),
     // E-mails the user turned off, by kind (EmailPrefs); missing kinds are on.
     emailPrefs: text("email_prefs", { mode: "json" }).$type<Record<string, boolean>>().notNull().default({}),
-    // The account at the SSO provider (the "sub" of its tokens), once linked.
+    // Legacy SSO subject without provider provenance. Current bindings are in sso_identities.
     ssoSubject: text("sso_subject").unique(),
     // The provider's id for the account, given over SCIM.
     scimExternalId: text("scim_external_id"),
@@ -77,6 +82,12 @@ export const users = sqliteTable(
   },
   (t) => [uniqueIndex("users_email_unique").on(t.email)],
 );
+
+/** Proof that the account confirmed a message delivered to its current address. */
+export const accountMailboxes = sqliteTable("account_mailboxes", {
+  userId: text("user_id").primaryKey().references(() => users.id, { onDelete: "cascade" }),
+  email: text("email").notNull(),
+});
 
 /** A password checked, waiting for the second factor: the cookie that finishes the sign-in. */
 export const loginChallenges = sqliteTable("login_challenges", {
@@ -188,6 +199,267 @@ export const workspaceMembers = sqliteTable(
   (t) => [primaryKey({ columns: [t.workspaceId, t.userId] }), index("workspace_members_user_idx").on(t.userId)],
 );
 
+export const teams = sqliteTable("teams", {
+  id: text("id").primaryKey(),
+  name: text("name").notNull(),
+  createdAt: createdAt(),
+});
+
+export const teamRevisions = sqliteTable("team_revisions", {
+  teamId: text("team_id").primaryKey().references(() => teams.id, { onDelete: "cascade" }),
+  revision: text("revision").notNull().default(sql`(lower(hex(randomblob(16))))`),
+});
+
+export const teamMembers = sqliteTable(
+  "team_members",
+  {
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["owner", "admin", "member"] }).notNull(),
+    createdAt: createdAt(),
+    // Set together while the member waits for a place (team-places.ts). The membership then gives no role or access.
+    waitingId: text("waiting_id"),
+    waitingSince: integer("waiting_since", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    primaryKey({ columns: [t.teamId, t.userId] }),
+    index("team_members_user_idx").on(t.userId),
+    check("team_members_role", sql`${t.role} IN ('owner', 'admin', 'member')`),
+  ],
+);
+
+/** The current and closed membership episodes, maintained by the membership triggers. */
+export const teamMembershipEpisodes = sqliteTable(
+  "team_membership_episodes",
+  {
+    id: text("id").primaryKey().default(sql`(lower(hex(randomblob(16))))`),
+    teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
+    // Keep an opaque account reference when account deletion closes the episode.
+    accountId: text("account_id").notNull(),
+    joinedAt: integer("joined_at", { mode: "timestamp_ms" }).notNull(),
+    removedAt: integer("removed_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("team_membership_episode_open_idx").on(t.teamId, t.accountId).where(sql`${t.removedAt} IS NULL`),
+    index("team_membership_episode_removals_idx").on(t.teamId, t.removedAt, t.id),
+  ],
+);
+
+export const teamInvitations = sqliteTable(
+  "team_invitations",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    email: text("email").notNull(),
+    role: text("role", { enum: ["admin", "member"] }).notNull(),
+    status: text("status", { enum: ["pending", "accepted", "revoked", "expired"] }).notNull().default("pending"),
+    revision: integer("revision").notNull().default(0),
+    createdAt: createdAt(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull().default(sql`(unixepoch('subsec') * 1000 + 604800000)`),
+    // Set together when the person accepted while the team was full. A changed or closed offer clears them.
+    waitingId: text("waiting_id"),
+    waitingSince: integer("waiting_since", { mode: "timestamp_ms" }),
+    // Whose acceptance waits. It only means something together with waitingId.
+    waitingAccountId: text("waiting_account_id"),
+  },
+  (t) => [
+    index("team_invitations_team_idx").on(t.teamId),
+    uniqueIndex("team_invitation_pending_address_idx").on(sql`lower(${t.email})`, t.teamId).where(sql`${t.status} = 'pending'`),
+    check("team_invitations_role", sql`${t.role} IN ('admin', 'member')`),
+    check("team_invitations_status", sql`${t.status} IN ('pending', 'accepted', 'revoked', 'expired')`),
+  ],
+);
+
+/**
+ * Accounts an integration tried to add to a full team. They aren't members: a row only records what was asked, until a
+ * place is given to them, the request is withdrawn or it expires. A changed role makes it another request with a new ID.
+ */
+export const teamMemberRequests = sqliteTable(
+  "team_member_requests",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    accountId: text("account_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: text("role", { enum: ["admin", "member"] }).notNull(),
+    createdAt: createdAt(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    uniqueIndex("team_member_requests_account_idx").on(t.teamId, t.accountId),
+    index("team_member_requests_user_idx").on(t.accountId),
+    check("team_member_requests_role", sql`${t.role} IN ('admin', 'member')`),
+  ],
+);
+
+/**
+ * Approvals of waiting requests, in teams whose policy asks for them (team-places.ts). Each lets exactly one request through
+ * until it expires. A used one stays as the record of who became active when, without references, so it outlives the account.
+ */
+export const teamMemberApprovals = sqliteTable(
+  "team_member_approvals",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    kind: text("kind", { enum: ["addition", "membership", "invitation"] }).notNull(),
+    waitingId: text("waiting_id").notNull(),
+    accountId: text("account_id").notNull(),
+    invitationId: text("invitation_id"),
+    role: text("role", { enum: ["owner", "admin", "member"] }).notNull(),
+    // The sync incarnation it was given in: a restored copy of the database starts another one, where it doesn't count.
+    incarnation: text("incarnation").notNull(),
+    approvedAt: integer("approved_at", { mode: "timestamp_ms" }).notNull(),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    // Set together when it is used. The episode is the membership that became active.
+    activatedAt: integer("activated_at", { mode: "timestamp_ms" }),
+    episodeId: text("episode_id"),
+  },
+  (t) => [
+    uniqueIndex("team_member_approvals_waiting_idx").on(t.waitingId),
+    index("team_member_approvals_unused_idx")
+      .on(t.teamId)
+      .where(sql`${t.activatedAt} IS NULL`),
+    check("team_member_approvals_kind", sql`${t.kind} IN ('addition', 'membership', 'invitation')`),
+    check("team_member_approvals_role", sql`${t.role} IN ('owner', 'admin', 'member')`),
+  ],
+);
+
+/**
+ * Lets whoever gave an approval find out what became of it by their own reference, when the answer with its ID got lost
+ * (team-places.ts). Holds hashes, opaque IDs and times only. An approval that ends unused is deleted, so nothing can use it
+ * anymore, and its receipt gets the end. One without an end is open or was used: the approval itself says which.
+ */
+export const teamApprovalReceipts = sqliteTable(
+  "team_approval_receipts",
+  {
+    approvalId: text("approval_id").primaryKey(),
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    // The first key of the rotations that led to the one it was given with.
+    writerId: text("writer_id").notNull(),
+    // SHA-256 of the Idempotency-Key and of what was asked for with it.
+    referenceHash: text("reference_hash").notNull(),
+    requestHash: text("request_hash").notNull(),
+    // As in the approval: a restored copy can't tell what happened after it was made.
+    incarnation: text("incarnation").notNull(),
+    approvedAt: integer("approved_at", { mode: "timestamp_ms" }).notNull(),
+    endedAt: integer("ended_at", { mode: "timestamp_ms" }),
+    endReason: text("end_reason", { enum: ["expired", "revoked", "superseded", "ended"] }),
+  },
+  (t) => [
+    uniqueIndex("team_approval_receipts_reference_idx").on(t.teamId, t.writerId, t.referenceHash),
+    check("team_approval_receipts_end", sql`(${t.endedAt} IS NULL) = (${t.endReason} IS NULL)`),
+  ],
+);
+
+/** Explicit policy owner of a workspace. Teams must transfer their workspaces before deletion. */
+export const workspaceOwnership = sqliteTable(
+  "workspace_ownership",
+  {
+    workspaceId: text("workspace_id")
+      .primaryKey()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    teamId: text("team_id").references(() => teams.id, { onDelete: "restrict" }),
+    accountId: text("account_id").references(() => users.id, { onDelete: "cascade" }),
+    // Spaces created through the team API require team-scoped grants. Keep pre-existing grants on upgrade.
+    teamGrantsOnly: integer("team_grants_only", { mode: "boolean" }).notNull().default(false),
+  },
+  (t) => [
+    index("workspace_ownership_team_idx").on(t.teamId),
+    index("workspace_ownership_account_idx").on(t.accountId),
+    check("workspace_ownership_one_owner", sql`(${t.teamId} IS NULL) <> (${t.accountId} IS NULL)`),
+  ],
+);
+
+/** A removed member's instance-wide groups and foreign shares cannot confer access back into this team. */
+export const teamAccessRevocations = sqliteTable(
+  "team_access_revocations",
+  {
+    teamId: text("team_id")
+      .notNull()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    // Older revocations have no generation or evidence of prior edit access.
+    recoveryGeneration: text("recovery_generation"),
+  },
+  (t) => [primaryKey({ columns: [t.teamId, t.userId] }), index("team_access_revocations_user_idx").on(t.userId)],
+);
+
+export const teamDraftRecoveryScopes = sqliteTable(
+  "team_draft_recovery_scopes",
+  {
+    id: text("id").primaryKey(),
+    teamId: text("team_id").notNull().references(() => teams.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    instanceId: text("instance_id").notNull(),
+    incarnation: text("incarnation").notNull(),
+    // Set during member removal, while the same transaction can still confirm the previous edit grant.
+    revocationGeneration: text("revocation_generation"),
+  },
+  (t) => [
+    uniqueIndex("team_draft_recovery_scope_tuple_idx").on(t.teamId, t.userId, t.workspaceId),
+    index("team_draft_recovery_scope_user_idx").on(t.userId),
+    index("team_draft_recovery_scope_workspace_idx").on(t.workspaceId),
+  ],
+);
+
+export const teamDraftRecoveryRequests = sqliteTable(
+  "team_draft_recovery_requests",
+  {
+    id: text("id").primaryKey(),
+    scopeId: text("scope_id").notNull().references(() => teamDraftRecoveryScopes.id, { onDelete: "cascade" }),
+    draftRefHash: text("draft_ref_hash").notNull(),
+    state: text("state", { enum: ["pending", "approved", "denied", "invalidated"] }).notNull().default("pending"),
+    decidedBy: text("decided_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [
+    uniqueIndex("team_draft_recovery_request_tuple_idx").on(t.scopeId, t.draftRefHash),
+    index("team_draft_recovery_request_decider_idx").on(t.decidedBy),
+    check("team_draft_recovery_request_state", sql`${t.state} IN ('pending', 'approved', 'denied', 'invalidated')`),
+  ],
+);
+
+export const policies = sqliteTable(
+  "policies",
+  {
+    scopeKey: text("scope_key").primaryKey(),
+    accountId: text("account_id")
+      .unique()
+      .references(() => users.id, { onDelete: "cascade" }),
+    teamId: text("team_id")
+      .unique()
+      .references(() => teams.id, { onDelete: "cascade" }),
+    revision: integer("revision").notNull(),
+    limits: text("limits", { mode: "json" }).$type<PolicyLimits>().notNull(),
+    features: text("features", { mode: "json" }).$type<PolicyFeatures>().notNull(),
+    pluginAllowlist: text("plugin_allowlist", { mode: "json" }).$type<string[]>(),
+  },
+  (t) => [
+    check("policies_scope", sql`
+      (${t.scopeKey} = 'instance' AND ${t.accountId} IS NULL AND ${t.teamId} IS NULL)
+      OR (${t.accountId} IS NOT NULL AND ${t.teamId} IS NULL AND ${t.scopeKey} = 'account:' || ${t.accountId})
+      OR (${t.teamId} IS NOT NULL AND ${t.accountId} IS NULL AND ${t.scopeKey} = 'team:' || ${t.teamId})
+    `),
+    check("policies_revision", sql`typeof(${t.revision}) = 'integer' AND ${t.revision} BETWEEN 1 AND 9007199254740991`),
+  ],
+);
+
 export const pages = sqliteTable(
   "pages",
   {
@@ -294,17 +566,21 @@ export const pagePermissions = sqliteTable(
  * with a group as with a person: everyone in it gets that access, and permissions.ts takes the best of the person's
  * own access and that of their groups. Guests are never in a group.
  */
-export const groups = sqliteTable("groups", {
-  id: text("id").primaryKey(),
-  name: text("name").notNull(),
-  description: text("description").notNull().default(""),
-  // The group's id in the company's directory, when SCIM made it.
-  scimExternalId: text("scim_external_id"),
-  // Made through SCIM: its members follow the directory.
-  scim: integer("scim", { mode: "boolean" }).notNull().default(false),
-  createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
-  createdAt: createdAt(),
-});
+export const groups = sqliteTable(
+  "groups",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    description: text("description").notNull().default(""),
+    // Null identifies an instance group, including those managed by instance SCIM.
+    teamId: text("team_id").references(() => teams.id, { onDelete: "cascade" }),
+    scimExternalId: text("scim_external_id"),
+    scim: integer("scim", { mode: "boolean" }).notNull().default(false),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [uniqueIndex("groups_team_name_idx").on(t.teamId, sql`lower(${t.name})`).where(sql`${t.teamId} IS NOT NULL`)],
+);
 
 export const groupMembers = sqliteTable(
   "group_members",
@@ -355,7 +631,7 @@ export const pageGroupPermissions = sqliteTable(
 
 /**
  * Who is in a space, and who a page is shared with, counting groups: one row per person and way in (someone in a space
- * directly and through a group has two rows; take the best role). Views made by migration 0047.
+ * directly and through a group has two rows; take the best role). The views are managed by migrations.
  */
 export const effectiveWorkspaceMembers = sqliteView("effective_workspace_members", {
   workspaceId: text("workspace_id").notNull(),
@@ -363,8 +639,16 @@ export const effectiveWorkspaceMembers = sqliteView("effective_workspace_members
   role: text("role", { enum: ["owner", "editor", "commenter", "viewer"] }).notNull(),
 }).existing();
 
+/** Each team's limit on active members, if any, and how many it has now. Also managed by migrations. */
+export const teamPlaces = sqliteView("team_places", {
+  teamId: text("team_id").notNull(),
+  memberLimit: integer("member_limit"),
+  activeMembers: integer("active_members").notNull(),
+}).existing();
+
 export const effectivePagePermissions = sqliteView("effective_page_permissions", {
   pageId: text("page_id").notNull(),
+  localOnly: integer("local_only", { mode: "boolean" }).notNull(),
   userId: text("user_id").notNull(),
   role: text("role", { enum: ["full", "editor", "commenter", "viewer"] }).notNull(),
 }).existing();
@@ -409,7 +693,7 @@ export const attachments = sqliteTable(
     // Pages of a PDF, counted the first time the reader asks; null until then or when it can't be counted.
     pageCount: integer("page_count"),
   },
-  (t) => [index("attachments_page_idx").on(t.pageId)],
+  (t) => [index("attachments_page_idx").on(t.pageId), index("attachments_author_idx").on(t.createdBy)],
 );
 
 export const filePageBodies = sqliteTable("file_page_bodies", {
@@ -453,6 +737,32 @@ export const databaseProperties = sqliteTable(
     syncClock: integer("sync_clock").notNull().default(0),
   },
   (t) => [index("database_properties_db_idx").on(t.databaseId)],
+);
+
+/** Private file-cell preparations and their replay receipts. Only committed files enter attachments. */
+export const fileCellUploads = sqliteTable(
+  "file_cell_uploads",
+  {
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    requestId: text("request_id").notNull(),
+    rowId: text("row_id").notNull().references(() => pages.id, { onDelete: "cascade" }),
+    propertyId: text("property_id").notNull().references(() => databaseProperties.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id").notNull().references(() => workspaces.id, { onDelete: "cascade" }),
+    attachmentId: text("attachment_id").notNull().unique(),
+    filename: text("filename").notNull(),
+    mimeType: text("mime_type").notNull(),
+    size: integer("size").notNull(),
+    sha256: text("sha256").notNull(),
+    expiresAt: integer("expires_at").notNull(),
+    committed: integer("committed", { mode: "boolean" }).notNull().default(false),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.requestId] }),
+    index("file_cell_uploads_expiry_idx").on(table.expiresAt),
+    index("file_cell_uploads_row_idx").on(table.rowId),
+    index("file_cell_uploads_property_idx").on(table.propertyId),
+    index("file_cell_uploads_workspace_idx").on(table.workspaceId, table.committed, table.expiresAt),
+  ],
 );
 
 export const databaseViews = sqliteTable(
@@ -622,6 +932,17 @@ export const pageSnapshots = sqliteTable(
   },
   (t) => [index("page_snapshots_page_idx").on(t.pageId, t.createdAt)],
 );
+
+/** Only owner-initiated reviews are stored. A new review replaces the workspace's previous policy and preview. */
+export const historyRetentionReviews = sqliteTable("history_retention_reviews", {
+  workspaceId: text("workspace_id")
+    .primaryKey()
+    .references(() => workspaces.id, { onDelete: "cascade" }),
+  policyKey: text("policy_key").notNull(),
+  startedAt: integer("started_at").notNull(),
+  eligibleAt: integer("eligible_at").notNull(),
+  preview: text("preview", { mode: "json" }).$type<HistoryRetentionPreview>(),
+});
 
 /** Reminders set on dates written in pages: one per date and per page, for the user who set it. */
 export const reminders = sqliteTable(
@@ -928,6 +1249,7 @@ export const customIcons = sqliteTable("custom_icons", {
   name: text("name").notNull(),
   // The file's name in the "icons" folder of the data folder.
   file: text("file").notNull(),
+  bytes: integer("bytes"),
   createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
   createdAt: createdAt(),
 });
@@ -973,6 +1295,11 @@ export const passwordResets = sqliteTable(
   (t) => [index("password_resets_user_idx").on(t.userId)],
 );
 
+/**
+ * One pending link per account, sent to `email`. `confirmOnly`: requested through single sign-on to prove the mailbox of
+ * the address the account already has. It never changes the address, and a trigger removes it when the address changes
+ * or the account is disabled.
+ */
 export const emailChanges = sqliteTable("email_changes", {
   userId: text("user_id")
     .primaryKey()
@@ -980,6 +1307,7 @@ export const emailChanges = sqliteTable("email_changes", {
   email: text("email").notNull(),
   tokenHash: text("token_hash").notNull().unique(),
   expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+  confirmOnly: integer("confirm_only", { mode: "boolean" }).notNull().default(false),
 });
 
 export const ssoSettings = sqliteTable("sso_settings", {
@@ -999,6 +1327,7 @@ export const ssoSettings = sqliteTable("sso_settings", {
 export const instanceSettings = sqliteTable("instance_settings", {
   id: text("id").primaryKey(),
   config: text("config", { mode: "json" }).notNull(),
+  logoBytes: integer("logo_bytes"),
   updatedAt: integer("updated_at", { mode: "timestamp_ms" })
     .notNull()
     .$defaultFn(() => new Date()),
@@ -1411,3 +1740,9 @@ export {
   feedbackAttachments, feedbackFollows, feedbackNotifications, feedbackOperations,
   feedbackPreferences, feedbackSubmissions, feedbackWebhookEvents,
 } from "../feedback/schema.js";
+export * from "./machine-schema.js";
+export * from "./backup-job-schema.js";
+export * from "./storage-schema.js";
+export * from "./sso-schema.js";
+export * from "./usage-schema.js";
+export * from "./ai-schema.js";

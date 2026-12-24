@@ -1,3 +1,5 @@
+import { ConnectionError } from "../../connection/errors";
+import { confirmsPersonalDocument, documentEditsHeld, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
 import { applyUpdate, createSnapshot, decodeUpdate, Doc, encodeSnapshot, encodeStateAsUpdate, encodeStateVector, snapshot, snapshotContainsUpdate } from "yjs";
 import { readableDocument } from "../../downloads/store";
 import { acknowledgeDocumentUpdate, type ReadTransaction, type Task, type UnsentWorkRegistration, type WriteTransaction } from "../../storage";
@@ -113,9 +115,11 @@ export const orphanedDraftText = `SELECT 1 FROM document_draft_edits t WHERE NOT
  * text, and "" otherwise (`ownRowTexts`). The draft's plain-text buffer, kept when a formatted body arrived during an
  * edit, gives its recorded text, or "" from an earlier build: that buffer holds the whole text as the person saw it,
  * other people's included, and nothing tells which part they typed. Without a draft row nothing tells which row of
- * `sync_detached_updates` was a buffer, so none of them gives text without a recorded one.
+ * `sync_detached_updates` was a buffer, so none of them gives text without a recorded one. None gives any while the
+ * page's edits are locked.
  */
 export function* draftTexts(tx: ReadTransaction, pageId: string): Task<Map<string, string>> {
+  if (yield* documentEditsHeld(tx, pageId)) return new Map();
   const { rows, typed, buffers } = yield* draftRows(tx, pageId);
   return textsOf(rows, typed, buffers);
 }
@@ -257,6 +261,7 @@ function textOf(update: Uint8Array): string {
 
 /** The text recovered from a page's editor rows, or undefined when there is none. */
 export function* readRecoveredText(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   const [row] = yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM sync_detached_updates WHERE page_id = ? AND operation_id = ?", [
     pageId,
     RECOVERED_TEXT,
@@ -276,30 +281,53 @@ function withRecovered(earlier: string | undefined, text: string, exact = false)
   return earlier === undefined ? added : `${earlier}\n${added}`;
 }
 
-/** Adds text to the page's one recovery update, after any text recovered before, as new paragraphs. */
-function* addRecoveredText(tx: WriteTransaction, pageId: string, text: string, exact = false): Task<boolean> {
+/**
+ * Stores text apart from the page's rows, replacing what the same ID held. `personal`: all of it was typed in one of
+ * the account's own workspaces. An ID that ever held text of unknown origin stays unknown.
+ */
+export function* storeDetachedText(tx: WriteTransaction, pageId: string, operationId: string, bytes: Uint8Array, personal: boolean): Task<void> {
+  const tracksPersonal = yield* supportsDocumentHolds(tx);
+  const column = tracksPersonal ? ", personal_recovery" : "";
+  yield* tx.run(
+    { table: "sync_detached_updates", key: pageId },
+    `INSERT INTO sync_detached_updates(page_id, operation_id, bytes${column}) VALUES (?, ?, ?${tracksPersonal ? ", ?" : ""})
+     ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes${tracksPersonal ? ", personal_recovery = min(personal_recovery, excluded.personal_recovery)" : ""}`,
+    [pageId, operationId, bytes, ...(tracksPersonal ? [Number(personal)] : [])],
+  );
+}
+
+/**
+ * Adds text to the page's one recovery update, after any text recovered before, as new paragraphs. `exact` says how the
+ * text is joined (`withRecovered`), `personal` that all of it was typed in one of the account's own workspaces. Neither
+ * says anything about the other.
+ */
+function* addRecoveredText(
+  tx: WriteTransaction, pageId: string, text: string, { exact = false, personal: knownPersonal = false }: { exact?: boolean; personal?: boolean } = {},
+): Task<boolean> {
   const earlier = yield* readRecoveredText(tx, pageId);
   const combined = withRecovered(earlier, text, exact);
   if (combined === earlier) return false;
-  yield* tx.run(
-    { table: "sync_detached_updates", key: pageId },
-    `INSERT INTO sync_detached_updates(page_id, operation_id, bytes) VALUES (?, ?, ?)
-     ON CONFLICT(page_id, operation_id) DO UPDATE SET bytes = excluded.bytes`,
-    [pageId, RECOVERED_TEXT, recoveryUpdate(combined!)],
-  );
+  const personal = knownPersonal || (yield* confirmsPersonalDocument(tx, pageId));
+  yield* storeDetachedText(tx, pageId, RECOVERED_TEXT, recoveryUpdate(combined!), personal);
   return true;
 }
 
 /**
  * Moves typing out of editor rows into the page's recovery update, for a strict send whose batch hid it
  * (strict.ts, `planNames`): each row's typed text becomes `typed`'s, without the text that now is recovery text, so that
- * the text is there once whatever happens to the rows later (sent, merged, or recovered when access ends).
+ * the text is there once whatever happens to the rows later (sent, merged, or recovered when access ends). Refused under
+ * an access hold, before anything changes: held rows keep their typed text, and the text recovered before cannot be read
+ * then, so adding to it would replace it. `personal`: every pending edit of the page is known to have begun in one of the
+ * account's own workspaces (`confirmsPersonalOrigin`), which the caller asks before it changes the rows.
  */
-export function* moveTypedToRecovery(tx: WriteTransaction, pageId: string, typed: ReadonlyMap<string, string>, text: string): Task<void> {
+export function* moveTypedToRecovery(
+  tx: WriteTransaction, pageId: string, typed: ReadonlyMap<string, string>, text: string, { personal = false }: { personal?: boolean } = {},
+): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) throw new ConnectionError("forbidden");
   for (const [operationId, value] of typed) {
     yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET typed = ? WHERE page_id = ? AND operation_id = ?", [value, pageId, operationId]);
   }
-  if (text) yield* addRecoveredText(tx, pageId, text, true);
+  if (text) yield* addRecoveredText(tx, pageId, text, { exact: true, personal });
 }
 
 /** Deletes rows and their journal rows; for the caller's reconciliation or recovery. */
@@ -323,16 +351,20 @@ function* deleteRows(tx: WriteTransaction, pageId: string, operationIds: readonl
  * recovery update. Their bytes are kept nowhere: a structural edit's update can carry copies of other people's text.
  * Without `rows`, every unacknowledged editor row of the page. Draft rows stay. Rows that typed no text leave none.
  */
-export function* recoverEditorRows(tx: WriteTransaction, pageId: string, rows?: readonly Pick<EditorRow, "operation_id" | "typed">[]): Task<void> {
+export function* recoverEditorRows(
+  tx: WriteTransaction, pageId: string, rows?: readonly Pick<EditorRow, "operation_id" | "typed">[], knownPersonal = false,
+): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   const recovered = rows ?? (yield* pendingRows(tx, pageId)).filter(({ edit }) => edit);
   if (!recovered.length) return;
+  const personal = knownPersonal || (yield* confirmsPersonalDocument(tx, pageId));
   yield* deleteRows(
     tx,
     pageId,
     recovered.map(({ operation_id }) => operation_id),
   );
   const text = recovered.map(({ typed }) => typed).join("");
-  if (text) yield* addRecoveredText(tx, pageId, text);
+  if (text) yield* addRecoveredText(tx, pageId, text, { personal });
 }
 
 /**
@@ -340,9 +372,10 @@ export function* recoverEditorRows(tx: WriteTransaction, pageId: string, rows?: 
  * recovery text and its head, journal rows and trash hold are deleted. The caller deletes the body, remote and
  * acknowledged rows and search entries, and ends access for draft rows (`endDraftAccess`).
  */
-export function* endDocumentAccess(tx: WriteTransaction, pageId: string): Task<void> {
+export function* endDocumentAccess(tx: WriteTransaction, pageId: string, knownPersonal = false): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   if (!(yield* editorTables(tx))) return;
-  yield* recoverEditorRows(tx, pageId);
+  yield* recoverEditorRows(tx, pageId, undefined, knownPersonal);
   yield* tx.run({ table: "document_edits", key: pageId }, "DELETE FROM document_edits WHERE page_id = ?", [pageId]);
   yield* tx.run({ table: "document_heads", key: pageId }, "DELETE FROM document_heads WHERE page_id = ?", [pageId]);
   yield* tx.run({ table: "document_trash", key: pageId }, "DELETE FROM document_trash WHERE page_id = ?", [pageId]);
@@ -351,11 +384,11 @@ export function* endDocumentAccess(tx: WriteTransaction, pageId: string): Task<v
 /**
  * The page is no longer a Document: access ends for its editor rows, and its snapshot and acknowledged rows go.
  * Returns true when the caller should also remove the downloaded body. A page created on this iPad keeps the drafts'
- * rules, so only its editor rows change.
+ * rules, so only its editor rows change. `knownPersonal` as for `recoverUnplaceableRows`.
  */
-export function* endDocumentBody(tx: WriteTransaction, pageId: string): Task<boolean> {
-  yield* endDocumentAccess(tx, pageId);
-  if ((yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length) return false;
+export function* endDocumentBody(tx: WriteTransaction, pageId: string, knownPersonal = false): Task<boolean> {
+  yield* endDocumentAccess(tx, pageId, knownPersonal);
+  if (!(yield* documentEditsHeld(tx, pageId)) && (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length) return false;
   const writer = storageTransaction(tx);
   yield* writer.runInternal({ table: "document_snapshots", key: pageId }, "DELETE FROM document_snapshots WHERE page_id = ?", [pageId]);
   yield* writer.runInternal({ table: "document_updates", key: pageId }, "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1", [pageId]);
@@ -408,9 +441,11 @@ type DraftTyping = { text: string; missing: boolean };
  * - a save deleted text of someone else's: a letter typed over the same letter of theirs is in no record
  *   (`deletesOthersText`), and nothing tells it from a deletion;
  * - the draft has a buffer: what was typed into it is recorded for all its saves together.
- * The rows and the buffer still hold what the draft added until it ends, and Discard deletes it with them.
+ * The rows and the buffer still hold what the draft added until it ends, and Discard deletes it with them. A page whose
+ * edits are locked gives nothing, not even that something may be missing.
  */
 function* endedTyping(tx: ReadTransaction, pageId: string, earlier: string | undefined): Task<{ text?: string; missing: boolean }> {
+  if (yield* documentEditsHeld(tx, pageId)) return { missing: false };
   const ending = yield* endingDraft(tx, pageId);
   if (!ending) return { text: earlier, missing: false };
   const { rows, typed } = yield* draftRows(tx, pageId);
@@ -437,9 +472,11 @@ export function* draftTyping(tx: ReadTransaction, pageId: string): Task<DraftTyp
  * The page, if the catalog lists it again, opens from the server's body like any page. Unacknowledged rows without a
  * journal row that no draft owns are treated the same way. Editor rows are `endDocumentAccess`'s.
  */
-export function* endDraftAccess(tx: WriteTransaction, pageId: string, reason: "access" | "dependencies" = "access"): Task<void> {
+export function* endDraftAccess(tx: WriteTransaction, pageId: string, reason: "access" | "dependencies" = "access", knownPersonal = false): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   const ending = yield* endingDraft(tx, pageId);
   if (!ending) return;
+  const personal = knownPersonal || (yield* confirmsPersonalDocument(tx, pageId));
   if (yield* hasTable(tx, "document_edits")) yield* deleteRows(tx, pageId, ending.rows);
   else if (ending.rows.length) {
     yield* storageTransaction(tx).runInternal(
@@ -458,7 +495,7 @@ export function* endDraftAccess(tx: WriteTransaction, pageId: string, reason: "a
     "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = ?, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?",
     [reason === "dependencies" ? reason : null, pageId],
   );
-  if ((yield* addRecoveredText(tx, pageId, ending.text)) && reason === "access") yield* markAccessEnded(tx, pageId, true);
+  if ((yield* addRecoveredText(tx, pageId, ending.text, { personal })) && reason === "access") yield* markAccessEnded(tx, pageId, true);
 }
 
 /** Whether the page's recovery update holds text typed into its draft before access to the page ended (migration 604). */
@@ -490,6 +527,7 @@ function joinLines(parts: readonly string[]): string {
  * sent by that build, and its rows are sent as that build would send them.
  */
 function* recoverSetAsideRows(tx: WriteTransaction, pageId: string): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   const [draft] = yield* tx.all<{ create_id: string; retired: number }>("SELECT create_id, retired FROM document_drafts WHERE page_id = ?", [pageId]);
   const rows = (yield* tx.all<{ operation_id: string }>(
     "SELECT operation_id FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? ORDER BY sequence",
@@ -578,19 +616,21 @@ export function* endedAccessText(tx: ReadTransaction, pageId: string): Task<stri
   return (yield* endedTyping(tx, pageId, yield* editorTyping(tx, pageId))).text;
 }
 
-/** The text typed into a page's unsent editor rows, after any text recovered before. */
+/** The text typed into a page's unsent editor rows, after any text recovered before. None while its edits are locked. */
 function* editorTyping(tx: ReadTransaction, pageId: string): Task<string | undefined> {
-  const rows = (yield* pendingRows(tx, pageId)).filter(({ edit }) => edit);
+  if (yield* documentEditsHeld(tx, pageId)) return;
+  const rows = (yield* unsentEditorRows(tx, pageId)) ? (yield* pendingRows(tx, pageId)).filter(({ edit }) => edit) : [];
   return withRecovered(yield* readRecoveredText(tx, pageId), rows.map(({ typed }) => typed).join(""));
 }
 
 /**
- * What the reader shows of a draft whose page it cannot show. Unsent rows can carry copies of other people's text (Enter
- * in the middle of their line), and a buffer holds the whole page: the draft shows as it was only when it is known to
- * carry none (`ownDraftText`), otherwise its typing, as an end of access would leave it. `missing` as in `draftTyping`.
+ * What the reader shows of a draft whose page it cannot show, or lists but the account cannot edit now (locked, or of
+ * another restore generation). Unsent rows can carry copies of other people's text (Enter in the middle of their line),
+ * and a buffer holds the whole page: the draft shows as it was only when it is known to carry none (`ownDraftText`),
+ * otherwise its typing, as an end of access would leave it. `missing` as in `draftTyping`. `listed`: the page is in view.
  */
-export function* hiddenDraftText(tx: ReadTransaction, pageId: string): Task<DraftTyping> {
-  const own = yield* ownDraftText(tx, pageId);
+export function* hiddenDraftText(tx: ReadTransaction, pageId: string, listed = false): Task<DraftTyping> {
+  const own = yield* ownDraftText(tx, pageId, listed);
   if (own !== undefined) return { text: own, missing: false };
   const { text, missing } = yield* endedTyping(tx, pageId, yield* editorTyping(tx, pageId));
   return { text: text ?? "", missing };
@@ -602,9 +642,14 @@ export function* hiddenDraftText(tx: ReadTransaction, pageId: string): Task<Draf
  * draft's acknowledged ones. After any text recovered before. What the saves recorded (`endedAccessText`) is only the
  * next best: it brings deleted text back, puts text typed in the middle at the end, and lacks what a save replaced
  * without recording it (`addedText`). Undefined when the rows may hold a copy of someone else's text or build on text
- * that is not here, and for a page with editor rows, a plain-text buffer or rows an earlier build set aside.
+ * that is not here, for a page with editor rows, a plain-text buffer or rows an earlier build set aside, and while the
+ * page's edits are locked.
+ *
+ * `listed`, for a page in view: from the unsent rows alone. What was sent shows in the page itself, and an acknowledged
+ * row that gave back someone else's text keeps no mark that would tell it from the person's own.
  */
-export function* ownDraftText(tx: ReadTransaction, pageId: string): Task<string | undefined> {
+export function* ownDraftText(tx: ReadTransaction, pageId: string, listed = false): Task<string | undefined> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   if (yield* unsentEditorRows(tx, pageId)) return;
   if ((yield* tx.all("SELECT 1 FROM sync_detached_updates WHERE page_id = ? AND operation_id <> ? LIMIT 1", [pageId, RECOVERED_TEXT])).length) return;
   const rows = yield* tx.all<{ bytes: Uint8Array; acknowledged: number }>(
@@ -614,7 +659,7 @@ export function* ownDraftText(tx: ReadTransaction, pageId: string): Task<string 
   const own = onlyOwnText(rows.map(({ bytes }) => bytes));
   const unsent = rows.filter(({ acknowledged }) => !acknowledged);
   if (!unsent.length || rows.some(({ acknowledged }, index) => !acknowledged && !own[index])) return;
-  for (const read of own.every(Boolean) ? [unsent, rows] : [unsent]) {
+  for (const read of !listed && own.every(Boolean) ? [unsent, rows] : [unsent]) {
     const doc = new Doc();
     try {
       for (const { bytes } of read) applyUpdate(doc, bytes);
@@ -628,8 +673,9 @@ export function* ownDraftText(tx: ReadTransaction, pageId: string): Task<string 
   }
 }
 
-/** Whether the page has unsent editor rows: unacknowledged local rows with a journal row. */
+/** Whether the page has unsent editor rows: unacknowledged local rows with a journal row. None on an older replica. */
 export function* unsentEditorRows(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if (!(yield* editorTables(tx))) return false;
   const rows = yield* tx.all(
     `SELECT 1 FROM document_edits e JOIN document_updates u ON u.operation_id = e.operation_id AND u.page_id = e.page_id
      WHERE e.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 LIMIT 1`,
@@ -639,16 +685,18 @@ export function* unsentEditorRows(tx: ReadTransaction, pageId: string): Task<boo
 }
 
 /**
- * The account's session ended for good, in the recovery flow's scrub: every page's editor rows become recovery text,
- * and every draft's rows too (`endDraftAccess`).
+ * Scrubs the account's recovery replica. Eligible editor and draft rows become recovery text. Access holds keep
+ * their original journal entries and payloads.
  */
 export function* endAccountDocumentAccess(tx: WriteTransaction): Task<void> {
   if (!(yield* editorTables(tx))) return;
   const pages = yield* tx.all<{ page_id: string }>("SELECT DISTINCT page_id FROM document_edits ORDER BY page_id");
   for (const { page_id } of pages) yield* recoverEditorRows(tx, page_id);
-  yield* tx.run({ table: "document_edits" }, "DELETE FROM document_edits");
+  const holds = yield* supportsDocumentHolds(tx);
+  for (const table of ["document_edits", "document_trash"]) {
+    yield* tx.run({ table }, `DELETE FROM ${table}${holds ? " WHERE " + visibleDocumentEdits(table + ".page_id") : ""}`);
+  }
   yield* tx.run({ table: "document_heads" }, "DELETE FROM document_heads");
-  yield* tx.run({ table: "document_trash" }, "DELETE FROM document_trash");
   const drafts = yield* tx.all<{ page_id: string }>(
     `SELECT page_id FROM document_drafts WHERE retired = 0
      UNION SELECT page_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0
@@ -682,9 +730,10 @@ export function* settleDrafts(tx: WriteTransaction, session: string, generation:
     [RECOVERED_TEXT],
   );
   for (const { page_id } of pages) yield* recoverSetAsideRows(tx, page_id);
+  const visible = (yield* supportsDocumentHolds(tx)) ? visibleDocumentEdits("document_drafts.page_id") : "1";
   yield* tx.run(
     { table: "document_drafts" },
-    `UPDATE document_drafts SET session = ? WHERE retired = 0 AND session <> ? AND (generation <> ? OR NOT EXISTS (
+    `UPDATE document_drafts SET session = ? WHERE retired = 0 AND session <> ? AND ${visible} AND (generation <> ? OR NOT EXISTS (
        SELECT 1 FROM document_updates u WHERE u.page_id = document_drafts.page_id AND u.origin = 'local' AND u.acknowledged = 0
      ))`,
     [session, session, generation],
@@ -712,13 +761,18 @@ export function* unsentWork(tx: ReadTransaction, pageId: string): Task<boolean> 
 export function* holdTrashedDocument(
   tx: WriteTransaction,
   pageId: string,
-  hold: { root: string; generation: string; stamp: string; database?: string },
+  hold: { root: string; generation: string; stamp: string; database?: string; workspace?: string },
 ): Task<false | "unsent" | "local"> {
+  if (yield* documentEditsHeld(tx, pageId)) return false;
   if (!(yield* editorTables(tx))) return false;
   const rows = yield* pendingRows(tx, pageId);
   const draft = (yield* tx.all("SELECT 1 FROM document_drafts WHERE page_id = ? AND retired = 0", [pageId])).length > 0;
   if (!rows.length && !draft) return false;
-  if (hold.database === undefined) {
+  if (yield* supportsDocumentHolds(tx)) {
+    yield* tx.run({ table: "document_trash", key: pageId },
+      "INSERT OR REPLACE INTO document_trash(page_id, root, database_id, workspace_id) VALUES (?, ?, ?, ?)",
+      [pageId, hold.root, hold.database ?? null, hold.workspace ?? null]);
+  } else if (hold.database === undefined) {
     yield* tx.run({ table: "document_trash", key: pageId }, "INSERT OR REPLACE INTO document_trash(page_id, root) VALUES (?, ?)", [pageId, hold.root]);
   } else {
     yield* tx.run({ table: "document_trash", key: pageId }, "INSERT OR REPLACE INTO document_trash(page_id, root, database_id) VALUES (?, ?, ?)", [
@@ -751,6 +805,7 @@ export function* readTrashHolds(tx: ReadTransaction): Task<{ page_id: string; ro
 
 /** The page is back from the trash; its `gone` block clears once the sender sees it writable in the newer catalog. */
 export function* releaseTrashHold(tx: WriteTransaction, pageId: string): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   yield* tx.run({ table: "document_trash", key: pageId }, "DELETE FROM document_trash WHERE page_id = ?", [pageId]);
 }
 
@@ -1063,6 +1118,7 @@ export function* reconcileDocumentRows(
   newId: () => string,
   own = false,
 ): Task<Reconciled | undefined> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   const draft = yield* earlierDraft(tx, pageId, target);
   const rows = yield* staleRows(tx, pageId, target, draft);
   if (!rows) {
@@ -1180,6 +1236,7 @@ export function* serverStateFirst(
   base?: Uint8Array,
   repair?: { operationId: string; server: Uint8Array },
 ): Task<boolean> {
+  if (yield* documentEditsHeld(tx, pageId)) return false;
   if (yield* unretiredDraft(tx, pageId)) return false;
   const rows = yield* pendingRows(tx, pageId);
   const state = (row: (typeof rows)[number]) => !!row.edit && row.server && row.session === target.session && row.generation === target.generation;
@@ -1253,9 +1310,13 @@ export function* serverStateFirst(
  * sent, and nothing would show them. When a row was recovered or deleted, the head is deleted, so the session opens
  * again on what is left. Returns false, changing nothing, when every row places (the refusal stays unexplained and the
  * page blocks as `dependencies`), when the page holds a draft row, a draft that has not retired or a row of another
- * session or generation, or when `base` is incomplete.
+ * session or generation, or when `base` is incomplete. `knownPersonal`: the rows were typed in one of the account's own
+ * workspaces (`confirmsPersonalOrigin`), which the text can no longer show once they are gone.
  */
-export function* recoverUnplaceableRows(tx: WriteTransaction, pageId: string, base: Uint8Array, target: Target): Task<boolean> {
+export function* recoverUnplaceableRows(
+  tx: WriteTransaction, pageId: string, base: Uint8Array, target: Target, knownPersonal = false,
+): Task<boolean> {
+  if (yield* documentEditsHeld(tx, pageId)) return false;
   if (yield* unretiredDraft(tx, pageId)) return false;
   const rows = yield* pendingRows(tx, pageId);
   if (!rows.length || rows.some((row) => !row.edit || row.session !== target.session || row.generation !== target.generation)) return false;
@@ -1296,7 +1357,7 @@ export function* recoverUnplaceableRows(tx: WriteTransaction, pageId: string, ba
   }
   if (!recovered.length && !dropped.length) return false;
   yield* deleteRows(tx, pageId, dropped);
-  yield* recoverEditorRows(tx, pageId, recovered);
+  yield* recoverEditorRows(tx, pageId, recovered, knownPersonal);
   yield* tx.run({ table: "document_heads", key: pageId }, "DELETE FROM document_heads WHERE page_id = ?", [pageId]);
   return true;
 }

@@ -1,3 +1,5 @@
+import { apiError } from "../../src/connection/errors";
+import { canRetryCoverPreparation, coverFailure } from "../../src/page-actions/covers";
 import { projectPageActions } from "../../src/page-actions/projection";
 import { describeNotSent } from "../../src/sidebar/notSent";
 import type { Entry } from "../../src/sync/outbox";
@@ -188,4 +190,17 @@ it("requires both the shared Move rule and rights to organise the source space",
   expect(ids(lifecycleMenu({ ...options, page: { ...page, role: "editor" } }))).not.toContain("move");
   expect(ids(lifecycleMenu({ ...options, page: { ...page, kind: "row" } }))).not.toContain("move");
   expect(ids(lifecycleMenu(options))).toContain("move");
+});
+
+it("tells a full space from a picture that is too large, and offers Retry only for the space", () => {
+  const refusal = (body: object) => coverFailure(apiError(413, body), "file")!;
+  const full = refusal({ error: "storage_limit", reason: "pool_limit" });
+  expect([full, refusal({ error: "storage_limit" }), refusal({ error: "storage_limit", reason: "later_limit" })]).toEqual([
+    "storage_limit:pool_limit",
+    "storage_limit",
+    "storage_limit",
+  ]);
+  expect(canRetryCoverPreparation(full, "file")).toBe(true);
+  expect(refusal({ error: "too_large" })).toBe("cover_too_large");
+  expect(canRetryCoverPreparation("cover_too_large", "file")).toBe(false);
 });

@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isNull } from "drizzle-orm";
 import type { MobileTaskAssignees } from "@nibloft/shared";
 import type { ProseMirrorNode } from "../../collab.js";
 import type { DbLike } from "../../db/index.js";
@@ -33,7 +34,7 @@ export function taskMentionDirectory(db: DbLike, user: Pick<UserRow, "id" | "rol
     .map(({ id, name }) => ({ id, name }))
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   const groupList =
-    isGuest(user) && guestRefused("GET", "/api/groups") ? [] : db.select({ id: groups.id, name: groups.name }).from(groups).orderBy(groups.id).all();
+    isGuest(user) && guestRefused("GET", "/api/groups") ? [] : db.select({ id: groups.id, name: groups.name }).from(groups).where(isNull(groups.teamId)).orderBy(groups.id).all();
   const byUser = new Map(people.map(({ id, name }) => [id, name]));
   const byGroup = new Map(groupList.map(({ id, name }) => [id, name]));
   return {

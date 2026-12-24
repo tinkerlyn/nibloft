@@ -212,6 +212,9 @@ is set up with care before Actions is switched on (the same list is at the top o
 
 ## Rules
 
+- **Upgrades are tested from the last stable version.** `apps/server/test/release-upgrade.test.ts` upgrades a database that
+  the released v0.2.0 server wrote. After the next stable release, make one with that version too:
+  `apps/server/test/fixtures/release-v0.2.0.ts` says how.
 - **A stable version is the last beta's commit**, and that beta already carries the version's changelog. Anything
   else becomes a new beta first.
 - **A beta is never "latest"** on GitHub, so that no server is offered it.

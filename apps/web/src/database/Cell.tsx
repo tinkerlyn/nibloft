@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import { Check, FileText, Paperclip, Upload, X } from "lucide-react";
 import {
   buttonConfigSchema,
@@ -14,10 +15,16 @@ import {
   type RollupValue,
   type SelectOption,
 } from "@nibloft/shared";
+import { subscribeAuthorizationFence } from "../lib/offline-authorization";
+import { parkPageEdit } from "../lib/offline";
+import { mayUseDraft } from "../lib/draft-access";
+import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
+import { getSessionUser } from "../lib/session";
 import { useUserDirectory } from "../lib/queries";
-import { uploadFile } from "../editor/upload";
 import { pickFiles } from "../editor/upload";
-import { fileSources } from "../plugins/registry";
+import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "../editor/UploadRecovery";
+import { fileCellSources, useAppPluginsVersion } from "../plugins/registry";
+import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { formatCalc, formatDate, formatDateString, formatNumber, numberFormatOf, parseNumberInput } from "./format";
 import { useDatabase } from "./hooks";
 import { pageTitle } from "../lib/tree";
@@ -28,6 +35,7 @@ import { pluginCell } from "../plugins/PluginCell";
 import { linkHref, phoneHref, t, uniqueIdText } from "@nibloft/shared";
 import { RowGlyph } from "../lib/icons";
 import { isPdfFile, readerPath } from "../lib/reader";
+import { fileCellUploadTarget } from "./file-cell-upload";
 
 export interface CellProps {
   prop: DatabaseProperty;
@@ -37,7 +45,7 @@ export interface CellProps {
   databaseId?: string;
   people: Record<string, string>;
   editable: boolean;
-  onChange: (value: CellValue) => void;
+  onChange: (value: CellValue, pluginId?: string) => void;
   /** Absent: new options can't be added (a locked database). */
   onCreateOption?: (name: string) => Promise<SelectOption>;
   /** "table": compact, one line. "panel": property list of an opened row. */
@@ -59,8 +67,6 @@ const EMPTY = <span className="text-neutral-300 dark:text-neutral-600">{t("cell.
 /** Displays a cell and edits it in place, with an editor suited to the column type. */
 export function Cell(props: CellProps) {
   const { prop, value, editable } = props;
-  const [editing, setEditing] = useState(false);
-  const ref = useRef<HTMLDivElement>(null);
   const canEdit = editable && !COMPUTED_TYPES.includes(prop.type);
   const panel = props.variant === "panel";
 
@@ -94,10 +100,26 @@ export function Cell(props: CellProps) {
   }
 
   if (prop.type === "plugin") {
-    const drawn = pluginCell(prop, { value, editable: canEdit, variant: props.variant ?? "table", onChange: props.onChange });
-    if (drawn) return drawn;
+    return <PluginColumnCell props={props} canEdit={canEdit} />;
   }
+  return <OrdinaryCell props={props} />;
+}
 
+function PluginColumnCell({ props, canEdit }: { props: CellProps; canEdit: boolean }) {
+  const workspaceId = useContext(DatabasePluginWorkspace);
+  useAppPluginsVersion();
+  return pluginCell(props.prop, { value: props.value, editable: canEdit, variant: props.variant ?? "table", onChange: props.onChange }, workspaceId, props.databaseId, props.rowId) ??
+    <OrdinaryCell props={props} />;
+}
+
+function OrdinaryCell({ props }: { props: CellProps }) {
+  const { prop, editable } = props;
+  const panel = props.variant === "panel";
+  const [editing, setEditing] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  const canEdit = editable && !COMPUTED_TYPES.includes(prop.type);
+  const fileAccess = prop.type === "file" && !props.fileUrl ? captureContentAccess(props.rowId) : undefined;
+  const guardFile = fileAccess && ((event: React.SyntheticEvent) => blockContentAction(fileAccess, event));
   // A plugin column whose plugin is off is edited as a plain text.
   const inline = ["title", "text", "number", "currency", "percent", "url", "email", "phone", "plugin"].includes(prop.type);
   return (
@@ -106,9 +128,13 @@ export function Cell(props: CellProps) {
       role="gridcell"
       tabIndex={canEdit ? 0 : -1}
       aria-label={prop.name}
-      onClick={() => canEdit && setEditing(true)}
+      onCopyCapture={guardFile}
+      onCutCapture={guardFile}
+      onDragStartCapture={guardFile}
+      onContextMenuCapture={guardFile}
+      onClick={() => canEdit && (!fileAccess || fileAccess()) && setEditing(true)}
       onKeyDown={(e) => {
-        if (canEdit && !editing && (e.key === "Enter" || e.key === "F2")) {
+        if (canEdit && !editing && (!fileAccess || fileAccess()) && (e.key === "Enter" || e.key === "F2")) {
           e.preventDefault();
           setEditing(true);
         }
@@ -116,7 +142,7 @@ export function Cell(props: CellProps) {
       className={`relative min-h-[34px] ${panel ? "rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800" : "h-full px-2 py-1.5"} ${canEdit ? "cursor-text" : ""} outline-none focus-visible:ring-2 focus-visible:ring-blue-400`}
     >
       {editing && inline ? <InlineEditor {...props} onDone={() => setEditing(false)} /> : <Display {...props} />}
-      {editing && !inline && (
+      {editing && !inline && (prop.type !== "file" || canEdit) && (
         <Popover anchor={ref.current} onClose={() => setEditing(false)} width={prop.type === "date" ? 340 : prop.type === "file" ? 300 : 260}>
           <PopupEditor {...props} />
         </Popover>
@@ -272,6 +298,7 @@ function Display(props: CellProps) {
             <FileLink
               key={f.id}
               file={f}
+              rowId={props.rowId}
               href={props.fileUrl ? fileUrl(f.id) : undefined}
               onClick={(e) => e.stopPropagation()}
               className="flex items-center gap-1 truncate rounded bg-neutral-100 px-1.5 py-0.5 text-xs hover:underline dark:bg-neutral-800"
@@ -294,26 +321,50 @@ function Display(props: CellProps) {
  * A file of a file cell: a PDF opens in the reader (in the app), anything else in a new tab. `href` is the file's
  * address elsewhere (a public link), where it is always opened as it is.
  */
-function FileLink({ file, href, ...rest }: { file: FileValue; href?: string } & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href">) {
-  if (!href && isPdfFile(file)) return <Link to={readerPath(file.id)} {...rest} />;
-  return <a href={href ?? `/api/attachments/${file.id}`} target="_blank" rel="noopener" {...rest} />;
+function FileLink({ file, rowId, href, onClick, ...rest }: { file: FileValue; rowId: string; href?: string } & Omit<React.AnchorHTMLAttributes<HTMLAnchorElement>, "href">) {
+  const guards = href ? undefined : contentLinkEvents(captureContentAccess(rowId));
+  const props = {
+    ...rest,
+    ...guards,
+    onClick: (event: React.MouseEvent<HTMLAnchorElement>) => {
+      guards?.onClick(event);
+      if (!event.defaultPrevented) onClick?.(event);
+    },
+  };
+  if (!href && isPdfFile(file)) return <Link to={readerPath(file.id)} {...props} />;
+  return <a href={href ?? `/api/attachments/${file.id}`} target="_blank" rel="noopener" {...props} />;
 }
 
-function InlineEditor({ prop, value, onChange, onDone }: CellProps & { onDone: () => void }) {
+function InlineEditor({ prop, value, rowId, databaseId, onChange, onDone }: CellProps & { onDone: () => void }) {
   const isNumber = prop.type === "number" || prop.type === "currency" || prop.type === "percent";
   const initial = value === null || value === undefined ? "" : isNumber ? String(value).replace(".", ",") : String(value);
   const [text, setText] = useState(initial);
   const [invalid, setInvalid] = useState(false);
+  const draft = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const owner = getSessionUser()?.id;
+    if (!databaseId || !owner) return;
+    return subscribeAuthorizationFence(() => {
+      const current = draft.current;
+      if (current === undefined || current === initial) return;
+      const next = isNumber ? parseNumberInput(current) : prop.type === "title" ? current : current.trim() || null;
+      if (typeof next === "number" && Number.isNaN(next)) return;
+      draft.current = undefined;
+      parkPageEdit(owner, `/databases/${databaseId}/rows/${rowId}`, { values: { [prop.id]: next } });
+    });
+  }, [databaseId, initial, isNumber, prop.id, prop.type, rowId]);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
 
   const commit = () => {
-    if (text === initial) return onDone();
+    if (text === initial || draft.current === undefined) return onDone();
     if (isNumber) {
       const n = parseNumberInput(text);
       if (Number.isNaN(n)) return setInvalid(true);
+      draft.current = undefined;
       onChange(n);
     } else {
+      draft.current = undefined;
       onChange(prop.type === "title" ? text : text.trim() || null);
     }
     onDone();
@@ -326,6 +377,7 @@ function InlineEditor({ prop, value, onChange, onDone }: CellProps & { onDone: (
       inputMode={isNumber ? "decimal" : undefined}
       value={text}
       onChange={(e) => {
+        draft.current = e.target.value;
         setText(e.target.value);
         setInvalid(false);
       }}
@@ -335,7 +387,10 @@ function InlineEditor({ prop, value, onChange, onDone }: CellProps & { onDone: (
           e.preventDefault();
           commit();
         }
-        if (e.key === "Escape") onDone();
+        if (e.key === "Escape") {
+          draft.current = undefined;
+          onDone();
+        }
         e.stopPropagation();
       }}
       title={invalid ? t("cell.invalidNumber") : undefined}
@@ -562,51 +617,74 @@ function PersonPicker({ selected, onChange }: { selected: string[]; onChange: (i
   );
 }
 
-function FileEditor({ value, rowId, onChange }: CellProps) {
-  const files = (value as FileValue[] | null) ?? [];
-  const [busy, setBusy] = useState(false);
+const NO_FILES: FileValue[] = [];
+
+function FileEditor({ value, rowId, databaseId, prop, editable, onChange }: CellProps) {
+  const files = (value as FileValue[] | null) ?? NO_FILES;
+  const qc = useQueryClient();
+  useAppPluginsVersion();
+  const workspaceId = useContext(DatabasePluginWorkspace);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const uploadTarget = useCallback(
+    () =>
+      fileCellUploadTarget(databaseId, rowId, prop.id, () => mounted.current, () => {
+        void qc.invalidateQueries({ queryKey: ["database", databaseId] });
+        void qc.invalidateQueries({ queryKey: ["database-row", rowId] });
+      }),
+    [databaseId, prop.id, qc, rowId],
+  );
+  const recovery = useUploadRecovery(rowId, editable && !!databaseId, prop.id, databaseId, uploadTarget);
+  const { busy, count: refused, locked, checking } = useUploadState(recovery);
+  const allowed = captureContentAccess(rowId);
+  const blocked = !recovery || busy || !!refused || locked || checking;
   return (
     <div className="space-y-1">
       {files.map((f) => (
         <div key={f.id} className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
-          <FileLink file={f} className="truncate hover:underline">
+          <FileLink file={f} rowId={rowId} className="truncate hover:underline">
             {f.name}
           </FileLink>
-          <button onClick={() => onChange(files.filter((x) => x.id !== f.id))} title={t("common.remove")} className="text-neutral-400 hover:text-red-600">
+          <button
+            onClick={() => {
+              if (allowed() && mayUseDraft(rowId, true, databaseId)) onChange(files.filter((x) => x.id !== f.id));
+            }}
+            disabled={busy}
+            title={t("common.remove")}
+            className="text-neutral-400 hover:text-red-600 disabled:opacity-50"
+          >
             <X size={14} />
           </button>
         </div>
       ))}
       <button
-        disabled={busy}
-        onClick={async () => {
-          const picked = await pickFiles("*/*");
-          if (!picked.length) return;
-          setBusy(true);
-          try {
-            const uploaded = await Promise.all(picked.map((f) => uploadFile(rowId, f)));
-            onChange([...files, ...uploaded.map((u) => ({ id: u.id, name: u.filename }))]);
-          } catch (err) {
-            alert(err instanceof Error ? err.message : String(err));
-          } finally {
-            setBusy(false);
-          }
+        disabled={blocked}
+        onClick={() => {
+          if (!blocked && allowed()) void recovery?.start(() => pickFiles("*/*"), uploadTarget());
         }}
         className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
       >
         <Upload size={14} /> {busy ? t("common.uploading") : t("cell.addFile")}
       </button>
-      {fileSources().map((source) => (
+      <UploadRecoveryActions recovery={recovery} />
+      {fileCellSources(workspaceId, databaseId).map((source) => (
         <button
-          key={source.label}
-          disabled={busy}
-          onClick={async () => {
-            try {
-              const picked = (await source.pick({ pageId: rowId, multiple: true })) ?? [];
-              if (picked.length) onChange([...files, ...picked.map((u) => ({ id: u.id, name: u.filename }))]);
-            } catch (err) {
-              alert(err instanceof Error ? err.message : String(err));
-            }
+          key={source.id}
+          disabled={blocked}
+          onClick={() => {
+            if (!databaseId || blocked || !allowed()) return;
+            const target = uploadTarget();
+            if (!target.valid()) return;
+            void recovery.start(async (signal) => {
+              if (!target.valid()) return [];
+              const picked = await source.pick({ databaseId, rowId, propertyId: prop.id, multiple: true, signal });
+              return !signal.aborted && target.valid() ? picked : [];
+            }, target);
           }}
           className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-neutral-600 hover:bg-neutral-100 dark:text-neutral-300 dark:hover:bg-neutral-800"
         >

@@ -4,7 +4,7 @@ A file cell's editor adds files from Files or Photos, up to ten per choice, with
 attachments per cell (the shared cell schema) and the server's upload limit (`MAX_UPLOAD_MB`, 50 MB unless the
 administrator changes it). Discovery does not advertise the upload limit, so the iPad learns it from the server's
 `413 { maxBytes }` answer to the start request. The server allows any media type for attachments, as in the browser. Adding needs a server
-that advertises `operations.assets.resumableUpload`. An older server keeps the list without the Add buttons and says
+that advertises `operations.assets.fileCellUpload`. An older server keeps the list without the Add buttons and says
 where to add files.
 
 ## What happens to a chosen file
@@ -16,12 +16,13 @@ where to add files.
 2. **Uploaded.** One pass at a time sends each kept file through the device upload routes
    ([server docs](../../../../server/src/mobile/assets/README.md)): start, 1 MiB slices, finalize. The stage ID is saved
    after the start reply so an interrupted upload continues at the server's offset.
-3. **Recorded.** The attachment ID from finalize is written with `confirmBlobUpload`. The kept copy stays for previews.
+3. **Prepared.** Finalize saves a private preparation. Its receipt supplies the future attachment ID and the iPad
+   keeps its original bytes pending until publication.
 4. **Queued.** `DatabaseModel.setCells` queues a `row.setCells` with the cell's current value (local edits included) plus
-   the attachment. Its `project` step records the command ID on the kept file in the same transaction, and only while it
+   the attachment and the preparation ID. Its `project` step records the command ID on the kept file in the same transaction, and only while it
    records none, so the attachment reaches the cell once. The `live` check retries when the cell changed between reading
    it and queueing the edit, so a removal made meanwhile is not undone.
-5. **Settled.** The outbox owns the edit from here. When the edit leaves the outbox (accepted and confirmed by the
+5. **Settled.** The server publishes the attachment in the transaction that appends it to the cell. When the edit leaves the outbox (accepted and confirmed by the
    projection, or discarded from Changes not sent), the foreign key removes the kept file's row and its trigger releases
    the bytes.
 
@@ -35,14 +36,14 @@ rows and properties. A file for a row created offline waits until the row's crea
 | before the upload starts                    | starts with the saved request ID                                                      |
 | after the start, before its reply was saved | repeats the start request; the server returns the same stage                          |
 | in the middle of the upload                 | asks for the stage's status and continues at the server's offset                      |
-| after finalize, reply lost                  | the stage is gone, so it repeats the start request, which answers with the attachment |
-| after the attachment was recorded           | queues the cell edit                                                                  |
+| after finalize, reply lost                  | the stage is gone, so it repeats the start request and recovers the private receipt    |
+| after the receipt was recorded              | checks that the preparation still exists, then queues the cell edit                  |
 | after the cell edit was queued, reply lost  | the outbox replays the edit; the server's receipt recognises it                       |
 | the server's stage expired (24 hours)       | starts a new upload with new request IDs                                              |
 
-Receipts and stages belong to the device session. If a finalize reply is lost and the account comes back under a new
-device session (signed in again), the file is uploaded again: the cell gets it once, and the server keeps the first
-upload as an unused attachment of the row.
+Chunk stages belong to the device session. A new session for the same account can recover an existing preparation
+with the original start request ID and metadata in the same server incarnation. Drafts created before private staging
+can still send their kept bytes through the new protocol. A historically published attachment retains its existing visibility.
 
 Lost replies and unreachable servers wait 5 seconds, doubling up to 10 minutes, or as long as the server asks.
 
@@ -64,6 +65,7 @@ to do. Retry starts again with new request IDs; Discard removes the kept bytes.
 | Reason                 | When                                                              |
 | ---------------------- | ----------------------------------------------------------------- |
 | `too_large`            | larger than the server's limit (only Discard)                     |
+| `storage_limit`        | the destination or instance has reached its storage quota         |
 | `no_permission`        | the person can no longer edit the database                        |
 | `row_unavailable`      | the row was deleted or is no longer shared                        |
 | `property_unavailable` | the property was deleted or no longer holds files                 |
@@ -72,9 +74,8 @@ to do. Retry starts again with new request IDs; Discard removes the kept bytes.
 | `locked`               | the local model knows the row is locked                           |
 | `refused`              | any other refusal, or five failed attempts to queue the cell edit |
 
-The server answers 404 both for a deleted row and for one the person may no longer edit, so a 404 refreshes the database
-and uses what it shows. A lock is checked when the cell edit is sent, as in the browser: a row locked after the file was
-added shows the cell edit in Changes not sent with the lock reason, and discarding it releases the kept bytes. A locked
+The server checks row locks and edit access at preparation and again at publication. A row locked after the file was
+chosen shows a refusal in Changes not sent. A locked
 database locks its structure, not its cells.
 
 ## Refused cell edits
@@ -88,15 +89,25 @@ the iPad. Held files are read from the replica alone (`readHeldFiles`, `useHeldF
 before the upload runtime opens and on a server without resumable uploads; until that first read, no cell edit is listed
 with Replace.
 
+When publication is refused because storage capacity dropped after preparation, the held file shows the storage
+guidance and offers **Retry** and **Discard**. Retry uses a new cell command and reuses the private preparation
+while it is available. The file stays in Changes not sent across app restart. Discard removes the iPad's kept
+copy. The unpublished server preparation stays private until its normal expiry. Older servers without the
+response header show the general held-file message and Add again.
+
 ## Private data
 
 Kept bytes live only in the account's replica file store. They are removed when the refusal or the unsent cell edit is
 discarded, when the file is removed before it is queued, when the cell edit settles, and with the account's replica when
 the account leaves the iPad. Sign-out and account deletion count kept files that are not queued yet as unsent work
 (`pendingFileCellWork`, registered in `sync/native.ts`); queued ones are counted with the outbox. Sharing the unsent work
-(`account/recovery/flow.ts`) lists every kept file with its name, row title and property name and adds its bytes as
-`FileCell-<hash>.<ext>`. A row with a kept file,
+(`account/recovery/flow.ts`) lists authorized files with their name, row title and property name and adds their bytes as
+`FileCell-<hash>.<ext>`. When those bytes are gone, the entry stays and the export is incomplete. A row with a kept file,
 and its database, are not evicted under storage pressure until the file is sent or discarded.
+
+When the replica learns that edit access expired or was revoked, it locks pending work for the affected destination.
+Locked Files drafts keep their bytes across app restarts and viewer rejoin. Preview, export, replay and discard
+require restored edit access.
 
 Whatever deletes a kept file's outbox row frees its bytes: the foreign key removes the kept row and the trigger queues
 the purge. Account recovery's scrub is the exception in timing: it clears the purge queue in the same write, so the bytes

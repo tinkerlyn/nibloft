@@ -329,6 +329,9 @@ it("opens a page, journals and sends typing, merges a browser's edit on the next
   await ipad.drafts.journal.settled();
   ipad.kill();
   ipad = await f.device();
+  expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+  await ipad.queue.pin({ kind: "page", id }, true);
+  await ipad.queue.settled();
   pane = ipad.open(id);
   await ipad.settle(id);
   expect(pane.text()).toEqual(["Written on the web and on the iPad", "Added in the browser then typed"]);
@@ -380,7 +383,7 @@ it("after a restore to a new generation, reopens from the restored body with wha
   expect(await ipad.replica.read("SELECT * FROM document_edits")).toEqual([]);
 }, 90_000);
 
-it("when access is revoked while a pane is open, ends the session and keeps only the typed text", async () => {
+it("when access is revoked while a pane is open, ends the session and keeps the original edit locked", async () => {
   const f = await fixture();
   const ipad = await f.device();
   const id = await f.page(ipad, "Owner wrote qzxserverword here");
@@ -393,7 +396,8 @@ it("when access is revoked while a pane is open, ends the session and keeps only
   await ipad.settle(id);
   expect(ipad.state(id)).toEqual({ status: "ended" });
   expect(pane.type("x")).toMatchObject({ status: "refused", reason: "read-only" });
-  expect(await ipad.recovered(id)).toBe(" kvwipadword");
+  expect(await ipad.recovered(id)).toBeUndefined();
+  expect(await ipad.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: id }]);
   expect(await scanReplica(ipad.replica, ["qzxserverword"])).toEqual([]);
   // Nothing more is asked of the server for the page.
   const before = f.requests.length;

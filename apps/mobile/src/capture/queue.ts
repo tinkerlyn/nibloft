@@ -1,3 +1,5 @@
+import { capturePermission, visibleCapture } from "../policy/pending";
+import { guardCommit } from "../storage/transaction";
 import { canRetry, ConnectionError } from "../connection/errors";
 import { captureInput, type CaptureInput } from "../reuse/capture";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
@@ -54,8 +56,8 @@ export function captureFromRow(row: Row): Capture {
   };
 }
 
-export function* readCaptures(tx: ReadTransaction): Task<Capture[]> {
-  return (yield* tx.all<Row>(`SELECT ${fields}, retry_at FROM capture_queue ORDER BY sequence`)).map(captureFromRow);
+export function* readCaptures(tx: ReadTransaction, includeHeld = false): Task<Capture[]> {
+  return (yield* tx.all<Row>(`SELECT ${fields}, retry_at FROM capture_queue ${includeHeld ? "" : "WHERE " + visibleCapture} ORDER BY sequence`)).map(captureFromRow);
 }
 
 export function* canCapture(tx: ReadTransaction): Task<boolean> {
@@ -90,10 +92,17 @@ export class CaptureQueue {
 
   async list() {
     if (!this.allowed()) return [];
-    const rows = await this.replica.readSnapshot(function* (tx) {
-      return (yield* canCapture(tx)) ? yield* readCaptures(tx) : [];
+    const replica = this.replica;
+    const rows = await replica.readSnapshot(function* (tx) {
+      if (!(yield* canCapture(tx))) return [];
+      const rows = [];
+      for (const capture of yield* readCaptures(tx)) {
+        const permitted = yield* capturePermission(tx, replica, capture.id);
+        rows.push({ capture, permitted });
+      }
+      return rows;
     });
-    return this.allowed() ? rows : [];
+    return this.allowed() ? rows.filter(({ permitted }) => permitted()).map(({ capture }) => capture) : [];
   }
 
   confirm(input: CaptureInput, id: string, date = new Date()) {
@@ -109,7 +118,7 @@ export class CaptureQueue {
         `INSERT INTO capture_queue(id, client_id, destination_id, destination_kind, text, title, url, local_time)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET text = excluded.text, title = excluded.title, url = excluded.url
-         WHERE capture_queue.state = 'queued' AND capture_queue.retry_count = 0 AND capture_queue.client_id = capture_queue.id`,
+         WHERE capture_queue.state = 'queued' AND capture_queue.retry_count = 0 AND capture_queue.client_id = capture_queue.id AND ${visibleCapture}`,
         [id, id, destination.pageId, destination.kind, text, title || null, url || null, now!],
       );
     });
@@ -127,9 +136,21 @@ export class CaptureQueue {
     });
   }
 
+  private review(id: string, work: (tx: WriteTransaction) => Task<boolean>) {
+    const replica = this.replica;
+    return this.write(function* (tx) {
+      const permitted = yield* capturePermission(tx, replica, id);
+      if (!permitted()) return false;
+      guardCommit(tx, () => {
+        if (!permitted()) throw new Error("Capture account is unavailable.");
+      });
+      return yield* work(tx);
+    });
+  }
+
   edit(id: string, input: CaptureInput, retryId: string) {
     const { text, title, url } = captureInput.parse(input);
-    return this.write(function* (tx) {
+    return this.review(id, function* (tx) {
       const result = yield* tx.run(
         { table: "capture_queue", key: id },
         `UPDATE capture_queue SET text = ?, title = ?, url = ?, client_id = CASE WHEN state = 'refused' THEN ? ELSE client_id END,
@@ -141,7 +162,7 @@ export class CaptureQueue {
   }
 
   delete(id: string) {
-    return this.write(function* (tx) {
+    return this.review(id, function* (tx) {
       const result = yield* tx.run({ table: "capture_queue", key: id }, "DELETE FROM capture_queue WHERE id = ? AND state <> 'dispatching'", [id]);
       return result.changes > 0;
     });
@@ -158,11 +179,12 @@ export class CaptureQueue {
   private async sendInOrder(sender: CaptureSender): Promise<number | undefined> {
     while (this.allowed()) {
       const now = this.now();
+      const replica = this.replica;
       const next = await this.write(function* (tx) {
         const [row] = yield* tx.all<Row & { retry_count: number; retry_at: number }>(
-          `SELECT ${fields}, retry_count, retry_at FROM capture_queue WHERE state <> 'refused' ORDER BY sequence LIMIT 1`,
+          `SELECT ${fields}, retry_count, retry_at FROM capture_queue WHERE state <> 'refused' AND ${visibleCapture} ORDER BY sequence LIMIT 1`,
         );
-        if (!row) return;
+        if (!row || !(yield* capturePermission(tx, replica, row.id, true))()) return;
         if (row.retry_at > now) return { retryAt: row.retry_at };
         yield* tx.run({ table: "capture_queue", key: row.id }, "UPDATE capture_queue SET state = 'dispatching' WHERE id = ?", [row.id]);
         return { capture: captureFromRow({ ...row, state: "dispatching" }), retryCount: row.retry_count, uncertain: row.state === "dispatching" };

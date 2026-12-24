@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
+import type { Replica } from "../../src/storage";
 import type { ReplicaManager } from "../../src/storage/manager";
 
 const identity = { canonicalOrigin: "https://notes.example.test", accountId: "user", instanceId: "instance" };
@@ -29,6 +30,8 @@ describe("a sign-out purge interrupted before it finished", () => {
     const { flow, intent } = recovery(
       { reason: "sign_out", phase: "purge" },
       {
+        open: async () => ({ write: async () => false }) as unknown as Replica,
+        hasQuarantine: async () => false,
         delete: async () => {
           throw new Error("Injected replica removal failure");
         },

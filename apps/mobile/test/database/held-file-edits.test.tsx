@@ -1,6 +1,7 @@
 import { createRequire } from "node:module";
 import { act, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { ConnectionError } from "../../src/connection/errors";
 import type { AccountIdentity } from "../../src/connection/types";
 import type { FileCellRuntime } from "../../src/database/files/native";
 import type { KeptFile } from "../../src/database/files/uploads";
@@ -13,6 +14,7 @@ const fake = vi.hoisted(() => ({
   held: [] as unknown[] | Error,
   addAgain: vi.fn(async () => true),
   discard: vi.fn(async () => true),
+  check: vi.fn(async (_connection: unknown, _identity: unknown, _workspaceId: string | undefined) => {}),
 }));
 
 vi.mock("react", async () => {
@@ -29,6 +31,7 @@ vi.mock("../../src/storage/expo", () => ({
   },
 }));
 vi.mock("../../src/connection/runtime", () => ({ connection: { getSnapshot: () => ({ profiles: [] }), subscribe: () => () => {} } }));
+vi.mock("../../src/policy/member-storage", () => ({ checkStorageRetry: fake.check }));
 vi.mock("../../src/database/files/native", () => ({ openFileCellUploads: vi.fn() }));
 vi.mock("../../src/database/files/uploads", () => ({
   readHeldFiles: async () => {
@@ -48,6 +51,7 @@ const identity = { issuer: "https://nibloft.test", instanceId: "instance", userI
 const heldFile = { id: "kept", commandId: "file edit", state: "held", queued: true, heldReason: "conflicted" } as KeptFile;
 const records = [{ command: { id: "file edit", type: "row.setCells" } }, { command: { id: "rename", type: "page.update" } }];
 const replica = {
+  readSnapshot: async () => "space",
   subscribe(listener: typeof fake.listener) {
     fake.listener = listener;
     return () => {
@@ -72,6 +76,7 @@ beforeEach(() => {
   fake.held = [heldFile];
   fake.addAgain.mockClear();
   fake.discard.mockClear();
+  fake.check.mockReset();
   root = createRoot({
     nodeType: 1,
     tagName: "DIV",
@@ -119,6 +124,24 @@ it("starts the upload runtime's next pass after Add again when the runtime is op
   await act(async () => root.render(<Probe runtime={{ run } as unknown as FileCellRuntime} />));
   await act(async () => fake.open!(replica));
   await act(() => latest.addAgain("kept"));
+  expect(run).toHaveBeenCalledOnce();
+  // This edit was in conflict: storage has nothing to do with it.
+  expect(fake.check).not.toHaveBeenCalled();
+});
+
+it("asks the server about the space before it adds a file again that a storage limit refused", async () => {
+  fake.held = [{ ...heldFile, databaseId: "database", heldReason: "storage_limit" }];
+  const run = vi.fn();
+  await act(async () => root.render(<Probe runtime={{ run } as unknown as FileCellRuntime} />));
+  await act(async () => fake.open!(replica));
+  fake.check.mockRejectedValueOnce(new ConnectionError("offline"));
+  await expect(latest.addAgain("kept")).rejects.toMatchObject({ code: "offline" });
+  expect(fake.addAgain).not.toHaveBeenCalled();
+  expect(run).not.toHaveBeenCalled();
+
+  await act(() => latest.addAgain("kept"));
+  expect(fake.check).toHaveBeenLastCalledWith(expect.anything(), identity, "space");
+  expect(fake.addAgain).toHaveBeenCalledExactlyOnceWith(replica, "kept");
   expect(run).toHaveBeenCalledOnce();
 });
 

@@ -7,6 +7,7 @@ import type { SpaceCatalog } from "../../src/sync/types";
 import { Sheet } from "../../src/design/Sheet";
 import { SpaceIdentityForm } from "../../src/spaces/SpaceIdentityForm";
 import { IconPickerAnchor } from "../../src/icons/IconPicker";
+import { YourStorage } from "../../src/policy/YourStorage";
 import type { GrantDraft } from "../../src/spaces/GrantForm";
 import {
   openNotificationTarget,
@@ -25,6 +26,7 @@ const { dimensions, openURL, confirm, runWrite, writes, prompt } = vi.hoisted(()
   confirm: vi.fn((_title: string, _message: string, _actions: { style: string; onPress?: () => void }[]) => {}),
   runWrite: vi.fn(async (_change: unknown) => true),
 }));
+const discovery = vi.hoisted(() => ({ teams: [] as import("../../src/teams/client").Team[] }));
 
 let cursor = 0;
 const state = new Map<number, unknown>();
@@ -37,6 +39,7 @@ beforeEach(() => {
   effects.length = 0;
   writes.pending = [];
   writes.created = undefined;
+  discovery.teams = [];
   vi.clearAllMocks();
 });
 
@@ -111,7 +114,9 @@ vi.mock("../../src/spaces/useSpaceAdmin", () => ({
     run: runWrite,
   }),
   useAnnounce: vi.fn(),
+  useRetryWait: () => 0,
 }));
+vi.mock("../../src/teams/discovery", () => ({ useTeamDiscovery: () => ({ status: "ready", teams: discovery.teams }), refreshTeams: vi.fn() }));
 vi.mock("../../src/spaces/MembershipControls", () => ({ MembershipControls: "MembershipControls" }));
 
 const catalog: SpaceCatalog = {
@@ -190,6 +195,7 @@ it("opens browser setup when setup stays browser-only", () => {
 type Element = Button & {
   children?: ReactNode;
   value?: string;
+  choices?: { value: string; label: string }[];
   onChange: (selection: string) => void;
   onChangeText: (text: string) => void;
   onSheetCommand: (event: { nativeEvent: { command: string } }) => void;
@@ -229,6 +235,7 @@ function render(overrides: Partial<Props> = {}) {
     modal: modal.props,
     type: (type: string) => tree.find((node) => node.type === type)?.props,
     picker: () => tree.find((node) => node.type === IconPickerAnchor)?.props as unknown as Parameters<typeof IconPickerAnchor>[0] | undefined,
+    storage: () => tree.find((node) => node.type === YourStorage)?.props as unknown as Parameters<typeof YourStorage>[0] | undefined,
     control: (label: string) => tree.find(({ props }) => props.label === label || props.accessibilityLabel === label)?.props,
     text: (value: string) => tree.some(({ props }) => props.children === value),
   };
@@ -256,6 +263,46 @@ it("uses the grouped creation sheet directly, guards Cancel and selects a confir
   effects[0]!();
   expect(create().type("Choices")?.value).toBe("other");
   expect(create().sheet.dirty).toBe(false);
+});
+
+it("shows the person's own storage for the selected space only, never to guests or while creating", () => {
+  expect(render().storage()).toMatchObject({ identity: account.identity, workspaceId: "team" });
+  render().type("Choices")!.onChange("other");
+  expect(render().storage()?.workspaceId).toBe("other");
+  expect(render({ guest: true }).storage()).toBeUndefined();
+  state.clear();
+  expect(render({ initialSpace: undefined }).storage()).toBeUndefined();
+});
+
+it("keeps personal creation as the default and requires an explicit eligible team destination", () => {
+  discovery.teams = [
+    { id: "owner-team", name: "Owner team", role: "owner", workspaceIds: [] },
+    { id: "admin-team", name: "Admin team", role: "admin", workspaceIds: [] },
+    { id: "member-team", name: "Member team", role: "member", workspaceIds: [] },
+  ];
+  const create = () => render({ initialSpace: undefined });
+  const choice = () => create().type("Choices");
+  expect(choice()).toMatchObject({
+    value: "personal",
+    choices: [
+      { value: "personal", label: "Personal" },
+      { value: "team:owner-team", label: "Team · Owner team" },
+      { value: "team:admin-team", label: "Team · Admin team" },
+    ],
+  });
+  create().control("workspace.name")!.onChangeText("Study");
+  choice()!.onChange("team:admin-team");
+  expect(create().control("icon.add")).toBeUndefined();
+  create().sheet.primary!.onPress();
+  expect(runWrite).toHaveBeenLastCalledWith({ kind: "create", teamId: "admin-team", name: "Study", icon: null }, undefined);
+
+  discovery.teams = discovery.teams.filter(({ id }) => id !== "admin-team");
+  expect(create().sheet.primary?.enabled).toBe(false);
+  create().sheet.primary!.onPress();
+  expect(runWrite).toHaveBeenCalledTimes(1);
+  choice()!.onChange("personal");
+  create().sheet.primary!.onPress();
+  expect(runWrite).toHaveBeenLastCalledWith({ kind: "create", name: "Study", icon: null }, undefined);
 });
 
 it.each(["outside or swipe", "Escape", "Close", "accessibility escape", "Cancel", "switch", "notification"])(

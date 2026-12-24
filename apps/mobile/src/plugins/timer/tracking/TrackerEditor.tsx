@@ -62,6 +62,12 @@ export function TrackerEditor({
       setBusy(false);
     }
   };
+  if (!databases.some(({ id }) => id === draft.databaseId)) return (
+    <View style={controlStyles.section}>
+      <TrackerText status>{t("error.forbidden")}</TrackerText>
+      <TrackerButton title={t("mobileTimer.done")} onPress={close} />
+    </View>
+  );
   return (
     <View style={controlStyles.section}>
       <TrackerText heading>{t(tracker.name ? "mobileTracker.edit" : "mobileTracker.newTracker")}</TrackerText>

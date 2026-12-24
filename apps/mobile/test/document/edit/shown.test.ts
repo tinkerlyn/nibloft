@@ -6,7 +6,7 @@ import { readShownDocument, ShownCache } from "../../../src/document/edit/shown"
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { loadDocument } from "../../../src/document/read/load";
 import { readBlocks } from "../../../src/document/read/model";
-import { readableDocument } from "../../../src/downloads/store";
+import { documentBodySelection, readableDocument } from "../../../src/downloads/store";
 import { readReferenceDocument } from "../../../src/library/document";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { SidebarEdits } from "../../../src/sidebar/edits";
@@ -184,7 +184,10 @@ describe("pages a build without the editor can hold read as on main", () => {
     const w = await world(cleanup);
     seed(w, [p("alpha")]);
     const d = await w.launch({ realQueue: true });
+    const release = d.queue!.holdForEditing("p");
+    cleanup.push(async () => release());
     await d.download();
+    await d.settle();
     const writer = author();
     cleanup.push(async () => writer.destroy());
     writer.receive(w.server.snapshot("p").update);
@@ -276,7 +279,7 @@ describe("pages a build without the editor can hold read as on main", () => {
     d.server.web(id, Y.encodeStateAsUpdate(peer));
     peer.destroy();
     await d.download(id);
-    const [main] = await d.replica.read<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${readableDocument}`, [id]);
+    const [main] = await d.replica.read<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${documentBodySelection}`, [id]);
     expect(await d.replica.read("SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0", [id])).toHaveLength(1);
     expect(await d.replica.readSnapshot((tx) => readShownDocument(tx, id))).toEqual({ ...main, shown: main!.version });
   });

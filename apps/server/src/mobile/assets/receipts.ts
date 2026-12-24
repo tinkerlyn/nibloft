@@ -1,4 +1,4 @@
-import { MOBILE_COMMAND_FUTURE_MS, t, type MobileAssetFinalized } from "@nibloft/shared";
+import { MOBILE_COMMAND_FUTURE_MS, t, type MobileAssetFinalized, type MobileFileCellFinalized } from "@nibloft/shared";
 import { sql } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import type { DbLike } from "../../db/index.js";
@@ -31,7 +31,7 @@ function receiptKey(actor: Actor, requestId: string) {
   return sql`user_id = ${userId} AND session_id = ${sessionId} AND incarnation = ${incarnation} AND command_id = ${`assets:${requestId}`}`;
 }
 
-export function completeAssetStart(db: DbLike, actor: Actor, requestId: string, result: MobileAssetFinalized) {
+export function completeAssetStart(db: DbLike, actor: Actor, requestId: string, result: MobileAssetFinalized | MobileFileCellFinalized) {
   const outcome = JSON.stringify({ value: { status: "complete", result } });
   db.run(sql`UPDATE mobile_command_receipts SET outcome = ${outcome} WHERE ${receiptKey(actor, requestId)}`);
 }

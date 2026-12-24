@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { and, count, eq, ne, sql } from "drizzle-orm";
+import { and, count, eq, isNull, ne, sql } from "drizzle-orm";
 import { deleteUserSessions } from "../auth/sessions.js";
+import type { DbLike } from "../db/index.js";
 import { groupMembers, groups, users } from "../db/schema.js";
 import { addGroupMembers, assertNameFree, createGroup, findGroup, removeGroupMembers, setGroupMembers, type GroupRow } from "../groups.js";
-import { createUser, revokeAccountLinks, type UserRow } from "../users.js";
+import { administrativeProvisioningState, createUser, revokeAccountLinks, type UserRow } from "../users.js";
 import { audit, personTarget } from "../audit.js";
+import { teamsWaitedFor } from "../team-places.js";
 
 /**
  * SCIM 2.0 users and groups, for the SSO provider to create, update and disable accounts and keep the company's
@@ -111,15 +113,15 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
       location: `${base()}/Users/${u.id}`,
     },
   });
-  const find = (id: string) => {
-    const u = db.select().from(users).where(eq(users.id, id)).get();
+  const find = (id: string, store: DbLike = db) => {
+    const u = store.select().from(users).where(eq(users.id, id)).get();
     if (!u) throw new ScimError(404, "User not found.");
     return u;
   };
 
   /** Applies a change, refusing what would lock everyone out or take someone else's address. */
   function update(
-    u: UserRow,
+    id: string,
     change: {
       email?: string;
       name?: string;
@@ -127,66 +129,75 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
       active?: boolean;
     },
   ): UserRow {
-    const set: Partial<typeof users.$inferInsert> = {};
-    if (change.name) set.name = change.name.slice(0, 100);
-    if (change.externalId !== undefined)
-      set.scimExternalId = change.externalId || null;
-    if (change.email && (change.email !== u.email.toLowerCase() || !u.emailVerified)) {
-      if (
-        db
-          .select({ id: users.id })
-          .from(users)
-          .where(
-            and(
-              sql`lower(${users.email}) = ${change.email}`,
-              ne(users.id, u.id),
-            ),
-          )
-          .get()
-      ) {
-        throw new ScimError(
-          409,
-          "Another account has this address.",
-          "uniqueness",
-        );
-      }
-      set.email = change.email;
-      set.emailVerified = true;
-    }
-    if (change.active !== undefined && change.active === u.disabled) {
-      if (!change.active && u.role === "admin") {
-        const others =
-          db
-            .select({ n: count() })
+    const { updated, set, waitingTeamIds } = db.transaction((tx) => {
+      const u = find(id, tx);
+      const set: Partial<typeof users.$inferInsert> = {};
+      if (change.name) set.name = change.name.slice(0, 100);
+      if (change.externalId !== undefined)
+        set.scimExternalId = change.externalId || null;
+      if (change.email && (change.email !== u.email.toLowerCase() || !u.emailVerified)) {
+        if (
+          tx
+            .select({ id: users.id })
             .from(users)
             .where(
               and(
-                eq(users.role, "admin"),
-                eq(users.disabled, false),
+                sql`lower(${users.email}) = ${change.email}`,
                 ne(users.id, u.id),
               ),
             )
-            .get()?.n ?? 0;
-        if (others === 0)
+            .get()
+        ) {
           throw new ScimError(
-            400,
-            "This is the last administrator; it can't be disabled.",
-            "mutability",
+            409,
+            "Another account has this address.",
+            "uniqueness",
           );
+        }
+        set.email = change.email;
+        set.emailVerified = true;
       }
-      set.disabled = !change.active;
-    }
-    if (!Object.keys(set).length) return u;
-    const updated = db.transaction((tx) => {
+      if (change.active !== undefined && change.active === u.disabled) {
+        if (!change.active && u.role === "admin") {
+          const others =
+            tx
+              .select({ n: count() })
+              .from(users)
+              .where(
+                and(
+                  eq(users.role, "admin"),
+                  eq(users.disabled, false),
+                  ne(users.id, u.id),
+                ),
+              )
+              .get()?.n ?? 0;
+          if (others === 0)
+            throw new ScimError(
+              400,
+              "This is the last administrator; it can't be disabled.",
+              "mutability",
+            );
+        }
+        set.disabled = !change.active;
+      }
+      const provisioningState = administrativeProvisioningState(
+        u,
+        change.active === undefined ? undefined : !change.active,
+        set.email !== undefined || (set.scimExternalId !== undefined && set.scimExternalId !== u.scimExternalId),
+      );
+      if (provisioningState !== u.provisioningState) set.provisioningState = provisioningState;
+      if (!Object.keys(set).length) return { updated: u, set, waitingTeamIds: [] };
       if (set.email) revokeAccountLinks(tx, u.id);
       if (set.disabled) deleteUserSessions(tx, u.id, null, "account_disabled");
-      return tx.update(users).set(set).where(eq(users.id, u.id)).returning().get();
-    });
+      const updated = tx.update(users).set(set).where(eq(users.id, id)).returning().get();
+      // The account is enabled in any case; in a team that filled up meanwhile, the membership waits for a place.
+      return { updated, set, waitingTeamIds: set.disabled === false ? teamsWaitedFor(tx, id) : [] };
+    }, { behavior: "immediate" });
     if (set.disabled) {
       app.collab.revalidateAll();
     }
-    if (set.disabled !== undefined) {
-      audit(db, null, { action: set.disabled ? "user.disabled" : "user.enabled", actor: null, target: personTarget(db, u.id), details: { via: "scim" } });
+    if (set.disabled !== undefined || (change.active === false && set.provisioningState === "revoked")) {
+      audit(db, null, { action: change.active ? "user.enabled" : "user.disabled", actor: null, target: personTarget(db, id), details: { via: "scim", ...(waitingTeamIds.length && { waitingTeamIds }) } });
     }
     return updated;
   }
@@ -285,7 +296,7 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
       locale: "en",
     });
     audit(db, req, { action: "account.created", actor: null, target: personTarget(db, u.id), details: { via: "scim", role: "member" } });
-    u = update(u, {
+    u = update(u.id, {
       externalId: body.externalId,
       active: body.active === undefined ? true : bool(body.active),
     });
@@ -296,7 +307,7 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
     "/Users/:id",
     async (req, reply) => {
       const body = req.body ?? {};
-      const u = update(find(req.params.id), {
+      const u = update(req.params.id, {
         email: email(body) || undefined,
         name: nameOf(body),
         externalId: body.externalId,
@@ -371,12 +382,12 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
       change.name =
         [given.givenName, given.familyName].filter(Boolean).join(" ") ||
         undefined;
-    return send(reply, toScim(update(find(req.params.id), change)));
+    return send(reply, toScim(update(req.params.id, change)));
   });
 
   // Removed at the provider: disabled here, not deleted.
   app.delete<{ Params: { id: string } }>("/Users/:id", async (req, reply) => {
-    update(find(req.params.id), { active: false });
+    update(req.params.id, { active: false });
     return reply.status(204).send();
   });
 
@@ -440,9 +451,9 @@ export const scimRoutes: FastifyPluginAsync = async (app) => {
         const attr = m[1]!.toLowerCase();
         const where =
           attr === "externalid" ? eq(groups.scimExternalId, value) : attr === "id" ? eq(groups.id, value) : sql`lower(${groups.name}) = ${value.toLowerCase()}`;
-        rows = db.select().from(groups).where(where).all();
+        rows = db.select().from(groups).where(and(isNull(groups.teamId), where)).all();
       } else {
-        rows = db.select().from(groups).orderBy(groups.createdAt).all();
+        rows = db.select().from(groups).where(isNull(groups.teamId)).orderBy(groups.createdAt).all();
       }
       const page = rows.slice(start - 1, start - 1 + size);
       const full = !withoutMembers(req.query);

@@ -23,6 +23,9 @@ import {
   type WorkspaceSummary,
 } from "@nibloft/shared";
 import { findTokenUser, type TokenScope } from "./api-tokens.js";
+import { HttpError } from "./http.js";
+import { requestLocale, withLocale } from "./i18n.js";
+import { VIA_MCP_HEADER, VIA_MCP_VALUE } from "./usage-limits.js";
 
 const VERSION = "1.3.0";
 
@@ -45,6 +48,8 @@ function apiCaller(app: FastifyInstance, req: FastifyRequest): Call {
       url: `/api${url}`,
       headers: {
         authorization: req.headers.authorization!,
+        // Counted as one MCP call already: the API doesn't count it again as a call of the token.
+        [VIA_MCP_HEADER]: VIA_MCP_VALUE,
         ...(req.headers["accept-language"] ? { "accept-language": req.headers["accept-language"] } : {}),
         ...(body === undefined ? {} : { "content-type": "application/json" }),
       },
@@ -546,6 +551,12 @@ function buildServer(call: Call, scope: TokenScope, baseUrl: string): McpServer 
   return server;
 }
 
+/** The requests a JSON-RPC body holds (one or a batch) that expect an answer: what an MCP call is counted by. */
+export function rpcRequests(body: unknown): number {
+  const messages = Array.isArray(body) ? body : [body];
+  return messages.filter((m) => m && typeof m === "object" && typeof (m as { method?: unknown }).method === "string" && "id" in m).length;
+}
+
 /**
  * The MCP server (Streamable HTTP, without sessions), for AI agents such as Claude: each request is answered on its
  * own, with the tools of the token it carries. Tokens are personal API tokens, or tokens given to an app with OAuth.
@@ -555,9 +566,9 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
   const cors = {
     "access-control-allow-origin": "*",
     "access-control-allow-headers": "authorization, content-type, mcp-protocol-version, mcp-session-id, last-event-id",
-    "access-control-expose-headers": "www-authenticate, mcp-session-id",
+    "access-control-expose-headers": "www-authenticate, mcp-session-id, retry-after",
   };
-  const rpcError = (code: number, message: string) => ({ jsonrpc: "2.0", error: { code, message }, id: null });
+  const rpcError = (code: number, message: string, data?: Record<string, unknown>) => ({ jsonrpc: "2.0", error: { code, message, ...(data ? { data } : {}) }, id: null });
 
   app.options("/mcp", async (_req, reply) =>
     reply
@@ -576,6 +587,19 @@ export const mcpRoutes: FastifyPluginAsync = async (app) => {
         .status(401)
         .header("www-authenticate", `Bearer resource_metadata="${metadata}"${bearer ? ', error="invalid_token"' : ""}`)
         .send(rpcError(-32001, "Unauthorized"));
+    }
+    // The MCP switch and limit of the owners the token reaches, when the server counts usage. A batch counts for each
+    // of its requests; the answers to the server and notifications are free.
+    req.user = found.user;
+    try {
+      withLocale(requestLocale(req), () => app.usageLimits?.meterToken("mcp", found.user, found.scope, { cost: rpcRequests(req.body) }));
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      const retry = typeof error.data?.retryAfterSeconds === "number" ? { "retry-after": String(error.data.retryAfterSeconds) } : {};
+      return reply
+        .headers(retry)
+        .status(error.statusCode)
+        .send(rpcError(error.statusCode === 429 ? -32003 : -32002, error.message, { code: error.code, ...error.data }));
     }
     const server = buildServer(apiCaller(app, req), found.scope, app.config.appUrl);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });

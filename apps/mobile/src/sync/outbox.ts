@@ -1,3 +1,4 @@
+import { commandDeadlineChecks, holdEdit, pendingAccessSalvage, visibleCommand } from "../policy/pending";
 import { galleryDestination, galleryEnvelope } from "../gallery/creation";
 import { canRetryCoverPreparation, coverRetryDelay, readCoverDraft, readPreparedCover, type CoverPreparation } from "../page-actions/covers";
 import { canEditPageTitle } from "../reuse/sidebar";
@@ -39,7 +40,7 @@ import { ConnectionError } from "../connection/errors";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { frameKey, purgeConfirmedPermanentDelete, readCatalogState, readFrames } from "./catalog";
 import { compareEdit, editedValues, equalValue, fieldValues, matchesIntent, projectedFields, type FieldValues } from "./editValues";
-import type { CommandContext, CommandDraft, JournalCommand, LocalEffect, NotSent, PageFrame, RevisionObservation, SyncServices, SyncTransport } from "./types";
+import type { CommandContext, CommandDraft, CommandResults, JournalCommand, LocalEffect, NotSent, PageFrame, RevisionObservation, SyncServices, SyncTransport } from "./types";
 
 export type Entry = {
   id: string;
@@ -88,8 +89,8 @@ function outboxChange(command: JournalCommand) {
   return change;
 }
 
-export function* readOutbox(tx: ReadTransaction, recovery = false, pageId?: string): Task<Entry[]> {
-  const conditions = [...(recovery ? ["state <> 'applied'"] : []), ...(pageId === undefined ? [] : ["json_extract(effect, '$.personal.pageId') = ?"])];
+export function* readOutbox(tx: ReadTransaction, recovery = false, pageId?: string, includeHeld = false): Task<Entry[]> {
+  const conditions = [...(includeHeld ? [] : [visibleCommand]), ...(recovery ? ["state <> 'applied'"] : []), ...(pageId === undefined ? [] : ["json_extract(effect, '$.personal.pageId') = ?"])];
   const filter = conditions.length ? " WHERE " + conditions.join(" AND ") : "";
   return decodeOutbox(yield* tx.all<EntryRow>("SELECT * FROM sync_outbox" + filter + " ORDER BY sequence", pageId === undefined ? [] : [pageId]));
 }
@@ -106,7 +107,8 @@ export function decodeOutbox(rows: EntryRow[]): Entry[] {
   }));
 }
 
-const unsent =
+/** The commands storage keeps as unsent work. A conflicted edit of any other kind counts as settled. */
+export const unsentCommand =
   `state IN ('queued', 'sent') OR (state = 'not_sent' AND (reason IS NOT 'conflicted' OR ${propertyCommandSql}
     OR json_extract(command, '$.type') IN ('comment.edit', 'view.create', 'view.update', 'view.delete', 'page.setCover', 'page.setIcon')
     OR json_extract(command, '$.type') GLOB 'savedSearch.*'))`;
@@ -114,9 +116,10 @@ export const notSentFilter = "(state = 'not_sent' OR (state = 'sent' AND reason 
 
 export const pendingSyncWork = {
   owner: "R02",
-  query: `SELECT 1 FROM sync_outbox WHERE ${unsent} UNION ALL SELECT 1 FROM sync_detached_updates LIMIT 1`,
+  query: `SELECT 1 FROM sync_outbox WHERE (${unsentCommand}) OR (state <> 'applied' AND NOT (${visibleCommand})) UNION ALL SELECT 1 FROM sync_detached_updates LIMIT 1`,
   salvage: [
-    { table: "sync_outbox", columns: ["command", "effect", "reason"], where: unsent },
+    { table: "sync_outbox", columns: ["command", "effect", "reason"], where: unsentCommand },
+    pendingAccessSalvage,
     { table: "page_cover_drafts", columns: ["command_id", "hash", "size", "filename", "content_type"], where: "hash IS NOT NULL" },
     // sync_detached_updates is salvaged by the storage layer itself (QuarantineSalvage.detachedUpdates).
   ],
@@ -364,7 +367,7 @@ export function* enqueueIn(
 }
 
 export function* discardNotSent(tx: WriteTransaction, id: string): Task<boolean> {
-  const [entry] = yield* tx.all<{ command: string; reason: string }>("SELECT command, reason FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
+  const [entry] = yield* tx.all<{ command: string; reason: string }>(`SELECT command, reason FROM sync_outbox WHERE id = ? AND state = 'not_sent' AND ${visibleCommand}`, [id]);
   if (!entry || JSON.parse(entry.command).type === "gallery.create") return false;
   if (entry.reason === "timer_log_generation_changed") yield* releaseTimerRun(tx, id);
   const result = yield* tx.run(outboxChange(JSON.parse(entry.command) as JournalCommand), "DELETE FROM sync_outbox WHERE id = ? AND state = 'not_sent'", [id]);
@@ -378,7 +381,7 @@ export function* supersedeHeldCells(tx: WriteTransaction, reviewed: Entry): Task
   const held = decodeOutbox(
     yield* tx.all<EntryRow>(
       `SELECT * FROM sync_outbox WHERE state = 'not_sent' AND json_extract(command, '$.type') = 'row.setCells'
-       AND json_extract(command, '$.payload.databaseId') = ? AND json_extract(command, '$.payload.id') = ?`,
+       AND json_extract(command, '$.payload.databaseId') = ? AND json_extract(command, '$.payload.id') = ? AND ${visibleCommand}`,
       [databaseId, id],
     ),
   );
@@ -472,7 +475,7 @@ const deleteDispatchUnsent = "delete_dispatch_unsent";
 export function* cancelPermanentDelete(tx: WriteTransaction, pageId: string): Task<CancelPermanentDelete> {
   const result = yield* tx.run(change,
     `DELETE FROM sync_outbox WHERE json_extract(command, '$.type') = 'page.deletePermanently'
-      AND json_extract(command, '$.payload.id') = ? AND state = 'queued' AND wire_command IS NULL`,
+      AND json_extract(command, '$.payload.id') = ? AND state = 'queued' AND wire_command IS NULL AND ${visibleCommand}`,
     [pageId],
   );
   if (result.changes) return "cancelled";
@@ -489,7 +492,7 @@ export function* discardCommentEdits(tx: WriteTransaction, pageId: string, id: s
     change,
     `DELETE FROM sync_outbox WHERE json_extract(command, '$.type') = 'comment.edit'
       AND json_extract(effect, '$.personal.pageId') = ? AND json_extract(command, '$.payload.id') = ?
-      AND (state = 'not_sent' OR (state = 'queued' AND wire_command IS NULL))`,
+      AND (state = 'not_sent' OR (state = 'queued' AND wire_command IS NULL)) AND ${visibleCommand}`,
     [pageId, id],
   );
 }
@@ -874,6 +877,16 @@ function twinProofs(entries: Entry[], proofs: Map<string, CommandProof>, exactCe
   return cells;
 }
 
+function* replayableOutbox(tx: ReadTransaction, replica: Replica, session: string): Task<Entry[]> {
+  const entries = yield* readOutbox(tx);
+  const permitted = yield* commandDeadlineChecks(tx, replica, session, entries, true);
+  const blocked = new Set(entries.filter((entry) => !permitted(entry.id)).map(({ id }) => id));
+  return entries.filter(({ id, command }) => {
+    if (command.dependsOn.some((prior) => blocked.has(prior))) blocked.add(id);
+    return !blocked.has(id);
+  });
+}
+
 export async function planBatch(
   replica: Replica,
   context: CommandContext,
@@ -894,7 +907,7 @@ export async function planBatch(
     return {
       // Prerequisites the server confirmed before a restore started this generation.
       earlierProofs: new Set((yield* tx.all<{ id: string }>("SELECT id FROM sync_command_proofs WHERE generation <> ?", [context.generation])).map(({ id }) => id)),
-      entries: yield* readOutbox(tx),
+      entries: yield* replayableOutbox(tx, replica, context.session),
       frames: new Map((yield* readFrames(tx)).map((frame) => [frameKey(frame), frame])),
       generationProofs: new Map(
         (yield* tx.all<CommandProof>("SELECT * FROM sync_command_proofs WHERE generation = ? AND expires_at > ?", [context.generation, now])).map((proof) => [
@@ -915,6 +928,7 @@ export async function planBatch(
     ),
   );
   const rejected = new Map<string, string>();
+  const unavailableTargets = new Set<string>();
   const observed = new Map<string, FieldValues>();
   const boundBases = new Map<string, FieldValues>();
   const rowConflicts = new Map<string, MobileCommandTarget>();
@@ -962,6 +976,11 @@ export async function planBatch(
               : personalSupport?.comments;
     const retryUnavailable = inbox && supported && entry.state === "not_sent" && entry.reason === "inbox_unavailable";
     const timerLog = command.type === "timer.log";
+    if (timerLog && (
+      entry.effect.timer?.log?.originUnverified ||
+      (command.payload.input.destination !== undefined && personalSupport?.timerLogDestination !== true) ||
+      (command.payload.input.destination === undefined && personalSupport?.timerLogDestination === true)
+    )) continue;
     const logPrerequisite = entry.effect.timer?.log?.prerequisite;
     const timestamp = commandTime(entry.wire_command?.id ?? (timerLog ? command.id : id));
     const expired = timestamp <= now - MOBILE_COMMAND_RETENTION_MS;
@@ -1049,6 +1068,10 @@ export async function planBatch(
     const pageAction = isPageActionCommand(command);
     const property = command.type === "property.create" || command.type === "property.update";
     const rowEdit = command.type === "row.setCells";
+    if (rowEdit && command.payload.fileUploadId && services.transport?.supportsFileCellUpload?.() !== true) {
+      waitingForReplay.add(id);
+      continue;
+    }
     const cellDependencies = rowEdit ? Object.values(command.base).flatMap((base) => (typeof base === "string" ? [] : [base.commandId])) : [];
     const previousWire = entry.wire_command;
     const projectedTwinFields = previousWire ? undefined : entry.effect.projectedTwinFields;
@@ -1278,7 +1301,7 @@ export async function planBatch(
         rejected.set(id, "comment_not_cached");
         continue;
       }
-    } else if (!uncertain && !(await canReplay(entry, frames, creates, selected, probeRow))) {
+    } else if ((!uncertain || (rowEdit && services.transport?.clientPolicy)) && !(await canReplay(entry, frames, creates, selected, probeRow))) {
       rejected.set(id, "access_changed");
       continue;
     }
@@ -1419,6 +1442,7 @@ export async function planBatch(
         const target = await observeTarget(entry);
         if (!target) {
           rejected.set(id, "access_changed");
+          unavailableTargets.add(id);
           continue;
         }
         // Only a projection hint may be replaced on equal values. A direct
@@ -1609,6 +1633,10 @@ export async function planBatch(
     // transaction must invalidate the entire stale plan, including its dependents.
     const plannedIds = [...rejected.keys(), ...batch.map(({ entry }) => entry.id)];
     if (coverToPrepare) plannedIds.push(coverToPrepare.id);
+    const permitted = yield* commandDeadlineChecks(tx, replica, context.session, plannedIds.map((id) => byId.get(id)!), true);
+    for (const id of plannedIds) {
+      if (!permitted(id) || !(yield* tx.all(`SELECT 1 FROM sync_outbox WHERE id = ? AND ${visibleCommand}`, [id])).length) return false;
+    }
     for (const id of plannedIds) {
       const entry = byId.get(id)!;
       if (
@@ -1663,8 +1691,13 @@ export async function planBatch(
           yield* tx.run(change, "UPDATE sync_outbox SET effect = json_remove(effect, '$.timer.log.promptSession') WHERE id = ?", [id]);
         }
       }
-      if (reason === "access_changed" || reason === "comment_page_gone")
+      if (reason === "access_changed" || reason === "comment_page_gone") {
         yield* tx.run(change, "UPDATE sync_outbox SET receipt = NULL, base_values = '{}', review_values = '{}' WHERE id = ?", [id]);
+        const pageId = entry.effect.personal?.pageId;
+        if (unavailableTargets.has(id) || (reason === "comment_page_gone" && pageId && !frames.has("page:" + pageId))) {
+          yield* holdEdit(tx, "command", id);
+        }
+      }
       if (entry.command.type === "timer.log" && reason === "dependency_failed") {
         const [held] = yield* tx.all("SELECT 1 FROM sync_outbox WHERE id = ? AND reason = 'timer_log_expired'", [id]);
         if (held) continue;
@@ -1739,7 +1772,7 @@ export async function acknowledge(
   replica: Replica,
   batch: Dispatch[],
   context: CommandContext,
-  response: { incarnation: string; outcomes: MobileCommandOutcome[] },
+  response: CommandResults,
   deferred: Set<string>,
   now: number,
   newId?: () => string,
@@ -1833,7 +1866,9 @@ export async function acknowledge(
       const expired = outcome.outcome === "refused" && outcome.reason === "expired";
       const alreadySaved = dispatch.command.type === "timer.log" && dispatch.entry.effect.timer?.log?.reviewEdited &&
         outcome.outcome === "applied" && mobileTimerLogReuseFieldsSchema.safeParse(outcome.target.fields).success;
-      const reason = alreadySaved ? "timer_log_already_saved" : applied
+      const storageLimited = dispatch.command.type === "row.setCells" && dispatch.command.payload.fileUploadId &&
+        outcome.outcome === "refused" && outcome.reason === "validation" && response.storageLimitedCommandIds?.has(outcome.id);
+      const reason = storageLimited ? "storage_limit" : alreadySaved ? "timer_log_already_saved" : applied
         ? null
         : expired && dispatch.command.type === "timer.log" && hasTimerLogRun(dispatch.command)
           ? "timer_log_expired"
@@ -1860,6 +1895,14 @@ export async function acknowledge(
       }
       if (dispatch.command.type === "page.setCover" && applied && dispatch.entry.effect.coverDraft) {
         yield* tx.run({ table: "page_cover_drafts", key: id }, "DELETE FROM page_cover_drafts WHERE command_id = ?", [id]);
+      }
+      if (outcome.outcome === "refused" && outcome.reason === "no_permission" &&
+          (!isTimerCommand(dispatch.command) || dispatch.command.type === "timer.log")) {
+        const [inTrash] = yield* tx.all(
+          `SELECT 1 FROM sync_frames, json_each(frame, '$.trash.pages') AS entry
+           WHERE sync_frames.key = 'sidebar' AND entry.value->>'id' = ?`, [targetId(dispatch.command)],
+        );
+        if (!inTrash) yield* holdEdit(tx, "command", id);
       }
       const visible = (applied && !alreadySaved) || outcome.outcome === "conflicted";
       yield* tx.run(outboxChange(dispatch.entry.command), "UPDATE sync_outbox SET state = ?, reason = ?, receipt = ?, receipt_visible = ? WHERE id = ?", [

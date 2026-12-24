@@ -15,6 +15,7 @@ import { catalogClockQuery, type CatalogClock } from "../changes/generation.js";
 import { catalogAccessHead } from "./positions.js";
 import { streamPositions } from "../changes/cursor.js";
 import type { MobilePrincipal } from "../sessions/store.js";
+import { inheritedTeamShareAllowedSql } from "../../team-access-sql.js";
 
 export const TRASH_FIRST_PAGE = 50;
 const CURSOR_TTL = 30 * 60_000;
@@ -46,8 +47,8 @@ export function catalogTrash(db: Db, secret: string) {
   // Seek by Trash order first. Readers with partial access check a candidate's
   // ancestors, including a full grant across workspace edges.
   const shared = db.$client.prepare<{ space: string; userId: string; at: number; id: string; limit: number }, TrashRow>(`
-    WITH RECURSIVE roots(id) AS MATERIALIZED (
-      SELECT DISTINCT page_id FROM effective_page_permissions WHERE user_id = @userId AND role = 'full'
+    WITH RECURSIVE roots(id, local_only) AS MATERIALIZED (
+      SELECT DISTINCT page_id, local_only FROM effective_page_permissions WHERE user_id = @userId AND role = 'full'
     )
     SELECT ${columns} FROM pages p INDEXED BY mobile_catalog_trash_order_idx
     WHERE p.workspace_id = @space AND ${boundary}
@@ -58,7 +59,8 @@ export function catalogTrash(db: Db, secret: string) {
           UNION ALL SELECT ancestor.parent_id, l.depth + 1
           FROM lineage l JOIN pages ancestor ON ancestor.id = l.id WHERE ancestor.parent_id IS NOT NULL AND l.depth < 1000
         )
-        SELECT 1 FROM lineage l JOIN roots r ON r.id = l.id
+        SELECT 1 FROM lineage l JOIN roots r ON r.id = l.id JOIN pages ancestor ON ancestor.id = l.id
+        WHERE ${inheritedTeamShareAllowedSql("p.workspace_id", "ancestor.workspace_id", "@userId", "r.local_only")}
       )
     ORDER BY p.deleted_at DESC, p.id DESC LIMIT @limit
   `);
@@ -87,6 +89,7 @@ export function catalogTrash(db: Db, secret: string) {
   });
   function scope(principal: MobilePrincipal) {
     const userId = principal.user.id;
+    // Trash requires space membership even when the reader has a full page share.
     const eligible = principal.user.role === "guest" ? [] : spaces.all(userId);
     return {
       userId,

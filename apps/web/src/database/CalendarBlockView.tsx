@@ -20,7 +20,7 @@ import {
   type OptionColor,
 } from "@nibloft/shared";
 import { api } from "../lib/api";
-import { sendOrQueue } from "../lib/offline";
+import { sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { pageTitle } from "../lib/tree";
 import { CalendarGrid, calendarTypeButton, moveDate, placeRow, type CalendarEntry, type CalendarMode } from "./Calendar";
 import { colorLabel, OPTION_CLASSES } from "./format";
@@ -36,11 +36,13 @@ export interface Loaded {
 
 /** Databases of calendar sources, as the reader sees them; `hidden` counts those they can't open. */
 export function useSourceDatabases(sources: CalendarSource[], token: string | null) {
+  const { pending, locked } = useOfflineQueue();
   const queries = useQueries({
     queries: sources.map((s) => ({
       queryKey: token ? ["public", token, "database", s.databaseId] : dbKey(s.databaseId),
       queryFn: async () =>
         (await api<{ database: DatabaseData }>(token ? `/public/${token}/databases/${s.databaseId}` : `/databases/${s.databaseId}`)).database,
+      select: !token && (pending || locked) ? (data: DatabaseData) => withQueuedChanges(data) : undefined,
       retry: false,
       refetchInterval: () => (document.visibilityState === "visible" && !token ? 5000 : false),
     })),
@@ -113,10 +115,6 @@ export function CalendarBlockView({ node, updateAttributes, editor, extension }:
     const value = prop && (entry.row.values[prop.id] as DateValue | null);
     if (!item || !prop || !value) return;
     const next = moveDate(value, daysBetween(from, to));
-    qc.setQueryData<DatabaseData>(
-      dbKey(item.data.id),
-      (d) => d && { ...d, rows: d.rows.map((r) => (r.id === entry.row.id ? { ...r, values: { ...r.values, [prop.id]: next } } : r)) },
-    );
     try {
       await sendOrQueue(`/databases/${item.data.id}/rows/${entry.row.id}`, { values: { [prop.id]: next } });
     } catch (err) {

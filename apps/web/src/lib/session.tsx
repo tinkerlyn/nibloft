@@ -1,13 +1,29 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { currentLocale, setDateOrder, type PublicUser } from "@nibloft/shared";
-import { api } from "./api";
+import { api, instanceSettingsSaved } from "./api";
 import { setLocale } from "./i18n";
-import { canUseOfflineOwner, isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
+import { canUseOfflineOwner, clearOfflineData, flush, isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
 import { discardSessionRead, hasPendingSignOut, readSession, subscribeToSignOut } from "./session-actions";
 import { startSurfaceOutbox } from "../surface/sync/outbox";
+import { cancelClientPolicyReads, endPolicySession, refreshClientPolicy, suspendWorkspacePluginPolicies, watchAccountManagementFocus, watchPolicyAccess } from "./client-policy";
+import { capabilitiesKey } from "./capabilities";
+import { brandingKey } from "./branding";
+import {
+  accountAuthorization,
+  authorizationGeneration,
+  authorizationNetwork,
+  checkAuthorization,
+  confirmOfflineInstance,
+  subscribeAuthorizationFence,
+  suspendAuthorization,
+} from "./offline-authorization";
+import { mayServeOfflineAsset } from "./resource-authorization";
+import { sessionChanging, sessionStamp, subscribeToSessionChange } from "./session-change";
 
 let syncStarted = false;
+const resourceQueries = new Set([capabilitiesKey[0], "team-workspaces", "team-directory", "team-groups", "workspaces", "pages", "shared", "page", "database", "database-row", "synced-block", "file-info", "shares", "members", "public-link", "button-public-link", "plugin-resource-workspace", "plugin-database-workspaces"]);
 
 interface SessionState {
   user: PublicUser | null;
@@ -21,7 +37,153 @@ const SessionContext = createContext<SessionState | null>(null);
 
 let sessionCache: QueryClient | null = null;
 /** Reads the current session from outside React, for plugin callbacks. */
-export const getSessionUser = () => (hasPendingSignOut() || isOfflineDataPaused() ? null : (sessionCache?.getQueryData<PublicUser | null>(["me"]) ?? null));
+export const getSessionUser = () =>
+  hasPendingSignOut() || isOfflineDataPaused() || accountAuthorization() === "locked" ? null : (sessionCache?.getQueryData<PublicUser | null>(["me"]) ?? null);
+
+export function watchSessionAccess(qc: QueryClient) {
+  sessionCache = qc;
+  let principalRead: { stamp: string; done: Promise<{ userId: string | null | undefined; instanceId?: string }> } | undefined;
+  const instanceIdentity = async () => {
+    try {
+      const response = await fetch("/api/mobile/discovery?offline-access=1", { cache: "no-store", signal: AbortSignal.timeout(1500) });
+      if (!response.ok || response.headers.has("x-nibloft-offline")) return;
+      const { instanceId } = (await response.json()) as { instanceId?: unknown };
+      if (typeof instanceId === "string" && /^[a-f0-9]{32}$/.test(instanceId)) return instanceId;
+    } catch {
+      // Discovery is optional on older and mobile-disabled servers.
+    }
+  };
+  const verifyPrincipal = async (accountId: string) => {
+    const stamp = sessionStamp();
+    if (principalRead?.stamp !== stamp) {
+      const request = fetch("/api/auth/me?offline-access=1", {
+        credentials: "same-origin",
+        cache: "no-store",
+        signal: AbortSignal.timeout(4_000),
+      })
+        .then(async (response) => {
+          if (response.headers.has("x-nibloft-offline")) return;
+          if (response.status === 401) return null;
+          if (!response.ok) return;
+          const session = (await response.json()) as { user?: { id?: string } };
+          return session.user?.id;
+        })
+        .catch(() => undefined);
+      const done = Promise.all([request, instanceIdentity()])
+        .then(([userId, instanceId]) => ({ userId, instanceId }))
+        .finally(() => {
+          if (principalRead?.done === done) principalRead = undefined;
+        });
+      principalRead = { stamp, done };
+    }
+    const { userId, instanceId } = await principalRead.done;
+    if (stamp !== sessionStamp() || userId === undefined) return;
+    if (userId !== accountId) return false;
+    return confirmOfflineInstance(accountId, instanceId) ? true : undefined;
+  };
+  const stopAccess = watchPolicyAccess(
+    () => void clearOfflineData({ keepEdits: true }),
+    async () => {
+      const affected = { predicate: (query: { queryKey: readonly unknown[] }) => resourceQueries.has(String(query.queryKey[0])) };
+      await qc.cancelQueries(affected);
+      await qc.invalidateQueries(affected);
+    },
+    verifyPrincipal,
+  );
+  const stopSession = subscribeToSessionChange(() => {
+    endPolicySession();
+    discardSessionRead();
+    if (!sessionChanging() && !hasPendingSignOut()) {
+      void qc.cancelQueries({ queryKey: ["me"] }).then(() => qc.invalidateQueries({ queryKey: ["me"] }));
+    }
+  });
+  const stopFence = subscribeAuthorizationFence(() => {
+    qc.removeQueries({ predicate: (query) => query.queryKey[0] !== "me" && query.queryKey[0] !== "setup" });
+  });
+  const authorizeCachedAsset = (event: MessageEvent) => {
+    const port = event.ports[0];
+    if (event.data?.type !== "nibloft:offline-asset" || !port) return;
+    port.postMessage(mayServeOfflineAsset(event.data.accountId, typeof event.data.path === "string" ? event.data.path : ""));
+    port.close();
+  };
+  navigator.serviceWorker?.addEventListener?.("message", authorizeCachedAsset);
+  const guardInteraction = (event: Event) => {
+    const before = authorizationGeneration();
+    flushSync(checkAuthorization);
+    if (before !== authorizationGeneration()) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  };
+  const interactions = ["click", "auxclick", "pointerdown", "keydown", "beforeinput", "copy", "cut", "dragstart", "contextmenu"];
+  for (const event of interactions) document.addEventListener(event, guardInteraction, true);
+  let policyRefresh: { stamp: string } | undefined;
+  const refreshPolicy = () => {
+    checkAuthorization();
+    const stamp = sessionStamp();
+    if (!navigator.onLine || policyRefresh?.stamp === stamp) return;
+    const pending = { stamp };
+    policyRefresh = pending;
+    // The session read can wait for policy. Detach reads that began before the return.
+    cancelClientPolicyReads();
+    void qc
+      .invalidateQueries({ queryKey: ["me"] })
+      .then(() => {
+        if (sessionStamp() !== stamp) return;
+        return refreshClientPolicy().then(() => {
+          if (sessionStamp() !== stamp) return;
+          return qc.invalidateQueries({ predicate: (query) => resourceQueries.has(String(query.queryKey[0])) });
+        });
+      })
+      .finally(() => {
+        if (policyRefresh === pending) policyRefresh = undefined;
+      });
+  };
+  const stopAccountManagementFocus = watchAccountManagementFocus(refreshPolicy);
+  const offline = () => {
+    suspendWorkspacePluginPolicies();
+    authorizationNetwork(false);
+  };
+  const storage = () => {
+    checkAuthorization();
+    if (accountAuthorization() === "locked") refreshPolicy();
+  };
+  const visible = () => {
+    checkAuthorization();
+    if (document.visibilityState === "visible") refreshPolicy();
+  };
+  const pagehide = (event: PageTransitionEvent) => {
+    if (event.persisted) suspendAuthorization();
+  };
+  window.addEventListener("online", refreshPolicy);
+  window.addEventListener(instanceSettingsSaved, refreshPolicy);
+  window.addEventListener("offline", offline);
+  window.addEventListener("storage", storage);
+  window.addEventListener("pageshow", refreshPolicy);
+  window.addEventListener("pagehide", pagehide);
+  document.addEventListener("visibilitychange", visible);
+  const freeze = () => suspendAuthorization();
+  document.addEventListener("freeze", freeze);
+  window.addEventListener("beforeprint", guardInteraction);
+  return () => {
+    sessionCache = null;
+    stopAccess();
+    stopFence();
+    stopAccountManagementFocus();
+    navigator.serviceWorker?.removeEventListener?.("message", authorizeCachedAsset);
+    for (const event of interactions) document.removeEventListener(event, guardInteraction, true);
+    stopSession();
+    window.removeEventListener("online", refreshPolicy);
+    window.removeEventListener(instanceSettingsSaved, refreshPolicy);
+    window.removeEventListener("offline", offline);
+    window.removeEventListener("storage", storage);
+    window.removeEventListener("pageshow", refreshPolicy);
+    window.removeEventListener("pagehide", pagehide);
+    document.removeEventListener("visibilitychange", visible);
+    document.removeEventListener("freeze", freeze);
+    window.removeEventListener("beforeprint", guardInteraction);
+  };
+}
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
@@ -38,12 +200,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   const userId = user?.id;
   const previousUserId = useRef(userId);
 
-  useLayoutEffect(() => {
-    sessionCache = qc;
-    return () => {
-      sessionCache = null;
-    };
-  }, [qc]);
+  useLayoutEffect(() => watchSessionAccess(qc), [qc]);
 
   useEffect(() => {
     if (!userId || syncStarted) return;
@@ -62,14 +219,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
   }, [userId, qc]);
 
   useEffect(() => {
-    if (previousUserId.current && previousUserId.current !== userId) {
-      qc.removeQueries({ predicate: (query) => query.queryKey[0] !== "me" && query.queryKey[0] !== "setup" });
+    const previous = previousUserId.current;
+    if (previous && previous !== userId) {
+      qc.removeQueries({ predicate: (query) => !["me", "setup", ...brandingKey].includes(String(query.queryKey[0])) });
     }
     previousUserId.current = userId;
+    if (previous !== userId) void qc.invalidateQueries({ queryKey: brandingKey });
   }, [qc, userId]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const clearSession = () => {
+      endPolicySession();
       discardSessionRead();
       void qc.cancelQueries({ queryKey: ["me"] });
       qc.setQueryData(["me"], null);
@@ -95,6 +255,8 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     refresh: async () => {
       // Reset every cached query so nothing from a previous account leaks into the next one.
       await qc.resetQueries();
+      await refreshClientPolicy();
+      void flush(true);
     },
   };
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

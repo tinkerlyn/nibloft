@@ -61,7 +61,7 @@ const searchStamp = (searches: ReturnType<typeof deviceSavedSearches>) => create
 const limitations = (mask: number): MobilePersonalPage["limited"] =>
   MOBILE_PERSONAL_CATEGORIES.flatMap((category, i) => (mask & (1 << i) ? [{ category, reason: "projection_limit" }] : []));
 
-export function createPersonalStream(db: Db, secret: string, timerService: () => MobileTimerHandlers | undefined) {
+export function createPersonalStream(db: Db, secret: string, timerService: (tx: DbLike, userId: string) => MobileTimerHandlers | undefined) {
   const reminderBadge = personalReminderBadge(db);
   const positions = streamPositions("personal", secret);
   const batches = new Map<string, Batch>();
@@ -195,10 +195,10 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
           if (baseline !== undefined || includeTimer !== undefined || includeSavedSearches !== undefined) throw invalid();
           const batch = batches.get(principal.sessionId);
           if (!batch || batch.id !== page[1] || batch.mode !== mode || batch.expires <= now) reset(principal, "batch_unavailable");
-          if (batch.timerAvailable !== undefined && batch.timerAvailable !== !!timerService()) reset(principal, "access_changed");
+          const userId = principal.user.id;
+          if (batch.timerAvailable !== undefined && batch.timerAvailable !== !!timerService(tx, userId)) reset(principal, "access_changed");
           if (batch.savedSearchStamp !== undefined && batch.savedSearchStamp !== searchStamp(deviceSavedSearches(db, principal, incarnation, secret)))
             reset(principal, "access_changed");
-          const userId = principal.user.id;
           if (batch.taskDirectory !== directoryStamp || batch.referenceStamp !== referenceStamp(tx, userId, batch.references))
             reset(principal, "access_changed");
           if (batch.checkedThrough !== mark.seq) {
@@ -210,7 +210,7 @@ export function createPersonalStream(db: Db, secret: string, timerService: () =>
         }
 
         const { id: userId, locale } = principal.user;
-        const handlers = includeTimer && timerService();
+        const handlers = includeTimer && timerService(tx, userId);
         const timer = handlers && { handlers, ...timerClocks(tx, userId) };
         const searches = includeSavedSearches ? deviceSavedSearches(db, principal, incarnation, secret) : undefined;
         const savedSearchStamp = searches && searchStamp(searches);

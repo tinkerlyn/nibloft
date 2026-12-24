@@ -462,7 +462,9 @@ it.each(["lock", "viewer", "trash", "revoke"])("blocks a queued edit and a stale
     expect(taskLists(snapshot.rows, { groupBy: "page", query: "Water plants" }, "2026-03-08", Date.now()).count).toBe(0);
     expect(await engine.readNotSent()).toEqual([]);
     expect(await replica.read("SELECT frame FROM personal_frames WHERE page_id = ?", [f.pageId])).toEqual([]);
-    expect(await replica.read("SELECT command, wire_command FROM sync_outbox WHERE json_extract(effect, '$.personal.pageId') = ?", [f.pageId])).toEqual([]);
+    expect(await replica.read("SELECT command->>'type' AS type, wire_command FROM sync_outbox WHERE json_extract(effect, '$.personal.pageId') = ?", [f.pageId])).toEqual([
+      { type: "task.check", wire_command: null },
+    ]);
   }
 });
 
@@ -748,7 +750,7 @@ it("holds an undo when the original iPad write lost its race to a browser comple
   expect(await engine.readNotSent()).toMatchObject([{ reason: "conflicted", values: { checked: { intent: false, current: true } } }]);
 });
 
-it.each(["sign_out", "session_revoked"])("counts and exports queued task completion at the %s choice", async (reason) => {
+it.each(["sign_out", "session_revoked"])("retains queued task completion at the %s choice and checks export access", async (reason) => {
   const f = await setup();
   const { engine, replica } = await f.open();
   await idle(engine);
@@ -770,10 +772,13 @@ it.each(["sign_out", "session_revoked"])("counts and exports queued task complet
   expect((await engine.readTasks()).rows).toEqual([]);
   const share = vi.fn(async () => false);
   await recovery.export(share, (count) => `Pending: ${count}`);
-  expect(share).toHaveBeenCalledOnce();
-  const [summary, payload] = share.mock.calls[0][0].split("\n\n");
-  expect(summary).toBe("Pending: 1");
-  expect(JSON.parse(payload).commands).toMatchObject([{ command: { type: "task.check", payload: { checked: true, text: "Water plants" } } }]);
+  if (reason === "session_revoked") expect(share).not.toHaveBeenCalled();
+  else {
+    expect(share).toHaveBeenCalledOnce();
+    const [summary, payload] = share.mock.calls[0][0].split("\n\n");
+    expect(summary).toBe("Pending: 1");
+    expect(JSON.parse(payload).commands).toMatchObject([{ command: { type: "task.check", payload: { checked: true, text: "Water plants" } } }]);
+  }
   expect(await recovery.deletionCounts()).toMatchObject({ queued: 1 });
 });
 

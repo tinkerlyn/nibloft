@@ -26,6 +26,7 @@ import {
   type ManifestCellCache,
 } from "./manifest.js";
 import { assetActor } from "./receipts.js";
+import { replayDeviceFileCell } from "./file-cell.js";
 import { CHUNK_BYTES, createAssetStages } from "./stages.js";
 import { coverUploadMaxBytes, registerDeviceCovers } from "./covers.js";
 import { registerDeviceIcons } from "./icons.js";
@@ -59,6 +60,7 @@ export const mobileArea: MobileArea = {
         assets: {
           manifest: true,
           resumableUpload: true,
+          fileCellUpload: true,
           coverUpload: true,
           coverGallery: true,
           customIcons: true,
@@ -179,6 +181,7 @@ export const mobileArea: MobileArea = {
           const input = parseBody(mobileAssetStageInput, req.body);
           const started = stages.start(req, input);
           if ("status" in started) {
+            if ("fileUpload" in started.result) return reply.header("cache-control", "no-store").send(started);
             assertAssetAccess(req, input.incarnation, started.result.asset.id);
             return publish(reply) ?? started;
           }
@@ -219,6 +222,10 @@ export const mobileArea: MobileArea = {
       async (req, reply) => {
         const input = parseBody(mobileAssetFinalizeInput, req.body);
         const result = await stages.finalize(req, input);
+        if ("fileUpload" in result) {
+          replayDeviceFileCell(db, assetActor(db, req, input.incarnation), result);
+          return reply.header("cache-control", "no-store").send(result);
+        }
         void effects.wake();
         assertAssetAccess(req, input.incarnation, result.asset.id);
         return publish(reply) ?? result;

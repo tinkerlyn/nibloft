@@ -91,7 +91,7 @@ async function fixture(
     ]);
     yield* tx.run({ table: "sync_frames" }, "INSERT INTO sync_frames VALUES (?, ?)", [
       "page:db",
-      JSON.stringify({ type: "page", id: "db", kind: "database", role, locked }),
+      JSON.stringify({ type: "page", id: "db", workspaceId: "space", kind: "database", role, locked }),
     ]);
     if (options.cached !== false) {
       yield* writeTrackingCache(
@@ -219,8 +219,11 @@ it("claims once even if a stale phase is re-adopted, then resends the exact log 
 it("holds an already completed entry when the local database grant is viewer", async () => {
   const f = await fixture("viewer");
   await f.controller.setForeground(true);
-  const entries = await f.replica.readSnapshot((tx) => readOutbox(tx));
-  expect(entries.find(({ command }) => command.type === "timer.log")).toMatchObject({ state: "not_sent", reason: "no_permission" });
+  const entries = await f.replica.readSnapshot((tx) => readOutbox(tx, false, undefined, true));
+  const log = entries.find(({ command }) => command.type === "timer.log");
+  expect(log).toMatchObject({ state: "not_sent", wire_command: null });
+  expect(await f.engine.canCopyNotSent(log!.id)).toBe(false);
+  expect(await f.engine.discardNotSent(log!.id)).toBe(false);
 });
 
 it("keeps local logging available for an editor when the database structure is locked", async () => {
@@ -783,7 +786,7 @@ it("refuses a review after an editable tracker is retargeted to a different data
   expect(record?.reason).toBe("timer_log_review");
   await f.replica.write(function* (tx) {
     yield* tx.run({ table: "sync_frames" }, "INSERT INTO sync_frames VALUES (?, ?)", [
-      "page:other", JSON.stringify({ type: "page", id: "other", kind: "database", role: "editor" }),
+      "page:other", JSON.stringify({ type: "page", id: "other", workspaceId: "space", kind: "database", role: "editor" }),
     ]);
     yield* writeTrackingCache(tx, context, listKey, {
       trackers: [{ ...f.localTracker, databaseId: "other" }], databases: [{ id: "other", title: "Other" }],

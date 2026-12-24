@@ -75,18 +75,17 @@ it("says the related row was created before discarding its conflicted link", asy
   expect(ok(await browser.get(route)).row.values[relation.id]).toEqual([existing.id]);
 });
 
-it("keeps the link draft when creation was refused and discarding the create leaves no row", async () => {
+it("locks a dependent link draft when access to create its row is lost", async () => {
   const s = await relatedSetup();
-  const { engine, browser, places, userId, targetDb, route, relation } = s;
+  const { engine, replica, browser, places, userId, targetDb, route, relation } = s;
   const { id, newId } = await newLink(s);
   ok(await browser.put("/api/workspaces/" + places + "/members", { userId, role: "viewer" }));
   expect(await engine.sync()).toEqual({ phase: "idle" });
-  const [create, link] = await engine.readNotSent();
-  expect(create.command.type).toBe("row.create");
-  expect(link).toMatchObject({ command: { id }, reason: "dependency_failed", values: { ["p:" + relation.id]: { intent: [newId] } } });
-  expect(relatedRowDiscardMessage(link, (key) => key)).toBeUndefined();
-  expect(await engine.discardNotSent(create.command.id)).toBe(true);
-  expect(await engine.discardNotSent(id)).toBe(true);
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(await replica.read("SELECT command->>'type' AS type FROM sync_outbox WHERE state <> 'applied' ORDER BY sequence")).toEqual([
+    { type: "row.create" }, { type: "row.setCells" },
+  ]);
+  expect(await engine.discardNotSent(id)).toBe(false);
   expect((await browser.get(targetDb + "/rows/" + newId)).statusCode).toBe(404);
   expect(ok(await browser.get(route)).row.values[relation.id] ?? null).toBeNull();
 });

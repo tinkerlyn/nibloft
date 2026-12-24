@@ -1,4 +1,5 @@
 import { ConnectionError, isTerminal } from "../../connection/errors";
+import { visibleCommand } from "../../policy/pending";
 import type { DatabaseProperty } from "../../reuse/database";
 import type { ReadTransaction } from "../../storage";
 import { equalValue } from "../../sync/editValues";
@@ -19,7 +20,7 @@ export function* propertyEntries(tx: ReadTransaction, databaseId: string, state:
     yield* tx.all<Parameters<typeof decodeOutbox>[0][number]>(
       `SELECT * FROM sync_outbox WHERE ${propertyCommandSql} AND command->>'$.payload.databaseId' = ?
      AND session = ? AND generation = ? AND state IN ('queued', 'sent', 'applied') AND reason IS NOT 'clock_skew'
-     AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?) ORDER BY sequence`,
+     AND ${visibleCommand} AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?) ORDER BY sequence`,
       [databaseId, state.session, state.generation, state.key],
     ),
   );

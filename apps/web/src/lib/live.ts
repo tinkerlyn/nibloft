@@ -1,3 +1,5 @@
+import { teamDirectoryKey, teamWorkspacesKey } from "../team-workspaces/client";
+import { teamGroupsKey } from "../team-groups/client";
 import { useEffect } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
@@ -6,6 +8,8 @@ import { capabilitiesKey } from "./capabilities";
 import { isPageView, keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
+import { flush } from "./offline";
+import { refreshClientPolicy } from "./client-policy";
 
 export const surfaceLiveEvent = "nibloft:surface-live";
 export type SurfaceLiveEvent =
@@ -39,6 +43,8 @@ export const refreshTree = (qc: QueryClient, workspaceId?: string) =>
         (!workspaceId || (query.state.data as PageDetail | undefined)?.workspaceId === workspaceId),
     }),
     qc.invalidateQueries({ queryKey: keys.shared }),
+    qc.invalidateQueries({ queryKey: ["plugin-database-workspaces"] }),
+    qc.invalidateQueries({ queryKey: ["plugin-resource-workspace"] }),
     qc.invalidateQueries({ queryKey: ["gallery"] }),
     // Discard even an in-flight first decision if the page moved or access changed.
     qc.resetQueries({ queryKey: keys.galleryDestinations }),
@@ -48,6 +54,27 @@ export const refreshTree = (qc: QueryClient, workspaceId?: string) =>
     qc.invalidateQueries({ queryKey: ["graph"] }),
   ]);
 
+export const refreshSharingViews = (qc: QueryClient) =>
+  Promise.all([
+    qc.resetQueries({ queryKey: teamDirectoryKey }),
+    qc.invalidateQueries({ queryKey: teamGroupsKey }),
+    qc.resetQueries({ queryKey: ["shares"] }),
+    qc.resetQueries({ queryKey: ["members"] }),
+    qc.resetQueries({ queryKey: ["public-link"] }),
+  ]);
+
+export function refreshGrantAccess(qc: QueryClient) {
+  void refreshClientPolicy(true).then(() => flush(true));
+  return Promise.all([
+    qc.invalidateQueries({ queryKey: keys.workspaces }),
+    qc.resetQueries({ queryKey: teamWorkspacesKey }),
+    qc.invalidateQueries({ queryKey: ["page"] }),
+    qc.invalidateQueries({ queryKey: ["file-info"] }),
+    refreshSharingViews(qc),
+    refreshTree(qc),
+  ]);
+}
+
 /**
  * Listens to the server for changes made by others (a page added to a shared space, a new share…) and refetches
  * what they change, so the sidebar is up to date without reloading.
@@ -56,7 +83,10 @@ export function useLiveEvents(signedIn: boolean) {
   const qc = useQueryClient();
   useEffect(() => {
     if (!signedIn || typeof EventSource === "undefined") return;
-    const refreshCapabilities = () => void qc.invalidateQueries({ queryKey: capabilitiesKey });
+    const refreshCapabilities = () => {
+      void qc.invalidateQueries({ queryKey: capabilitiesKey });
+      void qc.invalidateQueries({ queryKey: ["shares"] });
+    };
     window.addEventListener(instanceSettingsSaved, refreshCapabilities);
     let opened = false;
     let source: EventSource;
@@ -84,14 +114,18 @@ export function useLiveEvents(signedIn: boolean) {
     };
     const onOpen = () => {
       openedAt = Date.now();
+      void refreshClientPolicy();
       // After a lost connection, catch up on what was missed meanwhile.
-      if (opened)
+      if (opened) {
         void Promise.all([
           qc.invalidateQueries({ queryKey: capabilitiesKey }),
           refreshTree(qc),
           qc.invalidateQueries({ queryKey: keys.workspaces }),
+          qc.resetQueries({ queryKey: teamWorkspacesKey }),
           qc.invalidateQueries({ queryKey: ["annotations"] }),
+          refreshSharingViews(qc),
         ]);
+      }
       opened = streamConnected = true;
       emitSurfaceEvent({ type: "connected" });
     };
@@ -123,13 +157,7 @@ export function useLiveEvents(signedIn: boolean) {
           qc.invalidateQueries({ queryKey: readerKeys.references(event.attachmentId) }),
         ]);
       // A type this version does not know is ignored (docs/SURFACE_SYNC.md, "Change notification").
-      else if (event.type === "access")
-        void Promise.all([
-          qc.invalidateQueries({ queryKey: keys.workspaces }),
-          qc.invalidateQueries({ queryKey: ["page"] }),
-          qc.invalidateQueries({ queryKey: ["file-info"] }),
-          refreshTree(qc),
-        ]);
+      else if (event.type === "access") void refreshGrantAccess(qc);
     };
     connect();
     return () => {

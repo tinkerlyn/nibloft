@@ -1,4 +1,4 @@
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { ConnectionClient, mobileApiPrefix, type RequestOptions } from "../../src/connection/client";
 import type { WireTransport } from "../../src/connection/http";
@@ -96,38 +96,45 @@ async function setup() {
   return f;
 }
 
-it("rechecks the database pin after the discussion dispatch guard resumes a 503 retry", async () => {
-  const { replica, queue } = await setup();
-  await catalog(replica, [space(), { ...page(id), kind: "database" }, page("other")], "2");
-  const database = new DatabaseReplica(replica, { session: vi.fn(), page: vi.fn() });
-  await database.follow({ databaseId: id });
-  await queue.pin(pin, true);
-  await queue.pin({ kind: "page", id: "other" }, true);
-  await queue.settled();
-  const send = vi.fn(async () => reply(503, {}));
-  const account = await pinAccount(send);
-  const checked: string[][] = [];
-  for await (const { guard } of database.periodicRefreshes(
-    () => true,
-    () => now,
-  )) {
-    const periodic: NonNullable<RequestOptions["beforeSend"]> = guard.beforeSend;
-    const beforeSend = Object.assign(
-      async () => {
-        await periodic();
-        const dispatch = await replica.prepareDispatch(function* (tx) {
-          const pins = yield* tx.all<{ id: string }>("SELECT id FROM download_pins ORDER BY id");
-          return () => checked.push(pins.map(({ id }) => id));
-        });
-        if (send.mock.calls.length) await queue.pin(pin, false);
-        return dispatch;
-      },
-      { checkAtDispatch: periodic.checkAtDispatch },
-    );
-    await expect(account.request(mobileApiPrefix + "/database/changes", { beforeSend })).rejects.toMatchObject({ code: "cancelled" });
-  }
-  expect(checked).toEqual([["other", id], ["other"]]);
-  expect(send).toHaveBeenCalledOnce();
+describe("with an open database", () => {
+  let f: Awaited<ReturnType<typeof setup>>;
+  beforeEach(async () => {
+    f = await setup();
+  });
+
+  it("rechecks the database pin after the discussion dispatch guard resumes a 503 retry", async () => {
+    const { replica, queue } = f;
+    await catalog(replica, [space(), { ...page(id), kind: "database" }, page("other")], "2");
+    const database = new DatabaseReplica(replica, { session: vi.fn(), page: vi.fn() });
+    await database.follow({ databaseId: id });
+    await queue.pin(pin, true);
+    await queue.pin({ kind: "page", id: "other" }, true);
+    await queue.settled();
+    const send = vi.fn(async () => reply(503, {}));
+    const account = await pinAccount(send);
+    const checked: string[][] = [];
+    for await (const { guard } of database.periodicRefreshes(
+      () => true,
+      () => now,
+    )) {
+      const periodic: NonNullable<RequestOptions["beforeSend"]> = guard.beforeSend;
+      const beforeSend = Object.assign(
+        async () => {
+          await periodic();
+          const dispatch = await replica.prepareDispatch(function* (tx) {
+            const pins = yield* tx.all<{ id: string }>("SELECT id FROM download_pins ORDER BY id");
+            return () => checked.push(pins.map(({ id }) => id));
+          });
+          if (send.mock.calls.length) await queue.pin(pin, false);
+          return dispatch;
+        },
+        { checkAtDispatch: periodic.checkAtDispatch },
+      );
+      await expect(account.request(mobileApiPrefix + "/database/changes", { beforeSend })).rejects.toMatchObject({ code: "cancelled" });
+    }
+    expect(checked).toEqual([["other", id], ["other"]]);
+    expect(send).toHaveBeenCalledOnce();
+  });
 });
 
 it.each(["acknowledged unpin", "pending unpin", "pending search", "panel unpin"])("checks a 503 retry with a concurrent %s in its snapshot", async (change) => {

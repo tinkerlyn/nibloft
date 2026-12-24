@@ -1,6 +1,7 @@
 const ACCOUNT_ATTEMPTS = 20;
 const DEVICE_ATTEMPTS = 10;
 const CODE_ATTEMPTS = 10;
+const MAILBOX_REQUESTS = 10;
 const WINDOW_MS = 15 * 60_000;
 const UNKNOWN_EMAIL_CAPACITY = 5_000;
 
@@ -81,3 +82,6 @@ export function sharedTwoFactorAttempts(owner: object) {
   if (!limiter) sharedCodes.set(owner, (limiter = attemptBudget(CODE_ATTEMPTS)));
   return limiter;
 }
+
+/** Requests per account to confirm its address through single sign-on: each can send a message. Abandoned ones count too. */
+export const mailboxRequestLimiter = () => attemptBudget(MAILBOX_REQUESTS);

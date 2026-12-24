@@ -41,6 +41,26 @@ const columns = (raw: Database.Database) => raw.prepare("PRAGMA table_info(page_
 const countMigrations = (raw: Database.Database) => raw.prepare("SELECT count(*) FROM __drizzle_migrations").pluck().get();
 const schema = (raw: Database.Database) => raw.prepare("SELECT name, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all() as { name: string; sql: string }[];
 
+it("changes only the page_mentions schema in the excerpt-source migration", () => {
+  const dir = makeTestTempDir("mention-excerpt-schema-");
+  const raw = new Database(":memory:");
+  try {
+    const db = drizzle(raw);
+    migrate(db, { migrationsFolder: migrationFolder(path.join(dir, "old"), oldEntries) });
+    const otherObjects = () => schema(raw).filter(({ name }) => name !== "page_mentions");
+    const before = otherObjects();
+    expect(columns(raw)).not.toContain("excerpt_source");
+    const throughExcerpt = journal.entries.filter(({ tag }) => tag <= excerptMigration);
+    migrate(db, { migrationsFolder: migrationFolder(path.join(dir, "through-excerpt"), throughExcerpt) });
+    expect(countMigrations(raw)).toBe(oldEntries.length + 1);
+    expect(columns(raw)).toContain("excerpt_source");
+    expect(otherObjects()).toEqual(before);
+  } finally {
+    raw.close();
+    removeTestTempDirSync(dir);
+  }
+});
+
 it("upgrades legacy mention rows, persists both verification outcomes, and keeps main's writes compatible", { timeout: 30_000 }, () => {
   const dir = makeTestTempDir("mention-excerpt-migration-");
   const file = path.join(dir, "test.db");
@@ -49,7 +69,6 @@ it("upgrades legacy mention rows, persists both verification outcomes, and keeps
     const old = openDb(file);
     vi.unstubAllEnvs();
     const raw = old.$client;
-    const before = schema(raw);
     const applied = countMigrations(raw) as number;
     expect(columns(raw)).not.toContain("excerpt_source");
     raw.exec(`
@@ -80,18 +99,15 @@ it("upgrades legacy mention rows, persists both verification outcomes, and keeps
     const sqlite = upgraded.$client;
     try {
       expect(countMigrations(sqlite)).toBe(applied + upgrades);
-      const earlier = new Map(before.map((row) => [row.name, row.sql]));
-      expect(schema(sqlite).filter((row) => earlier.has(row.name) && earlier.get(row.name) !== row.sql))
-        .toEqual([expect.objectContaining({ name: "page_mentions" }), expect.objectContaining({ name: "public_links" })]);
       expect(sqlite.prepare("SELECT count(*) FROM page_mentions WHERE excerpt_source IS NULL").pluck().get()).toBe(100_003);
       // A save can arrive before the first list since the upgrade.
-      writeInitialContent(upgraded, "saved", emptyDoc);
+      upgraded.transaction((tx) => writeInitialContent(tx, "saved", emptyDoc));
       const excerpts = () => Object.fromEntries(listPageMentions(upgraded, "reader", "en").map(({ id, excerpt }) => [id, excerpt]));
       expect(excerpts()).toMatchObject({ verified: "Ask @Alice about", unverified: "", "save-first": "Ask @Alice about" });
       expect(JSON.parse(sqlite.prepare("SELECT excerpt_source FROM page_mentions WHERE id = 'unverified'").pluck().get() as string))
         .toEqual({ type: "text", text: "" });
-      writeInitialContent(upgraded, "guide", emptyDoc);
-      writeInitialContent(upgraded, "edited", paragraph("Ask ", "tell"));
+      upgraded.transaction((tx) => writeInitialContent(tx, "guide", emptyDoc));
+      upgraded.transaction((tx) => writeInitialContent(tx, "edited", paragraph("Ask ", "tell")));
       expect(excerpts()).toMatchObject({ verified: "Ask @Alice about", unverified: "", "save-first": "Ask @Alice about" });
       // Main's inserts omit the new column.
       sqlite.exec(`

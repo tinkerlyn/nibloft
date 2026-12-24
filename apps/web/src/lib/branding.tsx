@@ -1,6 +1,5 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { DEFAULT_APP_NAME, setAppName, setWeekStart, type Branding } from "@nibloft/shared";
-import { api } from "./api";
+import { DEFAULT_APP_NAME, setAppName, setWeekStart, t, type Branding } from "@nibloft/shared";
 
 // The instance's own name and logo ("Administration › Branding"). The server writes them in the page (a meta tag),
 // so that they are known before anything renders; the app then keeps them up to date from /api/branding.
@@ -59,16 +58,22 @@ export const brandingKey = ["branding"];
 export function useBranding(): Branding {
   const query = useQuery({
     queryKey: brandingKey,
-    queryFn: async () => {
-      const b = (await api<{ branding: Branding }>("/branding")).branding;
+    queryFn: async ({ signal }) => {
+      const response = await fetch("/api/branding", { credentials: "omit", cache: "no-store", redirect: "error", signal });
+      if (response.headers.has("x-nibloft-offline")) return current;
+      if (!response.ok) throw new Error(t("common.errorStatus", { status: response.status }));
+      const { branding: b } = (await response.json()) as { branding: Branding };
+      signal.throwIfAborted();
       // Before the components render with it, so that their texts say the new name.
       if (JSON.stringify(b) !== JSON.stringify(current)) applyBranding(b);
       return b;
     },
     initialData: current,
-    // Fetched once per load: the page already had them.
-    staleTime: Infinity,
-    refetchOnMount: fromPage() ? false : "always",
+    // The page can be an offline shell. Recheck on mount, foreground and reconnect.
+    initialDataUpdatedAt: 0,
+    staleTime: 30_000,
+    refetchOnWindowFocus: "always",
+    refetchOnReconnect: "always",
   });
   return query.data ?? current;
 }
@@ -76,7 +81,9 @@ export function useBranding(): Branding {
 /** After administrators change the name or logo: everything shows the new ones at once. */
 export function useSetBranding() {
   const qc = useQueryClient();
-  return (b: Branding) => {
+  return (update: Branding | ((branding: Branding) => Branding)) => {
+    void qc.cancelQueries({ queryKey: brandingKey });
+    const b = typeof update === "function" ? update(current) : update;
     applyBranding(b);
     // The components showing them render again, with texts from t() that say the new name.
     qc.setQueryData(brandingKey, b);

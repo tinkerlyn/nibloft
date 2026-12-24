@@ -1,3 +1,4 @@
+import { documentJournalGenerations } from "../policy/document-access";
 import type { Migration } from "../storage";
 
 export const syncMigration: Migration = {
@@ -103,5 +104,51 @@ export const syncRowReceiptMigration: Migration = {
         AND entry.state = 'applied' AND entry.receipt->>'outcome' = 'applied'
         AND entry.command->>'type' IN ('row.create', 'row.setCells')
     ), '{}') WHERE EXISTS (SELECT 1 FROM sync_outbox WHERE id = proof.id)`,
+  ],
+};
+
+export const documentEditHoldMigration: Migration = {
+  owner: "R02",
+  id: 104,
+  statements: [
+    "ALTER TABLE sync_detached_updates ADD COLUMN personal_recovery INTEGER NOT NULL DEFAULT 0 CHECK (personal_recovery IN (0, 1))",
+    "ALTER TABLE document_trash ADD COLUMN workspace_id TEXT",
+    `CREATE TABLE document_edit_holds (
+      page_id TEXT PRIMARY KEY,
+      workspace_id TEXT,
+      database_id TEXT,
+      generation TEXT
+    ) STRICT`,
+    `CREATE TABLE document_personal_origins (
+      page_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL,
+      session TEXT NOT NULL,
+      generation TEXT NOT NULL
+    ) STRICT`,
+    `INSERT INTO document_edit_holds (page_id, workspace_id, database_id, generation)
+     SELECT p.page_id, coalesce(f.frame->>'workspaceId', source.frame->>'workspaceId'),
+       coalesce(d.database_id, t.database_id),
+       CASE WHEN journal.count = 1 THEN journal.generation
+         WHEN journal.count IS NULL AND (f.key IS NOT NULL OR source.key IS NOT NULL) THEN c.watermark->>'incarnation' END
+     FROM (
+       SELECT page_id FROM sync_detached_updates
+       UNION SELECT page_id FROM document_drafts WHERE retired = 0 AND recovery_text <> ''
+       UNION SELECT page_id FROM document_edits WHERE NOT EXISTS (SELECT 1 FROM sync_catalog WHERE reset IS NULL)
+       UNION SELECT page_id FROM document_draft_edits WHERE NOT EXISTS (SELECT 1 FROM sync_catalog WHERE reset IS NULL)
+       UNION SELECT page_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0
+         AND NOT EXISTS (SELECT 1 FROM sync_catalog WHERE reset IS NULL)
+       UNION SELECT u.page_id FROM document_updates u
+         JOIN sync_frames p ON p.key = 'page:' || u.page_id
+         WHERE u.origin = 'local' AND u.acknowledged = 0 AND p.frame->>'role' NOT IN ('full','editor')
+       UNION SELECT u.page_id FROM document_updates u JOIN document_trash t USING (page_id)
+         WHERE u.origin = 'local' AND u.acknowledged = 0 AND t.database_id IS NOT NULL
+     ) p
+     LEFT JOIN document_drafts d USING (page_id)
+     LEFT JOIN document_trash t USING (page_id)
+     LEFT JOIN sync_frames f ON f.key = 'page:' || p.page_id
+     LEFT JOIN sync_frames source ON source.key = 'page:' || coalesce(d.database_id, t.database_id)
+     LEFT JOIN sync_catalog c ON c.singleton = 1
+     LEFT JOIN (${documentJournalGenerations}) journal USING (page_id)
+     WHERE f.key IS NULL OR c.singleton IS NULL OR c.reset IS NOT NULL OR f.frame->>'role' NOT IN ('full','editor')`,
   ],
 };

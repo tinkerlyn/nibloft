@@ -1,6 +1,6 @@
 import { createRequire } from "node:module";
 import { act, type ReactNode } from "react";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import type { AccountConnection } from "../../src/connection/types";
 import { DatabaseReplica } from "../../src/database/model/replica";
@@ -69,28 +69,42 @@ const one = { kind: "page" as const, id: "one" };
 const workspace = { kind: "space" as const, id: "w" };
 const noCalls = { bodies: [], manifests: [], chunks: [], changes: [] };
 
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+let accounts: { f: Fixture; other: Fixture };
+// Creating a database runs every migration with full syncs. Each case gets its own two before its time starts.
+beforeEach(async (context) => {
+  const dir = makeTestTempDir("page-toolbar-");
+  const opened: Fixture[] = [];
+  context.onTestFinished(async () => {
+    await Promise.all(opened.map((account) => account.close()));
+    await removeTestTempDir(dir);
+  });
+  const open = async (accountId?: string) => {
+    const account = await fixture(dir, { accountId });
+    opened.push(account);
+    await catalog(account.replica, [space(), ...frames]);
+    await account.queue.settled();
+    return account;
+  };
+  accounts = { f: await open(), other: await open("second") };
+});
+
 async function mount() {
+  const { f, other } = accounts;
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const root = createRoot({ nodeType: 1, tagName: "DIV", ownerDocument: document, addEventListener() {} });
-  const dir = makeTestTempDir("page-toolbar-");
-  const f = await fixture(dir);
-  const other = await fixture(dir, { accountId: "second" });
+  // Keep this before the first await. Vitest gives a late registration to the case running by then, which would
+  // lose its window when a timed-out case finishes mounting.
   onTestFinished(async () => {
     await act(async () => root.unmount());
-    await Promise.all([f.close(), other.close()]);
-    await removeTestTempDir(dir);
     native.queue = undefined;
     native.state = "active";
     vi.unstubAllGlobals();
     vi.resetAllMocks();
   });
-  for (const account of [f, other]) {
-    await catalog(account.replica, [space(), ...frames]);
-    await account.queue.settled();
-  }
   native.queue = f.queue;
   native.open.mockResolvedValue(f.replica);
   const pins = vi.spyOn(f.queue, "pin");

@@ -12,7 +12,7 @@ import * as images from "../src/images.js";
 import { revokeDevices } from "../src/mobile/sessions/store.js";
 import { hashToken } from "../src/auth/tokens.js";
 import { currentStep, totpCode } from "../src/auth/totp.js";
-import { apiTokens, auditEvents, passkeys, users, workspaceMembers, workspaces } from "../src/db/schema.js";
+import { apiTokens, auditEvents, passkeys, ssoIdentities, users, workspaceMembers, workspaces } from "../src/db/schema.js";
 import { s256 } from "../src/oauth.js";
 import { avatarsDir, createUser } from "../src/users.js";
 import { admittedAccountAdmin, inventory } from "./account-admin-inventory.js";
@@ -297,9 +297,8 @@ it("requires SSO reauthentication with the same 60-second tolerance as token val
     const member = await inviteUser(app, admin, memberInput);
     const token = await signInDevice(anon, member);
     app.db
-      .update(users)
-      .set({ ssoSubject: "member-subject" })
-      .where(eq(users.id, await member.id()))
+      .insert(ssoIdentities)
+      .values({ userId: await member.id(), issuer: idp.issuer, subject: "member-subject" })
       .run();
     const now = Date.now();
     vi.spyOn(Date, "now").mockReturnValue(now);

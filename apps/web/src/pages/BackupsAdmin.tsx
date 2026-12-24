@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Check } from "lucide-react";
-import { intlLocale, t, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { backupPasswordFate, intlLocale, t, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
+import { api, ApiError } from "../lib/api";
 import { Button, Select } from "../components/ui";
 import { formatSize } from "../editor/nodes";
 
@@ -31,6 +31,11 @@ function toForm(s: BackupSchedule | null): Form {
   };
 }
 
+function toInput({ type, path, url, username, password, ...rest }: Form): BackupScheduleInput {
+  const destination = type === "folder" ? { type, path } : { type, url: url.trim(), username: username.trim(), ...(password ? { password } : {}) };
+  return { ...rest, destination };
+}
+
 /** Where and when the full backup is made by itself, and how the last one went. */
 export function BackupsAdmin() {
   const qc = useQueryClient();
@@ -39,11 +44,18 @@ export function BackupsAdmin() {
   const [form, setForm] = useState<Form>(() => toForm(null));
   const [busy, setBusy] = useState<"save" | "run" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The server asked for the password, whatever this page knows of the saved settings: someone may have changed them since.
+  const [refused, setRefused] = useState(false);
   const [saved, setSaved] = useState(false);
   useEffect(() => {
-    if (schedule.isSuccess) setForm(toForm(schedule.data));
+    if (!schedule.isSuccess) return;
+    setForm(toForm(schedule.data));
+    setRefused(false);
   }, [schedule.isSuccess, schedule.data]);
   const set = (patch: Partial<Form>) => (setForm((f) => ({ ...f, ...patch })), setSaved(false));
+  // The saved password is offered only where the server would keep it.
+  const fate = backupPasswordFate(s?.destination, toInput(form).destination);
+  const password = fate === "kept" && refused ? "changed" : fate;
 
   async function act(kind: "save" | "run" | "stop") {
     setBusy(kind === "stop" ? "save" : kind);
@@ -52,15 +64,18 @@ export function BackupsAdmin() {
       if (kind === "stop") await api("/admin/backups/schedule", { method: "DELETE" });
       else if (kind === "run") await api("/admin/backups/run", { method: "POST" });
       else {
-        const { type, path, url, username, password, ...rest } = form;
-        const destination = type === "folder" ? { type, path } : { type, url, username, ...(password ? { password } : {}) };
-        await api("/admin/backups/schedule", { method: "PUT", body: { ...rest, destination } });
+        const { schedule } = await api<{ schedule: BackupSchedule }>("/admin/backups/schedule", { method: "PUT", body: toInput(form) });
+        qc.setQueryData(key, schedule);
+        // The password was for this destination: it isn't left in the form for the next one.
+        set({ password: "" });
+        setRefused(false);
         setSaved(true);
       }
       await qc.invalidateQueries({ queryKey: key });
       if (kind === "stop") setForm(toForm(null));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
+      if (e instanceof ApiError && e.code === "password_required") setRefused(true);
     } finally {
       setBusy(null);
     }
@@ -173,9 +188,11 @@ export function BackupsAdmin() {
                   type="password"
                   autoComplete="new-password"
                   value={form.password}
-                  placeholder={s?.destination.type === "webdav" && s.destination.hasPassword ? t("backup.passwordKept") : ""}
+                  placeholder={password === "kept" ? t("backup.passwordKept") : ""}
+                  required={password === "changed" || password === "missing"}
                   onChange={(e) => set({ password: e.target.value })}
                 />,
+                password === "changed" ? t("backup.passwordAgain") : undefined,
               )}
             </div>
           </div>

@@ -1,10 +1,12 @@
+import { randomUUID } from "node:crypto";
 import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { and, eq, sql } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { mobileCommandResultsSchema, type MobilePersonalCommand } from "@nibloft/shared";
 import { validateMobileScope } from "../src/mobile/access/registry.js";
-import { pagePermissions, pluginUserStore, users } from "../src/db/schema.js";
+import { pagePermissions, pluginUserStore, teamMembers, teams, users, workspaceOwnership } from "../src/db/schema.js";
+import { patchPolicy } from "../src/policy.js";
 import * as templates from "../src/templates.js";
 import { bearer, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -84,6 +86,241 @@ it("accepts 2000 comment characters and rejects 2001 on both Timer routes", asyn
   json(await admin.post("/api/plugins/timer/log", { ...limit, entryId: "browser-within-comment-limit" }));
   json(await admin.post("/api/plugins/timer/log", { ...over, entryId: "browser-over-comment-limit" }), 400);
   expect(await rows()).toBe(2);
+});
+
+it("keeps native Timer logs and saved runs in their original workspace when a database moves", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  const destination = { accountId: await admin.id(), databaseId: database, workspaceId: workspace };
+  const other = json(await admin.post("/api/workspaces", { name: "Other space" })).workspace.id;
+  const move = async (workspaceId: string) => json(await admin.post(`/api/pages/${database}/move`, { workspaceId, parentId: null }));
+  const runKey = "1765184400000:work";
+  const existing = logCommand({ ...base, destination, runKey });
+  const receipt = await send(device, generation, existing);
+  expect(receipt.outcome).toBe("applied");
+  const pending = logCommand({ ...base, destination });
+
+  await move(other);
+  const moved = { outcome: "refused", reason: "definition_edited" };
+  expect(await send(device, generation, pending)).toMatchObject(moved);
+  expect(await send(device, generation, existing)).toMatchObject(moved);
+  expect(await send(device, generation, logCommand({ ...base, destination, runKey }))).toMatchObject(moved);
+  expect(await send(device, generation, logCommand({ ...base, runKey, destination: { ...destination, workspaceId: other } }))).toMatchObject(moved);
+  expect(await send(device, generation, logCommand({ ...base, runKey }))).toMatchObject(moved);
+  expect(await rows()).toBe(1);
+
+  await move(workspace);
+  expect(await send(device, generation, existing)).toEqual(receipt);
+  expect(await send(device, generation, pending, true)).toMatchObject({ outcome: "applied" });
+  expect(await rows()).toBe(2);
+});
+
+it("refuses a bound native log when its database moves during row preparation", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  const destination = { accountId: await admin.id(), databaseId: database, workspaceId: workspace };
+  const other = json(await admin.post("/api/workspaces", { name: "Other space" })).workspace.id;
+  const templateId = json(await admin.post(`/api/databases/${database}/templates`, {})).template.id;
+  json(await admin.put(`/api/databases/${database}/default-template`, { templateId }));
+  const copy = templates.copyTree;
+  const staging = vi.spyOn(templates, "copyTree").mockImplementationOnce(async (...args) => {
+    json(await admin.post(`/api/pages/${database}/move`, { workspaceId: other, parentId: null }));
+    return copy(...args);
+  });
+  const pending = logCommand({ ...base, destination });
+
+  expect(await send(device, generation, pending)).toMatchObject({ outcome: "refused", reason: "definition_edited" });
+  expect(staging).toHaveBeenCalledOnce();
+  expect(await rows()).toBe(0);
+});
+
+it("withholds the applied receipt when the database moves after the log commits", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  const destination = { accountId: await admin.id(), databaseId: database, workspaceId: workspace };
+  const other = json(await admin.post("/api/workspaces", { name: "Other space" })).workspace.id;
+  const move = async (workspaceId: string) => json(await admin.post(`/api/pages/${database}/move`, { workspaceId, parentId: null }));
+  const drain = app.automations.drainRowCreations;
+  const dispatch = vi.spyOn(app.automations, "drainRowCreations").mockImplementationOnce(async () => {
+    await move(other);
+    return drain();
+  });
+  const command = logCommand({ ...base, destination });
+  const response = await call(device, "/timer/log", { incarnation: generation, command });
+  expect(json(response, 409)).toMatchObject({ error: "definition_edited" });
+  expect(dispatch).toHaveBeenCalled();
+  expect(await rows()).toBe(1);
+
+  await move(workspace);
+  expect(await send(device, generation, command)).toMatchObject({ outcome: "applied" });
+  expect(await rows()).toBe(1);
+});
+
+it("rejects malformed, cross-account and retargeted native Timer bindings", async () => {
+  const original = await setup(admin);
+  const { database, device, generation } = original;
+  const destination = { accountId: await admin.id(), databaseId: database, workspaceId: workspace };
+  const runKey = "1765184400000:work";
+  const saved = logCommand({ ...base, destination, runKey });
+  expect(await send(device, generation, saved)).toMatchObject({ outcome: "applied" });
+  for (const malformed of [null, [], { databaseId: database }, { ...destination, workspaceId: "" }, { ...destination, extra: true }]) {
+    const invalid = { ...saved, payload: { ...saved.payload, input: { ...base, destination: malformed } } };
+    expect(json(await call(device, "/timer/log", { incarnation: generation, command: invalid }), 400).error).toBe("invalid_input");
+  }
+  expect(await send(device, generation, logCommand({ ...base, destination: { ...destination, accountId: randomUUID() } }))).toMatchObject({
+    outcome: "refused", reason: "no_permission",
+  });
+  expect(await send(device, generation, logCommand({ ...base, destination, databaseId: randomUUID() }))).toMatchObject({
+    outcome: "refused", reason: "definition_edited",
+  });
+
+  const newTarget = await setup(admin);
+  const stale = { outcome: "refused", reason: "definition_edited" };
+  expect(await send(device, generation, saved)).toMatchObject(stale);
+  expect(await send(device, generation, logCommand({ ...base, destination, runKey }))).toMatchObject(stale);
+  expect(await send(device, generation, logCommand({ ...base, destination }))).toMatchObject(stale);
+  expect(await original.rows()).toBe(1);
+  expect(await newTarget.rows()).toBe(0);
+});
+
+it("blocks native bound receipts and run reuse after team policy or membership changes while personal Timer work continues", async () => {
+  const member = await inviteUser(app, admin, { name: "Tracker", email: "bound-tracker@example.test", password: "passphrase" });
+  const accountId = await member.id();
+  const { database, device, generation, rows } = await setup(member);
+  const team = { kind: "team", id: randomUUID() } as const;
+  app.db.insert(teams).values({ id: team.id, name: "Timer team" }).run();
+  app.db.insert(workspaceOwnership).values({ workspaceId: workspace, teamId: team.id }).run();
+  const addMembership = () => app.db.insert(teamMembers).values({ teamId: team.id, userId: accountId, role: "member" }).run();
+  addMembership();
+  const destination = { accountId, databaseId: database, workspaceId: workspace };
+  const runKey = "1765184400000:work";
+  const bound = { ...base, destination, runKey };
+  const existing = logCommand(bound);
+  const receipt = await send(device, generation, existing);
+  expect(receipt.outcome).toBe("applied");
+
+  const setAllowlist = (revision: number, pluginAllowlist: string[]) => patchPolicy(app.db, team, revision, { pluginAllowlist }, (id) => app.plugins.isInstalled(id));
+  setAllowlist(0, []);
+  const denied = { outcome: "refused", reason: "no_permission" };
+  const pending = logCommand({ ...base, destination });
+  expect(await send(device, generation, pending)).toMatchObject(denied);
+  expect(await send(device, generation, existing)).toMatchObject(denied);
+  expect(await send(device, generation, logCommand(bound))).toMatchObject(denied);
+  expect(await rows()).toBe(1);
+
+  const personal = await member.personalWorkspace();
+  const personalDb = json(await member.post("/api/databases", { workspaceId: personal, title: "Personal timer" })).database.id;
+  const when = json(await member.post(`/api/databases/${personalDb}/properties`, { name: "When", type: "date", config: { includeTime: true } })).property.id;
+  json(await member.put("/api/plugins/timer/trackers/personal", { name: "Personal", databaseId: personalDb, whenProperty: when }));
+  const unrelated = logCommand({ ...base, trackerId: "personal", destination: { accountId, databaseId: personalDb, workspaceId: personal } });
+  expect(await send(device, generation, unrelated)).toMatchObject({ outcome: "applied" });
+  expect(json(await get(device, "/timer/state")).state.rev).toBe(0);
+
+  setAllowlist(1, ["timer"]);
+  app.db.delete(teamMembers).where(and(eq(teamMembers.teamId, team.id), eq(teamMembers.userId, accountId))).run();
+  expect(await send(device, generation, existing)).toMatchObject(denied);
+  expect(await send(device, generation, logCommand(bound))).toMatchObject(denied);
+  expect(await send(device, generation, pending, true)).toMatchObject(denied);
+  addMembership();
+  json(await admin.put(`/api/pages/${database}/shares`, { userId: accountId, role: "editor" }));
+  expect(await send(device, generation, existing)).toEqual(receipt);
+  expect(await send(device, generation, pending, true)).toMatchObject({ outcome: "applied" });
+  expect(await rows()).toBe(2);
+});
+
+it("coalesces a bound native log with a browser run from the same destination", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  const destination = { accountId: await admin.id(), databaseId: database, workspaceId: workspace };
+  const runKey = "1765184400000:work";
+  const browser = { ...base, destination, entryId: runKey + ":browser" };
+  const { rowId } = json(await admin.post("/api/plugins/timer/log/bound", browser));
+  const command = logCommand({ ...base, destination, runKey });
+  const receipt = await send(device, generation, command);
+  expect(receipt).toMatchObject({ outcome: "applied", target: { fields: { rowId: { value: rowId } } } });
+  expect(await send(device, generation, command)).toEqual(receipt);
+  expect(json(await admin.post("/api/plugins/timer/log/bound", browser))).toEqual({ rowId });
+  expect(await rows()).toBe(1);
+});
+
+it("keeps legacy run deduplication but requires recorded provenance for a bound reuse", async () => {
+  const { database, device, generation, rows } = await setup(admin);
+  const destination = { accountId: await admin.id(), databaseId: database, workspaceId: workspace };
+  const runKey = "1765184400000:work";
+  const legacy = logCommand({ ...base, runKey });
+  const receipt = await send(device, generation, legacy);
+  expect(receipt.outcome).toBe("applied");
+  app.db.run(sql`UPDATE mobile_personal_timer_logs SET workspace_id = NULL, tracker_id = NULL`);
+
+  expect(await send(device, generation, legacy)).toEqual(receipt);
+  expect(await send(device, generation, logCommand({ ...base, runKey }))).toMatchObject({ outcome: "applied" });
+  expect(await send(device, generation, logCommand({ ...base, runKey, destination }))).toMatchObject({
+    outcome: "refused", reason: "definition_edited",
+  });
+  expect(await rows()).toBe(1);
+});
+
+it.each(["account", "team"] as const)("blocks Timer logs and their saved results under the destination %s policy", async (kind) => {
+  const member = await inviteUser(app, admin, { name: "Tracker", email: "tracker@example.test", password: "passphrase" });
+  const owner = { kind, id: kind === "account" ? await admin.id() : randomUUID() };
+  if (kind === "team") {
+    app.db.insert(teams).values({ id: owner.id, name: "Timer team" }).run();
+    app.db.insert(workspaceOwnership).values({ workspaceId: workspace, teamId: owner.id }).run();
+  }
+  const { database, device, generation, rows } = await setup(member);
+  const root = "/api/plugins/timer";
+  const existing = logCommand({ ...base, runKey: "1765184400000:work" });
+  const receipt = await send(device, generation, existing);
+  expect(receipt.outcome).toBe("applied");
+  const browserReplay = { ...base, entryId: "1765184400000:work:browser" };
+  const oldRow = json(await member.post(root + "/log", browserReplay));
+
+  patchPolicy(app.db, owner, 0, { features: { plugins: false } });
+  expect(json(await get(device, "/timer/state")).state.rev).toBe(0);
+  expect((await get(device, `/timer/databases/${database}/columns`)).statusCode).toBe(404);
+  expect(await send(device, generation, existing)).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(await send(device, generation, logCommand({ ...base, runKey: "1765184400000:work" }))).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(json(await member.post(root + "/log", browserReplay), 403)).toMatchObject({ error: "plugins_off" });
+  expect(json(await member.post(root + "/log", { ...base, entryId: "new-browser" }), 404)).toMatchObject({ error: "timer_missing" });
+  const fresh = logCommand(base);
+  expect(await send(device, generation, fresh)).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(await rows()).toBe(1);
+
+  patchPolicy(app.db, owner, 1, { features: { plugins: null } });
+  expect(await send(device, generation, existing)).toEqual(receipt);
+  expect(json(await member.post(root + "/log", browserReplay))).toEqual(oldRow);
+  expect(await send(device, generation, fresh, true)).toMatchObject({ outcome: "applied" });
+  expect(await rows()).toBe(2);
+});
+
+it("rechecks the destination owner's policy after staging a Timer log template", async () => {
+  const member = await inviteUser(app, admin, { name: "Recorder", email: "recorder@example.test", password: "passphrase" });
+  const { database, device, generation, rows } = await setup(member);
+  const path = `/api/databases/${database}`;
+  const templateId = json(await admin.post(path + "/templates", {})).template.id;
+  json(await admin.put(path + "/default-template", { templateId }));
+  const owner = { kind: "account", id: await admin.id() } as const;
+  const copy = templates.copyTree;
+  vi.spyOn(templates, "copyTree").mockImplementationOnce((...args) => {
+    patchPolicy(app.db, owner, 0, { features: { plugins: false } });
+    return copy(...args);
+  });
+  const command = logCommand(base);
+  expect(await send(device, generation, command)).toMatchObject({ outcome: "refused", reason: "no_permission" });
+  expect(await rows()).toBe(0);
+  patchPolicy(app.db, owner, 1, { features: { plugins: null } });
+  expect(await send(device, generation, command, true)).toMatchObject({ outcome: "applied" });
+  expect(await rows()).toBe(1);
+});
+
+it.each(["browser", "device"] as const)("checks a %s tracking response again if the account switch changes during an internal request", async (client) => {
+  const { database, device } = await setup(admin);
+  const scope = { kind: "account", id: await admin.id() } as const;
+  afterColumns = () => patchPolicy(app.db, scope, 0, { features: { plugins: false } });
+  const suffix = `/databases/${database}/columns`;
+  const read = () => (client === "browser" ? admin.get("/api/plugins/timer" + suffix) : get(device, "/timer" + suffix));
+  const denied = await read();
+  expect(json(denied, 403)).toMatchObject({ error: "plugins_off" });
+  expect(denied.headers["cache-control"]).toBe("private, no-store");
+  afterColumns = undefined;
+  patchPolicy(app.db, scope, 1, { features: { plugins: null } });
+  expect(json(await read()).title).toBe("Logs");
 });
 
 it("reports reuse only when stored review fields differ", async () => {

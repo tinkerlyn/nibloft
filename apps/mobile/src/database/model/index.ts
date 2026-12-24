@@ -1,3 +1,4 @@
+import { visibleCommand } from "../../policy/pending";
 import { seedDocument } from "../../document/drafts";
 import { seedSurface } from "../../ink/sync/create";
 import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../forms/admin/draft";
@@ -572,7 +573,7 @@ export class DatabaseModel {
         if (live.replacedQueued) {
           const removed = yield* tx.run(
             { table: "sync_outbox" },
-            "DELETE FROM sync_outbox WHERE id = ? AND state = 'queued' AND wire_command IS NULL AND receipt IS NULL",
+            `DELETE FROM sync_outbox WHERE id = ? AND state = 'queued' AND wire_command IS NULL AND receipt IS NULL AND ${visibleCommand}`,
             [live.replacedQueued],
           );
           if (removed.changes !== 1) throw new PropertyEditError("changed", "The property changed.");
@@ -766,6 +767,7 @@ export class DatabaseModel {
       relatedRows,
       live,
       project,
+      fileUploadId,
     }: {
       expected?: CellEdits;
       checkAdvancedChoices?: boolean;
@@ -774,6 +776,7 @@ export class DatabaseModel {
       live?: CellEdits;
       /** Runs in the transaction that queues the edit, with its command ID. A throw queues nothing. */
       project?: (tx: WriteTransaction, id: string) => Task<void>;
+      fileUploadId?: string;
     } = {},
   ): Promise<string> {
     if (selection.rowId && selection.rowId !== rowId) throw new Error("This row is outside the database selection.");
@@ -890,7 +893,7 @@ export class DatabaseModel {
     }
     const draft: RowCommandWrite<"row.setCells">["draft"] = {
       type: "row.setCells",
-      payload: { id: rowId, databaseId: selection.databaseId, values },
+      payload: { id: rowId, databaseId: selection.databaseId, values, ...(fileUploadId && { fileUploadId, exactBases: true }) },
       base,
       dependsOn: [...dependsOn],
     };

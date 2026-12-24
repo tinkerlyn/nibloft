@@ -32,5 +32,6 @@
   "0032_s19_page_commands",
   "0033_s20_task_commands",
   "0034_s19_retired_page_ids",
-  "0035_s05b_catalog_reader_positions"
+  "0035_s05b_catalog_reader_positions",
+  "0036_s14a_timer_log_destination"
 ]

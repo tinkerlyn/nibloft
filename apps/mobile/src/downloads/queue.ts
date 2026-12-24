@@ -1,12 +1,13 @@
+import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument, visibleDocumentEdits } from "../policy/document-access";
 import { canDisplayPdf, pdfCanvases, rememberPdf } from "../ink/sync/fileCheckpoint";
 import { inkGrant, inkInvalidated } from "../ink/sync/cache";
 import { cellDraftRetention } from "../database/draftRetention";
 import { dispatchedRows, followBody } from "../document/edit/bodies";
-import { readShownDocument, ShownCache } from "../document/edit/shown";
+import { readShownDocument, ShownCache, type ShownDocument } from "../document/edit/shown";
 import { indexableDocument } from "../search/document";
 import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
 import { ConnectionError } from "../connection/errors";
-import { readCatalogState } from "../sync/catalog";
+import { finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../sync/catalog";
 import { ReplicaError, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
 import type { FileFingerprint } from "../storage/driver";
 import { guardCommit, Queue } from "../storage/transaction";
@@ -77,6 +78,23 @@ function sameTarget(data: DownloadData, live: DownloadData, id: string) {
   );
 }
 
+// A Document's body, or a refusal of it, answers for the place, role and version the page had when it was asked, and a
+// refusal can lock unsent edits. Its files don't: the manifest and each range are authorized again as they are sent, and
+// a pin of the page itself keeps them through a move.
+function sameDocumentTarget(data: DownloadData, live: DownloadData, id: string) {
+  if (data === live) return true;
+  if (!sameTarget(data, live, id)) return false;
+  const before = data.catalog.get(id)!;
+  const after = live.catalog.get(id)!;
+  return (
+    bodyKind(before) !== "document" ||
+    (before.workspaceId === after.workspaceId && before.parentId === after.parentId && before.role === after.role && before.editVersion === after.editVersion)
+  );
+}
+
+const sameJobTarget = (job: FetchJob, data: DownloadData, live: DownloadData) =>
+  (job.kind === "body" ? sameDocumentTarget : sameTarget)(data, live, job.page.id);
+
 function sameRefreshTarget(data: DownloadData, live: DownloadData, id: string) {
   const before = data.stored.get(id);
   const after = live.stored.get(id);
@@ -89,7 +107,7 @@ function sameRefreshTarget(data: DownloadData, live: DownloadData, id: string) {
     before.checkedAt === after.checkedAt &&
     before.wantedVersion === after.wantedVersion &&
     before.manifestDue === after.manifestDue &&
-    sameTarget(data, live, id)
+    sameDocumentTarget(data, live, id)
   );
 }
 
@@ -238,6 +256,16 @@ export class DownloadQueue {
   private plan?: ReturnType<typeof planDownloads>;
   private lastProgress = -Infinity;
   private statusListeners = new Set<() => void>();
+  private documentAccessVersions = new Map<string, number>();
+  /**
+   * Pages last read with their unsent rows, or without them while the catalog awaits a grant check. A reader reads the
+   * first again as a check begins, and the second as a catalog is written.
+   */
+  private readonly unsentRead = new Map<string, "shown" | "withheld">();
+
+  documentAccessVersion(pageId: string) {
+    return this.documentAccessVersions.get(pageId) ?? 0;
+  }
 
   constructor(
     private readonly replica: Replica,
@@ -255,13 +283,29 @@ export class DownloadQueue {
       if (changes.some(({ table, key }) => table === "database_selections" && (!key || key.startsWith('["unavailable",')))) this.projectionRevocation++;
       const frames = changes.some(({ table }) => table === "sync_frames");
       if (frames) this.seed = true;
+      let documentAccessChanged = false;
       for (const { table, key } of changes) {
         if (table === "document_updates" && key && this.readers.current.get(key) === "auto") this.refreshDue.set(key, 0);
+        if (table === documentEditHolds && key) {
+          this.documentAccessVersions.set(key, this.documentAccessVersion(key) + 1);
+          documentAccessChanged = true;
+        }
+        if (table === "sync_catalog") {
+          const checking = key === "reset";
+          if (checking) this.shown.drop();
+          for (const [page, unsent] of this.unsentRead) {
+            if (checking !== (unsent === "shown")) continue;
+            this.unsentRead.delete(page);
+            this.documentAccessVersions.set(page, this.documentAccessVersion(page) + 1);
+            documentAccessChanged = true;
+          }
+        }
         // A layered read holds page text: it goes with the rows or body it came from, and with the page's access.
-        if (table === "document_updates" || table === "document_edits") this.shown.drop(key);
+        if (table === "document_updates" || table === "document_edits" || table === documentEditHolds) this.shown.drop(key);
         else if (table === "download_pages") this.shown.drop(downloadedPage(key));
         else if (table === "download_settings" && key?.startsWith("grant:")) this.shown.drop(key.slice("grant:".length));
       }
+      if (documentAccessChanged) for (const listener of this.listeners) listener();
       const covers = changes.flatMap(({ table, key }) => (table === "sidebar_revisions" && key ? [key] : []));
       if (covers.length) void this.coverChanged(covers);
       // Remember revocations even when the page returns before a worker can
@@ -302,6 +346,7 @@ export class DownloadQueue {
             table === "download_pins" ||
             table === "database_frames" ||
             table === "database_selections" ||
+            table === documentEditHolds ||
             table === "ink_access" ||
             (table === "download_pages" && (this.plan?.required.size || this.plan?.fetch.length === 0)),
         );
@@ -374,6 +419,7 @@ export class DownloadQueue {
       if (
         frames ||
         identityChanged ||
+        documentAccessChanged ||
         this.revoked.size ||
         changes.some(
           ({ table }) =>
@@ -818,11 +864,12 @@ export class DownloadQueue {
         if (settings?.grant_epoch !== data.grantEpoch + (staged ? 0 : getRevocationCount())) return accepted;
         for (const { key, job, write, signal: pageSignal } of batch) {
           if (pageSignal.aborted) continue;
+          if (bodyKind(job.page) === "document" && (yield* documentEditsHeld(tx, job.page.id))) continue;
           if (revoked.has(job.page.id) || ((job.kind === "manifest" || job.kind === "properties") && revoked.size)) continue;
           if (!propertyTarget(job, data, live, plan)) continue;
           if (needsPin(job) && !pinned.has(job.page.id)) continue;
           if (job.page.kind === "database" && (!roots.has(job.page.id) || revoked.size)) continue;
-          if (evicted.has(job.page.id) || !selected.has(job.page.id) || !sameTarget(data, live, job.page.id)) continue;
+          if (evicted.has(job.page.id) || !selected.has(job.page.id) || !sameJobTarget(job, data, live)) continue;
           // A foreground read may have grown another source after reservation.
           // Under the writer lock count its live bytes and all pending growth.
           if (staged && (held.get(key)?.delta ?? 0) > 0) {
@@ -1079,6 +1126,8 @@ export class DownloadQueue {
       const error = failure instanceof PdfChanged ? failure.cause : failure;
       replacedPdf ||= failure instanceof PdfChanged;
       if (signal.aborted || !this.accountAllowed() || this.revoked.has(pageId) || error instanceof DownloadFenced) return;
+      if (job.kind === "body" && job.kindOfBody === "document" && refusedDocumentBody(error) &&
+          await this.holdUnavailableDocuments(data, [pageId], signal, job.refresh === true)) return;
       const reason = reasonFor(error, job.kind === "asset");
       const previousAttempts =
         job.kind === "asset"
@@ -1215,7 +1264,7 @@ export class DownloadQueue {
           live.grantEpoch !== data.grantEpoch + this.revocationCount ||
           (job.page.kind === "database" && !plan.roots.has(id)) ||
           !(needsPin(job) ? plan.pinned : plan.selected).has(id) ||
-          !sameTarget(data, live, id) ||
+          !sameJobTarget(job, data, live) ||
           !propertyTarget(job, data, live, plan)
         )
           throw new DownloadFenced();
@@ -1278,7 +1327,7 @@ export class DownloadQueue {
       ((state.version?.startsWith("pdf:") && state.requiredAssets[0] !== result.requiredAssets[0]) ||
         !matchesPdf({ kind, version: result.version, requiredAssets: result.requiredAssets }, state.assets));
     const entries = kind === "document" ? indexableDocument(result.bytes) : undefined;
-    const { applying } = this;
+    const { applying, replica } = this;
     const { newId } = this.services;
     function* write(tx: WriteTransaction) {
       guard();
@@ -1288,7 +1337,7 @@ export class DownloadQueue {
       // Unsent editor rows under the body: the rebuild an editing session would make. A session that has read the page
       // applies the body and repairs itself (`refreshBody`); one still opening reads what this write stores.
       if (kind === "document" && newId && ![...(applying.get(input.pageId) ?? [])].some((applies) => applies()))
-        yield* followBody(tx, input.pageId, result.bytes, newId, new Set(left.map((row) => row.operation_id)));
+        yield* followBody(tx, replica, input.pageId, result.bytes, newId, new Set(left.map((row) => row.operation_id)));
       yield* tx.run(
         { table: "download_pages", key: input.pageId },
         `UPDATE download_pages SET version = ?, wanted_version = NULL, body = coalesce(?, x''),
@@ -1545,6 +1594,7 @@ export class DownloadQueue {
     const beforeSend = Object.assign(() => checkAtDispatch(), { checkAtDispatch });
     for (let offset = 0; offset < documents.length && !signal.aborted; offset += 64) {
       const batch = documents.slice(offset, offset + 64);
+      let unavailable: string[];
       try {
         beforeSend();
         const response = await this.services.wire.changes(
@@ -1555,7 +1605,11 @@ export class DownloadQueue {
         );
         if (signal.aborted) return;
         for (const { id, sequence } of response.changed) updates.push({ id, version: sequence });
-        for (const id of response.unavailable) updates.push({ id, version: batch.find((page) => page.id === id)?.version ?? undefined, unavailable: true });
+        const refused = new Set(response.unavailable);
+        unavailable = batch.filter(({ id }) => refused.has(id)).map(({ id }) => id);
+        for (const { id, version } of batch) {
+          if (refused.has(id)) updates.push({ id, version: version ?? undefined, unavailable: true });
+        }
         for (const page of batch) {
           checked.push(page.id);
           if (page.checkAttempts) updates.push({ id: page.id, attempts: 0, retry: 0 });
@@ -1581,6 +1635,7 @@ export class DownloadQueue {
         }
         break;
       }
+      if (unavailable.length) await this.holdUnavailableDocuments(data, unavailable, signal, true);
     }
     if (signal.aborted) return;
     this.schedule(next);
@@ -1634,6 +1689,27 @@ export class DownloadQueue {
       }
     }
     if (updates.some(({ version, manifest }) => version || manifest)) this.invalid = this.pending = true;
+  }
+
+  private async holdUnavailableDocuments(data: DownloadData, ids: readonly string[], signal: AbortSignal, refresh: boolean) {
+    const now = this.services.now();
+    const { liveSelection, revoked } = this;
+    const allowed = this.guard({ pageId: "", generation: data.generation, signal });
+    const held = await this.replica.write(function* (tx) {
+      const { selected, pinned, live } = yield* liveSelection(tx, data.generation, allowed, true);
+      const matches = ids.filter((id) => !revoked.has(id) && selected.has(id) &&
+        (refresh ? (pinned.has(id) || live.readers?.get(id) === "auto") && sameRefreshTarget(data, live, id) : sameDocumentTarget(data, live, id)));
+      if (!matches.length) return false;
+      const frames = yield* readFrames(tx);
+      const held: string[] = [];
+      for (const id of matches) {
+        if (yield* fenceRefusedDocument(tx, id, frames, data.generation)) held.push(id);
+      }
+      yield* purgeHeldDocumentCaches(tx, held, now);
+      return held.length > 0;
+    });
+    if (held) await finishFilePurges(this.replica);
+    return held;
   }
 
   /** A saved cover changed. Fetch its picture with the page's other images if the offline copy lacks it. */
@@ -1931,15 +2007,22 @@ export class DownloadQueue {
   /** Recheck the live grant on a tap and before showing a preview, without copying the whole body across the bridge. */
   async canPreview(pageId: string, version: string | null) {
     if (!this.data || !this.previewAvailable(pageId, version)) return false;
-    const rows =
-      version === null
-        ? await this.replica.read(
-            `SELECT 1 FROM sync_frames f JOIN sync_catalog c ON c.singleton = 1
+    const replica = this.replica;
+    if (version === null) {
+      const rows = await replica.read(
+        `SELECT 1 FROM sync_frames f JOIN sync_catalog c ON c.singleton = 1
            WHERE f.key = ? AND c.reset IS NULL AND c.watermark->>'incarnation' = ? AND NOT EXISTS (SELECT 1 FROM sync_recovery)`,
-            ["page:" + pageId, this.data.generation],
-          )
-        : await this.replica.read(`SELECT 1 ${readableDocument} AND c.reset IS NULL AND p.version = ?`, [pageId, version]);
-    return rows.length > 0 && this.previewAvailable(pageId, version);
+        ["page:" + pageId, this.data.generation],
+      );
+      return rows.length > 0 && this.previewAvailable(pageId, version);
+    }
+    const allowed = await replica.readSnapshot(function* (tx) {
+      const [row] = yield* tx.all<{ session: string }>(
+        `SELECT c.session ${readableDocument} AND c.reset IS NULL AND p.version = ?`, [pageId, version],
+      );
+      if (row) return yield* documentDeadlineGuard(tx, replica, pageId, row.session, false);
+    });
+    return !!allowed?.() && this.previewAvailable(pageId, version);
   }
 
   /**
@@ -1947,26 +2030,50 @@ export class DownloadQueue {
    * reads with them layered on, as the editor showed it (`readShownDocument`); `version` stays the body's, for card
    * previews, and caches of parsed blocks compare `shown`.
    */
-  async readDocument(pageId: string, pluginCandidate = false) {
+  async readDocument(pageId: string, pluginCandidate = false): Promise<ShownDocument | null> {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return null;
     // Taken before the read: a drop while it runs keeps what it layered out of the cache.
     const shown = this.shown.reader();
-    const result = await this.replica.readSnapshot((tx) =>
-      readShownDocument(tx, pageId, pluginCandidate ? "AND instr(p.body, CAST('plugin_' AS BLOB)) > 0" : "", shown),
-    );
-    return this.accountAllowed() && !this.replica.restoredFromBackup ? (result ?? null) : null;
+    let accessChanged = false;
+    let checked = false;
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === pageId))) accessChanged = true;
+      if (changes.some(({ table }) => table === "sync_catalog")) checked = true;
+    });
+    try {
+      const replica = this.replica;
+      const result = await replica.readSnapshot(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        if (!catalog) return;
+        const deadline = yield* documentDeadlineGuard(tx, replica, pageId, catalog.session, false);
+        if (!deadline()) return;
+        const document = yield* readShownDocument(tx, pageId, pluginCandidate ? "AND instr(p.body, CAST('plugin_' AS BLOB)) > 0" : "", shown);
+        return { document, deadline };
+      });
+      const document = result?.document;
+      const unsent = document?.withheld ? "withheld" : document && document.shown !== document.version ? "shown" : undefined;
+      // A grant check that began or ended meanwhile decides whether the unsent rows are shown (`accessUnknown`).
+      if (unsent && checked && !accessChanged) return this.readDocument(pageId, pluginCandidate);
+      if (unsent) this.unsentRead.set(pageId, unsent);
+      else if (document) this.unsentRead.delete(pageId);
+      return this.accountAllowed() && !replica.restoredFromBackup && !accessChanged && result?.deadline() ? (document ?? null) : null;
+    } finally {
+      stop();
+    }
   }
 
   // Supplying a PDF digest also binds this read to the primary attachment.
   // An old PDF can remain an authorized secondary asset on a replacement page.
   async readAsset(pageId: string, id: string, expectedHash?: string) {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return null;
+    const replica = this.replica;
     const authorized = () =>
-      this.replica.readSnapshot(function* (tx) {
-        const [asset] = yield* tx.all<{ hash: string; size: number; generation: string; kind: BodyKind }>(
-          `SELECT a.hash, a.size, p.generation, p.kind FROM download_assets a JOIN download_pages p USING(page_id)
+      replica.readSnapshot(function* (tx) {
+        const [asset] = yield* tx.all<{ hash: string; size: number; generation: string; kind: BodyKind; session: string }>(
+          `SELECT a.hash, a.size, p.generation, p.kind, c.session FROM download_assets a JOIN download_pages p USING(page_id)
       JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
       WHERE p.manifest = 1 AND a.verified = 1 AND a.grant_pending = 0 AND p.page_id = ? AND a.asset_id = ?
+      AND (p.kind <> 'document' OR ${visibleDocumentEdits("p.page_id")})
       AND ${currentAsset}
       AND (p.kind <> 'file' OR p.version <> 'file' OR NOT EXISTS (
         SELECT 1 FROM file_ink_reads i WHERE i.page_id = p.page_id
@@ -1976,8 +2083,9 @@ export class DownloadQueue {
       AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)`,
           [pageId, id],
         );
-        if (asset?.kind === "file" && (yield* inkGrant(tx, pageId))?.type !== "file") return;
-        return asset;
+        if (!asset || (asset.kind === "file" && (yield* inkGrant(tx, pageId))?.type !== "file")) return;
+        const allowed = asset.kind === "document" ? yield* documentDeadlineGuard(tx, replica, pageId, asset.session, false) : undefined;
+        if (!allowed || allowed()) return { ...asset, allowed };
       });
     const invalidates = (change: Parameters<typeof inkInvalidated>[0]) => inkInvalidated(change, pageId);
     let retired = false;
@@ -1998,7 +2106,8 @@ export class DownloadQueue {
         !this.accountAllowed() ||
         this.replica.restoredFromBackup ||
         stillAuthorized?.hash !== asset.hash ||
-        stillAuthorized.generation !== asset.generation
+        stillAuthorized.generation !== asset.generation ||
+        stillAuthorized.allowed?.() === false
       )
         return null;
       if (expectedHash !== undefined) {
@@ -2024,6 +2133,15 @@ function* saveFingerprint(tx: WriteTransaction, hash: string, fingerprint: FileF
     ON CONFLICT(hash) DO UPDATE SET fingerprint = excluded.fingerprint`,
     [hash, fingerprintKey(fingerprint)],
   );
+}
+
+function refusedDocumentBody(error: unknown) {
+  if (!(error instanceof ConnectionError)) return false;
+  const { status, serverCode } = error.details;
+  return (status === 403 && (serverCode === "forbidden" || serverCode === "document_unavailable")) ||
+    (status === 404 && (serverCode === "not_found" || serverCode === "document_unavailable")) ||
+    (status === 410 && serverCode === "document_unavailable") ||
+    (status === 409 && serverCode === "unsupported_page_type");
 }
 
 function reasonFor(error: unknown, file: boolean): Reason {

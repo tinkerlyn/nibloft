@@ -9,6 +9,8 @@ import {
   type MobileCatalogPageRevisions,
 } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
+import { guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
+import { inheritedTeamShareAllowedSql } from "../../team-access-sql.js";
 import { createRevisions, type Actor } from "../commands/revisions.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
@@ -47,19 +49,21 @@ export const catalogRevisionQuery = `
     lineage(root, id, parent_id, deleted_at, workspace_rank, depth) AS MATERIALIZED (
       SELECT p.id, p.id, p.parent_id, p.deleted_at, coalesce(m.rank, 0), 0
       FROM targets t CROSS JOIN pages p ON p.id = t.id
-      LEFT JOIN workspace_roles m ON m.id = p.workspace_id WHERE p.kind <> 'block'
+      LEFT JOIN workspace_roles m ON m.id = p.workspace_id
+      WHERE p.kind <> 'block' AND ${guestWorkspaceAllowedSql("p.workspace_id")}
       UNION ALL
       SELECT l.root, p.id, p.parent_id, p.deleted_at, l.workspace_rank, l.depth + 1
       FROM lineage l CROSS JOIN pages p ON p.id = l.parent_id WHERE l.depth < 1000
     ),
-    grants(id, rank) AS MATERIALIZED (
-      SELECT page_id, max(${pageRank}) FROM effective_page_permissions
-      WHERE user_id = @userId AND page_id IN (SELECT DISTINCT id FROM lineage) GROUP BY page_id
+    grants(id, rank, local_only) AS MATERIALIZED (
+      SELECT page_id, max(${pageRank}), local_only FROM effective_page_permissions
+      WHERE user_id = @userId AND page_id IN (SELECT DISTINCT id FROM lineage) GROUP BY page_id, local_only
     ),
     authorized AS MATERIALIZED (
       SELECT l.root AS id, max(max(l.workspace_rank), coalesce(max(g.rank), 0)) AS effective_rank,
         max(l.deleted_at IS NOT NULL) AS trashed
-      FROM lineage l LEFT JOIN grants g ON g.id = l.id
+      FROM lineage l JOIN pages target ON target.id = l.root JOIN pages ancestor ON ancestor.id = l.id
+      LEFT JOIN grants g ON g.id = l.id AND ${inheritedTeamShareAllowedSql("target.workspace_id", "ancestor.workspace_id", "@userId", "g.local_only")}
       GROUP BY l.root HAVING effective_rank > 0
     )
     SELECT p.id, ${fields}, allowed_parent.id AS visibleParent, a.trashed,

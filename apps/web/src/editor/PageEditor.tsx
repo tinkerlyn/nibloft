@@ -1,12 +1,12 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
-import { IndexeddbPersistence } from "y-indexeddb";
-import { PAGE_DB_PREFIX } from "../lib/offline";
+import type { IndexeddbPersistence } from "y-indexeddb";
+import { authorizedCollab, openDocumentJournal } from "./authorized-collab";
 import { useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
@@ -20,7 +20,8 @@ import { baseExtensions } from "./extensions";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { insertFiles } from "./upload";
-import { usePlugins } from "../plugins/registry";
+import { UploadRecoveryActions, useEditorUploads } from "./UploadRecovery";
+import { subscribeToAppPlugins, usePlugins } from "../plugins/registry";
 import type { ClientPluginInfo } from "@nibloft/shared";
 import { t } from "@nibloft/shared";
 import { MobileToolbar } from "./MobileToolbar";
@@ -101,13 +102,15 @@ export function PageEditor({
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
 }) {
-  const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider; local: IndexeddbPersistence; connection: CollabWatch } | null>(null);
+  const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider; local: IndexeddbPersistence | null; connection: CollabWatch } | null>(null);
   const plugins = usePlugins();
   const qc = useQueryClient();
+  const accountId = useSession().user?.id;
   useEffect(() => {
+    if (!accountId) return;
     const doc = new Y.Doc();
-    const local = new IndexeddbPersistence(PAGE_DB_PREFIX + page.id, doc);
-    const provider = new HocuspocusProvider({ url: collabUrl(), name: page.id, document: doc, token: "session" });
+    const local = openDocumentJournal(accountId, page.id, doc, canEdit);
+    const { provider, destroy } = authorizedCollab(collabUrl(), page.id, doc, accountId, canEdit);
     // Followed from the start, before the editor shows (it waits for the plugins): nothing it goes through is missed.
     const connection = watchCollab(provider, () => {
       // Refused by the server: the page frame finds out why (in the trash, or no longer shared) and shows it.
@@ -116,11 +119,11 @@ export function PageEditor({
     setCollab({ doc, provider, local, connection });
     return () => {
       connection.stop();
-      provider.destroy();
-      void local.destroy();
+      destroy();
+      void local?.destroy();
       doc.destroy();
     };
-  }, [page.id, qc]);
+  }, [page.id, qc, accountId, canEdit]);
   // The editor's schema needs the plugins' blocks: without them, their blocks would be dropped from the page.
   if (plugins.isError) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
   if (!collab || !plugins.data) return null;
@@ -157,7 +160,7 @@ function CollabEditor({
   comments?: EditorComments;
   doc: Y.Doc;
   provider: HocuspocusProvider;
-  local: IndexeddbPersistence;
+  local: IndexeddbPersistence | null;
   connection: CollabWatch;
   plugins: ClientPluginInfo[];
 }) {
@@ -172,6 +175,10 @@ function CollabEditor({
   const refreshPages = useRefreshPages();
   // The connection as it is now (collabStatus.ts); `synced`: the server's copy came in once (the page is loaded).
   const { connected, loaded: synced, live, denied } = useSyncExternalStore(connection.subscribe, connection.get);
+  const pluginCanWrite = useCallback(() => {
+    const status = connection.get();
+    return status.connected && status.live && status.loaded && !status.denied;
+  }, [connection]);
   const [unsynced, setUnsynced] = useState(0);
   // "Saving…" only when it takes a while (a slow connection): a save is usually too quick to read.
   const [slowSave, setSlowSave] = useState(false);
@@ -197,7 +204,7 @@ function CollabEditor({
   // Whether this device already had the page: only then can it be edited before the server answers.
   const [hasLocal, setHasLocal] = useState<boolean | null>(null);
   useEffect(() => {
-    void local.whenSynced.then(() => setHasLocal(doc.getXmlFragment("default").length > 0));
+    void local?.whenSynced.then(() => setHasLocal(doc.getXmlFragment("default").length > 0));
   }, [local, doc]);
   const [peers, setPeers] = useState<Peer[]>([]);
   const touch = useIsTouch();
@@ -221,6 +228,7 @@ function CollabEditor({
       pageId: page.id,
       workspaceId: page.workspaceId,
       plugins,
+      pluginCanWrite,
       userId: user?.id ?? null,
       people: () => qc.getQueryData<UserDirectoryEntry[]>(keys.users) ?? [],
       groups: () => qc.getQueryData<GroupSummary[]>(keys.groups) ?? [],
@@ -232,7 +240,7 @@ function CollabEditor({
         return [...seen.values()];
       },
     }),
-    [page.id, page.workspaceId, qc, refreshPages, plugins, user?.id],
+    [page.id, page.workspaceId, qc, refreshPages, plugins, pluginCanWrite, user?.id],
   );
 
   const editor = useEditor(
@@ -244,11 +252,13 @@ function CollabEditor({
           plugins,
           pageLink: { titleFor: (id) => cachedPageTitle(qc, id) },
           pageId: page.id,
+          workspaceId: page.workspaceId,
+          pluginCanWrite,
           navigate: (path) => navigateRef.current(path),
         }),
         Collaboration.configure({ document: doc }),
         CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
-        createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand")),
+        createSuggestionExtension("slashCommands", "/", slashItems(ctx), t("editor.noCommand"), undefined, subscribeToAppPlugins),
         createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
         CommentHighlights.configure({ onOpen: (id) => commentsRef.current?.onOpen(id) }),
         SelectionPanels,
@@ -276,7 +286,7 @@ function CollabEditor({
         },
       },
     },
-    [doc, provider],
+    [doc, provider, page.workspaceId],
   );
   const editorRef = useMemo(() => ({ current: null as Editor | null }), []);
   editorRef.current = editor;
@@ -291,6 +301,7 @@ function CollabEditor({
   const online = useOnline();
   // Refused by the server, nothing typed would be saved.
   const editable = canEdit && !denied && (online || synced || hasLocal !== false);
+  const uploads = useEditorUploads(editor, page.id, editable);
   // Nothing to show yet (the server hasn't answered, and this device doesn't have the page): its lines to come.
   const waiting = !synced && hasLocal !== true && connected;
   useEffect(() => {
@@ -350,6 +361,7 @@ function CollabEditor({
 
   return (
     <div>
+      <UploadRecoveryActions recovery={uploads} progress />
       <div className="mb-2 flex h-6 items-center justify-end gap-2 text-xs text-neutral-400">
         {peers.map((p) => (
           <span
@@ -382,13 +394,13 @@ function CollabEditor({
       </div>
       {/* On touch screens, formatting is in the bar above the keyboard, away from the system's selection menu. */}
       {editor && canEdit && !touch && (
-        <FormatMenu editor={editor} pageId={page.id} onComment={comments?.canComment ? () => startComment(editor, comments) : undefined} />
+        <FormatMenu editor={editor} pageId={page.id} workspaceId={page.workspaceId} onComment={comments?.canComment ? () => startComment(editor, comments) : undefined} />
       )}
       {/* People who may only comment, and phones, get a menu with just "Comment". */}
       {editor && comments?.canComment && (touch || !canEdit) && <CommentMenu editor={editor} onComment={() => startComment(editor, comments)} />}
-      {editor && canEdit && touch && <MobileToolbar editor={editor} pageId={page.id} />}
+      {editor && canEdit && touch && <MobileToolbar editor={editor} pageId={page.id} workspaceId={page.workspaceId} />}
       {/* Round buttons of plugins at the bottom right (the AI assistant's chat…). */}
-      {editor && <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} />}
+      {editor && <PagePanels editor={editor} pageId={page.id} workspaceId={page.workspaceId} title={page.title} canEdit={canEdit} touch={touch} />}
       {editor && canEdit && <TableMenu editor={editor} />}
       {/* Links: their toolbar, the menu after pasting one, their dialog. */}
       {editor && editable && <LinkEditorHost editor={editor} pageId={page.id} />}
@@ -402,7 +414,11 @@ function CollabEditor({
       )}
       {waiting && <SkeletonLines count={5} className="pt-1" />}
       {/* Shown once its content is there, fading in (the animation plays again when it stops being hidden). */}
-      <EditorContent editor={editor} className={waiting ? "hidden" : "nt-fade"} />
+      <EditorContent
+        editor={editor}
+        className={waiting ? "hidden" : "nt-fade"}
+        data-inference-selection={online && connected && live && synced && !denied && !waiting && !page.locked ? "" : undefined}
+      />
     </div>
   );
 }
@@ -448,7 +464,7 @@ function CommentMenu({ editor, onComment }: { editor: Editor; onComment: () => v
   );
 }
 
-function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: string; onComment?: () => void }) {
+function FormatMenu({ editor, pageId, workspaceId, onComment }: { editor: Editor; pageId: string; workspaceId: string; onComment?: () => void }) {
   const state = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
@@ -528,7 +544,7 @@ function FormatMenu({ editor, pageId, onComment }: { editor: Editor; pageId: str
         </>
       )}
       {/* Entries that plugins add (the AI assistant…). */}
-      <PluginSelectionButtons editor={editor} pageId={pageId} />
+      <PluginSelectionButtons editor={editor} pageId={pageId} workspaceId={workspaceId} />
     </BubbleMenu>
   );
 }

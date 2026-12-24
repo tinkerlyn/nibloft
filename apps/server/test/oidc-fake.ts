@@ -12,7 +12,9 @@ export interface FakeOidc {
   authorize: (
     authorizeUrl: string,
     who: {
-      sub: string;
+      sub?: string;
+      tid?: string;
+      oid?: string;
       email?: string;
       preferred_username?: string;
       email_verified?: boolean;
@@ -31,7 +33,7 @@ type Who = Parameters<FakeOidc["authorize"]>[1];
  * `oidc-fake-runner.ts`). Without it, `/authorize` answers 404 and tests play the page with `authorize()`.
  * `port`: a fixed port instead of one the system picks.
  */
-export async function startFakeOidc(options: { signIn?: Who; port?: number } = {}): Promise<FakeOidc> {
+export async function startFakeOidc(options: { signIn?: Who; port?: number; tokenIssuer?: string } = {}): Promise<FakeOidc> {
   const { publicKey, privateKey } = await generateKeyPair("RS256");
   const jwk = {
     ...(await exportJWK(publicKey)),
@@ -60,7 +62,7 @@ export async function startFakeOidc(options: { signIn?: Who; port?: number } = {
     );
     if (url.pathname.endsWith("/.well-known/openid-configuration")) {
       return json(200, {
-        issuer,
+        issuer: options.tokenIssuer ?? issuer,
         authorization_endpoint: `${issuer}/authorize`,
         token_endpoint: `${issuer}/token`,
         jwks_uri: `${issuer}/keys`,
@@ -103,7 +105,7 @@ export async function startFakeOidc(options: { signIn?: Who; port?: number } = {
           nonce: grant.nonce,
         })
           .setProtectedHeader({ alg: "RS256", kid: "k1" })
-          .setIssuer(issuer)
+          .setIssuer(options.tokenIssuer ?? issuer)
           .setAudience(clientId)
           .setIssuedAt()
           .setExpirationTime("1h")

@@ -8,13 +8,13 @@ import { Button, CancelButton, Modal, Select } from "./ui";
  * "Print / Save as PDF": a few choices for the sheets, then the browser's print dialog, where "Save as PDF" is one of
  * the printers. The PDF is made by the browser, so nothing is asked of the server.
  */
-export function PrintDialog({ onClose }: { onClose: () => void }) {
+export function PrintDialog({ allowed, onClose }: { allowed: () => boolean; onClose: () => void }) {
   const [options, setOptions] = useState(readPrintOptions);
 
   function print() {
     onClose();
     // Once the dialog is gone from the page.
-    setTimeout(() => void printPage(options), 0);
+    setTimeout(() => void printPage(options, allowed), 0);
   }
 
   return (

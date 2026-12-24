@@ -11,6 +11,7 @@ import { LiveInkLayer } from "../ink/layer";
 import { InputPolicy } from "../ink/policy";
 import { readTools, saveTools, widthsOf, type ToolSettings } from "../ink/tools";
 import { useSurfaceScopes, useSurfaceStatus, type SurfaceIntent, type SurfaceStore } from "../store";
+import { StorageLimitNotice } from "../StorageLimitNotice";
 import type { Affine, Bounds, MergePatch, Point, ShapePayload, StickyPayload, SurfaceItem, TextPayload } from "../types";
 import { createItems, deleteItems, duplicateItems, moveItems, reorderItems, updateItems, type Action } from "./actions";
 import { CameraStore, fitCamera, readCamera, saveCamera, Signal, toWorld, visibleBounds, zoomAround, zoomStep } from "./camera";
@@ -50,6 +51,8 @@ import { isInkTool, WhiteboardToolbar, type BoardTool, type SelectionStyle, type
 
 export interface WhiteboardSurfaceProps {
   pageId: string;
+  /** The page's space, to show the person's storage next to a refusal. */
+  workspaceId?: string;
   store: SurfaceStore;
   /** Whether the person may write (the page's role and lock). */
   canEdit: boolean;
@@ -59,7 +62,7 @@ export interface WhiteboardSurfaceProps {
 
 type Gesture =
   | { kind: "pan"; last: Point }
-  | { kind: "ink"; samples: InkSample[]; style: StrokeStyle; t0: number; stroke: Omit<Stroke, "points"> }
+  | { kind: "ink"; samples: InkSample[]; style: StrokeStyle; t0: number; stroke: Omit<Stroke, "points">; recovery?: ReturnType<NonNullable<SurfaceStore["beginInkRecovery"]>> }
   | {
       kind: "erase";
       mode: "stroke" | "precise";
@@ -154,7 +157,7 @@ const RESIZE_CURSORS: Record<Handle, string> = {
  * camera this device remembers. Everything it changes goes through the store as the sync contract's operations; it
  * holds no content of its own. Pens, highlighters and erasers are the Notebook's engine, with the same tools.
  */
-export default function WhiteboardSurface({ pageId, store, canEdit, publicView = false }: WhiteboardSurfaceProps) {
+export default function WhiteboardSurface({ pageId, workspaceId, store, canEdit, publicView = false }: WhiteboardSurfaceProps) {
   const scopes = useSurfaceScopes(store);
   const status = useSurfaceStatus(store);
   const board = useMemo(() => scopes.find((s) => s.kind === "board" && !s.deletedAt) ?? null, [scopes]);
@@ -207,7 +210,15 @@ export default function WhiteboardSurface({ pageId, store, canEdit, publicView =
   const editingRef = useRef(editing);
   editingRef.current = editing;
   const [notice, setNotice] = useState<Notice | null>(null);
-  const history = useMemo(() => new UndoHistory({ onDropped: () => setNotice({ text: t("whiteboard.undoDropped") }) }), []);
+  const history = useMemo(
+    () =>
+      new UndoHistory({
+        onDropped: (result) => {
+          if (result.error !== "storage_limit") setNotice({ text: t("whiteboard.undoDropped") });
+        },
+      }),
+    [],
+  );
   const canUndo = useSyncExternalStore(
     (n) => history.subscribe(n),
     () => history.canUndo,
@@ -309,6 +320,7 @@ export default function WhiteboardSurface({ pageId, store, canEdit, publicView =
 
   useEffect(() => {
     const off = store.onFailure((failure) => {
+      if (failure.result.error === "storage_limit") return;
       if (failure.result.outcome === "conflict" && failure.result.error === "limit_exceeded") setNotice({ text: t("whiteboard.full") });
       else setNotice({ text: t("ink.notSaved") });
     });
@@ -492,9 +504,9 @@ export default function WhiteboardSurface({ pageId, store, canEdit, publicView =
   );
   const invalidGesture = useCallback(() => setNotice({ text: t("ink.notSaved") }), []);
   const record = useCallback(
-    (action: Action | null, intent?: SurfaceIntent) => {
+    (action: Action | null, intent?: SurfaceIntent, freshInk?: ReturnType<NonNullable<SurfaceStore["beginInkRecovery"]>>) => {
       if (!action || !canRecord(action)) return;
-      return history.record(store, action.mutations, action.entry, intent);
+      return history.record(store, action.mutations, action.entry, intent, freshInk);
     },
     [canRecord, history, store],
   );
@@ -944,7 +956,7 @@ export default function WhiteboardSurface({ pageId, store, canEdit, publicView =
           };
           liveViewport();
           live.begin(stroke, dark);
-          const g: Gesture = { kind: "ink", samples: [inkSample(sample)], style, t0, stroke };
+          const g: Gesture = { kind: "ink", samples: [inkSample(sample)], style, t0, stroke, recovery: store.beginInkRecovery?.() };
           gesture.current = g;
           const preview = finishStroke(g.samples, style, { tolerance: 0, t0 });
           if (preview) live.draw(preview.points);
@@ -1151,7 +1163,7 @@ export default function WhiteboardSurface({ pageId, store, canEdit, publicView =
             if (!stroke) return live.release();
             const all = store.getItems(scopeId);
             try {
-              record(createItems(ids, scopeId, all, [{ type: "stroke", payload: strokePayload(stroke) }]));
+              record(createItems(ids, scopeId, all, [{ type: "stroke", payload: strokePayload(stroke) }]), undefined, g.recovery);
             } catch {
               setNotice({ text: t("ink.notSaved") });
               return live.release();
@@ -1653,6 +1665,7 @@ export default function WhiteboardSurface({ pageId, store, canEdit, publicView =
 
   return (
     <div ref={rootRef} className="relative flex h-full min-h-0 w-full flex-col bg-white dark:bg-zinc-900" data-whiteboard={pageId}>
+      {mayEdit && <StorageLimitNotice store={store} status={status} workspaceId={workspaceId} />}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         <div
           ref={viewportRef}

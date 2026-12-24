@@ -350,8 +350,9 @@ it("preserves clock-skewed intent, applies a field conflict and checks access be
   expect(await b.engine.sync()).toMatchObject({ phase: "retry", reason: "receipt_deferred" });
   expect(await b.engine.readNotSent()).toMatchObject([
     { command: { id: skewId }, reason: "clock_skew" },
-    { command: { id: refused }, reason: "access_changed" },
   ]);
+  expect(await b.engine.discardNotSent(refused)).toBe(false);
+  expect(await b.replica.read("SELECT id FROM sync_outbox WHERE id = ?", [refused])).toEqual([{ id: refused }]);
   expect(await b.replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
   expect(await b.replica.read("SELECT * FROM document_updates")).toEqual([]);
   expect(f.calls.find(({ request }) => request.includes(refused))).toBeUndefined();
@@ -593,7 +594,7 @@ it("keeps an expired account locked through unrelated sign-ins and replays its e
   expect(f.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(page)).toEqual({ title: "Written offline" });
 }, 30_000);
 
-it("offers export or discard when the person explicitly signs out of an expired account", async () => {
+it("locks the pending edit when the person explicitly signs out of an expired account", async () => {
   const f = await fixture();
   const identity = await f.signIn();
   const opened = await f.open(identity);
@@ -612,7 +613,7 @@ it("offers export or discard when the person explicitly signs out of an expired 
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
   expect(
     await recovery.export(async (text) => {
-      expect(text).toContain("Written offline");
+      expect(text).not.toContain("Written offline");
       return false;
     }, String),
   ).toBe(false);
@@ -620,7 +621,7 @@ it("offers export or discard when the person explicitly signs out of an expired 
   expect(f.calls).toEqual([]);
 }, 30_000);
 
-it("keeps this iPad's unsent edit available to export until sign-out recovery is decided", async () => {
+it("retains the unsent edit until a new authorized session follows sign-out", async () => {
   const f = await fixture();
   const identity = await f.signIn();
   const opened = await f.open(identity);
@@ -645,15 +646,18 @@ it("keeps this iPad's unsent edit available to export until sign-out recovery is
   await recovery.decideLater(false);
   const share = vi.fn(async () => false);
   expect(await recovery.export(share, String)).toBe(false);
-  const payload = JSON.parse(share.mock.calls[0][0].split("\n\n")[1]);
-  expect(payload.commands).toMatchObject([{ command: { id, type: "page.rename", payload: { id: page, title: "End this iPad draft" } } }]);
+  expect(share).not.toHaveBeenCalled();
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
 
   await recovery.confirmation(true);
-  expect(await recovery.discard()).toBe(true);
-  expect(await recovery.getIntent()).toBeNull();
-  await expect(replica.read("SELECT id FROM sync_outbox")).rejects.toThrow();
+  await expect(recovery.discard()).rejects.toThrow("Confirm discarding unsent work first.");
+  expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
   expect(f.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(page)).toEqual({ title: "Original" });
+  const authorized = await f.signIn();
+  expect(await recovery.resumeAfterSignIn(f.replicaIdentity(authorized), engine)).toBe(true);
+  expect(await recovery.getIntent()).toBeNull();
+  expect(f.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(page)).toEqual({ title: "End this iPad draft" });
 }, 30_000);
 
 it("uses fresh IDs for a clock-skew refusal and its blocked child, then replays those bytes after a lost reply", async () => {
@@ -1394,6 +1398,8 @@ it.each(["guest editor", "guest viewer", "member", "viewer"])(
     } else {
       await model.setCells(selected, row.id, { [amount.id]: 5 });
       if (role === "guest editor") {
+        const [catalogRow] = await replica.read("SELECT frame FROM sync_frames WHERE key = ?", ["page:" + row.id]);
+        expect(JSON.parse(catalogRow.frame)).toMatchObject({ kind: "row", parentId: null, role: "editor", tree: { section: "shared" } });
         const expected = await replica.read("SELECT base_values FROM sync_outbox");
         await model.follow(databaseSelection);
         expect(await model.refresh(databaseSelection)).toBe("unavailable");
@@ -1403,6 +1409,16 @@ it.each(["guest editor", "guest viewer", "member", "viewer"])(
       expect(await engine.sync()).toEqual({ phase: "idle" });
       expect(await model.readWriteFailures(selected)).toEqual([]);
       expect(ok(await browser.get(route + "/rows/" + row.id)).row.values[amount.id]).toBe(5);
+      if (role === "guest editor") {
+        await model.refresh(selected);
+        const held = await model.setCells(selected, row.id, { [amount.id]: 7 });
+        ok(await browser.delete(`/api/pages/${row.id}/shares/${identity.userId}`));
+        expect(await engine.sync()).toEqual({ phase: "idle" });
+        expect(await engine.canCopyNotSent(held)).toBe(false);
+        expect(await engine.discardNotSent(held)).toBe(false);
+        expect(await replica.read("SELECT id, wire_command FROM sync_outbox WHERE id = ?", [held])).toEqual([{ id: held, wire_command: null }]);
+        expect(ok(await browser.get(route + "/rows/" + row.id)).row.values[amount.id]).toBe(5);
+      }
     }
   },
   30_000,
@@ -1727,7 +1743,7 @@ it.each(["browser-first", "ipad-first"])(
   120_000,
 );
 
-it("D06a stops offering a revoked relation target and labels its refused offline edit", async () => {
+it("D06a hides a revoked relation target and its refused offline edit", async () => {
   const f = await fixture();
   const { browser } = f;
   const member = await inviteUser(f.instance.app, browser, { name: "Reporter", email: "reporter@example.test", password: "reporter-password" });
@@ -1767,7 +1783,8 @@ it("D06a stops offering a revoked relation target and labels its refused offline
   expect(await model.refresh(selection)).toBe("current");
   expect(await model.readRelationChoices(selection, relation.id)).toBeUndefined();
   expect(ok(await browser.get(route + "/rows/" + row.id)).row.values[relation.id] ?? null).toBeNull();
-  expect(await model.readWriteFailures(selection)).toMatchObject([{ command: { id }, propertyNames: { ["p:" + relation.id]: "Site" } }]);
+  expect(await model.readWriteFailures(selection)).toEqual([]);
+  expect(await replica.read("SELECT id FROM sync_outbox WHERE id = ?", [id])).toEqual([{ id }]);
 }, 120_000);
 
 it("D06a property definitions use browser validation and reject a stale signed update", async () => {
@@ -2210,6 +2227,8 @@ it("gallery.create lets the user review a definitive future UUID refusal after c
   expect(f.calls.map(({ response }) => JSON.parse(response).outcomes[0].reason)).toEqual(["clock_skew", "clock_skew"]);
   await replica.close();
   ({ engine } = await f.open(identity));
+  expect((await engine.readSidebarSnapshot()).gallery.status).toBeUndefined();
+  await engine.refreshSpaceCatalog(true);
   expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ state: "not_sent", reason: "clock_skew", command: { id } });
   await expect(engine.queueGallery(selection, snapshot, () => true)).rejects.toThrow();
   await engine.sync();
@@ -2234,12 +2253,19 @@ it("hands an offline-authored Document over to its verified server reader after 
   await engine.sync();
   await new SidebarEdits(engine).create({ id, workspaceId, parentId: null, title: "Offline draft", linkInParent: false });
   await new DocumentDrafts(replica, () => true, operation).save(id, "Offline first paragraph\nOffline second paragraph");
+  const pending = () => replica.read("SELECT operation_id, bytes FROM document_updates WHERE page_id = ? AND acknowledged = 0", [id]);
+  const original = await pending();
+  expect(original).toHaveLength(1);
   await replica.close();
   ({ engine, replica } = await f.open(identity));
   const drafts = new DocumentDrafts(replica, () => true, operation);
-  expect(await drafts.read(id)).toMatchObject({ text: "Offline first paragraph\nOffline second paragraph", issue: undefined });
+  expect(await drafts.read(id)).toBeUndefined();
+  expect(await pending()).toEqual(original);
   const release = drafts.retain(id);
   expect(await engine.sync()).toEqual({ phase: "idle" });
+  expect(await replica.read("SELECT * FROM document_edit_holds")).toEqual([]);
+  expect(await pending()).toEqual(original);
+  expect(await drafts.read(id)).toMatchObject({ text: "Offline first paragraph\nOffline second paragraph", issue: undefined });
   await drafts.flush(async (id, incarnation, updates, beforeSend) => {
     const account = await f.client.pinAccount(identity);
     await account.request(`${mobileApiPrefix}/documents/updates`, { method: "POST", body: { id, incarnation, updates }, beforeSend });
@@ -2286,8 +2312,10 @@ it("gallery.create recovers lost requests and replies with the original local da
   f.resetClock();
   const restored = f.restartClient();
   ({ engine, replica } = await f.open(identity, undefined, restored));
-  const pending = (await engine.readSidebarSnapshot()).gallery.status;
+  expect((await engine.readSidebarSnapshot()).gallery.status).toBeUndefined();
   expect(paths).toEqual([]);
+  await engine.refreshSpaceCatalog(true);
+  const pending = (await engine.readSidebarSnapshot()).gallery.status;
   expect(pending.state).toBe("queued");
   expect(pending.command).toEqual({
     id: commandId,
@@ -2319,7 +2347,7 @@ it("gallery.create recovers lost requests and replies with the original local da
   ({ engine, replica } = await f.open(identity, undefined, restored));
   expect(await engine.sync()).toEqual({ phase: "idle" });
   detach();
-  expect(states).toEqual(["offline", "connecting", "online", "offline", "connecting", "online", "offline", "connecting", "online"]);
+  expect(states).toEqual(["online", "offline", "connecting", "online", "offline", "connecting", "online"]);
   expect(paths.filter((path) => /\/(?:gallery|assets|documents|downloads|files|pages)(?:\/|$)/.test(path))).toEqual([]);
   expect(f.calls.map(({ request }) => request)).toEqual([first, first]);
   expect(JSON.parse(first)).toEqual({ incarnation: snapshot.generation, commands: [pending.command] });

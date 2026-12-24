@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Pressable, Text, TextInput, View } from "react-native";
 import { copyShellText } from "../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
+import { ConnectionError } from "../connection/errors";
 import type { AccountIdentity } from "../connection/types";
 import { colors, space } from "../design/tokens";
 import { flushDocumentDrafts, openDocumentDrafts, wakeAccountSync } from "../sync/native";
-import type { DocumentDrafts } from "./drafts";
+import type { DocumentDrafts, Typing } from "./drafts";
 
 /** `waiting`: what shows while the draft waits for the page's body (the page loading, or why it cannot yet). */
 export function LocalDocument({ pageId, children, waiting }: { pageId: string; children: ReactNode; waiting?: ReactNode }) {
@@ -14,16 +15,32 @@ export function LocalDocument({ pageId, children, waiting }: { pageId: string; c
   useEffect(() => {
     if (!identity) return;
     let live = true;
+    let stop: (() => void) | undefined;
     void openDocumentDrafts(identity).then(async (store) => {
-      if (await store.authored(pageId) && live) setLocal({ store, identity, pageId });
+      /** Whether it is known if there is a draft to offer, or the page has closed. */
+      const look = async () => {
+        const authored = await store.authored(pageId);
+        if (live && !authored && await store.locked(pageId)) return false;
+        stop?.();
+        if (live && authored) setLocal({ store, identity, pageId });
+        return true;
+      };
+      if (await look() || !live) return;
+      // Access is not known: a draft there is offered once it is, without opening the page again.
+      stop = store.subscribe(pageId, () => { void look().catch(() => undefined); });
+      await look();
     }).catch(() => undefined);
-    return () => { live = false; };
+    return () => {
+      live = false;
+      stop?.();
+    };
   }, [identity, pageId]);
   if (!identity || local?.identity !== identity || local.pageId !== pageId) return children;
   return <MountedDraft key={pageId} store={local.store} identity={identity} pageId={pageId} waiting={waiting}>{children}</MountedDraft>;
 }
 
 type Read = NonNullable<Awaited<ReturnType<DocumentDrafts["read"]>>>;
+const editable = ({ base, issue }: Read) => !!base && (!issue || issue === "upgrade" || issue === "clock");
 
 /** Nothing the person typed is left to show, only text the server lost, which is not theirs: it is named, never shown. */
 const onlyServerText = ({ server, text }: Read) => !!server && !text;
@@ -68,6 +85,12 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   const base = useRef<Uint8Array | undefined>(undefined);
   const task = useRef<Promise<void> | undefined>(undefined);
   const queued = useRef<string | undefined>(undefined);
+  /** The last change typed while the page could be edited, until it is stored: `keep` stores it should a lock come first. */
+  const proven = useRef<{ value: string; typing: Typing } | undefined>(undefined);
+  /** Counts the times access came into question: a read that began before one shows and copies nothing. */
+  const access = useRef(0);
+  /** The text left the screen as access came into question. What was typed and not stored waits, to be shown and saved again. */
+  const hidden = useRef(false);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const refresh = useRef<(() => Promise<void>) | undefined>(undefined);
   const flush = () => { void flushDocumentDrafts(identity)?.catch(() => undefined); };
@@ -78,24 +101,42 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
     let revision = 0;
     let release: (() => Promise<unknown>) | undefined;
     let stop: (() => void) | undefined;
-    const read = async () => {
+    const read = async (accessChanged = false) => {
+      if (accessChanged) {
+        access.current++;
+        hidden.current = true;
+        setDraft(undefined);
+        // A change whose save failed before, for another reason, is not left to the open page either.
+        if (proven.current) submit();
+      }
       const current = ++revision;
       const value = await store.read(pageId);
-      if (!active || current !== revision) return;
-      if (!task.current && queued.current === undefined) {
-        base.current = value?.base;
+      // A save under way reads again as it ends.
+      if (!active || current !== revision || task.current) return;
+      if (queued.current === undefined) {
+        // With nothing to show the base stays, for a last event of the field (`onChangeText`).
+        hidden.current = !value;
+        if (value) base.current = value.base;
         setDraft(value);
+      } else if (hidden.current) {
+        if (!value) return setDraft(undefined);
+        // The text as typed, on the base it was typed on. Recovered text stands alone: the field also held the page's.
+        setDraft(value.recovered ? { ...value, missing: true } : { ...value, text: queued.current, missing: undefined });
+        if (!editable(value)) return;
+        hidden.current = false;
+        submit();
       }
     };
-    void store.read(pageId).then((value) => {
+    void store.read(pageId).then(async (value) => {
+      const locked = !value && await store.locked(pageId);
       if (!active) return;
       setStarted(true);
       base.current = value?.base;
       setDraft(value);
-      if (value) {
+      if (value || locked) {
         release = store.retain(pageId);
         refresh.current = read;
-        stop = store.subscribe(pageId, () => { void read().catch(() => undefined); });
+        stop = store.subscribe(pageId, (accessChanged) => { void read(accessChanged).catch(() => undefined); });
         return read();
       }
     }).catch(() => undefined);
@@ -105,12 +146,29 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       stop?.();
       refresh.current = undefined;
       clearTimeout(timer.current);
+      // The page closes: what is still to be stored is tried once more, before the draft is released.
+      if (proven.current) submit();
       void Promise.resolve(task.current).finally(async () => {
         await release?.();
         void flushDocumentDrafts(identity)?.catch(() => undefined);
       }).catch(() => undefined);
     };
   }, [store, identity, pageId]);
+
+  /**
+   * A save was refused for want of access. What was typed while the page could still be edited is stored under the lock
+   * that came first, where it waits with the draft for access to be proven; a change typed later stays with the open
+   * page, as the save's refusal leaves it. Returns whether something was stored.
+   */
+  async function keep() {
+    const change = proven.current;
+    const kept = change && await store.keepOvertaken(pageId, change.value, base.current, change.typing).catch(() => undefined);
+    if (!kept) return false;
+    base.current = kept;
+    if (proven.current === change) proven.current = undefined;
+    if (queued.current === change.value) queued.current = undefined;
+    return true;
+  }
 
   function submit() {
     if (task.current) return;
@@ -119,18 +177,24 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       let retried = false;
       while (queued.current !== undefined) {
         const value = queued.current;
+        const change = proven.current;
         queued.current = undefined;
         try {
           base.current = await store.save(pageId, value, base.current);
+          if (proven.current === change) proven.current = undefined;
           retried = false;
-        } catch {
+        } catch (failure) {
           queued.current ??= value;
+          if (failure instanceof ConnectionError && failure.code === "forbidden" && await keep()) continue;
           if (!retried) {
             // Keep the basis of the typed input. save() rebases its Yjs delta on
             // the current replica even when a snapshot changed during the write.
+            const began = access.current;
             const current = await store.read(pageId).catch(() => undefined);
             // The field holds all that was typed, so nothing is missing from it.
-            if (live.current && current?.issue) setDraft({ ...current, text: queued.current, missing: undefined });
+            if (live.current && current?.issue && began === access.current && !hidden.current) {
+              setDraft({ ...current, text: queued.current, missing: undefined });
+            }
             retried = true;
             continue;
           }
@@ -162,7 +226,6 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
 
   // A clock refusal is a wait: typing goes on, the edits are sent once the clocks agree, and Discard is not offered.
   const waiting = draft.issue === "clock";
-  const editable = !!draft.base && (!draft.issue || draft.issue === "upgrade" || waiting);
   const recover = !!draft.issue && (draft.issue !== "rich" || !!draft.text || !!draft.missing);
   const lost = onlyServerText(draft);
   const action = (label: string, press: () => void) => (
@@ -179,13 +242,17 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
         placeholderTextColor={colors.labelSecondary[scheme]}
         style={{ color: colors.labelPrimary[scheme], minHeight: 100, fontSize: 17, textAlignVertical: "top" }}
         value={draft.text}
-        editable={editable}
+        editable={editable(draft)}
         multiline
         scrollEnabled={false}
         maxLength={24_000}
         onChangeText={(value) => {
           queued.current = value;
-          setDraft({ ...draft, text: value });
+          // Nothing for an event that comes after access did: the change before it is still the last one proven.
+          const typing = store.typing(pageId);
+          if (typing) proven.current = { value, typing };
+          // The field's last event can arrive after its text left the screen.
+          setDraft((shown) => shown && { ...shown, text: value });
           submit();
         }}
       />}
@@ -199,14 +266,30 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
           else void refresh.current?.();
         }).catch(() => setError(true)))}
         {/* Nothing to copy (a save that only moved lines records no typing, or none of it can be shown): no Copy. */}
-        {!waiting && !!(queued.current ?? draft.text) && action(t("documentReader.copyDraft"), () => void copyShellText(queued.current ?? draft.text).catch(() => setError(true)))}
+        {!waiting && !!(queued.current ?? draft.text) && action(t("documentReader.copyDraft"), () => {
+          const began = access.current;
+          void store.read(pageId).then((value) => {
+            if (live.current && value && !value.awaitingBody && began === access.current) {
+              return copyShellText(hidden.current && value.recovered ? value.text : queued.current ?? value.text);
+            }
+          }).catch(() => setError(true));
+        })}
         {!waiting && action(t("documentReader.discardDraft"), () => Alert.alert(t("documentReader.discardDraft"), discardMessage(draft, t), [
           { text: t("common.cancel"), style: "cancel" },
           { text: t("documentReader.discardDraft"), style: "destructive", onPress: () => {
+            const typed = queued.current;
             queued.current = undefined;
             void Promise.resolve(task.current).then(() => store.discard(pageId))
-              .then(() => { if (live.current) setDraft(undefined); })
-              .catch(() => setError(true));
+              .then(() => {
+                proven.current = undefined;
+                if (live.current) setDraft(undefined);
+              })
+              .catch(() => {
+                // Refused, as when access came into question under the open confirmation: nothing typed is lost.
+                queued.current ??= typed;
+                setError(true);
+                if (proven.current) submit();
+              });
           } },
         ]))}
       </View>}

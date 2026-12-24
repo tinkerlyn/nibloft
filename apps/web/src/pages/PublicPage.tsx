@@ -16,19 +16,25 @@ import { PageGlyph } from "../lib/icons";
 import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
 import { publicSurfaces } from "../page-types/registry";
 import { hasTypedBody } from "../page-types/type";
-import { lockOf, PublicLock } from "./PublicLock";
+import { answerOf, isTemporary, isUnavailable, lockOf, PublicLock, type Answer } from "./PublicLock";
 
 /** Read-only view of a page published with a public link. Works without an account. */
 export function PublicPage() {
   const { token = "", pageId } = useParams();
   const qc = useQueryClient();
-  const site = useQuery({ queryKey: ["public", token], queryFn: () => api<{ root: PageSummary; pages: PageSummary[] }>(`/public/${token}`), retry: false });
-  const currentId = pageId ?? site.data?.root.id;
-  const page = useQuery({
+  const link = ["public", token];
+  const site = useQuery({
+    queryKey: link,
+    queryFn: () => answerOf(api<{ root: PageSummary; pages: PageSummary[] }>(`/public/${token}`)),
+    retry: false,
+  });
+  const listed = site.data?.content;
+  const currentId = pageId ?? listed?.root.id;
+  const pageQuery = useQuery({
     queryKey: ["public", token, currentId],
-    queryFn: async () =>
-      (
-        await api<{
+    queryFn: async () => {
+      const answer = await answerOf(
+        api<{
           page: PageSummary & {
             updatedAt: string;
             content: JSONContent | null;
@@ -41,27 +47,58 @@ export function PublicPage() {
             description?: string;
             body?: unknown;
           };
-        }>(`/public/${token}/pages/${currentId}`)
-      ).page,
+        }>(`/public/${token}/pages/${currentId}`).then((res) => res.page),
+      );
+      const { refusal } = answer;
+      const locked = lockOf(refusal);
+      if ((locked || isUnavailable(refusal)) && qc.getQueryData<Answer<unknown>>(link)?.content) {
+        // A password or an expiry is the whole link's. A missing page may be only that, or the link was taken down since
+        // its pages were listed. Either way, ask again for the link itself.
+        if (locked) qc.setQueryData<Answer<unknown>>(link, { refusal });
+        void qc.invalidateQueries({ queryKey: link, exact: true });
+      }
+      return answer;
+    },
     enabled: !!currentId,
   });
 
   if (site.isLoading) return null;
-  const lock = lockOf(site.error);
+  const refusal = site.data?.refusal;
+  const lock = lockOf(refusal);
   if (lock)
-    return <PublicLock lock={lock} unlockPath={`/public/${token}/unlock`} onUnlocked={() => void qc.invalidateQueries({ queryKey: ["public", token] })} />;
-  if (site.isError) {
+    return (
+      <PublicLock
+        key={token}
+        lock={lock}
+        unlockPath={`/public/${token}/unlock`}
+        unavailable={t("public.unavailableHelp")}
+        onUnlocked={() => qc.invalidateQueries({ queryKey: link }, { throwOnError: true })}
+      />
+    );
+  // A passing failure doesn't take away what is already shown, nor does it undo a refusal.
+  if (!listed) {
+    const problem = refusal ?? site.error;
     return (
       <div className="flex h-full items-center justify-center p-8 text-center text-neutral-500">
         <div>
-          <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">{t("public.unavailable")}</h1>
-          <p className="mt-2">{t("public.unavailableHelp")}</p>
+          {isTemporary(problem) ? (
+            <p>{problem.message}</p>
+          ) : (
+            <>
+              <h1 className="text-xl font-semibold text-neutral-900 dark:text-neutral-100">{t("public.unavailable")}</h1>
+              <p className="mt-2">{t("public.unavailableHelp")}</p>
+            </>
+          )}
         </div>
       </div>
     );
   }
-  const { root, pages } = site.data!;
+  const { root, pages } = listed;
   const tree = buildTree([root, ...pages]);
+
+  const page = { data: pageQuery.data?.content, refusal: pageQuery.data?.refusal };
+  // A lock was the link's, which is open again by now: only what the page answers next counts.
+  const pageProblem = !lockOf(page.refusal) ? (page.refusal ?? pageQuery.error) : pageQuery.isFetching ? null : (pageQuery.error ?? page.refusal);
 
   const Surface = publicSurfaces.get(page.data?.pageType ?? "");
 
@@ -114,7 +151,11 @@ export function PublicPage() {
             )}
           </>
         )}
-        {page.isError && <p className="text-neutral-500">{t("page.notFound")}</p>}
+        {isTemporary(pageProblem) ? (
+          <p className="text-neutral-500">{pageProblem.message}</p>
+        ) : (
+          pageProblem && !page.data && <p className="text-neutral-500">{t("page.notFound")}</p>
+        )}
       </div>
       <footer className="pb-8 text-center text-xs text-neutral-400">{t("public.footer")}</footer>
     </>

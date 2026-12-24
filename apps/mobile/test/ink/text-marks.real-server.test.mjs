@@ -343,7 +343,7 @@ it("the browser deleting a highlight first ends the iPad's queued recolour in Ch
   expect(await p.web()).toEqual([]);
 });
 
-it("access ending: refused when the iPad doesn't know yet, set aside once it does; both listed, neither sent again", async () => {
+it("hides refused and detached text marks after their grants end", async () => {
   const f = await fixture();
   const owner = f.db.transaction((tx) => insertUser(tx, { name: "Owner", email: "owner@example.test", role: "member", locale: "en", passwordHash: "disabled" }));
   const theirs = new Client(f.instance.app);
@@ -374,15 +374,8 @@ it("access ending: refused when the iPad doesn't know yet, set aside once it doe
   await b.engine.sync().catch(() => undefined);
   expect(requests.flat().map(({ annotationId }) => annotationId)).toEqual([refusedId]);
 
-  const refusals = await readRefusedMarks(f.replica);
-  expect(refusals.map(({ annotationId, reason }) => [annotationId, reason]).sort()).toEqual(
-    [
-      [refusedId, "no_permission"],
-      [asideId, "set_aside"],
-    ].sort(),
-  );
-  for (const refusal of refusals) await discardRefusedMark(f.replica, refusal);
   expect(await readRefusedMarks(f.replica)).toEqual([]);
+  expect((await f.replica.read("SELECT annotation_id FROM file_ink_commands")).map(({ annotation_id }) => annotation_id).sort()).toEqual([refusedId, asideId].sort());
   await a.engine.sync();
   expect(requests).toHaveLength(1);
   expect(f.ok(await theirs.get(`/api/attachments/${a.fileId}/annotations`)).annotations).toEqual([]);

@@ -1,5 +1,7 @@
-import { promises as fs } from "node:fs";
+import { createHash } from "node:crypto";
+import { createWriteStream, promises as fs } from "node:fs";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { inArray, sql } from "drizzle-orm";
 import yazl from "yazl";
@@ -29,6 +31,13 @@ import { getOriginalPdf, verifyOriginalPdf } from "./file-page-assets.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { canReadAs, collectPeople, enrichRows, getRowPage, listProperties, loadDatabase, toRow } from "./databases.js";
 import { stageSurfaceArchive, SURFACE_ARCHIVE_SUFFIX } from "./surface-export.js";
+import {
+  SURFACE_ASSET_FOLDER,
+  SURFACE_ASSET_MANIFEST,
+  SURFACE_ASSET_VERSION,
+  surfaceAssetManifest,
+  type SurfaceAssetEntry,
+} from "./surface-workspace-assets.js";
 import { isTypedPage } from "./page-types.js";
 import type { Db } from "./db/index.js";
 import { attachments, pages } from "./db/schema.js";
@@ -231,12 +240,24 @@ export async function exportPagesZip(
   const paths = new Map<string, string>();
   const pathKey = (name: string) => name.normalize("NFC").toLowerCase();
   const primaryFolder = "nibloft-files";
-  const attachmentFolder = t("export.filesFolder");
-  const containsFilePages = [...readable.values()].some((p) => p.pageType === "file");
   const isSurface = (p: PageMeta) => p.pageType === "notebook" || p.pageType === "whiteboard";
+  const connected = [...(children.get(null) ?? [])];
+  for (const page of connected) for (const child of children.get(page.id) ?? []) connected.push(child);
+  const containsSurfaces = connected.some(isSurface);
+  const containsFilePages = connected.some((p) => p.pageType === "file");
+  const mixedWorkspace = scope === "workspace" && !containsSurfaces && containsFilePages && connected.some((p) => p.pageType !== "file");
+  const portable = containsSurfaces || mixedWorkspace;
+  const attachmentFolder = portable ? SURFACE_ASSET_FOLDER : t("export.filesFolder");
   const place = (parentDir: string, list: PageMeta[]) => {
-    const used = new Set<string>(!parentDir && containsFilePages ? [FILE_INTERCHANGE_MANIFEST, primaryFolder, pathKey(attachmentFolder)] : []);
+    const reserved = parentDir
+      ? []
+      : [
+          ...(containsFilePages || portable ? [FILE_INTERCHANGE_MANIFEST, primaryFolder, pathKey(attachmentFolder)] : []),
+          ...(portable ? [SURFACE_ASSET_MANIFEST] : []),
+        ];
+    const used = new Set(reserved);
     for (const p of list) {
+      if (mixedWorkspace && p.template) continue;
       const base = safeName(p.title);
       const names = (name: string) =>
         p.kind === "database" ? [name, `${name}.csv`, `${name}.json`] : [name, `${name}.md`, ...(isSurface(p) ? [name + SURFACE_ARCHIVE_SUFFIX] : [])];
@@ -266,7 +287,7 @@ export async function exportPagesZip(
   if (mobile && files.length > mobile.attachments) mobile.tooLarge();
   for (const f of files) mobile?.countBytes(f.size);
   const filePaths = new Map(
-    files.map((f) => [f.id, `${attachmentFolder}/${containsFilePages ? f.id : f.id.slice(0, 8)}-${safeName(f.filename, t("export.file"))}`]),
+    files.map((f) => [f.id, `${attachmentFolder}/${containsFilePages || portable ? f.id : f.id.slice(0, 8)}-${safeName(f.filename, t("export.file"))}`]),
   );
   const content = new Map(
     (ids.length ? db.select({ id: pages.id, json: pages.contentJson, props: pages.props }).from(pages).where(inArray(pages.id, ids)).all() : []).map((r) => [
@@ -289,9 +310,22 @@ export async function exportPagesZip(
     if (row.json && !isTypedPage(readable.get(id)!)) documents.set(id, inlineSyncedBlocks(db, row.json as ProseMirrorNode, canReadBlock));
   }
   const entries: ((canReadPage: (id: string) => boolean) => void)[] = [];
+  const primaryPdfs = new Map(
+    ids
+      .filter((id) => readable.get(id)!.pageType === "file")
+      .map((id) => {
+        const original = getOriginalPdf(db, id);
+        const name = `${primaryFolder}/${original.id}-${safeName(path.win32.basename(original.filename).replace(/\.pdf$/i, ""), "original")}.pdf`;
+        if (portable) filePaths.set(original.id, name);
+        return [id, { original, name }];
+      }),
+  );
   const originals: { entry: FileInterchangeEntry; original: ReturnType<typeof getOriginalPdf> }[] = [];
   const fileOf = (p: PageMeta) => `${paths.get(p.id)}.${p.kind === "database" ? "csv" : "md"}`;
-  const relative = (from: string, to: string) => path.posix.relative(path.posix.dirname(from), to);
+  const relative = (from: string, to: string) => {
+    const target = path.posix.relative(path.posix.dirname(from), to);
+    return portable ? target.split("/").map(encodeURIComponent).join("/") : target;
+  };
   const databases = new Map<string, DatabaseData>();
   const databaseOf = (id: string) => {
     let data = databases.get(id);
@@ -307,7 +341,8 @@ export async function exportPagesZip(
     if (!paths.has(p.id)) continue;
     const file = fileOf(p);
     if (p.kind === "database") {
-      const data = databaseOf(p.id);
+      const source = databaseOf(p.id);
+      const data = mixedWorkspace ? { ...source, rows: source.rows.filter((row) => paths.has(row.id)) } : source;
       const csv = databaseCsv(data);
       const json = JSON.stringify(databaseJson(data), null, 2);
       entries.push(() => {
@@ -336,7 +371,7 @@ export async function exportPagesZip(
         if (prop.type === "title") continue;
         const value = cellOf(prop, row);
         const text = exportText(prop, value, data);
-        if (typed && (Object.hasOwn(meta, prop.name) || prop.name === "rowProperties")) overlapping[prop.name] = text;
+        if ((typed || portable) && (Object.hasOwn(meta, prop.name) || prop.name === "rowProperties" || prop.name === "pageType")) overlapping[prop.name] = text;
         else meta[prop.name] = text;
         if (p.pageType !== "file" || value == null || COMPUTED_TYPES.includes(prop.type)) continue;
         props.push({ name: prop.name, type: prop.type, value: portableCell(prop, value) });
@@ -359,9 +394,9 @@ export async function exportPagesZip(
     }
     let originalPath: string | undefined;
     if (p.pageType === "file") {
-      const original = getOriginalPdf(db, p.id);
+      const { original, name } = primaryPdfs.get(p.id)!;
       mobile?.countBytes(original.size);
-      originalPath = `${primaryFolder}/${original.id}-${safeName(path.win32.basename(original.filename).replace(/\.pdf$/i, ""), "original")}.pdf`;
+      originalPath = name;
       originals.push({
         original,
         entry: {
@@ -379,7 +414,7 @@ export async function exportPagesZip(
     entries.push((canReadPage) => {
       let body = typed ? t("export.typedPageStub") : toMarkdown(documents.get(p.id), { ...links, canReadPage });
       if (originalPath) {
-        const url = relative(file, originalPath).split("/").map(encodeURIComponent).join("/");
+        const url = portable ? relative(file, originalPath) : relative(file, originalPath).split("/").map(encodeURIComponent).join("/");
         body = `[${t("export.fileOriginal")}](<${url}>)`;
       }
       addText(`${frontMatter(meta)}\n# ${p.title || t("common.untitled")}\n\n${body}\n`, file);
@@ -388,13 +423,15 @@ export async function exportPagesZip(
   // Read one after the other while the zip is written, from the data folder or the bucket. A file gone missing is
   // left empty.
   const store = fileStore(dataDir);
-  for (const f of files) {
-    entries.push(() => zip.addReadStreamLazy(filePaths.get(f.id)!, (cb) => {
-      store.open(f.id).then(
-        (opened) => cb(null, opened?.stream ?? Readable.from([])),
-        (err) => cb(err, Readable.from([])),
-      );
-    }));
+  for (const f of portable ? [] : files) {
+    entries.push(() =>
+      zip.addReadStreamLazy(filePaths.get(f.id)!, (cb) => {
+        store.open(f.id).then(
+          (opened) => cb(null, opened?.stream ?? Readable.from([])),
+          (err) => cb(err, Readable.from([])),
+        );
+      }),
+    );
   }
   // Snapshot required originals before sending headers. A missing or corrupt object fails the whole request even
   // if it occurs deep in a database. Staging also keeps a concurrent purge from cutting off the response.
@@ -404,7 +441,7 @@ export async function exportPagesZip(
   };
   const surfaces = ids.filter((id) => isSurface(readable.get(id)!));
   try {
-    if (originals.length || surfaces.length) {
+    if (originals.length || portable) {
       const manifest = Buffer.from(JSON.stringify({ version: FILE_INTERCHANGE_VERSION, files: originals.map(({ entry }) => entry) }));
       if (manifest.length > FILE_INTERCHANGE_MAX_MANIFEST_BYTES) {
         throw new HttpError(413, "file_manifest_too_large", t("fileImport.error.manifestTooLarge"));
@@ -417,6 +454,52 @@ export async function exportPagesZip(
         const staged = path.join(staging, "surface-" + index + ".json");
         stageSurfaceArchive(db, userId, id, staged, mobile?.countBytes);
         entries.push(() => zip.addFile(staged, paths.get(id)! + SURFACE_ARCHIVE_SUFFIX));
+      }
+      // The root asset manifest also identifies a mixed workspace ZIP with no ordinary attachments or surface entries.
+      if (mixedWorkspace || (containsSurfaces && files.length)) {
+        const assets: SurfaceAssetEntry[] = [];
+        for (const [index, attachment] of files.entries()) {
+          const unavailable = () => new HttpError(409, "attachment_unavailable", t("error.fileBodyUnavailable"));
+          const opened = await store.open(attachment.id);
+          if (!opened || opened.size !== attachment.size) {
+            opened?.stream.destroy();
+            throw unavailable();
+          }
+          const staged = path.join(staging, "attachment-" + index);
+          const hash = createHash("sha256");
+          let size = 0;
+          await pipeline(
+            opened.stream,
+            async function* (stream: AsyncIterable<Buffer>) {
+              for await (const chunk of stream) {
+                size += chunk.length;
+                if (size > attachment.size) throw unavailable();
+                hash.update(chunk);
+                yield chunk;
+              }
+            },
+            createWriteStream(staged, { flags: "wx", mode: 0o600 }),
+          );
+          const sha256 = hash.digest("hex");
+          if (size !== attachment.size || (attachment.sha256 && attachment.sha256 !== sha256)) throw unavailable();
+          const name = filePaths.get(attachment.id)!;
+          assets.push({
+            page: fileOf(readable.get(attachment.pageId)!),
+            path: name,
+            filename: attachment.filename.replace(/[\u0000-\u001f\u007f]/g, "_") || t("export.file"),
+            mimeType: attachment.mimeType,
+            size,
+            sha256,
+          });
+          entries.push(() => zip.addFile(staged, name, { compress: false }));
+        }
+        const assetManifest = surfaceAssetManifest.parse({ version: SURFACE_ASSET_VERSION, assets });
+        const bytes = Buffer.from(JSON.stringify(assetManifest));
+        if (bytes.length > FILE_INTERCHANGE_MAX_MANIFEST_BYTES) {
+          throw new HttpError(413, "file_manifest_too_large", t("fileImport.error.manifestTooLarge"));
+        }
+        mobile?.countBytes(bytes.length, true);
+        entries.push(() => zip.addBuffer(bytes, SURFACE_ASSET_MANIFEST));
       }
       // A revoked archive member, synced block or relation invalidates the prepared export.
       mobile?.authorize();

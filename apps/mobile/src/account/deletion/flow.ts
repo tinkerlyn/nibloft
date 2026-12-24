@@ -2,13 +2,14 @@ import { mobileApiPrefix, type ConnectionClient } from "../../connection/client"
 import { ConnectionError, isTerminal, record } from "../../connection/errors";
 import { assertActive, defaultTimeoutMs } from "../../connection/http";
 import { accountKey, type AccountIdentity, type DeletedAccountRecoveryReason } from "../../connection/types";
+import { followRemoval, type RemovalOutcome } from "./outcome";
 
 export const deletionPath = mobileApiPrefix + "/account";
 const currentSessionPath = mobileApiPrefix + "/sessions/current";
 type PinnedAccount = Awaited<ReturnType<ConnectionClient["pinAccountDeletion"]>>;
 export type DeletionRequest = PinnedAccount["request"];
 type Authenticate = (request: DeletionRequest, signal: AbortSignal) => Promise<void>;
-export type DeletionResult = "deleted" | "kept" | "pending" | "unconfirmed" | "recovery";
+export type DeletionResult = RemovalOutcome | "kept" | "pending" | "unconfirmed" | "recovery";
 
 export function matchesEmail(typed: string, email: string) {
   const fold = (value: string) => value.trim().replace(/[A-Z]/g, (letter) => letter.toLowerCase());
@@ -26,7 +27,7 @@ export class AccountDeletion {
   private readonly working = new Set<string>();
 
   constructor(
-    private readonly connection: Pick<ConnectionClient, "pinAccountDeletion" | "finishAccountDeletion">,
+    private readonly connection: Pick<ConnectionClient, "pinAccountDeletion" | "finishAccountDeletion" | "getSnapshot" | "subscribe">,
     private readonly purge: (identity: AccountIdentity, reason: DeletedAccountRecoveryReason) => Promise<boolean>,
     private readonly now = Date.now,
     private readonly timeoutMs = defaultTimeoutMs,
@@ -127,9 +128,15 @@ export class AccountDeletion {
 
   private async finish(identity: AccountIdentity, pinned: PinnedAccount, receivedDeleteReply = false): Promise<DeletionResult> {
     const discardReviewed = await pinned.end("confirmed", receivedDeleteReply);
-    if (!(await this.purge(identity, discardReviewed ? "account_deleted" : "account_deleted_recovered"))) return "recovery";
-    await this.connection.finishAccountDeletion(identity);
-    return "deleted";
+    const removal = followRemoval(this.connection, identity);
+    try {
+      if (!(await this.purge(identity, discardReviewed ? "account_deleted" : "account_deleted_recovered"))) return "recovery";
+      // The account can have signed in again while recovery ran.
+      if (!(await this.connection.finishAccountDeletion(identity))) return "recovery";
+      return removal.outcome() ?? "recovery";
+    } finally {
+      removal.stop();
+    }
   }
 
   private async exclusive<T>(identity: AccountIdentity, work: () => Promise<T>): Promise<T> {

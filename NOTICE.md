@@ -102,3 +102,30 @@ Newest last. Keep this list up to date with each significant change.
   its local mode (`/api/desktop/*`, `NIBLOFT_DESKTOP_TOKEN`) and the desktop sync between two servers (`/api/sync/*`).
 - 2026-12-20: added native feedback to the web app and server, including moderated suggestions, private bug
   reports, and account notifications through an optional Quackback integration.
+- 2026-12-23: teams can set aside part of their storage for individual members, with each member's own part and the
+  reason for a storage refusal available to clients.
+- 2026-12-23: a team can have a limit on its active members, off by default, with people who wait for a place visible
+  to its administration through the machine API.
+- 2026-12-23: a team can ask for each new active member to be approved, off by default. The approvals and who became
+  active with them are visible to its administration through the machine API.
+- 2026-12-24: whoever approves new members through the machine API can find out what became of an approval, also without
+  having received the answer to it.
+- 2026-12-24: a team's own machine key can be allowed to find out which waiting requests belong to the same account, with
+  a separate action that no key has unless it is selected.
+- 2026-12-24: people who sign in through single sign-on and have no password can confirm their current e-mail address,
+  with a new sign-in at the provider and a link mailed to that address, and then accept team invitations.
+- 2026-12-24: the built-in Assistant, inherited from Nootion, can use the server's metered AI provider in place of its own
+  provider settings (off by default), with the rate and limit shown before sending and the outcome after an unfinished
+  answer.
+- 2026-12-24: a personal backup includes every space the account owns, shared ones too, and scoped backups keep the text
+  inside columns. Self-hosted servers can send account and team backups to S3 or WebDAV destinations listed in a file
+  (off by default).
+- 2026-12-24: on the iPad, an unsent draft of a page that is visible but can't be edited shows only what the person typed,
+  not other people's text.
+- 2026-12-24: an open team invitation ends once the person it went to belongs to the team, however they joined.
+- 2026-12-24: a change to one member of a team, or to an unrelated setting, no longer ends an AI answer that somebody else
+  is waiting for.
+- 2026-12-24: while the server's AI provider is in use, the setup assistant and the Assistant's plugin settings say so,
+  and no longer ask for a key.
+- 2026-12-24: the welcome tour and the Assistant's description say what is sent: the selected text from the menu, and the
+  page's title and text with the conversation from the page's chat.

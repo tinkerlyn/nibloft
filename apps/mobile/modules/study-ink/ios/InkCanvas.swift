@@ -457,7 +457,9 @@ import UIKit
       scheduleHarvest()
     case .ended:
       // The band keeps the shape it has now; its stroke gives it the stored one (`harvest`).
-      if let band = (openInk ?? endedInk)?.band { liveBands.end(band) }
+      let ink = openInk ?? endedInk
+      ink?.released = true
+      if let band = ink?.band { liveBands.end(band) }
       scheduleHarvest()
     default: break
     }
@@ -594,7 +596,12 @@ import UIKit
       let tool = binding?.tool ?? appliedTool
       let space = binding?.space ?? current
       var made = [InkItem]()
-      let saved = commit(kind: .stroke, endedAt: Self.clockMs(), native: stroke, capturedIn: space) {
+      // Only a stroke paired with a released drawing gesture can carry recovery provenance.
+      let recoveryStart: Double? = owner.flatMap { gesture in
+        gesture.released && gesture.tool.paints(stroke.ink) &&
+          abs(stroke.path.creationDate.timeIntervalSince(gesture.began)) <= Self.startAllowance ? gesture.beganAtMs : nil
+      }
+      let saved = commit(kind: .stroke, endedAt: Self.clockMs(), native: stroke, capturedIn: space, recoveryStart: recoveryStart) {
         made = try space.capture(stroke, tool: tool)
         return made.isEmpty ? [] : [InkEdit(items: made)]
       }
@@ -639,11 +646,11 @@ import UIKit
   /// the others keep their strokes.
   @discardableResult
   private func commit(kind: InkCommit.Kind, endedAt: Double, scripted: Bool = false, native: PKStroke? = nil,
-                      capturedIn: InkSpace? = nil, edits make: () throws -> [InkEdit]) -> Bool {
+                      capturedIn: InkSpace? = nil, recoveryStart: Double? = nil, edits make: () throws -> [InkEdit]) -> Bool {
     do {
       let edits = try make()
       guard !edits.isEmpty else { stale = true; return false }
-      try onEdit?(InkCommit(endedAtMs: endedAt, kind: kind, edits: edits, scripted: scripted))
+      try onEdit?(InkCommit(endedAtMs: endedAt, kind: kind, edits: edits, scripted: scripted, recoveryBeganAtMs: recoveryStart))
       resolvedEdits?.append(contentsOf: edits)
       let next = try applyInkEdits(edits, to: items)
       if let native, let space = projectedSpace, edits.allSatisfy({ $0.replace == nil }),
@@ -746,6 +753,8 @@ import UIKit
   /// The camera the canvas was in as it began; nil before the first projection.
   let space: InkSpace?
   let began: Date
+  let beganAtMs = InkCanvas.clockMs()
+  var released = false
   var ended = false
   /// Until when the canvas waits for its stroke once it ended; nil while it is open, and once given up.
   var due: ContinuousClock.Instant?

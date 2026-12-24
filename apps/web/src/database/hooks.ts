@@ -38,7 +38,7 @@ const versions = new WeakMap<DatabaseData, string>();
 
 /** A database; with `owner`, as shown in that linked view (its own views). */
 export function useDatabase(id: string, owner?: ViewOwner | null) {
-  const { pending } = useOfflineQueue();
+  const { pending, locked } = useOfflineQueue();
   const qc = useQueryClient();
   const key = linkedKey(id, owner);
   return useQuery({
@@ -52,7 +52,7 @@ export function useDatabase(id: string, owner?: ViewOwner | null) {
       return res.data.database;
     },
     // Cells changed offline show their new value until the server has them.
-    select: pending ? withQueuedChanges : undefined,
+    select: pending || locked ? (data) => withQueuedChanges(data) : undefined,
     enabled: !!id,
     // Picks up changes made by other people.
     refetchInterval: () => (document.visibilityState === "visible" ? 5000 : false),
@@ -74,17 +74,8 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
 
   const updateCell = useMutation({
     // Kept for later when the server can't be reached.
-    mutationFn: ({ rowId, propId, value }: { rowId: string; propId: string; value: CellValue }) =>
-      sendOrQueue<RowResponse>(`/databases/${id}/rows/${rowId}`, { values: { [propId]: value } }),
-    onMutate: ({ rowId, propId, value }) =>
-      patch((d) => ({
-        ...d,
-        rows: d.rows.map((r) =>
-          r.id === rowId
-            ? { ...r, values: { ...r.values, [propId]: value }, title: d.properties.find((p) => p.id === propId)?.type === "title" ? String(value ?? "") : r.title }
-            : r,
-        ),
-      })),
+    mutationFn: ({ rowId, propId, value, pluginId }: { rowId: string; propId: string; value: CellValue; pluginId?: string }) =>
+      sendOrQueue<RowResponse>(`/databases/${id}/rows/${rowId}`, { values: { [propId]: value } }, pluginId),
     onSuccess: (res, { propId }) => {
       if (!res) return;
       const { row, related, people } = res;

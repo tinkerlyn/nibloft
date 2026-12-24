@@ -1283,7 +1283,11 @@ it.each(["viewer", "unavailable"] as const)("holds pending comments when local c
   }
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(f.personal.commands).not.toHaveBeenCalled();
-  expect(await engine.readNotSent()).toMatchObject([{ command: { id }, reason: "access_changed" }]);
+  if (why === "viewer") {
+    expect(await engine.readNotSent()).toEqual([]);
+    expect(await engine.discardNotSent(id)).toBe(false);
+    expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
+  } else expect(await engine.readNotSent()).toMatchObject([{ command: { id }, reason: "access_changed" }]);
 });
 
 it("rejects resolution retry on stale catalog session, obsolete catalog, and changed resolution", async () => {
@@ -1769,7 +1773,10 @@ it.each(["viewer", "page gone", "not cached", "generation", "capability"] as con
   }
   expect(await f.engine.sync()).toMatchObject({ phase: "idle" });
   expect(f.personal.commands).not.toHaveBeenCalled();
-  expect(await f.engine.readNotSent()).toMatchObject([{ reason: expected, command: { payload: { id: threadId, body: "Recover this draft" } } }]);
+  if (condition === "viewer" || condition === "page gone") {
+    expect(await f.engine.readNotSent()).toEqual([]);
+    expect(await f.replica.read("SELECT command->>'$.payload.body' AS body FROM sync_outbox")).toEqual([{ body: "Recover this draft" }]);
+  } else expect(await f.engine.readNotSent()).toMatchObject([{ reason: expected, command: { payload: { id: threadId, body: "Recover this draft" } } }]);
 });
 
 it("rejects compose on an uncached page and rejects malformed, foreign, or missing comment targets", async () => {

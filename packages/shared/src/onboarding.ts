@@ -24,8 +24,11 @@ export interface SetupStatus {
   backups: boolean;
   /** Plugins installed and turned on. */
   plugins: { enabled: number; total: number };
-  /** The AI assistant plugin is installed / turned on. */
-  assistant: { installed: boolean; enabled: boolean };
+  /**
+   * The AI assistant plugin is installed / turned on. `provider` is the host of the server's own AI provider, only when
+   * the assistant uses it in place of its own service and key.
+   */
+  assistant: { installed: boolean; enabled: boolean; provider?: string };
   /** Accounts (members and administrators) and pending invitations. */
   members: number;
   invitations: number;

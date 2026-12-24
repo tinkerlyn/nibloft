@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { Readable } from "node:stream";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { patchPolicy } from "../src/policy.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 // @ts-expect-error plain JavaScript plugin
 import { ERROR_MARK, events, instructions } from "../plugins/assistant/server.js";
@@ -172,6 +173,23 @@ describe("AI assistant plugin", () => {
     await new Promise((resolve) => fake.close(resolve));
     const gone = await boris.post(`${A}/run`, { action: "summarize", text: "Texte", pageId: page });
     expect(gone.statusCode).toBe(502);
+  });
+
+  it("returns localized policy refusals after checking page access", async () => {
+    await enable({ provider: "openai", address: base });
+    const scope = { kind: "account", id: await boris.id() } as const;
+    const run = (pageId: string) => boris.post(`${A}/run`, { action: "summarize", text: "Texte", pageId });
+    patchPolicy(app.db, scope, 0, { features: { ai: false } });
+    expect((await run("missing")).json().message).toBe("Vous ne pouvez pas modifier cette page.");
+    const switchedOff = await run(page);
+    expect(switchedOff.statusCode).toBe(403);
+    expect(switchedOff.json()).toMatchObject({ error: "ai_off", message: expect.stringContaining("L’IA est désactivée") });
+
+    patchPolicy(app.db, scope, 1, { features: { ai: true }, limits: { aiRequestsPerDay: 0 } });
+    const limited = await run(page);
+    expect(limited.statusCode).toBe(429);
+    expect(limited.json()).toEqual({ error: "daily_limit", message: expect.stringContaining("La limite quotidienne de requêtes") });
+    expect(received).toHaveLength(0);
   });
 
   it("guests can't use it unless the administrator allows it", async () => {

@@ -1,9 +1,12 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
+import { AccountRecovery } from "../../src/account/recovery/flow";
+import { ConnectionError } from "../../src/connection/errors";
+import { DocumentDrafts } from "../../src/document/drafts";
 import { downloadHierarchy, spaceSummaries } from "../../src/downloads/hierarchy";
 import { refreshAfter, type DownloadView } from "../../src/downloads/model";
 import { DownloadFailure } from "../../src/downloads/wire";
-import { readRecoveredText, RECOVERED_TEXT, recoveryUpdate } from "../../src/document/edit/access";
+import { readRecoveredText, recoveryUpdate } from "../../src/document/edit/access";
 import { appendDocumentUpdate } from "../../src/storage";
 import { ReplicaManager } from "../../src/storage/manager";
 import { replicaMigrations } from "../../src/storage/migrations";
@@ -29,6 +32,66 @@ async function open(root = directory()) {
 const pin = (id: string) => ({ kind: "page" as const, id });
 const workspace = { kind: "space" as const, id: "w" };
 const noCalls = { bodies: [], changes: [], manifests: [], chunks: [] };
+
+it.each(["body", "refresh"] as const)("locks pending Document edits as soon as the download %s refuses access", async (mode) => {
+  const f = await open();
+  const doc = { ...page("doc"), pageType: "document" };
+  await catalog(f.replica, [space(), doc]);
+  if (mode === "refresh") {
+    await f.queue.pin(pin(doc.id), true);
+    await f.queue.settled();
+  }
+  const bytes = recoveryUpdate("Queued Document bytes");
+  await f.replica.write((tx) => appendDocumentUpdate(tx, { pageId: doc.id, operationId: "pending", bytes, origin: "local" }));
+  if (mode === "body") {
+    f.wire.bodies.get("document")!.fetch = async () => { throw new ConnectionError("api_error", { status: 404, serverCode: "not_found" }); };
+    await f.queue.pin(pin(doc.id), true);
+  } else {
+    f.wire.changes = async () => ({ changed: [], unavailable: [doc.id] });
+    f.tick(refreshAfter);
+  }
+  await f.queue.settled();
+  expect(await f.replica.read("SELECT page_id, workspace_id FROM document_edit_holds")).toEqual([{ page_id: doc.id, workspace_id: doc.workspaceId }]);
+  expect(await f.replica.read("SELECT body FROM download_pages WHERE page_id = ?", [doc.id])).toEqual([]);
+  const recovery = new AccountRecovery(f.manager, f.account, { load: async () => null, save: async () => undefined, remove: async () => undefined });
+  const share = vi.fn(async () => true);
+  expect(await recovery.exportBeforeDeletion(share, String)).toBe(false);
+  expect(share).not.toHaveBeenCalled();
+  await expect(new DocumentDrafts(f.replica, () => true, () => "unused").discard(doc.id)).rejects.toMatchObject({ code: "forbidden" });
+  expect(await f.replica.read("SELECT bytes, acknowledged FROM document_updates WHERE operation_id = 'pending'"))
+    .toEqual([{ bytes, acknowledged: 0 }]);
+});
+
+it.each(["stale", "transient", "proxy"] as const)("does not hold a Document after a %s download refusal", async (kind) => {
+  const f = await open();
+  const doc = { ...page("doc"), pageType: "document", editVersion: 1 };
+  await catalog(f.replica, [space(), doc]);
+  const bytes = recoveryUpdate("An edit with a current grant");
+  await f.replica.write((tx) => appendDocumentUpdate(tx, { pageId: doc.id, operationId: "pending", bytes, origin: "local" }));
+  const started = Promise.withResolvers<void>();
+  const reply = Promise.withResolvers<void>();
+  const body = f.wire.bodies.get("document")!;
+  const fetch = body.fetch;
+  body.fetch = async () => {
+    body.fetch = fetch;
+    started.resolve();
+    await reply.promise;
+    throw new ConnectionError("api_error", {
+      status: kind === "transient" ? 503 : 404,
+      serverCode: kind === "stale" ? "not_found" : undefined,
+    });
+  };
+  await f.queue.pin(pin(doc.id), true);
+  await started.promise;
+  try {
+    if (kind === "stale") await catalog(f.replica, [space(), { ...doc, editVersion: 2 }], "2");
+  } finally {
+    reply.resolve();
+  }
+  await f.queue.settled();
+  expect(await f.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([]);
+  expect(await f.replica.read("SELECT bytes FROM document_updates WHERE operation_id = 'pending'")).toEqual([{ bytes }]);
+});
 
 it("dates the final verified asset, survives cold offline and drops metadata on eviction", async () => {
   const root = directory();
@@ -166,16 +229,17 @@ it("discards a response started before revocation and certifies only the new cop
   expect(f.queue.getSnapshot().pages.get("doc")?.copy.readiness.status).toBe("ready");
 });
 
-it("does not revive or download a purged unpinned copy across an offline restart and regrant", async () => {
+it("keeps a revoked Document edit locked when a catalog relists its unpinned copy after restart", async () => {
   const root = directory();
   const f = await fixture(root);
   const frames = [space(), page("doc")];
+  const pending = recoveryUpdate("Typed offline");
   try {
     await catalog(f.replica, frames);
     await f.queue.pin(pin("doc"), true);
     await f.queue.settled();
     await f.replica.write((tx) =>
-      appendDocumentUpdate(tx, { pageId: "doc", operationId: "offline-edit", origin: "local", bytes: recoveryUpdate("Typed offline") }),
+      appendDocumentUpdate(tx, { pageId: "doc", operationId: "offline-edit", origin: "local", bytes: pending }),
     );
     await f.queue.pin(pin("doc"), false);
     await f.queue.settled();
@@ -190,14 +254,10 @@ it("does not revive or download a purged unpinned copy across an offline restart
   await restarted.queue.settled();
   expect(await restarted.queue.readDocument("doc")).toBeNull();
   expect(restarted.queue.getSnapshot().pages.has("doc")).toBe(false);
-  // The offline edit outlived access as the text it typed.
-  expect(
-    await restarted.replica.read(
-      `SELECT operation_id FROM sync_detached_updates
-       UNION ALL SELECT operation_id FROM document_updates`,
-    ),
-  ).toEqual([{ operation_id: RECOVERED_TEXT }]);
-  expect(await restarted.replica.readSnapshot((tx) => readRecoveredText(tx, "doc"))).toBe("Typed offline");
+  expect(await restarted.replica.read("SELECT page_id, workspace_id FROM document_edit_holds")).toEqual([{ page_id: "doc", workspace_id: "w" }]);
+  expect(await restarted.replica.read("SELECT operation_id, bytes FROM document_updates")).toEqual([{ operation_id: "offline-edit", bytes: pending }]);
+  expect(await restarted.replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([]);
+  expect(await restarted.replica.readSnapshot((tx) => readRecoveredText(tx, "doc"))).toBeUndefined();
   restarted.network("online");
   await restarted.queue.settled();
   expect(restarted.calls).toEqual(noCalls);

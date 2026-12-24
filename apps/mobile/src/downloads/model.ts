@@ -19,7 +19,7 @@ export type Readiness =
   | { status: "downloading"; bytes: number; total: number }
   | { status: "incomplete"; reason: Reason };
 
-export type DownloadFrame = Pick<PageFrame, "id" | "kind" | "pageType" | "title" | "workspaceId"> & {
+export type DownloadFrame = Pick<PageFrame, "id" | "kind" | "pageType" | "title" | "workspaceId" | "editVersion"> & {
   role?: PageFrame["role"];
   parentId?: string | null;
   /** Projection-only rows do not expand space pins just because of a visit. */

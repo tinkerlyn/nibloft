@@ -5,6 +5,7 @@ import { ConnectionError } from "../../connection/errors";
 import { connection } from "../../connection/runtime";
 import { accountKey, type AccountIdentity } from "../../connection/types";
 import { uuid7 } from "../../import/jobs";
+import { checkStorageRetry } from "../../policy/member-storage";
 import { replicaStorage } from "../../storage/expo";
 import { openAccountDatabaseModel, openAccountSync, wakeAccountSync } from "../../sync/native";
 import { uploadTransport } from "./transport";
@@ -38,6 +39,7 @@ async function open(identity: AccountIdentity): Promise<FileCellRuntime> {
     online: () => online(identity),
     available: () => engine.personalDataAvailable() && !replica.closeSignal.aborted,
     send: () => wakeAccountSync(identity),
+    checkStorage: (workspaceId) => checkStorageRetry(connection, identity, workspaceId),
     requestId: () => uuid7(randomUUID(), Date.now()),
     schedule: (at) => {
       clearTimeout(timer);

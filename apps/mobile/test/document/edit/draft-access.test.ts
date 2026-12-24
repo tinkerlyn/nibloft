@@ -19,7 +19,7 @@ import { appendDocumentUpdate, purgeReplicaDerivedData } from "../../../src/stor
 import { storageTransaction } from "../../../src/storage/transaction";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { generation, identity, page } from "../../downloads/fixtures";
-import { author, device, exportedText, RESTORED, type Device } from "./access-fixture";
+import { author, device, exportedText, HOME, RESTORED, type Device } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 
 vi.mock("expo-crypto", () => ({
@@ -88,7 +88,7 @@ async function draftPage(text = "Typed in Note") {
     SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
   );
   const id = randomUUID();
-  await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+  await edits.create({ id, workspaceId: "w", title: "Note", parentId: HOME, linkInParent: false });
   const release = d.drafts.retain(id);
   await d.drafts.save(id, text);
   await d.publish([page(id)]);
@@ -446,7 +446,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await d.recovered(id)).toBe("d1-84 and on");
   });
 
-  it("gives no text for a set-aside row of a page with no draft row, which could have been a plain-text buffer", async () => {
+  it("keeps a set-aside row with no confirmed page binding inaccessible", async () => {
     const d = await device([]);
     const id = randomUUID();
     // Bytes that change nobody else's text, so a row of a draft would give their text.
@@ -459,8 +459,9 @@ describe("a page created on this iPad, when access to it ends", () => {
     );
     expect(await exportBeforeDeletion(d)).toEqual([]);
     await d.publish([]);
-    expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([]);
-    expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
+    expect(await d.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [id])).toEqual([{ operation_id: "set-aside" }]);
+    expect(await d.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: id }]);
+    expect(await d.drafts.read(id)).toBeUndefined();
   });
 
   it("ends access in the purge's own write, before the catalog settles anything", async () => {
@@ -480,7 +481,7 @@ describe("a page created on this iPad, when access to it ends", () => {
     expect(await scanReplica(d.replica, BOBS_WORDS)).toEqual([]);
   });
 
-  it("turns the draft rows of a choice an earlier release scrubbed into text once: killed inside the write, killed after it, and run twice", async () => {
+  it("locks a draft whose scope was lost in an earlier recovery scrub, including across relaunch", async () => {
     const { d, id, base } = await draftWithBobsLine();
     await d.drafts.save(id, ENTER_IN_BOBS_LINE, base);
     // An earlier release's scrub, which kept the rows, and the person's choice still pending at the upgrade.
@@ -526,10 +527,11 @@ describe("a page created on this iPad, when access to it ends", () => {
     await relaunched.finish();
     expect(store.intent).toMatchObject({ phase: "choice", documentScrubbed: true, deferred: true });
     const reopened = await d.manager.open(identity);
-    expect(await reopened.readSnapshot((tx) => readRecoveredText(tx, id))).toBe(" and mine");
-    expect(await reopened.read("SELECT operation_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0")).toEqual([]);
-    expect(await reopened.read("SELECT retired FROM document_drafts")).toEqual([{ retired: 1 }]);
-    expect(await scanReplica(reopened, BOBS_WORDS)).toEqual([]);
+    expect(await reopened.readSnapshot((tx) => readRecoveredText(tx, id))).toBeUndefined();
+    expect(await reopened.read("SELECT operation_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0")).toHaveLength(1);
+    expect(await reopened.read("SELECT retired FROM document_drafts")).toEqual([{ retired: 0 }]);
+    expect(await reopened.read("SELECT page_id, generation FROM document_edit_holds")).toEqual([{ page_id: id, generation }]);
+    expect(await relaunched.export(vi.fn(), String)).toBe(false);
     await reopened.close();
   });
 });
@@ -542,7 +544,7 @@ describe("a page created on this iPad, in the trash", () => {
       SyncEngine.open(d.replica, { transport: { supportsSidebarCommands: () => true } as SyncTransport, digest: async () => new Uint8Array(32), randomBytes }),
     );
     const id = randomUUID();
-    await edits.create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
+    await edits.create({ id, workspaceId: "w", title: "Note", parentId: HOME, linkInParent: false });
     await d.publish([page(id)]);
     await d.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
     expect(await d.drafts.read(id)).toMatchObject({ text: "" });

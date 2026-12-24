@@ -8,7 +8,14 @@ type ItemsFn = (args: { query: string }) => MenuItem[];
 type MoreItems = (args: { query: string; signal: AbortSignal }) => Promise<MenuItem[]>;
 
 /** Builds an extension that opens a SuggestionMenu after typing `char`. */
-export function createSuggestionExtension(name: string, char: string, items: ItemsFn, empty: string, more?: MoreItems) {
+export function createSuggestionExtension(
+  name: string,
+  char: string,
+  items: ItemsFn,
+  empty: string,
+  more?: MoreItems,
+  subscribe?: (refresh: () => void) => () => void,
+) {
   return Extension.create({
     name,
     addProseMirrorPlugins() {
@@ -25,6 +32,8 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
           let renderer: ReactRenderer<SuggestionMenuHandle> | null = null;
           let local: MenuItem[] = [];
           let popup: HTMLDivElement | null = null;
+          let stop: (() => void) | undefined;
+          let refresh = () => {};
           const place = (rect: DOMRect | null | undefined) => {
             if (!popup || !rect) return;
             // On phones the keyboard hides the bottom of the screen: only the visual viewport is free,
@@ -43,7 +52,10 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
           };
           // Each item runs with the range of the typed trigger, so it can replace it.
           const bind = (props: { items: MenuItem[]; editor: Editor; range: Range }) =>
-            props.items.map((it) => ({ ...it, run: () => (it as MenuItem & { runIn?: (e: Editor, r: Range) => void }).runIn?.(props.editor, props.range) ?? it.run() }));
+            props.items.map((it) => ({
+              ...it,
+              run: () => (it as MenuItem & { runIn?: (e: Editor, r: Range) => void }).runIn?.(props.editor, props.range) ?? it.run(),
+            }));
           return {
             onStart: (props) => {
               popup = document.createElement("div");
@@ -51,6 +63,8 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
               popup.style.zIndex = "60";
               document.body.appendChild(popup);
               renderer = new ReactRenderer(SuggestionMenu, { props: { items: bind(props), empty }, editor: props.editor });
+              refresh = () => renderer?.updateProps({ items: bind({ ...props, items: items(props) }), empty });
+              stop = subscribe?.(() => refresh());
               popup.appendChild(renderer.element);
               place(props.clientRect?.());
             },
@@ -58,6 +72,7 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
               // Show people, dates and pages immediately, including when offline. Append rows once available.
               if (more && props.loading) local = bind({ ...props, items: items(props) });
               renderer?.updateProps({ items: [...local, ...bind(props)], empty: props.loading ? "" : empty });
+              refresh = () => renderer?.updateProps({ items: bind({ ...props, items: items(props) }), empty });
               place(props.clientRect?.());
             },
             onKeyDown: (props) => {
@@ -68,6 +83,8 @@ export function createSuggestionExtension(name: string, char: string, items: Ite
               return renderer?.ref?.onKeyDown(props.event) ?? false;
             },
             onExit: () => {
+              stop?.();
+              stop = undefined;
               renderer?.destroy();
               popup?.remove();
               renderer = null;

@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
@@ -25,6 +25,8 @@ import { SyncEngine } from "../../src/sync";
 import { markReset, readCatalogState } from "../../src/sync/catalog";
 import { pendingSyncWork, planBatch } from "../../src/sync/outbox";
 import { connectionTransport } from "../../src/sync/wire";
+import { recoveryClient, recoveryUnavailable } from "../../src/teams/recovery/client";
+import { actOnTimerDraft, listLockedTimerDrafts, prepareTimerRecovery } from "../../src/teams/recovery/timer";
 import { startConnectionServers } from "../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
@@ -39,7 +41,7 @@ function ok(response) {
   return response.json();
 }
 
-async function fixture({ legacy = false } = {}) {
+async function fixture({ legacy = false, draftRecovery = false, boundDestination = true } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -94,10 +96,11 @@ async function fixture({ legacy = false } = {}) {
         if (input.baseline !== undefined || !input.cursor) wire = { ...request, body: JSON.stringify({ ...input, limit: 1 }) };
       }
       const response = await local.transport(wire);
-      if ((legacy || !renewal) && discovery && response.status === 200) {
+      if ((legacy || !renewal || !boundDestination) && discovery && response.status === 200) {
         const descriptor = JSON.parse(response.body);
         if (legacy) delete descriptor.operations.personal.timerSync;
         if (!renewal) delete descriptor.operations.personal.timerLogRenewal;
+        if (!boundDestination) delete descriptor.operations.personal.timerLogDestination;
         return { ...response, body: JSON.stringify(descriptor) };
       }
       if (/\/personal\/timer\/(start|stop|pause|resume|prefs|log)$/.test(path)) {
@@ -135,6 +138,7 @@ async function fixture({ legacy = false } = {}) {
     completeTimerAlert: vi.fn(async () => true),
   };
   const completion = vi.fn();
+  const recoveryRequests = [];
   const open = async (id = identity, foreground = true, manager = replicaManager, client = connection) => {
     await client.initialize();
     const replica = await manager.open(partition(id));
@@ -142,11 +146,32 @@ async function fixture({ legacy = false } = {}) {
     const engine = SyncEngine.open(replica, {
       transport,
       randomBytes,
+      timerRecoveryRef: randomUUID,
       now: () => journalNow,
       jitter: () => 0.5,
       digest: async (value) => createHash("sha256").update(value).digest(),
     });
-    const timer = new TimerController(replica, engine, { alerts, phaseEnded: completion, readClock: clock, checkBeforeCompletion: () => engine.sync() });
+    const assertOnline = () => {
+      if (disconnected) throw recoveryUnavailable();
+    };
+    const recovery = async () => {
+      const { request } = await client.pinAccount(id);
+      return recoveryClient((path, options) => {
+        if (path.includes("/draft-recovery/")) recoveryRequests.push([path.split("/").at(-1), options.body]);
+        return request(path, options);
+      }, id, new AbortController().signal, assertOnline);
+    };
+    const timer = new TimerController(replica, engine, {
+      alerts, phaseEnded: completion, readClock: clock, checkBeforeCompletion: () => engine.sync(),
+      prepareTrackerRecovery: draftRecovery ? async (destination, trackerId, context) => {
+        try {
+          return await prepareTimerRecovery(await recovery(), destination, trackerId, context);
+        } catch (error) {
+          if (disconnected || error.details?.status === 404) return;
+          throw error;
+        }
+      } : undefined,
+    });
     const close = async () => {
       timer.dispose();
       await replica.close();
@@ -164,7 +189,11 @@ async function fixture({ legacy = false } = {}) {
       throw new Error("The Timer queue did not drain.");
     };
     const tracking = new TrackingRemote(replica, client, id, engine);
-    return { replica, timer, engine, transport, tracking, close, sync, client };
+    return {
+      replica, timer, engine, transport, tracking, close, sync, client,
+      lockedTimerDrafts: () => replica.readSnapshot((tx) => listLockedTimerDrafts(tx, replica, id)),
+      recoverTimer: async (draft, action, release) => actOnTimerDraft(replica, await recovery(), id, draft, action, assertOnline, release),
+    };
   };
   const state = async () => ok(await browser.get(api + "/state")).state;
   const prefs = async () => ok(await browser.get(api + "/prefs")).prefs;
@@ -182,6 +211,7 @@ async function fixture({ legacy = false } = {}) {
     partition,
     prefs,
     replicaManager,
+    recoveryRequests,
     dir,
     setPrefs,
     setState,
@@ -216,6 +246,9 @@ async function fixture({ legacy = false } = {}) {
     discover: () => connection.checkServerProfile(identity),
     supportRenewal: (value) => {
       renewal = value;
+    },
+    supportDestination: (value) => {
+      boundDestination = value;
     },
     useLegacy: (value) => {
       legacy = value;
@@ -1021,24 +1054,24 @@ async function crashAtClaim(f, review = []) {
   expect(result.signal === "SIGKILL" || result.code === 137, result.stderr).toBe(true);
 }
 
-async function trackerFixture(f, defaultMode = "countdown", settings = {}) {
-  const workspaceId = await f.browser.personalWorkspace();
-  const database = ok(await f.browser.post("/api/databases", { workspaceId, title: "Time log" })).database;
+async function trackerFixture(f, defaultMode = "countdown", settings = {}, scope = {}) {
+  const { browser = f.browser, trackerId = "work", workspace = await browser.personalWorkspace() } = scope;
+  const database = ok(await browser.post("/api/databases", { workspaceId: workspace, title: "Time log" })).database;
   const whenProperty = ok(
-    await f.browser.post(`/api/databases/${database.id}/properties`, {
+    await browser.post(`/api/databases/${database.id}/properties`, {
       name: "When",
       type: "date",
       config: { includeTime: true },
     }),
   ).property.id;
   const durationProperty = ok(
-    await f.browser.post(`/api/databases/${database.id}/properties`, {
+    await browser.post(`/api/databases/${database.id}/properties`, {
       name: "Minutes",
       type: "number",
     }),
   ).property.id;
   const { tracker } = ok(
-    await f.browser.put(api + "/trackers/work", {
+    await browser.put(api + "/trackers/" + trackerId, {
       name: "Work",
       databaseId: database.id,
       whenProperty,
@@ -1049,7 +1082,7 @@ async function trackerFixture(f, defaultMode = "countdown", settings = {}) {
       ...settings,
     }),
   );
-  await f.setPrefs({ durations: { countdown: 1, focus: 1 } });
+  ok(await browser.put(api + "/prefs", { durations: { countdown: 1, focus: 1 } }));
   return tracker;
 }
 
@@ -1061,6 +1094,265 @@ async function readyTracking(d) {
   await d.sync();
   await d.tracking.refresh();
 }
+
+async function teamTimerFixture(f) {
+  const { secret } = ok(await f.browser.post("/api/admin/machine-keys", {
+    name: "Timer team fixture", scope: { kind: "instance" }, actions: ["teams:write", "policy:write", "members:write"],
+  }));
+  const machine = (method, suffix, payload, etag) => f.instance.app.inject({
+    method, url: "/api/machine/v1/teams" + suffix,
+    headers: { authorization: `Bearer ${secret}`, ...(etag && { "if-match": etag }) }, payload,
+  });
+  const created = await machine("POST", "", { name: "Timer team", ownerId: await f.browser.id() });
+  expect(created.statusCode, created.body).toBe(201);
+  const teamId = created.json().team.id;
+  const { workspace: { id: workspace } } = ok(await f.browser.post(`/api/teams/${teamId}/workspaces`, { name: "Team tracking" }));
+  return { machine, teamId, workspace };
+}
+
+it("refreshes team Timer policy and keeps a queued log through allowlist denial, feature denial and restoration", async () => {
+  const f = await fixture();
+  const personal = await trackerFixture(f);
+  const { machine, teamId, workspace } = await teamTimerFixture(f);
+  const tracker = await trackerFixture(f, "countdown", {}, { workspace, trackerId: "team-work" });
+  let etag = '"0"';
+  const patch = async (policy) => {
+    const response = await machine("PATCH", `/${teamId}/policy`, policy, etag);
+    ok(response);
+    etag = response.headers.etag;
+  };
+  await patch({ pluginAllowlist: ["timer"] });
+  let d = await f.open();
+  await readyTracking(d);
+  await d.tracking.history(tracker.id);
+  expect((await d.tracking.read(tracker.id)).history).toBeDefined();
+  f.offline(true);
+  await startTracked(d, tracker);
+  f.advance(web.MINUTE + 1_000);
+  await d.timer.refresh();
+  const [{ command_id: logId }] = await claims(d);
+  await patch({ pluginAllowlist: [] });
+  f.offline(false);
+  f.advanceRetry();
+  await d.engine.refreshSpaceCatalog(true);
+  const denied = await d.tracking.read(tracker.id);
+  expect(denied.access).toEqual({ reason: "plugins_off" });
+  expect(denied.history).toBeUndefined();
+  expect(denied.list.value.trackers.map(({ id }) => id)).toEqual([personal.id]);
+  await expect(d.tracking.pickerColumns(tracker.id, false)).rejects.toMatchObject({ details: { serverCode: "plugins_off" } });
+  await d.sync();
+  expect(logRequests(f)).toEqual([]);
+  expect(await d.engine.canCopyNotSent(logId)).toBe(false);
+  expect(await d.engine.discardNotSent(logId)).toBe(false);
+  expect(await d.replica.read("SELECT id, wire_command FROM sync_outbox WHERE id = ?", [logId])).toEqual([{ id: logId, wire_command: null }]);
+  await d.close();
+  f.offline(true);
+  f.restartConnection();
+  d = await f.open();
+  expect((await d.tracking.read(tracker.id)).access).toEqual({ reason: "plugins_off" });
+  expect(await d.engine.canCopyNotSent(logId)).toBe(false);
+  f.offline(false);
+
+  await patch({ pluginAllowlist: ["timer"], features: { plugins: false } });
+  await d.sync();
+  expect(logRequests(f)).toEqual([]);
+  expect((await d.tracking.read(tracker.id)).access).toEqual({ reason: "plugins_off" });
+
+  await patch({ pluginAllowlist: null, features: { plugins: null } });
+  await d.sync();
+  await d.tracking.refresh();
+  expect((await d.tracking.read(tracker.id)).access.tracker.id).toBe(tracker.id);
+  expect(logRequests(f).map(({ command }) => command.id)).toEqual([logId]);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+});
+
+it("keeps a team Timer log locked after membership removal until the database grant is restored", async () => {
+  const f = await fixture();
+  const { machine, teamId, workspace } = await teamTimerFixture(f);
+  const member = await inviteUser(f.instance.app, f.browser, { name: "Timer member", email: "timer-member@example.test", password: "timer-password" });
+  const userId = await member.id();
+  const membership = `/${teamId}/members/${userId}`;
+  const join = async () => expect((await machine("PUT", membership, { role: "member" })).statusCode).toBe(201);
+  const grant = async () => ok(await f.browser.put(`/api/workspaces/${workspace}/members`, { userId, role: "editor" }));
+  await join();
+  await grant();
+  const tracker = await trackerFixture(f, "countdown", {}, { browser: member, workspace, trackerId: "team-work" });
+  const personal = await trackerFixture(f, "countdown", {}, { browser: member });
+  const identity = await f.signIn(member);
+  let d = await f.open(identity);
+  await readyTracking(d);
+  f.offline(true);
+  await startTracked(d, tracker);
+  f.advance(web.MINUTE + 1_000);
+  await d.timer.refresh();
+  const [{ command_id: logId }] = await claims(d);
+  expect((await machine("DELETE", membership)).statusCode).toBe(204);
+  f.offline(false);
+  f.advanceRetry();
+  await d.sync();
+  expect((await d.tracking.read()).list.value.trackers.map(({ id }) => id)).toEqual([personal.id]);
+  expect(await d.engine.readNotSent()).toEqual([]);
+  expect(await d.engine.canCopyNotSent(logId)).toBe(false);
+  expect(await d.engine.discardNotSent(logId)).toBe(false);
+  await expect(d.engine.reviewTimerLog(logId)).rejects.toThrow();
+  expect(logRequests(f)).toEqual([]);
+  expect(await d.replica.read("SELECT id, wire_command FROM sync_outbox WHERE id = ?", [logId])).toEqual([{ id: logId, wire_command: null }]);
+
+  await d.close();
+  await join();
+  d = await f.open(identity);
+  await d.sync();
+  expect(await d.engine.discardNotSent(logId)).toBe(false);
+  expect(logRequests(f)).toEqual([]);
+
+  await grant();
+  await d.sync();
+  expect(logRequests(f).map(({ command }) => command.id)).toEqual([logId]);
+  expect(await rows(f, tracker.databaseId)).toHaveLength(1);
+});
+
+it("releases only an approved isolated Timer duration after removal, even across a retarget and restart", async () => {
+  const f = await fixture({ draftRecovery: true });
+  const { machine, teamId, workspace } = await teamTimerFixture(f);
+  const member = await inviteUser(f.instance.app, f.browser, { name: "Timer drafter", email: "timer-drafter@example.test", password: "timer-password" });
+  const userId = await member.id();
+  const membership = `/${teamId}/members/${userId}`;
+  expect((await machine("PUT", membership, { role: "member" })).statusCode).toBe(201);
+  ok(await f.browser.put(`/api/workspaces/${workspace}/members`, { userId, role: "editor" }));
+  const tracker = await trackerFixture(f, "stopwatch", {}, { browser: member, workspace, trackerId: "team-draft" });
+  const field = ok(await member.post(`/api/databases/${tracker.databaseId}/properties`, { name: "Team field", type: "text" })).property.id;
+  ok(await member.put(api + "/trackers/" + tracker.id, { ...tracker, pickers: [{ propertyId: field }] }));
+  ok(await member.put(api + "/prefs", { askBeforeSaving: true }));
+  const identity = await f.signIn(member);
+  let d = await f.open(identity);
+  await readyTracking(d);
+  expect(d.transport.personal.support().timerLogDestination).toBe(true);
+
+  const start = (comment, fields = {}) => d.timer.command({ startTracker: { id: tracker.id, fields, comment } });
+  const elapsed = 45_000;
+  for (const [comment, fields] of [["", {}], ["", {}], ["Private team note", {}], ["", { [field]: "Private team field" }]]) {
+    await start(comment, fields);
+    f.advance(elapsed);
+    await d.timer.command("stop");
+    f.advance(1000);
+  }
+  f.offline(true);
+  await start("");
+  f.advance(elapsed);
+  await d.timer.command("stop");
+  const original = await d.replica.read("SELECT id, command FROM sync_outbox WHERE command->>'type' = 'timer.log' ORDER BY sequence");
+  expect(original).toHaveLength(5);
+  expect(original.map(({ command }) => JSON.parse(command).payload.input.destination)).toEqual(
+    Array.from({ length: 5 }, () => ({ accountId: userId, databaseId: tracker.databaseId, workspaceId: workspace })),
+  );
+  expect(await d.lockedTimerDrafts()).toEqual([]);
+  expect((await machine("DELETE", membership)).statusCode).toBe(204);
+  const personal = await trackerFixture(f, "stopwatch", {}, { browser: member, trackerId: tracker.id });
+  f.offline(false);
+  f.advanceRetry();
+  await d.close();
+  f.restartConnection();
+  d = await f.open(identity);
+  await d.sync();
+  await d.tracking.refresh();
+
+  expect((await d.tracking.read()).list.value.trackers.map(({ databaseId }) => databaseId)).toEqual([personal.databaseId]);
+  expect(logRequests(f)).toEqual([]);
+  for (const { id } of original) {
+    expect(await d.engine.canCopyNotSent(id)).toBe(false);
+    expect(await d.engine.discardNotSent(id)).toBe(false);
+    await expect(d.engine.reviewTimerLog(id)).rejects.toThrow();
+  }
+  const [draft, decline] = await d.lockedTimerDrafts();
+  expect(await d.lockedTimerDrafts()).toEqual(original.slice(0, 2).map(({ id }) => expect.objectContaining({ id })));
+  const copy = vi.fn(async () => {});
+  expect(await d.recoverTimer(draft, "request", copy)).toBe("requested");
+  expect(await d.recoverTimer(draft, "release", copy)).toBe("pending");
+  const { requests } = ok(await f.browser.post("/api/auth/draft-recovery/review", { teamId }));
+  expect(requests).toHaveLength(1);
+  ok(await f.browser.post("/api/auth/draft-recovery/decide", { teamId, requestId: requests[0].requestId, decision: "approved" }));
+  expect(await d.recoverTimer(decline, "request", copy)).toBe("requested");
+  const { requests: waiting } = ok(await f.browser.post("/api/auth/draft-recovery/review", { teamId }));
+  expect(waiting).toHaveLength(1);
+  ok(await f.browser.post("/api/auth/draft-recovery/decide", { teamId, requestId: waiting[0].requestId, decision: "denied" }));
+  expect(await d.recoverTimer(decline, "release", copy)).toBe("denied");
+  f.offline(true);
+  await expect(d.recoverTimer(draft, "release", copy)).rejects.toBeInstanceOf(ConnectionError);
+  expect(copy).not.toHaveBeenCalled();
+  f.offline(false);
+  expect(await d.recoverTimer(draft, "release", copy)).toBe("copied");
+  expect(copy.mock.calls).toEqual([[elapsed]]);
+  const sent = f.recoveryRequests.filter(([, body]) => body.draftRef === draft.ref);
+  expect(sent.map(([action]) => action)).toEqual(["request", "check", "check"]);
+  for (const [, body] of sent) expect(body).toEqual({
+    instanceId: identity.instanceId, workspaceId: workspace, teamId, scopeId: expect.any(String), draftRef: draft.ref,
+  });
+
+  await d.close();
+  f.offline(true);
+  f.restartConnection();
+  d = await f.open(identity);
+  expect(await d.lockedTimerDrafts()).toEqual([decline]);
+  await expect(d.recoverTimer(draft, "release", copy)).rejects.toBeInstanceOf(ConnectionError);
+  for (const { id } of original) {
+    expect(await d.engine.canCopyNotSent(id)).toBe(false);
+    expect(await d.engine.discardNotSent(id)).toBe(false);
+  }
+  f.offline(false);
+  f.advanceRetry();
+  await d.sync();
+  await expect(d.recoverTimer(draft, "release", copy)).rejects.toBeInstanceOf(ConnectionError);
+  expect(copy).toHaveBeenCalledTimes(1);
+  expect(await d.replica.read("SELECT id, command FROM sync_outbox WHERE command->>'type' = 'timer.log' ORDER BY sequence")).toEqual(original);
+  expect(await rows(f, tracker.databaseId)).toEqual([]);
+
+  ok(await member.put(api + "/prefs", { askBeforeSaving: false }));
+  await readyTracking(d);
+  await startTracked(d, personal);
+  await d.sync();
+  f.advance(60_000);
+  await d.timer.command("stop");
+  await d.sync();
+  expect(logRequests(f).map(({ command }) => command.payload.input.databaseId)).toEqual([personal.databaseId]);
+  expect(ok(await member.get(`/api/databases/${personal.databaseId}`)).database.rows).toHaveLength(1);
+}, 60_000);
+
+it("keeps a bound Timer draft locked when the server withdraws destination support", async () => {
+  const f = await fixture();
+  const tracker = await trackerFixture(f, "stopwatch");
+  await f.setPrefs({ askBeforeSaving: true });
+  const d = await f.open();
+  await readyTracking(d);
+  await startTracked(d, tracker);
+  await d.sync();
+  f.advance(60_000);
+  await d.timer.command("stop");
+  const [review] = await d.engine.readNotSent();
+  const id = review.command.id;
+  expect(review.command.payload.input.destination).toMatchObject({ databaseId: tracker.databaseId });
+  f.supportDestination(false);
+  await f.discover();
+  await d.sync();
+  expect(await d.engine.canCopyNotSent(id)).toBe(false);
+  expect(await d.engine.discardNotSent(id)).toBe(false);
+  expect(logRequests(f)).toEqual([]);
+  await startTracked(d, tracker);
+  await d.sync();
+  f.advance(60_000);
+  await d.timer.command("stop");
+  const [unbound] = await d.engine.readNotSent();
+  expect(unbound.command.id).not.toBe(id);
+  expect(unbound.command.payload.input.destination).toBeUndefined();
+  f.supportDestination(true);
+  await f.discover();
+  await d.sync();
+  expect(await d.engine.canCopyNotSent(id)).toBe(true);
+  expect(await d.engine.canCopyNotSent(unbound.command.id)).toBe(false);
+  expect(await d.engine.discardNotSent(unbound.command.id)).toBe(false);
+  await d.engine.reviewTimerLog(id, reviewFields(review));
+  await d.sync();
+  expect(logRequests(f).map(({ command }) => command.payload.input.destination)).toEqual([review.command.payload.input.destination]);
+}, 60_000);
 
 it("completes fully offline, relaunches, retries a lost reply using the same ID, and syncs one normal database row", async () => {
   const f = await fixture();
@@ -1110,9 +1402,9 @@ it("completes fully offline, relaunches, retries a lost reply using the same ID,
 }, 60_000);
 
 it.each(["browser-first", "ipad-first"])(
-  "merges one run from two iPads and an open browser when %s",
+  "merges one legacy run from two iPads and an open browser when %s",
   async (order) => {
-    const f = await fixture();
+    const f = await fixture({ boundDestination: false });
     const tracker = await trackerFixture(f);
     const primary = await f.open();
     const second = await f.secondDevice();
@@ -1446,8 +1738,8 @@ it.each([
   60_000,
 );
 
-it("RS1 two iPads and the browser correct the same run after a browser pause/resume: one row", async () => {
-  const f = await fixture();
+it("RS1 two iPads and the browser correct the same legacy run after a browser pause/resume: one row", async () => {
+  const f = await fixture({ boundDestination: false });
   const tracker = await trackerFixture(f);
   const primary = await f.open();
   const second = await f.secondDevice();
@@ -1492,8 +1784,8 @@ it("RS1 two iPads and the browser correct the same run after a browser pause/res
   expect(await rows(f, tracker.databaseId)).toHaveLength(1);
 }, 120_000);
 
-it("RS2 a browser-created tracker missing from the iPad's cached list: the accepted end gets a row", async () => {
-  const f = await fixture();
+it.each([false, true])("RS2 a browser run with no original destination stays locked when binding is required (%s)", async (boundDestination) => {
+  const f = await fixture({ boundDestination });
   const d = await f.open();
   await readyTracking(d); // list fetched before the tracker exists
   const tracker = await trackerFixture(f);
@@ -1512,6 +1804,18 @@ it("RS2 a browser-created tracker missing from the iPad's cached list: the accep
   f.advanceRetry();
   await d.sync();
   expect((await f.state()).status).toBe("idle"); // the server accepted the iPad's end of the session
+  if (boundDestination) {
+    const [held] = await d.replica.read("SELECT id, wire_command FROM sync_outbox WHERE command->>'type' = 'timer.log'");
+    expect(held.wire_command).toBeNull();
+    await d.tracking.refresh();
+    await d.sync();
+    expect(logRequests(f)).toEqual([]);
+    expect(await d.engine.canCopyNotSent(held.id)).toBe(false);
+    expect(await d.engine.discardNotSent(held.id)).toBe(false);
+    expect(await d.lockedTimerDrafts()).toEqual([]);
+    expect(await rows(f, tracker.databaseId)).toEqual([]);
+    return;
+  }
   // The pending observation wakes the same refresh watcher used by the Timer provider.
   await vi.waitFor(async () => expect(await rows(f, tracker.databaseId)).toHaveLength(1), { timeout: 15_000 });
   await d.sync();
@@ -1542,6 +1846,9 @@ it("saves an offline edited review and restarts before send and after a lost rec
   await d.close();
   d = await f.open();
   expect((await d.tracking.pickerColumns(tracker.id, false)).properties.some(({ id }) => id === propertyId)).toBe(true);
+  expect(await d.engine.readNotSent()).toEqual([]);
+  f.offline(false);
+  await d.engine.refreshSpaceCatalog(true);
   const [record] = await d.engine.readNotSent();
   expect(record.reason).toBe("timer_log_review");
   const { id } = record.command;
@@ -1556,6 +1863,7 @@ it("saves an offline edited review and restarts before send and after a lost rec
   await d.close();
   await crashAtClaim(f, [id, JSON.stringify(review)]);
   d = await f.open();
+  await d.engine.refreshSpaceCatalog(true);
   const [unapproved] = await d.engine.readNotSent();
   expect(unapproved).toMatchObject({ reason: record.reason, command: record.command });
   const approved = await Promise.allSettled([d.engine.reviewTimerLog(id, review), d.engine.reviewTimerLog(id, review)]);
@@ -1799,7 +2107,7 @@ it("recovers an expired start, stop and log after signing in again", async () =>
 }, 60_000);
 
 it.each([false, true])("retains a review notice when renewal reuses a saved row (old pruning: %s)", async (oldPruning) => {
-  const f = await fixture();
+  const f = await fixture({ boundDestination: !oldPruning });
   const tracker = await trackerFixture(f, "stopwatch");
   let d = await f.open();
   await readyTracking(d);
@@ -1912,6 +2220,8 @@ it("keeps an expired log on an older server and fences a previously renewed comm
   await d.engine.markUnsupportedTimerReviewShown(record.command.id);
   await d.close();
   d = await f.open();
+  expect(await d.engine.readNotSent()).toEqual([]);
+  await d.engine.refreshSpaceCatalog(true);
   const expiredLogs = (await d.engine.readNotSent()).filter(({ command }) => command.type === "timer.log");
   expect(expiredLogs).toMatchObject([{ reason: "timer_log_expired", timerLog: { unsupportedReviewShown: true } }]);
   expect(logRequests(f)).toHaveLength(0);

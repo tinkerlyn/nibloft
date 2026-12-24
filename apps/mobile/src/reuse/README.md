@@ -12,6 +12,7 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `sharing` | `@nibloft/shared` page roles, page and group grant contracts, guest invitation validation | Private page sharing (A05a) |
 | `sidebar` | `@nibloft/shared` sidebar keys, space permissions and page-type rules shared with the web | Sidebar layout and row menus (R03) |
 | `fileImport` | `@nibloft/shared` supported document extensions and file-job types | File import (A06a) |
+| `storage` | `@nibloft/shared` types of the caller's own part of a team's storage and of storage refusal reasons | Storage figures and refusals in Space settings, imports and file uploads |
 | `surface` | `@nibloft/surface` portable codec, geometry, base64, order and request/response contracts | Notebook and Whiteboard sync, storage and PencilKit conversion (C05, R01) |
 | `capture` | `@nibloft/shared` capture input validation | Quick capture (R05) |
 | `search` | `@nibloft/shared` search result contracts, the search rule shared with `/api/search` (FTS5 query, tokenizer, BM25 weights, extract) and the document text it indexes (`prosemirrorToText`) | Offline search (R05) |

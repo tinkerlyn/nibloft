@@ -48,6 +48,8 @@ export interface NibloftDesktopBridge {
   readonly platform: "darwin" | "win32" | "linux";
   /** The desktop app's version, which may differ from the server's. */
   readonly appVersion: string;
+  /** The connected server's cross-site account management link opens in the system browser. */
+  readonly externalAccountManagement?: true;
   getUpdateState(): Promise<DesktopUpdateState>;
   /** Called with every change of the update state. Returns the function that stops listening. */
   onUpdateState(listener: (state: DesktopUpdateState) => void): () => void;

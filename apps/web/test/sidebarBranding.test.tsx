@@ -4,10 +4,13 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const instance: Branding = { name: "Nibloft", logoUrl: null, customName: false };
+const signInSettings: { accentColor?: string | null; signInMessage?: string | null } = {};
+const queryOptions = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-query", () => ({
-  useQuery: ({ queryKey }: { queryKey: string[] }) => ({
-    data: queryKey[0] === "admin" ? { appName: instance.customName ? instance.name : "" } : instance,
-  }),
+  useQuery: (options: { queryKey: string[] }) => {
+    queryOptions(options);
+    return { data: options.queryKey[0] === "admin" ? { appName: instance.customName ? instance.name : "", ...signInSettings } : instance };
+  },
   useQueryClient: () => ({}),
 }));
 vi.mock("../src/lib/session", () => ({ useSession: () => ({ user: { id: "a", name: "Amara Osei", avatarUrl: "/avatar" } }) }));
@@ -19,6 +22,7 @@ const updateWarning = () => t("update.available", { version: "9.9.9" });
 
 const saved = new Map<string, string>();
 beforeEach(() => {
+  queryOptions.mockClear();
   saved.clear();
   vi.stubGlobal("document", { querySelector: () => null });
   vi.stubGlobal("localStorage", {
@@ -27,7 +31,34 @@ beforeEach(() => {
     removeItem: (key: string) => saved.delete(key),
   });
 });
+
+it("revalidates public branding from the current origin and clears the optional fields when they disappear", async () => {
+  const { brandingNow, useBranding } = await import("../src/lib/branding");
+  const live = { ...instance, accentColor: "#2458a6", signInMessage: "Welcome" };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ branding: live }))
+    .mockResolvedValueOnce(Response.json({ branding: instance }, { headers: { "x-nibloft-offline": "1" } }))
+    .mockResolvedValueOnce(Response.json({ branding: instance }));
+  vi.stubGlobal("fetch", fetch);
+  renderToStaticMarkup(<BrandingProbe />);
+  const options = queryOptions.mock.lastCall?.[0];
+  expect(options).toMatchObject({ initialDataUpdatedAt: 0, refetchOnWindowFocus: "always", refetchOnReconnect: "always" });
+  const signal = new AbortController().signal;
+  expect(await options.queryFn({ signal })).toEqual(live);
+  expect(fetch).toHaveBeenCalledWith("/api/branding", { credentials: "omit", cache: "no-store", redirect: "error", signal });
+  expect(await options.queryFn({ signal })).toEqual(live);
+  expect(await options.queryFn({ signal })).toEqual(instance);
+  expect(brandingNow()).not.toHaveProperty("signInMessage");
+
+  function BrandingProbe() {
+    useBranding();
+    return null;
+  }
+});
 afterEach(() => {
+  delete signInSettings.accentColor;
+  delete signInSettings.signInMessage;
   vi.unstubAllGlobals();
   vi.resetModules();
 });
@@ -122,7 +153,9 @@ it.each([
     Object.assign(instance, { customName: !!appName, name: appName || "Nibloft", logoUrl });
     (await import("../src/lib/sidebarBranding")).setSidebarBranding("a", false);
     const { BrandingAdmin } = await import("../src/pages/BrandingAdmin");
-    const preview = renderToStaticMarkup(<BrandingAdmin />).split("data-branding-preview")[1]!;
+    const markup = renderToStaticMarkup(<BrandingAdmin />);
+    expect(markup).not.toContain(t("branding.saveSignIn"));
+    const preview = markup.split("data-branding-preview")[1]!;
     const [row, card] = preview.split("data-branding-sign-in");
     expect(row).toMatch(/data-sidebar-brand.*src="\/avatar".*Amara Osei/);
     expect(row).not.toContain(t("branding.poweredBy"));
@@ -135,4 +168,16 @@ it.each([
   } finally {
     Object.assign(instance, original);
   }
+});
+
+it("previews saved copy and accent on the sign-in card and offers a reset on a supporting server", async () => {
+  signInSettings.accentColor = "#2458a6";
+  signInSettings.signInMessage = "Welcome to the studio";
+  const { BrandingAdmin } = await import("../src/pages/BrandingAdmin");
+  const markup = renderToStaticMarkup(<BrandingAdmin />);
+  const [sidebar, signIn] = markup.split("data-branding-preview")[1]!.split("data-branding-sign-in");
+  expect(sidebar).not.toContain("data-sign-in-branding");
+  expect(signIn).toContain("Welcome to the studio");
+  expect(signIn).toContain("background-color:#2458a6");
+  expect(markup).toContain(t("branding.resetSignIn"));
 });

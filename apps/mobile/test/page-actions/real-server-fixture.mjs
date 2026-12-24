@@ -45,6 +45,7 @@ export async function fixture(env = {}) {
     let pageActionsAvailable = hooks.extended === true;
     const coverUploads = [];
     const prepareCalls = [];
+    const storageChecks = [];
     const dispatches = [];
     const replies = [];
     const revisionRequests = [];
@@ -101,6 +102,10 @@ export async function fixture(env = {}) {
           const result = await upload();
           await hooks.afterPrepare?.(result, signal);
           return result;
+        },
+        async checkStorage(workspaceId) {
+          storageChecks.push(workspaceId);
+          await hooks.checkStorage?.(workspaceId, call);
         },
         snapshot: (cursor, _session, version) =>
           request("GET", "/catalog/snapshot?sidebarVersion=" + version + (cursor ? "&cursor=" + encodeURIComponent(cursor) : "")),
@@ -165,6 +170,7 @@ export async function fixture(env = {}) {
       dispatches,
       coverUploads,
       prepareCalls,
+      storageChecks,
       files: activeFiles,
       identity,
       get storage() {

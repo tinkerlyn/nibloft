@@ -23,7 +23,11 @@ import { useSpaceTransition } from "./useSpaceTransition";
 import { identityDraft, identityInput, SpaceIdentityForm, type IdentityDraft } from "./SpaceIdentityForm";
 import { IconPickerAnchor } from "../icons/IconPicker";
 import { customIconId } from "../reuse/icons";
-import { useAnnounce, useSpaceAdmin } from "./useSpaceAdmin";
+import { useAnnounce, useRetryWait, useSpaceAdmin } from "./useSpaceAdmin";
+import { YourStorage } from "../policy/YourStorage";
+import { canCreateInTeam, teamLabel } from "../teams/client";
+import { refreshTeams, useTeamDiscovery } from "../teams/discovery";
+import { teamText } from "../teams/messages";
 
 type Draft = IdentityDraft | GrantDraft;
 
@@ -109,11 +113,13 @@ function AccountSpaceSettingsSheet({
   catalog,
 }: Props & { catalog?: SpaceCatalog }) {
   const { t, locale, scheme } = useAccountPresentation();
+  const teamMessage = teamText(locale);
   const confirm = useDestructiveConfirmation();
   const key = accountKey(account.identity);
   const operations = server?.descriptor.operations;
   const [selected, setSelected] = useState(initialSpace);
   const [draft, setDraft] = useState<Draft | undefined>(initialSpace ? undefined : identityDraft("create"));
+  const [destination, setDestination] = useState<string>("personal");
   const [choosingIcon, setChoosingIcon] = useState(false);
   const [path, setPath] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -127,7 +133,13 @@ function AccountSpaceSettingsSheet({
   // available after a cold launch offline, when the profile endpoint is unreachable.
   const guest = guestView(guestRole, catalog);
   const admin = spaceAdminCapabilities(operations);
-  const write = useSpaceAdmin(account, engine, online, guest, catalog);
+  const write = useSpaceAdmin(account, engine, online, guest, catalog, () => void refreshTeams(account.identity, true));
+  const teamDiscovery = useTeamDiscovery(account.identity, accountReady && !guest && !selected && admin.spaces && canList, online, catalog?.session);
+  const teamWait = useRetryWait(teamDiscovery.retryAt);
+  const teams = teamDiscovery.teams ?? [];
+  const creatableTeams = teams.filter(canCreateInTeam);
+  const teamDestination = creatableTeams.find(({ id }) => destination === "team:" + id);
+  const validDestination = destination === "personal" || (teamDiscovery.status === "ready" && !!teamDestination);
   const locked = write.locked(selected);
   const dirty = !locked && (changed(draft) || (!!draft && write.busy));
   const { scrollRef, transition } = useSpaceTransition(dirty, write.beginDecision, transitionRef);
@@ -228,13 +240,14 @@ function AccountSpaceSettingsSheet({
   const form = draft && "originalName" in draft ? draft : undefined;
   const input = form && identityInput(form);
   const canEdit = accountReady && admin.spaces && canList && !guest && (creating || management?.rename);
-  const canSave = !!canEdit && !blocked && !!input?.valid;
+  const canSave = !!canEdit && !blocked && !!input?.valid && (!creating || validDestination);
   const editing = !!draft && !creating;
   const cancel = locked ? undefined : () => transition(() => setDraft(undefined));
 
   function select(id?: string) {
     setSelected(id);
     setDraft(id ? undefined : identityDraft("create"));
+    setDestination("personal");
     scrollRef.current?.scrollTo({ y: 0, animated: false });
   }
 
@@ -253,11 +266,24 @@ function AccountSpaceSettingsSheet({
 
   function submit() {
     if (!canSave || !form || !input) return;
-    if (form.kind === "create") void save({ kind: "create", name: input.name, icon: input.icon });
-    else if (selected) void save({ kind: "identity", space: selected, ...(form.kind === "rename" ? { name: input.name } : { icon: input.icon }) });
+    if (form.kind === "create") {
+      if (destination === "personal") void save({ kind: "create", name: input.name, icon: input.icon });
+      else if (teamDestination) void save({ kind: "create", name: input.name, icon: null, teamId: teamDestination.id });
+    } else if (selected) void save({ kind: "identity", space: selected, ...(form.kind === "rename" ? { name: input.name } : { icon: input.icon }) });
   }
 
-  const identityForm = form && <SpaceIdentityForm key={form.kind} account={key} draft={form} update={setDraft} disabled={blocked} submit={submit} cancel={cancel} />;
+  const identityForm = form && (
+    <SpaceIdentityForm
+      key={form.kind}
+      account={key}
+      draft={form}
+      update={setDraft}
+      disabled={blocked}
+      submit={submit}
+      cancel={cancel}
+      nameOnly={creating && destination !== "personal"}
+    />
+  );
 
   const orderControls = (frame: SpaceFrame, index: number) => (
     <View style={styles.actions}>
@@ -378,7 +404,14 @@ function AccountSpaceSettingsSheet({
           !guest &&
           write.pending?.map(({ key, change, spaceName }) => {
             const frame = "space" in change && spaces.find(({ id }) => id === change.space);
-            const spaceLabel = change.kind === "create" ? change.name : frame ? frame.name : (spaceName ?? change.space);
+            const spaceLabel =
+              change.kind === "create"
+                ? change.teamId === undefined
+                  ? change.name
+                  : teamMessage("teamAttempt", { name: change.name })
+                : frame
+                  ? frame.name
+                  : (spaceName ?? change.space);
             const action = t("mobileSpaces.pendingAction", { action: t(pendingAction(change, identity.userId)), name: spaceLabel });
             return (
               <SettingsGroup key={key} title={t("mobileSpaces.unconfirmed")}>
@@ -411,7 +444,25 @@ function AccountSpaceSettingsSheet({
           <SettingsText kind="detail">{t("mobileSpaces.managementUnavailable")}</SettingsText>
         ) : creating ? (
           canEdit ? (
-            <SettingsGroup footer={t("workspace.newHelp")}>{identityForm}</SettingsGroup>
+            <SettingsGroup footer={t("workspace.newHelp")}>
+              {(creatableTeams.length > 0 || destination !== "personal") && (
+                <Choices
+                  label={teamMessage("destination")}
+                  value={destination}
+                  choices={[
+                    { value: "personal", label: teamMessage("personal") },
+                    ...creatableTeams.map((team) => ({ value: "team:" + team.id, label: teamMessage("teamChoice", { name: teamLabel(team, teams) }) })),
+                  ]}
+                  disabled={blocked}
+                  onChange={setDestination}
+                />
+              )}
+              {(!validDestination || teamDiscovery.status === "failed") && <SettingsText kind="detail">{teamMessage("unavailable")}</SettingsText>}
+              {teamDiscovery.status === "failed" && (
+                <SettingsButton label={teamMessage("refreshTeams")} disabled={!online || teamWait > 0} onPress={() => void refreshTeams(identity)} />
+              )}
+              {identityForm}
+            </SettingsGroup>
           ) : (
             <SettingsText kind="detail">{t("mobileSpaces.managementUnavailable")}</SettingsText>
           )
@@ -426,6 +477,7 @@ function AccountSpaceSettingsSheet({
                 {orderControls(selectedSpace, spaces.indexOf(selectedSpace))}
               </SettingsGroup>
             )}
+            <YourStorage identity={identity} workspaceId={selectedSpace.id} />
             {admin.readMembers && engine && (!catalog.reset || catalog.reset === "access_changed") ? (
               <MembershipControls
                 key={JSON.stringify([selectedSpace.id, selectedSpace.role, catalog.session, catalog.generation, catalog.reset])}

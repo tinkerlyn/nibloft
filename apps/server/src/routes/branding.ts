@@ -1,14 +1,17 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import type { FastifyPluginAsync } from "fastify";
+import type { FastifyPluginAsync, FastifyRequest } from "fastify";
+import { eq } from "drizzle-orm";
 import sharp from "sharp";
 import { LOGO_MAX_BYTES, t } from "@nibloft/shared";
 import { HttpError, notFound, requireAdmin } from "../http.js";
 import { getInstanceSettings, saveInstanceSettings } from "../settings.js";
-import { brandingDir, getBranding, LOGO_MIME, logoExtension, removeOldLogos } from "../branding.js";
+import { brandingDir, getBranding, LOGO_MIME, logoExtension } from "../branding.js";
 import { recheckMobileAccess } from "../mobile/access.js";
 import { audit, settingsTarget } from "../audit.js";
+import { instanceSettings } from "../db/schema.js";
+import { changeLocalImage } from "../image-storage.js";
 
 const logoThumbnailSize = 160;
 const logoPixelLimit = 4_000_000;
@@ -37,7 +40,36 @@ export const brandingRoutes: FastifyPluginAsync = async (app) => {
   const dataDir = app.config.dataDir;
   let raster: { logo: string; png: Promise<Buffer | null> } | undefined;
 
-  app.get("/branding", async () => ({ branding: getBranding(db) }));
+  function updateLogo(req: FastifyRequest, upload: { file: string; data: Buffer } | null) {
+    return changeLocalImage(
+      db,
+      dataDir,
+      "branding",
+      upload && { ...upload, accountId: null },
+      (tx) => {
+        if (req.mobilePrincipal) recheckMobileAccess(tx, req);
+        const settings = getInstanceSettings(tx);
+        const bytes = tx.select({ bytes: instanceSettings.logoBytes }).from(instanceSettings).where(eq(instanceSettings.id, "default")).get()?.bytes ?? null;
+        return {
+          previous: settings.logo ? { file: settings.logo, bytes } : undefined,
+          publish: () => {
+            if (!upload && !settings.logo) return false;
+            saveInstanceSettings(tx, { ...settings, logo: upload?.file ?? null });
+            tx.update(instanceSettings)
+              .set({ logoBytes: upload?.data.length ?? null })
+              .where(eq(instanceSettings.id, "default"))
+              .run();
+            return true;
+          },
+        };
+      },
+      (err) => req.log.warn({ err }, "Could not remove a superseded or unpublished logo"),
+    );
+  }
+
+  app.get("/branding", async (_req, reply) => {
+    return reply.header("cache-control", "no-store").send({ branding: getBranding(db) });
+  });
 
   // Public, like the page that shows it: the sign-in page has the logo too.
   app.get("/branding/logo", async (req, reply) => {
@@ -51,7 +83,8 @@ export const brandingRoutes: FastifyPluginAsync = async (app) => {
     // UIKit needs a raster image. Keep the public SVG response available to browsers.
     if (query.format === "png" && extension === ".svg") {
       if (raster?.logo !== logo) {
-        const png = fs.promises.readFile(file)
+        const png = fs.promises
+          .readFile(file)
           .then(renderSvgLogo)
           .catch(() => null);
         raster = { logo, png };
@@ -90,24 +123,17 @@ export const brandingRoutes: FastifyPluginAsync = async (app) => {
     if (!ext) throw new HttpError(400, "bad_image", t("error.logoFormat"));
     const png = ext === ".svg" ? await renderSvgLogo(data) : undefined;
     if (png === null) throw new HttpError(400, "bad_image", t("error.logoFormat"));
-    if (req.mobilePrincipal) recheckMobileAccess(db, req);
-    const dir = brandingDir(dataDir);
-    fs.mkdirSync(dir, { recursive: true });
     const name = `logo-${randomBytes(8).toString("hex")}${ext}`;
-    fs.writeFileSync(path.join(dir, name), data);
-    saveInstanceSettings(db, { ...getInstanceSettings(db), logo: name });
+    updateLogo(req, { file: name, data });
     raster = png ? { logo: name, png: Promise.resolve(png) } : undefined;
-    removeOldLogos(dataDir, name);
     audit(db, req, { action: "settings.changed", target: settingsTarget("server"), details: { keys: ["logo"] } });
     return { branding: getBranding(db) };
   });
 
   app.delete("/admin/branding/logo", async (req) => {
     requireAdmin(req);
-    if (getInstanceSettings(db).logo) {
-      saveInstanceSettings(db, { ...getInstanceSettings(db), logo: null });
+    if (updateLogo(req, null)) {
       raster = undefined;
-      removeOldLogos(dataDir, null);
       audit(db, req, { action: "settings.changed", target: settingsTarget("server"), details: { keys: ["logo"] } });
     }
     return { branding: getBranding(db) };

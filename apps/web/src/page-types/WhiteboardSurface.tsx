@@ -11,7 +11,7 @@ import type { SurfaceProps } from "./registry";
 
 export default function WhiteboardSurface({ page }: SurfaceProps) {
   const { user } = useSession();
-  const store = useSurfaceStore(page.id, { type: "whiteboard", accountId: user?.id });
+  const store = useSurfaceStore(page.id, { type: "whiteboard", accountId: user?.id, workspaceId: page.workspaceId, readOnly: !atLeast(page.role, "editor") || page.locked });
   return store ? (
     <WhiteboardPage key={`${user?.id}:${page.id}`} page={page} store={store} />
   ) : (
@@ -59,7 +59,7 @@ function WhiteboardPage({ page, store }: SurfaceProps & { store: SyncedSurfaceSt
       {status.error === "version" ? (
         <UnsupportedSurface />
       ) : store.isReady() ? (
-        <Whiteboard pageId={page.id} store={store} canEdit={canEdit} />
+        <Whiteboard pageId={page.id} workspaceId={page.workspaceId} store={store} canEdit={canEdit} />
       ) : (
         <NotebookUnavailable store={store} />
       )}

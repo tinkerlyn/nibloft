@@ -7,6 +7,7 @@ import { describeViewFailure } from "../database/view-config/notSent";
 import { isViewCommand } from "../database/view-config/command";
 import { describeDatabaseFailure, type DatabaseFailure, type FailureFormat } from "../database/notSent";
 import { lifecycleLabels, type PageAction } from "../page-actions/model";
+import { isStorageLimit, storedStorageLimitKey } from "../policy/storage-limit";
 import type { NotSent } from "../sync";
 import { isDiscussionCommand, type DiscussionCommand } from "../sync/personal/commands";
 import { isInboxCommand } from "../reminders/model";
@@ -453,6 +454,7 @@ export function commentRefusal(reason: string | null, type: DiscussionCommand["t
 }
 
 function pageActionRefusal(reason: string, refused: boolean): Parameters<Translate>[0] {
+  if (isStorageLimit(reason)) return storedStorageLimitKey(reason);
   switch (reason) {
     case "access_changed":
     case "no_permission":

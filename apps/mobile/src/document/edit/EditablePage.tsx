@@ -56,6 +56,8 @@ export function EditablePage({ pageId, pages, fill, queue, read }: Props) {
     setFailed(false);
     let reading: Promise<void> | undefined;
     let again = false;
+    // Counts the locks and releases of the page's edits: a read that began before one says nothing about it.
+    let access = 0;
     void Promise.all([openDocumentDrafts(identity), openDocumentEditing(identity, queue)])
       .then(([drafts, editing]) => {
         if (!live) return;
@@ -65,8 +67,13 @@ export function EditablePage({ pageId, pages, fill, queue, read }: Props) {
         const choose = async () => {
           do {
             again = false;
+            const began = access;
             const value = await drafts.read(pageId);
             if (!live) return;
+            if (began !== access) {
+              again = true;
+              continue;
+            }
             // A draft that has not retired keeps the drafts' path, LocalDocument, as before.
             const next: Choice =
               value && !value.recovered
@@ -84,7 +91,14 @@ export function EditablePage({ pageId, pages, fill, queue, read }: Props) {
           reading = choose().finally(() => (reading = undefined));
           return reading;
         };
-        stop = drafts.subscribe(pageId, () => void read().catch(() => undefined));
+        stop = drafts.subscribe(pageId, (accessChanged) => {
+          if (accessChanged) {
+            // The recovered text goes at once, before the read says whether it may still be shown.
+            access++;
+            setChoice((previous) => (previous?.kind === "editor" && previous.recovered ? { ...previous, recovered: undefined } : previous));
+          }
+          void read().catch(() => undefined);
+        });
         return read();
       })
       .catch(() => live && setFailed(true));
@@ -170,7 +184,9 @@ function RecoveredText({ pageId, drafts, recovered }: { pageId: string; drafts: 
         </ScrollView>
       )}
       <View style={styles.actions}>
-        {!!recovered.text && action(t("documentReader.copyDraft"), () => void copyShellText(recovered.text).catch(failed))}
+        {/* Read again as it is pressed: access can have ended since the text was shown. */}
+        {!!recovered.text && action(t("documentReader.copyDraft"), () =>
+          void drafts.read(pageId).then((value) => (value?.recovered && value.text ? copyShellText(value.text) : undefined)).catch(failed))}
         {action(t("documentReader.discardDraft"), () =>
           Alert.alert(t("documentReader.discardDraft"), t("documentReader.confirmDiscard"), [
             { text: t("common.cancel"), style: "cancel" },

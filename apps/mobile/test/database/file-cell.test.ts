@@ -23,6 +23,12 @@ it.each([
   ["a reused request", http(409, "id_reused"), { restart: true }],
   ["a server reset", http(409, "mobile_generation_changed"), { restart: true }],
   ["the server's size limit", http(413, "file_too_large", { maxBytes: 1024 }), { refuse: { reason: "too_large", maxBytes: 1024 } }],
+  ["a storage limit", http(413, "storage_limit"), { refuse: { reason: "storage_limit" } }],
+  [
+    "a storage limit the server names",
+    http(413, "storage_limit", { storageReason: "instance_limit" }),
+    { refuse: { reason: "storage_limit", storageReason: "instance_limit" } },
+  ],
   ["a slice larger than the limit", new ConnectionError("request_too_large", { delivery: "unsent" }), { refuse: { reason: "too_large" } }],
   ["a digest mismatch", http(422, "asset_upload_mismatch"), { refuse: { reason: "damaged_copy" } }],
   ["a kept copy that shrank", new ConnectionError("storage", { delivery: "unsent", serverCode: keptCopyChanged }), { refuse: { reason: "damaged_copy" } }],
@@ -83,6 +89,11 @@ it("names the row, the property and what the person can do", () => {
   });
   expect(describeFileRefusal(file({ reason: "too_large" }), t).message).toBe("mobileDatabase.fileRefusedTooLarge");
   expect(describeFileRefusal(file({ reason: "too_many_files" }), t).message).toBe('mobileDatabase.fileRefusedTooMany {"count":50}');
+  expect(describeFileRefusal(file({ reason: "storage_limit" }), t)).toMatchObject({ message: "policy.storageLimit", canRetry: true });
+  expect(describeFileRefusal(file({ reason: "storage_limit", storageReason: "member_allocation" }), t)).toMatchObject({
+    message: "policy.storage.memberAllocation",
+    canRetry: true,
+  });
   expect(describeFileRefusal(file({ reason: "locked" }), t)).toMatchObject({ message: "error.pageLocked", canRetry: true });
   expect(describeFileRefusal(file({ reason: "no_permission" }, ""), t)).toMatchObject({ title: "common.untitled", canRetry: true });
 });
@@ -101,9 +112,11 @@ it("names a file whose cell edit the server refused by why it was refused", () =
     title: "Morning log",
     label: 'mobileDatabase.fileRefusedLabel {"name":"notes.txt","property":"Evidence"}',
     message: "mobileDatabase.fileCellChanged",
+    retryLabel: "mobileDatabase.addAgain",
   });
   expect(describeHeldFile(held("locked"), t).message).toBe("error.pageLocked");
   expect(describeHeldFile(held("refused"), t).message).toBe("mobileDatabase.fileCellRefused");
+  expect(describeHeldFile(held("storage_limit"), t)).toMatchObject({ message: "policy.storageLimit", retryLabel: "surfaceSync.retry" });
 });
 
 it("leaves held edits that add a kept file out of the generic list, where they would offer Replace", () => {

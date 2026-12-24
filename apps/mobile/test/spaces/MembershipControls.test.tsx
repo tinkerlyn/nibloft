@@ -29,6 +29,7 @@ vi.mock("../../src/account/preferences/SettingsUI", () => ({
 vi.mock("../../src/security/SecurityUI", () => ({ SecurityRow: "SecurityRow", useDestructiveConfirmation: () => vi.fn() }));
 const request = vi.fn();
 vi.mock("../../src/connection", () => ({ connection: { pinAccount: async () => ({ request }) } }));
+vi.mock("../../src/teams/discovery", () => ({ refreshTeams: vi.fn() }));
 vi.mock("../../src/spaces/useSpaceAdmin", async (original) => ({
   ...(await original<typeof import("../../src/spaces/useSpaceAdmin")>()),
   useAnnounce: vi.fn(),
@@ -127,14 +128,29 @@ it("lists owners first, orders names and retains the direct role for an edit", (
   expect(edit).toHaveBeenCalledWith(expect.objectContaining({ kind: "member", role: "commenter", expectedRole: "commenter" }));
 });
 
-function grant(draft: Parameters<typeof GrantForm>[0]["draft"], disabled = false) {
-  ui.slots = [];
+function grant(draft: Parameters<typeof GrantForm>[0]["draft"], disabled = false, saved = snapshot, choices?: { id: string; name: string }[]) {
+  ui.slots = choices ? [{ snapshot: saved, choices }] : [];
   ui.cursor = 0;
   const run = vi.fn();
   const update = vi.fn();
-  const tree = leaves(GrantForm({ draft, identity, space: "s", disabled, update, run, snapshot, cancel: vi.fn() }));
+  const tree = leaves(GrantForm({ draft, identity, space: "s", disabled, update, run, snapshot: saved, cancel: vi.fn() }));
   return { run, update, button: (label: string) => tree.find(({ props }) => props.label === label)?.props };
 }
+
+it("offers the restricted workspace picker without the legacy lookup and binds the selected grant to its team", () => {
+  const team = { id: "research", grantsOnly: true };
+  const scoped = { ...snapshot, team };
+  const candidate = { id: "person", name: "Team member" };
+  expect(render({ lookup: false }, scoped).button("workspace.addPerson")).toBeDefined();
+  const change = { ...grantDraft("member", candidate), pickerTeam: team };
+  const selected = grant(change, false, scoped, [candidate]);
+  expect(selected.button("mobileSpaces.findPerson")).toBeUndefined();
+  expect(selected.button("workspace.addPerson")?.choices).toEqual([{ value: "person", label: "Team member" }]);
+  selected.button("common.add")!.onPress!();
+  expect(selected.run).toHaveBeenCalledWith({ kind: "member", space: "s", grant: { id: "person", expectedRole: null, role: "viewer" }, pickerTeam: team });
+  expect(grant(change, false, { ...scoped, team: { ...team, id: "different" } }, [candidate]).button("common.add")).toBeUndefined();
+  expect(grant(grantDraft("member"), false, { ...scoped, team: { ...team, grantsOnly: false } }).button("mobileSpaces.findPerson")).toBeDefined();
+});
 
 it("only adds a matched existing account after explicit confirmation, defaulting to viewer", async () => {
   const draft = { ...grantDraft("member"), email: " Person@Example.com " };

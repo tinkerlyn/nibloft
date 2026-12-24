@@ -3,19 +3,32 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
+import { createFilePage } from "../../../server/src/file-pages.ts";
+import { fileStore } from "../../../server/src/files.ts";
+import { patchPolicy } from "../../../server/src/policy.ts";
+import { storageUsage } from "../../../server/src/storage-quota.ts";
+import { stageSurfaceArchive } from "../../../server/src/surface-export.ts";
 import { Client, inviteUser } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { accountKey } from "../../src/connection/types";
+import { DatabaseReplica } from "../../src/database/model/replica";
+import { databaseTransport } from "../../src/database/model/wire";
 import { databaseSchema, importApi } from "../../src/import/api";
 import { mapCsv, readCsv } from "../../src/import/csv";
-import { ImportJobs, uuid7 } from "../../src/import/jobs";
+import { ImportJobs, fileUndoAvailable, uuid7 } from "../../src/import/jobs";
 import { ImportJournal } from "../../src/import/journal";
+import { SurfaceInkSync, strokeItems } from "../../src/ink/sync/surface";
+import { inkTransports } from "../../src/ink/sync/transport";
+import { ReplicaManager } from "../../src/storage/manager";
+import { replaceCatalog } from "../../src/sync/catalog";
 import { startConnectionServers } from "../connection/real-server.mjs";
-import { nodeFiles } from "../storage/node-driver";
+import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 const cleanup = [];
+vi.mock("expo-crypto", () => ({ getRandomValues: (bytes) => globalThis.crypto.getRandomValues(bytes) }));
+
 afterEach(async () => {
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
@@ -45,6 +58,18 @@ async function fixture() {
     },
     transport: (request) => (hooks.request ? hooks.request(request, () => local.transport(request)) : local.transport(request)),
     async assetTransport(request) {
+      if (request.asset.kind === "binary") {
+        const url = new URL(request.url);
+        expect(url.origin).toBe(instance.issuer);
+        const response = await instance.app.inject({ method: "GET", url: url.pathname + url.search, headers: request.headers });
+        const ok = response.statusCode >= 200 && response.statusCode < 300;
+        return {
+          status: response.statusCode,
+          headers: response.headers,
+          body: ok ? "" : response.body,
+          asset: ok ? { base64: response.rawPayload.toString("base64"), contentType: response.headers["content-type"] } : undefined,
+        };
+      }
       const { directory, workspaceId, parentId, files, dispatch } = request.asset.upload;
       const boundary = "import-server-test";
       const field = (name, value) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;
@@ -110,11 +135,29 @@ async function fixture() {
       remote,
       identity,
       journal,
-      async open(driver = journal()) {
-        const jobs = new ImportJobs(accountKey(identity), driver, ops);
+      async open(driver = journal(), writeContext = context) {
+        const jobs = new ImportJobs(accountKey(identity), driver, { ...ops, context: async () => writeContext });
         jobs.connected(true);
         await jobs.load();
         return jobs;
+      },
+      async surfaceReader(databaseId) {
+        const manager = new ReplicaManager(nodeSql, nodeFiles(join(root, "surface-replica")));
+        const replica = await manager.open({ canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId });
+        cleanup.push(() => replica.close());
+        const { data: snapshot } = await remote.request(mobileApiPrefix + "/catalog/snapshot");
+        expect(snapshot.nextCursor).toBeNull();
+        await replaceCatalog(replica, session.id, snapshot.watermark, snapshot.entries, Date.now());
+        const databases = new DatabaseReplica(replica, databaseTransport(connection, identity));
+        const selection = { databaseId };
+        await databases.follow(selection);
+        expect(await databases.refresh(selection)).toBe("current");
+        const { surfaces } = inkTransports(connection, identity, async () => context.generation);
+        return async (id) => {
+          const ink = new SurfaceInkSync(replica, id, surfaces);
+          await ink.sync();
+          return ink.getSnapshot();
+        };
       },
       async stage(sources) {
         const id = randomUUID();
@@ -131,6 +174,8 @@ async function fixture() {
   return {
     browser,
     instance,
+    source: local.instances[1],
+    root,
     sent,
     hooks,
     signIn,
@@ -147,6 +192,273 @@ async function fixture() {
     },
   };
 }
+
+function ok(response) {
+  expect(response.statusCode, response.body).toBe(200);
+  return response.json();
+}
+
+async function enableTypedPages(browser) {
+  ok(await browser.put("/api/admin/settings", { pageTypes: { notebook: true, whiteboard: true, file: true } }));
+}
+
+async function exportedWorkspace(f) {
+  const { app, cookie } = f.source;
+  const browser = new Client(app);
+  browser.cookie = cookie;
+  await enableTypedPages(browser);
+  const workspaceId = await browser.personalWorkspace();
+  const userId = await browser.id();
+  const root = await browser.createPage(workspaceId, "Course");
+  const { page: notebook } = ok(await browser.post("/api/pages", { workspaceId, parentId: root, pageType: "notebook", title: "Lecture", linkInParent: false }));
+  const { database } = ok(await browser.post("/api/databases", { workspaceId, parentId: root, title: "Materials" }));
+  const { row: whiteboard } = ok(await browser.post(`/api/databases/${database.id}/rows`, { title: "Board", pageType: "whiteboard" }));
+  const surfaces = JSON.parse(await readFile(new URL("../fixtures/page-types/surfaces.json", import.meta.url), "utf8"));
+  const ink = surfaces.notebook.fullLastPage.items.find(({ type }) => type === "stroke").payload.data;
+  const transform = [1, 0, 0, 1, 12, 4];
+  const notebookManifest = ok(await browser.get(`/api/pages/${notebook.id}/surface`));
+  const firstSheet = notebookManifest.scopes[0].id;
+  const secondSheet = randomUUID();
+  const strokeId = randomUUID();
+  async function mutate(manifest, mutations) {
+    const response = await browser.post(`/api/pages/${manifest.pageId}/surface/ops`, {
+      operations: [{ ...manifest.epoch, opId: randomUUID(), baseSeq: manifest.seq, mutations }],
+    });
+    expect(ok(response).results).toMatchObject([{ outcome: "applied" }]);
+  }
+  await mutate(notebookManifest, [
+    { op: "addScope", scope: { id: secondSheet, kind: "sheet", order: "a1", height: 1414.25, paper: { kind: "grid", spacing: 20 } } },
+    {
+      op: "create",
+      item: { id: randomUUID(), scopeId: firstSheet, type: "text", order: "a1", payload: { x: 1, y: 2, text: "Lecture", size: 15, color: "default" } },
+    },
+    { op: "create", item: { id: strokeId, scopeId: firstSheet, type: "stroke", order: "a0", payload: { data: ink, transform } } },
+    {
+      op: "create",
+      item: { id: randomUUID(), scopeId: secondSheet, type: "sticky", order: "a0", payload: { rect: [1, 2, 64, 64], text: "Second sheet", color: "yellow" } },
+    },
+  ]);
+  await mutate(ok(await browser.get(`/api/pages/${whiteboard.id}/surface`)), [
+    {
+      op: "create",
+      item: {
+        id: randomUUID(),
+        scopeId: whiteboard.id,
+        type: "shape",
+        order: "a0",
+        payload: { shape: "rect", rect: [1, 2, 3, 4], stroke: { width: 2, color: "red" } },
+      },
+    },
+  ]);
+  const pdf = Buffer.from("%PDF-1.4\n%%EOF\n");
+  const attachment = {
+    id: randomUUID(),
+    filename: "Source.pdf",
+    size: pdf.length,
+    mimeType: "application/pdf",
+    sha256: createHash("sha256").update(pdf).digest("hex"),
+  };
+  await fileStore(app.config.dataDir).putBuffer(attachment.id, pdf, attachment.mimeType);
+  const file = await createFilePage(app.db, app.config.dataDir, {
+    workspaceId,
+    parentId: database.id,
+    kind: "row",
+    id: randomUUID(),
+    title: "PDF",
+    attachment,
+    userId,
+  });
+  const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZEAAAAASUVORK5CYII=", "base64");
+  const boundary = "import-source-image";
+  const form = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="Illustration.png"\r\nContent-Type: image/png\r\n\r\n`),
+    picture,
+    Buffer.from(`\r\n--${boundary}--\r\n`),
+  ]);
+  const { attachment: image } = ok(await browser.post(`/api/pages/${root}/attachments`, form, { "content-type": "multipart/form-data; boundary=" + boundary }));
+  ok(
+    await browser.put(`/api/pages/${root}/content`, {
+      content: {
+        type: "doc",
+        content: [
+          {
+            type: "paragraph",
+            content: [
+              { type: "pageLink", attrs: { pageId: notebook.id, title: notebook.title } },
+              { type: "text", text: " and " },
+              { type: "pageLink", attrs: { pageId: whiteboard.id, title: whiteboard.title } },
+              { type: "text", text: " and " },
+              { type: "pageLink", attrs: { pageId: file.id, title: "PDF" } },
+            ],
+          },
+          { type: "image", attrs: { src: image.url, alt: "Illustration" } },
+          { type: "fileQuote", attrs: { attachmentId: attachment.id, page: 0, quote: "PDF excerpt" } },
+        ],
+      },
+    }),
+  );
+  const zip = await browser.get(`/api/workspaces/${workspaceId}/export`);
+  expect(zip.statusCode).toBe(200);
+  const standalone = join(f.root, "Lecture.nibloft-surface.json");
+  stageSurfaceArchive(app.db, userId, notebook.id, standalone);
+  return {
+    zip: zip.rawPayload,
+    standalone: await readFile(standalone),
+    ids: [root, notebook.id, database.id, whiteboard.id, file.id, attachment.id, image.id, firstSheet, secondSheet, strokeId],
+    pdf,
+    picture,
+    ink,
+    transform,
+  };
+}
+
+async function terminalJob(f, jobs, id) {
+  let row;
+  await expect
+    .poll(async () => {
+      f.turn();
+      await jobs.tick();
+      row = jobs.getSnapshot().find((record) => record.id === id);
+      return row?.state;
+    })
+    .toMatch(/^(done|failed)$/);
+  return row;
+}
+
+it("imports a mixed export through the device session and reopens its pages, rows, ink, and assets", async () => {
+  const f = await fixture();
+  const source = await exportedWorkspace(f);
+  await enableTypedPages(f.browser);
+  const workspaceId = await f.browser.personalWorkspace();
+  const owner = await f.signIn(f.instance.cookie);
+  const jobs = await owner.open();
+  const mixed = await owner.stage([["Course.zip", source.zip]]);
+  f.dropReply();
+  await jobs.start(mixed.id, { workspaceId, parentId: null }, mixed.files);
+  const restarted = await owner.open();
+  expect(await terminalJob(f, restarted, mixed.id)).toMatchObject({ state: "done", job: { report: { pages: 2, databases: 1, rows: 2, files: 2, links: 3 } } });
+  expect(f.sent).toHaveLength(2);
+  expect(f.sent[1]).toEqual(f.sent[0]);
+
+  const standalone = await owner.stage([["Lecture.nibloft-surface.json", source.standalone]]);
+  const db = f.instance.app.db.$client;
+  const find = (title) =>
+    db
+      .prepare("SELECT id, parent_id AS parentId, page_type AS pageType FROM pages WHERE workspace_id = ? AND title = ? AND deleted_at IS NULL")
+      .all(workspaceId, title);
+  const [course] = find("Course");
+  const [database] = find("Materials");
+  expect(database.parentId).toBe(course.id);
+  await restarted.start(standalone.id, { workspaceId, parentId: database.id }, standalone.files);
+  const row = await terminalJob(f, restarted, standalone.id);
+  expect(row).toMatchObject({ state: "done", job: { report: { pages: 0, databases: 0, rows: 1 } } });
+  expect(fileUndoAvailable(row.job)).toBe(true);
+
+  const lectures = find("Lecture");
+  expect(lectures).toHaveLength(2);
+  const lecture = lectures.find(({ parentId }) => parentId === course.id);
+  const importedRow = lectures.find(({ parentId }) => parentId === database.id);
+  const [board] = find("Board");
+  const [pdf] = find("PDF");
+  expect(board).toMatchObject({ parentId: database.id, pageType: "whiteboard" });
+  expect(pdf).toMatchObject({ parentId: database.id, pageType: "file" });
+  const readSurface = await owner.surfaceReader(database.id);
+  for (const notebook of [lecture, importedRow]) {
+    const { manifest, scopes, items } = await readSurface(notebook.id);
+    expect(manifest, `Notebook under ${notebook.parentId}`).toMatchObject({ pageId: notebook.id, pageType: "notebook" });
+    expect(scopes).toMatchObject([
+      { kind: "sheet", order: "a0" },
+      { kind: "sheet", order: "a1", paper: { kind: "grid", spacing: 20 }, height: 1414.25 },
+    ]);
+    expect(items.filter(({ scopeId }) => scopeId === scopes[0].id)).toMatchObject([
+      { type: "stroke", payload: { data: source.ink, transform: source.transform } },
+      { type: "text", payload: { text: "Lecture" } },
+    ]);
+    expect(items.filter(({ scopeId }) => scopeId === scopes[1].id)).toMatchObject([{ type: "sticky", payload: { text: "Second sheet" } }]);
+    expect([...items, ...scopes].every(({ id }) => !source.ids.includes(id))).toBe(true);
+    expect(strokeItems(items, scopes[0].id)).toMatchObject([{ payload: { data: source.ink, transform: source.transform } }]);
+  }
+  const boardBody = await readSurface(board.id);
+  expect(boardBody.scopes).toMatchObject([{ id: board.id, kind: "board" }]);
+  expect(boardBody.items).toMatchObject([{ scopeId: board.id, type: "shape", payload: { rect: [1, 2, 3, 4] } }]);
+
+  const content = JSON.stringify(ok(await f.browser.get(`/api/pages/${course.id}/content`)).content);
+  for (const id of [lecture.id, board.id, pdf.id]) expect(content).toContain(id);
+  for (const [pageId, mediaType, bytes] of [
+    [pdf.id, "application/pdf", source.pdf],
+    [course.id, "image/png", source.picture],
+  ]) {
+    const query = new URLSearchParams({ pageId, incarnation: owner.context.generation });
+    const { data: manifest } = await owner.remote.request(mobileApiPrefix + "/assets/manifest?" + query);
+    const asset = manifest.pages[0].assets.find((value) => value.mediaType === mediaType);
+    expect(asset).toMatchObject({ size: bytes.length });
+    const copied = await owner.remote.getSmallAsset(asset.downloadUrl);
+    expect(Buffer.from(copied.base64, "base64")).toEqual(bytes);
+    expect(content).toContain(asset.id);
+  }
+  for (const id of source.ids) expect(content).not.toContain(id);
+
+  await restarted.undo(standalone.id);
+  expect(restarted.getSnapshot().find(({ id }) => id === standalone.id)).toMatchObject({ job: { undone: true }, undoCounts: { trashed: 1 } });
+  expect(find("Lecture")).toEqual([lecture]);
+}, 30_000);
+
+it("refuses a stale generation, an unsupported surface version, a viewer, and quota without publishing anything", async () => {
+  const f = await fixture();
+  const source = await exportedWorkspace(f);
+  await enableTypedPages(f.browser);
+  const workspaceId = await f.browser.personalWorkspace();
+  const parentId = await f.browser.createPage(workspaceId, "Import destination");
+  const destination = { workspaceId, parentId };
+  const pageCount = () => f.instance.app.db.$client.prepare("SELECT count(*) FROM pages").pluck().get();
+  const owner = await f.signIn(f.instance.cookie);
+  const jobs = await owner.open();
+  const staleJobs = await owner.open(owner.journal(), { ...owner.context, generation: randomBytes(16).toString("hex") });
+  const stale = await owner.stage([["Lecture.nibloft-surface.json", source.standalone]]);
+  await staleJobs.start(stale.id, destination, stale.files);
+  const attempt = staleJobs.getSnapshot()[0];
+  expect(attempt).toMatchObject({ state: "review", reason: "generationChanged" });
+  expect(f.pageCounts(parentId)).toEqual([]);
+
+  const viewer = await inviteUser(f.instance.app, f.browser, { name: "Reader", email: "reader@import.test", password: "A fixture password" });
+  ok(await f.browser.put(`/api/pages/${parentId}/shares`, { userId: await viewer.id(), role: "viewer" }));
+  const readOnly = await f.signIn(viewer.cookie);
+  await expect(readOnly.api.submit(attempt, new AbortController().signal, () => {})).rejects.toMatchObject({
+    code: "identity_mismatch",
+    details: { delivery: "unsent" },
+  });
+  const denied = await readOnly.open();
+  const upload = await readOnly.stage([["Course.zip", source.zip]]);
+  await denied.start(upload.id, destination, upload.files);
+  expect(denied.getSnapshot()[0]).toMatchObject({ state: "failed", reason: "permission" });
+  expect(await readOnly.api.status(workspaceId, new AbortController().signal)).toBeNull();
+  expect(f.pageCounts(parentId)).toEqual([]);
+  const before = pageCount();
+
+  const archive = JSON.parse(source.standalone);
+  const unsupported = await owner.stage([["Lecture.nibloft-surface.json", JSON.stringify({ ...archive, version: 42 })]]);
+  await jobs.start(unsupported.id, destination, unsupported.files);
+  expect(await terminalJob(f, jobs, unsupported.id)).toMatchObject({
+    state: "failed",
+    job: { errorCode: "unsupported_surface_version", report: { pages: 0, rows: 0 } },
+  });
+  expect(f.pageCounts(parentId)).toEqual([]);
+  expect(pageCount()).toBe(before);
+
+  const quota = { kind: "instance" };
+  patchPolicy(f.instance.app.db, quota, 0, { limits: { storageBytes: source.pdf.length - 1 } });
+  const mixed = await owner.stage([["Course.zip", source.zip]]);
+  await jobs.start(mixed.id, destination, mixed.files);
+  expect(await terminalJob(f, jobs, mixed.id)).toMatchObject({
+    state: "failed",
+    job: { errorCode: "storage_limit", report: { pages: 0, databases: 0, rows: 0, files: 0 } },
+  });
+  expect(f.pageCounts(parentId)).toEqual([]);
+  expect(pageCount()).toBe(before);
+  expect(f.instance.app.db.$client.prepare("SELECT count(*) FROM attachments").pluck().get()).toBe(0);
+  expect(storageUsage(f.instance.app.db, quota)).toEqual({ usedBytes: 0, reservedBytes: 0 });
+  for await (const stored of fileStore(f.instance.dataDir).list()) expect(stored).toBeUndefined();
+}, 30_000);
 
 it("replays a lost reply once, rejects a viewer and a different session, reports a partial error, and undoes both pages", async () => {
   const f = await fixture();

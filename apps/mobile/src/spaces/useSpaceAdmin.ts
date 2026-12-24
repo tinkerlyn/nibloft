@@ -25,6 +25,7 @@ const reasons: Record<string, MessageKey> = {
   expired: "mobileSpaces.receiptExpired",
   mobile_route_not_allowed: "mobileSpaces.managementUnavailable",
   sharing_role_conflict: "error.sharingRoleConflict",
+  share_team_changed: "mobileSharing.teamDirectoryUnavailable",
   invalid_input: "error.invalidInput",
 };
 
@@ -63,7 +64,14 @@ export function useRetryWait(retryAt?: number) {
 
 type WriteResult = { created?: string; accessLost?: boolean; refreshed: boolean };
 
-export function useSpaceAdmin(account: AccountConnection, engine: SyncEngine | undefined, online: boolean, guest: boolean, scope?: CommandContext) {
+export function useSpaceAdmin(
+  account: AccountConnection,
+  engine: SyncEngine | undefined,
+  online: boolean,
+  guest: boolean,
+  scope?: CommandContext,
+  teamWriteSettled?: () => void,
+) {
   const current = useRef({ online, guest });
   useLayoutEffect(() => {
     current.current = { online, guest };
@@ -169,6 +177,8 @@ export function useSpaceAdmin(account: AccountConnection, engine: SyncEngine | u
       if (!signal.aborted) setFailure(spaceFailure(error, "mobileSpaces.refused"));
       return false;
     } finally {
+      const intent = change ?? pending.find(({ key }) => key === retryKey)?.change;
+      if (intent?.kind === "create" && intent.teamId !== undefined && operation.reserved) teamWriteSettled?.();
       if (!sheet.aborted) {
         const saved = await engine.spaceAdmin.attempts().catch(() => undefined);
         if (!sheet.aborted) {

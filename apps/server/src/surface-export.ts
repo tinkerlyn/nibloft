@@ -1,13 +1,14 @@
 import { closeSync, openSync, writeSync } from "node:fs";
 import { t } from "@nibloft/shared";
-import { HttpError } from "./http.js";
 import type { Db } from "./db/index.js";
+import { HttpError } from "./http.js";
 import { requirePageRole } from "./permissions.js";
 import { itemId, scopesInOrder, surfaceHead } from "./surface-store.js";
 
 export const SURFACE_ARCHIVE_SUFFIX = ".nibloft-surface.json";
 export const isSurfaceArchiveName = (name: string) => name.toLowerCase().endsWith(SURFACE_ARCHIVE_SUFFIX);
-export const unsupportedSurfaceImport = () => new HttpError(400, "invalid_input", t("error.surfaceImportUnavailable"));
+export const SURFACE_ARCHIVE_VERSION = 1;
+export const SURFACE_ARCHIVE_MAX_BYTES = 512 * 1024 * 1024;
 
 interface ArchiveRow {
   id: Buffer;
@@ -24,6 +25,9 @@ export function stageSurfaceArchive(db: Db, userId: string, pageId: string, dest
     db.transaction((tx) => {
       const { page } = requirePageRole(tx, userId, pageId, "viewer");
       const head = surfaceHead(tx, page);
+      if (head.schemaVersion !== 1) {
+        throw new HttpError(409, "unsupported_surface_version", t("error.surfaceUnsupportedVersion"), { schemaVersion: head.schemaVersion });
+      }
       const scopes = scopesInOrder(tx, head.pk, true);
       if (
         !scopes.length ||
@@ -34,7 +38,7 @@ export function stageSurfaceArchive(db: Db, userId: string, pageId: string, dest
       }
       const header = JSON.stringify({
         format: "nibloft-surface",
-        version: 1,
+        version: SURFACE_ARCHIVE_VERSION,
         pageId,
         pageType: head.pageType,
         title: page.title,

@@ -291,7 +291,12 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
             },
           ]),
         ),
-    copy: () => void copyShellText(typed ?? "").catch(failed),
+    // Read again as it is pressed: the rows can have been locked since the banner showed them.
+    copy: () =>
+      void editing.drafts
+        .editorTyped(pageId)
+        .then((value) => (value ? copyShellText(value) : undefined))
+        .catch(failed),
   };
   const labels: Record<BannerAction, string> = {
     retry: t("mobileDiscussion.retry"),

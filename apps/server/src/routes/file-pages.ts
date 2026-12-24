@@ -19,6 +19,7 @@ import { HttpError, requireUser } from "../http.js";
 import { creationReceipt, findCreation, getCreationKey, readCreationKey, recordCreation } from "../page-creation.js";
 import { readablePageDetail } from "../page-detail.js";
 import { assertPageTypeCreatable } from "../page-types.js";
+import { beginStorageWrite, consumeStorage } from "../storage-quota.js";
 
 const localUuid = z.uuid().regex(/^[a-f0-9-]+$/);
 const invalidForm = () => new HttpError(400, "validation", t("error.filePageForm"));
@@ -62,6 +63,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
     let tmp: string | undefined;
     let attemptedPut = false;
     let published = false;
+    let reservation: ReturnType<typeof beginStorageWrite> | undefined;
     try {
       const fields: Record<string, unknown> = Object.create(null);
       let upload: { input: FilePageInput; localPageId?: string; file: string; filename: string; size: number; sha256: string } | undefined;
@@ -142,6 +144,8 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
       const pageCount = await validateFilePagePdf(file, size);
       assertConnected();
       const attachment: StoredPdf = { id, filename, mimeType: "application/pdf", pageCount, size, sha256 };
+      const workspaceId = checkFileDestination(db, { ...input, userId: user.id });
+      reservation = beginStorageWrite(db, { id, workspaceId, accountId: user.id, bytes: size });
       attemptedPut = true;
       if ((await store.putFile(id, file, attachment.mimeType)) !== size || (await store.size(id)) !== size) {
         throw new HttpError(409, "file_body_unavailable", t("error.fileBodyUnavailable"));
@@ -158,6 +162,7 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
               throw new HttpError(409, "page_id_unavailable", t("error.surfacePageIdUnavailable"));
             }
             page = insertFilePage(tx, { ...input, id: localPageId ?? randomUUID(), userId: user.id, title, attachment });
+            consumeStorage(tx, { id, workspaceId: page.workspaceId, bytes: size });
           } catch (err) {
             if (err instanceof HttpError && err.statusCode === 400) throw new HttpError(400, "validation", err.message);
             throw err;
@@ -192,7 +197,11 @@ export const filePageRoutes: FastifyPluginAsync = async (app) => {
           if (result.status === "rejected") req.log.warn({ err: result.reason, attachmentId: id }, "Couldn't discard a staged File upload");
         }
       } finally {
-        release();
+        try {
+          reservation?.close();
+        } finally {
+          release();
+        }
       }
     }
   });

@@ -1,3 +1,5 @@
+import { devicePolicyCheck } from "../policy/file-access";
+import { visibleCommand } from "../policy/pending";
 import { SavedSearchRefusal } from "./savedSearchCommands";
 import type { MobileSavedSearch, MobileSavedSearchCommand } from "../reuse/discovery";
 import { savedSearchInput, type SearchFilters } from "../reuse/search";
@@ -25,7 +27,7 @@ function byName(a: Search, b: Search) {
   return x < y ? -1 : x > y ? 1 : a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
-function* readSearches(tx: ReadTransaction, generation: string, session: string): Task<Search[]> {
+function* readSearches(tx: ReadTransaction, generation: string, session: string, includePending = true): Task<Search[]> {
   const personal = yield* readPersonalState(tx);
   const frames =
     personal?.savedSearches && personal.session === session && personal.cursor.generation === generation ? yield* readPersonalFrames(tx, "savedSearch") : [];
@@ -33,11 +35,11 @@ function* readSearches(tx: ReadTransaction, generation: string, session: string)
   // Preserve the observed explicit order where it differs from alphabetical order.
   let ordered = 0;
   for (let i = 1; i < list.length; i++) if (byName(list[i - 1]!, list[i]!) > 0) ordered = i + 1;
-  const queued = yield* tx.all<{ command: string; id: string }>(
+  const queued = includePending ? yield* tx.all<{ command: string; id: string }>(
     `SELECT command, id FROM sync_outbox WHERE generation = ? AND state IN ('queued', 'sent', 'applied')
-       AND command ->> 'type' GLOB 'savedSearch.*' ORDER BY sequence`,
+       AND ${visibleCommand} AND command ->> 'type' GLOB 'savedSearch.*' ORDER BY sequence`,
     [generation],
-  );
+  ) : [];
   for (const { command: json, id } of queued) {
     const command = JSON.parse(json) as MobileSavedSearchCommand;
     switch (command.type) {
@@ -97,10 +99,12 @@ export class SavedSearches {
   read = async (): Promise<Search[]> => {
     const available = () => this.active() && this.supported();
     if (!available()) return [];
-    const result = await this.replica.readSnapshot(function* (tx) {
+    const replica = this.replica;
+    const result = await replica.readSnapshot(function* (tx) {
       const catalog = yield* readCatalogState(tx);
       if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return [];
-      return yield* readSearches(tx, catalog.watermark.incarnation, catalog.session);
+      const permitted = yield* devicePolicyCheck(tx, replica, catalog.session, false);
+      return yield* readSearches(tx, catalog.watermark.incarnation, catalog.session, permitted([""]));
     });
     return available() ? result : [];
   };
@@ -145,7 +149,7 @@ export class SavedSearches {
         if (!order) throw new ConnectionError("forbidden");
         const [earlier] = yield* tx.all<{ id: string }>(
           `SELECT id FROM sync_outbox WHERE generation = ? AND session = ? AND state IN ('queued', 'sent')
-             AND command ->> 'type' = 'savedSearch.reorder' ORDER BY sequence DESC LIMIT 1`,
+             AND ${visibleCommand} AND command ->> 'type' = 'savedSearch.reorder' ORDER BY sequence DESC LIMIT 1`,
           [context.generation, context.session],
         );
         draft = {

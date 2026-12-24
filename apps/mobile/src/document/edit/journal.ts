@@ -1,3 +1,4 @@
+import { documentEditsHeld, recordPersonalDocumentOrigin, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
 import { mergeUpdates, parseUpdateMeta } from "yjs";
 import { ConnectionError } from "../../connection/errors";
 import {
@@ -87,6 +88,7 @@ const rowsQuery = `SELECT u.sequence, u.operation_id, u.bytes, u.origin, u.ackno
 
 /** Every unacknowledged local row of a page in sequence order. */
 export function* readPendingRows(tx: ReadTransaction, pageId: string): Task<PendingRow[]> {
+  if (yield* documentEditsHeld(tx, pageId)) return [];
   const records = yield* tx.all<RowRecord>(`${rowsQuery} AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`, [pageId]);
   const server = yield* serverStateRows(tx, pageId);
   return records.map((record) => ({ ...row(record), server: server.has(record.operation_id) }));
@@ -94,6 +96,7 @@ export function* readPendingRows(tx: ReadTransaction, pageId: string): Task<Pend
 
 /** Writes a local editor update together with its journal row. */
 export function* appendDocumentEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
+  if (yield* documentEditsHeld(tx, entry.pageId)) throw new ConnectionError("forbidden");
   yield* appendDocumentUpdate(tx, { pageId: entry.pageId, operationId: entry.operationId, bytes: entry.update, origin: "local" });
   yield* insertEdit(tx, entry);
 }
@@ -103,12 +106,14 @@ export function* appendDocumentEdit(tx: WriteTransaction, entry: JournalEntry & 
  * for `document_dependencies_missing`, server state the replica stored: it is marked as carrying server state.
  */
 export function* prependDocumentEdit(tx: WriteTransaction, entry: JournalEntry & { operationId: string }): Task<void> {
+  if (yield* documentEditsHeld(tx, entry.pageId)) throw new ConnectionError("forbidden");
   yield* prependLocalDocumentUpdate(tx, entry.pageId, { operationId: entry.operationId, bytes: entry.update });
   yield* insertEdit(tx, { ...entry, server: true });
 }
 
 /** Must commit before the first request that carries these rows. */
 export function* markDispatched(tx: WriteTransaction, pageId: string, operationIds: readonly string[]): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   if (!operationIds.length) return;
   yield* tx.run(
     { table: "document_edits", key: pageId },
@@ -119,6 +124,7 @@ export function* markDispatched(tx: WriteTransaction, pageId: string, operationI
 
 /** Marks rows acknowledged and removes their journal rows, and a draft row's typed text, in the same write. */
 export function* acknowledgeDocumentEdits(tx: WriteTransaction, pageId: string, operationIds: readonly string[]): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   for (const id of operationIds) yield* acknowledgeDocumentUpdate(tx, pageId, id);
   yield* tx.run(
     { table: "document_edits", key: pageId },
@@ -133,6 +139,7 @@ export function* acknowledgeDocumentEdits(tx: WriteTransaction, pageId: string, 
  * after the server refused that row in a way that proves it holds no receipt for it (see `DocumentSender`).
  */
 export function* renumberDocumentEdit(tx: WriteTransaction, pageId: string, from: string, to: string): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   yield* renumberLocalDocumentUpdate(tx, pageId, from, to);
   yield* tx.run({ table: "document_edits", key: pageId }, "UPDATE document_edits SET operation_id = ? WHERE page_id = ? AND operation_id = ?", [
     to,
@@ -143,6 +150,7 @@ export function* renumberDocumentEdit(tx: WriteTransaction, pageId: string, from
 
 /** Deletes every unacknowledged local row of a page, its journal rows and its draft rows' typed text. */
 export function* discardDocumentEdits(tx: WriteTransaction, pageId: string): Task<void> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   yield* storageTransaction(tx).runInternal(
     { table: "document_updates", key: pageId },
     "DELETE FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0",
@@ -162,16 +170,17 @@ export const orphanedEdits = `SELECT 1 FROM document_edits e WHERE NOT EXISTS (
 
 /** Deletes journal rows whose update is gone, together with the text typed into them, and orphaned draft text. */
 export function* deleteOrphanedEdits(tx: WriteTransaction): Task<void> {
+  const holds = yield* supportsDocumentHolds(tx);
   yield* tx.run(
     { table: "document_edits" },
-    `DELETE FROM document_edits WHERE NOT EXISTS (
+    `DELETE FROM document_edits WHERE ${holds ? visibleDocumentEdits("document_edits.page_id") : "1"} AND NOT EXISTS (
       SELECT 1 FROM document_updates u WHERE u.page_id = document_edits.page_id AND u.operation_id = document_edits.operation_id
         AND u.origin = 'local' AND u.acknowledged = 0
     )`,
   );
   yield* tx.run(
     { table: "document_draft_edits" },
-    `DELETE FROM document_draft_edits WHERE NOT EXISTS (
+    `DELETE FROM document_draft_edits WHERE ${holds ? visibleDocumentEdits("document_draft_edits.page_id") : "1"} AND NOT EXISTS (
       SELECT 1 FROM document_updates u WHERE u.page_id = document_draft_edits.page_id AND u.operation_id = document_draft_edits.operation_id
         AND u.origin = 'local' AND u.acknowledged = 0
     ) AND NOT EXISTS (
@@ -231,6 +240,7 @@ function buildKeys(clients: readonly (string | null)[]): (string | null)[] {
  * Returns the number of merges.
  */
 export function* mergeUndispatched(tx: WriteTransaction, pageId: string, newId: () => string, limit = UPDATE_LIMIT, keep: ReadonlySet<string> = new Set()): Task<number> {
+  if (yield* documentEditsHeld(tx, pageId)) return 0;
   const server = yield* serverStateRows(tx, pageId);
   const records = (yield* tx.all<RowRecord>(`${rowsQuery} ORDER BY u.sequence`, [pageId])).map((record) => ({
     ...row(record),
@@ -402,23 +412,27 @@ export class DocumentJournal {
 
   private async drain() {
     const available = this.options.available ?? (() => true);
+    const replica = this.replica;
     let again = false;
     while (this.queued.length) {
       const batch = this.queued.splice(0);
       const refused = new Set<Waiter>();
       const written = new Set<Waiter>();
       try {
-        await this.replica.write(function* (tx) {
+        await replica.write(function* (tx) {
           refused.clear();
           written.clear();
           if (!available() || (yield* recoveryLocked(tx))) throw new ConnectionError("cancelled");
           for (const waiter of batch) {
-            if (waiter.admit && !(yield* waiter.admit(tx))) {
+            if ((yield* documentEditsHeld(tx, waiter.pageId)) || (waiter.admit && !(yield* waiter.admit(tx)))) {
               refused.add(waiter);
               continue;
             }
             if (waiter.read && !(yield* waiter.read(tx))) continue;
-            for (const entry of waiter.entries) yield* appendDocumentEdit(tx, entry);
+            for (const entry of waiter.entries) {
+              yield* recordPersonalDocumentOrigin(tx, replica, entry.pageId, entry.session, entry.generation);
+              yield* appendDocumentEdit(tx, entry);
+            }
             if (waiter.entries.length) written.add(waiter);
           }
           guardCommit(tx, () => {

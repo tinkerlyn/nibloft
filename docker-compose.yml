@@ -19,6 +19,10 @@ services:
       # Random string of at least 16 characters, generated once and kept. Required: Docker refuses to start without it.
       APP_SECRET: "${APP_SECRET:?Set APP_SECRET in a .env file next to docker-compose.yml (see .env.example)}"
       MOBILE_PUSH_RELAY_ORIGIN: "${MOBILE_PUSH_RELAY_ORIGIN:-}"
+      AI_PROVIDER_ORIGIN: "${AI_PROVIDER_ORIGIN:-}"
+      AI_PROVIDER_CREDENTIAL: "${AI_PROVIDER_CREDENTIAL:-}"
+      AI_PROVIDER_ASSISTANT: "${AI_PROVIDER_ASSISTANT:-false}"
+      BROWSER_OFFLINE_AUTHORIZATION: "${BROWSER_OFFLINE_AUTHORIZATION:-false}"
       FEEDBACK_ENABLED: "${FEEDBACK_ENABLED:-false}"
       FEEDBACK_QUACKBACK_ORIGIN: "${FEEDBACK_QUACKBACK_ORIGIN:-}"
       FEEDBACK_BRIDGE_SECRET: "${FEEDBACK_BRIDGE_SECRET:-}"

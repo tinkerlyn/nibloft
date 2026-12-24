@@ -312,6 +312,91 @@ The owning area names the device contract, where one exists. For outside routes,
 | `HEAD` | `/mcp` | Outside device scope | Legacy route policy | — | Generated browser HEAD route. |
 | `GET` | `/api/auth/mobile-step-up/request` | Outside device scope | Legacy route policy | — | Browser confirmation for a pending one-request approval. |
 
+## Client policy, machine access and history retention
+
+| Method | Route | Owner | Role | Online only | Reason |
+|---|---|---|---|---|---|
+| `GET`, `HEAD` | `/api/auth/me/policy` | Outside device scope | Legacy route policy | — | A member's own account policy via browser session. |
+| `GET`, `HEAD` | `/api/auth/workspaces/:workspaceId/policy` | Outside device scope | Legacy route policy | — | A member's browser session with a direct or group workspace role. |
+| `GET` | `/api/mobile/v1/account/policy` | Client policy | Member device | Yes | Reads the signed-in member's own account policy. |
+| `GET` | `/api/mobile/v1/workspaces/:workspaceId/policy` | Client policy | Member device | Yes | Requires a current workspace viewer role or higher. |
+| `GET` | `/api/auth/me/teams` | Outside device scope | Legacy route policy | — | Browser member's own team roles and authorized workspace IDs. |
+| `GET` | `/api/mobile/v1/account/teams` | Team discovery | Member device | Yes | Device member's own team roles and authorized workspace IDs. |
+| `GET` | `/api/teams/:teamId/directory` | Outside device scope | Legacy route policy | — | Active team member's browser session. |
+| `GET` | `/api/mobile/v1/teams/:teamId/directory` | Team directory | Member device | Yes | Lists active people and groups within the member's team. |
+| `GET`, `POST` | `/api/teams/:teamId/groups` | Outside device scope | Legacy route policy | — | Team owner or admin browser session. |
+| `PATCH`, `DELETE` | `/api/teams/:teamId/groups/:groupId` | Outside device scope | Legacy route policy | — | Team owner or admin browser session. |
+| `PUT`, `DELETE` | `/api/teams/:teamId/groups/:groupId/members/:accountId` | Outside device scope | Legacy route policy | — | Team owner or admin browser session. |
+| `GET` | `/api/auth/team-invitations` | Outside device scope | Legacy route policy | — | Browser member's own invitation inbox. |
+| `POST` | `/api/auth/team-invitations/accept` | Outside device scope | Legacy route policy | — | Browser member explicitly accepts an invitation from their inbox. |
+| `GET` | `/api/mobile/v1/account/team-invitations` | Team invitations | Member device | Yes | Reads the signed-in member's own invitation inbox. |
+| `POST` | `/api/mobile/v1/account/team-invitations/accept` | Team invitations | Member device | Yes | Accepts a current invitation with explicit consent and a matching offer ETag. |
+| `POST` | `/api/auth/draft-recovery/scope` | Outside device scope | Legacy route policy | — | Browser session of a current team member with workspace edit access. |
+| `POST` | `/api/auth/draft-recovery/request` | Outside device scope | Legacy route policy | — | The former member's own browser session and established draft scope. |
+| `POST` | `/api/auth/draft-recovery/check` | Outside device scope | Legacy route policy | — | The former member's own browser session and established draft scope. |
+| `POST` | `/api/auth/draft-recovery/review` | Outside device scope | Legacy route policy | — | Current team owner using a browser session. |
+| `POST` | `/api/auth/draft-recovery/decide` | Outside device scope | Legacy route policy | — | Current team owner using a browser session. |
+| `POST` | `/api/mobile/v1/account/draft-recovery/scope` | Team draft recovery | Member device | Yes | Self-account scope with live team membership and workspace edit access. |
+| `POST` | `/api/mobile/v1/account/draft-recovery/request` | Team draft recovery | Member device | Yes | Self-account scope for an established draft scope and current removal. |
+| `POST` | `/api/mobile/v1/account/draft-recovery/check` | Team draft recovery | Member device | Yes | Self-account scope for a fresh check of the matching decision. |
+| `GET`, `HEAD`, `POST` | `/api/admin/machine-keys` | Outside device scope | Legacy route policy | — | Administrator browser session for listing and issuing keys. |
+| `HEAD` | `/api/admin/machine-keys/` | Outside device scope | Legacy route policy | — | Generated HEAD alias for the administrator's key list. |
+| `GET`, `HEAD` | `/api/admin/machine-keys/audit` | Outside device scope | Legacy route policy | — | Administrator browser session for key activity. |
+| `POST` | `/api/admin/machine-keys/:id/rotate` | Outside device scope | Legacy route policy | — | Administrator browser session for key rotation. |
+| `DELETE` | `/api/admin/machine-keys/:id` | Outside device scope | Legacy route policy | — | Administrator browser session for key revocation. |
+| `GET`, `HEAD` | `/api/machine/v1/instance` | Outside device scope | Legacy route policy | — | Machine key identifies the instance and its own grant. |
+| `DELETE` | `/api/machine/v1/key` | Outside device scope | Legacy route policy | — | Machine key revokes itself. |
+| `GET`, `HEAD` | `/api/machine/v1/instance/policy` | Outside device scope | Legacy route policy | — | Instance-scoped machine policy read. |
+| `GET`, `HEAD` | `/api/machine/v1/instance/policy/effective` | Outside device scope | Legacy route policy | — | Instance-scoped machine effective policy read. |
+| `PATCH` | `/api/machine/v1/instance/policy` | Outside device scope | Legacy route policy | — | Instance-scoped machine policy write. |
+| `GET`, `HEAD` | `/api/machine/v1/instance/usage` | Outside device scope | Legacy route policy | — | Instance-scoped machine usage read. |
+| `GET`, `HEAD` | `/api/machine/v1/instance/audit` | Outside device scope | Legacy route policy | — | Instance-scoped machine audit read. |
+| `POST` | `/api/machine/v1/instance/backups` | Outside device scope | Legacy route policy | — | Exact instance machine key with `backup:run` submits a capture or isolated restore verification. |
+| `GET`, `HEAD` | `/api/machine/v1/instance/backups/:jobId` | Outside device scope | Legacy route policy | — | Exact instance machine key with `backup:read` reads job status. |
+| `GET`, `HEAD` | `/api/machine/v1/accounts` | Outside device scope | Legacy route policy | — | Instance machine key with account read access. |
+| `POST` | `/api/machine/v1/accounts` | Outside device scope | Legacy route policy | — | Instance machine key with account write access. |
+| `POST` | `/api/machine/v1/accounts/staged` | Outside device scope | Legacy route policy | — | Instance machine key with `accounts:write` stages a disabled account. |
+| `POST` | `/api/machine/v1/accounts/:accountId/activate` | Outside device scope | Legacy route policy | — | Instance machine key with `accounts:write` activates a staged account at the required account policy revision. |
+| `GET`, `HEAD`, `POST` | `/api/machine/v1/accounts/invitations` | Outside device scope | Legacy route policy | — | Instance machine key with the corresponding account action. |
+| `DELETE` | `/api/machine/v1/accounts/invitations/:invitationId` | Outside device scope | Legacy route policy | — | Instance machine key with account write access. |
+| `GET`, `HEAD` | `/api/machine/v1/accounts/:accountId` | Outside device scope | Legacy route policy | — | Instance machine key with account read access. |
+| `POST` | `/api/machine/v1/accounts/:accountId/disable` | Outside device scope | Legacy route policy | — | Instance machine key with account write access. |
+| `POST` | `/api/machine/v1/accounts/:accountId/restore` | Outside device scope | Legacy route policy | — | Instance machine key with account write access. |
+| `GET`, `HEAD` | `/api/machine/v1/accounts/:accountId/policy` | Outside device scope | Legacy route policy | — | Machine key with policy read access to the account. |
+| `GET`, `HEAD` | `/api/machine/v1/accounts/:accountId/policy/effective` | Outside device scope | Legacy route policy | — | Machine key with policy read access to the account. |
+| `PATCH` | `/api/machine/v1/accounts/:accountId/policy` | Outside device scope | Legacy route policy | — | Machine key with policy write access to the account. |
+| `GET`, `HEAD` | `/api/machine/v1/accounts/:accountId/usage` | Outside device scope | Legacy route policy | — | Machine key with usage read access to the account. |
+| `GET`, `HEAD` | `/api/machine/v1/accounts/:accountId/audit` | Outside device scope | Legacy route policy | — | Machine key with audit read access to the account. |
+| `POST` | `/api/machine/v1/accounts/:accountId/backups` | Outside device scope | Legacy route policy | — | Machine key for this exact account with `backup:run` submits a capture or isolated restore verification. |
+| `GET`, `HEAD` | `/api/machine/v1/accounts/:accountId/backups/:jobId` | Outside device scope | Legacy route policy | — | Machine key for this exact account with `backup:read` reads job status. |
+| `POST` | `/api/machine/v1/accounts/:accountId/identity-check` | Outside device scope | Legacy route policy | — | Instance or matching account machine key with the explicit `accounts:identity-check` action. Checks the confirmed binding for the current SSO configuration. |
+| `POST` | `/api/machine/v1/teams` | Outside device scope | Legacy route policy | — | Instance machine key with team write access. |
+| `GET`, `HEAD`, `POST` | `/api/machine/v1/teams/:teamId/member-approvals` | Outside device scope | Legacy route policy | — | Reads need a machine key with `members:read` for the team. Approving a waiting request needs the exact team's own key with `policy:write`. |
+| `POST` | `/api/machine/v1/teams/:teamId/member-approvals/evidence` | Outside device scope | Legacy route policy | — | The exact team's own key with `policy:write` asks what became of an approval it gave, by its own reference. |
+| `GET`, `HEAD`, `DELETE` | `/api/machine/v1/teams/:teamId/member-approvals/:approvalId` | Outside device scope | Legacy route policy | — | Reads need a machine key with `members:read` for the team. Revoking an unused approval needs the exact team's own key with `policy:write`. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/member-capacity` | Outside device scope | Legacy route policy | — | Machine key with member read access (`members:read`) to the team. Which waiting requests belong to one account needs the exact team's own key that also has `members:match`. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/members` | Outside device scope | Legacy route policy | — | Machine key with member read access to the team. |
+| `PUT`, `DELETE` | `/api/machine/v1/teams/:teamId/members/:accountId` | Outside device scope | Legacy route policy | — | Machine key with member write access to the team. |
+| `POST` | `/api/machine/v1/teams/:teamId/members/:accountId/activate` | Outside device scope | Legacy route policy | — | Machine key with member write access (`members:write`) to the team. |
+| `GET`, `POST` | `/api/machine/v1/teams/:teamId/groups` | Outside device scope | Legacy route policy | — | Exact team machine key with the corresponding group action. |
+| `PATCH`, `DELETE` | `/api/machine/v1/teams/:teamId/groups/:groupId` | Outside device scope | Legacy route policy | — | Exact team machine key with group write access. |
+| `PUT`, `DELETE` | `/api/machine/v1/teams/:teamId/groups/:groupId/members/:accountId` | Outside device scope | Legacy route policy | — | Exact team machine key with group write access. |
+| `GET`, `HEAD`, `POST` | `/api/machine/v1/teams/:teamId/invitations` | Outside device scope | Legacy route policy | — | Machine key with the corresponding member action on the team. |
+| `DELETE` | `/api/machine/v1/teams/:teamId/invitations/:invitationId` | Outside device scope | Legacy route policy | — | Machine key with member write access to the team. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/policy` | Outside device scope | Legacy route policy | — | Machine key with policy read access to the team. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/policy/effective` | Outside device scope | Legacy route policy | — | Machine key with policy read access to the team. |
+| `PATCH` | `/api/machine/v1/teams/:teamId/policy` | Outside device scope | Legacy route policy | — | Machine key with policy write access to the team. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/usage` | Outside device scope | Legacy route policy | — | Machine key with usage read access to the team. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/storage-allocations` | Outside device scope | Legacy route policy | — | Machine key with policy read access to the team. |
+| `PATCH` | `/api/machine/v1/teams/:teamId/storage-allocations` | Outside device scope | Legacy route policy | — | Machine key with policy write access to the team. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/storage-usage` | Outside device scope | Legacy route policy | — | Machine key with usage read access to the team. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/audit` | Outside device scope | Legacy route policy | — | Machine key with audit read access to the team. |
+| `POST` | `/api/machine/v1/teams/:teamId/backups` | Outside device scope | Legacy route policy | — | Machine key for this exact team with `backup:run` submits a capture or isolated restore verification. |
+| `GET`, `HEAD` | `/api/machine/v1/teams/:teamId/backups/:jobId` | Outside device scope | Legacy route policy | — | Machine key for this exact team with `backup:read` reads job status. |
+| `POST` | `/api/workspaces/:id/history-retention/review` | Outside device scope | Legacy route policy | — | Workspace owner's browser session starts a retention review. |
+| `POST` | `/api/workspaces/:id/history-retention/preview` | Outside device scope | Legacy route policy | — | Workspace owner's browser session previews eligible history. |
+| `POST` | `/api/workspaces/:id/history-retention/apply` | Outside device scope | Legacy route policy | — | Workspace owner's browser session confirms a specific preview. |
+
 Generated browser assets are outside device scope. They are public browser resources and have no device online-only policy. The inventory test loads a browser build fixture and checks the generated GET and HEAD routes.
 
 ## Template gallery web contract

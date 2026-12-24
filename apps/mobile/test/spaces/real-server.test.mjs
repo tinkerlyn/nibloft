@@ -4,12 +4,15 @@ import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { storageAllocations, teamMembers, teams, workspaceOwnership } from "../../../server/src/db/schema.ts";
+import { patchPolicy } from "../../../server/src/policy.ts";
 import { catalogGuest, catalogMember, catalogSpace, ok } from "../../../server/test/fixtures/mobile-catalog.ts";
 import { ADMIN, Client } from "../../../server/test/helpers.ts";
 import { ConnectionClient, mobileApiPrefix } from "../../src/connection/client";
 import { ConnectionError } from "../../src/connection/errors";
 import { RECOVERED_TEXT, recoveryUpdate } from "../../src/document/edit/access";
 import { readPendingTour } from "../../src/setup/browser";
+import { storageChanged } from "../../src/policy/member-storage";
 import { canWriteSpace, spaceAdminClient } from "../../src/spaces/admin";
 import { writeSpace } from "../../src/spaces/operation";
 import { createSpaceOrder, prepareSpaceMove } from "../../src/spaces/order";
@@ -64,7 +67,7 @@ async function startFixture() {
   async function device(role, label = role) {
     let catalog = { profiles: [], accounts: [] };
     const secrets = new Map();
-    const wire = { count: 0, dropReply: false, writes: [], adminWrite: undefined };
+    const wire = { count: 0, dropReply: false, writes: [], policies: [], adminWrite: undefined };
     const client = new ConnectionClient({
       vault: {
         loadCatalog: async () => structuredClone(catalog),
@@ -91,6 +94,8 @@ async function startFixture() {
         }
         if (isCommand) wire.count++;
         const response = await local.transport(request);
+        const { pathname } = new URL(request.url);
+        if (pathname.endsWith("/policy")) wire.policies.push([pathname.slice(mobileApiPrefix.length), response.status]);
         if (sent) await wire.adminWrite?.("after", sent);
         if (isCommand && wire.dropReply) {
           wire.dropReply = false;
@@ -147,7 +152,7 @@ async function startFixture() {
 
   const db = instance.app.db.$client;
   const storedOrder = (userId) => JSON.parse(db.prepare("SELECT space_order FROM users WHERE id = ?").pluck().get(userId));
-  return { device, browsers, db, storedOrder, team, other, groupId, targetId };
+  return { app: instance.app, device, browsers, db, storedOrder, team, other, groupId, targetId };
 }
 
 let fixture;
@@ -421,7 +426,8 @@ it("replays the persisted create after relaunch and applies the icon exactly onc
 });
 
 it("adds by exact email, replays a lost membership reply once, confirms a concurrent role, then removes people and groups", async () => {
-  const { device, browsers, db, groupId, targetId } = fixture;
+  // Keep the membership replay within a fresh owner's catalog snapshot budget.
+  const { device, browsers, db, groupId, targetId } = await startFixture();
   const ipad = await device("owner", "manage-members");
   const services = adminServices(ipad);
   const space = await catalogSpace(browsers.owner, "Native membership");
@@ -505,7 +511,7 @@ it("leaves as a direct member and drops a switched account's in-flight result", 
   expect((await next.engine.refreshSpaceCatalog()).spaces.map(({ id }) => id)).toContain(space);
 });
 
-it("purges confirmed deletes immediately with the same page grant-loss handling and syncs other devices", async () => {
+it("purges a confirmed space deletion and locks pending work on the device that sees only the removal", async () => {
   const { device, browsers } = fixture;
   const ipad = await device("deleteOwner", "delete-space");
   const otherDevice = await device("deleteOwner", "delete-space-other");
@@ -542,12 +548,15 @@ it("purges confirmed deletes immediately with the same page grant-loss handling 
   await otherDevice.engine.refreshSpaceCatalog();
   for (const { engine, replica } of [ipad, otherDevice]) {
     expect((await engine.readSpaceCatalog()).spaces.map(({ id }) => id)).not.toContain(space);
-    for (const table of ["document_updates", "replica_search_entries", "download_pages"]) {
+    for (const table of ["replica_search_entries", "download_pages"]) {
       expect(await replica.read(`SELECT 1 FROM ${table} WHERE page_id = ?`, [page]), table).toEqual([]);
     }
-    // The unsent row is kept as the text it typed.
-    expect(await replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: RECOVERED_TEXT }]);
   }
+  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toEqual([]);
+  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: RECOVERED_TEXT }]);
+  expect(await otherDevice.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: "pending-doc" }]);
+  expect(await otherDevice.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: page }]);
+  expect(await otherDevice.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([]);
 });
 
 it("shares the lookup rate limit and returns Retry-After without automatically sending a second lookup", async () => {
@@ -679,8 +688,9 @@ it.each([false, true])("hides pages after leave before another sync and reconcil
 
   await ipad.engine.refreshSpaceCatalog();
   expect(await ipad.replica.read("SELECT key FROM sync_frames WHERE key = ?", ["page:" + page])).toHaveLength(keepGroup ? 1 : 0);
-  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toHaveLength(keepGroup ? 1 : 0);
-  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toHaveLength(keepGroup ? 0 : 1);
+  expect(await ipad.replica.read("SELECT operation_id FROM document_updates WHERE page_id = ?", [page])).toEqual([{ operation_id: "unsent" }]);
+  expect(await ipad.replica.read("SELECT operation_id FROM sync_detached_updates WHERE page_id = ?", [page])).toEqual([]);
+  expect(await ipad.replica.read("SELECT page_id FROM document_edit_holds")).toEqual(keepGroup ? [] : [{ page_id: page }]);
 });
 
 function delayNextRefresh(engine) {
@@ -780,9 +790,11 @@ describe("Space settings cancellation", () => {
       expect(ipad.wire.writes).toEqual([]);
       expect(await ipad.engine.spaceAdmin.attempts()).toEqual([]);
       ui.decide(1);
-      await ui.wait(() => expect(ipad.wire.writes).toHaveLength(1));
-      expect(ui.control("common.cancel")).toBeUndefined();
-      expect(ui.control("sheet")).toMatchObject({ dirty: false, leading: "close" });
+      await ui.wait(() => {
+        expect(ipad.wire.writes).toHaveLength(1);
+        expect(ui.control("common.cancel")).toBeUndefined();
+        expect(ui.control("sheet")).toMatchObject({ dirty: false, leading: "close" });
+      });
       stale(0);
       expect(ui.control("workspace.name").value).toBe("Accepted rename");
       reply.resolve();
@@ -856,5 +868,81 @@ describe("Space settings cancellation", () => {
       key: ipad.wire.writes[0].key,
       change: { kind: "member", grant: { id: targetId, role: "viewer", expectedRole: null } },
     });
+  });
+});
+
+describe("Space settings storage", () => {
+  let storage;
+  let mountSettings;
+  beforeAll(async () => {
+    storage = await startFixture();
+    ({ mountSettings } = await import("./settings-ui.mjs"));
+    const { app, browsers, team } = storage;
+    const [ownerId, editorId] = [await browsers.owner.id(), await browsers.editor.id()];
+    app.db.insert(teams).values({ id: "research", name: "Research" }).run();
+    app.db
+      .insert(teamMembers)
+      .values([
+        { teamId: "research", userId: ownerId, role: "owner" },
+        { teamId: "research", userId: editorId, role: "member" },
+      ])
+      .run();
+    app.db.insert(workspaceOwnership).values({ workspaceId: team, teamId: "research" }).run();
+    app.db.insert(storageAllocations).values({ teamId: "research", accountId: editorId, bytes: 2048 }).run();
+    patchPolicy(app.db, { kind: "team", id: "research" }, 0, { limits: { storageBytes: 1024 * 1024 } });
+  }, 120_000);
+
+  const figures = (used, allocation, uploading, available) => [
+    "policy.storage.used, " + used,
+    "policy.storage.allocation, " + allocation,
+    "policy.storage.uploading, " + uploading,
+    "policy.storage.available, " + available,
+  ];
+
+  it("shows nothing for a space no team owns", async () => {
+    const { device, other } = storage;
+    const ipad = await device("editor", "storage-other");
+    expect(await ipad.engine.sync()).toEqual({ phase: "idle" });
+    const ui = mountSettings(ipad, other, { storage: true });
+    const reads = () => ipad.wire.policies.filter(([path, status]) => path === `/workspaces/${other}/policy` && status === 200).length;
+    try {
+      // Only a section on display reads again after a change, so this shows that it asked and got an answer.
+      await ui.wait(async () => {
+        const before = reads();
+        storageChanged(ipad.identity);
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        expect(reads()).toBeGreaterThan(before);
+      });
+      expect([ui.figures(), ui.texts()]).toEqual([[], []]);
+    } finally {
+      await ui.unmount();
+    }
+  });
+
+  it("shows the server's figures for the person's own part, reads them again after a change, and removes them once they leave the team", async () => {
+    const { app, browsers, device, team } = storage;
+    const ipad = await device("editor", "storage-team");
+    const read = `/workspaces/${team}/policy`;
+    const ui = mountSettings(ipad, team, { storage: true });
+    try {
+      await ui.wait(() => expect(ui.figures()).toEqual(figures("0 bytes", "2 kB", "0 bytes", "2 kB")));
+      expect(ui.texts()).toContain("policy.storage.advice");
+
+      app.db.update(storageAllocations).set({ bytes: 4096 }).run();
+      storageChanged(ipad.identity);
+      await ui.wait(() => expect(ui.figures()).toEqual(figures("0 bytes", "4 kB", "0 bytes", "4 kB")));
+
+      const scope = { kind: "team", id: "research" };
+      const key = ok(await browsers.admin.post("/api/admin/machine-keys", { name: "Team", scope, actions: ["members:write"] }));
+      const removed = await new Client(app).request("DELETE", `/api/machine/v1/teams/research/members/${ipad.identity.userId}`, undefined, {
+        authorization: "Bearer " + key.secret,
+      });
+      expect(removed.statusCode, removed.body).toBe(204);
+      storageChanged(ipad.identity);
+      await ui.wait(() => expect(ipad.wire.policies).toContainEqual([read, 404]));
+      await ui.wait(() => expect([ui.figures(), ui.texts()]).toEqual([[], []]));
+    } finally {
+      await ui.unmount();
+    }
   });
 });

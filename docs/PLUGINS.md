@@ -179,6 +179,33 @@ Missing and non-presettable columns are skipped. The default `strict: true` thro
 can't take. Use `strict: false` to skip those cells and keep the others. A name or address in a person column only
 finds someone the person already works with (as in their people directory), so a preset can't tell who has an account.
 
+### Team plugin policy
+
+The instance administrator installs and enables plugins. Each team can additionally restrict those plugins
+on its own resources through the [machine policy API](API.md#policy). Teams inherit instance availability
+by default. The allowlist belongs to the resource owner. Personal work and work in other teams keep their
+own policy. A plugin needs the user's ordinary resource permissions as well as policy approval.
+
+The server checks permission and policy in `pages.role`, column preset reads, attachment uploads, Timer
+database operations, and SDK calls to the internal API. Database and workspace listings omit refused
+resources. Database relation reads omit refused targets, and a write that would also change a refused
+target is rejected. Server formula functions and new plugin column definitions also check the owner's policy.
+Uploads recheck policy before publishing the attachment record. Existing column and block data stay stored.
+
+When a team denies a plugin, that plugin's `request` calls are limited to the supported internal routes:
+the account profile and user directory reads, workspace and database lists, page creation and basic page
+reads and edits, and database creation, row reads and edits, queries, properties and views. Other internal
+routes return `403 plugins_off` while a team policy denies the calling plugin because their resource access
+has not been reviewed for this use. A resource-specific refusal can return the ordinary `404 not_found`
+response when the route conceals unavailable resources. The global catalog and assets still serve enabled
+plugins for personal work, other teams and public rendering.
+
+These controls apply to Nibloft's server interfaces. Installed server plugins run as trusted code in the
+server process. A team list does not isolate a plugin's process or files, stop its personal settings and
+background jobs, revoke code or data already delivered to a browser, or filter ordinary browser requests made
+with the user's credentials. A plugin can receive arbitrary text from a caller, and the server cannot infer
+which resource supplied it. Core automations and other core events retain their own execution policy.
+
 ### Trust
 
 What Nibloft does and doesn't do for you:
@@ -264,8 +291,8 @@ is a small example: [`apps/server/plugins/rating`](../apps/server/plugins/rating
 
 ### Other places to pick files from
 
-A plugin can offer files from somewhere else (a cloud drive…). They are offered as a `/` command and as
-"From …" under "Add a file" in "File" columns:
+A plugin can offer files from a cloud drive or another source. `pick` supplies the page editor's `/` command.
+Implement `pickForCell` too to appear under **Add a file** in a Files column.
 
 ```js
 nibloft.registerFileSource({
@@ -275,8 +302,31 @@ nibloft.registerFileSource({
   // Let the user choose, attach copies to the page (with attachments.create on the server), and resolve with
   // what that returned: [{ id, filename, mimeType, size, url }]. Resolve with nothing when they cancel.
   pick: ({ pageId, multiple }) => nibloft.ui.showDialog((close) => h(MyPicker, { pageId, multiple, close })),
+  // Resolve with File[] containing the selected bytes, or with nothing on cancellation.
+  pickForCell: (cell) => nibloft.ui.showDialog((close) => h(MyPrivatePicker, { cell, close }), cell.signal),
 });
 ```
+
+`pickForCell` receives `{ databaseId, rowId, propertyId, multiple, signal }`. Pass `signal` to `nibloft.fetch`
+when you fetch source bytes. `showDialog` accepts the same signal to close the picker when the operation is
+cancelled. Return browser `File` objects with their names and MIME types. Keep cloud credentials on the server.
+A server route serving the bytes should authenticate the connected account, check live edit access to the
+destination row and Files column, and serve the response without caching. See the bundled Nextcloud plugin
+for an example.
+
+Nibloft holds the returned bytes in the account's upload recovery journal and uses the private preparation
+and commit requests for that exact cell. A retry of a held upload uses the same upload IDs and source bytes.
+Use the page attachment API only for `pick`. A page attachment is visible to page readers as soon as it
+is created. Plugins with only `pick` still work in pages and must add `pickForCell` to appear in Files cells.
+See [Uploading to a Files cell](API.md#uploading-to-a-files-cell).
+
+The bundled Nextcloud picker requires an online connection and accepts up to 20 files and 50 MiB per Files-cell
+selection. The server's upload and storage limits also apply. If the source download fails before the picker
+returns the files, retry from the picker. After a successful download, upload recovery can retry from the copy
+already held by Nibloft. Upgrade both the web app and server and reload any open web clients, including the
+installed web app and desktop app. Files previously created as ordinary page attachments keep their existing
+page permissions, including copies that were never added to a cell. Native iPad and phone apps need their own
+picker integration to use browser plugin sources.
 
 ### Entries in the menu of a selection
 
@@ -425,8 +475,8 @@ function DraftPreferences() {
 `nibloft.ui` gives a few pieces of Nibloft's interface, so that a plugin looks like the rest of the app (light and
 dark themes included):
 
-- `ui.showDialog((close) => element)`: draws `element` above the page, outside its content, until `close(value)` is
-  called; returns a promise of that value.
+- `ui.showDialog((close) => element, signal?)` draws `element` above the page and resolves with the value passed
+  to `close(value)`. If the optional signal aborts, the dialog closes and resolves with `undefined`.
 - `ui.Modal`: a dialog box, `{ title, onClose, wide, children }`.
 - `ui.Button`: a button, `{ variant: "primary" | "ghost" | "danger", ...button props }`.
 

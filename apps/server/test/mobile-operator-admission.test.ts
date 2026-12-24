@@ -1,4 +1,4 @@
-import { backupScheduleInput, coverSearchSettingsInput, mailSettingsInput, ssoSettingsInput, updatePluginInput } from "@nibloft/shared";
+import { backupScheduleInput, coverSearchSettingsInput, mailSettingsInput, ssoSettingsInput, tIn, updatePluginInput } from "@nibloft/shared";
 import { createHash, createHmac } from "node:crypto";
 import { mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
@@ -615,14 +615,14 @@ const webdav = {
 it("names all mail input fields and describes SMTP and Resend credential changes", async () => {
   const token = await signInDevice(anon, admin);
   status(await admin.put("/api/admin/mail", smtp), 200);
-  const kept = { ...smtp, smtp: { ...smtp.smtp, host: "other-relay.example.test", user: "other-tenant", password: undefined } };
+  const kept = { ...smtp, smtp: { ...smtp.smtp, password: undefined } };
   const keepEffect = await effectOf(token, { route: mailRoute, body: kept });
   coversFields(keepEffect, mailSettingsInput.shape.smtp.unwrap().shape, {
-    host: "Relay host other-relay.example.test",
+    host: "Relay host relay.example.test",
     port: "Port 587",
     security: "Connection security starttls",
-    user: "SMTP user other-tenant",
-    password: "SMTP password kept (sent to other-relay.example.test)",
+    user: "SMTP user relay",
+    password: "SMTP password kept (sent to relay.example.test)",
   });
   const replaceEffect = await effectOf(token, { route: mailRoute, body: smtp });
   expect(replaceEffect).toContain("SMTP password replaced");
@@ -639,13 +639,38 @@ it("names all mail input fields and describes SMTP and Resend credential changes
   coversFields(keepEffect + replaceResend, mailSettingsInput.shape, {
     provider: "through SMTP",
     from: smtp.from,
-    smtp: "Relay host other-relay.example.test",
+    smtp: "Relay host relay.example.test",
     resendKey: "Resend API key replaced",
   });
   expect(replaceResend).not.toContain(resendSecret);
   const keepResend = await effectOf(token, { route: mailRoute, body: { ...resend, resendKey: undefined } });
   expect(keepResend).toContain("Resend API key kept (sent to api.resend.com)");
   expect(await effectOf(token, { route: mailRoute, body: smtp })).toContain("Resend API key removed");
+});
+
+it("refuses to propose or save an SMTP change that would carry the saved password over, and applies one with a new password", async () => {
+  const token = await signInDevice(anon, admin);
+  status(await admin.put("/api/admin/mail", smtp), 200);
+  const row = () => app.db.$client.prepare("SELECT config, secret, updated_at FROM mail_settings").get();
+  const before = row();
+  for (const change of [{ host: "other-relay.example.test" }, { port: 2525 }, { security: "none" }, { user: "other-tenant" }]) {
+    const body = { ...smtp, smtp: { ...smtp.smtp, ...change, password: undefined } };
+    expect(status(await start(token, { route: mailRoute, body }), 400).json()).toMatchObject({
+      error: "invalid_input",
+      message: tIn("fr", "mail.passwordAgain"),
+    });
+    required(await call(token, { route: mailRoute, body }));
+  }
+  expect(row()).toEqual(before);
+
+  const moved = { route: mailRoute, body: { ...smtp, smtp: { ...smtp.smtp, host: "other-relay.example.test", password: "fresh-fixture-password" } } };
+  expect((await approve(token, moved)).effect).toContain(
+    "Relay host other-relay.example.test. Port 587. Connection security starttls. SMTP user relay. SMTP password replaced.",
+  );
+  expect(status(await call(token, moved), 200).json().settings).toMatchObject({ smtp: { host: "other-relay.example.test" }, hasSecret: true });
+  // Without sign-in, the relay may change: the password is removed, not sent.
+  const open = await effectOf(token, { route: mailRoute, body: { ...smtp, smtp: { host: "open-relay.example.test" } } });
+  expect(open).toContain("SMTP password removed.");
 });
 
 it("names all SSO input fields, the effective device lifetime and a provider or application change", async () => {
@@ -715,17 +740,42 @@ it("names all backup input fields and where a kept WebDAV password is sent", asy
   });
   expect(summary).not.toContain(webdav.password);
   status(await admin.put("/api/admin/backups/schedule", body), 200);
-  const url = "https://other-dav.example.test/backups/";
-  const keep = await effectOf(token, { route, body: { ...body, destination: { ...webdav, url, username: "other-tenant", password: undefined } } });
-  expect(keep).toContain("WebDAV username other-tenant");
+  // The same folder, written another way.
+  const url = "https://dav.example.test:443/backups";
+  const keep = await effectOf(token, { route, body: { ...body, destination: { ...webdav, url, password: undefined } } });
   expect(keep).toContain(`WebDAV password kept (sent to ${url})`);
-  expect(keep).toContain("saved password is used even though the destination URL changes");
   const run = await effectOf(token, { route: backupRun });
   expect(run).toContain("WebDAV username backup-operator");
   expect(run).toContain(`WebDAV password kept (sent to ${webdav.url})`);
   const folderEffect = await effectOf(token, { route, body: scheduleBody() });
   coversFields(folderEffect, folder.shape, { type: "Server folder", path: scheduleBody().destination.path });
   expect(folderEffect).toContain("WebDAV password removed");
+});
+
+it("refuses to propose or save a WebDAV change that would carry the saved password over, and applies one with a new password", async () => {
+  const token = await signInDevice(anon, admin);
+  const route = "PUT /api/admin/backups/schedule";
+  const row = () => app.db.$client.prepare("SELECT * FROM backup_schedules").get();
+  const refused = async (destination: object, message: "backup.passwordAgain" | "backup.passwordRequired") => {
+    const before = row();
+    const body = { ...scheduleBody(), destination };
+    expect(status(await start(token, { route, body }), 400).json()).toMatchObject({ error: "password_required", message: tIn("fr", message) });
+    required(await call(token, { route, body }));
+    // The web's save says the same.
+    expect(status(await admin.put("/api/admin/backups/schedule", body), 400).json()).toMatchObject({ error: "password_required", message: tIn("fr", message) });
+    expect(row()).toEqual(before);
+  };
+  await refused({ ...webdav, password: undefined }, "backup.passwordRequired");
+  status(await admin.put("/api/admin/backups/schedule", { ...scheduleBody(), destination: webdav }), 200);
+  const url = "https://other-dav.example.test/backups/";
+  for (const change of [{ url }, { url: "http://dav.example.test/backups/" }, { url: `${webdav.url}other/` }, { username: "other-tenant" }]) {
+    await refused({ ...webdav, ...change, password: undefined }, "backup.passwordAgain");
+    await refused({ ...webdav, ...change, password: "" }, "backup.passwordAgain");
+  }
+
+  const moved = { route, body: { ...scheduleBody(), destination: { ...webdav, url, password: "fresh-fixture-password" } } };
+  expect((await approve(token, moved)).effect).toContain(`${url}. WebDAV username backup-operator. WebDAV password replaced.`);
+  expect(status(await call(token, moved), 200).json().schedule.destination).toEqual({ type: "webdav", url, username: "backup-operator", hasPassword: true });
 });
 
 it("shows plugin setting values and secret operations with a visible truncation count", async () => {

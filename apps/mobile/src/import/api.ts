@@ -1,9 +1,10 @@
 import { mobileApiPrefix, type ConnectionClient, type RequestResult } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
-import type { AccountIdentity } from "../connection/types";
+import { accountKey, type AccountIdentity } from "../connection/types";
 import type { FileImportJob, FileImportStatus } from "../reuse/fileImport";
 import { csvBody, type Property } from "./csv";
 import { maxUploadBytes, type CsvResult, type ImportRecord, type Source, type UndoResult, type WriteAttempt } from "./jobs";
+import { fileSelectionError } from "./sources";
 
 type Remote = ReturnType<ConnectionClient["forAccount"]>;
 const filesRoute = "/api/import/files";
@@ -31,6 +32,7 @@ function jobFrom(value: unknown, workspaceId: string): FileImportJob {
     !strings(job.sources) ||
     typeof report.pages !== "number" ||
     typeof report.databases !== "number" ||
+    typeof report.rows !== "number" ||
     !report.notes ||
     !report.details
   )
@@ -99,6 +101,8 @@ export function importApi(
 
   return {
     async submit(row: ImportRecord, signal: AbortSignal, progress: (percent: number) => void, dispatch: () => Promise<void> = async () => {}) {
+      if (row.account !== accountKey(identity)) throw new ConnectionError("identity_mismatch", { delivery: "unsent" });
+      if (!row.destination.databaseId && fileSelectionError(row.files)) throw new ConnectionError("invalid_request", { delivery: "unsent" });
       const { remote, contentWrite } = await forAttempt(row.attempt!, signal);
       const { databaseId, workspaceId, parentId } = row.destination;
       if (databaseId) {

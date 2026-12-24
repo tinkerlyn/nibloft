@@ -9,6 +9,7 @@ import { assertChoosablePeople } from "./person-cells.js";
 import { nextPosition } from "./pages.js";
 import { catalogReorder } from "./mobile/catalog/reorder.js";
 import { requirePageRole } from "./permissions.js";
+import { requirePluginRequestPage } from "./plugin-policy.js";
 import { checkRoleLinks, keepOneParent, shiftDependents } from "./subitems.js";
 
 export function requireDatabase(db: DbLike, userId: string, id: string, min: PageRole, opts: { structure?: boolean; includeTrashed?: boolean } = {}) {
@@ -197,6 +198,7 @@ export function finishRow(tx: DbLike, input: NewRow, properties: DatabasePropert
 export function requireRow(db: DbLike, userId: string, databaseId: string, rowId: string, min: PageRole) {
   const access = requirePageRole(db, userId, rowId, min);
   if (access.page.kind !== "row" || access.page.parentId !== databaseId) throw notFound();
+  requirePluginRequestPage(db, databaseId);
   return access;
 }
 

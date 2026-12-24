@@ -21,7 +21,7 @@ Discovery advertises `surfaces.read` and `surfaces.commands` in contract 2. Note
 | `HEAD /api/public/:token/pages/:pageId/surface/scopes/:scopeId/items` | No | Valid public link and live matching scope | Same route | Public HEAD. |
 | `POST /api/pages` | No | Space owner or editor for roots, parent editor for children | Same route | General browser create. |
 | `POST /api/databases/:id/rows` | No | Database editor | Same route | General browser row create. |
-| `POST /api/import/surface` | No | Signed-in member | Same route | Archive import returns `400 invalid_input`. |
+| `POST /api/import/surface` | No | Destination editor | Same route | Browser session imports a version 1 surface archive. |
 | `GET /api/mobile/v1/surfaces/:id/body` | Yes | Viewer | `/api/pages/:id/body` | Typed descriptor with mobile links. |
 | `GET /api/mobile/v1/surfaces/:id/manifest` | Yes | Viewer | `/api/pages/:id/surface` | All scopes, edit actions, limits and ETag. |
 | `GET /api/mobile/v1/surfaces/:id/scopes/:scopeId/items` | Yes | Viewer and matching scope | `/api/pages/:id/surface/scopes/:scopeId/items` | Bounded full reads, deltas, continuations and resets. |

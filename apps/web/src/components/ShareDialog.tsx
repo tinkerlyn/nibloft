@@ -1,3 +1,6 @@
+import { mergeDirectoryEntries, useGrantDirectory, useTeamSessionScope } from "../team-workspaces/queries";
+import type { ShareTeam } from "../team-workspaces/client";
+import { teamWorkspaceText } from "../team-workspaces/messages";
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Globe, UserPlus, Users, X } from "lucide-react";
@@ -19,6 +22,7 @@ import { dbKey, rememberedView } from "../database/hooks";
 import { LinkProtection } from "./LinkProtection";
 import { PublishedViews } from "./PublishedViews";
 import { PersonChooser, pickedGroup } from "./PersonChooser";
+import { useWorkspacePolicy } from "../lib/client-policy";
 import { api } from "../lib/api";
 import { useGroups, useUserDirectory } from "../lib/queries";
 import { useSession } from "../lib/session";
@@ -26,6 +30,7 @@ import { pageRoleLabel } from "../lib/labels";
 import { Button, CancelButton, ErrorText, Field, Modal, Select } from "./ui";
 import { t } from "@nibloft/shared";
 import { copyText } from "../lib/browser";
+import { captureContentAccess } from "../lib/content-access";
 
 const ROLES_DESC = [...PAGE_ROLES].reverse();
 /** A guest can't manage a page: no "Full access" for them. */
@@ -36,17 +41,49 @@ interface SharesResponse {
   groupShares: PageGroupShare[];
   pendingGuests: PendingGuest[];
   guestsAllowed: boolean;
+  team?: ShareTeam;
 }
 
 export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () => void }) {
+  const scope = useTeamSessionScope();
+  return <ScopedShareDialog key={JSON.stringify([scope, page.id, page.workspaceId])} page={page} onClose={onClose} scope={scope} />;
+}
+
+function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose: () => void; scope: string }) {
   const { user: me } = useSession();
+  const allowed = captureContentAccess(page.id, page.workspaceId);
   const qc = useQueryClient();
-  const directory = useUserDirectory();
-  const groups = useGroups(me?.role !== "guest");
-  const sharing = useQuery({ queryKey: ["shares", page.id], queryFn: () => api<SharesResponse>(`/pages/${page.id}/shares`) });
-  const shares = { data: sharing.data?.shares };
-  const link = useQuery({ queryKey: ["public-link", page.id], queryFn: async () => (await api<{ link: PublicLinkInfo | null }>(`/pages/${page.id}/public-link`)).link });
-  const [newUser, setNewUser] = useState("");
+  const sharing = useQuery({
+    queryKey: ["shares", page.id, scope],
+    queryFn: ({ signal }) => api<SharesResponse>(`/pages/${page.id}/shares`, { signal }),
+    enabled: !!me,
+    refetchOnMount: "always",
+    retry: false,
+    gcTime: 0,
+  });
+  const shareData = sharing.isSuccess ? sharing.data : undefined;
+  const canShare = page.role === "full" && !!shareData;
+  const grant = useGrantDirectory(page.workspaceId, "shares", page.id, shareData?.team, canShare);
+  const grantScope = JSON.stringify([grant.team, grant.instance, grant.directoryVersion, sharing.dataUpdatedAt]);
+  const directory = useUserDirectory(grant.instance);
+  const groups = useGroups(grant.instance && me?.role !== "guest");
+  const policy = useWorkspacePolicy(page.workspaceId);
+  const linksOff = policy?.features.publicLinks === false;
+  const guestsOff = policy?.features.guests === false || shareData?.guestsAllowed === false;
+  const shares = shareData?.shares;
+  const linkKey = ["public-link", page.id, scope] as const;
+  const link = useQuery({
+    queryKey: linkKey,
+    queryFn: async ({ signal }) => (await api<{ link: PublicLinkInfo | null }>(`/pages/${page.id}/public-link`, { signal })).link,
+    enabled: !!me,
+    refetchOnMount: "always",
+    gcTime: 0,
+  });
+  const linkReady = link.isSuccess && !link.isFetching;
+  const linkData = linkReady ? link.data : null;
+  const [picked, setPicked] = useState<{ scope: string; userId: string }>();
+  const newUser = picked?.scope === grantScope ? picked.userId : "";
+  const setNewUser = (userId: string) => setPicked({ scope: grantScope, userId });
   const [newRole, setNewRole] = useState<PageRole>("viewer");
   const [copied, setCopied] = useState(false);
 
@@ -78,7 +115,7 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
     onSuccess: invalidate,
   });
   const setLink = useMutation({
-    mutationFn: (includeSubpages: boolean) => api(`/pages/${page.id}/public-link`, { method: "PUT", body: { includeSubpages, ...(!link.data && viewOnScreen()) } }),
+    mutationFn: (includeSubpages: boolean) => api(`/pages/${page.id}/public-link`, { method: "PUT", body: { includeSubpages, ...(!linkData && viewOnScreen()) } }),
     onSuccess: () => Promise.all([invalidate(), refreshBadges()]),
   });
   /** A database is first published as the view being looked at. */
@@ -93,13 +130,13 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
     mutationFn: (body: { wholeDatabases?: boolean; views?: Record<string, string[]> }) =>
       api<{ link: PublicLinkInfo }>(`/pages/${page.id}/public-link`, { method: "PUT", body }),
     onSuccess: (res) => {
-      qc.setQueryData(["public-link", page.id], res.link);
+      qc.setQueryData(linkKey, res.link);
       return refreshBadges();
     },
   });
   const protect = async (input: PublicLinkProtectionInput) => {
     const res = await api<{ link: PublicLinkInfo }>(`/pages/${page.id}/public-link`, { method: "PUT", body: input });
-    qc.setQueryData(["public-link", page.id], res.link);
+    qc.setQueryData(linkKey, res.link);
   };
   const removeGuest = useMutation({
     mutationFn: (invitationId: string) => api(`/pages/${page.id}/guests/${invitationId}`, { method: "DELETE" }),
@@ -107,23 +144,25 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
   });
   const removeLink = useMutation({ mutationFn: () => api(`/pages/${page.id}/public-link`, { method: "DELETE" }), onSuccess: () => Promise.all([invalidate(), refreshBadges()]) });
 
-  const sharedIds = new Set(shares.data?.filter((s) => !s.inheritedFrom).map((s) => s.userId));
-  const candidates = directory.data?.filter((u) => u.id !== me?.id && !sharedIds.has(u.id)) ?? [];
-  const sharedGroups = new Set(sharing.data?.groupShares.filter((g) => !g.inheritedFrom).map((g) => g.groupId));
-  const groupCandidates = groups.data?.filter((g) => !sharedGroups.has(g.id)) ?? [];
-  const groupShares = sharing.data?.groupShares ?? [];
+  const sharedIds = new Set(shares?.filter((s) => !s.inheritedFrom).map((s) => s.userId));
+  const candidates = mergeDirectoryEntries(grant.instance ? directory.data ?? [] : [], grant.directory?.members)
+    .filter((u) => u.id !== me?.id && !sharedIds.has(u.id));
+  const sharedGroups = new Set(shareData?.groupShares.filter((g) => !g.inheritedFrom).map((g) => g.groupId));
+  const groupCandidates = mergeDirectoryEntries(grant.instance ? groups.data ?? [] : [], grant.directory?.groups).filter((g) => !sharedGroups.has(g.id));
+  const groupShares = shareData?.groupShares ?? [];
+  const pickerReady = !sharing.isFetching && (grant.instance || !!grant.directory);
 
   return (
     <Modal title={t("share.title")} onClose={onClose} wide>
       <section className="space-y-3">
-        <form
+        {pickerReady ? <form
           className="flex gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (newUser) setShare.mutate({ userId: newUser, role: newRole });
+            if (newUser && !setShare.isPending) setShare.mutate({ userId: newUser, role: newRole });
           }}
         >
-          <PersonChooser candidates={candidates} groups={groupCandidates} value={newUser} onChange={setNewUser} placeholder={t("share.choosePerson")} />
+          <PersonChooser key={grantScope} lookup={grant.instance ? undefined : null} candidates={candidates} groups={groupCandidates} value={newUser} onChange={setNewUser} placeholder={t("share.choosePerson")} />
           <Select value={newRole} onChange={(e) => setNewRole(e.target.value as PageRole)} aria-label={t("share.access")}>
             {ROLES_DESC.map((r) => (
               <option key={r} value={r}>
@@ -131,11 +170,13 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
               </option>
             ))}
           </Select>
-          <Button type="submit" disabled={!newUser}>
+          <Button type="submit" disabled={!newUser || setShare.isPending}>
             {t("share.invite")}
           </Button>
-        </form>
-        <ErrorText error={setShare.error ?? removeShare.error ?? setGroupShare.error ?? removeGroupShare.error} />
+        </form> : <p role="status" className="text-sm text-neutral-500">
+          {sharing.isFetching || grant.loading ? t("common.loading") : teamWorkspaceText("pageLookupUnavailable")}
+        </p>}
+        <ErrorText error={sharing.error ?? setShare.error ?? removeShare.error ?? setGroupShare.error ?? removeGroupShare.error} />
 
         <ul className="divide-y divide-neutral-200 dark:divide-neutral-800">
           {groupShares.map((g) => (
@@ -155,7 +196,7 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
                   </div>
                 </div>
               </div>
-              {g.inheritedFrom ? (
+              {g.inheritedFrom || !canShare ? (
                 <span className="text-neutral-500">{pageRoleLabel(g.role)}</span>
               ) : (
                 <div className="flex items-center gap-1">
@@ -177,7 +218,7 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
               )}
             </li>
           ))}
-          {shares.data?.map((s) => (
+          {shares?.map((s) => (
             <li key={s.userId} className="flex items-center justify-between gap-2 py-2 text-sm">
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 truncate font-medium">
@@ -189,11 +230,11 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
                   {s.inheritedFrom && <> · {t("share.inheritedFrom", { title: s.inheritedFrom.title || t("common.untitled") })}</>}
                 </div>
               </div>
-              {s.inheritedFrom ? (
+              {s.inheritedFrom || !canShare ? (
                 <span className="text-neutral-500">{pageRoleLabel(s.role)}</span>
               ) : (
                 <div className="flex items-center gap-1">
-                  <Select value={s.role} onChange={(e) => setShare.mutate({ userId: s.userId, role: e.target.value as PageRole })} aria-label={t("share.accessOf", { name: s.name })}>
+                  <Select value={s.role} disabled={s.guest && guestsOff} onChange={(e) => setShare.mutate({ userId: s.userId, role: e.target.value as PageRole })} aria-label={t("share.accessOf", { name: s.name })}>
                     {(s.guest ? GUEST_ROLES_DESC : ROLES_DESC).map((r) => (
                       <option key={r} value={r}>
                         {pageRoleLabel(r)}
@@ -207,7 +248,7 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
               )}
             </li>
           ))}
-          {sharing.data?.pendingGuests.map((g) => (
+          {shareData?.pendingGuests.map((g) => (
             <li key={g.id} className="flex items-center justify-between gap-2 py-2 text-sm" data-pending-guest>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 truncate font-medium">
@@ -220,15 +261,20 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
               </div>
               <div className="flex items-center gap-1">
                 <span className="text-neutral-500">{pageRoleLabel(g.role)}</span>
-                <Button variant="ghost" onClick={() => removeGuest.mutate(g.id)} title={t("guest.cancelInvitation")} aria-label={t("guest.cancelInvitation")}>
+                {canShare && <Button variant="ghost" onClick={() => removeGuest.mutate(g.id)} title={t("guest.cancelInvitation")} aria-label={t("guest.cancelInvitation")}>
                   <X size={16} />
-                </Button>
+                </Button>}
               </div>
             </li>
           ))}
-          {shares.data?.length === 0 && !groupShares.length && !sharing.data?.pendingGuests.length && <li className="py-2 text-sm text-neutral-500">{t("share.nobody")}</li>}
+          {shares?.length === 0 && !groupShares.length && !shareData?.pendingGuests.length && <li className="py-2 text-sm text-neutral-500">{t("share.nobody")}</li>}
         </ul>
-        {page.role === "full" && me?.role !== "guest" && sharing.data?.guestsAllowed && <InviteGuest pageId={page.id} onInvited={invalidate} />}
+        {canShare && me?.role !== "guest" && (
+          <>
+            {guestsOff && <ErrorText error={t("policy.guestsOff")} />}
+            <InviteGuest pageId={page.id} blocked={guestsOff} allowed={allowed} onInvited={invalidate} />
+          </>
+        )}
       </section>
 
       <section className="mt-5 border-t border-neutral-200 pt-4 dark:border-neutral-800">
@@ -237,21 +283,23 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
             <Globe size={16} /> {t("share.publicLink")}
           </div>
           <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" aria-label={t("share.enableLink")} checked={!!link.data} onChange={(e) => (e.target.checked ? setLink.mutate(true) : removeLink.mutate())} />
-            {link.data ? t("plugins.enabled") : t("plugins.disabled")}
+            <input type="checkbox" aria-label={t("share.enableLink")} checked={!!linkData} disabled={!linkReady || setLink.isPending || removeLink.isPending || (!linkData && linksOff)} onChange={(e) => (e.target.checked ? setLink.mutate(true) : removeLink.mutate())} />
+            {linkData ? t("plugins.enabled") : t("plugins.disabled")}
           </label>
         </div>
-        {link.data && (
+        <ErrorText error={linksOff ? t("policy.publicLinksOff") : setLink.error} />
+        <ErrorText error={removeLink.error} />
+        {linkData && !linksOff && (
           <div className="mt-3 space-y-2">
             <div
-              className={`flex items-center gap-2 rounded-md bg-neutral-100 p-2 text-sm dark:bg-neutral-800 ${link.data.expired ? "opacity-50" : ""}`}
+              className={`flex items-center gap-2 rounded-md bg-neutral-100 p-2 text-sm dark:bg-neutral-800 ${linkData.expired ? "opacity-50" : ""}`}
               data-public-link-url
             >
-              <code className={`flex-1 break-all ${link.data.expired ? "line-through" : ""}`}>{link.data.url}</code>
+              <code className={`flex-1 break-all ${linkData.expired ? "line-through" : ""}`}>{linkData.url}</code>
               <Button
                 variant="ghost"
                 onClick={async () => {
-                  setCopied(await copyText(link.data!.url));
+                  setCopied(await copyText(linkData.url, allowed));
                 }}
                 title={t("common.copy")}
               >
@@ -259,12 +307,12 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
               </Button>
             </div>
             <label className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-400">
-              <input type="checkbox" checked={link.data.includeSubpages} onChange={(e) => setLink.mutate(e.target.checked)} />
+              <input type="checkbox" checked={linkData.includeSubpages} onChange={(e) => setLink.mutate(e.target.checked)} />
               {t("share.includeSubpages")}
             </label>
-            {link.data.databases.length > 0 && <PublishedViews link={link.data} pending={publish.isPending} onChange={(change) => publish.mutate(change)} />}
-            <ErrorText error={publish.error ?? setLink.error} />
-            <LinkProtection value={link.data} onChange={protect} />
+            {linkData.databases.length > 0 && <PublishedViews link={linkData} pending={publish.isPending} onChange={(change) => publish.mutate(change)} />}
+            <ErrorText error={publish.error} />
+            <LinkProtection value={linkData} onChange={protect} />
             <p className="text-xs text-neutral-500">{t("share.publicHelp")}</p>
           </div>
         )}
@@ -294,7 +342,7 @@ function GuestBadge() {
 }
 
 /** "Invite a guest": someone from outside, by e-mail, who will only see this page (and its subpages). */
-function InviteGuest({ pageId, onInvited }: { pageId: string; onInvited: () => Promise<unknown> }) {
+function InviteGuest({ pageId, blocked, allowed, onInvited }: { pageId: string; blocked: boolean; allowed: () => boolean; onInvited: () => Promise<unknown> }) {
   const [open, setOpen] = useState(false);
   const [email, setEmail] = useState("");
   const [role, setRole] = useState<GuestPageRole>("viewer");
@@ -311,6 +359,7 @@ function InviteGuest({ pageId, onInvited }: { pageId: string; onInvited: () => P
   });
 
   if (!open) {
+    if (blocked) return null;
     return (
       <Button variant="ghost" onClick={() => setOpen(true)} data-invite-guest>
         <UserPlus size={16} /> {t("guest.invite")}
@@ -327,7 +376,7 @@ function InviteGuest({ pageId, onInvited }: { pageId: string; onInvited: () => P
         className="flex flex-wrap items-end gap-2"
         onSubmit={(e) => {
           e.preventDefault();
-          invite.mutate();
+          if (!blocked && allowed()) invite.mutate();
         }}
       >
         <div className="min-w-48 flex-1">
@@ -340,7 +389,7 @@ function InviteGuest({ pageId, onInvited }: { pageId: string; onInvited: () => P
             </option>
           ))}
         </Select>
-        <Button type="submit" disabled={invite.isPending || !email}>
+        <Button type="submit" disabled={blocked || invite.isPending || !email}>
           {t("guest.send")}
         </Button>
       </form>
@@ -353,7 +402,7 @@ function InviteGuest({ pageId, onInvited }: { pageId: string; onInvited: () => P
           {result.url && (
             <div className="flex items-center gap-2 rounded-md bg-neutral-100 p-2 dark:bg-neutral-800">
               <code className="flex-1 break-all text-xs">{result.url}</code>
-              <Button variant="ghost" onClick={async () => setCopied(await copyText(result.url!))} title={t("common.copy")}>
+              <Button variant="ghost" onClick={async () => setCopied(await copyText(result.url!, allowed))} title={t("common.copy")}>
                 <Copy size={16} /> {copied ? t("common.copied") : ""}
               </Button>
             </div>

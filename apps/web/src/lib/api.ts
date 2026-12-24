@@ -10,18 +10,72 @@ import {
   type PageDetail,
   type PageSummary,
   type RelatedRow,
+  type StorageLimitReason,
 } from "@nibloft/shared";
 
-import { changingSession } from "./session-change";
+import { changingSession, sessionChanging, sessionStamp } from "./session-change";
+import { accountAuthorization, authorizationGeneration, authorizationNetwork, checkAuthorization, hasAuthorizationSession, invalidatePageAuthorization, invalidateWorkspaceAuthorization } from "./offline-authorization";
+import { offlineAccessMessage } from "./offline-access-message";
+import { admitLiveResource, attachmentAccessId, attachmentInfoPath, offlineResponse } from "./resource-authorization";
+import {
+  policyMessage,
+  policyRequest,
+  recheckStorage,
+  refreshClientPolicy,
+  retryDeadline,
+  storageChanged,
+  suspendWorkspacePluginPolicies,
+} from "./client-policy";
+import { storageLimitReason } from "./storage-limit";
 
 export class ApiError extends Error {
   constructor(
     public status: number,
     public code: string,
     message: string,
+    public retryAt?: number,
+    /** Which limit a `storage_limit` refusal reached, when the server says. */
+    public reason?: StorageLimitReason,
   ) {
     super(message);
   }
+}
+
+type ErrorBody = { error?: string; message?: string; reason?: unknown; retryAfterSeconds?: number };
+const cooldowns = new Map<string, ApiError>();
+let cooldownSession: string | undefined;
+let cooldownGeneration = 0;
+
+export function clearApiCooldowns() {
+  cooldownGeneration++;
+  cooldowns.clear();
+}
+
+/** Shared error handling for JSON requests, streaming plugins and multipart uploads. */
+export function beginApiOperation(path: string, method: string) {
+  const stamp = sessionStamp();
+  if (stamp !== cooldownSession) {
+    cooldownSession = stamp;
+    clearApiCooldowns();
+  }
+  const generation = cooldownGeneration;
+  for (const [key, error] of cooldowns) if ((error.retryAt ?? 0) <= Date.now()) cooldowns.delete(key);
+  const key = `${method} ${path}`;
+  const blocked = cooldowns.get(key);
+  if (blocked) throw blocked;
+  const observe = policyRequest();
+  // Public lookups deliberately disclose only their ordinary unavailable response.
+  const privateOperation = !/^\/(?:public|forms)\//.test(path) && !/^\/auth\/(?!me\/)/.test(path);
+  return (status: number, data: ErrorBody | null, retryAfter: string | null, fallbackCode = "error") => {
+    const code = data?.error ?? fallbackCode;
+    const reason = privateOperation && code === "storage_limit" ? storageLimitReason(data?.reason) : undefined;
+    const localized = privateOperation ? policyMessage(code, reason) : undefined;
+    const retryAt = status === 429 ? retryDeadline(retryAfter, data?.retryAfterSeconds) : undefined;
+    const error = new ApiError(status, code, localized ?? data?.message ?? t("common.errorStatus", { status }), retryAt, reason);
+    if (retryAt && retryAt > Date.now() && generation === cooldownGeneration && sessionStamp() === stamp) cooldowns.set(key, error);
+    if (privateOperation) observe(code, status);
+    return error;
+  };
 }
 
 /** The server couldn't be reached (no network, or the server is down behind its proxy). */
@@ -31,8 +85,11 @@ export const isOfflineError = (e: unknown): e is ApiError => e instanceof ApiErr
 let reachable = true;
 const listeners = new Set<() => void>();
 function setReachable(value: boolean) {
+  authorizationNetwork(value && navigator.onLine);
   if (value === reachable) return;
   reachable = value;
+  if (value) void refreshClientPolicy();
+  else suspendWorkspacePluginPolicies();
   listeners.forEach((l) => l());
 }
 const subscribe = (l: () => void) => {
@@ -49,14 +106,32 @@ export const isOnline = () => navigator.onLine && reachable;
 /** False while the device is offline or the server can't be reached. */
 export const useOnline = () => useSyncExternalStore(subscribe, isOnline);
 
+/**
+ * Wait for this before sending again what storage refused, when the person asks for it. It throws, with nothing sent, if
+ * the policy of the space (or their own, without one) can't be read now or their access ended. `ofPage` only where the
+ * page itself is checked next (recheckStorage).
+ */
+export async function checkStorageRetry(workspaceId?: string, ofPage = false) {
+  const answer = await recheckStorage(workspaceId, ofPage);
+  if (answer === "unreachable") throw new ApiError(0, "offline", t("offline.unavailable"));
+  if (answer === "denied") throw new ApiError(403, "forbidden", t("error.forbidden"));
+}
+
 /** Status codes of a reverse proxy whose server is down: same as being offline. */
 const GATEWAY_ERRORS = new Set([502, 503, 504]);
+
+/** Requests that add, free or reassign stored files without an upload. A page moved within its team changes nothing. */
+const changesStorage = (path: string, method?: string) =>
+  method === "POST"
+    ? /^\/(?:pages\/[^/?]+\/(?:move|duplicate|cover\/(?:import|photo))|databases\/[^/?]+\/rows\/[^/?]+\/duplicate)$/.test(path)
+    : method === "DELETE" && /^\/(?:pages\/[^/?]+\/permanent|workspaces\/[^/?]+\/content)$/.test(path);
 
 interface RequestOptions {
   method?: string;
   body?: unknown;
   idempotencyKey?: string;
   syncIncarnation?: string;
+  ifMatch?: string;
   signal?: AbortSignal;
 }
 
@@ -71,6 +146,10 @@ export async function apiWithSource<T>(path: string, signal?: AbortSignal): Prom
   return { data: data as T, fromOffline };
 }
 
+export function apiWithTag<T>(path: string, init: RequestOptions = {}) {
+  return request<T>(path, init);
+}
+
 /**
  * A GET answered "not modified" (data: null) when the server's version is still `etag`, so that refreshing a large
  * answer that didn't change costs neither the download nor the parsing.
@@ -80,22 +159,39 @@ export function apiIfChanged<T>(path: string, etag: string | null | undefined) {
 }
 
 async function request<T>(path: string, init: RequestOptions & { etag?: string | null }) {
+  checkAuthorization();
+  const stamp = sessionStamp();
+  const generation = authorizationGeneration();
+  const privateData =
+    /^\/auth\/me\/teams(?:\?|$)/.test(path) ||
+    (path !== "/setup" && path !== "/health" && !/^\/(?:public|forms|auth|invitations)(?:[/?#]|$)/.test(path));
+  const stillCurrent = () => {
+    checkAuthorization();
+    return stamp === sessionStamp() && generation === authorizationGeneration() && !sessionChanging() && !init.signal?.aborted;
+  };
+  const locked = () => new ApiError(403, "offline_access_locked", offlineAccessMessage());
+  if (privateData && sessionChanging()) throw locked();
+  if (privateData && init.method && init.method !== "GET" && hasAuthorizationSession() &&
+      ["locked", "unknown"].includes(accountAuthorization())) throw locked();
+  const onError = beginApiOperation(path, init.method ?? "GET");
   const changesSession =
     (init.method === "POST" &&
       (["/auth/login", "/auth/login/2fa", "/auth/login/passkey", "/auth/logout", "/auth/logout-everywhere", "/setup"].includes(path) || /^\/invitations\/[^/]+\/accept$/.test(path))) ||
     (path === "/auth/me" && (init.method === "DELETE" || (init.method === "PATCH" && !!(init.body as { newPassword?: string } | undefined)?.newPassword)));
   let res: Response;
   const headers: Record<string, string> = {};
+  if (!init.method || init.method === "GET") headers["x-nibloft-app-read"] = "1";
   if (init.body !== undefined) headers["content-type"] = "application/json";
   if (init.syncIncarnation) headers["X-Nibloft-Sync-Incarnation"] = init.syncIncarnation;
   if (init.idempotencyKey) headers["Idempotency-Key"] = init.idempotencyKey;
+  if (init.ifMatch) headers["If-Match"] = init.ifMatch;
   if (init.etag) headers["if-none-match"] = init.etag;
   try {
     const send = () =>
       fetch(`/api${path}`, {
         method: init.method ?? "GET",
         credentials: "same-origin",
-        cache: path === "/auth/me" ? "no-store" : undefined,
+        cache: "no-store",
         headers,
         signal: init.signal,
         body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
@@ -115,12 +211,41 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
   }
   // The service worker marks the answers it takes from its offline copy.
   const fromOffline = res.headers.has("x-nibloft-offline");
+  if (privateData && !stillCurrent()) throw locked();
   setReachable(!fromOffline);
-  if (res.status === 304 && init.etag) return { data: null, etag: init.etag, fromOffline };
+  if (privateData && !stillCurrent()) throw locked();
+  if (privateData && res.ok && fromOffline) {
+    const permitted = offlineResponse(path, data);
+    if (!permitted || !stillCurrent()) throw locked();
+    return { data: permitted.data as T, fromOffline, etag: res.headers.get("etag") };
+  }
+  if (privateData && res.ok && (!init.method || init.method === "GET") && hasAuthorizationSession()) {
+    if (accountAuthorization() === "locked") throw locked();
+    const allowed = await admitLiveResource(path, data, stillCurrent, async (id) => {
+      const host = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(id)}?offline-access=1`, init.signal);
+      return host.fromOffline ? undefined : host.data.page;
+    });
+    if (!allowed || !stillCurrent()) throw locked();
+  }
+  if (res.status === 304 && init.etag) {
+    if (privateData && hasAuthorizationSession() && ["locked", "unknown"].includes(accountAuthorization())) throw locked();
+    return { data: null, etag: init.etag, fromOffline };
+  }
   if (!res.ok) {
-    throw new ApiError(res.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: res.status }));
+    if (!fromOffline && [403, 404].includes(res.status) && !policyMessage(data?.error ?? "")) {
+      const read = !init.method || init.method === "GET";
+      const refusedPageEdit = res.status === 404 && init.method === "PATCH" && /^\/pages\/[^/?#]+$/.test(path);
+      const id = (read || refusedPageEdit) && /^\/(?:pages|databases|synced-blocks)\/([^/?#]+)(?:\?|$)/.exec(path)?.[1];
+      if (id) invalidatePageAuthorization(id);
+      const attachment = read && attachmentInfoPath.exec(path)?.[1];
+      if (attachment) invalidatePageAuthorization(attachmentAccessId(attachment));
+      const workspace = /^\/workspaces\/([^/?#]+)(?:\/pages)?(?:\?|$)/.exec(path)?.[1];
+      if (workspace && (!init.method || init.method === "GET")) invalidateWorkspaceAuthorization(workspace);
+    }
+    throw onError(res.status, data, res.headers.get("retry-after"));
   }
   if (path === "/admin/settings" && init.method === "PUT") window.dispatchEvent(new Event(instanceSettingsSaved));
+  if (changesStorage(path, init.method)) void storageChanged();
   return { data: data as T, etag: res.headers.get("etag"), fromOffline };
 }
 
@@ -163,7 +288,7 @@ export function creationError(error: ApiError, maxBytes?: number) {
         return error.message || t("common.errorStatus", { status: error.status });
     }
   })();
-  return new ApiError(error.status, error.code, message);
+  return new ApiError(error.status, error.code, message, error.retryAt, error.reason);
 }
 
 async function createJson<T>(path: string, body: { pageType?: JsonPageType } & Record<string, unknown>, idempotencyKey?: string): Promise<T> {
@@ -215,6 +340,7 @@ export function createFilePage({ file, idempotencyKey, onProgress, signal, props
   form.append("file", file, file.name);
 
   return new Promise((resolve, reject) => {
+    const onError = beginApiOperation("/file-pages", "POST");
     const xhr = new XMLHttpRequest();
     const abort = () => xhr.abort();
     const offline = () => {
@@ -228,18 +354,25 @@ export function createFilePage({ file, idempotencyKey, onProgress, signal, props
       if (e.lengthComputable) onProgress?.(Math.round((e.loaded / e.total) * 100));
     };
     xhr.onload = () => {
-      const data = xhr.response as { page?: PageDetail; body?: FileBody; error?: string; message?: string; maxBytes?: number } | null;
+      const data = xhr.response as { page?: PageDetail; body?: FileBody; error?: string; message?: string; reason?: unknown; maxBytes?: number } | null;
       const status = xhr.status;
       if (GATEWAY_ERRORS.has(status) && !data?.error) return offline();
       setReachable(true);
-      if (status >= 200 && status < 300 && data?.page && data.body) return resolve({ page: data.page, body: data.body });
+      if (status >= 200 && status < 300 && data?.page && data.body) {
+        void storageChanged();
+        return resolve({ page: data.page, body: data.body });
+      }
       const fallbackCode = { 400: "validation", 403: "forbidden", 404: "not_found", 413: "file_too_large", 415: "unsupported_file_type", 422: "invalid_pdf" }[
         status
       ];
-      reject(creationError(new ApiError(status, data?.error ?? fallbackCode ?? "error", data?.message ?? ""), data?.maxBytes));
+      reject(creationError(onError(status, data, xhr.getResponseHeader("retry-after"), fallbackCode), data?.maxBytes));
     };
     xhr.onerror = offline;
-    xhr.onabort = () => reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    xhr.onabort = () => {
+      // The server may have finished it all the same.
+      void storageChanged();
+      reject(signal?.reason ?? new DOMException("Aborted", "AbortError"));
+    };
     xhr.onloadend = () => signal?.removeEventListener("abort", abort);
     signal?.addEventListener("abort", abort, { once: true });
     xhr.send(form);

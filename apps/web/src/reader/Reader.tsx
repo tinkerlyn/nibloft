@@ -1,10 +1,11 @@
 import { readerPalette } from "@nibloft/shared";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { useLocation, useSearchParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { type PDFPageProxy } from "pdfjs-dist";
 import type { TextContent } from "pdfjs-dist/types/src/display/api";
 import { t, type AnnotationColor, type FileAnnotation, type FileInfo, type ReaderSettings, type ReaderZoom, type ReadingState } from "@nibloft/shared";
+import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { useReaderSettings } from "../lib/reader";
@@ -13,7 +14,13 @@ import { useRegisterActions } from "../lib/actions";
 import { isMac } from "../components/QuickCapture";
 import { usePdfDocument, usePdfPageMetrics, type LoadedPdf } from "./usePdfDocument";
 import { useOnline } from "../lib/api";
-import { annotationStore, useAnnotations, useUnsaved } from "./annotations";
+import { annotationStore, useAnnotations, useAnnotationStatus, type AnnotationStore } from "./annotations";
+import { authorizationGeneration, subscribeAuthorization } from "../lib/offline-authorization";
+import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
+import { surfaceLiveEvent, type SurfaceLiveEvent } from "../lib/live";
+import { mayUseDraft } from "../lib/draft-access";
+import { attachmentAccessId } from "../lib/resource-authorization";
+import { offlineAccessMessage } from "../lib/offline-access-message";
 import { ReaderContext, type ReaderContextValue, type Tool } from "./context";
 import { PdfPage } from "./PdfPage";
 import { clampScale, computeLayout, fitScale, leftOf, locate, PAGE_MARGIN, visibleRange, yOf, zoomStep, type PageSize } from "./layout";
@@ -44,6 +51,34 @@ const zoomOf = (z: ReaderZoom | null | undefined): Zoom | null =>
  * The PDF reader: pages drawn as they come near the screen, with the annotations of everyone who can read the file.
  */
 export default function Reader({ info, embedded = false }: { info: FileInfo; embedded?: boolean }) {
+  const { user } = useSession();
+  const generation = useSyncExternalStore(subscribeAuthorization, authorizationGeneration);
+  const stamp = useSyncExternalStore(subscribeToSessionChange, sessionStamp);
+  const scope = JSON.stringify([
+    user?.id,
+    stamp,
+    generation,
+    info.page.id,
+    info.workspace.id,
+    info.file.id,
+    info.file.url,
+    info.file.sha256,
+    info.permissions.canAnnotate,
+    info.permissions.canEditAll,
+  ]);
+  if (!user || !mayUseDraft(attachmentAccessId(info.file.id), false)) return <ReaderAccessLocked />;
+  return <PdfReader key={scope} info={info} embedded={embedded} />;
+}
+
+function ReaderAccessLocked() {
+  return (
+    <p role="status" className="m-auto p-6 text-center text-sm text-neutral-500">
+      {offlineAccessMessage()}
+    </p>
+  );
+}
+
+function PdfReader({ info, embedded }: { info: FileInfo; embedded: boolean }) {
   const url = info.file.url;
   const { loaded, error, progress } = usePdfDocument(url);
   const online = useOnline();
@@ -54,7 +89,11 @@ export default function Reader({ info, embedded = false }: { info: FileInfo; emb
         <div className="flex flex-1 items-center justify-center p-6 text-center text-sm text-neutral-500" data-reader-error>
           <div>
             <p>{online ? error : t("offline.unavailable")}</p>
-            <a href={`${url}?download`} className="mt-3 inline-block text-blue-600 hover:underline dark:text-blue-400">
+            <a
+              href={`${url}?download`}
+              {...contentLinkEvents(captureContentAccess(attachmentAccessId(info.file.id), info.workspace.id))}
+              className="mt-3 inline-block text-blue-600 hover:underline dark:text-blue-400"
+            >
               {t("reader.download")}
             </a>
           </div>
@@ -62,20 +101,69 @@ export default function Reader({ info, embedded = false }: { info: FileInfo; emb
       </div>
     );
   if (!loaded) return <ReaderSkeleton info={info} progress={progress} embedded={embedded} />;
-  return <ReaderView key={url} info={info} loaded={loaded} embedded={embedded} />;
+  return <ReaderSession info={info} loaded={loaded} embedded={embedded} />;
 }
 
-function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean }) {
+function ReaderSession({ info, loaded, embedded }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean }) {
+  const { user } = useSession();
+  const id = user?.id ?? "";
+  const name = user?.name ?? "";
+  const qc = useQueryClient();
+  const [store, setStore] = useState<AnnotationStore | null>(null);
+  const [epoch, setEpoch] = useState(0);
+  const fileId = info.file.id;
+  const pageId = info.page.id;
+  const workspaceId = info.workspace.id;
+  const sha = info.file.sha256;
+  const filePage = info.page.pageType === "file";
+  useEffect(() => {
+    const next = annotationStore(qc, fileId, { id, name }, { attachmentId: fileId, pageId, workspaceId, sha, filePage });
+    setStore(next);
+    void next.connect();
+    const refresh = () => {
+      next.pause();
+      setEpoch((value) => value + 1);
+    };
+    const live = (event: Event) => {
+      const detail = (event as CustomEvent<SurfaceLiveEvent>).detail;
+      if (detail.type === "access" || detail.type === "connected" || (detail.type === "page" && detail.pageId === pageId)) refresh();
+    };
+    const focus = () => {
+      const state = next.status();
+      if (state.locked || (!next.editable() && !state.waiting)) refresh();
+    };
+    window.addEventListener("online", refresh);
+    window.addEventListener("focus", focus);
+    window.addEventListener(surfaceLiveEvent, live);
+    return () => {
+      window.removeEventListener("online", refresh);
+      window.removeEventListener("focus", focus);
+      window.removeEventListener(surfaceLiveEvent, live);
+      next.dispose();
+    };
+  }, [epoch, qc, fileId, id, name, pageId, workspaceId, sha, filePage]);
+  return store ? <ReaderContent key={store.key.at(-1)} info={info} loaded={loaded} embedded={embedded} store={store} /> : null;
+}
+
+function ReaderContent({ info, loaded, embedded, store }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean; store: AnnotationStore }) {
+  const status = useAnnotationStatus(store);
+  if (status.locked || !store.readable()) return <ReaderAccessLocked />;
+  return <ReaderView info={info} loaded={loaded} embedded={embedded} store={store} />;
+}
+
+function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean; store: AnnotationStore }) {
   const { doc } = loaded;
   const attachmentId = info.file.id;
   const { user } = useSession();
   const me = useMemo(() => ({ id: user?.id ?? "", name: user?.name ?? "" }), [user?.id, user?.name]);
   const settingsQuery = useReaderSettings();
   const settings = settingsQuery.data ?? DEFAULT_SETTINGS;
-  const qc = useQueryClient();
-  const store = useMemo(() => annotationStore(qc, attachmentId, me), [qc, attachmentId, me]);
-  const annotationSet = useAnnotations(attachmentId).data;
-  const unsavedItems = useUnsaved(attachmentId);
+  const query = useAnnotations(store);
+  const status = useAnnotationStatus(store);
+  const readable = store.readable();
+  const annotationSet = readable ? query.data : undefined;
+  const unsavedItems = useMemo(() => (readable ? status.items : []), [readable, status.items]);
+  const canAnnotate = info.permissions.canAnnotate && store.editable();
   const unsaved = useMemo(() => new Set(unsavedItems.map((u) => u.id)), [unsavedItems]);
   const narrowPane = usePaneNarrow();
 
@@ -270,7 +358,7 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
 
   // Tools, panels.
   const [chosenTool, setTool] = useState<Tool>("select");
-  const tool = info.permissions.canAnnotate ? chosenTool : "select";
+  const tool = canAnnotate ? chosenTool : "select";
   const [panel, setPanel] = useState<PanelTab | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const find = useFind(doc.numPages, textContent, findOpen, () => pageRef.current);
@@ -289,6 +377,7 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
 
   const interactions = useInteractions({
     info,
+    canAnnotate,
     content,
     scroller,
     store,
@@ -424,14 +513,19 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
   const mod = isMac() ? "⌘" : "Ctrl+";
   useRegisterActions(() => {
     const run = {
-      "reader:find": () => { setFindOpen(true); find.focus(); },
+      "reader:find": () => {
+        setFindOpen(true);
+        find.focus();
+      },
       "reader:fitWidth": () => zoomTo("fit-width"),
       "reader:fitPage": () => zoomTo("fit-page"),
       "reader:zoomIn": () => zoomTo(zoomStep(scaleRef.current, 1)),
       "reader:zoomOut": () => zoomTo(zoomStep(scaleRef.current, -1)),
       "reader:next": () => goTo(currentPage + 1),
       "reader:previous": () => goTo(currentPage - 1),
-      "reader:highlight": () => { interactions.highlightSelection(); },
+      "reader:highlight": () => {
+        interactions.highlightSelection();
+      },
       "reader:panel": () => setPanel((p) => (p ? null : "annotations")),
     };
     return readerPalette(t, mod).map((action) => ({ ...action, run: run[action.id as keyof typeof run] }));
@@ -447,9 +541,23 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
   const narrow = narrowPane || view.width + (panel ? 300 : 0) < 640;
   const overlayPanel = !!panel && view.width < 560;
 
+  const guardContent = (event: React.SyntheticEvent) => {
+    if (store.readable()) return;
+    event.preventDefault();
+    event.stopPropagation();
+  };
   return (
     <ReaderContext.Provider value={ctx}>
-      <div className="nt-reader flex h-full flex-col" data-reader onKeyDown={onKeyDown} data-dim={dim || undefined}>
+      <div
+        className="nt-reader flex h-full flex-col"
+        data-reader
+        onKeyDown={onKeyDown}
+        onCopyCapture={guardContent}
+        onCutCapture={guardContent}
+        onDragStartCapture={guardContent}
+        onContextMenuCapture={guardContent}
+        data-dim={dim || undefined}
+      >
         <TopBar
           info={info}
           embedded={embedded}
@@ -467,7 +575,14 @@ function ReaderView({ info, loaded, embedded }: { info: FileInfo; loaded: Loaded
           onPanel={() => setPanel((p) => (p ? null : "annotations"))}
           onFind={() => (setFindOpen(true), find.focus())}
         />
-        <UnsavedBar items={unsavedItems} store={store} />
+        <UnsavedBar
+          items={unsavedItems}
+          store={store}
+          temporary={status.temporary}
+          heldOffline={status.heldOffline}
+          waiting={status.waiting && info.permissions.canAnnotate}
+          checking={status.checking}
+        />
         {findOpen && <FindBar find={find} onClose={() => (setFindOpen(false), scroller.current?.focus({ preventScroll: true }))} />}
         <div className="relative flex min-h-0 flex-1">
           <div

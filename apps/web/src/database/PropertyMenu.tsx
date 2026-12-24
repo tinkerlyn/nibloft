@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useContext, useRef, useState } from "react";
 import { ArrowRightLeft, EyeOff, Plus, Trash2, X } from "lucide-react";
 import {
   buttonConfigSchema,
@@ -19,6 +19,7 @@ import {
   calcFunctionsFor,
   formulaReferences,
   parseFormula,
+  type FormulaFunctionRegistry,
   type DatabaseProperty,
   type OptionColor,
   type PropertyConfig,
@@ -29,6 +30,8 @@ import { useDatabase } from "./hooks";
 import { pageTitle } from "../lib/tree";
 import { ButtonEditor } from "../buttons/ButtonEditor";
 import { newOption, statusGroupLabel } from "./OptionPicker";
+import { capturePluginAccess, formulaPluginId, pluginAvailableInWorkspace, useAppPluginsVersion } from "../plugins/registry";
+import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 
 /** Settings of a column: name, type, type options, hide, delete. */
 export function PropertyMenu({
@@ -107,7 +110,7 @@ export function PropertyMenu({
           }}
         />
       )}
-      {prop.type === "formula" && <FormulaEditor prop={prop} properties={properties} onChange={onChangeConfig} field={field} />}
+      {prop.type === "formula" && <FormulaEditor prop={prop} databaseId={databaseId} properties={properties} onChange={onChangeConfig} field={field} />}
       {isCurrency && (
         <label className="block">
           <span className="mb-0.5 block text-xs text-neutral-500">{t("property.currency")}</span>
@@ -367,11 +370,11 @@ function RollupSettings({
 const FORMATS = ["number", "currency", "percent"] as const;
 
 /** Problem in a formula as typed, checked in the browser before saving. */
-function formulaProblem(expression: string, properties: DatabaseProperty[]): string | null {
+function formulaProblem(expression: string, properties: DatabaseProperty[], functions: FormulaFunctionRegistry): string | null {
   if (!expression.trim()) return null;
   try {
     const names = new Set(properties.map((p) => p.name));
-    const unknown = formulaReferences(parseFormula(expression)).find((n) => !names.has(n));
+    const unknown = formulaReferences(parseFormula(expression, functions)).find((n) => !names.has(n));
     return unknown ? t("formula.error.unknownColumn", { name: unknown }) : null;
   } catch (e) {
     if (e instanceof FormulaError) return e.position !== undefined ? t("formula.error.atChar", { message: e.message, position: e.position + 1 }) : e.message;
@@ -381,11 +384,13 @@ function formulaProblem(expression: string, properties: DatabaseProperty[]): str
 
 function FormulaEditor({
   prop,
+  databaseId,
   properties,
   onChange,
   field,
 }: {
   prop: DatabaseProperty;
+  databaseId: string;
   properties: DatabaseProperty[];
   onChange: (config: PropertyConfig) => void;
   field: string;
@@ -393,7 +398,20 @@ function FormulaEditor({
   const [expression, setExpression] = useState(prop.config.expression ?? "");
   const [help, setHelp] = useState(false);
   const area = useRef<HTMLTextAreaElement>(null);
-  const problem = useMemo(() => formulaProblem(expression, properties), [expression, properties]);
+  const workspaceId = useContext(DatabasePluginWorkspace);
+  useAppPluginsVersion();
+  const functions: FormulaFunctionRegistry = (name) => {
+    const pluginId = formulaPluginId(name);
+    if (!pluginId) return undefined;
+    if (!pluginAvailableInWorkspace(pluginId, workspaceId, databaseId)) throw new FormulaError(t("policy.pluginsOff"));
+    const canonical = Object.keys(FUNCTIONS).find((key) => key.toLowerCase() === name.toLowerCase());
+    const spec = canonical ? FUNCTIONS[canonical] : undefined;
+    return canonical && spec ? { name: canonical, spec } : undefined;
+  };
+  const problem = formulaProblem(expression, properties, functions);
+  const save = () => {
+    if (!formulaProblem(expression, properties, functions)) onChange({ ...prop.config, expression });
+  };
   const dirty = expression !== (prop.config.expression ?? "");
   const columns = properties.filter((p) => p.id !== prop.id);
 
@@ -418,7 +436,7 @@ function FormulaEditor({
           value={expression}
           onChange={(e) => setExpression(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !problem) onChange({ ...prop.config, expression });
+            if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) save();
           }}
           rows={3}
           spellCheck={false}
@@ -434,7 +452,7 @@ function FormulaEditor({
         <button
           type="button"
           disabled={!dirty || !!problem}
-          onClick={() => onChange({ ...prop.config, expression })}
+          onClick={save}
           className="rounded bg-neutral-900 px-3 py-1 text-xs text-white enabled:hover:bg-neutral-700 disabled:opacity-40 dark:bg-white dark:text-neutral-900"
         >
           {t("formula.save")}
@@ -458,13 +476,24 @@ function FormulaEditor({
       {help && (
         <ul className="max-h-48 space-y-1 overflow-y-auto rounded border border-neutral-200 p-2 text-xs dark:border-neutral-700">
           <li className="text-neutral-500">{t("formula.operators")}</li>
-          {Object.entries(FUNCTIONS).map(([name, f]) => (
-            <li key={name}>
-              <button type="button" onClick={() => insert(`${name}(`)} className="text-left font-mono hover:underline">
-                {f.help}
-              </button>
-            </li>
-          ))}
+          {Object.entries(FUNCTIONS).map(([name, f]) => {
+            const pluginId = formulaPluginId(name);
+            const allowed = pluginId ? capturePluginAccess(pluginId, workspaceId, databaseId) : () => true;
+            if (!allowed()) return null;
+            return (
+              <li key={name}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (allowed()) insert(`${name}(`);
+                  }}
+                  className="text-left font-mono hover:underline"
+                >
+                  {f.help}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       <label className="block">

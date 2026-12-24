@@ -1,4 +1,9 @@
 import type { FastifyInstance, FastifyPluginAsync } from "fastify";
+import { deviceClientPolicyRoutes } from "../client-policy.js";
+import { deviceDraftRecoveryRoutes } from "../routes/team-draft-recovery.js";
+import { deviceTeamDirectoryRoutes } from "../routes/team-groups.js";
+import { deviceTeamDiscoveryRoutes } from "../routes/team-discovery.js";
+import { deviceTeamInvitationRoutes } from "../routes/team-invitations.js";
 import { mobileDiscoveryRoutes, type MobileAdvertisement } from "./discovery.js";
 
 export interface MobileArea {
@@ -27,6 +32,11 @@ export const mobileRoutes: FastifyPluginAsync = async (app) => {
     (await import("./parity/actions/index.js")).mobileArea,
   ];
   for (const { routes } of areas) await app.register(routes);
+  await app.register(deviceClientPolicyRoutes);
+  await app.register(deviceDraftRecoveryRoutes);
+  await app.register(deviceTeamInvitationRoutes);
+  await app.register(deviceTeamDiscoveryRoutes);
+  await app.register(deviceTeamDirectoryRoutes);
 
   await app.register(mobileDiscoveryRoutes, {
     describe: () => {

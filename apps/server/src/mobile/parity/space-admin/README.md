@@ -5,6 +5,7 @@ Enable the routes under their `operations.spaceAdmin` discovery flags. Signed-in
 | Method | Route | Credential | Discovery flag |
 | --- | --- | --- | --- |
 | POST | `/api/workspaces` | Device | `spaces` |
+| POST | `/api/teams/:teamId/workspaces` | Device | Successful team discovery probe |
 | PATCH | `/api/workspaces/:id` | Device | `spaces` |
 | DELETE | `/api/workspaces/:id` | Device | `spaces` |
 | GET | `/api/workspaces/:id/members` | Device | `membership` |
@@ -32,6 +33,9 @@ Send `{ userId, role }` or `{ groupId, role }` to set the corresponding grant. G
 Send the current catalog incarnation as `X-Nibloft-Generation` and a lowercase UUIDv7 as `Idempotency-Key`. Retry with the same account, generation, key, method, route and payload. The server returns the original success or service refusal. Changes and audits commit together with the receipt. Replay works from any active device of the same account, including after a space is deleted or the account leaves it. A changed request under the same key returns `409 idempotency_key_reused`.
 
 When a creation replay finds that the account has lost all access to the space, it returns `200` with `{ workspace: { id }, accessLost: true }`. Treat the creation as committed, clear the pending retry and refresh the space list. A replay while the account still has a direct or group role returns the original response.
+
+[Team workspace creation](../../../../../../docs/API.md#team-workspaces) uses the same write headers and receipts.
+It returns `404 not_found` on a successful creation replay if the workspace is no longer available to the caller.
 
 The S15 encrypted reply and keyed fingerprint format protects receipts at rest. The S06 window retains receipts for 30 days and accepts a client clock up to five minutes ahead. The limits are 1,024 outstanding receipts per originating device and 4,096 per account. At the limit, a new key returns `429` with `Retry-After` and an existing receipt can still be replayed. Device revocation prevents further use of that device's credentials. Its receipts stay available to the account until expiration or account deletion.
 

@@ -8,6 +8,7 @@ import { profileApi, type Profile } from "../account/profile/api";
 import { accountKey, type AccountConnection, type AccountIdentity, type ServerProfile } from "../connection/types";
 import { useTemplateGallery } from "../gallery/useTemplateGallery";
 import type { PageTree } from "../sync";
+import { useTeamDiscovery } from "../teams/discovery";
 import { buildSidebar, emptyTree } from "./model";
 import { sidebarShortcuts } from "./shortcuts";
 import { useReplicaSidebar } from "./useReplicaSidebar";
@@ -16,6 +17,8 @@ const mocks = vi.hoisted(() => ({
   request: vi.fn(),
   open: vi.fn(),
   authorize: vi.fn(),
+  teams: vi.fn(),
+  account: undefined as AccountConnection | undefined,
   branding: new Map<string, boolean>(),
   toggle: vi.fn((_props: { label: string; value: boolean; onChange: (value: boolean) => void }) => null),
   guest: vi.fn((_props: { guest: boolean }) => null),
@@ -28,6 +31,8 @@ vi.mock("../connection/runtime", () => ({
         path === "/api/account/email" ? Promise.resolve({ data: { enabled: true } }) : mocks.request(path, options),
     }),
     subscribeAuthorization: mocks.authorize,
+    getSnapshot: () => ({ accounts: mocks.account ? [mocks.account] : [] }),
+    pinAccount: async () => ({ request: mocks.teams }),
   },
   onConnectionPathChanged: () => ({ remove() {} }),
 }));
@@ -138,11 +143,12 @@ function mount(initialRole: "guest" | "member" = "guest", server?: ServerProfile
     vi.resetAllMocks();
   });
   let update!: () => void;
-  let authorize!: (identity: AccountIdentity) => void;
+  const authorizations = new Set<(identity: AccountIdentity) => void>();
   mocks.authorize.mockImplementation((listen) => {
-    authorize = listen;
-    return () => {};
+    authorizations.add(listen);
+    return () => authorizations.delete(listen);
   });
+  mocks.teams.mockResolvedValue({ status: 200, notModified: false, data: { teams: [] } });
   const sidebar = { type: "sidebar" as const, homePageId: null, inboxPageId: null, captureTargetPageId: null, hidden: [] };
   const shared: PageTree = { ...emptyTree, sidebar };
   const member: PageTree = {
@@ -164,26 +170,32 @@ function mount(initialRole: "guest" | "member" = "guest", server?: ServerProfile
     readPendingPageCommands: async () => [],
     readNotSent: async () => [],
   });
-  let current!: ReturnType<typeof useReplicaSidebar> & { showBrand: boolean; gallery: ReturnType<typeof useTemplateGallery> };
+  let current!: ReturnType<typeof useReplicaSidebar> & {
+    showBrand: boolean;
+    gallery: ReturnType<typeof useTemplateGallery>;
+    teams: ReturnType<typeof useTeamDiscovery>;
+  };
   function Home({ account }: { account: AccountConnection }) {
     const replica = useReplicaSidebar(account);
+    const teams = useTeamDiscovery(account.identity, !replica.sidebarGuest, account.state === "online");
     const gallery = useTemplateGallery(account, replica, server);
     const [showBrand] = useSidebarBranding(accountKey(account.identity));
     useLayoutEffect(() => {
-      current = { ...replica, showBrand, gallery };
+      current = { ...replica, showBrand, gallery, teams };
     });
     return null;
   }
   let displayName: string | undefined;
   const render = ({ id = identity, settings = false, state = account.state, section = "security" as "security" | "appearance" } = {}) =>
-    act(async () =>
+    act(async () => {
+      mocks.account = { identity: id, state, displayName };
       root.render(
         <>
           <Home account={{ identity: id, state, displayName }} />
           {settings && <AccountScreen section={section} />}
         </>,
-      ),
-    );
+      );
+    });
   const catalog = (hasSpaces: boolean, ready = true) =>
     act(async () => {
       catalogReady = ready;
@@ -214,8 +226,26 @@ function mount(initialRole: "guest" | "member" = "guest", server?: ServerProfile
     expect(model.rows[model.footerStart]!.actions.some(({ id }) => id === "gallery")).toBe(false);
   };
   const accountApi = profileApi({ request: mocks.request, getSmallAsset: vi.fn(), postSmallAsset: vi.fn() }, identity);
-  return { render, catalog, refreshHome, check, accountApi, authorize: () => authorize(identity), current: () => current };
+  return { render, catalog, refreshHome, check, accountApi, authorize: () => authorizations.forEach((listen) => listen(identity)), current: () => current };
 }
+
+it("filters sidebar workspace rows without changing the catalog and clears team context on a new authorization", async () => {
+  const { render, current, authorize } = mount("member");
+  mocks.request.mockResolvedValue(response("member"));
+  mocks.teams.mockResolvedValue({ status: 200, notModified: false, data: { teams: [{ id: "team", name: "Team", role: "member", workspaceIds: ["s"] }] } });
+  const workspaceRows = () =>
+    buildSidebar({ tree: current().tree, t, open: new Set(), closed: new Set(), guest: false, account: "Pat", commands: true, creatable: [] }).rows.filter(
+      ({ kind, workspaceId }) => kind === "section" && workspaceId,
+    );
+  await render();
+  expect(workspaceRows()).toHaveLength(1);
+  await act(async () => current().teams.select("personal"));
+  expect(workspaceRows()).toHaveLength(0);
+  expect(current().tree.spaces[0]?.space.id).toBe("s");
+  await act(async () => authorize());
+  expect(current().teams.context).toBe("all");
+  expect(workspaceRows()).toHaveLength(1);
+});
 
 it("updates the mounted branding preference immediately from Appearance without a preference session, scoped to the account", async () => {
   const { render, current } = mount("member");

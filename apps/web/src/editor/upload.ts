@@ -1,54 +1,67 @@
-import type { Editor } from "@tiptap/core";
-import { ApiError } from "../lib/api";
-import { t } from "@nibloft/shared";
+import type { Editor, EditorEvents } from "@tiptap/core";
+import { storageChanged } from "../lib/client-policy";
+import { type UploadedFile, type UploadRecovery, type UploadSelection, type UploadTarget } from "./upload-recovery";
 
-export interface UploadedFile {
-  id: string;
-  filename: string;
-  mimeType: string;
-  size: number;
-  url: string;
-}
-
-export async function uploadFile(pageId: string, file: File, kind?: "card-image"): Promise<UploadedFile> {
-  const form = new FormData();
-  form.append("file", file, file.name);
-  const query = kind ? `?kind=${kind}` : "";
-  const res = await fetch(`/api/pages/${pageId}/attachments${query}`, { method: "POST", body: form, credentials: "same-origin" });
-  const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(res.status, data?.error ?? "error", data?.message ?? t("common.errorStatus", { status: res.status }));
-  if (!data?.attachment?.url) throw new Error(t("error.internal"));
-  return data.attachment;
-}
+export { createUploadRecovery, type UploadedFile, type UploadRecovery } from "./upload-recovery";
 
 const DISPLAYABLE_IMAGES = /^image\/(png|jpeg|gif|webp|avif)$/;
 const PLAYABLE_VIDEOS = /^video\/(mp4|webm)$/;
 
-/** Inserts an attached file at `pos` (or the cursor): an image inline, a video in a player, anything else as a file block. */
-export function insertUploaded(editor: Editor, up: UploadedFile, pos?: number) {
+function uploadedContent(up: UploadedFile) {
   const node = DISPLAYABLE_IMAGES.test(up.mimeType)
     ? { type: "image", attrs: { src: up.url, alt: up.filename } }
     : PLAYABLE_VIDEOS.test(up.mimeType)
       ? { type: "video", attrs: { src: up.url } }
       : { type: "fileAttachment", attrs: { url: up.url, name: up.filename, size: up.size, mimeType: up.mimeType } };
   // A paragraph after the block keeps the cursor out of it, so typing does not replace it.
-  const content = [node, { type: "paragraph" }];
+  return [node, { type: "paragraph" }];
+}
+
+/** Inserts an attached file at `pos` (or the cursor). */
+export function insertUploaded(editor: Editor, up: UploadedFile, pos?: number) {
+  const content = uploadedContent(up);
   if (pos !== undefined) editor.chain().focus().insertContentAt(pos, content).run();
   else editor.chain().focus().insertContent(content).run();
 }
 
-/** Uploads files and inserts them at `pos` (or the cursor). */
-export async function insertFiles(editor: Editor, pageId: string, files: File[], pos?: number) {
-  for (const file of files) {
-    try {
-      insertUploaded(editor, await uploadFile(pageId, file), pos);
-    } catch (err) {
-      alert(t("editor.uploadFailed", { name: file.name, error: err instanceof Error ? err.message : String(err) }));
-    }
-  }
+export const editorUploads = new WeakMap<Editor, { pageId: string; recovery: UploadRecovery }>();
+
+/** Follow the requested insertion point while the user continues editing. */
+export function documentUploadTarget(editor: Editor, valid: () => boolean, pos?: number): UploadTarget {
+  let at = pos ?? editor.state.selection.from;
+  let anchorRemoved = false;
+  let inserting = false;
+  const onTransaction = ({ transaction }: EditorEvents["transaction"]) => {
+    const mapped = transaction.mapping.mapResult(at);
+    at = mapped.pos;
+    if (mapped.deletedAcross && !inserting) anchorRemoved = true;
+  };
+  editor.on("transaction", onTransaction);
+  return {
+    valid: () => !anchorRemoved && editor.isEditable && !editor.isDestroyed && valid(),
+    apply: (uploaded) => {
+      inserting = true;
+      try {
+        return editor.commands.insertContentAt(at, uploaded.flatMap(uploadedContent));
+      } finally {
+        inserting = false;
+      }
+    },
+    cleanup: () => editor.off("transaction", onTransaction),
+  };
+}
+
+export async function insertFiles(editor: Editor, pageId: string, files: UploadSelection, pos?: number) {
+  const scope = editorUploads.get(editor);
+  if (scope?.pageId !== pageId || !editor.isEditable || editor.isDestroyed) return;
+  await scope.recovery.start(
+    files,
+    documentUploadTarget(editor, () => editorUploads.get(editor) === scope, pos),
+  );
 }
 
 export function pickFiles(accept: string, multiple = true): Promise<File[]> {
+  void storageChanged();
   return new Promise((resolve) => {
     const input = document.createElement("input");
     input.type = "file";

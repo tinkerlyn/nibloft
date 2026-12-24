@@ -9,6 +9,9 @@ import { canOrganise, hasDocumentBody, resolvePageType } from "../reuse/sidebar"
 import { sidebarShortcuts, type ShortcutId } from "./shortcuts";
 import type { PageNode, PageTree } from "../sync";
 import type { PageFrame } from "../sync/types";
+import type { Team } from "../teams/client";
+import { teamWorkspaceFilter } from "../teams/context";
+import type { TeamContext } from "../teams/discovery";
 
 export type Translate = (key: MessageKey, variables?: Record<string, string | number>) => string;
 export type Target = { type: "page"; id: string; locator?: SearchLocator; databaseId?: string } | { type: "destination"; id: string };
@@ -108,8 +111,10 @@ export function pageActions(options: {
   return actions;
 }
 
+export type SidebarTree = PageTree & { workspaceContext?: { context: TeamContext; teams?: Team[] } };
+
 export type SidebarOptions = {
-  tree: PageTree;
+  tree: SidebarTree;
   t: Translate;
   open: ReadonlySet<string>;
   closed: ReadonlySet<string>;
@@ -264,7 +269,9 @@ export function buildSidebar(options: SidebarOptions): SidebarModel {
       appendPage(page, "favorite", 0, false, "favorites", false, { earlier, later });
     }
   }
+  const showSpace = tree.workspaceContext && teamWorkspaceFilter(tree.workspaceContext.context, tree.workspaceContext.teams);
   for (const { space, roots } of tree.spaces) {
+    if (showSpace && !showSpace(space.id)) continue;
     const id = "space:" + space.id;
     const editable = canOrganize(space);
     const actions: RowAction[] = [];

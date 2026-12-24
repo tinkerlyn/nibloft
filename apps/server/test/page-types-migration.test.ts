@@ -35,19 +35,21 @@ it("upgrades the populated pre-type SQLite schema without changing any existing 
       { id: "home", kind: "page", parent: null, template: false, props: null },
       { id: "synced", kind: "block", parent: "document", template: false, props: null },
     ];
-    const extraTables = ["users", "workspaces", "database_properties", "attachments", "file_annotations", "page_snapshots", "public_links", "sync_changes"];
-    const capture = (sqlite: Database.Database, pageColumns: string[]) => ({
-      pages: sqlite.prepare(`SELECT ${pageColumns.join(", ")} FROM pages ORDER BY id`).all(),
-      ...Object.fromEntries(extraTables.map((t) => [t, sqlite.prepare(`SELECT * FROM ${t} ORDER BY rowid`).all()])),
-    });
+    const tables = ["pages", "users", "workspaces", "workspace_members", "database_properties", "attachments", "file_annotations", "page_snapshots", "public_links", "sync_changes"];
+    const capture = (sqlite: Database.Database, columnsByTable: ReadonlyMap<string, string[]>) =>
+      Object.fromEntries([...columnsByTable].map(([table, columns]) => {
+        const projection = columns.map((column) => `legacy."${column}"`).join(", ");
+        return [table, sqlite.prepare(`SELECT ${projection} FROM ${table} AS legacy ORDER BY ${table === "pages" ? "id" : "rowid"}`).all()];
+      }));
 
     const old = new Database(file);
-    const columns = (() => {
+    const { columnsByTable, before } = (() => {
       try {
         old.pragma("foreign_keys = ON");
         migrate(drizzle(old), { migrationsFolder: oldMigrations });
         old.exec(`
-          INSERT INTO users (id, name, email, password_hash, home_page_id) VALUES ('owner', 'Owner', 'owner@example.test', 'fixture', 'home');
+          INSERT INTO users (id, name, email, password_hash, home_page_id, avatar)
+            VALUES ('owner', 'Owner', 'owner@example.test', 'fixture', 'home', 'avatar.png');
           INSERT INTO workspaces (id, name, kind, created_by) VALUES ('space', 'Fixture', 'shared', 'owner');
           INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('space', 'owner', 'owner');
         `);
@@ -80,24 +82,24 @@ it("upgrades the populated pre-type SQLite schema without changing any existing 
           INSERT INTO page_snapshots (id, page_id, title, content) SELECT 'snapshot', id, title, content_json FROM pages WHERE id = 'document';
           INSERT INTO public_links (page_id, token) VALUES ('document', 'original-link');
         `);
-        return (old.pragma("table_info(pages)") as { name: string }[]).map(({ name }) => name);
-      } catch (error) {
+        const columnsByTable = new Map(tables.map((table) => [table, (old.pragma(`table_info(${table})`) as { name: string }[]).map(({ name }) => name)]));
+        expect(columnsByTable.get("pages")).not.toContain("page_type");
+        expect(columnsByTable.get("users")).not.toContain("avatar_bytes");
+        return { columnsByTable, before: capture(old, columnsByTable) };
+      } finally {
         old.close();
-        throw error;
       }
     })();
-    expect(columns).not.toContain("page_type");
-    const before = capture(old, columns);
-    old.close();
 
     const migrated = openDb(file);
     try {
       const sqlite = migrated.$client;
       expect(sqlite.pragma("integrity_check", { simple: true })).toBe("ok");
       expect(sqlite.pragma("foreign_key_check")).toEqual([]);
+      expect(capture(sqlite, columnsByTable)).toEqual(before);
+      expect(sqlite.prepare("SELECT avatar_bytes FROM users WHERE id = 'owner'").pluck().get()).toBeNull();
       // Links made before a link could choose the views it publishes: no choice made, and not whole databases.
-      const links = (before as Record<string, unknown[]>).public_links!.map((link) => ({ ...(link as object), views: "{}", whole_databases: 0 }));
-      expect(capture(sqlite, columns)).toEqual({ ...before, public_links: links });
+      expect(sqlite.prepare("SELECT token, views, whole_databases FROM public_links").all()).toEqual([{ token: "original-link", views: "{}", whole_databases: 0 }]);
       const types = sqlite.prepare("SELECT page_type FROM pages").pluck().all();
       expect(types).toEqual(pageData.map(() => null));
       expect(sqlite.prepare("SELECT COUNT(*) FROM file_page_bodies").pluck().get()).toBe(0);

@@ -3,12 +3,13 @@ import zlib from "node:zlib";
 import { eq } from "drizzle-orm";
 import * as Y from "yjs";
 import { localDay, type Locale } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
+import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { encodeContent, saveDocumentContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
 import { fileStore, holdFiles } from "./files.js";
 import { nextPosition } from "./pages.js";
 import { ownSpace } from "./own-space.js";
+import { beginStorageWrites, consumeStorage } from "./storage-quota.js";
 
 /**
  * A page that shows what Nibloft can do, filled with made-up data: every kind of block, a database with its views,
@@ -147,7 +148,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
   const pictures = palettes.map(([from, to, filename]) => ({ id: randomUUID(), png: gradientPng(960, 540, from, to), filename }));
   const store = fileStore(dataDir);
   const writeDemo = () => {
-    return db.transaction((tx) => {
+    const write = (tx: DbLike) => {
       // The page first: the database, the notes and the images hang from it.
       writePage(tx as unknown as Db, {
         ...base,
@@ -279,6 +280,7 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
 
       /* Images for the image block and the carousel. */
       const images = pictures.map(({ id, png, filename }) => {
+        consumeStorage(tx, { id, workspaceId: ws.id, bytes: png.length });
         tx.insert(attachments)
           .values({ id, pageId: demoId, filename, mimeType: "image/png", size: png.length, createdBy: userId, textStatus: "unsupported" })
           .run();
@@ -465,14 +467,31 @@ export async function createDemo(db: Db, dataDir: string, userId: string): Promi
       setProsemirrorJSON(doc, content);
       saveDocumentContent(tx, demoId, encodeContent(doc));
       return demoId;
-    });
+    };
+    return db.transaction(write, { behavior: "immediate" });
   };
 
   return holdFiles(
     pictures.map((p) => p.id),
     async () => {
-      for (const p of pictures) await store.putBuffer(p.id, p.png, "image/png");
-      return writeDemo();
+      const reservation = beginStorageWrites(
+        db,
+        { workspaceId: ws.id, accountId: userId },
+        pictures.map(({ id, png }) => ({ id, bytes: png.length })),
+      );
+      const attempted: string[] = [];
+      try {
+        for (const p of pictures) {
+          attempted.push(p.id);
+          await store.putBuffer(p.id, p.png, "image/png");
+        }
+        return writeDemo();
+      } catch (error) {
+        await Promise.allSettled(attempted.map((id) => store.remove(id)));
+        throw error;
+      } finally {
+        reservation.close();
+      }
     },
   );
 }

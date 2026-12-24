@@ -1,3 +1,4 @@
+import { usePageInference } from "../text-inference/usePageInference";
 import { surfacePalette } from "@nibloft/shared";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
@@ -40,7 +41,10 @@ import { useCapabilities } from "../lib/capabilities";
 import { PageGlyph } from "../lib/icons";
 import { useEditedText } from "../lib/editedText";
 import { pageRoleLabel } from "../lib/labels";
-import { sendOrQueue } from "../lib/offline";
+import { canUseOfflineOwner, parkPageEdit, sendOrQueue } from "../lib/offline";
+import { subscribeAuthorizationFence } from "../lib/offline-authorization";
+import { getSessionUser } from "../lib/session";
+import { sessionStamp } from "../lib/session-change";
 import { usePageActions } from "../lib/pageActions";
 import { hasSplitRoom, openInSidePane, usePane } from "../lib/panes";
 import { openOriginalForPrint } from "../lib/print";
@@ -89,6 +93,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const [sharing, setSharing] = useState(false);
   const [moving, setMoving] = useState(false);
   const [menu, setMenu] = useState<HTMLElement | null>(null);
+  const inference = usePageInference(page, menu, () => setMenu(null), true);
   const parent = usePage(page.parentId ?? "", !!menu && canCopyType && !canOrganiseSpace).data;
   const canDuplicate = canCopyType && (canOrganiseSpace || (!!page.parentId && atLeast(parent?.role, "editor")));
   const [error, setError] = useState<unknown>(null);
@@ -102,6 +107,13 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
   const focusButton = useRef<HTMLButtonElement>(null);
   const focusMoved = useRef(false);
   const saveTimer = useRef<number | undefined>(undefined);
+  const pendingTitle = useRef<{ owner: string; stamp: string; value: string } | undefined>(undefined);
+  useLayoutEffect(() => subscribeAuthorizationFence(() => {
+    window.clearTimeout(saveTimer.current);
+    const pending = pendingTitle.current;
+    pendingTitle.current = undefined;
+    if (pending) parkPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
+  }), [page.id]);
   const threads = useComments(page.id);
   const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
   const typeLabel = pageTypeLabel(page.pageType);
@@ -178,19 +190,22 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
 
   function changeTitle(value: string) {
     editTitle(value);
+    const owner = getSessionUser()?.id;
+    if (!owner) return;
+    pendingTitle.current = { owner, stamp: sessionStamp(), value };
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = window.setTimeout(() => {
-      saveTimer.current = undefined;
-      saveTitle(value);
-    }, 400);
+    saveTimer.current = window.setTimeout(flushTitle, 400);
   }
 
   /** Leaving the field saves at once what the pause after typing would have saved. */
   function flushTitle() {
-    if (saveTimer.current === undefined) return;
+    const pending = pendingTitle.current;
+    if (!pending) return;
     window.clearTimeout(saveTimer.current);
-    saveTimer.current = undefined;
-    saveTitle(title);
+    pendingTitle.current = undefined;
+    if (pending.stamp !== sessionStamp() || !canUseOfflineOwner(pending.owner)) {
+      parkPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
+    } else saveTitle(pending.value);
   }
 
   function run(action: () => void | Promise<unknown>) {
@@ -406,9 +421,11 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
       )}
       <div className="min-h-0 min-w-0 flex-1">{children}</div>
 
+      {inference.dialog}
       {menu && (
         <Popover anchor={menu} onClose={() => setMenu(null)} width={278}>
           <div role="menu" aria-label={t("page.options")} data-page-menu>
+            {inference.item}
             <PageMenuItem icon={<Link2 size={15} />} onClick={() => run(actions.copyLink)}>
               {t("page.copyLink")}
             </PageMenuItem>
@@ -483,7 +500,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
         </Popover>
       )}
       {moving && <SurfaceMove page={page} onClose={() => setMoving(false)} />}
-      {sharing && <ShareDialog page={page} onClose={() => setSharing(false)} />}
+      {sharing && canManage && <ShareDialog page={page} onClose={() => setSharing(false)} />}
     </div>
   );
 }

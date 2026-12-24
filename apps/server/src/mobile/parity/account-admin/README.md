@@ -25,7 +25,13 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /api/auth/reset/:token` | No | Reset link | — | — | Browser flow. |
 | `POST /api/auth/reset` | No | Reset link | — | — | Browser flow. |
 | `GET /api/auth/sso/start` | No | Public | — | — | Browser flow. |
-| `GET /api/auth/sso/callback` | No | SSO browser challenge and IdP | — | — | Browser flow. |
+| `GET /api/auth/sso/callback` | No | SSO browser challenge and IdP | — | — | A linking or address confirmation callback also requires the same browser session that started it. |
+| `GET /api/auth/sso/link` | No | Browser cookie | — | — | Reads the signed-in account's own link status and any review for this session. |
+| `HEAD /api/auth/sso/link` | No | Browser cookie | — | — | Uses the same admission as GET and returns no body. |
+| `POST /api/auth/sso/link/start` | No | Local browser cookie and password | — | — | Requires the account's second factor if enabled. Starts fresh provider authentication. |
+| `POST /api/auth/sso/link/confirm` | No | Local browser cookie and link review | — | — | Requires the originating session's unexpired review. |
+| `GET /api/auth/sso/mailbox` | No | Browser cookie | — | — | Whether the signed-in account, which has an SSO identity, still has to prove its mailbox. A device opens `/account/profile?confirmMailbox=1` in the browser instead. |
+| `POST /api/auth/sso/mailbox/start` | No | Browser cookie of an account with an SSO identity | — | — | Starts fresh provider authentication, after which a confirmation link goes to the account's current address. |
 | `GET /api/auth/passkeys` | Yes | Account | No | Yes | |
 | `POST /api/auth/passkeys/options` | Yes | Account | `account-security` | Yes | The device sends no password. |
 | `POST /api/auth/passkeys` | Yes | Account | `account-security` | Yes | |
@@ -99,11 +105,11 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `POST /api/admin/settings/revoke-device-sessions` | Yes | Administrator | `operator-request` | Yes | Ends all iPad sessions, including the caller, and cancels outstanding sign-in approvals. Replay refused. Sign in again to check session state. |
 | `GET /api/admin/backup` | Yes | Administrator | `operator-request` | Yes | Streams a sensitive ZIP to the device and audits its session. Replay refused. A new download needs fresh approval. |
 | `GET /api/admin/backups/schedule` | Yes | Administrator | No | Yes | Redacted schedule. |
-| `PUT /api/admin/backups/schedule` | Yes | Administrator | `operator-request` | Yes | Names the destination, schedule and retention. Replay refused. Re-read the schedule. |
+| `PUT /api/admin/backups/schedule` | Yes | Administrator | `operator-request` | Yes | Names the destination, schedule and retention. A WebDAV destination with another URL or username than the saved one, or without a saved password, needs the password in `body`: without it, the step-up start answers `400 password_required`. Replay refused. Re-read the schedule. |
 | `DELETE /api/admin/backups/schedule` | Yes | Administrator | `administration-settings` | Yes | Stops scheduled backups. |
 | `POST /api/admin/backups/run` | Yes | Administrator | `operator-request` | Yes | Names and binds the saved destination. Replay refused. Re-read the schedule for the last run before trying again. |
 | `GET /api/admin/mail` | Yes | Administrator | No | Yes | Redacted SMTP settings. |
-| `PUT /api/admin/mail` | Yes | Administrator | `operator-request` | Yes | Names the relay or service and sender address. Replay refused. Re-read the redacted mail settings. |
+| `PUT /api/admin/mail` | Yes | Administrator | `operator-request` | Yes | Names the relay or service and sender address. Changing the SMTP host, port, security or user needs the password in `body`: without it, the step-up start answers `400 invalid_input`. Replay refused. Re-read the redacted mail settings. |
 | `DELETE /api/admin/mail` | Yes | Administrator | `administration-settings` | Yes | Turns off mail. |
 | `POST /api/admin/mail/test` | Yes | Administrator | `administration-settings` | Yes | Sends the existing test message to the administrator, or to an address given in `to`, as on the web. Limited to 10 a minute. |
 | `GET /api/admin/sso` | Yes | Administrator | No | Yes | Redacted SSO settings. |

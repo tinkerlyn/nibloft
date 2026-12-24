@@ -1,6 +1,7 @@
-import { mobileApiPrefix, type RequestOptions, type RequestResult } from "../connection/client";
+import type { RequestOptions, RequestResult } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
 import { inviteGuestInput, sharePageGroupInput, sharePageInput, type PageRole, type PendingGuest } from "../reuse/sharing";
+import { assertDirectorySession, parseShareTeam, readTeamDirectory, type ShareTeam } from "../teams/directory";
 import type { GroupChoice, ShareChange, ShareList } from "./model";
 
 type AccountRequest = <T>(path: string, options?: RequestOptions) => Promise<RequestResult<T>>;
@@ -39,8 +40,10 @@ function pendingGuest({ id, email, role, expiresAt }: Record<string, unknown>): 
 }
 
 export function parseShareList(value: unknown): ShareList {
-  const { shares, groupShares, pendingGuests, guestsAllowed } = record(value);
+  const { shares, groupShares, pendingGuests, guestsAllowed, team } = record(value);
+  const hint = parseShareTeam(team);
   return {
+    ...(hint && { team: hint }),
     shares: array(shares, ({ userId, name, email, role, guest, inheritedFrom }) => ({
       userId: string(userId),
       name: string(name),
@@ -103,6 +106,7 @@ export function sharingClient(request: AccountRequest) {
     async read(pageId: string, signal?: AbortSignal) {
       return parseShareList(await json(`/api/pages/${encodeURIComponent(pageId)}/shares`, { signal }));
     },
+    directory: (team: ShareTeam, signal: AbortSignal) => readTeamDirectory(request, team, signal),
     async groups(signal?: AbortSignal): Promise<GroupChoice[]> {
       const { groups } = record(await json("/api/groups", { signal }));
       return array(groups, ({ id, name, memberCount, mine }) => ({
@@ -152,8 +156,6 @@ export type SharingClient = ReturnType<typeof sharingClient>;
 
 /** Use the same authorization for the session check and the write. */
 export async function sharingClientForSession(request: AccountRequest, sessionId: string, signal: AbortSignal) {
-  const response = await request<unknown>(mobileApiPrefix + "/sessions/current", { signal });
-  const id = "data" in response ? string(record(record(response.data).session).id) : malformed();
-  if (id !== sessionId) throw new ConnectionError("signed_out");
+  await assertDirectorySession(request, sessionId, signal);
   return sharingClient(request);
 }

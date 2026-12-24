@@ -112,7 +112,11 @@ const inlineIfOne = (blocks: JSONContent[]) => (blocks.length === 1 && blocks[0]
  * Opens a panel under the current selection (closing any other), and draws `render`'s result in it. The selection is
  * then collapsed to its end, so that the selection menu goes away while the passage stays highlighted.
  */
-export function openSelectionPanel(editor: Editor, render: (panel: SelectionPanel) => ReactNode, opts: { label?: string } = {}): SelectionPanel {
+export function openSelectionPanel(
+  editor: Editor,
+  render: (panel: SelectionPanel) => ReactNode,
+  opts: { label?: string; allowed?: () => boolean; subscribe?: (check: () => void) => () => void } = {},
+): SelectionPanel {
   current?.close();
   const { from, to } = editor.state.selection;
   const id = nextId++;
@@ -124,6 +128,7 @@ export function openSelectionPanel(editor: Editor, render: (panel: SelectionPane
   let root: Root | null = createRoot(host);
 
   const range = () => {
+    if (opts.allowed && !opts.allowed()) return null;
     const s = key.getState(editor.state);
     return s?.id === id ? { from: s.from, to: s.to } : null;
   };
@@ -143,6 +148,7 @@ export function openSelectionPanel(editor: Editor, render: (panel: SelectionPane
       if (!root) return;
       const r = root;
       root = null;
+      stop?.();
       if (current === panel) current = null;
       host.removeEventListener("keydown", onKey);
       // Focus was in the panel (a button of it): it goes back to the page, where it was before.
@@ -177,6 +183,11 @@ export function openSelectionPanel(editor: Editor, render: (panel: SelectionPane
       if (r) put(blockEnd(editor.state.doc, r.to), blocksOf(content));
     },
   };
+  const stop = opts.subscribe?.(() => {
+    if (opts.allowed?.()) return;
+    host.hidden = true;
+    queueMicrotask(panel.close);
+  });
   const onKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;
     e.preventDefault();

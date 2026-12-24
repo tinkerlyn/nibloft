@@ -4,6 +4,7 @@ import type { InputHTMLAttributes, ReactNode } from "react";
 import { currentLocale, localeLabel, LOCALES, t, type Locale } from "@nibloft/shared";
 import { BrandLogo, useBranding } from "../lib/branding";
 import { Credits } from "./Credits";
+import { SignInBranding } from "./SignInBranding";
 
 export function Button({ variant = "primary", className = "", ...props }: React.ComponentProps<"button"> & { variant?: "primary" | "ghost" | "danger" }) {
   const styles = {
@@ -36,7 +37,17 @@ export function ErrorText({ error }: { error: unknown }) {
   return <p className="text-sm text-red-600">{error instanceof Error ? error.message : String(error)}</p>;
 }
 
-export function AuthCard({ title, subtitle, children }: { title: string; subtitle?: string; children: ReactNode }) {
+export function AuthCard({
+  title,
+  subtitle,
+  children,
+  showSignInBranding,
+}: {
+  title: string;
+  subtitle?: string;
+  children: ReactNode;
+  showSignInBranding?: boolean;
+}) {
   const branding = useBranding();
   return (
     <div className="flex min-h-full flex-col items-center justify-center bg-neutral-50 p-4 dark:bg-neutral-950">
@@ -51,11 +62,12 @@ export function AuthCard({ title, subtitle, children }: { title: string; subtitl
           )}
           <h1 className="text-xl font-semibold">{title}</h1>
           {subtitle && <p className="mt-1 text-sm text-neutral-500">{subtitle}</p>}
+          {showSignInBranding && <SignInBranding accentColor={branding.accentColor} signInMessage={branding.signInMessage} />}
         </div>
         {children}
       </div>
       {/* Nibloft stays credited under the instance's own name. */}
-      {(branding.customName || branding.logoUrl) && (
+      {(branding.customName || branding.logoUrl || (showSignInBranding && (branding.accentColor || branding.signInMessage))) && (
         <p className="mt-4 text-center text-xs text-neutral-400" data-powered-by>
           {t("branding.poweredBy")}
         </p>

@@ -5,12 +5,13 @@ import { nibloftCore } from "../../modules/nibloft-core";
 import { copyShellLink } from "../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
 import { SettingsButton, SettingsInput, SettingsText, styles as controlStyles } from "../account/preferences/SettingsUI";
-import { connection } from "../connection";
+import { accountKey, connection } from "../connection";
 import { Sheet } from "../design/Sheet";
 import { SettingsCell, SettingsRow, SettingsSection } from "../design/SettingsList";
 import { colors, hitTarget, layout, lockBadge, optionChip, radius, space, typography } from "../design/tokens";
 import { dateTimeFormat, intlLocale } from "../reuse/i18n";
 import type { PageRole } from "../reuse/sharing";
+import { refreshTeams } from "../teams/discovery";
 import type { SharingCache } from "./cache";
 import { sharingClientForSession, type SharingClient } from "./client";
 import {
@@ -156,14 +157,22 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
   const identity = account?.identity;
   const { writeReceipts, expectedRoles, emailLookup } = profile?.profile.descriptor.operations.sharing ?? {};
   const options = useMemo(
-    () =>
-      sharingOptions(
+    () => ({
+      ...sharingOptions(
         { writeReceipts, expectedRoles, emailLookup },
         identity && {
           randomBytes: (length) => getRandomValues(new Uint8Array(length)),
           pin: async (session, signal) => sharingClientForSession((await connection.pinAccount(identity)).request, session, signal),
         },
       ),
+      subscribeAuthorization:
+        identity &&
+        ((invalidate: () => void) =>
+          connection.subscribeAuthorization((account) => {
+            if (accountKey(account) === accountKey(identity)) invalidate();
+          })),
+      refreshTeamDiscovery: identity && (() => void refreshTeams(identity, true)),
+    }),
     [writeReceipts, expectedRoles, emailLookup, identity],
   );
   const { fontScale } = useWindowDimensions();
@@ -183,6 +192,7 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
   const menus = useRef(new Map<string, SharingMenuHandle>());
   const rowKeys = useRef<string[]>([]);
   const snapshot = sharing.snapshot;
+  const lookup = options.emailLookup && !snapshot?.list.team?.grantsOnly;
   const model =
     snapshot &&
     sharingModel(
@@ -192,18 +202,28 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
         ...permission,
         role: sharing.manage ? permission.role : "viewer",
       },
-      options.emailLookup,
+      lookup,
     );
   const showActions = !!model?.writable && sharing.live;
   const disabled = !showActions || sharing.busy || !!sharing.waiting;
-  const shareByEmail = options.emailLookup ? "mobileSharing.shareByEmail" : "guest.invite";
+  const shareByEmail = lookup ? "mobileSharing.shareByEmail" : "guest.invite";
   const selectedGroup = model?.candidates.find(({ id }) => id === groupId);
+  const [memberId, setMemberId] = useState<string>();
+  const [memberRole, setMemberRole] = useState<PageRole>("viewer");
+  const members = sharing.groupChoices.members?.filter(({ id }) => !snapshot?.list.shares.some((grant) => grant.userId === id && !grant.inheritedFrom));
+  const selectedMember = members?.find(({ id }) => id === memberId);
   const invitation = emailAddress.safeParse(email);
-  const invitationRoles = emailRoles(options.emailLookup);
+  const invitationRoles = emailRoles(lookup);
   const invalidEmail = emailTouched && !invitation.success;
   const result = sharing.write.result;
   const date = (value: string | number) =>
     dateTimeFormat({ dateStyle: "medium", timeStyle: typeof value === "number" ? "short" : undefined }, intlLocale(locale, dateOrder)).format(new Date(value));
+
+  useEffect(() => {
+    setGroupId(undefined);
+    setMemberId(undefined);
+    setEmailRole("viewer");
+  }, [snapshot?.list.team?.id, lookup, sharing.groupChoices.members, sharing.groupChoices.groups]);
 
   useEffect(() => {
     const person = sharing.write.person;
@@ -392,11 +412,7 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
               />
             </SettingsSection>
           ) : (
-            <SettingsSection
-              scheme={scheme}
-              header={t(shareByEmail)}
-              footer={!options.emailLookup || snapshot?.list.guestsAllowed ? t("guest.inviteHelp") : undefined}
-            >
+            <SettingsSection scheme={scheme} header={t(shareByEmail)} footer={!lookup || snapshot?.list.guestsAllowed ? t("guest.inviteHelp") : undefined}>
               <SettingsCell style={styles.invite}>
                 <View style={styles.field}>
                   <SettingsInput
@@ -431,7 +447,7 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
                       if (role) setEmailRole(role);
                     }}
                   />
-                  <SettingsButton label={t(options.emailLookup ? "share.button" : "guest.send")} disabled={disabled} onPress={sendInvitation} />
+                  <SettingsButton label={t(lookup ? "share.button" : "guest.send")} disabled={disabled} onPress={sendInvitation} />
                 </View>
               </SettingsCell>
             </SettingsSection>
@@ -460,6 +476,40 @@ export function SharingSheet({ title, pageId, accountId, client, cache, permissi
           </SettingsCell>
         </SettingsSection>
       )}
+      {showActions &&
+        members &&
+        (members.length ? (
+          <View style={controlStyles.actions}>
+            <Menu
+              title={selectedMember?.name ?? t("workspace.addPerson")}
+              label={t("workspace.addPerson")}
+              disabled={disabled}
+              options={members.map(({ id, name }) => ({ id, label: name, selected: id === memberId }))}
+              select={setMemberId}
+            />
+            {selectedMember && (
+              <>
+                <Menu
+                  title={t(roleLabel[memberRole])}
+                  label={t("share.accessOf", { name: selectedMember.name })}
+                  options={roleOptions(pageRoles, memberRole)}
+                  disabled={disabled}
+                  select={(id) => {
+                    const role = pageRoles.find((value) => value === id);
+                    if (role) setMemberRole(role);
+                  }}
+                />
+                <SettingsButton
+                  label={t("share.button")}
+                  disabled={disabled}
+                  onPress={() => send({ kind: "person", id: selectedMember.id, role: memberRole }, selectedMember.name)}
+                />
+              </>
+            )}
+          </View>
+        ) : (
+          <SettingsText kind="detail">{t("mobileSharing.noTeamMembers")}</SettingsText>
+        ))}
       {showActions &&
         model &&
         (sharing.groupChoices.failure ? (

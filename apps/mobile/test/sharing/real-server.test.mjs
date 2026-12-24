@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { MAX_SHARING_RECEIPTS_PER_SESSION } from "../../../server/src/mobile/parity/sharing/write.ts";
+import { groups as groupTable, teamMembers, teams, workspaceOwnership } from "../../../server/src/db/schema.ts";
 import { catalogGuest, catalogMember, catalogSpace, ok } from "../../../server/test/fixtures/mobile-catalog.ts";
 import { Client } from "../../../server/test/helpers.ts";
 import { preferenceCommandId } from "../../src/account/preferences/sync";
@@ -15,6 +16,8 @@ import { SharingCache } from "../../src/sharing/cache";
 import { sharingClient, sharingClientForSession } from "../../src/sharing/client";
 import { allowsChange, sharingModel } from "../../src/sharing/model";
 import { createSharingOperation, sharingOptions } from "../../src/sharing/operation";
+import { spaceAdminClient } from "../../src/spaces/admin";
+import { writeSpace } from "../../src/spaces/operation";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine } from "../../src/sync";
 import { connectionTransport } from "../../src/sync/wire";
@@ -30,7 +33,7 @@ afterEach(async () => {
 
 const newKey = (time = Date.now()) => preferenceCommandId(time, randomBytes(16));
 
-async function fixture({ legacy = false } = {}) {
+async function fixture({ legacy = false, team = false } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -58,10 +61,51 @@ async function fixture({ legacy = false } = {}) {
       ok(await owner.put(path + "/shares", { userId: await accounts[role].id(), role }));
     }
   }
+  const teamGroup = "fixture-team-readers";
+  if (team) {
+    instance.app.db
+      .insert(teams)
+      .values([
+        { id: "research", name: "Research" },
+        { id: "other", name: "Other" },
+      ])
+      .run();
+    instance.app.db
+      .insert(teamMembers)
+      .values([
+        { teamId: "research", userId: await owner.id(), role: "owner" },
+        { teamId: "research", userId: await accounts.manager.id(), role: "member" },
+        { teamId: "research", userId: targetId, role: "member" },
+        { teamId: "other", userId: await admin.id(), role: "owner" },
+        { teamId: "other", userId: await accounts.manager.id(), role: "member" },
+      ])
+      .run();
+    instance.app.db
+      .insert(workspaceOwnership)
+      .values({ workspaceId: workspace, teamId: "research", teamGrantsOnly: true })
+      .onConflictDoUpdate({ target: workspaceOwnership.workspaceId, set: { accountId: null, teamId: "research", teamGrantsOnly: true } })
+      .run();
+    instance.app.db
+      .insert(groupTable)
+      .values([
+        { id: teamGroup, name: "Readers", teamId: "research" },
+        { id: "fixture-other-readers", name: "Readers", teamId: "other" },
+      ])
+      .run();
+  }
 
   let catalog = { profiles: [], accounts: [] };
   const secrets = new Map();
-  const control = { writes: [], lookups: [], dropReply: false, afterWrite: undefined };
+  const control = {
+    writes: [],
+    workspaceWrites: [],
+    reads: [],
+    lookups: [],
+    dropReply: false,
+    dropWorkspaceReply: false,
+    dropShareReads: false,
+    afterWrite: undefined,
+  };
   const client = new ConnectionClient({
     vault: {
       loadCatalog: async () => structuredClone(catalog),
@@ -81,6 +125,10 @@ async function fixture({ legacy = false } = {}) {
     transport: async (request) => {
       const { pathname, search } = new URL(request.url);
       const write = pathname.startsWith(path + "/") && request.method !== "GET";
+      if (request.method === "GET") control.reads.push(pathname);
+      if (request.method === "GET" && pathname === path + "/shares" && control.dropShareReads) {
+        throw new ConnectionError("timeout", { delivery: "unknown" });
+      }
       if (pathname === "/api/users/lookup") control.lookups.push(pathname + search);
       if (write) {
         control.writes.push({
@@ -105,6 +153,14 @@ async function fixture({ legacy = false } = {}) {
         const descriptor = JSON.parse(response.body);
         for (const flag of ["writeReceipts", "expectedRoles", "emailLookup"]) delete descriptor.operations.sharing[flag];
         return { ...response, body: JSON.stringify(descriptor) };
+      }
+      if (pathname.startsWith(`/api/workspaces/${workspace}/`) && request.method !== "GET") {
+        control.workspaceWrites.push({ body: request.body, key: request.headers["idempotency-key"], status: response.status });
+        if (control.dropWorkspaceReply) {
+          control.dropWorkspaceReply = false;
+          expect(response.status, response.body).toBe(200);
+          throw new ConnectionError("timeout", { delivery: "unknown" });
+        }
       }
       if (write) {
         await control.afterWrite?.(response);
@@ -143,13 +199,15 @@ async function fixture({ legacy = false } = {}) {
       pin: async (session, signal) => sharingClientForSession((await client.pinAccount(identity)).request, session, signal),
     });
     const open = (cache = engine.sharing) => createSharingOperation(api, cache, page, role === "guest", options);
-    return { replica, engine, api, open, operation: open() };
+    return { replica, engine, api, spaceApi: spaceAdminClient(client.forAccount(identity).request), identity, open, operation: open() };
   }
   const browser = async () => ok(await owner.get(path + "/shares"));
   return {
     accounts,
     device,
     page,
+    workspace,
+    teamGroup,
     path,
     groupId,
     inheritedGroup,
@@ -163,6 +221,97 @@ async function fixture({ legacy = false } = {}) {
     db: instance.app.db.$client,
   };
 }
+
+it("uses the registered device's exact team for workspace owners and full page-only sharers", async () => {
+  const f = await fixture({ team: true });
+  const manager = await f.device("manager");
+  const owner = await f.device("owner");
+  const signal = new AbortController().signal;
+  const team = { id: "research", grantsOnly: true };
+  const permission = { role: "full", guest: false, online: true };
+  expect((await manager.engine.readSpaceCatalog()).spaces.some(({ id }) => id === f.workspace)).toBe(false);
+  const snapshot = await manager.operation.refresh(signal);
+  expect(snapshot.list.team).toEqual(team);
+  const picker = await manager.operation.picker(snapshot, signal);
+  expect(picker.groups).toEqual([{ id: f.teamGroup, name: "Readers" }]);
+  expect(picker.members.map(({ id }) => id).sort()).toEqual([manager.identity.userId, owner.identity.userId, f.targetId].sort());
+  expect((await manager.engine.sharing.read(f.page)).list.team).toBeUndefined();
+  expect(JSON.stringify(await manager.engine.sharing.read(f.page))).not.toContain(f.teamGroup);
+
+  const change = { kind: "group", id: f.teamGroup, role: "commenter" };
+  const attempt = await manager.operation.prepare(change, snapshot, picker.groups, permission, picker.members);
+  f.control.dropReply = true;
+  await expect(manager.operation.send(attempt, picker.groups, true, signal)).rejects.toMatchObject({ code: "timeout" });
+  f.control.dropShareReads = true;
+  await expect(manager.operation.send(attempt, picker.groups, true, signal, true)).rejects.toMatchObject({ code: "timeout" });
+  expect(await manager.operation.pendingAttempt()).toBe(attempt);
+  expect(f.control.writes).toHaveLength(1);
+  f.control.dropShareReads = false;
+  await manager.operation.send(attempt, picker.groups, true, signal, true);
+  expect(f.control.writes).toHaveLength(2);
+  expect(f.control.writes[0]).toEqual(f.control.writes[1]);
+  expect(JSON.parse(f.control.writes[0].body)).toEqual({ groupId: f.teamGroup, role: "commenter", expectedRole: null });
+  const remote = await manager.operation.refresh(signal);
+  expect(remote.list.groupShares).toContainEqual(expect.objectContaining({ groupId: f.teamGroup, role: "commenter" }));
+  const remove = await manager.operation.prepare({ kind: "removeGroup", id: f.teamGroup }, remote, picker.groups, permission);
+  await manager.operation.send(remove, picker.groups, true, signal);
+  expect(JSON.parse(f.control.writes.at(-1).body)).toEqual({ expectedRole: "commenter" });
+  expect((await manager.operation.refresh(signal)).list.groupShares).toEqual([]);
+
+  const memberGrant = await manager.operation.prepare(
+    { kind: "person", id: f.targetId, role: "editor" },
+    await manager.operation.refresh(signal),
+    picker.groups,
+    permission,
+    picker.members,
+  );
+  await manager.operation.send(memberGrant, picker.groups, true, signal);
+  expect(JSON.parse(f.control.writes.at(-1).body)).toEqual({ userId: f.targetId, role: "editor", expectedRole: null });
+  expect((await manager.operation.refresh(signal)).list.shares).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "editor" }));
+
+  const membership = await owner.spaceApi.read(f.workspace, signal);
+  expect(membership.team).toEqual(team);
+  const scope = { ...(await owner.engine.readSpaceCatalog()), space: f.workspace, role: "owner" };
+  expect(await owner.engine.spaceAdmin.save(scope, { ...membership, readAt: Date.now() }, signal)).toBe(true);
+  expect((await owner.engine.spaceAdmin.read(scope)).team).toBeUndefined();
+  const assign = { kind: "group", space: f.workspace, grant: { id: f.teamGroup, role: "viewer", expectedRole: null }, pickerTeam: membership.team };
+  const services = { engine: owner.engine, client: owner.spaceApi, accountId: owner.identity.userId, guard: () => {} };
+  f.control.dropWorkspaceReply = true;
+  await expect(writeSpace(services, assign, signal)).rejects.toMatchObject({ code: "timeout" });
+  const waiting = await owner.engine.spaceAdmin.pending();
+  expect(waiting.change.pickerTeam).toBeUndefined();
+  await writeSpace(services, undefined, signal, waiting.key);
+  expect(f.control.workspaceWrites[0]).toEqual(f.control.workspaceWrites[1]);
+  expect((await owner.spaceApi.read(f.workspace, signal)).groups).toContainEqual(expect.objectContaining({ groupId: f.teamGroup, role: "viewer" }));
+  expect(JSON.parse(f.control.workspaceWrites[0].body)).toEqual({ groupId: f.teamGroup, role: "viewer", expectedRole: null });
+  await expect(writeSpace(services, { ...assign, grant: { ...assign.grant, id: "fixture-other-readers" } }, signal)).rejects.toMatchObject({
+    details: { serverCode: "share_team_changed" },
+  });
+  expect(f.control.workspaceWrites).toHaveLength(2);
+  await writeSpace(
+    services,
+    { kind: "member", space: f.workspace, grant: { id: f.targetId, role: "commenter", expectedRole: null }, pickerTeam: team },
+    signal,
+  );
+  expect((await owner.spaceApi.read(f.workspace, signal)).members).toContainEqual(expect.objectContaining({ userId: f.targetId, role: "commenter" }));
+
+  const invite = await manager.operation.prepare(
+    { kind: "invite", email: "fixture-guest@example.test", role: "viewer" },
+    await manager.operation.refresh(signal),
+    picker.groups,
+    permission,
+  );
+  expect((await manager.operation.send(invite, picker.groups, true, signal)).result).toMatchObject({ shared: false, emailed: false });
+  expect(f.control.lookups).toEqual([]);
+  expect(f.control.reads).not.toContain("/api/groups");
+
+  f.db.prepare("DELETE FROM team_members WHERE team_id = ? AND user_id = ?").run(team.id, manager.identity.userId);
+  await expect(manager.operation.picker(snapshot, signal)).rejects.toMatchObject({ details: { status: 404 } });
+  await expect(manager.operation.refresh(signal)).rejects.toMatchObject({ details: { status: 404 } });
+  expect(await manager.engine.sharing.read(f.page)).toBeUndefined();
+  expect(f.control.reads).not.toContain("/api/groups");
+  expect((await manager.api.directory({ id: "other", grantsOnly: true }, signal)).groups).toEqual([{ id: "fixture-other-readers", name: "Readers" }]);
+});
 
 it("P4 keeps device writes, browser grants and offline lists in step across the five roles", async () => {
   const f = await fixture();

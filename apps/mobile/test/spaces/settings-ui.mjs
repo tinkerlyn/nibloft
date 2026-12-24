@@ -3,9 +3,27 @@ import { createElement, useLayoutEffect } from "react";
 import { expect, vi } from "vitest";
 import { SpaceSettingsSheet } from "../../src/spaces/SpaceSettingsSheet";
 
-const ui = vi.hoisted(() => ({ controls: new Map(), prompt: vi.fn() }));
+const ui = vi.hoisted(() => ({ controls: new Map(), prompt: vi.fn(), storage: false, figures: new Map(), texts: new Map() }));
 function container({ children }) {
   return children;
+}
+function useShown(shown, value) {
+  useLayoutEffect(() => {
+    if (value === undefined) return;
+    const key = {};
+    shown.set(key, value);
+    return () => {
+      shown.delete(key);
+    };
+  }, [shown, value]);
+}
+function View({ children, accessibilityLabel }) {
+  useShown(ui.figures, accessibilityLabel);
+  return children ?? null;
+}
+function Text({ children }) {
+  useShown(ui.texts, children);
+  return null;
 }
 function Control(props) {
   const name = props.label ?? props.accessibilityLabel ?? "sheet";
@@ -25,9 +43,11 @@ vi.mock("react-native", () => ({
   ActionSheetIOS: { showActionSheetWithOptions: ui.prompt },
   findNodeHandle: () => 73,
   useWindowDimensions: () => ({ width: 1024 }),
-  StyleSheet: { create: (rules) => rules },
+  AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
+  StyleSheet: { create: (rules) => rules, hairlineWidth: 1 },
   Pressable: Control,
-  View: container,
+  Text,
+  View,
 }));
 vi.mock("../../modules/shell", () => ({ NativeShellSymbol: () => null }));
 vi.mock("../../modules/popover", () => ({ NativePopoverAnchor: container }));
@@ -45,17 +65,28 @@ vi.mock("../../src/account/preferences/SettingsUI", () => ({
   SettingsText: () => null,
 }));
 vi.mock("../../src/security/SecurityUI", () => ({ useDestructiveConfirmation: () => vi.fn() }));
-vi.mock("../../src/connection/runtime", () => ({ onConnectionPathChanged: () => ({ remove() {} }) }));
-vi.mock("../../src/connection", async () => ({
-  ...(await import("../../src/connection/types")),
+// Most of these tests script and count the space administration requests alone. `storage` adds the person's own figures.
+vi.mock("../../src/policy/YourStorage", async (original) => {
+  const { YourStorage } = await original();
+  return { YourStorage: (props) => (ui.storage ? createElement(YourStorage, props) : null) };
+});
+vi.mock("../../src/connection/runtime", () => ({
+  onConnectionPathChanged: () => ({ remove() {} }),
   connection: {
     getSnapshot: () => ui.client.getSnapshot(),
+    subscribe: (listener) => ui.client.subscribe(listener),
     pinAccount: (identity) => ui.client.pinAccount(identity),
+    subscribeAuthorization: (listener) => ui.client.subscribeAuthorization(listener),
   },
 }));
+vi.mock("../../src/connection", async () => ({
+  ...(await import("../../src/connection/types")),
+  connection: (await import("../../src/connection/runtime")).connection,
+}));
 
-export function mountSettings(ipad, space) {
+export function mountSettings(ipad, space, { storage = false } = {}) {
   ui.client = ipad.client;
+  ui.storage = storage;
   ui.prompt.mockClear();
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
@@ -99,6 +130,9 @@ export function mountSettings(ipad, space) {
     press,
     wait,
     prompt: ui.prompt,
+    /** What the storage section shows: each figure with its label, and every line of text. */
+    figures: () => [...ui.figures.values()],
+    texts: () => [...ui.texts.values()],
     type: (label, text) => flushSync(() => control(label).onChangeText(text)),
     decide: (index) => flushSync(() => ui.prompt.mock.lastCall[1](index)),
     async unmount() {

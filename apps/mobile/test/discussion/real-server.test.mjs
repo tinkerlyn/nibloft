@@ -279,7 +279,7 @@ it("keeps viewer caches read-only and refuses a reply at the live server gate", 
   expect((await f.converged()).comments).toHaveLength(1);
 }, 30_000);
 
-it("removes cached conversations when access is lost and keeps queued replies available to retry or discard", async () => {
+it("removes cached conversations and locks queued replies until comment access returns", async () => {
   const f = await fixture();
   const id = await f.queue({ type: "comment.reply", body: "Keep my unsent reply" });
   const discarded = await f.queue({ type: "comment.reply", body: "Discard this draft" });
@@ -289,23 +289,20 @@ it("removes cached conversations when access is lost and keeps queued replies av
   expect(await f.engine.personal.readFrames("comment", f.page)).toEqual([]);
   expect(await f.replica.read("SELECT id FROM personal_comment_threads WHERE page_id = ?", [f.page])).toEqual([]);
   expect(await f.replica.read("SELECT id FROM personal_frames WHERE page_id = ?", [f.page])).toEqual([]);
-  expect(await f.engine.readNotSent()).toEqual([
-    expect.objectContaining({
-      reason: "access_changed",
-      command: expect.objectContaining({ id, payload: { id: f.thread.id, body: "Keep my unsent reply" } }),
-    }),
-    expect.objectContaining({
-      reason: "access_changed",
-      command: expect.objectContaining({ id: discarded, payload: { id: f.thread.id, body: "Discard this draft" } }),
-    }),
+  expect(await f.engine.readNotSent()).toEqual([]);
+  expect(await f.engine.discardNotSent(discarded)).toBe(false);
+  await expect(f.engine.resubmitNotSent(id)).rejects.toThrow("no longer available");
+  expect(await f.replica.read("SELECT command->>'$.payload.body' AS body FROM sync_outbox ORDER BY sequence")).toEqual([
+    { body: "Keep my unsent reply" }, { body: "Discard this draft" },
   ]);
   expect(f.requests).toEqual([]);
   json(await f.share("commenter"));
+  advanceCatalogWindow();
   expect(await f.engine.sync()).toEqual({ phase: "idle" });
   expect(await f.engine.readDiscussion(f.page)).toMatchObject({ status: "ready", canComment: true });
+  expect(await f.engine.readNotSent()).toMatchObject([{ command: { id } }, { command: { id: discarded } }]);
   expect(await f.engine.discardNotSent(discarded)).toBe(true);
   expect(await f.engine.resubmitNotSent(id)).not.toBe(id);
-  expect(await f.engine.readNotSent()).toEqual([]);
   expect(await f.engine.sync()).toEqual({ phase: "idle" });
   expect((await f.converged()).comments.map(({ body }) => body)).toEqual([f.body, "Keep my unsent reply"]);
 }, 30_000);
@@ -555,13 +552,12 @@ it("keeps a new thread draft recoverable when comment rights are lost and allows
   const id = await f.queue({ type: "comment.create", body: "Draft to retry" });
   json(await f.share("viewer"));
   expect(await f.engine.sync()).toEqual({ phase: "idle" });
-  const held = (await f.project()).held;
-  expect(held).toMatchObject([{ reason: "access_changed", command: { payload: { id, body: "Draft to retry" } } }]);
-  await expect(f.engine.resubmitNotSent(held[0].id)).rejects.toThrow("unavailable");
+  expect((await f.project()).held).toEqual([]);
+  const [pending] = await f.replica.read("SELECT id, command->>'$.payload.body' AS body FROM sync_outbox WHERE state <> 'applied'");
+  expect(pending.body).toBe("Draft to retry");
+  await expect(f.engine.resubmitNotSent(pending.id)).rejects.toThrow("no longer available");
   json(await f.share("commenter"));
   advanceCatalogWindow();
-  await f.engine.sync();
-  await f.engine.resubmitNotSent(held[0].id);
   expect(await f.engine.sync()).toEqual({ phase: "idle" });
   expect((await f.webThreads()).filter((thread) => thread.id === id)).toMatchObject([{ comments: [{ body: "Draft to retry" }] }]);
 });
@@ -635,7 +631,11 @@ it("replays an offline thread and edited reply exactly once across restarts", as
   f.loseReply();
   expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
   await f.reopen();
-  // after the kill, edit both again while the first send is unconfirmed
+  expect((await f.project()).threads.some((thread) => thread.id === id)).toBe(false);
+  const sent = f.requests.length;
+  await f.engine.refreshSpaceCatalog(true);
+  expect(f.requests).toHaveLength(sent);
+  // Edit both again after rechecking access, while the first send is unconfirmed.
   await f.queue({ type: "comment.edit", commentId: first.id, body: "v3" }, id);
   const projected = (await f.project()).threads.find((thread) => thread.id === id);
   const replyLocal = projected.comments.at(-1);
@@ -657,8 +657,10 @@ it("preserves a refused create and its dependents after the page is trashed", as
   await f.queue({ type: "comment.resolve", resolved: true }, id);
   json(await f.browser.delete("/api/pages/" + f.page));
   expect(await f.engine.sync()).toEqual({ phase: "idle" });
-  const held = (await f.project()).held.map(({ reason, command }) => ({ type: command.type, reason, body: command.payload.body }));
-  expect(held.map(({ type }) => type).sort()).toEqual(["comment.create", "comment.reply", "comment.resolve"]);
+  expect((await f.project()).held).toEqual([]);
+  expect(await f.replica.read("SELECT command->>'type' AS type FROM sync_outbox WHERE state <> 'applied' ORDER BY sequence")).toEqual([
+    { type: "comment.create" }, { type: "comment.reply" }, { type: "comment.resolve" },
+  ]);
 });
 
 it("settles an offline deletion when the browser already deleted the comment", async () => {
