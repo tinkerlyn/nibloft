@@ -397,6 +397,50 @@ describe("the download queue and the open page", { timeout: 30_000 }, () => {
     expect((await d.rows()).map(({ typed }) => typed)).toEqual(["Mine "]);
   });
 
+  it.each(["throws", "answers no"])(
+    "typing on a body the queue refuses on its second try (it %s) is kept, and the page takes edits again, once the queue has stored the body",
+    async (how) => {
+      const { w, d, a, join } = await start();
+      join();
+      const queue = d.queue as unknown as { session: (pageId: string) => EditingHold | undefined };
+      const session = queue.session.bind(queue);
+      let asked = 0;
+      queue.session = (pageId) => {
+        const hold = session(pageId);
+        return (
+          hold && {
+            applies: hold.applies,
+            store: (body, write) =>
+              hold.store(body, function* (tx) {
+                if (++asked !== 2) return yield* write(tx);
+                if (how === "throws") throw new DownloadFenced();
+                return false;
+              }),
+          }
+        );
+      };
+      const seen = breakBodyWrite(d, { at: "commit", broken: () => queueMicrotask(() => expect(a.insert(0, 0, "Late ").status).toBe("applied")) });
+      await bring(w, d);
+      expect(seen).toMatchObject({ broken: 1, applied: true });
+      // The queue asked again at once, and the body is stored. No newer one comes.
+      expect(asked).toBe(3);
+      expect((await states(d)).p).toEqual({ version: w.server.sequence("p"), wanted: null, reason: null });
+      expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: "incomplete" });
+      w.fault.changes = w.fault.snapshot = undefined;
+      d.sendContext.online = () => d.alive();
+      for (let i = 0; i < 4; i++) {
+        d.drafts.sender.resume();
+        await d.send();
+        await w.time.advance(PROBE_INTERVAL);
+        await d.settle();
+      }
+      expect(d.sessions.session("p")?.state).toEqual({ status: "open", readOnly: null });
+      expect(a.text()).toEqual(["Alpha line Mid line"]);
+      expect(await d.recovered()).toBe("Mine Late ");
+      expect(await d.rows()).toHaveLength(0);
+    },
+  );
+
   it("typing on a body that was refused on its second try is kept: as recovery text, once a read brings the body again", async () => {
     const { w, d, a } = await typesOnIt(true);
     // It builds on the repair, which went with the body: a stored page a row does not fit takes no edits.

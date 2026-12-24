@@ -1534,6 +1534,9 @@ export class DocumentSession {
     if (!live) return undefined;
     if (!stored) return false;
     this.unstored.delete(mark);
+    // What a row still waits for is not in this body: a repair of an earlier try, say. Only a read ends that, and the
+    // poll finds nothing newer than the body, so it is told to read.
+    if (this.incomplete) this.verify = true;
     // Rows the newer body does not cover are newer than it, or the server lost them: the next pull compares.
     void this.dropCovered(edited)
       .then((left) => left && built() && (this.verify = true))

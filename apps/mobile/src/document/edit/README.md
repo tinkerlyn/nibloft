@@ -3962,6 +3962,7 @@ Another keeps the typing, in the wrong place. The write fails once after the pag
 the page, and the queue refuses the body in the second try, because the page's access, the catalog or the choice of
 downloads changed in that moment. That typing builds on the repair, which went with the body: the page takes no edits
 (`incomplete`) until the next read, and the typing then becomes recovery text instead of staying on the page.
+When the queue stores that body after all, a poll finds nothing newer, so storing it asks for the read (`verify`).
 
 ### What remains
 
