@@ -43,10 +43,11 @@ and decoded (`scan.mjs`). That the search index forgets the words is also held w
 
 **Strict updates.** Every scenario sends strict updates, as the app does against a server that offers them.
 `MIXED_STRICT=0` runs all of them with plain updates, as against a server without; the scenarios about one of the two
-(`strict`, one of `faults`, four of `together.moves`) ask for it themselves. The scenarios below in which the iPad moves text
-hold with plain updates because of that move: a batch with a move of its own makes the iPad read before it sends. Typing
-alone is sent unread, so `together.moves` has it apart, "the iPad only types, in text the browser joins, …": with strict
-updates nothing is lost when the browser's edit arrives first; with plain updates all of it is.
+(`strict`, one of `faults`, four of `together.moves`, one of `together.links`) ask for it themselves. The scenarios below
+in which the iPad moves text hold with plain updates because of that move: a batch with a move of its own makes the iPad
+read before it sends. Typing alone is sent unread, so `together.moves` has it apart, "the iPad only types, in text the
+browser joins, …": with strict updates nothing is lost when the browser's edit arrives first; with plain updates all of it
+is.
 
 ## Both sides edit the same block, by family
 

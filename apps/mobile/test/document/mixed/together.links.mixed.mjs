@@ -65,9 +65,9 @@ function storedLinks(w, pageId) {
 }
 
 /** A page with a line for each `{ k, form }`: `now` written by the server today from Markdown, the others stored as given. */
-async function linkPage(lines, more) {
+async function linkPage(lines, { more, strict } = {}) {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  const ipad = await w.device(undefined, { strict });
   const pageId = await w.page([], ipad);
   const markdown = lines.filter(({ form }) => form === "now").flatMap(({ k }) => [`start-${k} [one-${k} two-${k}](${HREF}) end-${k}`, `below-${k}`]);
   if (markdown.length) expect((await w.owner.put(`/api/pages/${pageId}/content`, { markdown: markdown.join("\n\n") })).statusCode).toBe(200);
@@ -237,10 +237,11 @@ const retypes = {
   list: ["bullet @0 •", (tab) => tab.command("toggleBulletList")],
 };
 // The other order is the fault of any text pinned in together.moves ("another block type, while the other side types"):
-// the browser has not read the word, and its copy of the line is without it.
+// the browser has not read the word, and its copy of the line is without it. It asks for strict updates: without them the
+// server drops the word before the iPad reads, the fault pinned there as "against a server without strict updates".
 it(`a word the iPad types in a link keeps the link when the browser makes the line a heading or a list, however the link is stored: ${BROWSER_FIRST}`, async () => {
   const lines = FORMS.flatMap((form) => Object.keys(retypes).map((name) => ({ k: `${form}${name}`, form, name })));
-  const world = await linkPage(lines);
+  const world = await linkPage(lines, { strict: true });
   const { pane, tab } = world;
   await atOnce(world, BROWSER_FIRST, {
     onIpad: () => {
@@ -372,12 +373,13 @@ const converted = async () => ({
 });
 it("a page with links from Markdown, HTML, Notion, the API and the web editor, or stored by an earlier server, stays as it is when it is only opened", async () => {
   const lines = [{ k: "now", form: "now" }, ...OLD.map((form) => ({ k: form, form }))];
-  const world = await linkPage(lines, async ({ w, pageId }) => {
+  const more = async ({ w, pageId }) => {
     for (const content of Object.values(await converted()))
       expect((await w.owner.post(`/api/pages/${pageId}/content`, { content: { type: "doc", content } })).statusCode).toBe(200);
     // An attribute a later version could add: the iPad and today's browser do not know it.
     install(w, pageId, [line("later", { ...STORED.full, later: { a: 1 } }), line("web")]);
-  });
+  };
+  const world = await linkPage(lines, { more });
   const { w, ipad, pageId, pane, tab } = world;
   // The web editor's own link; the tab then closes, and the server stores the page.
   await tab.selectText("one-web", "two-web");
