@@ -58,14 +58,9 @@ function deletedIn(doc: Y.Doc, update: Uint8Array): Y.Snapshot["ds"] {
   return ds;
 }
 
-/** Whether `doc` holds all that `update` builds on and deletes, so that it applies whole. One that cannot be read does not. */
+/** Whether `doc` holds all that `update` builds on and deletes, so that it applies whole. */
 function applies(doc: Y.Doc, update: Uint8Array): boolean {
-  let decoded: ReturnType<typeof Y.decodeUpdate>;
-  try {
-    decoded = Y.decodeUpdate(update);
-  } catch {
-    return false;
-  }
+  const decoded = Y.decodeUpdate(update);
   // Where each client's items end, with those of the row itself.
   const ends = new Map<number, number>();
   const end = (client: number) => ends.get(client) ?? Y.getState(doc.store, client);
@@ -81,13 +76,42 @@ function applies(doc: Y.Doc, update: Uint8Array): boolean {
   );
 }
 
-/** What the body and the acknowledged rows hold, without the rows the server has not acknowledged. */
-function heldBy(body: Uint8Array | undefined, rows: readonly StoredRow[]): Y.Snapshot {
+/** Applies a stored row: every local one as one of this iPad's own transactions, but not an unacknowledged row that carries server state. */
+const applying =
+  (doc: Y.Doc, tracker: MoveTracker) =>
+  ({ bytes, origin, acknowledged, server }: StoredRow) => {
+    if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes));
+    else Y.applyUpdate(doc, bytes);
+  };
+
+/**
+ * The moves this iPad's own unsent rows made, as the tracker saw them while the page was open. An iPad moves only a line it
+ * still shows: where the server has deleted the line too, this page took that deletion after the row that moved it. So
+ * every such row is applied as soon as what it builds on is there, and what else other replicas wrote comes after it. That
+ * is the order they were stored in, but for an edit made while a read was being written, which is stored after the read.
+ * After the deletion, the row moves a line that is gone already, and the tracker takes its copy for typing, or cannot tell
+ * what it copied. A row that builds on what a later row brings waits for that one, and the unsent rows after it wait too.
+ * Undefined when there is nothing but such rows, or none of them deletes anything: the page's own build saw the same.
+ */
+function movesAsMade(body: Uint8Array | undefined, rows: readonly StoredRow[]): MoveTracker | undefined {
+  // An unsent row that carries server state holds what other replicas wrote: it stays where it is stored.
+  const others = (row: StoredRow) => !!row.acknowledged || row.server;
+  const own = rows.filter((row) => !others(row));
+  if (own.length === rows.length || !own.some(({ bytes }) => Y.decodeUpdate(bytes).ds.clients.size)) return undefined;
   const doc = new Y.Doc({ gc: false });
   try {
+    doc.getXmlFragment(DOCUMENT_FIELD);
+    const tracker = new MoveTracker(doc);
+    const apply = applying(doc, tracker);
     if (body) Y.applyUpdate(doc, body);
-    for (const { acknowledged, bytes } of rows) if (acknowledged) Y.applyUpdate(doc, bytes);
-    return Y.snapshot(doc);
+    for (const row of rows) {
+      if (!others(row)) continue;
+      while (own.length && applies(doc, own[0]!.bytes)) apply(own.shift()!);
+      if (row.acknowledged) tracker.acknowledged(row.bytes);
+      apply(row);
+    }
+    own.forEach(apply);
+    return tracker;
   } finally {
     doc.destroy();
   }
@@ -96,10 +120,10 @@ function heldBy(body: Uint8Array | undefined, rows: readonly StoredRow[]): Y.Sna
 /**
  * Builds a page's document from its body and stored rows, as the editing session and the sender's repair before a
  * send both do (the README, "Edits that move text"). The document keeps deleted content (`gc: false`): a move is a
- * deletion and an insertion, and what another replica typed into the deleted part is copied from there. The body comes
- * first, then the rows in sequence order, which is the order the iPad wrote and stored them in: the tracker sees a read
- * delete a line that an unsent row had moved, as it did while the page was open, and not a row that moves a line deleted
- * already. An unsent row that builds on what a later row brings waits for that one, and the unsent rows after it wait too.
+ * deletion and an insertion, and what another replica typed into the deleted part is copied from there. What the server
+ * holds comes first (the body, then the acknowledged rows in sequence order), then the rows it has not acknowledged: the
+ * tracker sees another replica move a line while this document still shows it. The moves the unsent rows made themselves
+ * come from a second build, in the order they were made (`movesAsMade`).
  * Every local row is applied as one of this iPad's own transactions, so the tracker infers the moves it made, except an
  * unacknowledged row that carries server state: that one holds what other replicas wrote. A fresh random client ID for
  * every build: a rebuilt document never reuses the clocks of an earlier one. Acknowledged rows that wait for text no
@@ -110,10 +134,7 @@ export function openTracked(body: Uint8Array | undefined, rows: readonly StoredR
   // Create the typed fragment before loading, as the model requires.
   doc.getXmlFragment(DOCUMENT_FIELD);
   const tracker = new MoveTracker(doc);
-  const apply = ({ bytes, origin, acknowledged, server }: StoredRow) => {
-    if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes));
-    else Y.applyUpdate(doc, bytes);
-  };
+  const apply = applying(doc, tracker);
   const opened: TrackedDocument = { doc, tracker, broken: false, aside: [] };
   try {
     if (body) Y.applyUpdate(doc, body);
@@ -123,29 +144,23 @@ export function openTracked(body: Uint8Array | undefined, rows: readonly StoredR
     // holds what it deletes too: own text the server took though its reply was lost, which a live read held by its
     // state vector, stays held after a rebuild.
     tracker.serverHolds(opened.body.sv, opened.body.ds);
-    const unsent = rows.filter(({ acknowledged }) => !acknowledged);
-    let applied = 0;
     for (const row of rows) {
       if (!row.acknowledged) continue;
-      for (; applied < unsent.length; applied++) {
-        const earlier = unsent[applied]!;
-        if (earlier.sequence > row.sequence || !applies(doc, earlier.bytes)) break;
-        apply(earlier);
-      }
       tracker.acknowledged(row.bytes);
       apply(row);
     }
-    // A second document, only where an unsent row went before what the server holds.
-    opened.known = applied ? heldBy(body, rows) : Y.snapshot(doc);
+    opened.known = Y.snapshot(doc);
     tracker.serverHolds(opened.known.sv, opened.known.ds);
-    for (const row of unsent.slice(applied)) apply(row);
+    for (const row of rows) if (!row.acknowledged) apply(row);
     opened.aside = setAside(doc, body, rows);
-    // `known` is without the unsent rows: a set-aside row can delete text of theirs too, which the server had taken
+    // `known` was taken before the unsent rows: a set-aside row can delete text of theirs too, which the server had taken
     // without this iPad hearing of it. Known, so that the session sees half of a move there as well (`torn`).
     if (opened.aside.length) {
       const deleted = opened.aside.map(({ bytes }) => deletedIn(doc, bytes));
       opened.known = Y.createSnapshot(Y.mergeDeleteSets([opened.known.ds, ...deleted]), opened.known.sv);
     }
+    const moved = movesAsMade(body, rows);
+    if (moved) tracker.takeOwnMoves(moved);
   } catch {
     opened.broken = true;
   }
@@ -168,10 +183,10 @@ export function openInOrder(body: Uint8Array | undefined, rows: readonly StoredR
     if (body) Y.applyUpdate(doc, body);
     opened.body = Y.snapshot(doc);
     tracker.serverHolds(opened.body.sv, opened.body.ds);
-    for (const { bytes, origin, acknowledged, server } of rows) {
-      if (acknowledged) tracker.acknowledged(bytes);
-      if (origin === "local" && !(server && !acknowledged)) tracker.replay(bytes, () => Y.applyUpdate(doc, bytes));
-      else Y.applyUpdate(doc, bytes);
+    const apply = applying(doc, tracker);
+    for (const row of rows) {
+      if (row.acknowledged) tracker.acknowledged(row.bytes);
+      apply(row);
     }
   } catch {
     opened.broken = true;

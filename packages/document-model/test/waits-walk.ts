@@ -32,9 +32,11 @@ export type Again = (start: Uint8Array, rows: readonly WalkRow[]) => { doc: Y.Do
  *
  * `again`: the page is closed and opened again now and then, by this, also between a read and its repair. `stays`: it is
  * not, and only takes the client IDs that the page opened again would have, for they decide the order of what is written at
- * one place at once.
+ * one place at once. `unheard`: with `sends`, now and then the server takes the rows and its reply is lost; the iPad sends
+ * them again later.
  */
-export function walk(seed: number, { waits, sends, again, stays }: { waits: Repair; sends: boolean; again?: Again; stays?: boolean }) {
+export type Walk = { waits: Repair; sends: boolean; again?: Again; stays?: boolean; unheard?: boolean };
+export function walk(seed: number, { waits, sends, again, stays, unheard }: Walk) {
   const r = random(seed);
   let next = 0x4e00;
   const word = (length: number) => String.fromCharCode(...Array.from({ length }, () => next++));
@@ -56,6 +58,10 @@ export function walk(seed: number, { waits, sends, again, stays }: { waits: Repa
   // When it is opened again comes from numbers of its own, so that all else is the same without it.
   const pick = random(seed + 5_000_011);
   let builds = 0;
+  /** The page was opened again and has read nothing since. */
+  let unread = false;
+  // The replies that are lost, too.
+  const lose = random(seed + 9_000_011);
   const reopen = (settle: boolean) => {
     const client = ids[0]! + 100 * ++builds;
     if (again) {
@@ -67,13 +73,15 @@ export function walk(seed: number, { waits, sends, again, stays }: { waits: Repa
         if (transaction.local) written.push(bytes);
       });
       writes(client);
-      tracker.repair(known, { settle });
+      // What the rows say of the server does not say which of the iPad's own it has: only a read settles (session.ts, `read`).
+      tracker.repair(known, { settle: false });
+      unread = true;
     } else {
       // What the server is known to hold, as the build says.
       const known = replica(start, false);
       for (const { bytes, held } of stored) if (held) Y.applyUpdate(known, bytes);
       device.doc.clientID = client;
-      device.tracker.repair(Y.snapshot(known), { settle });
+      device.tracker.repair(Y.snapshot(known), { settle: settle && !unheard });
     }
   };
   const tabs = [1, 2, 3].map((index) => {
@@ -150,6 +158,7 @@ export function walk(seed: number, { waits, sends, again, stays }: { waits: Repa
   const opens = !!again || !!stays;
   const read = (repair: Repair, waiting = false) => {
     const now = Y.snapshot(server);
+    unread = false;
     device.tracker.serverHolds(now.sv);
     const bytes = Y.encodeStateAsUpdate(server, Y.encodeStateVector(device.doc));
     stored.push({ bytes, own: false, held: true });
@@ -164,7 +173,13 @@ export function walk(seed: number, { waits, sends, again, stays }: { waits: Repa
       if (repair === "keep" && times(after, char) < times(before, char)) fewer.add(char);
     }
   };
-  const sendRows = () => {
+  const sendRows = (last = false) => {
+    // The app reads before it sends a move (session.ts, `moveRepair`).
+    if (unread) read(waits);
+    if (unheard && !last && lose(3)) {
+      for (const row of device.written) Y.applyUpdate(server, row);
+      return;
+    }
     for (const row of device.written.splice(0)) {
       Y.applyUpdate(server, row);
       device.tracker.acknowledged(row);
@@ -183,11 +198,11 @@ export function walk(seed: number, { waits, sends, again, stays }: { waits: Repa
   if (opens && !pick(3)) reopen(true);
   read("settle");
   if (r(3)) sendRows();
-  sendRows();
+  sendRows(true);
   for (let round = 0; round < 2; round++) {
     for (const tab of tabs) send(tab, server);
     read("settle");
-    sendRows();
+    sendRows(true);
     for (const tab of tabs) send(server, tab);
   }
   const end = shownIn(server);

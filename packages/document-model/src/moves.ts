@@ -1222,6 +1222,22 @@ export class MoveTracker {
   }
 
   /**
+   * Takes the own moves another tracker inferred from the same rows, applied in another order to a document of its own, in
+   * place of those inferred here: which copies settle, and when. Items have the same IDs in both. A copy only the other one
+   * knows of is known here from now on; where both know one, this tracker's stays, and so does what it knows of other
+   * replicas' moves and of what a repair has to rescue: the order of its own document decides that. The other tracker is of
+   * no use after it.
+   */
+  takeOwnMoves(other: MoveTracker) {
+    this.moves = other.moves;
+    this.pairCount = other.pairCount;
+    // Looked up for a whole move before any of it is added: a look-up after an addition can sort the index again.
+    for (const { pairs } of other.moves)
+      for (const { source, copy } of pairs.filter(({ source }) => !this.ownIndex.get(source.client, source.clock))) this.ownIndex.add(source, copy);
+    this.changes++;
+  }
+
+  /**
    * Notes what the server holds (`stateVector`, a read's): before a build's or a read's server state is applied, and
    * by `repair`. Own units below it are held: delete wins for them. With `deleteSet`, what it had deleted then: after a
    * build, while a read's goes to `repair`, which looks at what changed since the last one.

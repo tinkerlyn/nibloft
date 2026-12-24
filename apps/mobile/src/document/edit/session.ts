@@ -449,6 +449,12 @@ export class DocumentSession {
    * lacks part of it shows that the server lost it (see `restoreLost`).
    */
   private known?: Y.Snapshot;
+  /**
+   * A snapshot of the server was applied since the build. Before one, `known` does not say which of this iPad's own rows
+   * the server has: a stored read holds everything the server had deleted, but nothing of a row the server had taken
+   * without this iPad hearing of it. The line such a row moved is deleted there because the row did it (`repairMoves`).
+   */
+  private read = false;
   /** Infers this iPad's moves on the editing document and repairs them against `known` (the README, "Edits that move text"). */
   private tracker?: MoveTracker;
   /** The last read before a send (`moveRepair`): the tracker's version then, and when, by the sender's clock. */
@@ -707,6 +713,7 @@ export class DocumentSession {
     this.sequence = found.sequence;
     this.chain = { broken: false, refused: false };
     this.known = this.incomplete && !this.unread ? undefined : known;
+    this.read = false;
     this.body = found.body?.body;
     this.replaced = [];
     this.verify = this.unread || (!!known && !!body && !this.incomplete && !Y.equalSnapshots(body, known));
@@ -1052,6 +1059,7 @@ export class DocumentSession {
     this.updateIncomplete();
     // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
     if (server && this.known) this.known = lost && !this.torn ? server : union(this.known, server);
+    if (server) this.read = true;
     // Not while the server's own state waits for text this page has not got either (`document_dependencies_missing`): it can
     // hold the deletion of a move and not the insertion, and this iPad's copy of the text is then the only one that shows.
     // Nor when the page took other server state while the read was under way: it can be the newer one, and a browser's words
@@ -1115,8 +1123,9 @@ export class DocumentSession {
     if (!tracker || !server || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
     try {
       // An own copy goes only on a page that would notice the server losing the other one, and send it back
-      // (`restoreLost`): deleted here before that, the text would be gone from every device.
-      tracker.repair(server, { settle: !!known && !this.torn && !pending(context.doc) });
+      // (`restoreLost`): deleted here before that, the text would be gone from every device. Nor does it go before the first
+      // read since the build: the server can hold this iPad's move and nobody else's, and the copy is the only one then.
+      tracker.repair(server, { settle: !!known && this.read && !this.torn && !pending(context.doc) });
     } catch {
       // Nothing is lost by a repair that did not run: the next read or build tries again.
     }

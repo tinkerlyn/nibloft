@@ -998,6 +998,67 @@ describe("a build that replays the iPad's join and then the stored read, which i
   }
 });
 
+/**
+ * A page opened again applies what the server holds first, and takes the moves its own rows made from a tracker that saw
+ * them in the order they were stored (`takeOwnMoves`; the app's `openTracked`).
+ */
+describe("own moves taken from a tracker that applied the same rows in another order", () => {
+  /** The iPad joins the source into "Alpha" and so does the browser; each order of the iPad's row and the read, one tracker. */
+  function both(browser: (web: Y.Doc) => void) {
+    const stored = base("Alpha", sentence, "Omega");
+    const server = replica(stored);
+    const web = replica(stored);
+    web.clientID = 20;
+    const live = ipad(stored);
+    expect(apply(live.model, { type: "joinBlocks", block: ref(live, 0), next: ref(live, 1) })).toMatchObject({ ok: true });
+    browser(web);
+    send(web, server);
+    const read = Y.encodeStateAsUpdate(server, Y.encodeStateVector(replica(stored)));
+    const known = Y.snapshot(server);
+    const opened = (first: "the read" | "the row") => {
+      const device = ipad(stored);
+      const start = Y.snapshot(replica(stored));
+      device.tracker.serverHolds(start.sv, start.ds);
+      const rows = [
+        () => Y.applyUpdate(device.doc, read),
+        () => live.written.forEach((row) => device.tracker.replay(row, () => Y.applyUpdate(device.doc, row))),
+      ];
+      for (const apply of first === "the read" ? rows : rows.reverse()) apply();
+      device.tracker.serverHolds(known.sv, known.ds);
+      return device;
+    };
+    return { known, page: opened("the read"), asStored: opened("the row") };
+  }
+
+  test("a line both joined shows once: with the read first the join finds its line gone, and its copy stayed", () => {
+    const alone = both((web) => join(web, 0, 1));
+    alone.page.tracker.repair(alone.known);
+    expect(blocks(alone.page.doc)).toEqual([`Alpha${sentence}${sentence}`, "Omega"]);
+    const { known, page, asStored } = both((web) => join(web, 0, 1));
+    page.tracker.takeOwnMoves(asStored.tracker);
+    page.tracker.repair(known);
+    expect(blocks(page.doc)).toEqual([`Alpha${sentence}`, "Omega"]);
+  });
+
+  test("nothing settles before a read says so, and it is settled at the first one that does", () => {
+    const { known, page, asStored } = both((web) => join(web, 0, 1));
+    page.tracker.takeOwnMoves(asStored.tracker);
+    page.tracker.repair(known, { settle: false });
+    expect(blocks(page.doc)).toEqual([`Alpha${sentence}${sentence}`, "Omega"]);
+    page.tracker.repair(known);
+    expect(blocks(page.doc)).toEqual([`Alpha${sentence}`, "Omega"]);
+  });
+
+  test("what someone typed into the line comes to the copy once", () => {
+    const { known, page, asStored } = both((web) => typeAt(web, 1, 4, " and more"));
+    page.tracker.takeOwnMoves(asStored.tracker);
+    page.tracker.repair(known);
+    expect(blocks(page.doc)).toEqual([`Alpha${sentence.slice(0, 4)} and more${sentence.slice(4)}`, "Omega"]);
+    page.tracker.repair(known);
+    expect(blocks(page.doc)).toEqual([`Alpha${sentence.slice(0, 4)} and more${sentence.slice(4)}`, "Omega"]);
+  });
+});
+
 describe("what is not a character (a hard break, a mention) in the text both devices moved", () => {
   /** The source is "Beta line", a node, "Gamma line": the iPad joins it into "ab", and so does the browser. */
   function withNode(kind: "hardBreak" | "userMention", collected: boolean) {
