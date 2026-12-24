@@ -776,13 +776,8 @@ describe("a line the person and a browser both joined, on a page that waits", ()
   }
   const AGAIN = WAITS.flatMap((waits) => (["closed", "killed"] as const).map((how) => [waits, how] as const));
 
-  // `main` has it too: at times where a move may be torn, and on every such page that has read the browser's change by itself.
-  it.fails.each(AGAIN)("FAULT: shows once when the page is opened again before the row leaves (%s; %s)", async (waits, how) => {
+  it.each(AGAIN)("shows once when the page is opened again before the row leaves (%s; %s)", async (waits, how) => {
     expect(await again(waits, how)).toBe(1);
-  });
-
-  it.each(AGAIN)("is on the server twice then, for everyone (%s; %s)", async (waits, how) => {
-    expect(await again(waits, how)).toBe(2);
   });
 
   it.each(WAITS)("is on the server once when access to the page ends before the row leaves (%s)", async (waits) => {

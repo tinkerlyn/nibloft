@@ -58,11 +58,48 @@ function deletedIn(doc: Y.Doc, update: Uint8Array): Y.Snapshot["ds"] {
   return ds;
 }
 
+/** Whether `doc` holds all that `update` builds on and deletes, so that it applies whole. One that cannot be read does not. */
+function applies(doc: Y.Doc, update: Uint8Array): boolean {
+  let decoded: ReturnType<typeof Y.decodeUpdate>;
+  try {
+    decoded = Y.decodeUpdate(update);
+  } catch {
+    return false;
+  }
+  // Where each client's items end, with those of the row itself.
+  const ends = new Map<number, number>();
+  const end = (client: number) => ends.get(client) ?? Y.getState(doc.store, client);
+  for (const { id, length } of decoded.structs) {
+    if (id.clock > end(id.client)) return false;
+    ends.set(id.client, Math.max(end(id.client), id.clock + length));
+  }
+  const holds = (id: unknown) => !(id instanceof Y.ID) || id.clock < end(id.client);
+  return (
+    decoded.structs.every((struct) =>
+      struct instanceof Y.Item ? holds(struct.origin) && holds(struct.rightOrigin) && holds(struct.parent) : struct instanceof Y.GC,
+    ) && [...decoded.ds.clients].every(([client, ranges]) => ranges.every(({ clock, len }) => clock + len <= end(client)))
+  );
+}
+
+/** What the body and the acknowledged rows hold, without the rows the server has not acknowledged. */
+function heldBy(body: Uint8Array | undefined, rows: readonly StoredRow[]): Y.Snapshot {
+  const doc = new Y.Doc({ gc: false });
+  try {
+    if (body) Y.applyUpdate(doc, body);
+    for (const { acknowledged, bytes } of rows) if (acknowledged) Y.applyUpdate(doc, bytes);
+    return Y.snapshot(doc);
+  } finally {
+    doc.destroy();
+  }
+}
+
 /**
  * Builds a page's document from its body and stored rows, as the editing session and the sender's repair before a
  * send both do (the README, "Edits that move text"). The document keeps deleted content (`gc: false`): a move is a
- * deletion and an insertion, and what another replica typed into the deleted part is copied from there. What the server
- * holds comes first (the body, then the acknowledged rows in sequence order), then the rows it has not acknowledged.
+ * deletion and an insertion, and what another replica typed into the deleted part is copied from there. The body comes
+ * first, then the rows in sequence order, which is the order the iPad wrote and stored them in: the tracker sees a read
+ * delete a line that an unsent row had moved, as it did while the page was open, and not a row that moves a line deleted
+ * already. An unsent row that builds on what a later row brings waits for that one, and the unsent rows after it wait too.
  * Every local row is applied as one of this iPad's own transactions, so the tracker infers the moves it made, except an
  * unacknowledged row that carries server state: that one holds what other replicas wrote. A fresh random client ID for
  * every build: a rebuilt document never reuses the clocks of an earlier one. Acknowledged rows that wait for text no
@@ -86,16 +123,24 @@ export function openTracked(body: Uint8Array | undefined, rows: readonly StoredR
     // holds what it deletes too: own text the server took though its reply was lost, which a live read held by its
     // state vector, stays held after a rebuild.
     tracker.serverHolds(opened.body.sv, opened.body.ds);
+    const unsent = rows.filter(({ acknowledged }) => !acknowledged);
+    let applied = 0;
     for (const row of rows) {
       if (!row.acknowledged) continue;
+      for (; applied < unsent.length; applied++) {
+        const earlier = unsent[applied]!;
+        if (earlier.sequence > row.sequence || !applies(doc, earlier.bytes)) break;
+        apply(earlier);
+      }
       tracker.acknowledged(row.bytes);
       apply(row);
     }
-    opened.known = Y.snapshot(doc);
+    // A second document, only where an unsent row went before what the server holds.
+    opened.known = applied ? heldBy(body, rows) : Y.snapshot(doc);
     tracker.serverHolds(opened.known.sv, opened.known.ds);
-    for (const row of rows) if (!row.acknowledged) apply(row);
+    for (const row of unsent.slice(applied)) apply(row);
     opened.aside = setAside(doc, body, rows);
-    // `known` was taken before the unsent rows: a set-aside row can delete text of theirs too, which the server had taken
+    // `known` is without the unsent rows: a set-aside row can delete text of theirs too, which the server had taken
     // without this iPad hearing of it. Known, so that the session sees half of a move there as well (`torn`).
     if (opened.aside.length) {
       const deleted = opened.aside.map(({ bytes }) => deletedIn(doc, bytes));
@@ -110,8 +155,9 @@ export function openTracked(body: Uint8Array | undefined, rows: readonly StoredR
 /**
  * The page as a strict send's naming plan reads it (strict.ts, `planNames`): the body, then every stored row in sequence
  * order, the order in which this iPad wrote or stored them, this iPad's own rows applied as its own transactions as in
- * `openTracked`. Unlike there, a read stored after this iPad's rows comes after them, so the tracker infers the moves
- * those rows made on the document as it was when they were made: a read applied first can leave nothing to pair.
+ * `openTracked`. A read stored after this iPad's rows comes after them, so the tracker infers the moves those rows made
+ * on the document as it was when they were made: a read applied first can leave nothing to pair. Unlike there, no row
+ * waits for a later one, and nothing is set aside or known.
  */
 export function openInOrder(body: Uint8Array | undefined, rows: readonly StoredRow[]): TrackedDocument {
   const doc = new Y.Doc({ gc: false });

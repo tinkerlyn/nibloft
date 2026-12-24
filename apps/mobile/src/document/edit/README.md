@@ -347,6 +347,28 @@ that what is left is whole (Set-aside rows, under [The session as built](#the-se
 4 MiB reply limit opens read-only. While a session is open it holds the page's download, so the body cannot be evicted
 under it.
 
+**How a page is opened again.** Sequence order is the order in which things happened while the page was open: the
+person's edits, what the iPad read, what its repairs wrote. Applied in that order (`openTracked` in `moves.ts`), the
+tracker of [edits that move text](#edits-that-move-text) sees the person join a line and then a read delete the line it
+came from, as it did on the open page, and the next repair ends as it would have there: a line a browser joined too
+shows once, a line it moved elsewhere shows there, and one it deleted stays deleted. Until this order, a build applied
+all that the server holds first. The join was then replayed on a line that was gone already, so the tracker noted no
+move, and the person's copy stayed for good.
+
+- Nothing that changes stored rows changes that order. The journal merges neighbours only
+  (`replaceLocalDocumentUpdates`), and what is stored ahead of the person's rows puts those behind itself again
+  (`prependLocalDocumentUpdate`, and `serverStateFirst` in `access.ts`): such a page is built as it was before.
+- An unsent row that builds on something only a later row brings, or deletes it, waits for that row, and the unsent
+  rows after it wait too (`applies`). Yjs would hold it back anyway, and the tracker would compare the page around a row
+  that did nothing yet. An unsent row that cannot be read is applied last, so that the page shows what the server holds.
+- What the server is known to have held (`known`) stays the body with the acknowledged rows, without the unsent ones.
+  Where an unsent row went before one of those, that takes a second document (`heldBy`), so such a page takes about
+  twice as long to build: 50 ms instead of 25 for 1 MB in 5,000 paragraphs, in Node on a busy machine.
+- **Every other page is built as before**, row for row: one without unsent rows, and one that has stored nothing the
+  server holds since the first of them.
+- What the rows do not tell is under [Not yet supported](#not-yet-supported), "What a repair knew is not stored", and
+  what it costs beside the order before under [The loss walks](#the-loss-walks).
+
 The session records every update the document emits, by origin:
 
 | Origin | Recorded as |
@@ -1619,10 +1641,9 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
       twice when the line has fewer than four characters, when the repair wrote only a part of it, when it wrote it
       into another line than the person's copy is in (a browser that has not read that line can delete it), or when the
       browser's line was not written in one go: a part of it typed again, or by someone else.
-    - The page is closed or the app killed before the row leaves: the same, also when the page opens whole. `main`
-      shows the line once then only while the page has not read the browser's change by itself, and not always when a
-      move may be torn. An open page looks every ten seconds, and after that `main` shows it twice as well ([Not yet
-      supported](#not-yet-supported), a kill between a read and the settle it leads to).
+    - The page is closed or the app killed before the row leaves, and is whole when it opens again: its next repair
+      deletes the copy, as on a page that stayed open ([How a page is opened again](#the-editing-document)). When it
+      still waits as it opens, it is a page that opened incomplete, as above.
     - Access to the page ends first: nothing is sent, and the server has the line once.
 
     On a page that opened incomplete a word also stays in a joined line when a browser deletes it, or moves it, just
@@ -1990,7 +2011,14 @@ The next slice mounts the session in a screen. What the screen has to handle:
   nowhere else, whether the server lost its deletion or waits itself, the browser's copy was collected, or the iPad has
   hidden it; take the copy of a line both joined, which the server can lose; go by a read that is older than the page;
   or write on a page that became view-only during the read. Last, what becomes of a line that shows twice for it, sent,
-  whole again, opened again, without access or joined further up, with a known fault (`FAULT:`).
+  whole again, opened again, without access or joined further up.
+- **`opened-again.test.ts`**: the order in which a page's rows are applied when it is built, each reason why an unsent
+  row waits for a later one, and what the server is known to have held; then a line the person moved, unsent, that a
+  browser joined too, moved elsewhere, deleted, typed into or moved into a line that was gone, on a page built again
+  after the read; and the same with the app killed between that read and its repair, the page opened again or the row
+  sent with it closed.
+- **`opened-again.random.test.ts`**: the walks of a page that is closed and opened again, beside the same page left
+  open ([The loss walks](#the-loss-walks)).
 - **`aside-rules.test.ts`**: the conditions behind set-aside rows one by one: which deletions an update keeps for a
   server that holds a part of the text, which the sender's repair sends when nothing waits, when a stored row does (one
   that only deletes too) and when a change waits on the server, what a waiting row's deletion counts for, and that a
@@ -2186,8 +2214,9 @@ nothing is on the page twice that is there once on `main`. One of the other ten,
 a word; after that, two confirmed words are lost here in the one, and one is lost and one is there twice in the other,
 and `main` loses another.
 
-**The tracker on a page that waits.** `moves.waits.random.test.ts` in the model walks the tracker alone: the iPad moves,
-splits and deletes lines, then only reads, up to three times, while three browsers do the same, and then is whole. It is
+**The tracker on a page that waits.** `moves.waits.random.test.ts` in the model walks the tracker alone
+(`waits-walk.ts`): the iPad moves, splits and deletes lines, then only reads, up to three times, while three browsers do
+the same, and then is whole. It is
 the walk that shows what a repair with `settle: false` leaves and what it must note: 60 of its seeds lost text while
 such a repair took no note of text the iPad itself had hidden, and they are its test. `WAITS_SEEDS` and
 `WAITS_FIRST_SEED` compare three repairs while the page waits: none (`main`), one that settles, as on a page that does
@@ -2211,6 +2240,37 @@ kept here; in 19 it is right, and here a word that somebody deleted is there as 
 in 1 it is right, and text is lost here. On real pages two causes were seen: the server has taken a copy, which is then
 never deleted, and a browser moves text again that the iPad had copied out of a line it removed (What shows twice for
 it, in Set-aside rows).
+
+**A page opened again.** `opened-again.random.test.ts` takes the same walk and closes the page and opens it again now
+and then, with the app's own build (`openTracked`), also between a read and its repair, as when the app is killed there.
+Beside it the page stays open, and only takes the client IDs that the builds would have had: they decide where text
+lands that two devices write at one place at once. `AGAIN_SEEDS` and `AGAIN_FIRST_SEED` compare the two. Seeds 1-6000,
+with what the server holds applied first, as before, and in stored order, as now ([How a page is opened
+again](#the-editing-document)):
+
+| Seeds in which, before / now | Takes edits, nothing sent | Takes edits, some rows sent | Waits, nothing sent | Waits, some rows sent |
+| --- | --- | --- | --- | --- |
+| both pages end alike | 5,273 / 5,839 | 5,504 / 5,939 | 4,749 / 5,789 | 5,347 / 5,930 |
+| text is there twice only on the one opened again | 440 / 58 | 312 / 22 | 852 / 103 | 430 / 26 |
+| text is lost only on the one opened again | 18 / 1 | 12 / 0 | 18 / 1 | 12 / 0 |
+| text is there twice in one order and not in the other | 427 / 1 | 301 / 3 | 834 / 1 | 421 / 3 |
+| text is lost in one order and not in the other | 20 / 63 | 12 / 36 | 20 / 70 | 12 / 40 |
+
+So more text is lost now than before, beside the text that is there once instead of twice. In all of those seeds but one
+(836) the page that stayed open loses it as well. In the first column that is 62 of the 63: in 42 of them the order
+before ends with a line more than the page that stayed open, and in the others with words more in a line. In 28 text
+that somebody had deleted is back with it.
+
+In the walks of whole pages, on the 11,958 seeds compared above, three end worse now every time and one better (820053,
+typing that was on the page and in the recovery text as well). In 110102, 200354 and 840543 a browser had deleted the
+line that the person had typed in, or had joined another line to, and the order before kept that text. With the page
+never closed, 110102 and 840543 lose it too; 200354 takes other steps then.
+
+The other cure was tried beside it: server state first as before, and a replayed join counts as a move although its line
+is gone already. In the first column of the table 254 seeds instead of 58 then have text twice only on the page opened
+again, and 4 instead of 63 lose text that the order before keeps. In the walks of whole pages ten seeds lose words with
+it every time that the order before keeps (820173, 820457, 820898, 840156, 840370, 840543, 840610, 840650, 840739 and
+840965).
 
 ## Drafts made on the iPad
 
@@ -3083,15 +3143,14 @@ a guess about what another device saw.
   wrong is under [What remains](#what-remains).
 
   **For whoever changes how a build replays its rows.** The rule needs to know what was collected before the read that
-  deleted the source. Today a build applies every row of server state first, so a replayed join finds its source
-  deleted and records no move: the copy stays, and no later read settles it. A build that replays the join before the
-  read, in stored order, does record it. That is safe as long as `serverHolds` gets the body, with its delete set,
-  before the read is applied ("a build that replays the iPad's join and then the stored read",
-  `moves.settle.test.ts`). When a tracker opened on an empty document, as today's are, is first told what the server
-  holds with that read already in, the collected units look old and nothing seems hidden: the next live read settles
-  the copy and the text is nowhere, even if the rebuild itself settles nothing (tried with a probe). "After a relaunch
-  between the read that kept it and the send", in `settle.test.ts`, holds whatever the order of the rows, and fails if
-  a relaunch loses the text.
+  deleted the source. A build replays the join before that read, in stored order ([How a page is opened
+  again](#the-editing-document)), and records the move. That is safe as long as `serverHolds` gets the body, with its
+  delete set, before any row is applied, as `openTracked` does ("a build that replays the iPad's join and then the
+  stored read", `moves.settle.test.ts`). When a tracker opened on an empty document, as the app's are, is first told
+  what the server holds with that read already in, the collected units look old and nothing seems hidden: the next live
+  read settles the copy and the text is nowhere, even if the rebuild itself settles nothing (tried with a probe; "stays
+  where the person put it ..." in `opened-again.test.ts`). "After a relaunch between the read that kept it and the
+  send", in `settle.test.ts`, holds whatever the order of the rows, and fails if a relaunch loses the text.
 - **A refused edit.** When the editing context rebuilds its document after refusing an edit (an attempt holding
   unknown content, a diverged undo step), the tracker forgets what it recorded beyond the rebuilt document. A move
   kept from it would never reach the server, so the sender would read before every send for the rest of the build, and
@@ -3887,21 +3946,16 @@ Four rules hold for all steps:
 - Six things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on,
   none built: the first two found in the second review, the third with the rule for copies the server may show nowhere,
   the next two in the review of the two characters that no text holds, the last in that of the sender's read:
-  - **A kill between a read and the settle it leads to.** When the app is killed after a read is stored and before the
-    repair's row is written, the next launch makes the rescues again but not the settles: the paragraph the browser
-    deleted comes back, or text the browser and the iPad both moved shows twice, as on `main`. The rebuild applies every
-    acknowledged row before the unacknowledged ones, so it never sees the state the live settle saw, and the copies a
-    settle kept (`keptCopies`) are not stored. Replaying the rows in their stored order would fix the first (the
-    review's patch did, in its probe); that assumes the stored order is the order the edits happened in, which has to be
-    checked against `prependLocalDocumentUpdate` and the journal's row moves and merging first. On a page that waits
-    this takes no kill at the wrong moment: the sender's read is stored, the copy is left (What shows twice for it, in
-    Set-aside rows under [The session as built](#the-session-as-built)), and when the requests after it fail and the
-    page is closed or the app killed, the line is there twice when it opens, and is sent so. `main` ends so too once the
-    page has read the browser's change by itself, which it stores as well: in 18 of 18 cases with such a read, and in 4
-    of 18 without one, where a move may be torn. Here it is 32 of the 36. Replaying in the stored order was tried in
-    `openTracked`: the line shows once then, but on a page that still waits when it opens, and no test of
-    `test/document/edit` fails. Pinned in `waiting-page.test.ts`, "FAULT: shows once when the page is opened again
-    before the row leaves".
+  - **What a repair knew is not stored.** A page opened again replays its rows as they were stored ([How a page is
+    opened again](#the-editing-document)), so a kill between a read and the settle it leads to no longer brings a
+    deleted paragraph back or shows a line twice. Two things a repair knew are in no row. That a row was a repair's:
+    replayed, what it copied counts as the person's own move, and when a browser then moves or deletes the text it was
+    copied from, the copy can stay beside the browser's. Of 6,000 walks of the tracker with nothing sent, 58 show text
+    twice that a page that stayed open shows once (440 with the server's rows first), most of them for this. And which
+    copies it had left because their text may show nowhere else (`keptCopies` and `unseenCopies`): a later repair can
+    delete one, and in 1 of the 6,000 text is lost that the open page keeps (seed 836; 18 with the server's rows first).
+    Taking a replayed copy of text that was deleted already for a repair's was tried: 16 seeds show text twice then, but
+    text is lost in 6 instead of 1. Records of what a row did ([Records of edits](#records-of-edits)) could hold both.
   - **Slower sends while typing, against a server without strict updates.** The read before a send counts against the
     same request budget as the sends, so a page edited all the time sends about half as often: an Enter every three
     seconds for three minutes made 29 sends, the longest gap 36 seconds. With [strict updates](#strict-updates) the
