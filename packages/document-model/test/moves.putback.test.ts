@@ -844,6 +844,37 @@ describe("the iPad is closed after a line was put back, and more had happened", 
   });
 });
 
+describe("the person deletes the line that was put back, and the iPad is closed before it sends", () => {
+  /** The person deletes the line put back, then types elsewhere; the rows are stored one by one, or as one. */
+  function deleted(delete_: (device: Device) => void, merge: boolean) {
+    const scene = crossed(["Title", "Alpha", "Beta line", "Omega"], 2);
+    pull(scene.device, scene.server);
+    expect(shown(scene.device.doc)).toEqual(["Title", "Beta line", "Omega"]);
+    delete_(scene.device);
+    write(scene.device, shown(scene.device.doc).length - 1, 0, 0, "x");
+    const { written } = scene.device;
+    return finish(relaunch(scene, scene.origin, [Y.encodeStateAsUpdate(scene.server)], merge ? [Y.mergeUpdates(written)] : written));
+  }
+  test.each([false, true])("it stays deleted (rows stored as one: %s)", (merge) => {
+    const remove = (device: Device) => expect(apply(device.model, { type: "deleteBlock", block: ref(device, 1) })).toMatchObject({ ok: true });
+    expect(deleted(remove, merge)).toEqual(["Title", "xOmega"]);
+    expect(deleted((device) => write(device, 1, 0, 9, ""), merge)).toEqual(["Title", "", "xOmega"]);
+    const letters = (device: Device) => {
+      for (let end = 9; end; end--) write(device, 1, end - 1, end, "");
+      remove(device);
+    };
+    expect(deleted(letters, merge)).toEqual(["Title", "xOmega"]);
+    const joined = (device: Device) => {
+      joinUp(device, 1);
+      write(device, 0, 5, 14, "");
+    };
+    expect(deleted(joined, merge)).toEqual(["Title", "xOmega"]);
+  });
+  test("what is left of it stays", () => {
+    expect(deleted((device) => write(device, 1, 4, 9, ""), true)).toEqual(["Title", "Beta", "xOmega"]);
+  });
+});
+
 describe("the join and the line put back are stored as one row: the page was downloaded in between", () => {
   /** The lines joined into "Alpha" in turn, which the browser deletes; the iPad reads, and its rows become one. */
   function merged(...lines: (string | Line)[]) {
@@ -1236,10 +1267,10 @@ describe("the join and the line put back are stored as one row: the page was dow
     }
   });
 
-  test("LIMIT: a line the person emptied, once put back, shows again, where the page is downloaded once more", () => {
+  test("a line the person emptied, once put back, stays empty, also where the page is downloaded once more", () => {
     const { scene } = merged("Beta");
     write(scene.device, 1, 0, 4, "");
-    expect(downloaded(scene)).toEqual(["Title", "Beta", "", "Omega", "Psi"]);
+    expect(downloaded(scene)).toEqual(["Title", "", "Omega", "Psi"]);
   });
 
   test("a line joined into one put back stays where the iPad cannot show what the browser did with it", () => {

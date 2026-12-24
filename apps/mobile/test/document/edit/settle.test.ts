@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { ConnectionError } from "../../../src/connection/errors";
 import { openTracked, type StoredRow } from "../../../src/document/edit/moves";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
@@ -445,6 +446,31 @@ describe("the browser deletes the paragraph the iPad's join kept, before it read
         expect(await d.rows()).toEqual([]);
         // The naming plan does not know the put-back line, so the batch goes in the plain way, as it did without one.
         if (strict && how === "open") expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, fallbacks: { unaccounted: 1 } });
+      });
+
+    // The send that fails stores the rows as one: the join, the line put back and the person's deletion of that line.
+    for (const answer of ["the request fails", "the reply is lost"])
+      it(`${updates}, the person deletes the line put back, ${answer} and the iPad is killed: it stays deleted`, async () => {
+        const s = await joinedUnsent(strict, ["Title", "Alpha", "Beta", "Omega"], 2);
+        s.deletes(1);
+        await reads(s, s.d);
+        expect(s.a.text()).toEqual(["Title", "Beta", "Omega"]);
+        expect(s.a.remove(1, 0, 4).status).toBe("applied");
+        expect(joinInto(s.a, 1).status).toBe("applied");
+        await s.d.settle();
+        expect(s.a.text()).toEqual(["Title", "Omega"]);
+        s.sends();
+        s.w.fault.send = answer === "the request fails" ? () => new ConnectionError("offline") : () => "lose";
+        await s.d.send();
+        s.w.fault.send = undefined;
+        s.d.kill();
+        const d = await s.w.launch();
+        const a = d.open();
+        await d.settle();
+        expect(a.text()).toEqual(["Title", "Omega"]);
+        await finish(s, d);
+        expect(s.shown()).toEqual(["Title", "Omega"]);
+        expect(await d.recovered()).toBeUndefined();
       });
   }
 });

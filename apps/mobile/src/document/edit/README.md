@@ -3002,7 +3002,8 @@ a guess about what another device saw.
     so there is nothing on the page to compare with. What the rows wrote is compared instead: the join's row holds the
     text of the copy that went. One stored row can hold several edits, and a line deleted in one has letters in common
     with a line joined in another, so a line counts there only when all of its text was copied and all the row wrote
-    beside it is known (`movedWhole`).
+    beside it is known (`movedWhole`). Where a row holds the line put back and the person's deletion of that line, the
+    line is not put back again (`noteDeletedAgain`).
   - *With [strict updates](#strict-updates)* the batch goes in the plain way after one refusal, as on `main` for the same
     join: the naming plan finds the join's copy deleted while its source, which the batch deletes too, still shows on the
     server (`copy-of-live`). It does not look for a later copy of that source, the line put back. The page ends right.
@@ -3608,9 +3609,9 @@ settle chain without its step over a redo is `main`'s own, caught by the walk (s
     of a longer one. What the person typed into the joined text after the join goes with the deleted line, as before.
   - *Where the rows were stored as one and the page was downloaded again*: a hard break or mention can be missing from
     the line; a line joined together with one that the browser moved or deleted can be lost, as on `main`; of two lines
-    with the same text, one can be missing. With a second download, a part the browser deleted, or a line the person
-    emptied, can come back, and a line of which the person deleted a part in the middle shows once more, whole; what the
-    person typed into a line before joining it goes when the browser deletes that line, as on `main`.
+    with the same text, one can be missing. With a second download, a part the browser deleted can come back, and a line
+    of which the person deleted a part in the middle shows once more, whole; what the person typed into a line before
+    joining it goes when the browser deletes that line, as on `main`.
 - **A new paragraph in a quote that a browser writes anew with a heading in it.** The iPad presses Enter at the end of a
   quote's paragraph and types, unsent; the browser writes the quote anew and turns that paragraph into a heading. The
   page ends with the browser's quote alone, on `main` too. A node pairs only with a copy of the same name (`nodePairs`):

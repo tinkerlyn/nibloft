@@ -1179,6 +1179,8 @@ export class MoveTracker {
   private readonly goneMoves: Pick<Pair, "source" | "copy">[] = [];
   /** Sources of the moves of replayed rows that `movedWhole` is not sure of; `putBack` passes them over. */
   private readonly doubtful = new RangeBudget(MAX_OTHER_COPY_RANGES);
+  /** Nodes that replayed rows put a line back for and the person deleted that line since; `putBack` passes them over. */
+  private readonly deletedAgain = new IdSet();
   /** While `writeLines` writes. */
   private puttingBack = false;
   /** The lines put back (`putBack`), each with the node it stands for, until the move that removed that node is held. */
@@ -1636,6 +1638,7 @@ export class MoveTracker {
     const deleted = this.deletedUnits(transaction, ds, false);
     const gone = replay && deleted?.length ? this.noteGoneMoves(ds, deleted) : undefined;
     if (deleted?.length) this.inferMoves(transaction, deleted, this.ownIndex, true, gone);
+    if (replay) this.noteDeletedAgain(ds);
     if (transaction.origin instanceof Y.UndoManager) this.noteRewritten(transaction, transaction.origin);
     // The nodes this transaction deleted, with where its insertions end: a later rescue of content inside them settles
     // only until then (see `Pair`).
@@ -1737,6 +1740,41 @@ export class MoveTracker {
       gone.add(id.client, id.clock, 1);
     }
     return gone;
+  }
+
+  /**
+   * Notes the nodes a replayed row put a line back for (`standsFor`) when the row took all of that line away again and
+   * wrote its text nowhere since: rows stored as one, and the person deleted the line put back. The join's copy, which
+   * went before, is no reason to write the line once more. Two others are written beside a node the row deletes, and are
+   * no such line: the paragraph of an Enter in a line joined afterwards comes before the join's copy, and one an undo
+   * wrote again says something else.
+   */
+  private noteDeletedAgain(ds: DeleteSet) {
+    const letter = ({ item, offset }: Unit) => (item.content instanceof Y.ContentString ? item.content.str[offset]! : `\0${kindOf(item)}`);
+    const says = (node: Y.Item) => unitsUnder(node).map((id) => ({ item: itemAt(this.doc, id)!.item, id })).filter(({ item }) => holdsText(item));
+    const lettersOf = (units: ReturnType<typeof says>) => units.map(({ item, id }) => letter({ item, offset: id.clock - item.id.clock }));
+    let lastCopy: ((id: Y.ID) => Y.ID) | undefined;
+    for (const struct of this.replayedStructs) {
+      const line = struct instanceof Y.Item && struct.content instanceof Y.ContentType ? itemAt(this.doc, struct.id)?.item : undefined;
+      const node = line && this.standsFor(line, ds);
+      const stood = node && itemAt(this.doc, node)?.item;
+      if (!node || !stood) continue;
+      const { client, clock } = line.id;
+      const units = says(line).sort((a, b) => a.id.clock - b.id.clock);
+      if (!units.length || units.some(({ id }) => !Y.isDeleted(ds, id))) continue;
+      const [written, sources] = [lettersOf(units), says(stood)];
+      const letters = lettersOf(sources);
+      let same = 0;
+      for (let at = 0; same < written.length && (at = letters.indexOf(written[same]!, at) + 1); ) same++;
+      if (same < Math.min(written.length, MIN_PARTIAL)) continue;
+      lastCopy ??= this.lastCopies();
+      const ends = sources.map(({ id }) => lastCopy!(id));
+      const wrote = (after: boolean) => ends.some((end) => end.client === client && end.clock > clock === after);
+      if (wrote(true) || (!wrote(false) && !this.deletedBy.has(keyOf(node.client, node.clock)))) continue;
+      // Moved on into a node that is gone as well.
+      const later = [...this.goneStructs()].flat().filter(({ item, offset }) => item.id.clock > clock && holdsText(item) && !Y.isDeleted(ds, Y.createID(client, item.id.clock + offset)));
+      if (!later.map(letter).join("").includes(written.join(""))) this.deletedAgain.add(node.client, node.clock, 1);
+    }
   }
 
   /**
@@ -2415,6 +2453,7 @@ export class MoveTracker {
     for (;;) {
       const outer = node.parent as Y.XmlFragment;
       bytes += attributes(node);
+      if (this.deletedAgain.has(node.id)) return undefined;
       if (!outer._item?.deleted) return bytes <= MAX_REPAIR_BYTES ? { node, outer, shown, ends, bytes, cause: causeOf(node)! } : undefined;
       for (let child = outer._start; child; child = child.right) if (child !== node && visibleIn(server, child.id)) return undefined;
       if (!causeOf(outer._item)) return undefined;
