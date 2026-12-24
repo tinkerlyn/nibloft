@@ -2315,9 +2315,9 @@ export class MoveTracker {
    * the text of other replicas that no line shows here (`candidates`): without it, it takes the copy that is left.
    *
    * `settle: false` decides the same, with the copies that stay for good noted (`unseenCopies`, `keptCopies`), and deletes
-   * none of this replica's copies of text the server deleted meanwhile that another replica's text stands for: for a
-   * caller that could not send such a copy back should the server lose that text. A copy this repair wrote again itself
-   * goes (`writtenAgain`).
+   * none of this replica's copies of text the server deleted meanwhile that another replica's text stands for, nor a line
+   * put back that another replica deleted: for a caller that could not send such a copy back should the server lose that
+   * text. A copy this repair wrote again itself goes (`writtenAgain`).
    */
   repair(server: Y.Snapshot, moment: Y.Snapshot | null = server, { settle = true }: { settle?: boolean } = {}): boolean {
     const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
@@ -2363,7 +2363,7 @@ export class MoveTracker {
       settles = [];
       if (!rescues.length) break;
     }
-    wrote = this.dropLines(moment) || wrote;
+    wrote = this.dropLines(settle ? moment : null) || wrote;
     const lines = this.putBack(server, left, MAX_REPAIR_TRANSACTIONS - transactions);
     transactions += lines;
     if (unsure.length) {

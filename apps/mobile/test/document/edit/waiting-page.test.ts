@@ -465,12 +465,10 @@ describe("a page opened with something of the server's waiting", () => {
   it.each([
     [true, false],
     [true, true],
+    [false, false],
     [false, true],
   ])("keeps them too when the page reads something else meanwhile (strict sends: %s; the request after it fails: %s)", async (strict, fails) => {
     expect(await readsMeanwhile(strict, fails)).toContain("second theirs");
-  });
-  it.fails("FAULT: keeps them when that request is sent without `strict` and works", async () => {
-    expect(await readsMeanwhile(false, false)).toContain("second theirs");
   });
 });
 
@@ -700,6 +698,8 @@ describe("a line the person and a browser both joined, on a page that waits", ()
       await pull();
       server.restore("p", clean);
     }
+    // Built again when what it waited for arrived: it takes edits, and settles as any page does.
+    const once = further || waits === "the page opened with something waiting";
     const waiting = waits === "the page opened with something waiting" ? EDITABLE : INCOMPLETE;
     expect(state()).toEqual(waiting);
     change(browser(), (doc) => doc.getXmlFragment(DOCUMENT_FIELD).delete(paragraphs(doc).indexOf(refused), 1));
@@ -709,8 +709,8 @@ describe("a line the person and a browser both joined, on a page that waits", ()
     });
     expect(await sendThrough(page, (request, send) => (leaves || request === 1 ? send() : failed(page, send)))).toBe(2);
     expect(state()).toEqual(waiting);
-    expect(times(pane.text(), line)).toBe(further ? 1 : 2);
-    expect(times(text(), line)).toBe(leaves && !further ? 2 : 1);
+    expect(times(pane.text(), line)).toBe(once ? 1 : 2);
+    expect(times(text(), line)).toBe(leaves && !once ? 2 : 1);
     /** What the page waits for arrives. */
     const whole = () => {
       if (half) return returns(half.mover);
@@ -735,13 +735,17 @@ describe("a line the person and a browser both joined, on a page that waits", ()
     expect(await page.d.recovered()).toBe(" mine");
   });
 
-  // As on `main`, which shows it twice there as well, and without " mine" as recovery text on the last two pages.
-  it.each(WAITS)("is on the server twice, for good, when the row leaves while the page waits (%s)", async (waits) => {
+  // As on `main`, which shows it twice there as well, and without " mine" as recovery text on the second page.
+  it.each([
+    ["is on the server twice, for good,", "a move may be torn", 2],
+    ["is on the server twice, for good,", "a change has no place", 2],
+    ["shows once", "the page opened with something waiting", 1],
+  ] as const)("%s when the row leaves while the page waits (%s)", async (_, waits, count) => {
     const page = await doubled(waits, true);
     page.whole();
     await page.rounds();
     await settled(page, page.pane);
-    expect(times(page.text())).toBe(2);
+    expect(times(page.text())).toBe(count);
     expect(await page.d.recovered()).toBe(" mine");
   });
 
@@ -774,7 +778,12 @@ describe("a line the person and a browser both joined, on a page that waits", ()
     expect(pane.text()).toEqual(page.text());
     return times(page.text());
   }
-  const AGAIN = WAITS.flatMap((waits) => (["closed", "killed"] as const).map((how) => [waits, how] as const));
+  const ways = (waits: Waits[]) => waits.flatMap((one) => (["closed", "killed"] as const).map((how) => [one, how] as const));
+  const AGAIN = ways(["a move may be torn", "a change has no place"]);
+
+  it.each(ways(["the page opened with something waiting"]))("shows once when the page is opened again before the row leaves (%s; %s)", async (waits, how) => {
+    expect(await again(waits, how)).toBe(1);
+  });
 
   // `main` has it too: at times where a move may be torn, and on every such page that has read the browser's change by itself.
   it.fails.each(AGAIN)("FAULT: shows once when the page is opened again before the row leaves (%s; %s)", async (waits, how) => {

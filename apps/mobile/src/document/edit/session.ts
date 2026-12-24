@@ -1115,12 +1115,14 @@ export class DocumentSession {
       // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
       if (server && this.known) this.known = lost && !this.torn ? server : union(this.known, server);
       // A reply that shows that the server lost something says nothing of who deleted what: what a session sends back
-      // (`restoreLost`) brings this iPad's own deletions to a server that lacks the join that made them.
+      // (`restoreLost`) brings this iPad's own deletions to a server that lacks the join that made them. While a move may
+      // be torn the page sends nothing back and every reply looks so, and the repair deletes no copy (`settle: false`).
       // Not while the server's own state waits for text this page has not got either (`document_dependencies_missing`): it
       // can hold the deletion of a move and not the insertion, and this iPad's copy of the text is then the only one that
       // shows. Nor when the page took other server state while the read was under way: it can be the newer one, and a
       // browser's words deleted or moved since would come back from this one.
-      this.repairMoves(epoch, edited, newest && server && Y.snapshotContainsUpdate(server, update) ? server : undefined, lost ? undefined : server);
+      const read = newest && server && Y.snapshotContainsUpdate(server, update) ? server : undefined;
+      this.repairMoves(epoch, edited, read, lost && !this.torn ? undefined : server);
     } finally {
       this.reading = undefined;
     }
