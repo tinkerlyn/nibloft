@@ -2593,15 +2593,15 @@ describer's labels and the cards' readings; the slot closes it when the account 
   page's edits wait. `AccountSender` (`largePages.ts`) notes that answer, and `editorBlock` reports `unsentTooLarge`
   while the page also holds an edit of the person's; rows that only give back text the server lost do not count. Nor
   does the read before a send for moves, without which the edits leave too. They do not while a repair is not stored
-  ([Storing a read](#storing-a-read), step 5): on an open page too large to read they then wait, and this banner does not
-  say so (from the code, not tested). The banner stays the same through the sender's attempts, so VoiceOver says it once.
-  It ends when the page is read whole, and then the edits leave by themselves. The note is in memory: after a launch the
-  banner comes with the sender's first attempt, so not before the iPad has been online. An open editor that takes no
-  read for the round after a refusal (it has no text, was found too large itself, or holds a change that has no place)
-  does not send the refused typing plain while the banner is up: `AccountSender` asks the server for it, and the rows
-  wait. Once the server answers, they wait for the editor to take the answer or to close. Everywhere else these edits
-  count as any unsent ones: signing out asks first, Remove downloads and moving the page to the trash refuse, the body
-  stays, and the recovery list names the page once it is in the trash.
+  ([Storing a read](#storing-a-read), step 5): on an open page too large to read they then wait, and this banner does
+  not say so (from the code, not tested). The banner stays the same through the sender's attempts, so VoiceOver says it
+  once. It ends when the page is read whole, and then the edits leave by themselves. The note is in memory: after a
+  launch the banner comes with the sender's first attempt, so not before the iPad has been online. An open editor that
+  takes no read for the round after a refusal (it has no text, or was found too large itself) does not send the refused
+  typing plain while the banner is up: `AccountSender` asks the server for it, and the rows wait. Once the server
+  answers, they wait for the editor to take the answer or to close. Everywhere else these edits count as any unsent
+  ones: signing out asks first, Remove downloads and moving the page to the trash refuse, the body stays, and the
+  recovery list names the page once it is in the trash.
 
   A refused keystroke (a refused acknowledgment or the input's `refused` event) shows `mobileDocumentEditor.refused.*`
   for five seconds and is announced. Discard runs `DocumentDrafts.discardEdits` and then `session.retry()`: the editing
