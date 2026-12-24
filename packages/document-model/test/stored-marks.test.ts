@@ -2,7 +2,7 @@ import { Transform } from "@tiptap/pm/transform";
 import { initProseMirrorDoc, updateYFragment } from "@tiptap/y-tiptap";
 import { expect, test } from "vitest";
 import * as Y from "yjs";
-import { bindDocument, DOCUMENT_EDIT_ORIGIN, type EditIntent } from "../src/index";
+import { bindDocument, DOCUMENT_EDIT_ORIGIN, MoveTracker, type EditIntent } from "../src/index";
 import { documentSchema as schema } from "../src/schema";
 import { body } from "./fixtures";
 
@@ -263,4 +263,30 @@ test("a line whose link has an attribute the iPad does not know stays protected,
   expect(Y.encodeStateAsUpdate(pad.doc)).toEqual(before);
   pad.type("below", "T", true);
   expect(linksOf(pad.doc)).toEqual([link]);
+});
+
+test("a word typed in a link keeps it when a browser gives the line another type at that moment, however the link is stored, and is plain when the browser took the link off too", () => {
+  const heading = (tr: Transform) => tr.setBlockType(1, 1, schema.nodes.heading, { level: 1 });
+  const HEADINGS: [string, (tr: Transform) => void, string][] = [
+    ["heading", heading, `start [oneT two](${href}) endZ`],
+    ["heading without the link", (tr) => (unlinks(tr), heading(tr)), "start oneT two endZ"],
+  ];
+  for (const link of [old, { href }, full])
+    for (const [what, inBrowser, expected] of HEADINGS) {
+      const update = stored(...SHAPES.text(link));
+      const pad = new Native(update);
+      const tracker = new MoveTracker(pad.doc);
+      pad.type("one", "T", true);
+      pad.type("end", "Z", true);
+      const web = open(update, 3);
+      browser(web, inBrowser);
+      const server = new Y.Doc();
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(web));
+      Y.applyUpdate(pad.doc, Y.encodeStateAsUpdate(server));
+      tracker.repair(Y.snapshot(server));
+      Y.applyUpdate(server, Y.encodeStateAsUpdate(pad.doc));
+      expect(seen(server), what).toEqual([expected]);
+      // One link, stored in one way: a removal takes all of it off.
+      expect(new Set(linksOf(server).map((each) => JSON.stringify(each))).size, what).toBeLessThanOrEqual(1);
+    }
 });

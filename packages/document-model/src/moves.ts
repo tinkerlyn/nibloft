@@ -1154,6 +1154,8 @@ export class MoveTracker {
   private openedVector?: Map<number, number>;
   /** Own units an undo or redo wrote again, to the unit each wrote again (Yjs notes only the other way, `redone`). */
   private readonly rewrittenFrom = new MappingIndex();
+  /** The deletions of other replicas that took a text node holding own unsent text: the marks it had until then are in them. */
+  private readonly textTakenBy = new WeakMap<Y.XmlText, DeleteSet[]>();
   /** Own element nodes another replica's deletion took, by item ID: which items they held then, for their copy. */
   private readonly takenBy = new Map<string, (id: Y.ID, item: Y.Item) => boolean>();
   /**
@@ -2096,6 +2098,10 @@ export class MoveTracker {
           if (start >= end) continue;
           this.candidates.add(client, start, end - start);
           this.goneWith.add(client, start, end - start);
+          if (item.parent instanceof Y.XmlText) {
+            const taken = this.textTakenBy.get(item.parent) ?? [];
+            if (!taken.includes(ds)) this.textTakenBy.set(item.parent, [...taken, ds]);
+          }
           if (item.content instanceof Y.ContentType) this.takenBy.set(keyOf(client, item.id.clock), (id, unit) => !unit.deleted || Y.isDeleted(ds, id));
         }
       }
@@ -2825,7 +2831,12 @@ export class MoveTracker {
     const id = Y.createID(item.id.client, item.id.clock + from);
     const content = item.content;
     const attributes = formatsBefore(parent, item, server, this.own);
-    if (content instanceof Y.ContentString) return { id, len: to - from, text: content.str.slice(from, to), attributes };
+    if (content instanceof Y.ContentString) {
+      const taken = parent instanceof Y.XmlText ? this.textTakenBy.get(parent) : undefined;
+      const typedIn = taken && formatsBefore(parent, item, server, this.own, taken);
+      const lost = Object.keys(typedIn ?? {}).filter((key) => !Object.hasOwn(attributes, key));
+      return { id, len: to - from, text: content.str.slice(from, to), attributes, ...(lost.length && { lost }) };
+    }
     if (content instanceof Y.ContentEmbed) return { id, len: 1, embed: content.embed as object, attributes };
     if (content instanceof Y.ContentType) {
       const shown = this.own.has(item.id.client)
@@ -2909,11 +2920,13 @@ export class MoveTracker {
       nodeTarget = { type: parent, index: liveIndex(parent, unit.item) + unit.offset + (after ? 1 : 0) };
       if (anchorType instanceof Y.XmlText) textTarget = { type: anchorType, index: after ? anchorType.length : 0 };
     }
+    const beside = parent instanceof Y.XmlText && rescue.pieces.some(({ lost }) => lost) ? formatsBefore(parent as Y.AbstractType<unknown>, unit.item) : {};
     for (const piece of rescue.pieces) {
       const from = this.nextClock();
       let copied = false;
       if (textTarget && piece.text !== undefined) {
-        textTarget.type.insert(textTarget.index, piece.text, piece.attributes);
+        const again = (piece.lost ?? []).filter((key) => Object.hasOwn(beside, key)).map((key) => [key, beside[key]]);
+        textTarget.type.insert(textTarget.index, piece.text, { ...piece.attributes, ...Object.fromEntries(again) });
         textTarget.index += piece.text.length;
         copied = true;
       } else if (textTarget && piece.embed !== undefined) {
@@ -2977,6 +2990,8 @@ type RescuedPiece = {
   /** The units a node copy holds copies of. */
   copied?: Y.ID[];
   attributes: Record<string, unknown>;
+  /** Marks the text was typed in that went with its text node: it gets them back where the text beside its copy has them. */
+  lost?: string[];
 };
 type Rescue = { anchor: Anchor; pieces: RescuedPiece[] };
 /** A line a replayed row wrote, what it holds, and what of that has no known source. */
@@ -3105,13 +3120,23 @@ function attributesOn(type: Y.XmlElement | Y.XmlText, server: Y.Snapshot): Recor
   return attributes;
 }
 
-/** The formatting at `item` in `parent` as the server shows it, own formats counted too. */
-function formatsBefore(parent: Y.AbstractType<unknown>, item: Y.Item, server: Y.Snapshot, own: ReadonlySet<number>): Record<string, unknown> {
+/**
+ * The formatting at `item` in `parent` as the server shows it, own formats counted too, and with `taken` the formats
+ * those deletions took. Without a server, as this replica shows it.
+ */
+function formatsBefore(
+  parent: Y.AbstractType<unknown>,
+  item: Y.Item,
+  server?: Y.Snapshot,
+  own?: ReadonlySet<number>,
+  taken: readonly DeleteSet[] = [],
+): Record<string, unknown> {
   const attributes: Record<string, unknown> = {};
   if (!(parent instanceof Y.XmlText)) return attributes;
   for (let current = parent._start; current && current !== item; current = current.right) {
     if (!(current.content instanceof Y.ContentFormat)) continue;
-    if (!visibleIn(server, current.id) && !own.has(current.id.client)) continue;
+    const shown = server ? visibleIn(server, current.id) || !!own?.has(current.id.client) : !current.deleted;
+    if (!shown && !taken.some((ds) => Y.isDeleted(ds, current!.id))) continue;
     const { key, value } = current.content;
     if (value === null) delete attributes[key];
     else attributes[key] = value;
