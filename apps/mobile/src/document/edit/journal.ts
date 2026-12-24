@@ -378,7 +378,8 @@ type BodyWaiter = JournalBody & Pick<Waiter, "pageId" | "admit" | "resolve" | "r
  * queued behind it, because later updates can depend on the lost ones; the session then rebuilds from the replica.
  * With a read's group (`queueRead`) or a repair among them, all of them are written once more first, under the same IDs
  * and in the same order: the typing behind it is not lost for a read that could not be stored (the README, "Storing a
- * read", step 5). A newer body (`queueBody`) that fails before the page has applied it takes nothing with it.
+ * read", step 5). Failed again, the rows of other pages are written without them. A newer body (`queueBody`) that fails
+ * before the page has applied it takes nothing with it.
  */
 export class DocumentJournal {
   private queued: Waiter[] = [];
@@ -509,7 +510,12 @@ export class DocumentJournal {
         }
         again = !again && !account && failed.some(({ read, repair }) => read || repair);
         if (again) this.queued = failed;
-        else for (const waiter of failed) if (waiter !== left) waiter.reject(error);
+        else {
+          // Failed again. Rows of other pages did not call for it and build on none of it: they have a write of their own.
+          const pages = new Set(failed.filter(({ read, repair }) => read || repair).map(({ pageId }) => pageId));
+          this.queued = account || !pages.size ? [] : failed.filter(({ pageId }) => !pages.has(pageId));
+          for (const waiter of failed) if (waiter !== left && !this.queued.includes(waiter)) waiter.reject(error);
+        }
         continue;
       }
       again = again && ahead > 0;

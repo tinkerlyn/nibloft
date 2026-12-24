@@ -392,6 +392,22 @@ describe("journal queue", () => {
       expect(await outcomes(g.queueBody())).toEqual(["fulfilled"]);
     });
 
+    it("that fails twice takes no row of another page with it: that row is stored by a write of its own", async () => {
+      const g = await group(["commit", "commit"]);
+      const other = editor();
+      let typed: Promise<string> | undefined;
+      const work = g.queueBody({
+        apply: () => {
+          typed = g.journal.queue({ ...entry(other.edit("on another page"), "on another page"), pageId: "q" });
+          g.type("typed on it");
+        },
+      });
+      expect(await outcomes(work)).toEqual(["rejected"]);
+      expect(await outcomes(typed!, ...g.typing)).toEqual(["fulfilled", "rejected"]);
+      expect(await g.stored()).toEqual(["on another page"]);
+      expect(g.seen).toEqual({ writes: 3, applied: 1 });
+    });
+
     it("that the queue leaves out, or refuses, concerns the body alone, before the page has applied it and after", async () => {
       const g = await group();
       expect(await outcomes(g.queueBody({ store: () => false }))).toEqual(["fulfilled"]);
