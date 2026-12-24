@@ -395,10 +395,7 @@ describe("typing a strict server refuses, on an open page that takes no read", (
       page.pane.close();
     });
 
-    // Without the page's text the round has nothing to name the paragraph by, as on a page downloaded again
-    // (`known-losses.test.ts`, "FAULT: is recovery text when the page was downloaded again before the send").
-    const lost = kind === "waiting";
-    (lost ? it.fails : it)(`${lost ? "FAULT: " : ""}is recovery text after the page has become smaller, not lost`, async () => {
+    it("is recovery text after the page has become smaller, not lost", async () => {
       const page = await cases[kind]();
       await attempts(page);
       await smaller(page);
