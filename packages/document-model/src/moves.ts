@@ -36,7 +36,8 @@ type End = { client: number; end: number };
  * the copies of a line put back (`putBack`).
  */
 type Pair = { source: Y.ID; copy: Y.ID; settles: boolean; cause?: End; line?: boolean };
-type Move = { client: number; end: number; pairs: Pair[] };
+/** `start`: of a stored row, where the row's insertions start. */
+type Move = { client: number; start?: number; end: number; pairs: Pair[] };
 
 /** The clock after the last copy of some pairs. */
 function copiesEnd(pairs: readonly Pair[]): number {
@@ -1130,6 +1131,9 @@ export class MoveTracker {
   private risky: Y.ID[] = [];
   /** The row being replayed: what it deletes, and what it inserted. */
   private replaying?: DeleteSet;
+  /** What the person typed in the row being replayed, and where its insertions start, by client. */
+  private typed = "";
+  private readonly rowStarts = new Map<number, number>();
   private replayedStructs: readonly object[] = [];
   /** The delete sets of replayed rows: what an own node held when another replica's deletion took it (`takenBy`). */
   private readonly replayed: DeleteSet[] = [];
@@ -1241,9 +1245,13 @@ export class MoveTracker {
   }
 
   /** Applies an own row (`apply`) as an own transaction whose deletions are the row's delete set. */
-  replay<T>(update: Uint8Array, apply: () => T): T {
+  replay<T>(update: Uint8Array, apply: () => T, typed = ""): T {
     const { structs, ds } = Y.decodeUpdate(update);
-    for (const struct of structs) this.own.add(struct.id.client);
+    for (const { id } of structs) {
+      this.own.add(id.client);
+      this.rowStarts.set(id.client, Math.min(this.rowStarts.get(id.client) ?? Infinity, id.clock));
+    }
+    this.typed = typed;
     this.replaying = ds;
     this.replayedStructs = structs;
     this.replayed.push(ds);
@@ -1252,6 +1260,8 @@ export class MoveTracker {
     } finally {
       this.replaying = undefined;
       this.replayedStructs = [];
+      this.typed = "";
+      this.rowStarts.clear();
     }
   }
 
@@ -1458,11 +1468,18 @@ export class MoveTracker {
       });
       if (!pairs.length) return;
     }
+    // What the person typed in a row stays: edits a send merged into one row can read like a move. It is known as the copy all
+    // the same, for what somebody writes beside the source goes there.
+    const written = new Set<Unit>();
+    if (own && this.typed)
+      for (const { to, into, len } of matches)
+        if (this.typed.includes(to.key.slice(into, into + len))) for (let k = 0; k < len; k++) written.add(to.units[into + k]!);
     // A repair copies what was deleted already; replayed, its sources are the ones the row did not delete itself.
     const repairing = transaction.origin === DOCUMENT_REPAIR_ORIGIN;
     let last: { source?: Y.Item; of: Pick<Pair, "cause" | "line"> } = { of: {} };
     const ids = pairs.map(({ source, copy }) => {
       const id = unitId(source);
+      if (written.has(copy)) return { source: id, copy: unitId(copy), settles: false };
       const pair: Pair = { source: id, copy: unitId(copy), settles: !repairing && Y.isDeleted(transaction.deleteSet, id) };
       if (!repairing && (pair.settles || !this.replaying)) return pair;
       if (last.source !== source.item) {
@@ -1483,7 +1500,8 @@ export class MoveTracker {
   /** Adds own moves, one per copies' client, and forgets the oldest past `MAX_MOVES` or `MAX_PAIRS`, never the newest. */
   private addMoves(pairs: readonly Pair[]) {
     for (const byClient of groupBy(pairs, ({ copy }) => copy.client)) {
-      this.moves.push({ client: byClient[0]!.copy.client, end: copiesEnd(byClient), pairs: byClient });
+      const { client } = byClient[0]!.copy;
+      this.moves.push({ client, start: this.rowStarts.get(client), end: copiesEnd(byClient), pairs: byClient });
       this.pairCount += byClient.length;
     }
     let drop = 0;
@@ -2849,7 +2867,8 @@ export class MoveTracker {
     const lines = new IdSet();
     for (const { pairs } of this.moves) for (const { copy, line } of pairs) if (line) lines.add(copy.client, copy.clock, 1);
     for (const move of this.moves) {
-      if (move.end <= (server.sv.get(move.client) ?? 0)) continue;
+      // Held in part: rows merged after the server took one of them. What it has deleted can be what that one did.
+      if ((move.start ?? move.end - 1) < (server.sv.get(move.client) ?? 0)) continue;
       for (const { source, copy, settles, cause, line } of move.pairs) {
         const deletedElsewhere = settles || (!!cause && cause.end > (server.sv.get(cause.client) ?? 0));
         if (!deletedElsewhere || !this.own.has(copy.client) || !(source.clock < (moment.sv.get(source.client) ?? 0) && Y.isDeleted(moment.ds, source)))

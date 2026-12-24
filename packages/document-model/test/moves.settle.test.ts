@@ -824,6 +824,43 @@ describe("a build that replays the iPad's join and then the stored read, which i
   }
 });
 
+describe("edits a send merged into one row, replayed before a read that shows their sources deleted", () => {
+  /** The page is opened from the stored body and the row, and then reads the server. */
+  function reads(stored: Uint8Array, row: Uint8Array, server: Y.Doc, typed?: string) {
+    const page = ipad(stored);
+    page.tracker.replay(row, () => Y.applyUpdate(page.doc, row), typed);
+    Y.applyUpdate(page.doc, Y.encodeStateAsUpdate(server));
+    page.tracker.repair(Y.snapshot(server));
+    return blocks(page.doc);
+  }
+
+  test("a line joined twice stays when the server took the first join: nobody else deleted it", () => {
+    const stored = base("Alpha", "Beta", sentence);
+    const server = replica(stored);
+    const live = ipad(stored);
+    for (const at of [1, 0]) {
+      expect(apply(live.model, { type: "joinBlocks", block: ref(live, at), next: ref(live, at + 1) })).toMatchObject({ ok: true });
+      if (at) Y.applyUpdate(server, live.written[0]!); // The reply is lost, and the next send merges both joins into one row.
+    }
+    expect(reads(stored, Y.mergeUpdates(live.written), server)).toEqual([`AlphaBeta${sentence}`]);
+  });
+
+  test.each([
+    [`${sentence} again`, true],
+    ["", false],
+  ])("text the person typed is no copy of a line they deleted (typed: '%s')", (typed, stays) => {
+    const stored = base("Alpha", sentence, "Omega");
+    const server = replica(stored);
+    server.getXmlFragment(field).delete(1, 1);
+    const live = ipad(stored);
+    live.doc.transact(() => {
+      live.doc.getXmlFragment(field).delete(1, 1);
+      typeAt(live.doc, 0, 5, sentence);
+    });
+    expect(reads(stored, Y.mergeUpdates(live.written), server, typed)).toEqual([stays ? `Alpha${sentence}` : "Alpha", "Omega"]);
+  });
+});
+
 describe("what is not a character (a hard break, a mention) in the text both devices moved", () => {
   /** The source is "Beta line", a node, "Gamma line": the iPad joins it into "ab", and so does the browser. */
   function withNode(kind: "hardBreak" | "userMention", collected: boolean) {

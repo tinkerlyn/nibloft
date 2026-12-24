@@ -2958,6 +2958,12 @@ a guess about what another device saw.
 - **Settle.** A settled copy takes with it the copies later own moves made of it (Enter in a joined paragraph, undoing
   a join, a redo), up to 32 steps. A rescue's own copy settles too while the own move that caused the rescue has not
   reached the server and the server deleted its source.
+  A send can merge two rows after the server took the first of them and the reply was lost. A line that is gone there
+  can then be gone because the first one deleted it. So the copies of a row settle only while the server holds nothing
+  of the row, not only while it lacks its end (`start` of a `Move`). What the person typed in a row (`typed` in the
+  journal) never settles: edits merged into one row can read like a move. It is known as the line's copy all the same,
+  as what somebody types into the line goes there. Pinned in `moves.settle.test.ts` and, on whole pages,
+  `merged-rows.pages.test.ts`.
 - **A copy the other device may have hidden.** When the browser moves text the iPad moved too into a paragraph the
   iPad removed, that move deletes nothing the iPad still shows, so it is not inferred; its copy arrives inside the
   removed paragraph and goes with it once the iPad's change reaches the server. A settle there would leave the text
