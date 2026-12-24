@@ -3,11 +3,12 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import yauzl from "yauzl";
 import { makeTestTempDir, removeTestTempDir } from "../../../scripts/test-temp.mjs";
 import { buildApp } from "../src/app.js";
 import { cleanOrphanFiles } from "../src/attachments.js";
+import { hashToken } from "../src/auth/tokens.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
 import { attachments, fileCellUploads } from "../src/db/schema.js";
@@ -67,24 +68,19 @@ async function zipContents(data: Buffer) {
   return entries;
 }
 
-async function fixture(previousMigration?: string) {
+async function prepareServer() {
   root = makeTestTempDir("nibloft-file-cell-");
   const dataDir = path.join(root, "data");
   const scratch = path.join(root, "scratch");
   await fs.mkdir(scratch, { mode: 0o700 });
   const config = loadConfig({ APP_SECRET: "file-cell-fixture-secret", DATA_DIR: dataDir, DEMO_PAGE: "false", UPDATE_CHECK: "false" });
-  const start = async () => (app = await buildApp({ db: openDb(path.join(dataDir, "fixture.sqlite")), config }));
-  if (previousMigration) {
-    const migrations = path.join(root, "migrations");
-    await fs.cp(path.join(import.meta.dirname, "../migrations"), migrations, { recursive: true });
-    const journalFile = path.join(migrations, "meta/_journal.json");
-    const journal = JSON.parse(await fs.readFile(journalFile, "utf8")) as { entries: { tag: string }[] };
-    const cutoff = journal.entries.findIndex(({ tag }) => tag === previousMigration);
-    expect(cutoff).toBeGreaterThanOrEqual(0);
-    journal.entries = journal.entries.slice(0, cutoff + 1);
-    await fs.writeFile(journalFile, JSON.stringify(journal));
-    vi.stubEnv("MIGRATIONS_DIR", migrations);
-  }
+  const file = path.join(dataDir, "fixture.sqlite");
+  const start = async (db = openDb(file)) => (app = await buildApp({ db, config }));
+  return { root, dataDir, scratch, file, start };
+}
+
+async function fixture() {
+  const { dataDir, scratch, start } = await prepareServer();
   const server = await start();
   const owner = await setupAdmin(server);
   const editor = await inviteUser(server, owner, { name: "Editor", email: "editor@example.test", password: "fixture-password" });
@@ -251,24 +247,62 @@ it("binds the actor and exact cell, rolls back a failed edit, and replays across
   expect(ok(await f.commit(editor, [id])).row.values[f.propertyId]).toBeNull();
 });
 
-it("applies migration 0083 over existing published attachments without rewriting them", async () => {
-  const f = await fixture("0082_staged_member_provisioning");
-  // The current server expects the new table during uploads; this fixture represents the old published state.
-  const id = randomUUID();
-  await fileStore(f.dataDir).putBuffer(id, bytes);
-  f.server.db.insert(attachments).values({ id, pageId: f.rowId, filename, mimeType: "text/plain", size: bytes.length }).run();
-  ok(await f.owner.patch(f.rowPath, { values: { [f.propertyId]: [{ id, name: filename }] } }));
-  const cookie = f.owner.cookie;
-  await close();
-  vi.unstubAllEnvs();
-  const upgraded = await f.start();
-  expect(upgraded.db.select().from(fileCellUploads).all()).toEqual([]);
-  expect(storageUsage(upgraded.db, instance)).toEqual({ reservedBytes: 0, usedBytes: bytes.length });
-  const owner = new Client(upgraded);
-  owner.cookie = cookie;
-  expect((await owner.get(`/api/attachments/${id}`)).rawPayload).toEqual(bytes);
-  expect(ok(await owner.get(f.rowPath)).row.values[f.propertyId]).toEqual([{ id, name: filename }]);
-  expect(upgraded.db.$client.pragma("foreign_key_check")).toEqual([]);
+describe("a database of an older server", () => {
+  let server: Awaited<ReturnType<typeof prepareServer>>;
+  let old: ReturnType<typeof openDb>["$client"];
+
+  // Migrating a new file can take seconds on a busy disk, so it isn't part of the test's own time.
+  beforeEach(async () => {
+    server = await prepareServer();
+    const migrations = path.join(import.meta.dirname, "../migrations");
+    const previous = path.join(server.root, "migrations");
+    const journal = JSON.parse(await fs.readFile(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { tag: string }[] };
+    const cutoff = journal.entries.findIndex(({ tag }) => tag === "0082_staged_member_provisioning");
+    expect(cutoff).toBeGreaterThanOrEqual(0);
+    journal.entries = journal.entries.slice(0, cutoff + 1);
+    await fs.mkdir(path.join(previous, "meta"), { recursive: true });
+    await fs.writeFile(path.join(previous, "meta/_journal.json"), JSON.stringify(journal));
+    for (const name of ["mobile", ...journal.entries.map(({ tag }) => `${tag}.sql`)]) await fs.symlink(path.join(migrations, name), path.join(previous, name));
+    vi.stubEnv("MIGRATIONS_DIR", previous);
+    old = openDb(server.file).$client;
+    vi.unstubAllEnvs();
+  });
+
+  it("applies migration 0083 over existing published attachments without rewriting them", async () => {
+    const { dataDir, file, start } = server;
+    // Today's server can't run on this schema, so the published file is written as rows, as a server of that time left them.
+    const id = randomUUID();
+    const cookie = "file-cell-owner-session";
+    const published = [{ id, name: filename }];
+    const rowsOf = (client: typeof old) =>
+      ["pages", "database_properties", "attachments"].map((table) => client.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
+    await fileStore(dataDir).putBuffer(id, bytes);
+    old.exec(`
+      INSERT INTO users (id, name, email, password_hash, role) VALUES ('owner', 'Owner', 'owner@example.test', 'unused', 'admin');
+      INSERT INTO workspaces (id, name, kind, created_by) VALUES ('space', 'Space', 'shared', 'owner');
+      INSERT INTO workspace_members (workspace_id, user_id, role) VALUES ('space', 'owner', 'owner');
+      INSERT INTO pages (id, workspace_id, kind, title, created_by) VALUES ('database', 'space', 'database', 'Files', 'owner');
+      INSERT INTO database_properties (id, database_id, name, type) VALUES ('files', 'database', 'Files', 'file');
+      INSERT INTO pages (id, workspace_id, parent_id, kind, page_type, title, created_by) VALUES ('row', 'space', 'database', 'row', 'document', 'Row', 'owner');
+    `);
+    old.prepare("INSERT INTO sessions (token_hash, user_id, auth_source, expires_at) VALUES (?, 'owner', 'local', ?)").run(hashToken(cookie), Date.now() + 3_600_000);
+    old.prepare("INSERT INTO attachments (id, page_id, filename, mime_type, size, created_by) VALUES (?, 'row', ?, 'text/plain', ?, 'owner')").run(id, filename, bytes.length);
+    old.prepare("UPDATE pages SET props = ? WHERE id = 'row'").run(JSON.stringify({ files: published }));
+    expect(old.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'file_cell_uploads'").get()).toBeUndefined();
+    const before = rowsOf(old);
+    old.close();
+
+    const migrated = openDb(file);
+    expect(rowsOf(migrated.$client)).toEqual(before);
+    const upgraded = await start(migrated);
+    expect(upgraded.db.select().from(fileCellUploads).all()).toEqual([]);
+    expect(storageUsage(upgraded.db, instance)).toEqual({ reservedBytes: 0, usedBytes: bytes.length });
+    const owner = new Client(upgraded);
+    owner.cookie = `nibloft_session=${cookie}`;
+    expect((await owner.get(`/api/attachments/${id}`)).rawPayload).toEqual(bytes);
+    expect(ok(await owner.get("/api/databases/database/rows/row")).row.values.files).toEqual(published);
+    expect(upgraded.db.$client.pragma("foreign_key_check")).toEqual([]);
+  });
 });
 
 it("rechecks authorization after object I/O and safely reclaims an expired preparation and its quota", async () => {
