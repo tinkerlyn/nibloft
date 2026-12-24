@@ -30,7 +30,7 @@ import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { ViewModel } from "../edit/view";
 import { plainText, sameSeen, seen } from "./model.mjs";
-import { waitUntil } from "./wait.mjs";
+import { limited, stopAll, waitUntil, within } from "./wait.mjs";
 import { launchBrowser, webPerson } from "./web.mjs";
 
 export { PROBE_INTERVAL };
@@ -46,33 +46,38 @@ function ok(response) {
  *
  * Clocks: the iPad's timers (the editing session's probes, the sender's schedule and back-offs) run only when the
  * test moves its manual clock with `advance`, which moves the in-process server's clock by the same amount, so the
- * request and write budgets of both sides agree. The browser runs on real time; everything that waits for it waits
+ * request and write budgets of both sides agree. (The harness moves it itself in one case: a read waits for the
+ * session's request budget, see `finished`.) The browser runs on real time; everything that waits for it waits
  * on observable state (`waitUntil`), never on a fixed delay.
  */
 export async function mixedWorld() {
   const stack = [];
   onTestFinished(async () => {
     vi.restoreAllMocks();
-    for (const stop of stack.splice(0).reverse()) await stop();
+    await stopAll(stack.splice(0).reverse());
   });
-  const cleanup = (stop) => stack.push(stop);
+  const cleanup = (stop, what) => stack.push({ stop, what });
 
-  const local = await startConnectionServers({ webDir: inject("mixedWebDir"), collab: true });
-  cleanup(local.close);
+  const local = await within(startConnectionServers({ webDir: inject("mixedWebDir"), collab: true }), "the throwaway server to start");
+  cleanup(local.close, "the throwaway server");
   const instance = local.instances[0];
-  const owner = new Client(instance.app);
-  owner.cookie = instance.cookie;
+  const session = new Client(instance.app);
+  session.cookie = instance.cookie;
+  const owner = limited(session, "the owner's request to the server");
   const sqlite = instance.app.db.$client;
   const collab = instance.app.collab;
   const root = makeTestTempDir("nibloft-mixed-");
-  cleanup(() => removeTestTempDir(root));
+  cleanup(() => removeTestTempDir(root), "the removal of the iPad's folder");
   const wall = Date.now.bind(Date);
   let offset = 0;
   // Whole milliseconds, so that the clock's sums are exact: a timer set for `now + 10 s` must be due once the test moves
   // the clock by 10 s, which fractional sums do not guarantee.
   const start = Math.ceil(performance.now());
   vi.spyOn(Date, "now").mockImplementation(() => wall() + offset);
-  const writer = await inviteUser(instance.app, owner, { name: "Writer", email: "writer@example.test", password: "writer-password" });
+  const writer = limited(
+    await within(inviteUser(instance.app, owner, { name: "Writer", email: "writer@example.test", password: "writer-password" }), "the writer's account"),
+    "the writer's request to the server",
+  );
   const writerId = await writer.id();
   const ownerId = await owner.id();
   const workspaceId = ok(await owner.post("/api/workspaces", { name: "Notes" })).workspace.id;
@@ -80,13 +85,13 @@ export async function mixedWorld() {
 
   // --- The browser ---------------------------------------------------------------------------------------------
   const launched = await launchBrowser();
-  cleanup(() => launched.close());
+  cleanup(() => launched.close(), "the browser");
   const web = await webPerson(launched, instance.issuer, instance.cookie);
-  cleanup(() => web.close());
+  cleanup(() => web.close(), "the browser profile");
   /** The owner in a new browser profile: no IndexedDB copy of any page, as on another computer. */
   async function freshWeb() {
     const person = await webPerson(launched, instance.issuer, instance.cookie);
-    cleanup(() => person.close());
+    cleanup(() => person.close(), "the fresh browser profile");
     return person;
   }
 
@@ -185,9 +190,12 @@ export async function mixedWorld() {
     },
     clock: () => ({ elapsedMs: performance.now() + offset, wallMs: Date.now(), bootId: "mixed-harness" }),
   });
-  const profile = await client.connectServer(instance.issuer);
-  const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
-  const identity = await client.completeAuthorization(handle, await instance.approve(authorizeUrl, writer.cookie));
+  // The harness's own calls on the connection, with a limit; the product code below holds the client itself.
+  const connection = limited(client, "the iPad's connection");
+  const approve = (url) => within(instance.approve(url, writer.cookie), "the writer's approval of the iPad");
+  const profile = await connection.connectServer(instance.issuer);
+  const { handle, authorizeUrl } = await connection.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+  const identity = await connection.completeAuthorization(handle, await approve(authorizeUrl));
   const updateWire = documentUpdateWire(client, identity);
   const remoteWire = documentRemoteWire(client, identity);
   const newId = () => uuid7(randomBytes(16), Date.now());
@@ -227,18 +235,18 @@ export async function mixedWorld() {
    *
    * `describer` replaces the controller's describer for a document (the golden files' describer, which shows dates as
    * stored); by default the editing's own describer runs, with the labels the screen sets. `strict`: the sender sends
-   * strict updates while discovery advertises them, as `sync/native.ts` wires it; MIXED_STRICT=1 makes it the default,
-   * to run every suite strict.
+   * strict updates while discovery advertises them, as `sync/native.ts` wires it. MIXED_STRICT=0 makes plain updates the
+   * default, as against a server that does not offer strict ones.
    */
-  async function device(directory = join(root, "ipad"), { describer, strict = process.env.MIXED_STRICT === "1" } = {}) {
+  async function device(directory = join(root, "ipad"), { describer, strict = process.env.MIXED_STRICT !== "0" } = {}) {
     const files = nodeFiles(directory);
     const manager = new ReplicaManager(nodeSql, files);
     // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.
     manager.registerUnsentWork(pendingSyncWork);
     manager.registerUnsentWork(pendingDocumentEdits);
     const replicaIdentity = { canonicalOrigin: identity.issuer, accountId: identity.userId, instanceId: identity.instanceId };
-    const replica = await manager.open(replicaIdentity);
-    cleanup(() => replica.close().catch(() => undefined));
+    const replica = await within(manager.open(replicaIdentity), "the iPad's replica to open");
+    cleanup(() => replica.close().catch(() => undefined), "the iPad's replica");
     let alive = true;
     // The slot's state (`sync/native.ts`): `ending` once the account's recovery begins, `foreground` while the app is.
     let ending = false;
@@ -307,7 +315,7 @@ export async function mixedWorld() {
     cleanup(async () => {
       queue.stop();
       await queue.settled().catch(() => undefined);
-    });
+    }, "the iPad's download queue");
     /** The editing document of each page opened, as the session holds it now (the harness's reference, for assertions). */
     const documents = new Map();
     // `openDocumentEditing`: the account's sessions with the slot's gates. `available` is not `restoredFromBackup`: a
@@ -343,9 +351,9 @@ export async function mixedWorld() {
       };
       return { describe: describer ? describer(doc) : made.describe, schedule };
     };
-    cleanup(async () => editing.destroy());
+    cleanup(async () => editing.destroy(), "the iPad's editing");
     const detachSender = drafts.sender.attach(context, manual);
-    cleanup(async () => detachSender());
+    cleanup(async () => detachSender(), "the iPad's sender");
 
     // The account's recovery, as the slot runs it (`beginRecovery` and `updateAccount` in `sync/native.ts`), with the
     // recovery journal in memory.
@@ -368,15 +376,46 @@ export async function mixedWorld() {
     };
     client.configureAccountRecovery(beginRecovery);
 
+    // A session's read waits while its 10 requests a minute are used up, and that minute passes on the iPad's clock,
+    // which stands still while a scenario waits for the iPad. Such a wait would never end (it was the rare hang of the
+    // scenarios with two text nodes: they open the page again until two random client IDs come in the order they need,
+    // a request each time). So the clock moves to where the budget has room, as time does in the app, and only then.
+    const { poller } = sessions;
+    const acquire = poller.acquire.bind(poller);
+    let waiting = 0;
+    poller.acquire = async () => {
+      waiting++;
+      try {
+        await acquire();
+      } finally {
+        waiting--;
+      }
+    };
+    async function finished(work, what) {
+      let ended = false;
+      const end = within(work, what).finally(() => {
+        ended = true;
+      });
+      end.catch(() => undefined);
+      while (!ended) {
+        await Promise.race([end, new Promise((resolve) => setTimeout(resolve, 250))]);
+        const room = Math.max(sessions.requests.next(), poller.waitUntil);
+        if (ended || !waiting || room <= mono()) continue;
+        offset += room - mono();
+        await tick();
+      }
+      return end;
+    }
+
     /** Lets the download queue, the sessions, the journal and the sender finish what they started. */
     async function settle() {
       for (let round = 0; round < 3; round++) {
         await tick();
-        await sessions.poller.settled();
-        await queue.settled();
-        for (const pageId of documents.keys()) await sessions.session(pageId)?.settled();
-        await drafts.journal.settled();
-        await drafts.sender.settled();
+        await finished(poller.settled(), "the iPad's probes to settle");
+        await within(queue.settled(), "the iPad's download queue to settle");
+        for (const pageId of documents.keys()) await within(Promise.resolve(sessions.session(pageId)?.settled()), "the iPad's editing session to settle");
+        await within(drafts.journal.settled(), "the iPad's journal to settle");
+        await finished(drafts.sender.settled(), "the iPad's sender to settle");
         await quiet();
       }
     }
@@ -473,13 +512,13 @@ export async function mixedWorld() {
 
     return {
       directory,
-      manager,
-      replica,
-      engine,
-      drafts,
+      manager: limited(manager, "the iPad's replica manager"),
+      replica: limited(replica, "the iPad's replica"),
+      engine: limited(engine, "the iPad's sync engine"),
+      drafts: limited(drafts, "the iPad's drafts", { deep: ["journal", "sender"] }),
       editing,
       sessions,
-      queue,
+      queue: limited(queue, "the iPad's download queue"),
       documents,
       context,
       open,
@@ -490,7 +529,7 @@ export async function mixedWorld() {
        */
       async background() {
         foreground = false;
-        await drafts.background();
+        await within(drafts.background(), "the iPad's drafts to go to the background");
         await settle();
       },
       /** The app returns to the foreground: backoffs end, the sessions probe and the sender runs at once. */
@@ -508,16 +547,16 @@ export async function mixedWorld() {
        * the person's choice when it holds unsent work).
        */
       async finishRecovery() {
-        const intent = await recovery.getIntent();
+        const intent = await within(recovery.getIntent(), "the iPad's recovery journal");
         if (!intent) return;
         ending = true;
         engine.freeze();
         editing.destroy();
-        await engine.drain();
+        await within(engine.drain(), "the iPad's sync engine to drain");
         const state = client.getSnapshot().accounts.find((entry) => entry.identity.userId === identity.userId)?.state;
         if (intent.phase !== "reauth") {
-          if (await recovery.credentialToRetire(state)) await client.signOut(identity);
-          await recovery.finish();
+          if (await within(recovery.credentialToRetire(state), "the credential the iPad's recovery retires")) await connection.signOut(identity);
+          await within(recovery.finish(), "the iPad's recovery to finish");
         }
         await quiet();
       },
@@ -530,8 +569,8 @@ export async function mixedWorld() {
       modelText: (pageId) => plainText(documents.get(pageId)().getXmlFragment("default")),
       /** Waits for queued rows, then sends at once, as on pane close or connection return. */
       async flush() {
-        await drafts.journal.settled();
-        await drafts.sender.flush(context);
+        await within(drafts.journal.settled(), "the iPad's journal to settle before a send");
+        await finished(drafts.sender.flush(context), "the iPad's sender to flush");
         await settle();
       },
       /** Update requests work again (reads never failed): the sender's backoff ends and the rows are sent at once. */
@@ -556,23 +595,31 @@ export async function mixedWorld() {
        */
       async syncCatalog() {
         offset += CATALOG_DIGEST_INTERVAL_MS;
-        const state = await engine.sync();
+        const state = await within(engine.sync(), "the iPad's catalog sync");
         await settle();
         return state;
       },
-      recovered: (pageId) => replica.readSnapshot((tx) => readRecoveredText(tx, pageId)),
+      recovered: (pageId) =>
+        within(
+          replica.readSnapshot((tx) => readRecoveredText(tx, pageId)),
+          "the iPad's recovery text",
+        ),
       /** Every row of the page, in sequence order. */
       rows: (pageId) =>
-        replica.read(
-          `SELECT u.operation_id AS id, u.origin, u.acknowledged, u.bytes, e.dispatched, e.typed, e.server, e.session, e.generation
-           FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
-           WHERE u.page_id = ? ORDER BY u.sequence`,
-          [pageId],
+        within(
+          replica.read(
+            `SELECT u.operation_id AS id, u.origin, u.acknowledged, u.bytes, e.dispatched, e.typed, e.server, e.session, e.generation
+             FROM document_updates u LEFT JOIN document_edits e ON e.operation_id = u.operation_id AND e.page_id = u.page_id
+             WHERE u.page_id = ? ORDER BY u.sequence`,
+            [pageId],
+          ),
+          "the iPad's rows of the page",
         ),
       /** The page as a relaunch would open it: the downloaded body and every row, in sequence order. */
       async stored(pageId) {
-        const [body] = await replica.read("SELECT body FROM download_pages WHERE page_id = ?", [pageId]);
-        const rows = await replica.read("SELECT bytes FROM document_updates WHERE page_id = ? ORDER BY sequence", [pageId]);
+        const read = (sql) => within(replica.read(sql, [pageId]), "the iPad's stored copy of the page");
+        const [body] = await read("SELECT body FROM download_pages WHERE page_id = ?");
+        const rows = await read("SELECT bytes FROM document_updates WHERE page_id = ? ORDER BY sequence");
         const doc = new Y.Doc();
         doc.getXmlFragment("default");
         if (body?.body) Y.applyUpdate(doc, body.body);
@@ -695,7 +742,7 @@ export async function mixedWorld() {
      */
     async advertiseUpdates(on) {
       network.withoutUpdates = !on;
-      await client.checkServerProfile(identity);
+      await connection.checkServerProfile(identity);
     },
     /**
      * The replica in `directory` comes back from a device backup on a new install: the install's marker, which a backup
@@ -762,13 +809,13 @@ export async function mixedWorld() {
       }
     },
     /** The person signs out on the iPad: the connection ends the account and the slot's recovery begins. */
-    signOut: () => client.signOut(identity),
+    signOut: () => connection.signOut(identity),
     /** The connection's handle on an account deletion made on this iPad (`pinAccountDeletion`). */
-    pinDeletion: () => client.pinAccountDeletion(identity),
+    pinDeletion: async () => limited(await connection.pinAccountDeletion(identity), "the iPad's account deletion"),
     /** Signs the iPad in again as the writer: a new device session in the same generation. */
     async signInAgain() {
-      const again = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
-      return client.completeAuthorization(again.handle, await instance.approve(again.authorizeUrl, writer.cookie));
+      const again = await connection.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
+      return connection.completeAuthorization(again.handle, await approve(again.authorizeUrl));
     },
     rotate: () => {
       sqlite.prepare("UPDATE sync_instance SET rotate_on_start = 1").run();

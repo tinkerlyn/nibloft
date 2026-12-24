@@ -1,6 +1,6 @@
 import { expect, it, onTestFailed } from "vitest";
 import { mixedWorld, paragraph } from "./harness.mjs";
-import { count, seeded, tokens } from "./model.mjs";
+import { count, seeded, shown, tokens } from "./model.mjs";
 import { expectOnceInOrder, runSeed } from "./expect.mjs";
 
 const SEED = runSeed();
@@ -135,3 +135,45 @@ it("refuses to undo the iPad's typing after the browser typed in the same paragr
   expect(texts.ipadModel).toBe(texts.server);
   expect(w.web.errors).toEqual([]);
 });
+
+// The iPad's Enter in one item of a numbered list, then the browser typing in another. Content stored through the server's
+// API can lack attributes that the web's schema gives a default; the browser writes them when it draws the block again.
+// For the iPad that is somebody else's change to the list its Enter changed, and clears the undo. A list the browser wrote
+// has them, and the undo stays.
+it.each([
+  ["stored through the API without its start: refused, nothing changes", true],
+  ["written by the browser: undone", false],
+])(
+  'known difference (README, Known differences from the web: "Missing default attributes"): undo of the iPad\'s Enter after the browser typed in another item of a numbered list %s',
+  async (_, throughApi) => {
+    const item = (text) => ({ type: "listItem", content: [paragraph(text)] });
+    const content = [{ type: "orderedList", content: [item("first line"), item("second")] }, paragraph("last")];
+    const w = await mixedWorld();
+    const ipad = await w.device();
+    const pageId = await w.page(throughApi ? content : [], ipad);
+    const pane = ipad.open(pageId);
+    await ipad.settle();
+    const tab = await w.web.open(pageId);
+    if (!throughApi) await tab.setContent({ type: "doc", content });
+    await w.converge(pageId, ipad, tab);
+    const start = () => w.serverDoc(pageId).getXmlFragment("default").get(0).getAttribute("start");
+    expect(start()).toBe(throughApi ? undefined : 1);
+    expect(pane.splitAt("first").every(({ status }) => status === "applied")).toBe(true);
+    await w.converge(pageId, ipad, tab);
+    await tab.typeAt("second", " wword");
+    await w.converge(pageId, ipad, tab);
+    expect(start()).toBe(1);
+    const [{ status, reason }] = pane.batch([{ type: "undo" }]);
+    expect(reason ?? status).toBe(throughApi ? "undo-unavailable" : "applied");
+    const ends = throughApi
+      ? ["ordered @0 1.: first", "ordered @0 2.:  line", "ordered @0 3.: second wword", "paragraph: last"]
+      : ["ordered @0 1.: first line", "ordered @0 2.: second wword", "paragraph: last"];
+    expect(shown(pane.blocks())).toEqual(ends);
+    await w.converge(pageId, ipad, tab);
+    const texts = await w.observe(pageId, ipad, pane, tab);
+    expectOnceInOrder(texts, [["first", "line", "second", "wword", "last"]]);
+    expect(texts.browser).toBe(texts.server);
+    expect(texts.ipadModel).toBe(texts.server);
+    expect(w.web.errors).toEqual([]);
+  },
+);

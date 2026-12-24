@@ -2492,9 +2492,9 @@ Actions is off for this repository). A change to the editor session, the journal
   (`apps/mobile/vitest.mixed.config.mts`, files `test/document/mixed/*.mixed.mjs`), outside the default `pnpm test`.
   Chromium comes from Playwright's cache, not the repository: install it once with
   `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`. Each file and each scenario runs
-  alone (`test:mixed <file> -t <name>`). On an Apple M3 Pro, three files at a time, a whole run (96 scenarios) took
-  114–116 seconds warm (Chromium installed; every run builds the web app again), 155 seconds beside 12 CPU-bound
-  processes and 184 seconds beside the full iPad suite. A
+  alone (`test:mixed <file> -t <name>`). A whole run is 200 scenarios, three files at a time. On an Apple M3 Pro kept busy
+  by other work (load average 10 to 25), it took 10 to 20 minutes warm (Chromium installed; every run builds the web app
+  again). It was not timed on an idle Mac since it had 96 scenarios, which took 114–116 seconds. A
   cold run was not timed separately: it also reads everything from disk, and the first one on a machine needs the
   Chromium install (about 200 MB).
 - **Server.** A throwaway local server per scenario from `startConnectionServers({ webDir, collab: true })`
@@ -2505,6 +2505,12 @@ Actions is off for this repository). A change to the editor session, the journal
   roots, and folders of a run still going are kept (`leftovers.mixed.mjs`).
 - **Record.** A run ends with one line (`record.mts`): the commit, whether the tree had changes, the counts, and the
   expected failures by name, so that a pass can be tied to a commit.
+- **Strict updates are the default.** Every device of the harness sends strict updates, as the app does against a server
+  that offers them. `MIXED_STRICT=0` makes a run with plain updates, as against a server without them; a scenario about
+  one of the two asks for it itself. With plain updates the scenarios whose iPad moves text hold because of that move:
+  it makes the iPad read before it sends. Typing alone is sent unread, which two pins of `together.moves` state.
+- **What it holds.** `test/document/mixed/COVERAGE.md` says, edit by edit and family by family, which scenario holds
+  which line of the acceptance bar, what no scenario holds, and which faults no open pull request claims.
 - **Web client.** `playwright-core`, pinned, drives headless Chromium: a browser per scenario and a fresh profile per
   person, signed in with a session cookie, typing into the real TipTap editor with key events. Helpers added to the
   page before it loads (`window.__mixed`) read the editor's document, selection and Yjs state; they write only to set
@@ -2651,6 +2657,9 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | Today's web opens a body holding content of a newer web version | The web writes: it deletes the unknown inline node and block and the text under the unknown mark, and in some runs rewrites the paragraph with an unknown attribute. | The web writes nothing. | The web editor (y-tiptap), not the iPad. |
 | A paragraph between two bulleted lists made a bullet | The iPad joins the list above only; the web joins both. | The iPad joins both too. | `convertToList` in `edits.ts`: joining the list below as well recreates its items, a move this change leaves out. |
 | The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders, with strict updates | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Decided: shared behaviour with the web, kept pinned (see [Known differences from the web](#known-differences-from-the-web)). Strict updates change nothing here: nothing is hidden. | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
+| The browser takes a link off that the server wrote while the iPad types inside it; both orders | The typed word and the rest of the line, up to its end, are linked. No text is lost. | Nothing in the line is linked. | The iPad writes typed text with all six attributes of the web's link; the stored link has fewer, so the typed word becomes a link of its own, and Yjs opens the stored one again after it. The browser's removal takes the link's end away, so the reopened one runs on to the end of the line. The link has to lack attributes. Neither the web's editor nor the iPad writes such a link; the server's converters do: Markdown (imports, pages written over the API or by an AI agent, capture), HTML and Notion imports leave out `title` and `icon`, and the demo space's link has its address alone. So it is met on any page that came in that way, until a browser has written that paragraph again. A cure is either side of it: the converters write all six, or the iPad types with the attributes that are stored. `together.inline`, "FAULT: the browser takes a link off that the server wrote ...". |
+| The iPad takes such a link off while the browser types inside it; both orders. Two browsers end the same | The link is back on its own words, and does not spread. | Nothing in the line is linked. | The browser writes the whole linked text again with all six attributes when it is typed in, which brings back what the iPad took off. The converters writing all six cure it. `together.inline`, "FAULT: the iPad takes a link off that the server wrote ...". |
+| The iPad and a browser give the same block the same type, or indent, outdent or lift the same list item, and the browser's edit arrives first | An empty line stays beside the text on every side: a heading, a paragraph or an item of the kind both made. Nothing is lost and nothing shows twice. | One block. | Each side makes a block and copies the text into it. The iPad then takes back its copy (a settle, [Edits that move text](#edits-that-move-text)), which deletes characters and not the block they were in. A join of two lines makes no block and leaves none. `together.moves`, "FAULT: both sides make the same edit that moves text, in every family, and no empty line is left ...". |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
 the files named) and reverted afterwards; every one turned at least one scenario red. A pinned fault whose observation
@@ -3891,6 +3900,15 @@ goes another way after losing three earlier tokens. Classified:
 - **The window.** Typing another device adds inside a node the iPad moved is rescued if the iPad reads it before the
   server applies the move: always for a move made offline, and online unless it reaches the server in the one round
   trip between the read and the send. The web has the same window for its own joins.
+- **A block the browser swaps with the one beside it.** The browser's Mod+Shift+Arrow moves a block past its neighbour.
+  Whichever of the two the person moved, the one that ends below is deleted and written anew, a quote with all its
+  lines. So the window holds for it too: what the iPad typed into it is lost when the iPad's typing reached the server
+  while that browser was offline, also when the person in the browser only moved the other block. When the iPad reads
+  the swap before it sends, the typing follows: always with strict updates, because the server refuses the typing.
+  Without them typing alone is sent unread, and is lost when the swap arrives first, too. List items are another case
+  (Known differences from the web, below). Pinned in `together.moves.mixed.mjs`, "FAULT: the browser moves a line, a
+  quote or a divider past the block beside it ..." and "FAULT: against a server without strict updates, the browser
+  moves a line, ...".
 - **Comments on the moved half.** Enter keeps the longer half in place, so a comment on the shorter half still loses
   its passage: its anchor points into the characters the split deleted, as on the web for either half.
 - **Formatting.** A rescue places text by the nearest moved character; formatting is what the server shows on the
@@ -4170,6 +4188,23 @@ Four rules hold for all steps:
   [Which of two equal characters a deletion takes](../../../../../packages/document-model/README.md#which-of-two-equal-characters-a-deletion-takes)).
 - Forward delete at the end of a block joins only with a following text block in the same parent.
 - Lines pasted into a list item become separate items.
+- **Backspace beside a quote (not yet decided: the owner decides which of the two is wanted).** At the start of a later
+  line of a quote, the iPad joins the line to the one above, and the web takes it out of the quote, as a paragraph after
+  it. At the start of the paragraph after a quote, the iPad takes the paragraph into the quote as a line of its own, and
+  the web joins its text to the quote's last line. No text is lost either way. TipTap's quote handles the key itself;
+  the model does what ProseMirror's own join does, which is what the comparison tests in `apps/web` call, so they see no
+  difference. Pinned in `parity.mixed.mjs`, "known difference ... Backspace beside a quote".
+- **Typing in a list item the browser moves** is shown once, in another place. When a browser swaps two list items,
+  y-tiptap writes each item's new text into the item that was there. What the iPad typed meanwhile stays with the item
+  it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.
+  Outside lists it stays with its line or falls under What remains, above ("A block the browser swaps with the one
+  beside it"). Pinned in `together.moves.mixed.mjs`, "known difference ... the browser swaps two list items".
+- **Missing default attributes** clear the iPad's undo. Content stored through the server's API as JSON, by a template
+  or by the Notion import can lack an attribute the web's schema gives a default, such as a numbered list's `start`. The
+  browser writes it when it draws that block again: someone typing in one item changes the list itself. On the iPad that
+  is another device's change to the list, and an undo of the iPad's Enter in another item is then refused
+  (`undo-unavailable`), where it works in a list the browser wrote. Nothing else changes. Pinned in `online.mixed.mjs`,
+  "known difference ... Missing default attributes".
 - What the server lost and the session sends again (see Server loss under [As built](#the-session-as-built)) is sent
   as the iPad person's update, so page history credits a browser person's lost typing to the iPad person. Two iPads
   that both saw it both send it; the text appears once, because both carry the same items.
@@ -4276,6 +4311,37 @@ Four rules hold for all steps:
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
 - Search of unsent edits: offline search follows the acknowledged body.
+- **The iPad's formatting is lost when a browser moves its line: to fix before the Document editor is switched on.** The
+  person makes a word bold, links it or checks a to-do on the iPad. A browser that has not seen it joins that line to
+  the one above, gives it another type, indents it, or presses Enter in front of the word. The text is there once, and
+  the bold, the link or the check is gone on every side: a to-do that was ticked shows as open. Nothing says so, and
+  there is no recovery text, which holds typing alone. It happens in both orders: with the iPad's edit still unsent,
+  although the iPad reads the browser's change before it sends, and with the iPad's edit on the server while the browser
+  was offline. The move tracker carries the iPad's unsent typing into the other device's copy; a mark or an attribute
+  stays on the characters or the block the browser deleted. This is the other direction of "Formatting" under [What
+  remains](#what-remains), where the browser's mark is lost. For the unsent half the tracker would have to set the
+  iPad's unsent marks and attributes again on the other device's copy, since it knows which character stands for which;
+  the other half is "The window" there. Pinned in `together.inline.mixed.mjs`, "FAULT: the iPad makes a word bold, links
+  one and checks a to-do ...", in both orders.
+- **A comment loses its passage when its line is moved: to fix before the Document editor is switched on, as far as the
+  iPad does it.** A comment is anchored to the characters of its passage. When the line is joined to the one above, gets
+  another block type, is indented or outdented, or loses an inline atom in front of the passage, its text is copied and
+  those characters are deleted. The comment stays in the list with the words it quotes, and nothing on the page is
+  highlighted. Nobody else has to be editing. **Today's web does the same alone, in all of these cases,** so it is a
+  fault of the web to report as well; switching the iPad's editor on adds a second way to it. Only Enter is better on
+  the iPad (Comments on the moved half, under [What remains](#what-remains)). A to-do's check, another heading level and
+  joining the next line to the commented one keep the passage on both. What keeping it on the iPad would take, none of
+  it built:
+  - **to show it again:** the model's `resolveAnchor` finds a passage by the comment's quoted words when they are on the
+    page exactly once, and the iPad has each comment's anchor and quote. No screen uses it yet, and the web's highlights
+    do not do it, so the web would need the same. It fails when the passage was edited or its words are there twice.
+  - **to keep the anchor:** the model knows which new character stands for which old one, so the iPad could give each
+    comment on a line it moves a new anchor. The server has no way to change a comment's anchor. It would need one,
+    taken together with the update that moves the text, and open to people who may edit the page and did not write the
+    comment.
+
+  Pinned in `together.comments.mixed.mjs`, "FAULT: a comment keeps its passage when its line is ...": on the iPad alone, in
+  the browser alone, and on either side while the other types in the passage, in both orders.
 - Editing the Document body of a database row the catalog does not list as a page (one reached only through its
   database): the gate keeps it in the read view, and a session opened on it stays `unsupported` ("This page can’t be
   edited on iPad yet."). A row the catalog lists opens in the editor like any Document (The screen, above).

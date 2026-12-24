@@ -219,6 +219,10 @@ export function shown(blocks) {
   });
 }
 
+/** The lines of `shown` with runs of equal marks side by side written as one: an edit can leave them apart. */
+export const merged = (lines) =>
+  lines.map((line) => line.replace(/\{([^}]*)\}\[(?=[^\]]*\]\{\1\})/g, "\u0000$1\u0000").replace(/\]\u0000[^\u0000]*\u0000/g, ""));
+
 const OUTLINE_ATTRS = ["level", "start", "type", "checked", "textAlign", "color", "backgroundColor", "title", "latex", "name", "date", "href", "futureData"];
 
 /**
