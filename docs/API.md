@@ -921,7 +921,8 @@ action. The result is not a transferable credential or an offline authorization 
 
 Set `AI_PROVIDER_ORIGIN` to an HTTPS origin and `AI_PROVIDER_CREDENTIAL` to its server bearer credential. Both
 settings are required to enable these routes. The server uses the configured origin for every request and rejects
-redirects. The built-in Assistant retains its independent provider settings. Share selected text with the inference
+redirects. The built-in Assistant keeps its independent provider settings unless
+[`AI_PROVIDER_ASSISTANT`](#the-assistant-through-the-provider) is `true`. Share selected text with the inference
 service only after the person reviews the operation. A quote sends the text to the provider to estimate its bounds.
 
 Web, phone PWA and direct desktop use `/api/ai/v1` with their signed-in instance cookie. iPad and future native
@@ -985,6 +986,104 @@ Before using an assertion and again before dispatch or answer delivery, verify i
 [machine callback](#provider-actor-verification). The provider must pin the instance's HTTPS origin and expected
 instance ID when enrolling it. Use canonical identity mapping at the integration boundary if the same person or
 owner spans multiple instance databases.
+
+### The Assistant through the provider
+
+With `AI_PROVIDER_ASSISTANT=true`, the built-in Assistant uses the same provider, credential, assertions and callback as
+the text actions. It is off by default, and needs `AI_PROVIDER_ORIGIN` and `AI_PROVIDER_CREDENTIAL`. While it is on, the
+Assistant's own service, key, model, address and guest settings are left out of Administration, and changing one returns
+`409 setting_managed`. Saved values stay stored, unused, for a server that turns the mode off again. No error leads back
+to them.
+
+The provider implements two more things: a chat endpoint, and callbacks for as long as an answer is open.
+
+#### `POST /v1/chat/completions`
+
+The instance first calls `/v1/models` for the page, with an assertion of its own, to check the model, its availability
+and the rate the person was shown. Then it sends one request:
+
+| Header | Value |
+| --- | --- |
+| `Authorization` | `Bearer <AI_PROVIDER_CREDENTIAL>` |
+| `X-AI-Instance` | The instance ID |
+| `X-AI-Actor` | A new assertion, used for this call only |
+| `X-AI-Resource` | The page ID the assertion is bound to. Pass it as `resourceId` to the callback. |
+| `Idempotency-Key` | A new lowercase UUID for each request a person makes. The same value is the `quoteId` for `/v1/status`. |
+| `Accept` | `text/event-stream, application/json` |
+
+The JSON body holds exactly `model`, `messages`, `max_tokens`, `stream: true` and
+`stream_options: { "include_usage": true }`. `model` is an ID from `/v1/models` and must not be replaced by another.
+`messages` have the role `system`, `user` or `assistant` and plain text as `content`. `max_tokens` is the limit the
+person was shown: at most the model's `outputTokens`, and at most 8,000. The text can hold 30,000 characters of a page
+and a conversation of 20 messages with up to 8,000 characters each. There is no quote and no separate confirmation: the
+provider reserves the maximum, or refuses.
+
+A successful reply is 200 with `Content-Type: text/event-stream`, in the format of OpenAI's chat completions:
+
+- `choices[0].delta.content` carries text, and `finish_reason` says why it ended. `length` is shown as a cut answer and
+  `content_filter` as a declined one.
+- One event reports `usage` with `prompt_tokens`, `completion_tokens` and optionally
+  `prompt_tokens_details.cached_tokens`. Cached tokens are part of the prompt tokens.
+- `data: [DONE]` follows only once the request is settled. An answer without it is incomplete, whatever came before.
+- An event with `error` instead of `[DONE]` ends an incomplete answer.
+
+A refusal is any status from 400 up with `{ "error": { "message", "type", "code", "request_id" } }`. The instance reads
+`code` and `request_id` only, and also accepts `request_id` beside `error`. `request_id` is present exactly when the
+request was already on its way to the model. These codes have a text of their own: `insufficient-credits`, `budget`,
+`request-rate`, `route-unavailable`, `disabled`, `key-invalid`, `key-exhausted`, `model-cap`, `too-large`, `not-found`,
+`busy`, `duplicate-request` and `unresolved`. Any other code is shown as a general refusal. Messages from the provider
+are never shown or logged.
+
+The instance waits up to 2 minutes for the reply and for each next event, and up to 10 minutes for the whole answer. A
+provider that needs longer to begin can send SSE comment lines, which count as a sign of life. When the person stops or
+leaves, or their access ends, the instance closes the connection. That ends the text and says nothing about the charge.
+
+#### Long answers and assertions
+
+An assertion for a chat request stays verifiable while its call is open, for at most 10 minutes and never past the
+session's own deadline. Each callback reads the session, page access, team membership, groups and policy again. Any
+change since the start returns 404, and the provider must then stop sending text. `expiresAt` in the reply is at most 45
+seconds after `observedAt`, as for every other operation: verify again before that, for example every 10 seconds. The
+assertion ends with its call. The instance also checks access itself, before the first text and at least every 5 seconds
+while text arrives.
+
+#### Counting and recovery
+
+The instance stores the request ID with references, bounds and the admission time before it sends anything, and counts
+the request in the same transaction: against the page owner's and the instance's `aiRequestsPerDay`, and against the
+Assistant's own limit per person. It never repeats a request and never sends it under another ID.
+
+| What the instance sees | What it does |
+| --- | --- |
+| `[DONE]` with usage within the bounds | Adds the tokens once |
+| A refusal without `request_id`, or no connection at all | Gives the request back |
+| `duplicate-request`, a refusal with `request_id`, an `error` event, a cut stream, any other reply, `[DONE]` without valid usage, or a person who left | Asks `/v1/status` with a new assertion and the same ID |
+
+`/v1/status` answers as it does for quotes. `settled` with valid usage adds the tokens once, `canceled` gives the request
+back, and anything else leaves it counted. While the server runs it asks again after 5 seconds, 30 seconds and 3 minutes.
+It also asks when the same session opens the Assistant on that page again, so that a restart loses nothing. Every
+assertion needs the original session and current access to the page. If either is gone, the request stays counted.
+
+#### Clients
+
+The Assistant's routes are for browser sessions: web, phone PWA and direct desktop. API tokens, app tokens and devices
+cannot use them. All of them name a page. Without one the server answers `400 page_required`, as the owner of the page is
+charged. Guests are refused. So are people from outside the team that owns the page, and everyone on a page without an
+identifiable owner (`404 not_found`).
+
+| Path under `/api/plugins/assistant` | Request | Response |
+| --- | --- | --- |
+| `GET /info` | | `{ available, metered: true, configured, host, limit, used }` |
+| `POST /models` | `{ pageId }` | `{ models }`, each with `id`, `mode`, `availability`, `outputLimit` and `rate: { id, input, cachedInput, output }` or `null` |
+| `POST /run`, `POST /chat` | The usual fields, with `requestId`, `model`, `rateId` (or `null`) and `outputLimit` as shown to the person | `application/x-ndjson` |
+| `POST /status` | `{ pageId, requestId }` | `{ status }`: `settled`, `canceled` or `unresolved` |
+
+An answer is one JSON object per line: `{ "text" }` for each piece, then `{ "end": "complete" }` or
+`{ "end": "incomplete", "code", "message", "status" }`. Without an `end` line the connection was lost and the answer is
+incomplete. After a stop, a lost connection or a status from 500 up, ask `/status` with the same `requestId`. `404` there
+means that this session has no such request on that page. A `requestId` that was used before returns
+`409 duplicate-request`, and a rate that changed since it was shown `409 rate-changed`: nothing is sent in either case.
+One person can have 5 answers open at a time.
 
 ## Machine API
 
@@ -2078,7 +2177,7 @@ independent of `apiCallsPerMinute` and `mcpCallsPerMinute`.
 `POST /api/machine/v1/ai/verify-actor` is available when text inference is configured. Issue a dedicated
 instance machine key with only `ai:verify-actor` for the provider. The callback uses that key in
 `Authorization: Bearer …`. Its JSON body is `{ instanceId, resourceId, assertion }`, using the expected instance
-ID, the provider operation's page ID and the value of its `X-AI-Actor` header.
+ID, the provider operation's page ID (`X-AI-Resource` for a chat request) and the value of its `X-AI-Actor` header.
 
 A 200 response contains `instanceId`, `actorId`, `sessionRevision`, `resourceId`, `owner: { kind, id }`,
 `memberId`, `membershipRevision`, `groupIds`, `permissionRevision`, `observedAt` and `expiresAt`.
@@ -2100,8 +2199,9 @@ stay unresolved if the provider recorded the earlier value and requires an exact
 original admission and quote ID when checking status.
 
 The instance rechecks the exact session, page access, owning scope, policy and the relevant grant revisions on
-every callback. The assertion lasts at most 45 seconds, ends as soon as its provider call completes and is
-limited by the original session's deadline. A stale, expired or mismatched assertion returns 404. Revoking the
+every callback. The assertion lasts at most 45 seconds, or up to 10 minutes for an open
+[chat request](#long-answers-and-assertions), ends as soon as its provider call completes and is limited by the original
+session's deadline. A stale, expired or mismatched assertion returns 404. Revoking the
 machine key blocks the next verification with that key. The machine activity line records the action and status.
 Keep this callback on the Nibloft process that sent the assertion. For a deployment with multiple server
 processes, route callbacks to the originating process before enabling the integration. A restart invalidates

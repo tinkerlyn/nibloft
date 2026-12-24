@@ -114,3 +114,6 @@ Newest last. Keep this list up to date with each significant change.
   a separate action that no key has unless it is selected.
 - 2026-12-24: people who sign in through single sign-on and have no password can confirm their current e-mail address,
   with a new sign-in at the provider and a link mailed to that address, and then accept team invitations.
+- 2026-12-24: the built-in Assistant, inherited from Nootion, can use the server's metered AI provider in place of its own
+  provider settings (off by default), with the rate and limit shown before sending and the outcome after an unfinished
+  answer.

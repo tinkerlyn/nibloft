@@ -2568,6 +2568,8 @@ export const it: Catalogue = {
   "passkeys.unavailableHere": "Le passkey sono legate a {origin}: apri Nibloft a quell'indirizzo per aggiungerne o usarne una.",
   "passkeys.unknown": "Questa passkey non è conosciuta qui: forse è stata rimossa dal tuo account.",
   "passkeys.unsupported": "Questo browser o app non può usare le passkey. La password continua a funzionare.",
+  "plugins.assistantProvider":
+    "Riassumere, tradurre, migliorare o continuare un passaggio, fare una domanda su di esso o chattare su una pagina. Questo server invia il testo al suo servizio di IA su {host}, che stabilisce i modelli e i limiti. Le impostazioni proprie dell’assistente (servizio, chiave e modello) non vengono usate.",
   "plugins.blockCrashed": "Il blocco «{block}» si è bloccato: {error}",
   "plugins.blockDisabled": "Blocco «{block}»: il plugin «{plugin}» è disattivato.",
   "plugins.broken": "Plugin illeggibile in {dir}: {error}",
@@ -2585,6 +2587,7 @@ export const it: Catalogue = {
   "plugins.passwordKept": "salvata; lascia vuoto per mantenerla",
   "plugins.saveSettings": "Salva le impostazioni",
   "plugins.search": "Cerca plugin…",
+  "plugins.settingManaged": "«{name}» non può essere modificato: questo server invia le richieste dell’assistente al suo servizio di IA.",
   "plugins.settingsCount": { one: "{count} impostazione", other: "{count} impostazioni" },
   "print.breaks": "Nuovo foglio prima di",
   "print.breaksH1": "Ogni titolo 1",

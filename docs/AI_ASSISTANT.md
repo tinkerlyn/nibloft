@@ -36,6 +36,31 @@ Services whose API follows OpenAI's work with **OpenAI, or a compatible server**
 
 Changing a setting takes effect at once; pages already open pick up the menu's new note when reloaded.
 
+## Through the server's AI provider
+
+A server can have one [AI provider](API.md#text-inference) for everyone, which knows who asks and on which page, and
+applies its own models, rates, credits and budgets. The Assistant normally ignores it and uses the settings above. To send
+the Assistant through it as well, set `AI_PROVIDER_ASSISTANT=true` next to `AI_PROVIDER_ORIGIN` and
+`AI_PROVIDER_CREDENTIAL`, and restart. It is off by default. The provider has to support
+[the Assistant's requests](API.md#the-assistant-through-the-provider), and its machine key needs `ai:verify-actor`.
+
+While it is on:
+
+- The service, key, model, address and guest settings of the Assistant are not shown and can't be changed. Nothing falls
+  back to them after an error. What was saved comes back when the mode is turned off. The limit per person and day stays.
+- Every request is made on a page, and the owner of that page is charged: an account, or the team its space belongs to.
+  Guests can't use it. Neither can people from outside the team that owns the page.
+- Nothing is sent by the click on a menu entry alone. The panel first shows the model, its rate and the limit of the
+  answer, and **Send** confirms them. **Try again** shows them again, as another answer is another charge. In the chat they
+  stand above the question. If the rate has changed in the meantime, nothing is sent and the new one is shown.
+- An answer that ends early is marked **Unfinished answer**, with the reason: no credits, a budget reached, a model that
+  is not available, a refused key, ended access, the limit of 10 minutes, or a lost connection. Below it stands whether the
+  request was charged. As long as that is open, **Check again** asks for it without sending the text again.
+- **Stop** ends the text. The provider may already have done the work, so the request may still be charged.
+- The server records an ID, the page, the owner, the limits and the tokens of each request, never the text or the answer.
+
+This applies to the web app, the phone app from the browser and the desktop app. The iPad app has no Assistant.
+
 ## Using it
 
 Select some text in a page you may edit, then open **✨ AI** in the bar over the selection (on a phone, the ✨ button

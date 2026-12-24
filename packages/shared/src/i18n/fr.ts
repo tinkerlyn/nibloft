@@ -2572,6 +2572,8 @@ export const fr: Messages = {
   "passkeys.unavailableHere": "Les clés d'accès sont liées à {origin} : ouvrez Nibloft à cette adresse pour en ajouter ou en utiliser une.",
   "passkeys.unknown": "Cette clé d'accès n'est pas connue ici : elle a peut-être été retirée de votre compte.",
   "passkeys.unsupported": "Ce navigateur ou cette application ne sait pas utiliser les clés d'accès. Votre mot de passe marche toujours.",
+  "plugins.assistantProvider":
+    "Résumer, traduire, améliorer ou continuer un passage, poser une question à son sujet ou discuter d’une page. Ce serveur envoie le texte à son service d’IA sur {host}, qui fixe les modèles et les limites. Les réglages propres à l’assistant (service, clé et modèle) ne sont pas utilisés.",
   "plugins.blockCrashed": "Le bloc « {block} » a planté : {error}",
   "plugins.blockDisabled": "Bloc « {block} » : le plugin « {plugin} » est désactivé.",
   "plugins.broken": "Plugin illisible dans {dir} : {error}",
@@ -2589,6 +2591,7 @@ export const fr: Messages = {
   "plugins.passwordKept": "enregistré ; laissez vide pour le garder",
   "plugins.saveSettings": "Enregistrer les réglages",
   "plugins.search": "Rechercher un plugin…",
+  "plugins.settingManaged": "« {name} » ne peut pas être modifié : ce serveur envoie les demandes de l’assistant à son service d’IA.",
   "plugins.settingsCount": { one: "{count} réglage", other: "{count} réglages" },
   "print.breaks": "Nouvelle feuille avant",
   "print.breaksH1": "Chaque titre 1",

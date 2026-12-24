@@ -2545,6 +2545,8 @@ export const en = {
   "passkeys.unavailableHere": "Passkeys are tied to {origin}: open Nibloft at that address to add or use one.",
   "passkeys.unknown": "This passkey is not known here: it may have been removed from your account.",
   "passkeys.unsupported": "This browser or app cannot use passkeys. Your password still works.",
+  "plugins.assistantProvider":
+    "Summarise, translate, improve or continue a passage, ask a question about it, or chat about a page. This server sends the text to its AI service at {host}, which sets the models and limits. The Assistant’s own service, key and model settings are not used.",
   "plugins.blockCrashed": "The “{block}” block crashed: {error}",
   "plugins.blockDisabled": "“{block}” block: the “{plugin}” plugin is turned off.",
   "plugins.broken": "Unreadable plugin in {dir}: {error}",
@@ -2562,6 +2564,7 @@ export const en = {
   "plugins.passwordKept": "saved; leave empty to keep it",
   "plugins.saveSettings": "Save settings",
   "plugins.search": "Search plugins…",
+  "plugins.settingManaged": "“{name}” can’t be changed: this server sends the Assistant’s requests to its AI service.",
   "plugins.settingsCount": { one: "{count} setting", other: "{count} settings" },
   "print.breaks": "New sheet before",
   "print.breaksH1": "Each heading 1",

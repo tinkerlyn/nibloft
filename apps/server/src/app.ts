@@ -626,6 +626,7 @@ export async function buildApp(opts: {
   await app.register(auditRoutes, { prefix: "/api/admin/audit" });
   await app.register(machineKeyAdminRoutes, { prefix: "/api/admin/machine-keys" });
   const ai = opts.config.aiProvider && createAiService(app, opts.config.aiProvider, opts.config.appSecret, opts.aiTransport, opts.aiClock);
+  if (ai) app.addHook("onClose", async () => ai.close());
   const backups = createMachineBackupJobs(opts.db, app.log, opts.machineBackups?.(app) ?? []);
   app.addHook("onReady", async () => backups.start());
   app.addHook("preClose", async () => backups.stop());
@@ -694,6 +695,7 @@ export async function buildApp(opts: {
     log: app.log,
     maxUploadMb: opts.config.maxUploadMb,
     usage: createPluginUsage(opts.db, (err) => app.log.warn({ err }, "Couldn't save usage counters")),
+    aiProvider: ai && opts.config.aiProvider?.assistant ? { host: new URL(opts.config.aiProvider.origin).host, service: ai } : undefined,
     appUrl: opts.config.appUrl,
     sendEvent: liveEvents.send,
     writeTimerLog: (userId, input) => writeBrowserTimerLog(app, userId, input),

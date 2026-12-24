@@ -42,6 +42,8 @@ import { formulaPluginAllowed, pluginsAllowed, requirePlugins } from "./plugin-p
 import { policyMessage } from "./policy-messages.js";
 import { assertAccountStorageCapacity, pageStorageWorkspace, writeStoredAttachment } from "./storage-quota.js";
 import type { PluginUsage } from "./usage-limits.js";
+import { requestCredential } from "./ai/access.js";
+import type { AiChatInput, AiChatPiece, AiChatStatus, AiService } from "./ai/service.js";
 import { presetCells } from "./capture.js";
 import { knownUserIds } from "./users.js";
 import { getPageRole, getWorkspaceRole, requirePageRole } from "./permissions.js";
@@ -80,7 +82,20 @@ export interface PluginRequest {
   body: unknown;
   headers: Record<string, string | string[] | undefined>;
   recheck?: () => void;
+  /** With `nibloft.aiProvider`: the server's AI provider, asked as the signed-in person making this request. */
+  ai?: PluginAi;
 }
+
+/** Every call names the page, whose owner pays. The person needs a browser session and may not be a guest. */
+export interface PluginAi {
+  models: (pageId: string) => ReturnType<AiService["models"]>;
+  /** One request under the caller's own ID, never repeated. It ends when the person leaves. */
+  chat: (input: Omit<AiChatInput, "resourceId"> & { pageId: string }) => Promise<AsyncIterable<AiChatPiece>>;
+  status: (pageId: string, requestId: string) => Promise<AiChatStatus>;
+}
+
+/** Settings of the Assistant that have no effect while it goes through the server's AI provider. */
+const PROVIDER_MANAGED = new Set(["provider", "apiKey", "model", "address", "allowGuests"]);
 
 type TimerUser = NonNullable<PluginRequest["user"]>;
 export interface MobileTimerHandlers {
@@ -158,6 +173,11 @@ export interface ServerPluginApi {
   pages: { role: (userId: string, pageId: string) => PageRole | null };
   /** The server's usage counters for AI requests (limits, switch and tokens). Missing on a server that doesn't count usage. */
   usage?: PluginUsage;
+  /**
+   * Set when the server sends the Assistant's requests to its AI provider: they go through `ai` of the request, and
+   * the plugin's own provider settings are left out of `settings`.
+   */
+  aiProvider?: { host: string };
   /** Throw this from a route to answer with an error status and message. */
   HttpError: typeof HttpError;
   /** Language of the user being served ("en", "fr"…), to write messages in it. */
@@ -299,6 +319,8 @@ export class PluginManager {
       onSidebarChanged?: (items: import("./mobile/catalog/extras.js").SidebarPlugin[]) => void;
       /** What plugins may count against the server's usage limits (see usage-limits.ts). */
       usage?: PluginUsage;
+      /** The server's AI provider, when the Assistant has to use it. */
+      aiProvider?: { host: string; service: AiService };
     },
   ) {
     this.key = secretKey(opts.appSecret, "nibloft-plugin-settings");
@@ -367,11 +389,21 @@ export class PluginManager {
     return decryptSecret(this.key, value);
   }
 
+  /** Whether the server's AI provider stands in for this plugin's own provider settings. */
+  private usesProvider(p: Installed): boolean {
+    return p.builtin && p.manifest.id === "assistant" && !!this.opts.aiProvider;
+  }
+
+  /** The settings in force: all of them, but for those the server's AI provider replaces. */
+  private activeSettings(p: Installed) {
+    return this.usesProvider(p) ? p.manifest.settings.filter((s) => !PROVIDER_MANAGED.has(s.key)) : p.manifest.settings;
+  }
+
   /** Setting values with defaults filled in and passwords decrypted. */
   private settingsOf(p: Installed): Record<string, unknown> {
     const stored = this.row(p.manifest.id)?.settings ?? {};
     const out: Record<string, unknown> = {};
-    for (const s of p.manifest.settings) {
+    for (const s of this.activeSettings(p)) {
       const v = stored[s.key];
       if (s.type === "password") out[s.key] = typeof v === "string" ? this.decrypt(v) : null;
       else out[s.key] = v ?? s.default ?? (s.type === "boolean" ? false : null);
@@ -478,6 +510,7 @@ export class PluginManager {
       },
       // Only the built-in assistant counts AI requests: other plugins are the administrator's own code, but not the server's.
       usage: p.builtin && id === "assistant" ? this.opts.usage : undefined,
+      aiProvider: this.usesProvider(p) ? { host: this.opts.aiProvider!.host } : undefined,
       HttpError,
       locale: currentLocale,
       userSecrets: {
@@ -707,20 +740,21 @@ export class PluginManager {
       const stored = this.row(p.manifest.id)?.settings ?? {};
       const values: AdminPluginInfo["values"] = {};
       const current = this.settingsOf(p);
-      for (const s of p.manifest.settings) {
+      const settings = this.activeSettings(p);
+      for (const s of settings) {
         values[s.key] = s.type === "password" ? { set: typeof stored[s.key] === "string" } : (current[s.key] as string | number | boolean);
       }
       return {
         id: p.manifest.id,
         name: localized(p.manifest.name),
         version: p.manifest.version,
-        description: localized(p.manifest.description),
+        description: this.usesProvider(p) ? t("plugins.assistantProvider", { host: this.opts.aiProvider!.host }) : localized(p.manifest.description),
         author: p.manifest.author ?? null,
         homepage: p.manifest.homepage ?? null,
         builtin: p.builtin,
         enabled: this.isEnabled(p),
         error: p.error,
-        settings: p.manifest.settings.map(localizeSetting),
+        settings: settings.map(localizeSetting),
         values,
       };
     });
@@ -734,6 +768,9 @@ export class PluginManager {
     for (const [key, v] of Object.entries(input.values ?? {})) {
       const s = p.manifest.settings.find((x) => x.key === key);
       if (!s) throw new HttpError(400, "invalid_setting", t("error.unknownSetting", { key }));
+      if (!this.activeSettings(p).includes(s)) {
+        throw new HttpError(409, "setting_managed", t("plugins.settingManaged", { name: localized(s.label) }));
+      }
       if (v === null) delete settings[key];
       else if (s.type === "password") settings[key] = this.encrypt(String(this.checkValue(s, v)));
       else settings[key] = this.checkValue(s, v);
@@ -886,6 +923,9 @@ export class PluginManager {
               requirePlugins(this.db, pluginAccountScope(u.id));
             }
           : recheck;
+      const gone = new AbortController();
+      const provider = this.usesProvider(p) ? this.opts.aiProvider!.service : undefined;
+      if (provider) reply.raw.on("close", () => gone.abort());
       const result = await route.handler({
         user: u ? { id: u.id, name: u.name, email: u.email, role: u.role } : null,
         params,
@@ -893,6 +933,16 @@ export class PluginManager {
         body: req.body,
         headers: req.headers,
         recheck: check,
+        ai: provider && {
+          models: async (pageId) => {
+            const credential = requestCredential(req);
+            const found = await provider.models(credential, { resourceId: pageId });
+            provider.recoverChats(credential, pageId);
+            return found;
+          },
+          chat: async ({ pageId, ...input }) => provider.chat(requestCredential(req), { ...input, resourceId: pageId }, gone.signal),
+          status: async (pageId, requestId) => provider.chatStatus(requestCredential(req), { resourceId: pageId, requestId }),
+        },
       });
       check?.();
       if (result instanceof PluginRedirect) return reply.redirect(result.url);
