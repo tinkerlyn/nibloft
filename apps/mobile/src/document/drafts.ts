@@ -1,5 +1,6 @@
 import { ConnectionError } from "../connection/errors";
 import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item } from "yjs";
+import { purgePageDownloads } from "../downloads/purge";
 import { readableDocument, readableRows } from "../downloads/store";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { appendDocumentUpdate, oweLogScrub, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
@@ -22,6 +23,7 @@ import {
   readRecoveredText,
   readTrashHolds,
   recordDraftText,
+  serverStateRows,
   shownBuffer,
 } from "./edit/access";
 import { draftOutOfView, hiddenTyping, outOfView, relistTyping, trashRequested } from "./edit/rows";
@@ -290,6 +292,21 @@ function* setRefusal(tx: WriteTransaction, id: string, draft: Pick<Draft, "sessi
     [refusal && refusal !== "clock" ? 1 : 0, refusal, stamp, id, draft.session, draft.generation]);
 }
 
+/**
+ * In Discard's write, after it deleted unsent rows of the page that gave back what the server lost: what this iPad
+ * stored of the page goes too, the downloaded body and the rows the server took. What the server lost is in there a
+ * second time, and the next editing session would find it missing on the server and send it (`restoreLost`). The page's
+ * head goes with them, so that an open session builds itself again (`headHeld`). The page is downloaded again, as the
+ * server has it.
+ */
+function* dropStoredPage(tx: WriteTransaction, id: string): Task<void> {
+  const writer = storageTransaction(tx);
+  yield* writer.runInternal({ table: "document_snapshots", key: id }, "DELETE FROM document_snapshots WHERE page_id = ?", [id]);
+  yield* writer.runInternal({ table: "document_updates", key: id }, "DELETE FROM document_updates WHERE page_id = ? AND acknowledged = 1", [id]);
+  yield* tx.run({ table: "document_heads", key: id }, "DELETE FROM document_heads WHERE page_id = ?", [id]);
+  yield* purgePageDownloads(tx, id, true, Date.now());
+}
+
 // The shared sender keeps a draft page's refusal here, where the reader, Retry and the sidebar's recovery list find it.
 const draftPolicy: DraftPolicy = {
   *read(tx, id) {
@@ -507,6 +524,7 @@ export class DocumentDrafts {
     await this.replica.write(function* (tx) {
       // Unsent rows can carry copies of other people's text, of a page out of view too: no file keeps the rows deleted here.
       yield* oweLogScrub(tx);
+      const lost = (yield* serverStateRows(tx, id)).size > 0;
       const current = yield* context(tx, id);
       if (!current || current.draft.retired) {
         guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
@@ -517,6 +535,7 @@ export class DocumentDrafts {
         if (yield* hiddenEdits(tx, id)) {
           yield* discardDocumentEdits(tx, id);
           yield* setHeadBlock(tx, id, "", null, null);
+          if (lost) yield* dropStoredPage(tx, id);
           relistTyping(tx, id);
         }
         yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ? AND operation_id = ?",
@@ -533,6 +552,7 @@ export class DocumentDrafts {
       yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ?", [id]);
       yield* tx.run({ table: "document_drafts", key: id },
         "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = NULL, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?", [id]);
+      if (lost) yield* dropStoredPage(tx, id);
       yield* forgetAccessEnded(tx, id);
     });
     this.sender.reset(id);
@@ -586,8 +606,12 @@ export class DocumentDrafts {
     await this.replica.write(function* (tx) {
       if (yield* unretiredDraft(tx, id)) throw new Error("A page created on this iPad is discarded through its draft.");
       guardCommit(tx, () => { if (!available()) throw new ConnectionError("cancelled"); });
+      // The rows can carry copies of other people's text, as in `discard`: no file keeps them.
+      yield* oweLogScrub(tx);
+      const lost = (yield* serverStateRows(tx, id)).size > 0;
       yield* discardDocumentEdits(tx, id);
       yield* setHeadBlock(tx, id, "", null, null);
+      if (lost) yield* dropStoredPage(tx, id);
     });
     this.sender.reset(id);
   }
