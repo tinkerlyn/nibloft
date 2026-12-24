@@ -82,7 +82,7 @@ it("upgrades legacy mention rows, persists both verification outcomes, and keeps
       expect(countMigrations(sqlite)).toBe(applied + upgrades);
       const earlier = new Map(before.map((row) => [row.name, row.sql]));
       expect(schema(sqlite).filter((row) => earlier.has(row.name) && earlier.get(row.name) !== row.sql))
-        .toEqual([expect.objectContaining({ name: "page_mentions" })]);
+        .toEqual([expect.objectContaining({ name: "page_mentions" }), expect.objectContaining({ name: "public_links" })]);
       expect(sqlite.prepare("SELECT count(*) FROM page_mentions WHERE excerpt_source IS NULL").pluck().get()).toBe(100_003);
       // A save can arrive before the first list since the upgrade.
       writeInitialContent(upgraded, "saved", emptyDoc);

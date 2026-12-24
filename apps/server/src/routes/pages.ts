@@ -668,7 +668,13 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       const before = db.select().from(publicLinks).where(eq(publicLinks.pageId, req.params.id)).get();
       let views = input.views && { ...before?.views, ...input.views };
       // A new link to a database starts with one view, so that nothing more is published than was meant.
-      if (!before && page.kind === "database" && !views?.[page.id]) views = { ...views, [page.id]: listViews(db, page.id).slice(0, 1).map((v) => v.id) };
+      if (!before && page.kind === "database" && !views?.[page.id])
+        views = {
+          ...views,
+          [page.id]: listViews(db, page.id)
+            .slice(0, 1)
+            .map((v) => v.id),
+        };
       const changes = {
         ...protection,
         ...(input.includeSubpages !== undefined && { includeSubpages: input.includeSubpages }),

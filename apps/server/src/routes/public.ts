@@ -321,8 +321,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
    * Synced blocks are published with the page that shows them when their content is part of what the link publishes,
    * or when whoever made the link can read it: someone who can edit the page can't publish content they can't see.
    */
-  const syncedPublished = (link: PublicLink, id: string) =>
-    inScope(link, id) || (!!link.createdBy && atLeast(getPageRole(db, link.createdBy, id), "viewer"));
+  const syncedPublished = (link: PublicLink, id: string) => inScope(link, id) || (!!link.createdBy && atLeast(getPageRole(db, link.createdBy, id), "viewer"));
 
   const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect) => {
     // Properties the page doesn't show are not sent.
