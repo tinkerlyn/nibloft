@@ -42,6 +42,10 @@ export const FAMILIES = {
 /** `NIBLOFT_MIXED_FAMILY=<name,…>` runs the scenarios with these families alone, to reduce a failure. */
 const chosen = process.env.NIBLOFT_MIXED_FAMILY?.split(",");
 export const names = Object.keys(FAMILIES).filter((k) => !chosen || chosen.includes(k));
+/** Options of a scenario that has nothing to do when none of these families is chosen. */
+export const needs = (families) => ({ skip: !families.some((k) => names.includes(k)) });
+/** The families these edits (of `whileOtherTypes` and `sameEdit`) are made in. */
+export const familiesOf = (edits) => edits.flatMap(({ families = names }) => families);
 /** A group's key is a family's name, with what tells its group from others of the same family before it. */
 const family = (k) => FAMILIES[k.slice(-3)];
 export const isList = (k) => ["bul", "num", "nes", "tod"].includes(k.slice(-3));

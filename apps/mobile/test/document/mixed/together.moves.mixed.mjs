@@ -7,11 +7,13 @@ import {
   BROWSER_FIRST,
   everyFamily,
   expectSame,
+  familiesOf,
   first,
   IPAD_FIRST,
   isList,
   lines,
   names,
+  needs,
   onIpad,
   ORDERS,
   onWeb,
@@ -127,12 +129,13 @@ const MOVES = {
   "indent and outdent": [indent, outdent],
 };
 for (const [edit, edits] of Object.entries(MOVES)) {
-  it(`${edit}, while the other side types in the text that moves, in every family: ${BROWSER_FIRST}`, async () => {
+  it(`${edit}, while the other side types in the text that moves, in every family: ${BROWSER_FIRST}`, needs(familiesOf(edits)), async () => {
     expect(await whileOtherTypes(BROWSER_FIRST, ...edits)).toEqual([]);
   });
 
   it.fails(
     `FAULT: ${edit}, while the other side types in the text that moves, in every family: ${IPAD_FIRST} (README, What remains: "The window. ... The web has the same window for its own joins.")`,
+    needs(familiesOf(edits)),
     pinnedFault(
       {
         what: "what one side typed into the text the other side moved, neither having read the other's edit, is gone on every side",
@@ -150,7 +153,7 @@ for (const order of ORDERS) {
   });
 
   // A heading's level and a to-do's check are attributes: the block and its text stay where they are.
-  it(`another heading level and a to-do checked, while the other side types in the block: ${order}`, async () => {
+  it(`another heading level and a to-do checked, while the other side types in the block: ${order}`, needs(["hea", "heb", "hec", "tod"]), async () => {
     const LEVELS = { hea: 2, heb: 3, hec: 1 };
     const levelled = (k, typed) => [`heading${LEVELS[name(k)]}: alpha-${k} one-${k} ${typed} two-${k}`, lines(k, second(k))[0]];
     const checked = (k, typed) => [`task @0 [x]: alpha-${k} one-${k} ${typed} two-${k}`, lines(k, second(k))[0]];
@@ -171,7 +174,7 @@ for (const order of ORDERS) {
     expect(await whileOtherTypes(order, level, check)).toEqual([]);
   });
 
-  it(`both sides check the same to-do and set the same heading level: ${order}`, async () => {
+  it(`both sides check the same to-do and set the same heading level: ${order}`, needs(["hea", "heb", "tod"]), async () => {
     const check = {
       families: ["tod"],
       ipad: (pane, k) => onIpad.item(pane, `alpha-${k}`, "toggleTask"),
@@ -192,23 +195,28 @@ for (const order of ORDERS) {
 // moves as a whole and is left out). For list items y-prosemirror writes each item's new text into the item that was
 // there, so what the iPad typed stays with the item it was typed in, which now holds the other line's text: it shows
 // once, at the start of that line, not where it was typed. That place is not asserted (COVERAGE.md, "Findings").
-it.each(ORDERS)("the browser moves a line above the one before it while the iPad types in it, in every family but quotes: %s", async (order) => {
-  const keys = names.filter((k) => k !== "quo");
-  const world = await everyFamily(keys);
-  const { pane, tab } = world;
-  await atOnce(world, order, {
-    onIpad: () => {
-      for (const k of keys) applied(pane.typeAt(`three-${k}`, ` ${typedOnIpad(k)}`));
-    },
-    onWeb: async () => {
-      for (const k of keys) await onWeb.press(tab, "ControlOrMeta+Shift+ArrowUp", `beta-${k}`, { before: true });
-    },
-  });
-  const display = shown(pane.blocks());
-  const placed = display.map((line) => line.replace(/ iwords(bul|num|nes|tod)/, ""));
-  expect(placed).toEqual(whole(keys, (k) => lines(k, isList(k) ? second(k) : `beta-${k} three-${k} ${typedOnIpad(k)} four-${k}`, first(k))));
-  await expectSame(world, display, { once: [...words(keys), ...keys.map(typedOnIpad)] });
-});
+const movable = names.filter((k) => k !== "quo");
+it.each(ORDERS)(
+  "the browser moves a line above the one before it while the iPad types in it, in every family but quotes: %s",
+  needs(movable),
+  async (order) => {
+    const keys = movable;
+    const world = await everyFamily(keys);
+    const { pane, tab } = world;
+    await atOnce(world, order, {
+      onIpad: () => {
+        for (const k of keys) applied(pane.typeAt(`three-${k}`, ` ${typedOnIpad(k)}`));
+      },
+      onWeb: async () => {
+        for (const k of keys) await onWeb.press(tab, "ControlOrMeta+Shift+ArrowUp", `beta-${k}`, { before: true });
+      },
+    });
+    const display = shown(pane.blocks());
+    const placed = display.map((line) => line.replace(/ iwords(bul|num|nes|tod)/, ""));
+    expect(placed).toEqual(whole(keys, (k) => lines(k, isList(k) ? second(k) : `beta-${k} three-${k} ${typedOnIpad(k)} four-${k}`, first(k))));
+    await expectSame(world, display, { once: [...words(keys), ...keys.map(typedOnIpad)] });
+  },
+);
 
 /** The same edit on both sides: each of the two makes a copy of the text, and one copy has to go. */
 const SAME = [

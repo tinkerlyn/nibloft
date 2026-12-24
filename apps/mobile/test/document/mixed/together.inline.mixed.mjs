@@ -3,7 +3,7 @@ import { pinnedFault } from "./expect.mjs";
 import { at } from "./families.mjs";
 import { mixedWorld, paragraph } from "./harness.mjs";
 import { count, shown } from "./model.mjs";
-import { applied, atOnce, BROWSER_FIRST, expectSame, IPAD_FIRST, onePage, ORDERS, onWeb } from "./together.mjs";
+import { applied, atOnce, BROWSER_FIRST, expectSame, IPAD_FIRST, onePage, onIpad, ORDERS, onWeb } from "./together.mjs";
 
 // What sits inside a line, edited on both sides at the same moment: marks, links, line breaks and the inline atoms the
 // iPad shows and deletes as a unit; and dividers between lines. Each edit is made on each side while the other types.
@@ -86,6 +86,41 @@ it.each(ORDERS)("one side sets or removes a mark while the other types inside th
     once: names.flatMap((name) => [`winiset${name}`, `iinwset${name}`, `winidel${name}`, `iinwdel${name}`, `iinboth${name}`, `wbefore${name}`]),
   });
 });
+
+/** The iPad joins a line to the one above, or gives it another type, while the browser makes a word of it bold. */
+async function boldInMovedText(order) {
+  const line = (k) => paragraph(`head-${k} word-${k} tail-${k}`);
+  const world = await onePage([paragraph("above"), line("join"), paragraph("between"), line("type"), paragraph("last")]);
+  const { pane, tab } = world;
+  await atOnce(world, order, {
+    onIpad: () => {
+      applied(pane.joinBackward("head-join"));
+      applied(onIpad.setType(pane, "head-type", "heading2"));
+    },
+    onWeb: async () => {
+      for (const k of ["join", "type"]) {
+        await tab.selectText(`word-${k}`, `word-${k}`);
+        expect(await tab.command("setMark", "bold")).toBe(true);
+      }
+    },
+  });
+  const display = shown(pane.blocks());
+  const lost = ["join", "type"].filter((k) => !display.join("\n").includes(`[word-${k}]{bold}`));
+  const word = (k) => (lost.includes(k) ? `word-${k}` : `[word-${k}]{bold}`);
+  await expectSame(
+    world,
+    [`paragraph: abovehead-join ${word("join")} tail-join`, "paragraph: between", `heading2: head-type ${word("type")} tail-type`, "paragraph: last"],
+    { once: ["join", "type"].flatMap((k) => [`head-${k}`, `word-${k}`, `tail-${k}`]) },
+  );
+  return lost;
+}
+for (const order of ORDERS)
+  it.fails(
+    `FAULT: the browser makes a word bold in a line the iPad joins to the one above or gives another type: ${order} (README, What remains: "Formatting. ... Another device's concurrent mark or attribute on moved text stays on the deleted original, as on the web.")`,
+    pinnedFault({ what: "the mark is gone on every side, and the text is there once", correct: [], observed: ["join", "type"] }, async (check) =>
+      check(await boldInMovedText(order)),
+    ),
+  );
 
 /** A line with an atom (or a line break) in it. The atoms the iPad knows, and how it shows them. */
 const ATOMS = (w, pageId) => ({

@@ -9,6 +9,7 @@ import {
   isList,
   lines,
   names,
+  needs,
   onIpad,
   ORDERS,
   onWeb,
@@ -262,12 +263,15 @@ for (const order of ORDERS) {
 
 // In a list the iPad's own Enter keeps the left half, so with the browser's Enter unseen both sides copy the right half:
 // that order is in together.moves.mixed.mjs, pinned.
-it.each(ORDERS)("both sides press Enter at the same place, the text stays once: %s", async (order) => {
+for (const order of ORDERS) {
   const families = order === ORDERS[0] ? names : names.filter((k) => !isList(k));
-  const enter = {
-    families,
-    ipad: (pane, k) => pane.splitAt(`alpha-${k}`),
-    web: (tab, k) => onWeb.press(tab, "Enter", `alpha-${k}`),
-  };
-  expect(await sameEdit(order, { ...enter, lines: (k) => lines(k, `alpha-${k}`, ` one-${k} two-${k}`, second(k)) })).toEqual([]);
-});
+  it(`both sides press Enter at the same place, the text stays once: ${order}`, needs(families), async () => {
+    const enter = {
+      families,
+      ipad: (pane, k) => pane.splitAt(`alpha-${k}`),
+      web: (tab, k) => onWeb.press(tab, "Enter", `alpha-${k}`),
+      lines: (k) => lines(k, `alpha-${k}`, ` one-${k} two-${k}`, second(k)),
+    };
+    expect(await sameEdit(order, enter)).toEqual([]);
+  });
+}
