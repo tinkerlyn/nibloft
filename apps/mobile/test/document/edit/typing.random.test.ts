@@ -14,22 +14,30 @@ import { author, paragraphs, world, type Launch, type TestPane } from "./session
  * with lost replies, kills and relaunches. The browser never reads the iPad's typing.
  *
  * Every character typed is unique, and so is every character someone else wrote, so where each ends is certain:
- * - none stands on the page and in the recovery text more often than the iPad showed it;
+ * - none stands on the page and in the recovery text more often than the iPad showed it, except in the seeds in `TWICE`;
  * - the recovery text holds only what the person typed or pasted, and nothing of someone else's;
  * - what the iPad showed ends on the page or in the recovery text, unless the server held it once and the browser took it
- *   away. The seeds in `KNOWN` lose typing for a reason the README records ("Not yet supported").
+ *   away. The seeds in `KNOWN` lose typing for a reason the README records ("Not yet supported", and for 104029 "Shown and
+ *   recovered").
  *
  * Unique characters cannot show one letter taken for an equal one: strict.test.ts and send.strict.typing.test.ts do.
  *
  * NIBLOFT_TYPING_SEED runs one seed, NIBLOFT_TYPING_SEED_FROM and NIBLOFT_TYPING_SEEDS a range (default 20 from 1, and the
- * seeds in `KNOWN`); NIBLOFT_TYPING_SHOW=1 prints each seed's steps and outcome.
+ * seeds in `KNOWN` and `TWICE`); NIBLOFT_TYPING_SHOW=1 prints each seed's steps and outcome.
  */
 
 /** Seeds that lose typing, and why. In 1-90, 1001-1165 and 2001-2100 there is no other. */
 const KNOWN = new Map([
-  ...[35, 48, 1017, 1161, 2019, 2046].map((seed) => [seed, "moved by a join in the same unsent row"] as const),
+  ...[1161, 2019].map((seed) => [seed, "moved by a join in the same unsent row"] as const),
   ...[1043, 2055].map((seed) => [seed, "beside text an undo wrote again"] as const),
+  [104029, "beside typing that a line put back shows again"],
 ]);
+/**
+ * Seeds in which typing is on the page and in the recovery text: typed into a line before it was joined, it comes back
+ * with that line, and the naming plan finds it in the join's deleted copy (the README, "Shown and recovered"). In the same
+ * ranges there is no other.
+ */
+const TWICE = new Set([48, 2046, 2081, 104029]);
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -226,17 +234,20 @@ async function walk(seed: number) {
 
 const { NIBLOFT_TYPING_SEED: ONE, NIBLOFT_TYPING_SEED_FROM: FROM, NIBLOFT_TYPING_SEEDS: COUNT } = process.env;
 const range = Array.from({ length: Number(COUNT ?? 20) }, (_, i) => Number(FROM ?? 1) + i);
-const SEEDS = ONE ? [Number(ONE)] : FROM || COUNT ? range : [...new Set([...range, ...KNOWN.keys()])];
+const SEEDS = ONE ? [Number(ONE)] : FROM || COUNT ? range : [...new Set([...range, ...KNOWN.keys(), ...TWICE])];
 
 for (const seed of SEEDS) {
   const reason = KNOWN.get(seed);
+  const twice = TWICE.has(seed);
+  const faults = [reason && `loses typing ${reason}`, twice && "recovers typing that a line put back shows"].filter(Boolean).join(" and ");
   it(
-    `seed ${seed}: ${reason ? `FAULT: loses typing ${reason}, and nothing else` : "each typed character ends once, and only typing is recovered"}`,
+    `seed ${seed}: ${faults ? `FAULT: ${faults}, and nothing else` : "each typed character ends once, and only typing is recovered"}`,
     () =>
       rerunnable(seed, `NIBLOFT_TYPING_SEED=${seed} pnpm --filter @nibloft/mobile exec vitest run test/document/edit/typing.random.test.ts`, async () => {
         const { steps, lost, broken } = await walk(seed);
         if (process.env.NIBLOFT_TYPING_SHOW) console.log(`typing walk ${JSON.stringify({ seed, lost, ...broken, ...steps })}`);
-        expect(broken, JSON.stringify(steps)).toEqual({ twice: [], someoneElses: [], halves: [], unsent: 0 });
+        expect(broken, JSON.stringify(steps)).toEqual({ twice: twice ? expect.any(Array) : [], someoneElses: [], halves: [], unsent: 0 });
+        if (twice) expect(broken.twice, `seed ${seed} recovers nothing the page shows now: take it out of TWICE and the README`).not.toEqual([]);
         if (reason) expect(lost, `seed ${seed} loses nothing now: take it out of KNOWN and the README`).not.toEqual([]);
         else expect(lost, JSON.stringify(steps)).toEqual([]);
       }),

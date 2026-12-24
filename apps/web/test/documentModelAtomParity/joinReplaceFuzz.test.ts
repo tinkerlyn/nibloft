@@ -328,15 +328,18 @@ test('seed 61250: deleting "cß" of "cßc😀c" while a peer links it takes the 
 });
 
 // Recorded in packages/document-model/README.md as the second known difference, not fixed and not exempted: a sweep over
-// this seed fails. If this test fails, the outcome changed: update the README with it.
-test("KNOWN: seed 62094: the text that replaces what a peer links joins the link on the web and not natively", () => {
-  const { failures, known } = fuzzJoinReplace(62094, 1);
+// either seed fails. If this test fails, the outcome changed: update the README with it.
+test.each([
+  { seed: 62094, op: 'replaceText [0,7) "Q"', edit: "link-format child 0 [1,6)" },
+  { seed: 910442, op: 'replaceText [6,31) "QR"', edit: "link-format child 0 [29,30)" },
+])("KNOWN: seed $seed: the text that replaces what a peer links joins the link on the web and not natively", ({ seed, op, edit }) => {
+  const { failures, known } = fuzzJoinReplace(seed, 1);
   expect(known).toEqual([]);
   const outcome = failures.map(({ op, kind, detail }) => {
     const { order, edit, lost, extra, native, web } = detail as Record<"order" | "edit", string> & Record<"lost" | "extra" | "native" | "web", string[]>;
     return { op, kind, order, edit, lost: lost.length, extra: extra.length, native: native.length, web: web.length };
   });
-  const difference = { op: 'replaceText [0,7) "Q"', kind: "concurrent", edit: "link-format child 0 [1,6)", lost: 1, extra: 0, native: 0, web: 1 };
+  const difference = { op, kind: "concurrent", edit, lost: 1, extra: 0, native: 0, web: 1 };
   expect(outcome).toEqual([
     { ...difference, order: "forward" },
     { ...difference, order: "reverse" },
