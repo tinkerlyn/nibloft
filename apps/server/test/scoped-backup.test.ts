@@ -5,7 +5,7 @@ import path from "node:path";
 import { buffer } from "node:stream/consumers";
 import { bytesToBase64, encodeStroke } from "@nibloft/surface";
 import Database from "better-sqlite3";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import yauzl from "yauzl";
@@ -24,9 +24,10 @@ import {
 } from "../src/db/schema.js";
 import { configureFileStore, isFileBusy, S3Store } from "../src/files.js";
 import { runFileImport } from "../src/import-files.js";
-import { accountSpace } from "../src/own-space.js";
+import { accountSpace, createStarterSpace } from "../src/own-space.js";
 import { initJsonBody } from "../src/page-types.js";
-import { patchPolicy } from "../src/policy.js";
+import { patchPolicy, workspaceScope } from "../src/policy.js";
+import { scopedBackupManifestSchema } from "../src/scoped-backup-format.js";
 import { captureScopedBackup, scopedBackupDataPlane, verifyScopedBackup, type ScopedBackupSource, type ScopedBackupWork } from "../src/scoped-backup.js";
 import { getInstanceSettings, saveInstanceSettings } from "../src/settings.js";
 import { importSingleSurface, parseSurfaceArchive, readSurfaceArchive } from "../src/surface-import.js";
@@ -200,7 +201,7 @@ it("selects ownership independently of a team admin's visibility and constrains 
   const personalSync = f.addPage(f.account, "", { kind: "block", parentId: personal, contentJson: document(text("FOREIGN BLOCK SENTINEL")) });
   f.addPage(f.otherAccount, "UNRELATED ACCOUNT");
   const other = f.addPage(f.foreignSpace, "FOREIGN TEAM");
-  f.addPage(f.shared, "LEGACY SHARED SENTINEL");
+  f.addPage(f.shared, "OWNED SHARED SENTINEL");
   const outsideDb = f.addPage(f.foreignSpace, "FOREIGN DATABASE", { kind: "database" });
   const outsideAsset = await f.addFile(other, "FOREIGN ASSET SENTINEL");
   const owned = f.addPage(f.teamSpace, "TEAM OWNED");
@@ -237,7 +238,8 @@ it("selects ownership independently of a team admin's visibility and constrains 
       expect.arrayContaining(["trash_and_templates", "out_of_archive_reference", "external_target", "unsupported_document_node"]),
     );
     expect(await archiveContents(personalCopy.directory)).toContain("personal body");
-    expect(await archiveContents(personalCopy.directory)).not.toMatch(/TEAM OWNED|LEGACY SHARED|FOREIGN TEAM|UNRELATED ACCOUNT|same workspace block body/);
+    expect(await archiveContents(personalCopy.directory)).toContain("OWNED SHARED");
+    expect(await archiveContents(personalCopy.directory)).not.toMatch(/TEAM OWNED|FOREIGN TEAM|UNRELATED ACCOUNT|same workspace block body/);
     await expect(verifyScopedBackup(team.directory, f.accountScope, team.verification)).rejects.toMatchObject({ code: "integrity_failed" });
     await expect(verifyScopedBackup(team.directory, f.teamScope, team.verification)).resolves.toEqual(team.verification);
     await fs.writeFile(path.join(team.directory, "unexpected.sqlite"), "extra");
@@ -267,6 +269,181 @@ it("rechecks exact job authority, membership policies, and ambiguous ownership",
   f.revoke();
   await expect(captureScopedBackup(f.source, f.teamScope, f.scratch, f.work(f.teamScope))).rejects.toThrow("fixture grant revoked");
   expect(await fs.readdir(f.scratch)).toEqual([]);
+});
+
+/** A shared space with direct members (the first joined first) and no ownership record, as people make them. */
+function peopleSpace(f: Fixture, name: string, createdBy: string, members: Record<string, "owner" | "editor" | "viewer">) {
+  const id = randomUUID();
+  f.db.insert(workspaces).values({ id, name, kind: "shared", createdBy }).run();
+  Object.entries(members).forEach(([userId, role], index) =>
+    f.db
+      .insert(workspaceMembers)
+      .values({ workspaceId: id, userId, role, createdAt: new Date(1_700_000_000_000 + index * 1000) })
+      .run(),
+  );
+  return id;
+}
+
+async function capturedSpaces(f: Fixture, account: string) {
+  const scope = { kind: "account", id: account } as const;
+  const copy = await captureScopedBackup(f.source, scope, f.scratch, f.work(scope));
+  try {
+    const manifest = scopedBackupManifestSchema.parse(JSON.parse(await fs.readFile(path.join(copy.directory, "manifest.json"), "utf8")));
+    return { manifest, verification: copy.verification, ids: manifest.workspaces.map(({ id }) => id), contents: await archiveContents(copy.directory) };
+  } finally {
+    await copy.dispose();
+  }
+}
+
+it("backs up the Home space and every space the account owns, and none that belongs to a team or to someone else", async () => {
+  const f = await fixture();
+  const { owner, other } = f;
+  const starter = createStarterSpace(f.db, owner, "en");
+  const theirs = peopleSpace(f, "Theirs", other, { [other]: "owner", [owner]: "editor" });
+  const started = peopleSpace(f, "Co-owned, started by the account", owner, { [other]: "owner", [owner]: "owner" });
+  const joined = peopleSpace(f, "Co-owned, started by someone else", other, { [owner]: "owner", [other]: "owner" });
+  const handedOver = peopleSpace(f, "Handed over", owner, { [other]: "owner", [owner]: "viewer" });
+  const takenOver = peopleSpace(f, "Creator left, oldest owner", other, { [owner]: "owner" });
+  const nobodys = peopleSpace(f, "Nobody's", owner, { [owner]: "editor" });
+  f.db.insert(workspaceMembers).values({ workspaceId: f.shared, userId: other, role: "editor" }).run();
+
+  f.addPage(f.account, "HOME PAGE");
+  f.addPage(starter, "STARTER PAGE");
+  const written = f.addPage(f.shared, "PAGE BY SOMEONE ELSE", { createdBy: other, contentJson: document(text("words by someone else")) });
+  await f.addFile(written, "file by someone else");
+  f.addPage(f.shared, "OWNED TRASH", { deletedAt: new Date() });
+  for (const id of [theirs, joined, handedOver, nobodys, f.teamSpace, f.otherAccount]) f.addPage(id, "EXCLUDED PAGE");
+
+  const mine = await capturedSpaces(f, owner);
+  expect(mine.ids[0]).toBe(f.account);
+  expect(mine.ids.slice(1)).toEqual([starter, f.shared, started, takenOver].sort());
+  expect(mine.manifest).toMatchObject({ version: 2, scopeDefinition: "account_home_and_owned_spaces" });
+  expect(mine.verification).toMatchObject({ version: 2, scopeDefinition: "account_home_and_owned_spaces", pageCount: 3, attachmentCount: 1 });
+  for (const included of ["HOME PAGE", "STARTER PAGE", "PAGE BY SOMEONE ELSE", "words by someone else", "file by someone else"])
+    expect(mine.contents).toContain(included);
+  // Nothing says who wrote what, and nothing about another account is copied.
+  for (const excluded of ["EXCLUDED PAGE", "OWNED TRASH", "CREDENTIAL SENTINEL", "example.test", other]) expect(mine.contents).not.toContain(excluded);
+
+  const their = await capturedSpaces(f, other);
+  expect(their.ids).toEqual([f.otherAccount, ...[theirs, joined, handedOver].sort()]);
+  // The spaces copied are those whose storage and policies count for the account.
+  for (const id of mine.ids) expect(workspaceScope(f.db, id)).toEqual({ kind: "account", id: owner });
+});
+
+it("follows ownership from one capture to the next and refuses to publish when it changed meanwhile", async () => {
+  const f = await fixture();
+  const space = peopleSpace(f, "Changing hands", f.owner, { [f.owner]: "owner", [f.other]: "owner" });
+  const leave = () =>
+    f.db
+      .delete(workspaceMembers)
+      .where(and(eq(workspaceMembers.workspaceId, space), eq(workspaceMembers.userId, f.owner)))
+      .run();
+  expect((await capturedSpaces(f, f.owner)).ids).toContain(space);
+  for (const change of [
+    leave,
+    () => f.db.insert(workspaceMembers).values({ workspaceId: space, userId: f.owner, role: "owner" }).run(),
+    () => f.db.insert(workspaceOwnership).values({ workspaceId: space, teamId: f.team }).run(),
+  ]) {
+    const copy = await captureScopedBackup(f.source, f.accountScope, f.scratch, f.work(f.accountScope));
+    copy.assertPublishable();
+    change();
+    expect(() => copy.assertPublishable()).toThrow(expect.objectContaining({ code: "source_changed" }));
+    await copy.dispose();
+  }
+  expect((await capturedSpaces(f, f.owner)).ids).not.toContain(space);
+  expect((await capturedSpaces(f, f.other)).ids).not.toContain(space);
+
+  // Recorded as the owner of a space they are no longer in.
+  f.db.delete(workspaceMembers).where(eq(workspaceMembers.workspaceId, f.shared)).run();
+  await expect(capturedSpaces(f, f.owner)).rejects.toMatchObject({ code: "ownership_unverified" });
+  expect(await fs.readdir(f.scratch)).toEqual([]);
+});
+
+it("lets nothing from other spaces into an owned one through relations, rollups, synced blocks, mentions, views or files", async () => {
+  const f = await fixture();
+  const theirs = peopleSpace(f, "Theirs", f.other, { [f.other]: "owner", [f.owner]: "editor" });
+  const outside = f.addPage(theirs, "FOREIGN PAGE", { contentJson: document(text("FOREIGN BODY")) });
+  const block = f.addPage(theirs, "", { kind: "block", parentId: outside, contentJson: document(text("FOREIGN BLOCK")) });
+  const asset = await f.addFile(outside, "FOREIGN BYTES", "FOREIGN-name.bin");
+  const table = f.addPage(theirs, "FOREIGN DATABASE", { kind: "database" });
+  const secret = randomUUID();
+  f.db
+    .insert(databaseProperties)
+    .values([
+      { id: randomUUID(), databaseId: table, name: "Name", type: "title" },
+      { id: secret, databaseId: table, name: "FOREIGN COLUMN", type: "text" },
+    ])
+    .run();
+  const row = f.addPage(theirs, "FOREIGN ROW", { kind: "row", parentId: table, props: { [secret]: "FOREIGN VALUE" } });
+
+  const root = f.addPage(f.shared, "Owned page", {
+    contentJson: document(
+      text("owned body"),
+      { type: "columns", content: [{ type: "column", content: [text("owned text in a column"), node("syncedBlock", { sourceId: block })] }] },
+      node("syncedBlock", { sourceId: block }),
+      {
+        type: "paragraph",
+        content: [node("userMention", { userId: f.other, name: "FOREIGN PERSON" }), node("pageMention", { pageId: row, title: "FOREIGN TITLE" })],
+      },
+      node("pageLink", { pageId: outside, title: "FOREIGN LINK" }),
+      node("databaseBlock", { pageId: table, title: "FOREIGN VIEW" }),
+      node("calendarBlock", { sources: [{ databaseId: table, dateProperty: secret }] }),
+      node("image", { src: `/api/attachments/${asset.file}`, alt: "FOREIGN ALT" }),
+      node("fileQuote", { attachmentId: asset.file, pageId: outside, page: 1, text: "FOREIGN QUOTE", filename: "FOREIGN" }),
+      { type: "paragraph", content: [{ type: "text", text: "owned link", marks: [{ type: "link", attrs: { href: `/api/attachments/${asset.file}` } }] }] },
+    ),
+  });
+  const own = f.addPage(f.shared, "Owned database", { kind: "database", parentId: root });
+  const ids = { note: randomUUID(), relation: randomUUID(), rollup: randomUUID(), person: randomUUID(), file: randomUUID(), formula: randomUUID() };
+  f.db
+    .insert(databaseProperties)
+    .values([
+      { id: randomUUID(), databaseId: own, name: "Name", type: "title" },
+      { id: ids.note, databaseId: own, name: "Note", type: "text" },
+      { id: ids.relation, databaseId: own, name: "Relation", type: "relation", config: { databaseId: table } },
+      { id: ids.rollup, databaseId: own, name: "Rollup", type: "rollup", config: { relationId: ids.relation, targetId: secret, fn: "show" } },
+      { id: ids.person, databaseId: own, name: "Person", type: "person" },
+      { id: ids.file, databaseId: own, name: "Files", type: "files" },
+      { id: ids.formula, databaseId: own, name: "Formula", type: "formula", config: { expression: 'prop("Rollup")' } },
+    ])
+    .run();
+  f.addPage(f.shared, "Owned row", {
+    kind: "row",
+    parentId: own,
+    props: { [ids.note]: "owned note", [ids.relation]: [row], [ids.person]: [f.other], [ids.file]: [{ id: asset.file, name: "FOREIGN FILE CELL" }] },
+  });
+
+  const { contents, verification } = await capturedSpaces(f, f.owner);
+  for (const kept of ["owned body", "owned text in a column", "owned link", "Owned database", "owned note"]) expect(contents).toContain(kept);
+  expect(contents).not.toContain("FOREIGN");
+  for (const id of [outside, block, asset.file, table, secret, row, theirs, f.other]) expect(contents).not.toContain(id);
+  expect(verification.attachmentCount).toBe(0);
+  expect(verification.limitations).toEqual(expect.arrayContaining(["out_of_archive_reference", "database_projection"]));
+});
+
+it("keeps a team's refusal of personal backups for as long as the account is in that team", async () => {
+  const f = await fixture();
+  const blocked = () => expect(capturedSpaces(f, f.owner)).rejects.toMatchObject({ code: "scope_not_allowed" });
+  await expect(capturedSpaces(f, f.owner)).resolves.toBeDefined();
+  // In two teams, of which one refuses. Someone in neither is not concerned.
+  patchPolicy(f.db, { kind: "team", id: f.team }, 0, { features: { personalBackups: true } });
+  patchPolicy(f.db, { kind: "team", id: f.otherTeam }, 0, { features: { personalBackups: false } });
+  await blocked();
+  await expect(capturedSpaces(f, f.other)).resolves.toBeDefined();
+  // The team's own backup is a separate matter.
+  const teamCopy = await captureScopedBackup(f.source, f.teamScope, f.scratch, f.work(f.teamScope));
+  await teamCopy.dispose();
+
+  f.db
+    .delete(teamMembers)
+    .where(and(eq(teamMembers.teamId, f.otherTeam), eq(teamMembers.userId, f.owner)))
+    .run();
+  const copy = await captureScopedBackup(f.source, f.accountScope, f.scratch, f.work(f.accountScope));
+  // The team they are still in switches it off before the copy is published.
+  patchPolicy(f.db, { kind: "team", id: f.team }, 1, { features: { personalBackups: false } });
+  expect(() => copy.assertPublishable()).toThrow(expect.objectContaining({ code: "scope_not_allowed" }));
+  await copy.dispose();
+  await blocked();
 });
 
 it("rejects originals with conflicting ownership or corrupt local contents", async () => {

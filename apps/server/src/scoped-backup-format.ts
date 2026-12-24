@@ -24,17 +24,38 @@ const archiveSchema = z.strictObject({
   sha256: z.string().regex(/^[0-9a-f]{64}$/),
 });
 
+const manifestFields = {
+  format: z.literal("nibloft-scoped-backup"),
+  scope: scopedBackupScopeSchema,
+  capturedAt: z.iso.datetime(),
+  limitations: z.array(z.string()),
+};
+const workspaceFields = { id: z.string().min(1), name: z.string(), archives: z.array(archiveSchema) };
+
+/** What a scope covered when it was captured. Change the name whenever the selection in scopedWorkspaces changes. */
+export const scopeDefinitions = { account: "account_home_and_owned_spaces", team: "team_owned_spaces" } as const;
+
 export const scopedBackupManifestSchema = z
-  .strictObject({
-    format: z.literal("nibloft-scoped-backup"),
-    version: z.literal(1),
-    scope: scopedBackupScopeSchema,
-    capturedAt: z.iso.datetime(),
-    limitations: z.array(z.string()),
-    workspaces: z.array(z.strictObject({ id: z.string().min(1), name: z.string(), archives: z.array(archiveSchema) })),
-  })
-  .refine(({ scope, workspaces }) => {
-    if (scope.kind === "account" && workspaces.length !== 1) return false;
+  .discriminatedUnion("version", [
+    // Captures from before the definition was recorded: an account's held its Home space only.
+    z.strictObject({ ...manifestFields, version: z.literal(1), workspaces: z.array(z.strictObject(workspaceFields)) }),
+    z.strictObject({
+      ...manifestFields,
+      version: z.literal(2),
+      scopeDefinition: z.enum(scopeDefinitions),
+      workspaces: z.array(z.strictObject({ ...workspaceFields, kind: z.enum(["account", "shared"]) })),
+    }),
+  ])
+  .refine((manifest) => {
+    const { scope, workspaces } = manifest;
+    if (manifest.version === 1) {
+      if (scope.kind === "account" && workspaces.length !== 1) return false;
+    } else {
+      if (manifest.scopeDefinition !== scopeDefinitions[scope.kind]) return false;
+      // The Home space comes first in an account's capture, and never appears in a team's.
+      if (manifest.workspaces.some(({ kind }, index) => (kind === "account") !== (scope.kind === "account" && index === 0))) return false;
+      if (scope.kind === "account" && !workspaces.length) return false;
+    }
     if (new Set(workspaces.map(({ id }) => id)).size !== workspaces.length) return false;
     return workspaces.every(({ archives }, index) => {
       // Older captures could pair a Markdown ZIP and a File ZIP in the same workspace.

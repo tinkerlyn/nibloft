@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, asc, eq, exists, inArray, or, sql } from "drizzle-orm";
+import { and, asc, eq, exists, inArray, isNull, or, sql } from "drizzle-orm";
 import type { Db, DbLike } from "./db/index.js";
 import {
   attachments,
@@ -16,7 +16,7 @@ import {
   workspaces,
 } from "./db/schema.js";
 import type { BackupScope } from "./machine/backup-destinations.js";
-import { effectivePolicy } from "./policy.js";
+import { effectivePolicy, workspaceScope } from "./policy.js";
 
 export type ScopedBackupScope = Exclude<BackupScope, { kind: "instance" }>;
 export type ScopedBackupLimitation =
@@ -43,6 +43,11 @@ export class ScopedBackupError extends Error {
   }
 }
 
+/**
+ * The spaces of a scope. A team has the shared spaces recorded as its own. An account has its Home space, first, and
+ * every shared space it owns, whoever else is in it. The owner is the one policies and storage use (workspaceScope), so
+ * a space with several owners is in the backup of one of them only, and a team's space in none.
+ */
 export function scopedWorkspaces(db: DbLike, scope: ScopedBackupScope) {
   const selection = db
     .select({ space: workspaces, owner: workspaceOwnership })
@@ -65,8 +70,7 @@ export function scopedWorkspaces(db: DbLike, scope: ScopedBackupScope) {
   ) {
     throw new ScopedBackupError("scope_not_allowed");
   }
-  // The account-space lifecycle uses both created_by and a single direct owner. Shared spaces have a different lifecycle,
-  // including ones whose policy owner happens to be the account. A disagreement in the account-space records blocks capture.
+  // The account-space lifecycle uses both created_by and a single direct owner. A disagreement in its records blocks capture.
   const membership = db
     .select({ id: workspaceMembers.userId })
     .from(workspaceMembers)
@@ -85,7 +89,27 @@ export function scopedWorkspaces(db: DbLike, scope: ScopedBackupScope) {
     members[0].role !== "owner"
   )
     throw badOwner();
-  return rows;
+  const directlyOwned = db
+    .select({ id: workspaceMembers.workspaceId })
+    .from(workspaceMembers)
+    .where(and(eq(workspaceMembers.userId, scope.id), eq(workspaceMembers.role, "owner")));
+  const shared = selection
+    .where(
+      and(
+        eq(workspaces.kind, "shared"),
+        or(eq(workspaceOwnership.accountId, scope.id), and(isNull(workspaceOwnership.workspaceId), inArray(workspaces.id, directlyOwned))),
+      ),
+    )
+    .orderBy(asc(workspaces.id))
+    .all()
+    .filter(({ space }) => {
+      const policyOwner = workspaceScope(db, space.id);
+      return policyOwner.kind === "account" && policyOwner.id === scope.id;
+    });
+  // Recorded as the owner of a space they were taken out of: neither copying nor skipping it is safe to assume.
+  const direct = new Set(directlyOwned.all().map(({ id }) => id));
+  if (shared.some(({ space }) => !direct.has(space.id))) throw badOwner();
+  return [...rows, ...shared];
 }
 
 export function scopedAttachments(db: DbLike, workspaceId: string) {

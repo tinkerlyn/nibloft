@@ -7,7 +7,7 @@ import { pipeline } from "node:stream/promises";
 import { FILE_INTERCHANGE_MANIFEST } from "@nibloft/shared";
 import { bytesToBase64, encodeStroke } from "@nibloft/surface";
 import Database from "better-sqlite3";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { afterEach, expect, it, vi } from "vitest";
 import yauzl from "yauzl";
 import yazl from "yazl";
@@ -28,7 +28,8 @@ import { storageReservations } from "../src/db/storage-schema.js";
 import * as files from "../src/files.js";
 import * as importer from "../src/import-files.js";
 import { scopedRestoreDrill } from "../src/machine/scoped-restore.js";
-import { accountSpace } from "../src/own-space.js";
+import { createDemo } from "../src/demo.js";
+import { accountSpace, createStarterSpace } from "../src/own-space.js";
 import { captureScopedBackup, verifyScopedBackup, type ScopedBackupScope } from "../src/scoped-backup.js";
 import { scopedBackupManifestSchema, type ScopedBackupManifest } from "../src/scoped-backup-format.js";
 import { getInstanceSettings } from "../src/settings.js";
@@ -102,6 +103,7 @@ async function writeManifest(directory: string, manifest: ScopedBackupManifest) 
   await fs.writeFile(path.join(directory, "manifest.json"), bytes);
   return {
     version: manifest.version,
+    ...("scopeDefinition" in manifest && { scopeDefinition: manifest.scopeDefinition }),
     manifestBytes: bytes.length,
     manifestSha256: digest(bytes),
     archiveCount: archives.length,
@@ -331,6 +333,139 @@ it.each(["account", "team"] as const)("reopens a mixed %s capture with fresh hie
   expect(await fs.readdir(f.scratchRoot)).toEqual(["sibling-sentinel"]);
 });
 
+/** An account's Home, its starter space with the demo page, and a space it shares, written in by someone else. */
+async function personalFixture() {
+  const f = await fixture();
+  const other = randomUUID();
+  f.db.insert(users).values({ id: other, email: "colleague@example.invalid", passwordHash: "colleague hash sentinel", name: "Colleague sentinel" }).run();
+  f.document(f.account, "Home note", { contentJson: { type: "doc", content: [paragraph("Home body")] } });
+  const starter = createStarterSpace(f.db, f.owner, "en");
+  await createDemo(f.db, f.dataDir, f.owner);
+  const shared = randomUUID();
+  f.db.insert(workspaces).values({ id: shared, name: "Shared by the account", createdBy: f.owner, kind: "shared" }).run();
+  f.db
+    .insert(workspaceMembers)
+    .values([
+      { workspaceId: shared, userId: f.owner, role: "owner" },
+      { workspaceId: shared, userId: other, role: "editor" },
+    ])
+    .run();
+  const written = f.document(shared, "By the colleague", { createdBy: other, contentJson: { type: "doc", content: [paragraph("Colleague's words")] } });
+  await f.file(written, "colleague.bin", "colleague's bytes");
+  const pdf = f.document(shared, "Shared PDF", { pageType: "file", createdBy: other });
+  await f.file(pdf, "shared.pdf", "%PDF-1.6\nshared\n%%EOF", true);
+  const today = new Date().toISOString();
+  for (const pageType of ["notebook", "whiteboard"] as const) {
+    const pageId = randomUUID();
+    const sheet = pageType === "notebook";
+    const scopeId = sheet ? randomUUID() : pageId;
+    importSingleSurface(
+      f.db,
+      { userId: other, workspaceId: shared, parentId: null },
+      parseSurfaceArchive({
+        format: "nibloft-surface",
+        version: 1,
+        pageId,
+        pageType,
+        title: `Shared ${pageType}`,
+        exportedAt: today,
+        scopes: [{ id: scopeId, kind: sheet ? "sheet" : "board", order: "a0", height: sheet ? 900 : null, paper: sheet ? { kind: "plain" } : null }],
+        items: [],
+      }),
+    );
+  }
+  return { ...f, other, starter, shared, scope: { kind: "account", id: f.owner } as const };
+}
+
+it("reopens every space of a personal backup under one new owner, also after a space changed hands", async () => {
+  const f = await personalFixture();
+  const copy = await f.capture(f.scope);
+  try {
+    const manifest = await manifestAt(copy.directory);
+    expect(manifest.workspaces.map(({ id }) => id)).toEqual([f.account, ...[f.starter, f.shared].sort()]);
+    expect(manifest.workspaces.find(({ id }) => id === f.shared)!.archives).toMatchObject([{ format: "surface", pages: 4, attachments: 2 }]);
+
+    // The shared space goes to the colleague, and the starter space to a team.
+    f.db
+      .update(workspaceMembers)
+      .set({ role: "owner" })
+      .where(and(eq(workspaceMembers.workspaceId, f.shared), eq(workspaceMembers.userId, f.other)))
+      .run();
+    f.db
+      .delete(workspaceMembers)
+      .where(and(eq(workspaceMembers.workspaceId, f.shared), eq(workspaceMembers.userId, f.owner)))
+      .run();
+    f.db.insert(workspaceOwnership).values({ workspaceId: f.starter, teamId: f.teamId }).run();
+    const access = () => [f.db.select().from(workspaceMembers).all(), f.db.select().from(workspaceOwnership).all(), f.db.select().from(users).all()];
+    const before = access();
+
+    const original = importer.runFileImport;
+    const titles: string[] = [];
+    vi.spyOn(importer, "runFileImport").mockImplementation(async (options) => {
+      await original(options);
+      const people = options.db.select().from(users).all();
+      expect(people).toMatchObject([{ email: "restore-drill@example.invalid", passwordHash: "!" }]);
+      expect(
+        options.db
+          .select()
+          .from(workspaceMembers)
+          .all()
+          .every(({ userId }) => userId === people[0]!.id),
+      ).toBe(true);
+      const restored = options.db.select().from(pages).where(eq(pages.workspaceId, options.workspaceId)).all();
+      expect(restored.every(({ createdBy }) => createdBy === people[0]!.id)).toBe(true);
+      expect(JSON.stringify(restored)).not.toMatch(/sentinel|colleague@/i);
+      titles.push(...restored.map(({ title }) => title));
+    });
+    const drill = scopedRestoreDrill({ scope: f.scope, scratchRoot: f.scratchRoot });
+    await expect(drill({ scope: f.scope, ...copy, assertAuthorized() {} })).resolves.toBeUndefined();
+    expect(titles).toEqual(expect.arrayContaining(["Home note", "Discover Nibloft", "By the colleague", "Shared PDF", "Shared notebook", "Shared whiteboard"]));
+    expect(access()).toEqual(before);
+    const next = await f.capture(f.scope);
+    expect((await manifestAt(next.directory)).workspaces.map(({ id }) => id)).toEqual([f.account]);
+    await next.dispose();
+  } finally {
+    await copy.dispose();
+  }
+  expect(await fs.readdir(f.scratchRoot)).toEqual(["sibling-sentinel"]);
+});
+
+it("still verifies and reopens captures from before the scope definition was recorded", async () => {
+  const f = await personalFixture();
+  const copy = await f.capture(f.scope);
+  try {
+    const current = await manifestAt(copy.directory);
+    if (current.version !== 2) throw new Error("A new capture records its scope definition");
+    const { scopeDefinition, ...common } = current;
+    const spaces = current.workspaces.map(({ kind: _kind, ...workspace }) => workspace);
+    const readable = async (manifest: object) => {
+      const verification = await writeManifest(copy.directory, manifest as ScopedBackupManifest);
+      return verifyScopedBackup(copy.directory, f.scope, verification).then((actual) => {
+        expect(actual).toEqual(verification);
+        return verification;
+      });
+    };
+    const refused = { code: "integrity_failed" };
+    // An account's capture held its Home only. Anything else is neither the old definition nor the new one.
+    await expect(readable({ ...common, version: 1, workspaces: spaces })).rejects.toMatchObject(refused);
+    await expect(readable({ ...common, version: 2 })).rejects.toMatchObject(refused);
+    await expect(readable({ ...current, scopeDefinition: "team_owned_spaces" })).rejects.toMatchObject(refused);
+    await expect(readable({ ...current, workspaces: [...current.workspaces].reverse() })).rejects.toMatchObject(refused);
+    expect(scopeDefinition).toBe("account_home_and_owned_spaces");
+    await readable(current);
+
+    for (const { archives } of spaces.slice(1)) for (const { name } of archives) await fs.rm(path.join(copy.directory, name));
+    const verification = await readable({ ...common, version: 1, workspaces: spaces.slice(0, 1) });
+    expect(verification).not.toHaveProperty("scopeDefinition");
+    const imports = vi.spyOn(importer, "runFileImport");
+    const drill = scopedRestoreDrill({ scope: f.scope, scratchRoot: f.scratchRoot });
+    await expect(drill({ scope: f.scope, directory: copy.directory, verification, assertAuthorized() {} })).resolves.toBeUndefined();
+    expect(imports).toHaveBeenCalledOnce();
+  } finally {
+    await copy.dispose();
+  }
+});
+
 it("reopens a legacy Markdown and File pair in the same workspace", async () => {
   const f = await fixture();
   const scope = { kind: "team", id: f.teamId } as const;
@@ -355,9 +490,15 @@ it("reopens a legacy Markdown and File pair in the same workspace", async () => 
       await fs.rename(path.join(copy.directory, archive.name), path.join(copy.directory, name));
       archive.name = name;
     }
-    manifest.workspaces = [{ ...markdown, archives: [...markdown.archives, file] }];
-    manifest.limitations.push("separate_file_import");
-    const verification = await writeManifest(copy.directory, manifest);
+    const { capturedAt, limitations } = manifest;
+    const verification = await writeManifest(copy.directory, {
+      format: "nibloft-scoped-backup",
+      version: 1,
+      scope,
+      capturedAt,
+      limitations: [...limitations, "separate_file_import"],
+      workspaces: [{ id: markdown.id, name: markdown.name, archives: [...markdown.archives, file] }],
+    });
     await expect(verifyScopedBackup(copy.directory, scope, verification)).resolves.toEqual(verification);
     const imports = vi.spyOn(importer, "runFileImport");
     const drill = scopedRestoreDrill({ scope, scratchRoot: f.scratchRoot });

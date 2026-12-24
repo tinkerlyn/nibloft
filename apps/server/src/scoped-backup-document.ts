@@ -17,6 +17,8 @@ const structuralNodes = new Set([
   "detailsContent",
   "tabsBlock",
   "tabsPanel",
+  "columns",
+  "column",
   "codeBlock",
   "mathBlock",
   "mathInline",

@@ -1,13 +1,48 @@
 # Scoped backups
 
-A scoped backup is a private content archive for one account or one team. The account archive uses the hidden
-account workspace that holds Home and its descendants. Ordinary shared spaces stay outside it even when the account
-created them, owns them outright, or administers the team that owns them. The team archive uses the shared spaces
-with an explicit ownership record for that team. The server verifies the account workspace’s creator and sole direct
-owner. An ambiguous account workspace, inconsistent ownership record, or page hierarchy crossing a workspace
-boundary blocks capture.
+A scoped backup is a private content archive for one account or one team. A team archive holds the shared spaces
+with an explicit ownership record for that team. An account archive, a personal backup, holds:
 
-The account, instance and current team membership policies can each disable `personalBackups`. The account must
+- the hidden account workspace, with Home and its descendants, and
+- every ordinary space the account owns, the starter "Personal space" included, also when it is shared. What other
+  people wrote there is part of it.
+
+It never holds a space that belongs to a team, even one the account created or administers, nor a space owned by
+someone else, whatever the account's role there.
+
+## Who owns a space
+
+The owner is the one that storage and policies already count for (`workspaceScope` in
+[policy.ts](../apps/server/src/policy.ts)):
+
+1. the team or account in the space's ownership record, if it has one;
+2. otherwise its creator, while they are still one of its direct owners;
+3. otherwise its longest-standing direct owner.
+
+So a space with several owners is in the personal backup of one of them, not of each. A space without a direct owner or
+a record is in nobody's. Ownership is read again for every capture: a space that is handed over or moved to a team
+is left out of the next one, and a change while a capture runs makes it fail with `source_changed`. Captures made
+before keep what they hold, and can still be verified and reopened: a drill imports into a disposable server and
+touches neither the live spaces nor who can open them.
+
+The server verifies the account workspace's creator and sole direct owner. An ambiguous account workspace, a page
+hierarchy crossing a workspace boundary, or an ownership record naming an account that is no longer a direct owner of
+that space blocks capture. Correct the record or the membership, then ask for a new one.
+
+## Other people in a personal backup
+
+The archive has page content, without authors: it holds no names, email addresses, sessions, credentials, members,
+shares or roles of anyone, and mentions of people are left out. Text and files that people wrote themselves are kept as
+they are. An import makes the person importing the author of every page and gives access to nobody else.
+
+Each workspace is a ZIP of its own. A link, relation, rollup, synced block, linked view or file whose source is in
+another space is left out, also when that space is in the same backup, and the manifest reports it.
+
+## Who can refuse it
+
+The account, instance and current team membership policies can each disable `personalBackups`. One team that disables it
+blocks the whole personal backup of its members, whatever their other teams allow, until they leave it or it allows them
+again. The policies are checked when a backup is requested, when it runs and before it is published. The account must
 also be active and have a private workspace. Team backup authority is independent of page grants. The machine’s
 exact scope and destination grant determine whether it can run a job. Its caller receives job status and has no
 page or archive read capability through the job routes. See [Machine backups](API.md#machine-backups).
@@ -49,8 +84,11 @@ immutable originals and coordinate out-of-process writers with the worker.
 ## Archive and recovery
 
 The artifact is a directory containing `manifest.json` and an interchange ZIP per nonempty workspace.
-The manifest lists the owning scope, workspace names and IDs, ZIP format, counts, sizes and SHA-256 digests, and
-limitations. Keep the returned verification metadata in the trusted job record. Use `verifyScopedBackup(directory,
+The manifest lists the owning scope, its definition, workspace names, kinds and IDs, ZIP format, counts, sizes and
+SHA-256 digests, and limitations. `scopeDefinition` says which spaces the scope covered: `account_home_and_owned_spaces`
+or `team_owned_spaces`. It is in version 2 of the manifest and in the verification metadata. A version 1 manifest has
+none: a team's covered the same spaces, an account's only the account workspace. Both versions are accepted by
+verification and restore drills. Keep the returned verification metadata in the trusted job record. Use `verifyScopedBackup(directory,
 scope, verification)` after retrieval. It rejects missing, additional or altered ZIPs and a mismatched scope.
 It also checks that each ZIP name agrees with its declared format and workspace. A portable workspace ZIP
 stands alone. The older Markdown and File pair is still accepted for the same workspace.

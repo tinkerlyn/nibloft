@@ -450,6 +450,70 @@ describe("keys issued before a restart", () => {
   });
 });
 
+it("checks every team of the account when a personal backup is asked for and again when it runs", async () => {
+  const gates: (() => void)[] = [];
+  const instanceCapture = vi.fn<MachineBackupDataPlane<"instance">["capture"]>(async ({ beforePublish }) => {
+    await new Promise<void>((resolve) => gates.push(resolve));
+    beforePublish();
+    return { fixture: true };
+  });
+  const accountCapture = vi.fn<MachineBackupDataPlane<"account">["capture"]>(async ({ beforePublish }) => {
+    beforePublish();
+    return { fixture: true };
+  });
+  let accountId = "";
+  // The account is only known once the server runs, so its destination is registered on the second start.
+  const first = await start();
+  accountId = await admin.id();
+  const cookie = admin.cookie;
+  for (const id of ["open-team", "strict-team"]) {
+    first.db.insert(teams).values({ id, name: id }).run();
+    first.db.insert(teamMembers).values({ teamId: id, userId: accountId, role: "member" }).run();
+  }
+  await close();
+  const app = await start(
+    () => [
+      { kind: "instance", name: destination, generation, canAccess: () => true, dataPlane: { capture: instanceCapture } },
+      { kind: "account", id: accountId, name: destination, generation, canAccess: () => true, dataPlane: { capture: accountCapture } },
+    ],
+    false,
+  );
+  admin = new Client(app);
+  admin.cookie = cookie;
+  unblock = () => gates.splice(0).forEach((open) => open());
+  const url = `${M}/accounts/${accountId}/backups`;
+  const operator = await issue();
+  const personal = await issue({ kind: "account", id: accountId });
+  const allow = (revision: number, personalBackups: boolean) =>
+    patchPolicy(app.db, { kind: "team", id: "strict-team" }, revision, { features: { personalBackups } });
+  /** Queues a personal backup behind a held one, so that something can change between asking and running. */
+  const scheduled = async (change: () => void) => {
+    accepted(await submit(operator.secret));
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    const id = accepted(await submit(personal.secret, capture, randomUUID(), url));
+    change();
+    gates.shift()!();
+    return id;
+  };
+
+  // One of the two teams refuses.
+  allow(0, false);
+  assertError(await submit(personal.secret, capture, randomUUID(), url), 403, "backup_not_allowed");
+  allow(1, true);
+  const refused = await scheduled(() => allow(2, false));
+  expect(await terminal(personal.secret, refused, "blocked", url)).toMatchObject({ reason: "authority_changed" });
+  expect(accountCapture).not.toHaveBeenCalled();
+
+  // Out of that team, the other one doesn't refuse.
+  app.db.delete(teamMembers).where(eq(teamMembers.teamId, "strict-team")).run();
+  const left = await scheduled(() => {});
+  await terminal(personal.secret, left, "succeeded", url);
+  // Joining a team that refuses, between asking and running, counts too.
+  const joined = await scheduled(() => app.db.insert(teamMembers).values({ teamId: "strict-team", userId: accountId, role: "member" }).run());
+  expect(await terminal(personal.secret, joined, "blocked", url)).toMatchObject({ reason: "authority_changed" });
+  expect(accountCapture).toHaveBeenCalledOnce();
+});
+
 it("recovers durable jobs without rerunning interrupted work or redirecting a queued job to new configuration", async () => {
   const targetCapture = vi.fn<MachineBackupDataPlane<"instance">["capture"]>(async ({ beforePublish }) => {
     beforePublish();

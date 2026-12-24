@@ -13,6 +13,7 @@ import {
   scopedBackupManifestSchema,
   scopedBackupScopeSchema,
   scopedManifestName,
+  scopeDefinitions,
   type ScopedBackupManifest,
 } from "./scoped-backup-format.js";
 import { maxScopedProjectionBytes, planWorkspaceArchives, writeWorkspaceArchive } from "./scoped-backup-interchange.js";
@@ -24,7 +25,9 @@ export type { ScopedBackupScope } from "./scoped-backup-source.js";
 const hash = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
 export interface ScopedBackupVerification {
-  version: 1;
+  version: 1 | 2;
+  /** The spaces the scope covered. Missing from version 1, where an account's capture held its Home space only. */
+  scopeDefinition?: string;
   manifestBytes: number;
   manifestSha256: string;
   archiveCount: number;
@@ -37,6 +40,7 @@ function verification(manifest: ScopedBackupManifest, bytes: Buffer): ScopedBack
   const archives = manifest.workspaces.flatMap(({ archives }) => archives);
   return {
     version: manifest.version,
+    ...(manifest.version === 2 && { scopeDefinition: manifest.scopeDefinition }),
     manifestBytes: bytes.length,
     manifestSha256: hash(bytes),
     archiveCount: archives.length,
@@ -75,6 +79,7 @@ export async function verifyScopedBackup(directory: string, scope: ScopedBackupS
     const actual = verification(manifest, bytes);
     if (
       actual.version !== expected.version ||
+      actual.scopeDefinition !== expected.scopeDefinition ||
       actual.archiveCount !== expected.archiveCount ||
       actual.pageCount !== expected.pageCount ||
       actual.attachmentCount !== expected.attachmentCount ||
@@ -179,6 +184,7 @@ export async function captureScopedBackup(
       const workspaces = selection.map(({ space }) => ({
         id: space.id,
         name: space.name,
+        kind: space.kind,
         archives: planWorkspaceArchives(tx, space.id, capturedAt, (code) => limitations.add(code), charge),
       }));
       const files = workspaces.flatMap(({ archives }) => archives.flatMap((archive) => archive.files));
@@ -228,7 +234,7 @@ export async function captureScopedBackup(
     release();
     release = undefined;
     assertPublishable();
-    const workspaces: ScopedBackupManifest["workspaces"] = [];
+    const workspaces: Extract<ScopedBackupManifest, { version: 2 }>["workspaces"] = [];
     for (const [index, workspace] of snapshot.workspaces.entries()) {
       const archives: ScopedBackupManifest["workspaces"][number]["archives"] = [];
       for (const plan of workspace.archives) {
@@ -238,12 +244,13 @@ export async function captureScopedBackup(
         await writeWorkspaceArchive(plan, staged, file);
         archives.push({ name, format: plan.format, pages: plan.pages, attachments: plan.files.length, ...(await readDiskFile(file)) });
       }
-      workspaces.push({ id: workspace.id, name: workspace.name, archives });
+      workspaces.push({ id: workspace.id, name: workspace.name, kind: workspace.kind, archives });
     }
     const manifest = scopedBackupManifestSchema.parse({
       format: "nibloft-scoped-backup",
-      version: 1,
+      version: 2,
       scope,
+      scopeDefinition: scopeDefinitions[scope.kind],
       capturedAt,
       limitations: [...limitations].sort(),
       workspaces,
