@@ -3,6 +3,7 @@ import { connectionKeychain } from "../../modules/connection-keychain";
 import { ConnectionError } from "../connection/errors";
 import { connection, partitionId } from "../connection/runtime";
 import { accountKey, type AccountIdentity } from "../connection/types";
+import { storageChanged } from "../policy/member-storage";
 import { expoReplicaFiles } from "../storage/expo";
 import { child } from "../storage/layout";
 import type { SyncEngine } from "../sync";
@@ -47,8 +48,14 @@ async function open(identity: AccountIdentity, engine: SyncEngine): Promise<Impo
   const api = importApi(connection, identity, { directory: (id) => journal.directory(id), readCsv: read });
   const jobs = new ImportJobs(accountKey(identity), journal, {
     ...api,
+    // An upload that ended, however it ended, may hold storage or have given it back.
+    submit: (...upload) => api.submit(...upload).finally(() => storageChanged(identity)),
     context: engine.onlineWriteContext,
-    refresh: () => engine.sync(),
+    // Also called once a job or its undo has finished.
+    refresh: () => {
+      storageChanged(identity);
+      return engine.sync();
+    },
     now: Date.now,
     key: (time) => uuid7(randomUUID(), time),
     id: randomUUID,
@@ -59,6 +66,7 @@ async function open(identity: AccountIdentity, engine: SyncEngine): Promise<Impo
       await jobs.load();
       const id = randomUUID();
       const target = await journal.prepare(id);
+      if (!csv) storageChanged(identity);
       let keep = false;
       try {
         const picked = await connectionKeychain.pickImportFiles(

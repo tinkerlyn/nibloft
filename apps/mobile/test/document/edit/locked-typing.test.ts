@@ -7,12 +7,14 @@ import { RECOVERED_TEXT, recoveryUpdate, storeDetachedText } from "../../../src/
 import { readShownDocument } from "../../../src/document/edit/shown";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import type { SendContext } from "../../../src/document/edit/send";
 import type { Replica } from "../../../src/storage";
-import { markReset, removeConfirmedSpace, replaceCatalog } from "../../../src/sync/catalog";
-import type { PageFrame } from "../../../src/sync/types";
+import { markReset, purgeConfirmedPermanentDelete, removeConfirmedSpace, replaceCatalog } from "../../../src/sync/catalog";
+import { SyncEngine } from "../../../src/sync/engine";
+import type { PageFrame, SyncServices, SyncTransport } from "../../../src/sync/types";
 import { readSidebarSnapshot } from "../../../src/sync/view";
 import { identity, page, space } from "../../downloads/fixtures";
-import { author, device, HOME, recheckDocumentGrant, START, trashed, type Device } from "./access-fixture";
+import { author, device, HOME, recheckDocumentGrant, RESTORED, START, trashed, type Device } from "./access-fixture";
 import { refuse } from "./fake-server";
 import { database, DB, draftRow, requestTrash, rowsDevice } from "./row-fixture";
 import { expectAccessLocked, TYPED, unsentRow } from "./row-hold-fixture";
@@ -477,6 +479,391 @@ describe("a shared page's unsent work while access is checked again, though noth
     expect(await d.drafts.editorTyped("mine")).toBe(MINE);
     await publish(d, { frames: [page("p")] });
     expect(await both()).toEqual(before);
+  });
+});
+
+/**
+ * A change typed on an open shared page while it could be edited (`typing`), whose save comes after access ended. The
+ * ordinary save stays refused, and `keepOvertaken` stores it under the lock and nowhere else.
+ */
+describe("a change typed on a shared page before the lock that its save comes after", () => {
+  const MORE = `${TYPED} and more`;
+  const frames = [database(), page("p")];
+  const locks = ({ replica }: Pick<Device, "replica">) => replica.read("SELECT page_id, workspace_id, database_id, generation FROM document_edit_holds");
+
+  /** Shared page `p` open with `TYPED` in its draft, unsent or, with `sent`, on the server, and what a change typed now has to show. */
+  async function typedOn(sent = false) {
+    const d = await rowsDevice([], { team: true });
+    await publish(d, { frames });
+    const draft = await draftRow(d, "p", null);
+    await draft.save(TYPED);
+    if (sent) await d.flush();
+    const base = (await draft.read())!.base!;
+    const typing = d.drafts.typing("p")!;
+    expect(typing).toMatchObject({ createId: "create-p", session: d.session(), generation: d.generation(), workspaceId: "w" });
+    return { d, base, typing };
+  }
+  type Drafts = Awaited<ReturnType<typeof typedOn>>["d"];
+
+  it("joins the locked work, which stays as it was byte for byte, while an ordinary save is refused as before", async () => {
+    const { d, base, typing } = await typedOn();
+    const before = await kept(d.replica, "p");
+    await publish(d, { team: false });
+    await expectLocked(d, "p", before);
+    const lock = await locks(d);
+    await expect(d.drafts.save("p", MORE, base)).rejects.toMatchObject({ code: "forbidden" });
+
+    const next = await d.drafts.keepOvertaken("p", MORE, base, typing);
+    expect(next).toBeInstanceOf(Uint8Array);
+    const after = await kept(d.replica, "p");
+    expect(after.rows).toHaveLength(2);
+    expect(after.rows[0]).toEqual(before.rows[0]);
+    expect((after.saves as { typed: string }[]).map(({ typed }) => typed).sort()).toEqual([" and more", TYPED]);
+    expect(after.draft).toEqual(before.draft);
+    expect(await locks(d)).toEqual(lock);
+    await expectLocked(d, "p", after);
+    // The same text once more is no second change, and a save on the new base is refused as well.
+    expect(await d.drafts.keepOvertaken("p", MORE, next, typing)).toEqual(next);
+    await expect(d.drafts.save("p", `${MORE} still`, next)).rejects.toMatchObject({ code: "forbidden" });
+    await expectLocked(d, "p", after);
+    await d.flush();
+    expect(sentTo(d, "p")).toEqual([]);
+
+    // The app started again: as locked, and what an earlier launch's page was typed under proves nothing.
+    await d.replica.close();
+    const replica = await d.manager.open(identity);
+    cleanup.push(() => replica.close().catch(() => undefined));
+    const again = {
+      ...d,
+      replica,
+      drafts: new DocumentDrafts(
+        replica,
+        () => true,
+        d.newId,
+        () => true,
+        () => START,
+      ),
+    };
+    again.drafts.retain("p");
+    expect(again.drafts.typing("p")).toBeUndefined();
+    expect(await again.drafts.keepOvertaken("p", `${MORE} still`, next, typing)).toBeUndefined();
+    await expectLocked(again, "p", after);
+    await publish(again, { frames });
+    await expectLocked(again, "p", after);
+    await recheckDocumentGrant(replica, page("p"));
+    expect(await again.drafts.read("p")).toMatchObject({ text: MORE, issue: undefined });
+  });
+
+  it.each([
+    ["its space goes", { team: false }],
+    ["the account may only read it now", { frames: [database(), { ...page("p"), role: "viewer" as const }] }],
+  ])("is stored with a lock of its own when nothing else was unsent as %s", async (_how, end) => {
+    const { d, base, typing } = await typedOn(true);
+    await publish(d, end);
+    expect(await locks(d)).toEqual([]);
+    await expect(d.drafts.save("p", MORE, base)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await d.drafts.keepOvertaken("p", MORE, base, typing)).toBeInstanceOf(Uint8Array);
+    expect(await locks(d)).toEqual([{ page_id: "p", workspace_id: "w", database_id: null, generation: d.generation() }]);
+    const after = await kept(d.replica, "p");
+    expect(after).toMatchObject({ rows: [expect.anything()], saves: [{ typed: " and more" }], aside: [], draft: [{ retired: 0, recovery_text: null }] });
+    await expectLocked(d, "p", after);
+    await publish(d, { frames });
+    await expectLocked(d, "p", after);
+    await recheckDocumentGrant(d.replica, page("p"));
+    await d.download(d.server.snapshot("p").update, "p");
+    expect(await d.drafts.read("p")).toMatchObject({ text: MORE, issue: undefined });
+  });
+
+  it("is stored with a lock of its own when a sent row's database no longer lists it", async () => {
+    const d = await rowsDevice([], { team: true });
+    await publish(d, { frames: [database()] });
+    const draft = await draftRow(d);
+    await draft.save(TYPED);
+    await d.flush();
+    const { base } = (await draft.read())!;
+    const typing = d.drafts.typing("own")!;
+    expect(typing).toMatchObject({ workspaceId: "w", databaseId: DB });
+    await d.remove("own");
+    expect(await locks(d)).toEqual([]);
+    expect(await d.drafts.keepOvertaken("own", MORE, base, typing)).toBeInstanceOf(Uint8Array);
+    expect(await locks(d)).toEqual([{ page_id: "own", workspace_id: "w", database_id: DB, generation: d.generation() }]);
+    await expectLocked(d, "own", await kept(d.replica, "own"));
+  });
+
+  /** What happens after the change was typed, and whether `TYPED` had been sent then. */
+  const others: [string, boolean, (d: Drafts) => Promise<unknown>][] = [
+    ["nothing ended access", false, async () => undefined],
+    ["someone locked the page", false, (d) => publish(d, { frames: [database(), { ...page("p"), locked: true }] })],
+    ["the page went to the trash", false, (d) => publish(d, { frames: [database()], trash: ["p"] })],
+    ["access is only being checked", false, (d) => d.replica.write((tx) => markReset(tx, "access_changed"))],
+    [
+      "the draft was discarded before the space went",
+      false,
+      async (d) => {
+        await d.drafts.discard("p");
+        await publish(d, { team: false });
+      },
+    ],
+    ["this iPad deleted the space", true, (d) => removeConfirmedSpace(d.replica, "w", d.generation(), START)],
+    ["another session signed in", false, (d) => d.publish([database()], { session: "session-2" })],
+    ["the server was restored", false, (d) => d.publish([database()], { generation: RESTORED })],
+  ];
+  it.each(others)("stores nothing and locks nothing when %s, then or once the space goes", async (_what, sent, happen) => {
+    const { d, base, typing } = await typedOn(sent);
+    await happen(d);
+    const before = await kept(d.replica, "p");
+    const lock = await locks(d);
+    expect(await d.drafts.keepOvertaken("p", MORE, base, typing)).toBeUndefined();
+    expect(await kept(d.replica, "p")).toEqual(before);
+    expect(await locks(d)).toEqual(lock);
+    await publish(d, { team: false });
+    expect(await d.drafts.keepOvertaken("p", MORE, base, typing)).toBeUndefined();
+    expect((await kept(d.replica, "p")).rows).toEqual(before.rows);
+  });
+
+  it("has nothing to show on the account's own page, nor once access came into question until a read gives the text again", async () => {
+    const { d, typing } = await typedOn();
+    const own = await draftRow(d, "mine", null);
+    await own.save(MINE);
+    expect(await own.read()).toMatchObject({ text: MINE, issue: undefined });
+    expect(d.drafts.typing("mine")).toBeUndefined();
+
+    expect(d.drafts.typing("p")).toBe(typing);
+    await d.replica.write((tx) => markReset(tx, "access_changed"));
+    expect(d.drafts.typing("p")).toBeUndefined();
+    expect(await d.drafts.read("p")).toBeUndefined();
+    expect(d.drafts.typing("p")).toBeUndefined();
+    await publish(d, { frames });
+    expect(d.drafts.typing("p")).toBeUndefined();
+    expect(await d.drafts.read("p")).toMatchObject({ text: TYPED });
+    expect(d.drafts.typing("p")).toBe(typing);
+  });
+});
+
+/**
+ * The same instant with the other ends of access: a policy deadline, which locks the account's own pages too, and a
+ * role that only reads. Whatever was unsent before stays with it, over relaunches and catalogs, and all of it is sent
+ * once after the page's exact proof.
+ */
+describe("the last change typed before access ended", () => {
+  const MORE = `${TYPED} and more`;
+  const frames = [database(), page("p")];
+  const viewer = [database(), { ...page("p"), role: "viewer" as const }];
+  const locks = (replica: Replica) => replica.read<{ page_id: string; workspace_id: string }>("SELECT page_id, workspace_id FROM document_edit_holds");
+  const origins = (replica: Replica) => replica.read("SELECT page_id, workspace_id FROM document_personal_origins");
+  const operations = (work: Awaited<ReturnType<typeof kept>>) => (work.rows as { operation_id: string }[]).map(({ operation_id }) => operation_id);
+
+  /** Live policies that end one second after each read for space `w`, and nine seconds after it for the account. */
+  function livePolicy({ owned = false } = {}) {
+    let elapsedMs = 0;
+    const transport: Partial<SyncTransport> = {
+      clientPolicy: async (_session, workspace, _signal, observe) => {
+        const now = 1_000 + elapsedMs;
+        observe?.({ serverTime: String(now), authorizedUntil: String(now + (workspace ? 1_000 : 9_000)) });
+        return { revision: 1, instanceRevision: 1, limits: {}, features: {}, storage: null, ...(workspace && owned && { ownedByCurrentAccount: true }) };
+      },
+      policyClock: () => ({ bootId: "boot", elapsedMs, wallMs: 1_000 + elapsedMs }),
+    };
+    return {
+      /** Reads the policies again, and proves the page as `recheckDocumentGrant` does. */
+      renew: (replica: Replica, id: string) => recheckDocumentGrant(replica, page(id, id === "mine" ? "own" : "w"), transport),
+      pass: (ms: number) => void (elapsedMs += ms),
+      /** What the engine's own timer does as a deadline passes. */
+      enforce: (replica: Replica) => SyncEngine.open(replica, { transport } as SyncServices).checkPolicyDeadlines(),
+    };
+  }
+
+  /** Page `id` open under a live policy with `TYPED` in its draft, unsent or, with `sent`, on the server. */
+  async function open(id: string, sent: boolean, options?: Parameters<typeof livePolicy>[0]) {
+    const d = await rowsDevice([], { team: true });
+    await publish(d, { frames });
+    const policy = livePolicy(options);
+    await policy.renew(d.replica, id);
+    const draft = await draftRow(d, id, null);
+    await draft.save(TYPED);
+    if (sent) await d.flush();
+    const base = (await draft.read())!.base!;
+    const typing = d.drafts.typing(id)!;
+    expect(typing).toMatchObject({ workspaceId: id === "mine" ? "own" : "w", createId: `create-${id}` });
+    const earlier = d.requests.length;
+    return { d, policy, base, typing, sentSince: () => d.requests.slice(earlier).flatMap(({ ids }) => ids) };
+  }
+
+  async function relaunch(d: Pick<Device, "replica" | "manager" | "newId">, id: string) {
+    await d.replica.close();
+    const replica = await d.manager.open(identity);
+    cleanup.push(() => replica.close().catch(() => undefined));
+    const drafts = new DocumentDrafts(
+      replica,
+      () => true,
+      d.newId,
+      () => true,
+      () => START,
+    );
+    drafts.retain(id);
+    return { replica, drafts };
+  }
+
+  describe.each([
+    ["with earlier typing unsent", false],
+    ["with nothing else unsent", true],
+  ])("%s", (_work, sent) => {
+    it.each([
+      ["a shared page", "p", "before the lock is written"],
+      ["a shared page", "p", "after the lock is written"],
+      ["the account's own page", "mine", "before the lock is written"],
+      ["the account's own page", "mine", "after the lock is written"],
+    ])("is kept on %s (%s) whose policy deadline passed, its save refused %s, and is sent once after renewal", async (_page, id, when) => {
+      const { d, policy, base, typing, sentSince } = await open(id, sent);
+      const before = await kept(d.replica, id);
+      policy.pass(10_000);
+      expect(d.drafts.typing(id)).toBeUndefined();
+      if (when.startsWith("after")) await policy.enforce(d.replica);
+      await expect(d.drafts.save(id, MORE, base)).rejects.toMatchObject({ code: "forbidden" });
+      expect(await d.drafts.keepOvertaken(id, MORE, base, typing)).toBeInstanceOf(Uint8Array);
+      await policy.enforce(d.replica);
+
+      const after = await kept(d.replica, id);
+      expect(after.rows).toHaveLength(before.rows.length + 1);
+      expect(after.rows.slice(0, before.rows.length)).toEqual(before.rows);
+      expect(await locks(d.replica)).toEqual([{ page_id: id, workspace_id: id === "mine" ? "own" : "w" }]);
+      await expectLocked(d, id, after);
+      // Listed again is no proof, and the deadline stays passed: nothing is shown or sent.
+      await publish(d, { frames });
+      await expectLocked(d, id, after);
+      await d.flush();
+      expect(sentSince()).toEqual([]);
+
+      await policy.renew(d.replica, id);
+      expect(await locks(d.replica)).toEqual([]);
+      if (sent) await d.download(d.server.snapshot(id).update, id);
+      expect(await d.drafts.read(id)).toMatchObject({ text: MORE, issue: undefined });
+      await d.flush();
+      await d.flush();
+      expect(sentSince()).toEqual(operations(after));
+      expect(d.server.text(id)).toBe(`<paragraph>${MORE}</paragraph>`);
+      expect((await kept(d.replica, id)).rows).toEqual([]);
+    });
+
+    it.each([
+      ["its space went", { team: false }],
+      ["the account may only read it", { frames: viewer }],
+    ])("stays locked over relaunches and catalogs once %s, and is sent once after its proof", async (_how, end) => {
+      const { d, policy, base, typing, sentSince } = await open("p", sent);
+      const before = await kept(d.replica, "p");
+      // The save waits its turn behind the catalog that ends access.
+      const [, refused] = await Promise.allSettled([publish(d, end), d.drafts.save("p", MORE, base)]);
+      expect(refused).toMatchObject({ status: "rejected", reason: { code: "forbidden" } });
+      expect(await d.drafts.keepOvertaken("p", MORE, base, typing)).toBeInstanceOf(Uint8Array);
+      const after = await kept(d.replica, "p");
+      expect(after.rows).toHaveLength(before.rows.length + 1);
+      await publish(d, end);
+      await expectLocked(d, "p", after);
+      await d.flush();
+      expect(sentSince()).toEqual([]);
+
+      const again = { ...d, ...(await relaunch(d, "p")) };
+      await expectLocked(again, "p", after);
+      for (const catalog of [end, { frames: viewer }, { frames }]) {
+        await publish(again, catalog);
+        await expectLocked(again, "p", after);
+      }
+
+      const ids: string[] = [];
+      const context: SendContext = {
+        wire: {
+          send: async (pageId, generation, updates, beforeSend, strict = false) => {
+            const guard = await beforeSend();
+            const start = async () => {
+              ids.push(...updates.map((update) => update.id));
+              d.server.handle(pageId, generation, updates, strict);
+            };
+            await (guard ? guard(start) : start());
+          },
+          snapshot: async (pageId) => d.server.snapshot(pageId),
+        },
+        online: () => true,
+        refresh: async () => {},
+        strict: () => false,
+      };
+      await again.drafts.sender.flush(context);
+      expect(ids).toEqual([]);
+      // Renewed policies release it with the page's proof, and give the page's body back.
+      await policy.renew(again.replica, "p");
+      expect(await locks(again.replica)).toEqual([]);
+      if (sent) {
+        await again.replica.write((tx) =>
+          tx.run(
+            { table: "download_pages", key: "p" },
+            `INSERT INTO download_pages(page_id, kind, generation, version, body) VALUES ('p', 'document', ?, 'v1', ?)
+             ON CONFLICT(page_id) DO UPDATE SET body = excluded.body, generation = excluded.generation`,
+            [d.generation(), d.server.snapshot("p").update],
+          ),
+        );
+      }
+      expect(await again.drafts.read("p")).toMatchObject({ text: MORE, issue: undefined });
+      for (let pass = 0; pass < 2; pass++) await again.drafts.sender.flush(context);
+      expect(ids).toEqual(operations(after));
+      expect(d.server.text("p")).toBe(`<paragraph>${MORE}</paragraph>`);
+      expect((await kept(again.replica, "p")).rows).toEqual([]);
+    });
+  });
+
+  it("is kept when the deadline passed while the catalog awaits a grant check, which alone locks nothing", async () => {
+    const { d, policy, base, typing } = await open("p", true);
+    await d.replica.write((tx) => markReset(tx, "access_changed"));
+    policy.pass(10_000);
+    expect(await d.drafts.keepOvertaken("p", MORE, base, typing)).toBeInstanceOf(Uint8Array);
+    expect(await locks(d.replica)).toEqual([{ page_id: "p", workspace_id: "w" }]);
+    await policy.renew(d.replica, "p");
+    await d.download(d.server.snapshot("p").update, "p");
+    expect(await d.drafts.read("p")).toMatchObject({ text: MORE, issue: undefined });
+  });
+
+  it("stays the person's own in a space the live policy confirms as theirs, as what was unsent before it", async () => {
+    for (const sent of [false, true]) {
+      const { d, policy, base, typing } = await open("p", sent, { owned: true });
+      expect(typing.personal).toBe(true);
+      policy.pass(10_000);
+      expect(await d.drafts.keepOvertaken("p", MORE, base, typing)).toBeInstanceOf(Uint8Array);
+      expect(await origins(d.replica)).toEqual([{ page_id: "p", workspace_id: "w" }]);
+    }
+    // In a team's space it is not, though the account owns the space there.
+    const { d, policy, base, typing } = await open("p", false);
+    expect(typing.personal).toBe(false);
+    policy.pass(10_000);
+    expect(await d.drafts.keepOvertaken("p", MORE, base, typing)).toBeInstanceOf(Uint8Array);
+    expect(await origins(d.replica)).toEqual([]);
+  });
+
+  it.each([
+    ["the draft was discarded", (d: Device) => d.drafts.discard("mine")],
+    ["the server was restored", (d: Device) => d.publish([database()], { generation: RESTORED })],
+    ["another session signed in", (d: Device) => d.publish([database()], { session: "session-2" })],
+  ])("brings nothing back on the account's own page when %s before the deadline passed", async (_what, happen) => {
+    const { d, policy, base, typing } = await open("mine", false);
+    await happen(d);
+    const before = await kept(d.replica, "mine");
+    policy.pass(10_000);
+    expect(await d.drafts.keepOvertaken("mine", MORE, base, typing)).toBeUndefined();
+    expect(await kept(d.replica, "mine")).toEqual(before);
+  });
+
+  it("brings nothing back once this iPad deleted the page for good, or asked to trash it", async () => {
+    const deleted = await open("p", false);
+    await deleted.d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, "p", START));
+    const text = await kept(deleted.d.replica, "p");
+    expect(await deleted.d.drafts.keepOvertaken("p", MORE, deleted.base, deleted.typing)).toBeUndefined();
+    await publish(deleted.d, { team: false });
+    expect(await deleted.d.drafts.keepOvertaken("p", MORE, deleted.base, deleted.typing)).toBeUndefined();
+    expect((await kept(deleted.d.replica, "p")).rows).toEqual(text.rows);
+
+    const trashing = await open("p", false);
+    await requestTrash(trashing.d, "p");
+    const before = await kept(trashing.d.replica, "p");
+    expect(await trashing.d.drafts.keepOvertaken("p", MORE, trashing.base, trashing.typing)).toBeUndefined();
+    expect(await kept(trashing.d.replica, "p")).toEqual(before);
+    expect(await locks(trashing.d.replica)).toEqual([]);
   });
 });
 

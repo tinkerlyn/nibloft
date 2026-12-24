@@ -28,6 +28,7 @@ import { sameDestination, type Destination, type ImportOption } from "./destinat
 import { fileUndoAvailable, importedContent, maxUploadFiles, maxUploadMb, type ImportJobs, type ImportRecord } from "./jobs";
 import { importErrorKey } from "./messages";
 import { TimerSymbol as SystemSymbol } from "../plugins/timer/core/native";
+import { YourStorage } from "../policy/YourStorage";
 import { ImportSheetBar } from "./SheetBar";
 import type { Picked, PickError } from "./native";
 import type { useImports } from "./useImports";
@@ -139,6 +140,7 @@ function ImportFlow({
   close(): void;
 }) {
   const { scheme, t, locale } = useAccountPresentation();
+  const { fontScale } = useWindowDimensions();
   const csv = entry.mode === "csv";
   const [workspaceId, setSpace] = useState(entry.workspaceId ?? options[0]?.workspaceId ?? "");
   const [parent, setParent] = useState<string | null | undefined>(entry.parentId);
@@ -439,6 +441,15 @@ function ImportFlow({
                     {picked.files.length > 5 ? " …" : ""}
                   </Copy>
                 )}
+                {!csv && (
+                  <YourStorage
+                    identity={identity}
+                    // Someone who only has a page share has no policy to read for its space, which has no name here.
+                    workspaceId={destination?.space ? destination.workspaceId : undefined}
+                    adding={picked?.files.reduce((total, file) => total + file.size, 0)}
+                    textScale={fontScale}
+                  />
+                )}
                 {csv && picked && (
                   <>
                     <Copy header>{t("mobileImport.mapping")}</Copy>
@@ -644,7 +655,7 @@ function JobDetails({
   const state = sending && percent === 100 ? t("fileImport.running") : jobState(row, t);
   const announce = processing && Object.hasOwn(CATALOGUES.en, phaseKey) ? t(phaseKey as MessageKey) : state;
   const canRetry = options.some((option) => sameDestination(option, row.destination));
-  const errorKey = row.state === "failed" ? importErrorKey(job?.errorCode ?? row.errorCode, job?.error) : undefined;
+  const errorKey = row.state === "failed" ? importErrorKey(job?.errorCode ?? row.errorCode, job?.error, job?.errorReason ?? row.errorReason) : undefined;
   const detail = row.limitMessage || (errorKey ? t(errorKey) : row.reason ? t(reasons[row.reason]) : "");
   useEffect(() => {
     AccessibilityInfo.announceForAccessibility(announce);

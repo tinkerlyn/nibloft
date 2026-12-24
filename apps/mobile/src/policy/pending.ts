@@ -451,6 +451,16 @@ export function* pageDeadlineCheck(tx: ReadTransaction, replica: Replica, id: st
   return () => check(member ? ["", workspace] : [""]);
 }
 
+/** The space a page or database row is in, if it is one of the person's own spaces. A page shared on its own has none here. */
+export function* listedSpace(tx: ReadTransaction, id: string, database?: string) {
+  const [page] = yield* tx.all<{ workspace: string }>(
+    `SELECT p.frame->>'workspaceId' AS workspace FROM sync_frames p JOIN sync_frames s ON s.key = 'space:' || (p.frame->>'workspaceId')
+     WHERE p.key IN (?, ?) ORDER BY p.key = ? DESC LIMIT 1`,
+    ["page:" + id, "page:" + (database ?? ""), "page:" + id],
+  );
+  return page?.workspace;
+}
+
 export function* hasHeldEdits(tx: ReadTransaction) {
   return !!(yield* tx.all(
     `SELECT 1 FROM sync_outbox WHERE state <> 'applied' AND NOT (${visibleCommand})

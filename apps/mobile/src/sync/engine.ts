@@ -1,6 +1,6 @@
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import type { RequestOptions } from "../connection/client";
-import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleInk } from "../policy/pending";
+import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, listedSpace, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleInk } from "../policy/pending";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { seedDocument } from "../document/drafts";
 import { endDocumentAccess, endDraftAccess, releaseTrashHold } from "../document/edit/access";
@@ -126,6 +126,7 @@ import type {
 } from "./types";
 import { batchedRevisions, revisionCandidates, revisionPass } from "./revisionBatch";
 import { DevicePolicies, policyAccessEnded } from "../policy/device";
+import { isStorageLimit } from "../policy/storage-limit";
 import { attachFilePolicies, confirmedDocumentPolicyCheck, rememberWorkspacePluginDenials, workspacePolicyChange } from "../policy/file-access";
 import {
   documentEditHolds,
@@ -209,6 +210,7 @@ export class SyncEngine {
 
   readonly personal?: PersonalReplica;
   private coverTask?: { abort: AbortController; work: Promise<void> };
+  private readonly coverRetries = new Map<string, Promise<string>>();
   private state: SyncState = { phase: "idle" };
   private readonly listeners = new Set<() => void>();
   private running?: Promise<SyncState>;
@@ -1007,7 +1009,26 @@ export class SyncEngine {
     await finishFilePurges(replica).catch(() => undefined);
   }
 
-  private async retryCoverPreparation(entry: Entry) {
+  /** More taps on one cover's Retry wait for the first, so the server is asked once. */
+  private retryCoverPreparation(entry: Entry): Promise<string> {
+    const running = this.coverRetries.get(entry.id);
+    if (running) return running;
+    const retry = this.requeueCover(entry).finally(() => this.coverRetries.delete(entry.id));
+    this.coverRetries.set(entry.id, retry);
+    return retry;
+  }
+
+  private async requeueCover(entry: Entry) {
+    if (isStorageLimit(entry.reason)) {
+      const { transport } = this.services;
+      const pageId = targetId(entry.command);
+      const workspaceId = await this.replica.readSnapshot((tx) => listedSpace(tx, pageId));
+      if (!transport.checkStorage) throw new ConnectionError("offline", { delivery: "unsent" });
+      await transport.checkStorage(workspaceId);
+      // The account, its access or the cover can have changed during that read. The write below checks the rest.
+      if (this.frozen) throw new Error("Finish account recovery before editing.");
+      await this.checkPolicyDeadlines();
+    }
     await this.replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
       if (!catalog || catalog.reset || catalog.session !== entry.session || catalog.watermark.incarnation !== entry.generation || (yield* recoveryLocked(tx))) {

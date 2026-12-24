@@ -4,6 +4,7 @@ import type { ConnectionClient, RequestOptions, RequestResult } from "../connect
 import { mobileApiPrefix } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
 import { pageDeadlineCheck, visibleCommand } from "../policy/pending";
+import { isStorageLimit, storedStorageLimit } from "../policy/storage-limit";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { classify, ReplicaError } from "../storage/errors";
 import type { CommandContext } from "../sync/types";
@@ -254,11 +255,13 @@ export async function nextCoverRetry(replica: Replica, now: number) {
 }
 
 export const canRetryCoverPreparation = (reason: string | null, kind?: CoverDraft["kind"]) =>
-  reason === "cover_retry_exhausted" || reason === "cover_page_unavailable" || (reason === "cover_missing" && kind === "file");
+  isStorageLimit(reason) || reason === "cover_retry_exhausted" || reason === "cover_page_unavailable" || (reason === "cover_missing" && kind === "file");
 
 export function coverFailure(error: unknown, kind?: CoverDraft["kind"]): string | undefined {
   if (!(error instanceof ConnectionError)) return "cover_local_missing";
-  const { status, serverCode } = error.details;
+  const { status, serverCode, storageReason } = error.details;
+  // The space is full, whatever the picture's size. `cover_storage_limit` is this iPad's own room for pictures not sent yet.
+  if (serverCode === "storage_limit") return storedStorageLimit(storageReason);
   if (
     serverCode === "cover_draft_expired" ||
     serverCode === "cover_draft_limit" ||

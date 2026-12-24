@@ -19,9 +19,19 @@ import { mobileApiPrefix } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
 import type { AccountIdentity } from "../connection/types";
 import { timerRoutes } from "../plugins/timer/core/wire";
+import { checkStorageRetry, storageChanged } from "../policy/member-storage";
 import { personalTransport } from "./personal/wire";
 import type { SyncTransport } from "./types";
 import type { MobileDeviceCommand } from "../reuse/contracts";
+
+/** Commands that can add, free or move files between teams. A Files cell counts when it adds an uploaded file. */
+const storageCommands: ReadonlySet<string> = new Set<MobileDeviceCommand["type"]>([
+  "page.deletePermanently",
+  "page.duplicate",
+  "page.move",
+  "page.setCover",
+  "row.duplicate",
+]);
 
 export function connectionTransport(connection: ConnectionClient, identity: AccountIdentity): SyncTransport {
   type Pinned = Awaited<ReturnType<ConnectionClient["pinAccount"]>>;
@@ -78,6 +88,9 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
           storageLimited = headers[MOBILE_STORAGE_LIMITED_COMMANDS_HEADER];
         },
       }),
+    }).finally(() => {
+      // Outcomes don't say which limit refused a command, and a lost reply may still have applied it: only read again.
+      if (fileUpload || input.commands.some(({ type }) => storageCommands.has(type))) storageChanged(identity);
     });
     if (input.commands[0]?.type !== "gallery.create" && input.commands[0]?.type !== "inbox.capture") {
       const body = mobileCommandResultsSchema.parse(result);
@@ -107,7 +120,8 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       if (!Array.isArray(types)) throw new ConnectionError("malformed");
       return types.includes("file");
     },
-    sendFilePage: (session, id, fields, file, signal, check) => pinned(session).postFilePage(id, fields, file, signal, check),
+    sendFilePage: (session, id, fields, file, signal, check) =>
+      pinned(session).postFilePage(id, fields, file, signal, check).finally(() => storageChanged(identity)),
     libraryMetadata: () => operations()?.catalog?.libraryMetadata === true,
     libraryLinks: {
       supported: () => operations()?.library?.pageLinks === true,
@@ -151,7 +165,8 @@ export function connectionTransport(connection: ConnectionClient, identity: Acco
       operations()?.assets?.coverUpload === true,
       operations()?.assets?.coverGallery === true,
       operations()?.assets?.coverReplay === true,
-    )(id, context, draft, file, signal, operationId, beforeSend),
+    )(id, context, draft, file, signal, operationId, beforeSend).finally(() => storageChanged(identity)),
+    checkStorage: (workspaceId) => checkStorageRetry(connection, identity, workspaceId),
     supportsSidebarCommands: () => operations()?.commands?.sidebar === true,
     supportsPropertyCommands: () => operations()?.commands?.properties === true,
     supportsExactCellDependencies: () => operations()?.commands?.exactCellDependencies === true,

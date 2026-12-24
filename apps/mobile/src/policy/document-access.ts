@@ -100,13 +100,20 @@ export function* recordPersonalDocumentOrigin(
   tx: WriteTransaction, replica: Replica, pageId: string, session: string, generation: string,
 ): Task<boolean> {
   if (!(yield* supportsDocumentHolds(tx))) return false;
-  const [origin] = yield* tx.all<PersonalOrigin>("SELECT * FROM document_personal_origins WHERE page_id = ?", [pageId]);
   const [target] = yield* tx.all<{ workspace_id: string | null }>(`SELECT ${editableWorkspace("?1")} AS workspace_id`, [pageId]);
   const workspaceId = target?.workspace_id;
   const verified = !!workspaceId && (yield* personalWorkspaceCheck(tx, replica, session, generation, workspaceId))();
-  if (verified && origin?.workspace_id === workspaceId && origin.session === session && origin.generation === generation) return true;
+  return yield* bindPersonalOrigin(tx, pageId, verified ? workspaceId : undefined, session, generation);
+}
+
+/** `workspaceId`: the account's own workspace the edit about to be written was typed in, if that is confirmed. */
+function* bindPersonalOrigin(
+  tx: WriteTransaction, pageId: string, workspaceId: string | undefined, session: string, generation: string,
+): Task<boolean> {
+  const [origin] = yield* tx.all<PersonalOrigin>("SELECT * FROM document_personal_origins WHERE page_id = ?", [pageId]);
+  if (workspaceId && origin?.workspace_id === workspaceId && origin.session === session && origin.generation === generation) return true;
   if (origin) yield* tx.run({ table: "document_personal_origins", key: pageId }, "DELETE FROM document_personal_origins WHERE page_id = ?", [pageId]);
-  if (!verified) return false;
+  if (!workspaceId) return false;
   const hasPending = yield* tx.all(
     `SELECT 1 WHERE EXISTS (SELECT 1 FROM document_updates WHERE page_id = ?1 AND origin = 'local' AND acknowledged = 0)
        OR EXISTS (SELECT 1 FROM document_edits WHERE page_id = ?1)
@@ -264,6 +271,17 @@ export function personalDocumentInCatalog(frames: readonly MobileCatalogEntry[],
   return access.isPersonal(access.pages.get(pageId)?.workspaceId ?? access.trash.get(pageId));
 }
 
+/** The authority of the stored frames that decide whose a page is: its own, its parent's, its database's, the spaces' and Home's. */
+function* pageAuthority(tx: ReadTransaction, pageId: string, databaseId?: string | null): Task<Authority> {
+  const frames = yield* tx.all<{ frame: string }>(
+    `SELECT frame FROM sync_frames WHERE key IN (?1, ?2, 'sidebar') OR key LIKE 'space:%'
+       OR key = (SELECT 'page:' || (frame->>'parentId') FROM sync_frames WHERE key = ?1)
+       OR key = (SELECT 'page:' || (frame->>'homePageId') FROM sync_frames WHERE key = 'sidebar')`,
+    ["page:" + pageId, databaseId ? "page:" + databaseId : null],
+  );
+  return frameAuthority(frames.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry));
+}
+
 export function* confirmsPersonalDocument(tx: ReadTransaction, pageId: string) {
   if (!(yield* supportsDocumentHolds(tx))) return false;
   const [scope] = yield* tx.all<{ database_id: string | null; workspace_id: string | null }>(
@@ -271,12 +289,7 @@ export function* confirmsPersonalDocument(tx: ReadTransaction, pageId: string) {
                      (SELECT database_id FROM document_drafts WHERE page_id = ?1)) AS database_id,
             (SELECT workspace_id FROM document_trash WHERE page_id = ?1) AS workspace_id`, [pageId],
   );
-  const frames = yield* tx.all<{ frame: string }>(
-    `SELECT frame FROM sync_frames WHERE key IN (?, ?, 'sidebar') OR key LIKE 'space:%'
-       OR key = (SELECT 'page:' || (frame->>'homePageId') FROM sync_frames WHERE key = 'sidebar')`,
-    ["page:" + pageId, scope?.database_id ? "page:" + scope.database_id : null],
-  );
-  const access = frameAuthority(frames.map(({ frame }) => JSON.parse(frame) as MobileCatalogEntry));
+  const access = yield* pageAuthority(tx, pageId, scope?.database_id);
   return access.isPersonal(access.pages.get(pageId)?.workspaceId ?? access.trash.get(pageId) ??
     (scope?.database_id ? access.pages.get(scope.database_id)?.workspaceId ?? access.trash.get(scope.database_id) : undefined) ??
     scope?.workspace_id ?? undefined);
@@ -337,6 +350,78 @@ export function* fenceRefusedDocument(
   if (!target || target.personalRecovery || access.isPersonal(target.workspaceId)) return false;
   yield* holdDocumentEdits(tx, target, generation);
   return true;
+}
+
+/** `own`: the catalog alone tells that the workspace is the account's own, so that no end of access to a shared space locks it. */
+export type DraftedDocument = { workspaceId: string; databaseId?: string; own?: true };
+
+/** The space a page drafted on this iPad is in, and its database when it is a row. Nothing when its space is not known. */
+export function* draftedDocumentScope(tx: ReadTransaction, pageId: string): Task<DraftedDocument | undefined> {
+  if (!(yield* supportsDocumentHolds(tx))) return;
+  const [draft] = yield* tx.all<{ database_id: string | null; workspace_id: string | null }>(
+    `SELECT d.database_id, CASE WHEN q.command->>'type' = 'page.create' THEN q.command->>'$.payload.workspaceId' END AS workspace_id
+     FROM document_drafts d LEFT JOIN sync_outbox q ON q.id = d.create_id WHERE d.page_id = ?`,
+    [pageId],
+  );
+  const access = yield* pageAuthority(tx, pageId, draft?.database_id);
+  const page = access.pages.get(pageId);
+  const parentId = page?.kind === "row" ? page.parentId ?? undefined : undefined;
+  // As `pendingTargets` has it: the database a listed row is in now comes before the one it was created in.
+  const databaseId = parentId && access.pages.get(parentId)?.kind === "database" ? parentId : draft?.database_id ?? parentId;
+  const workspaceId = page?.workspaceId ?? (databaseId ? access.pages.get(databaseId)?.workspaceId : undefined) ?? draft?.workspace_id ?? undefined;
+  if (!workspaceId) return;
+  return { workspaceId, ...(databaseId !== undefined && { databaseId }), ...(access.isPersonal(workspaceId) && { own: true as const }) };
+}
+
+/**
+ * Whether nothing took the page away that would lock its unsent work, by the rules of `fenceCatalogDocuments`: it can
+ * still be edited where it was, waits to be created there, or is in the trash of a space the account may still write in.
+ * `ended`: access did end since (the draft retired with it), whatever the catalog lists by now.
+ */
+function* editsStand(tx: ReadTransaction, access: Authority, pageId: string, { workspaceId, databaseId }: DraftedDocument, ended: boolean): Task<boolean> {
+  const role = access.workspaces.get(workspaceId)?.role;
+  const writer = role === "owner" || role === "editor";
+  // The trash holds a draft without locking it, but for a database row: one its database no longer lists is locked (`endAbsentRow`).
+  if ((yield* tx.all("SELECT 1 FROM document_trash WHERE page_id = ?", [pageId])).length) return writer && databaseId === undefined;
+  if (ended) return false;
+  const page = access.pages.get(pageId);
+  if (page) return canEdit(page) && page.workspaceId === workspaceId;
+  const database = databaseId ? access.pages.get(databaseId) : undefined;
+  if (canEdit(database) && database?.workspaceId === workspaceId) return true;
+  return writer && (yield* tx.all(
+    "SELECT 1 FROM document_drafts d JOIN sync_outbox q ON q.id = d.create_id WHERE d.page_id = ? AND q.state IN ('queued', 'sent')", [pageId],
+  )).length > 0;
+}
+
+/**
+ * Makes sure that a page is locked before a change is stored that was typed on it, in `target`, before access to it
+ * ended, and whose save came after (`DocumentDrafts.keepOvertaken`). The write that ended access locked the page if it
+ * had unsent work, and that lock stands as it is. With none it locked nothing, and the page is locked here, in the scope
+ * the change was typed in, for the same exact proof to release. Nothing, with nothing locked, when the lock is of another
+ * space or restore generation, the page became the account's own or is so no more, or no access ended: nothing may be
+ * stored then. `personal`, of the change as it was typed (`recordPersonalDocumentOrigin`), and of all the page's unsent
+ * work with it as the result.
+ *
+ * `expired`: the policy deadline has passed, which ends access whatever the catalog lists, and is all that locks a page
+ * of the account's own (`own`). `checking`: the catalog awaits a grant check, which locks nothing by itself.
+ */
+export function* holdOvertakenDocument(
+  tx: WriteTransaction,
+  target: DraftedDocument & { pageId: string; session: string; generation: string; personal: boolean },
+  state: { ended: boolean; expired: boolean; checking: boolean },
+): Task<{ personal: boolean } | undefined> {
+  if (!(yield* supportsDocumentHolds(tx))) return;
+  const { pageId, workspaceId, databaseId, session, generation, own = false, personal } = target;
+  const [hold] = yield* tx.all<HeldDocument>(`SELECT page_id, workspace_id, database_id, generation FROM ${documentEditHolds} WHERE page_id = ?`, [pageId]);
+  if (hold) {
+    if ((hold.workspace_id ?? workspaceId) !== workspaceId || (hold.generation ?? generation) !== generation) return;
+  } else {
+    if (!state.expired && (own || state.checking)) return;
+    const access = yield* pageAuthority(tx, pageId, databaseId);
+    if (access.isPersonal(workspaceId) !== own || (!state.expired && (yield* editsStand(tx, access, pageId, target, state.ended)))) return;
+    yield* holdDocumentEdits(tx, target);
+  }
+  return { personal: yield* bindPersonalOrigin(tx, pageId, personal ? workspaceId : undefined, session, generation) };
 }
 
 function remainsInTrash(target: Target, old: Authority, current: Authority) {

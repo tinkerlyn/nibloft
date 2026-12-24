@@ -5,6 +5,7 @@ import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-tem
 import type { ShellEvent } from "../../modules/shell";
 import { observeProfile } from "../../src/account/profile/current";
 import { accountKey, type ServerProfile } from "../../src/connection/types";
+import { ConnectionError } from "../../src/connection/errors";
 import { DatabaseReplica } from "../../src/database/model/replica";
 import { DocumentDrafts } from "../../src/document/drafts";
 import { endDraftAccess, recordDraftText, recoveryUpdate } from "../../src/document/edit/access";
@@ -16,6 +17,7 @@ import { AppShell } from "../../src/shell/AppShell";
 import type { Translate } from "../../src/sidebar/model";
 import { appendDocumentUpdate, type Replica } from "../../src/storage";
 import type { PageFrame } from "../../src/sync/types";
+import type { NotSent } from "../../src/sync";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import { readSidebarSnapshot } from "../../src/sync/view";
 import { makeWindow, openBeside, openTab } from "../../src/tabs/model";
@@ -39,6 +41,7 @@ const native = vi.hoisted(() => ({
   drawn: undefined as Map<string, { kind: "text" | "field" | "button"; text: string; press?: () => void }> | undefined,
   identity: undefined as object | undefined,
   drafts: undefined as DocumentDrafts | undefined,
+  wake: vi.fn(),
 }));
 const inferenceChecks = vi.hoisted(() => [] as { development: boolean; optIn: string | undefined; enabled: boolean }[]);
 type Drawable = { children?: ReactNode; value?: string; onPress?: () => void };
@@ -127,7 +130,7 @@ vi.mock("../../src/sync/native", () => ({
   openAccountDatabaseModel: async () => ({ observeRowTitle: () => () => {} }),
   openDocumentDrafts: async () => native.drafts,
   flushDocumentDrafts: () => undefined,
-  wakeAccountSync: () => undefined,
+  wakeAccountSync: native.wake,
   retainCoverPreparation: () => () => {},
 }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
@@ -408,6 +411,37 @@ it.each(["the recovery list", "its database"])("shows recovered text of a row th
   expect(texts).toContain(`${t("documentReader.draft.dependencies")} ${t("mobileDocumentEditor.recoveredNote")}`);
   expect(texts).not.toContain(t("mobileSidebar.accessLost"));
   expect(texts).not.toContain(t("documentReader.draft.gone"));
+});
+
+it.each([
+  ["the server can't be asked", new ConnectionError("offline", { delivery: "unsent" }), "offline.unavailable", 0],
+  ["the person has left the space", new ConnectionError("forbidden", { delivery: "unsent" }), "error.forbidden", 1],
+  ["the cover is no longer there", new Error("The edit is no longer available for review."), "mobileSidebar.editFailed", 0],
+] as const)("says why Retry of a cover the space had no room for sent nothing when %s", async (_why, failure, message, syncs) => {
+  const { f, account, event } = await mount([space("a"), member]);
+  native.drawn = new Map();
+  const held = {
+    command: { id: "cover", type: "page.setCover", payload: { id: member.id }, base: {} },
+    reason: "storage_limit:instance_limit",
+    values: {},
+    coverDraft: { kind: "file", filename: "cover.png" },
+    coverCanRetry: true,
+  } as unknown as NotSent;
+  const resubmitNotSent = vi.fn(async (_id: string) => {
+    throw failure;
+  });
+  Object.assign(await native.engine(), { readNotSent: async () => [held], resubmitNotSent });
+  const nav = makeWindow();
+  const navigation = { ...nav, main: openTab(nav.main, { type: "destination" as const, id: "status" }) };
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  // The catalog's own refresh, which the sidebar follows.
+  await act(async () => void (await f.replica.write((tx) => tx.run({ table: "sync_catalog", key: "seq" }, "UPDATE sync_catalog SET session = session"))));
+  native.wake.mockClear();
+  await act(async () => [...native.drawn!.values()].find(({ kind, text }) => kind === "button" && text === t("surfaceSync.retry"))!.press!());
+  expect(resubmitNotSent).toHaveBeenCalledExactlyOnceWith("cover");
+  expect(native.alert.mock.calls).toEqual([[t(message)]]);
+  // Only a sync can lock what the person may no longer change.
+  expect(native.wake).toHaveBeenCalledTimes(syncs);
 });
 
 it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {

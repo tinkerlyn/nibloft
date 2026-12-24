@@ -1,5 +1,6 @@
 import { ConnectionError, canRetry } from "../connection/errors";
 import type { FileImportJob } from "../reuse/fileImport";
+import type { StorageLimitReason } from "../reuse/storage";
 import { maxCsvBytes } from "./csv";
 import type { Destination } from "./destinations";
 import { fileSelectionError } from "./sources";
@@ -62,6 +63,8 @@ export type ImportRecord = {
   retryPaused?: boolean;
   limitMessage?: string;
   errorCode?: string;
+  /** Which limit refused the upload itself. A job that failed later has its own `errorReason`. */
+  errorReason?: StorageLimitReason;
 };
 
 class JournalError extends Error {}
@@ -369,7 +372,14 @@ export class ImportJobs {
         : fault?.details.status === 403 || fault?.details.status === 404 || fault?.details.status === 423
           ? "permission"
           : "failed";
-    return this.finish({ ...record, state: "failed", reason, errorCode: code, limitMessage: fault?.details.importLimitMessage });
+    return this.finish({
+      ...record,
+      state: "failed",
+      reason,
+      errorCode: code,
+      errorReason: fault?.details.storageReason,
+      limitMessage: fault?.details.importLimitMessage,
+    });
   }
 
   retry(id: string) {

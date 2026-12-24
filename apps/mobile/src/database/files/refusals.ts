@@ -1,3 +1,4 @@
+import { storageLimitKey } from "../../policy/storage-limit";
 import type { Translate } from "../../sidebar/model";
 import { fileCellLimit, type FileCellReason, type KeptFile } from "./uploads";
 
@@ -16,7 +17,10 @@ const messages = {
 /** Retrying cannot help a file that is too large, a full cell or a damaged kept copy: only Discard is offered. */
 export const canRetryFile = (reason: FileCellReason) => reason !== "too_large" && reason !== "damaged_copy" && reason !== "too_many_files";
 
-/** How Changes not sent names a file whose cell edit the server refused. Add again adds it to the cell as it is now. */
+/**
+ * How Changes not sent names a file whose cell edit the server refused. Add again adds it to the cell as it is now.
+ * A command outcome doesn't say which storage limit was reached, so the message stays general.
+ */
 export function describeHeldFile(file: KeptFile, t: Translate) {
   const reason = file.heldReason;
   const storageLimited = reason === "storage_limit";
@@ -68,7 +72,7 @@ export function describeFileRefusal(file: KeptFile, t: Translate, formatBytes?: 
         ? t("mobileDatabase.fileRefusedTooLargeLimit", { size: formatBytes(limit) })
         : reason === "too_many_files"
           ? t(messages[reason], { count: fileCellLimit })
-          : t(messages[reason]),
+          : t(reason === "storage_limit" ? storageLimitKey(file.failure?.storageReason) : messages[reason]),
     canRetry: canRetryFile(reason),
   };
 }

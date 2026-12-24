@@ -21,17 +21,23 @@ import { fileRetryMigration } from "../../src/file/migration";
 import { replicaMigrations } from "../../src/storage/migrations";
 import { Client } from "../../../server/test/helpers.ts";
 import { ConnectionClient } from "../../src/connection/client";
-import { ConnectionError } from "../../src/connection/errors";
+import * as connectionErrors from "../../src/connection/errors";
 import { ReplicaManager } from "../../src/storage/manager";
+import * as replicaTransaction from "../../src/storage/transaction";
 import { FileInkSync } from "../../src/ink/sync/annotations";
 import { pendingFileInk, pendingSurfaceInk } from "../../src/ink/sync/migration";
 import { SurfaceInkSync, SurfaceUnavailable, strokeItems } from "../../src/ink/sync/surface";
+import { patchPolicy } from "../../../server/src/policy.ts";
+import * as filePolicies from "../../src/policy/file-access";
+import { checkStorageRetry } from "../../src/policy/member-storage";
 import { inkTransports } from "../../src/ink/sync/transport";
 import { replaceCatalog } from "../../src/sync/catalog";
 import { page } from "../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 import { compileFilePane, filePane } from "./file-pane";
 import { hasSwift } from "./swift";
+
+const { ConnectionError } = connectionErrors;
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes) => globalThis.crypto.getRandomValues(bytes) }));
 
@@ -56,6 +62,8 @@ async function fixture(driver = nodeSql) {
   const browser = new Client(instance.app);
   browser.cookie = instance.cookie;
   let offline = false;
+  /** The path of every request the iPad sent. */
+  const sent = [];
   let catalog = { profiles: [], accounts: [] };
   const tokens = new Map();
   const deps = {
@@ -76,6 +84,7 @@ async function fixture(driver = nodeSql) {
     },
     transport: async (request) => {
       if (offline && request.url.includes("/api/mobile/v1/")) throw new ConnectionError("offline", { delivery: "unsent" });
+      sent.push(new URL(request.url).pathname);
       return local.transport(request);
     },
     crypto: {
@@ -118,6 +127,7 @@ async function fixture(driver = nodeSql) {
     instance,
     workspaceId,
     transports,
+    sent,
     ok,
     get replica() {
       return replica;
@@ -1234,4 +1244,135 @@ it("requires a fresh snapshot after a second denial even when all row frames are
   await syncAll(fresh);
   expect(stats(fresh)).toEqual(c.ids.map(() => [2, 0, 0]));
   expectHiddenInk(c.readers);
+});
+
+describe("ink the space has no storage for", () => {
+  const limit = (f, revision, storageBytes) => patchPolicy(f.db, { kind: "instance" }, revision, { limits: { storageBytes } });
+  const journal = (f) => f.replica.read("SELECT op_id, state, error FROM surface_ink_ops ORDER BY sequence");
+
+  it("keeps refused strokes and what relied on them, sends nothing again on its own, and sends the same operations on Retry", async () => {
+    const f = await fixture();
+    const pageId = f.ok(await f.browser.post("/api/pages", { workspaceId: f.workspaceId, pageType: "notebook", title: "Lecture" })).page.id;
+    await f.grant(pageId, "notebook");
+    const sync = new SurfaceInkSync(f.replica, pageId, f.transports.surfaces);
+    await sync.sync();
+    const sheetId = sync.scopes()[0].id;
+    const [erased, kept] = [stroke(), stroke(40)];
+    await sync.commit(sheetId, [{ items: [erased] }]);
+    await sync.commit(sheetId, [{ items: [kept] }]);
+    await sync.commit(sheetId, [{ replace: erased.id, items: [] }]);
+    limit(f, 0, 0);
+    await sync.sync();
+    const refused = await journal(f);
+    expect(refused.map(({ state, error }) => [state, error])).toEqual([
+      ["failed", "storage_limit:instance_limit"],
+      ["failed", "storage_limit:instance_limit"],
+      ["failed", "dependency_failed"],
+    ]);
+    expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 3 });
+
+    const ops = vi.spyOn(f.transports.surfaces, "ops");
+    await sync.sync();
+    expect(ops).not.toHaveBeenCalled();
+
+    // A Retry that can't reach the server doesn't linger until the next sync.
+    f.setOffline(true);
+    await expect(sync.retryStorageRefusals()).rejects.toBeInstanceOf(SurfaceUnavailable);
+    f.setOffline(false);
+    await sync.sync();
+    expect(ops).not.toHaveBeenCalled();
+    expect(await journal(f)).toEqual(refused);
+
+    limit(f, 1, null);
+    await checkStorageRetry(f.client, f.identity, f.workspaceId);
+    await sync.retryStorageRefusals();
+    expect(ops.mock.calls.flatMap(([, operations]) => operations.map(({ opId }) => opId))).toEqual(refused.map(({ op_id }) => op_id));
+    expect(sync.getSnapshot()).toMatchObject({ pending: 0, failed: 0 });
+    expect(await journal(f)).toEqual([]);
+    const { items } = f.ok(await f.browser.get(`/api/pages/${pageId}/surface/scopes/${sheetId}/items`));
+    expect(items.map(({ id }) => id)).toEqual([kept.id]);
+  });
+
+  it("keeps refused strokes on a page that was locked meanwhile", async () => {
+    const f = await fixture();
+    const pageId = f.ok(await f.browser.post("/api/pages", { workspaceId: f.workspaceId, pageType: "notebook", title: "Locked" })).page.id;
+    await f.grant(pageId, "notebook");
+    const sync = new SurfaceInkSync(f.replica, pageId, f.transports.surfaces);
+    await sync.sync();
+    limit(f, 0, 0);
+    await sync.commit(sync.scopes()[0].id, [{ items: [stroke()] }]);
+    await sync.sync();
+    const refused = await journal(f);
+    expect(refused).toMatchObject([{ state: "failed" }]);
+    limit(f, 1, null);
+    f.ok(await f.browser.patch("/api/pages/" + pageId, { locked: true }));
+    const ops = vi.spyOn(f.transports.surfaces, "ops");
+    await expect(sync.retryStorageRefusals()).rejects.toMatchObject({ reason: "read_only" });
+    expect(ops).not.toHaveBeenCalled();
+    expect(await journal(f)).toEqual(refused);
+  });
+
+  it("asks the server once before Retry on a shared page, and nothing once the share is gone", async () => {
+    const f = await fixture();
+    const owner = f.db.transaction((tx) =>
+      insertUser(tx, { name: "Owner", email: "owner@example.test", role: "member", locale: "en", passwordHash: "disabled" }),
+    );
+    const browser = new Client(f.instance.app);
+    browser.cookie = "nibloft_session=" + createSession(f.db, owner.id).token;
+    const workspaceId = await browser.personalWorkspace();
+    const pageId = f.ok(await browser.post("/api/pages", { workspaceId, pageType: "notebook", title: "Shared" })).page.id;
+    f.ok(await browser.put("/api/pages/" + pageId + "/shares", { userId: f.identity.userId, role: "editor" }));
+    const engine = SyncEngine.open(f.replica, {
+      transport: connectionTransport(f.client, f.identity),
+      digest: async (value) => createHash("sha256").update(value).digest(),
+      randomBytes,
+    });
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    vi.resetModules();
+    vi.doMock("react-native", () => ({ AppState: { currentState: "active" } }));
+    vi.doMock("../../src/storage/expo", () => ({ replicaStorage: { open: async () => f.replica, registerUnsentWork: vi.fn() } }));
+    vi.doMock("../../src/connection/runtime", () => ({ connection: f.client }));
+    vi.doMock("../../src/sync/native", () => ({ openAccountSync: async () => engine }));
+    // The replica, its live policies and the client belong to this file's own modules, which the runtime has to share.
+    vi.doMock("../../src/storage/transaction", () => ({ ...replicaTransaction }));
+    vi.doMock("../../src/policy/file-access", () => ({ ...filePolicies }));
+    vi.doMock("../../src/connection/errors", () => ({ ...connectionErrors }));
+    cleanup.push(() => {
+      vi.doUnmock("../../src/storage/transaction");
+      vi.doUnmock("../../src/policy/file-access");
+      vi.doUnmock("../../src/connection/errors");
+      vi.doUnmock("react-native");
+      vi.doUnmock("../../src/storage/expo");
+      vi.doUnmock("../../src/connection/runtime");
+      vi.doUnmock("../../src/sync/native");
+      vi.resetModules();
+    });
+    const { surfaceSync, retryInkStorage } = await import("../../src/ink/sync/runtime");
+    const sync = await surfaceSync(f.identity, pageId);
+    const refuse = async (revision) => {
+      limit(f, revision, 0);
+      await sync.commit(sync.scopes()[0].id, [{ items: [stroke()] }]);
+      await sync.sync();
+      // Which limit it was is not for someone outside the owner's account.
+      expect(await journal(f)).toMatchObject([{ state: "failed", error: "storage_limit" }]);
+    };
+    const asked = () => f.sent.filter((path) => path.endsWith("/policy") || path.endsWith("/ops"));
+    await sync.sync();
+    await refuse(0);
+    limit(f, 1, null);
+    f.sent.length = 0;
+    await retryInkStorage(f.identity, pageId);
+    expect(asked()).toEqual(["/api/mobile/v1/account/policy", `/api/mobile/v1/surfaces/${pageId}/ops`]);
+    expect(await journal(f)).toEqual([]);
+
+    await refuse(2);
+    const refused = await journal(f);
+    limit(f, 3, null);
+    expect((await browser.delete("/api/pages/" + pageId + "/shares/" + f.identity.userId)).statusCode).toBeLessThan(300);
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    f.sent.length = 0;
+    await expect(retryInkStorage(f.identity, pageId)).rejects.toThrow();
+    expect(asked()).toEqual([]);
+    expect(await journal(f)).toEqual(refused);
+  });
 });

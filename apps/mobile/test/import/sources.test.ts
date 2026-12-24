@@ -21,6 +21,9 @@ it.each(LOCALES)("localizes refusals and recognizes older servers in %s", (local
   expect(importErrorKey("invalid_input", legacy)).toBe("error.surfaceImportUnavailable");
   expect(importErrorKey("invalid_input", "unrecognized server detail")).toBe("error.invalidInput");
   expect(importErrorKey("storage_limit")).toBe("policy.storageLimit");
+  expect(importErrorKey("storage_limit", "server text", "later_limit")).toBe("policy.storageLimit");
+  expect(importErrorKey("storage_limit", "server text", "reserved_for_members")).toBe("policy.storage.reservedForMembers");
+  expect(importErrorKey("too_large", "server text", "reserved_for_members")).toBe("mobileImport.serverLimit");
   expect(importErrorKey("unsupported_surface_version")).toBe("fileImport.error.surfaceVersion");
   expect(importErrorKey("unsupported_surface_layout")).toBe("fileImport.error.surfaceLayout");
 });

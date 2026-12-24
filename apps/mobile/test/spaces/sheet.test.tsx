@@ -7,6 +7,7 @@ import type { SpaceCatalog } from "../../src/sync/types";
 import { Sheet } from "../../src/design/Sheet";
 import { SpaceIdentityForm } from "../../src/spaces/SpaceIdentityForm";
 import { IconPickerAnchor } from "../../src/icons/IconPicker";
+import { YourStorage } from "../../src/policy/YourStorage";
 import type { GrantDraft } from "../../src/spaces/GrantForm";
 import {
   openNotificationTarget,
@@ -234,6 +235,7 @@ function render(overrides: Partial<Props> = {}) {
     modal: modal.props,
     type: (type: string) => tree.find((node) => node.type === type)?.props,
     picker: () => tree.find((node) => node.type === IconPickerAnchor)?.props as unknown as Parameters<typeof IconPickerAnchor>[0] | undefined,
+    storage: () => tree.find((node) => node.type === YourStorage)?.props as unknown as Parameters<typeof YourStorage>[0] | undefined,
     control: (label: string) => tree.find(({ props }) => props.label === label || props.accessibilityLabel === label)?.props,
     text: (value: string) => tree.some(({ props }) => props.children === value),
   };
@@ -261,6 +263,15 @@ it("uses the grouped creation sheet directly, guards Cancel and selects a confir
   effects[0]!();
   expect(create().type("Choices")?.value).toBe("other");
   expect(create().sheet.dirty).toBe(false);
+});
+
+it("shows the person's own storage for the selected space only, never to guests or while creating", () => {
+  expect(render().storage()).toMatchObject({ identity: account.identity, workspaceId: "team" });
+  render().type("Choices")!.onChange("other");
+  expect(render().storage()?.workspaceId).toBe("other");
+  expect(render({ guest: true }).storage()).toBeUndefined();
+  state.clear();
+  expect(render({ initialSpace: undefined }).storage()).toBeUndefined();
 });
 
 it("keeps personal creation as the default and requires an explicit eligible team destination", () => {

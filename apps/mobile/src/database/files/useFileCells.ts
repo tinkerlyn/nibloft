@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import { connection } from "../../connection/runtime";
 import type { AccountIdentity } from "../../connection/types";
+import { checkStorageRetry } from "../../policy/member-storage";
+import { listedSpace } from "../../policy/pending";
 import type { Replica } from "../../storage";
 import { replicaStorage } from "../../storage/expo";
 import { openFileCellUploads, type FileCellRuntime } from "./native";
@@ -131,7 +133,12 @@ export function useHeldFileEdits(identity: AccountIdentity, runtime: FileCellRun
     loaded,
     failed,
     async addAgain(id: string) {
-      if (replica && (await addHeldFileAgain(replica, id))) runtime?.run();
+      if (!replica) return;
+      const file = files.find((entry) => entry.id === id);
+      if (file?.heldReason === "storage_limit") {
+        await checkStorageRetry(connection, identity, await replica.readSnapshot((tx) => listedSpace(tx, file.databaseId)));
+      }
+      if (await addHeldFileAgain(replica, id)) runtime?.run();
     },
     async discard(id: string) {
       if (replica) await discardHeldFile(replica, id);

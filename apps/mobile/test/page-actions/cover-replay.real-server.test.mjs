@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { expect, it } from "vitest";
+import { catalogMember } from "../../../server/test/fixtures/mobile-catalog.ts";
+import { patchPolicy } from "../../../server/src/policy.ts";
 import { ConnectionError } from "../../src/connection/errors";
 import { CoverOverServerLimit, coverLimitMegabytes, coverPreparation } from "../../src/page-actions/covers";
+import { checkStorageRetry } from "../../src/policy/member-storage";
 import { tIn } from "../../src/reuse/i18n";
 import { indexCatalog } from "../../src/sidebar/model";
 import { describeNotSent } from "../../src/sidebar/notSent";
@@ -143,6 +146,187 @@ it("tells the person plainly when the server no longer keeps the uploaded pictur
     message: "The picture was not kept by the server any more. Choose it again.",
     canRetry: false,
   });
+  expect(pageCover(database, id)).toBeNull();
+});
+
+it("says that the space is full, not that the picture is too large, and sends the same picture on Retry", async () => {
+  const { app, owner, space, open, database } = await fixture();
+  const id = await owner.createPage(space, "Full space");
+  const { prepareCover } = appPreparation();
+  const client = await open(owner, false, { ...extended, prepareCover });
+  const limit = (revision, storageBytes) => patchPolicy(app.db, { kind: "instance" }, revision, { limits: { storageBytes } });
+  limit(0, coverBytes.length - 1);
+  expect(await queueCover(client, id)).toBe("queued");
+  expect(await syncCovers(client)).toEqual({ phase: "idle" });
+
+  const [held] = await client.engine.readNotSent();
+  expect(held.reason).toBe("storage_limit:instance_limit");
+  const { message, canRetry } = describeNotSent(held, emptyCatalog, t);
+  expect(message).toBe(t("policy.storage.instanceLimit"));
+  expect(message).not.toBe(t("mobilePageActions.coverTooLarge"));
+  expect(canRetry).toBe(true);
+  expect(serverRows(database, id)).toEqual({ attachments: 0, drafts: 0 });
+  expect(await client.replica.originalPath(coverHash)).not.toBeNull();
+
+  // Nothing is sent again on its own, and a Retry while the space is still full is refused the same way.
+  const calls = client.prepareCalls.length;
+  expect(await syncCovers(client)).toEqual({ phase: "idle" });
+  expect(client.prepareCalls).toHaveLength(calls);
+  await client.engine.resubmitNotSent(held.command.id);
+  await syncCovers(client);
+  expect(await client.engine.readNotSent()).toMatchObject([{ reason: "storage_limit:instance_limit" }]);
+  expect(client.storageChecks).toEqual([space]);
+
+  limit(1, null);
+  await client.engine.resubmitNotSent(held.command.id);
+  expect(await syncCovers(client)).toEqual({ phase: "idle" });
+  expect(await client.engine.readNotSent()).toEqual([]);
+  expect(serverRows(database, id)).toEqual({ attachments: 1, drafts: 0 });
+  expect(pageCover(database, id)).toMatch(/^\/api\/attachments\//);
+});
+
+/** The app's own policy check over the fixture's authorized connection. */
+const readPolicy = (workspaceId, call) => {
+  const identity = { issuer: "https://covers.example.test", instanceId: "0".repeat(32), userId: "member" };
+  return checkStorageRetry(
+    { getSnapshot: () => ({ accounts: [{ identity, state: "online" }] }), pinAccount: async () => ({ request: (path) => call("GET", path) }) },
+    identity,
+    workspaceId,
+  );
+};
+
+/** A member's cover the server had no room for, with room again. `access` gives the member the page. */
+async function refusedCover(access, title) {
+  const { app, owner, space, open, database } = await fixture();
+  const id = await owner.createPage(space, title);
+  const member = await catalogMember(app, owner, "Member");
+  const userId = await member.id();
+  const [path, body] = { space: [`/api/workspaces/${space}/members`, { userId, role: "editor" }], page: [`/api/pages/${id}/shares`, { userId, role: "editor" }] }[access];
+  expect((await owner.put(path, body)).statusCode).toBeLessThan(300);
+  const hooks = { ...extended, prepareCover: appPreparation().prepareCover, checkStorage: readPolicy };
+  const client = await open(member, false, hooks);
+  const limit = (revision, storageBytes) => patchPolicy(app.db, { kind: "instance" }, revision, { limits: { storageBytes } });
+  limit(0, coverBytes.length - 1);
+  expect(await queueCover(client, id)).toBe("queued");
+  await syncCovers(client);
+  const [held] = await client.engine.readNotSent();
+  expect(held.reason).toMatch(/^storage_limit/);
+  limit(1, null);
+  const [prepared, dispatched] = [client.prepareCalls.length, client.dispatches.length];
+  const stored = () => client.replica.read("SELECT state, reason FROM sync_outbox");
+  const refused = await stored();
+  return {
+    client,
+    command: held.command.id,
+    database,
+    hooks,
+    id,
+    space,
+    stored,
+    refused,
+    retry: () => client.engine.resubmitNotSent(held.command.id),
+    leave: async () => expect((await owner.delete(`${path}/${userId}`)).statusCode).toBeLessThan(300),
+    rejoin: async () => expect((await owner.put(path, body)).statusCode).toBeLessThan(300),
+    /** The refused cover is as it was, on this iPad only. */
+    async expectKept() {
+      await syncCovers(client);
+      expect(client.prepareCalls).toHaveLength(prepared);
+      expect(client.dispatches).toHaveLength(dispatched);
+      expect(await stored()).toEqual(refused);
+      expect(await client.replica.originalPath(coverHash)).not.toBeNull();
+      expect(pageCover(database, id)).toBeNull();
+    },
+  };
+}
+
+it("keeps a refused cover while the server can't be asked, and sends it once after a Retry that could ask", async () => {
+  const { client, database, id, space, retry, expectKept } = await refusedCover("space", "Unreachable");
+  client.disconnect();
+  await expect(retry()).rejects.toMatchObject({ code: "offline" });
+  client.reconnect();
+  await expectKept();
+  expect(await client.engine.readNotSent()).toHaveLength(1);
+
+  // Two taps ask once and send once.
+  client.storageChecks.length = 0;
+  const calls = client.prepareCalls.length;
+  await Promise.all([retry(), retry()]);
+  expect(client.storageChecks).toEqual([space]);
+  expect(await syncCovers(client)).toEqual({ phase: "idle" });
+  expect(client.prepareCalls).toHaveLength(calls + 1);
+  expect(serverRows(database, id)).toEqual({ attachments: 1, drafts: 0 });
+  expect(pageCover(database, id)).toMatch(/^\/api\/attachments\//);
+});
+
+it("stops the Retry of a cover in a space the person has left, and offers it again once they are back", async () => {
+  const { client, database, id, retry, refused, stored, leave, rejoin, expectKept } = await refusedCover("space", "Left space");
+  await leave();
+  await expect(retry()).rejects.toMatchObject({ code: "forbidden" });
+  expect(await stored()).toEqual(refused);
+  await expectKept();
+  // The sync that follows locks it: nothing is offered, and a Retry has nothing to act on.
+  expect(await client.engine.readNotSent()).toEqual([]);
+  client.storageChecks.length = 0;
+  await expect(retry()).rejects.toThrow();
+  expect(client.storageChecks).toEqual([]);
+
+  await rejoin();
+  await syncCovers(client);
+  await retry();
+  expect(await syncCovers(client)).toEqual({ phase: "idle" });
+  expect(pageCover(database, id)).toMatch(/^\/api\/attachments\//);
+});
+
+it("asks for the account's own policy before the Retry on a page shared on its own, and sends nothing once the share is gone", async () => {
+  const { client, database, id, retry, leave } = await refusedCover("page", "Shared page");
+  await leave();
+  // The account can still be asked, so the page's own access decides: the next sync locks the cover before it is sent.
+  await retry();
+  expect(client.storageChecks).toEqual([undefined]);
+  const calls = client.prepareCalls.length;
+  await syncCovers(client);
+  expect(client.prepareCalls).toHaveLength(calls);
+  expect(await client.engine.readNotSent()).toEqual([]);
+  expect(await client.replica.read("SELECT count(*) AS count FROM page_cover_drafts")).toEqual([{ count: 1 }]);
+  expect(pageCover(database, id)).toBeNull();
+});
+
+it("sends a refused cover on a page shared on its own after its Retry", async () => {
+  const { client, database, id, retry } = await refusedCover("page", "Shared page");
+  await retry();
+  expect(client.storageChecks).toEqual([undefined]);
+  expect(await syncCovers(client)).toEqual({ phase: "idle" });
+  expect(pageCover(database, id)).toMatch(/^\/api\/attachments\//);
+});
+
+it.each([
+  ["another sign-in replaced the session", ({ client }) => client.rotateSession()],
+  ["the person left the space", async ({ client, leave }) => {
+    await leave();
+    await client.engine.sync();
+  }],
+  ["account recovery started", ({ client }) => client.engine.freeze()],
+  ["the cover was discarded", ({ client, command }) => client.engine.discardNotSent(command)],
+])("queues nothing when %s while the server was asked", async (_what, change) => {
+  const cover = await refusedCover("space", "Changed meanwhile");
+  const { client, database, hooks, id, retry } = cover;
+  const asked = Promise.withResolvers();
+  const answer = Promise.withResolvers();
+  hooks.checkStorage = async () => {
+    asked.resolve();
+    await answer.promise;
+  };
+  const calls = client.prepareCalls.length;
+  const retried = retry().then(
+    () => "queued",
+    () => "stopped",
+  );
+  await asked.promise;
+  await change(cover);
+  answer.resolve();
+  expect(await retried).toBe("stopped");
+  expect(await client.replica.read("SELECT id FROM sync_outbox WHERE state IN ('queued', 'sent')")).toEqual([]);
+  expect(client.prepareCalls).toHaveLength(calls);
   expect(pageCover(database, id)).toBeNull();
 });
 

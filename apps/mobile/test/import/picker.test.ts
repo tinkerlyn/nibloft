@@ -5,6 +5,7 @@ import { endImports, openImports } from "../../src/import/native";
 
 const mocks = vi.hoisted(() => ({
   pick: vi.fn(),
+  storageChanged: vi.fn(),
   files: {
     root: async () => "/fixture",
     exists: async () => false,
@@ -17,6 +18,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock("expo-crypto", () => ({ randomUUID: () => "00000000-0000-4000-8000-000000000001" }));
 vi.mock("../../modules/connection-keychain", () => ({ connectionKeychain: { pickImportFiles: mocks.pick } }));
 vi.mock("../../src/connection/runtime", () => ({ connection: {}, partitionId: async () => "account" }));
+vi.mock("../../src/policy/member-storage", () => ({ storageChanged: mocks.storageChanged }));
 vi.mock("../../src/storage/expo", () => ({ expoReplicaFiles: mocks.files }));
 
 const identity = { issuer: "https://example.test", instanceId: "a".repeat(32), userId: "user" };
@@ -50,4 +52,17 @@ it.each(["Course.zip", "Lecture.nibloft-surface.json"])("keeps a staged %s for t
   expect(mocks.pick).toHaveBeenCalledExactlyOnceWith(stage, expect.arrayContaining(["zip", "json"]), 1000, 500 * 1024 * 1024);
   expect(mocks.files.sync).toHaveBeenCalledExactlyOnceWith(stage);
   expect(mocks.files.remove).not.toHaveBeenCalled();
+});
+
+it("has the storage figures read again before the file picker opens, but not for table rows", async () => {
+  mocks.pick.mockImplementationOnce(async () => {
+    expect(mocks.storageChanged).toHaveBeenCalledExactlyOnceWith(identity);
+    return null;
+  });
+  const runtime = await openImports(identity, engine);
+  expect(await runtime.pick(false)).toBeNull();
+  mocks.pick.mockResolvedValueOnce(null);
+  expect(await runtime.pick(true)).toBeNull();
+  expect(mocks.pick).toHaveBeenCalledTimes(2);
+  expect(mocks.storageChanged).toHaveBeenCalledOnce();
 });

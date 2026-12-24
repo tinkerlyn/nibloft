@@ -1,7 +1,7 @@
+import { storageLimitKey } from "../policy/storage-limit";
 import { LOCALES, tIn, type MessageKey } from "../reuse/i18n";
 
 const errors = {
-  storage_limit: "policy.storageLimit",
   unsupported_surface_version: "fileImport.error.surfaceVersion",
   unsupported_item_type: "error.surfaceUnsupportedItem",
   unsupported_surface_layout: "fileImport.error.surfaceLayout",
@@ -17,9 +17,11 @@ const errors = {
   page_type_leaf: "error.pageTypeLeaf",
 } as const satisfies Record<string, MessageKey>;
 
-export function importErrorKey(code: string | null | undefined, message?: string | null): MessageKey | undefined {
+/** `reason` is what the server named with `storage_limit`, if anything. */
+export function importErrorKey(code: string | null | undefined, message?: string | null, reason?: unknown): MessageKey | undefined {
   // Earlier servers returned only a localized message for surface archives.
   if ((!code || code === "invalid_input") && message && LOCALES.some((locale) => message === tIn(locale, "error.surfaceImportUnavailable")))
     return "error.surfaceImportUnavailable";
+  if (code === "storage_limit") return storageLimitKey(reason);
   if (code && Object.hasOwn(errors, code)) return errors[code as keyof typeof errors];
 }

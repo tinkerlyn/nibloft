@@ -1,4 +1,7 @@
-import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, recordPersonalDocumentOrigin, supportsDocumentHolds } from "../policy/document-access";
+import {
+  documentDeadlineGuard, documentEditHolds, documentEditsHeld, draftedDocumentScope, holdOvertakenDocument, personalWorkspaceCheck,
+  recordPersonalDocumentOrigin, supportsDocumentHolds, type DraftedDocument,
+} from "../policy/document-access";
 import { ConnectionError } from "../connection/errors";
 import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item } from "yjs";
 import { documentBodySelection, readableDocument, readableRows } from "../downloads/store";
@@ -46,6 +49,8 @@ type Draft = CommandContext & {
   refusal: Refusal | Block | null; refused_catalog: string | null; recovery_text: string | null;
   /** The page's downloaded body was removed while the draft lasted (migration 607; absent before it). */
   body_removed?: number;
+  /** Its recovery text was typed before access ended (migration 604; absent before it). */
+  access_ended?: number;
 };
 type DraftRead = {
   text: string; base?: Uint8Array;
@@ -69,6 +74,8 @@ const authority = new Set([documentEditHolds, "document_drafts", "sync_catalog",
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
 /** Tables whose commits can end an editing session's access to its page. */
 const access = new Set([documentEditHolds, "sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
+/** A read whose text the reader lets the person edit. */
+const editable = ({ base, issue }: DraftRead) => !!base && (!issue || issue === "upgrade" || issue === "clock");
 const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" ? "rejected" : refusal);
 
 type Changed = { table: string; key?: string };
@@ -99,6 +106,58 @@ function* keptDraft(tx: ReadTransaction, id: string) {
 function* overtakenDraft(tx: ReadTransaction, id: string) {
   const kept = (yield* accessUnknown(tx, id)) ? yield* keptDraft(tx, id) : undefined;
   if (kept && !kept.draft.retired && kept.draft.generation === kept.catalog.watermark.incarnation) return kept;
+}
+
+/**
+ * What `typing` gives for a change as it is typed: that the page could be edited then, in this draft, catalog session,
+ * restore generation and space, and whether the live policy confirmed that space as the account's own (`personal`).
+ * `keepOvertaken` takes it from the store that gave it only, by identity.
+ */
+export type Typing = Readonly<DraftedDocument & { createId: string; session: string; generation: string; personal: boolean }>;
+
+/** What a change typed into the draft now would have to show later. `confirmed` reads the live policy each time. */
+function* typingIn(tx: ReadTransaction, replica: Replica, id: string): Task<{ typing: Typing; confirmed: () => boolean } | undefined> {
+  const kept = yield* keptDraft(tx, id);
+  const scope = yield* draftedDocumentScope(tx, id);
+  if (!kept || !scope) return;
+  const { create_id: createId, session, generation } = kept.draft;
+  const confirmed = yield* personalWorkspaceCheck(tx, replica, session, generation, scope.workspaceId);
+  const personal = confirmed();
+  // A page of the account's own is locked by a policy deadline alone: without a live policy there is none.
+  return scope.own && !personal ? undefined : { typing: { ...scope, createId, session, generation, personal }, confirmed };
+}
+const sameTyping = (a: Typing | undefined, b: Typing) =>
+  !!a && a.createId === b.createId && a.session === b.session && a.generation === b.generation &&
+  a.workspaceId === b.workspaceId && a.databaseId === b.databaseId && a.own === b.own && a.personal === b.personal;
+
+/**
+ * A page that panes hold (`retain`). `open`: the last read gave its text to edit, and no commit since could have ended
+ * access. `commits` counts those that could, so that a read one of them overtook opens nothing. `confirmed`: the live
+ * policy confirms the page's space as the account's own.
+ */
+type Pane = { count: number; stop: () => void; commits: number; open: boolean; typing?: Typing; deadline: () => boolean; confirmed: () => boolean };
+
+/** Keeps the whole text of a save as the draft's plain-text buffer. `seen`: the editor's text, for the first such save. */
+function* keepBuffer(tx: WriteTransaction, id: string, draft: Draft, value: string, seen: string | undefined, personal: boolean): Task<void> {
+  const recovery = new Doc();
+  let bytes: Uint8Array;
+  try {
+    editDraft(recovery, [], value);
+    bytes = encodeStateAsUpdate(recovery);
+  } finally {
+    recovery.destroy();
+  }
+  yield* tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET recovery_text = ? WHERE page_id = ?", [value, id]);
+  // Keep the text in the existing account export and recovery journal.
+  yield* storeDetachedText(tx, id, draft.create_id, bytes, personal);
+  // The buffer holds the whole text as the person saw it. What each save typed into it, from the text the
+  // previous save left (or the editor's base, for the first), is what they keep if access to the page ends.
+  // Without either, nothing tells what they typed: the text is the page's, other people's included.
+  const previous = draft.recovery_text;
+  const before = previous ?? seen;
+  const typed = before === undefined ? "" : addedText(before, value);
+  if (previous === null) yield* recordDraftText(tx, id, draft.create_id, typed);
+  else yield* appendDraftText(tx, id, draft.create_id, typed);
 }
 
 function* confirmed(tx: ReadTransaction, id: string, database: string | null): Task<boolean | undefined> {
@@ -333,7 +392,7 @@ const draftPolicy: DraftPolicy = {
 export type DocumentSend = SendUpdates;
 
 export class DocumentDrafts {
-  private mounted = new Map<string, number>();
+  private mounted = new Map<string, Pane>();
   /** The one loop that sends every page's local rows: drafts and editor rows. */
   readonly sender: DocumentSender;
   /** Where the editing session queues its local updates. */
@@ -431,15 +490,37 @@ export class DocumentDrafts {
   // Independent panes share the lease. A remaining pane keeps its editor even
   // if another pane closes after an acknowledgement.
   retain(id: string) {
-    this.mounted.set(id, (this.mounted.get(id) ?? 0) + 1);
+    const pane = this.mounted.get(id) ?? this.mount(id);
+    pane.count++;
     return async () => {
-      const remaining = this.mounted.get(id)! - 1;
-      if (remaining) this.mounted.set(id, remaining);
-      else {
-        this.mounted.delete(id);
-        await this.read(id);
-      }
+      if (--pane.count) return;
+      pane.stop();
+      this.mounted.delete(id);
+      await this.read(id);
     };
+  }
+
+  private mount(id: string): Pane {
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (!changes.some(({ table }) => access.has(table))) return;
+      pane.commits++;
+      pane.open = false;
+    });
+    const pane: Pane = { count: 0, stop, commits: 0, open: false, deadline: () => false, confirmed: () => false };
+    this.mounted.set(id, pane);
+    return pane;
+  }
+
+  /**
+   * Called as a change is typed into an open page: proof that the page could be edited then, for `keepOvertaken` should a
+   * lock come before the change is saved. Nothing once the app has been told of a commit that can have ended access (until
+   * a read gives the text to edit again), nor past the policy deadline: an event that arrives late proves nothing. Nor
+   * while the live policy does not confirm a space as the account's own that the last read found to be.
+   */
+  typing(id: string): Typing | undefined {
+    const pane = this.mounted.get(id);
+    if (!pane?.open || !this.available() || !pane.deadline() || (pane.typing?.personal && !pane.confirmed())) return;
+    return pane.typing;
   }
 
   /** Nothing when a lock arrives while the read runs; a grant check that begins then has it read again, as it may be the account's own page. */
@@ -447,6 +528,8 @@ export class DocumentDrafts {
     const { available, supported } = this;
     if (!available()) return;
     const mayRetire = () => !this.mounted.has(id);
+    const pane = this.mounted.get(id);
+    const commits = pane?.commits;
     let accessChanged = false;
     let checked = false;
     const stop = this.replica.subscribe(({ changes }) => {
@@ -460,8 +543,17 @@ export class DocumentDrafts {
         if (!catalog) return;
         const deadline = yield* documentDeadlineGuard(tx, replica, id, catalog.session, false);
         if (!deadline()) return;
-        return { value: yield* inspect(tx, id, supported(), mayRetire()), deadline };
+        const value = yield* inspect(tx, id, supported(), mayRetire());
+        return { value, deadline, ...(pane && value && !("retire" in value) && editable(value) && (yield* typingIn(tx, replica, id))) };
       });
+      if (pane && pane.commits === commits) {
+        pane.open = !!result?.typing;
+        if (result?.typing && result.confirmed) {
+          pane.deadline = result.deadline;
+          pane.confirmed = result.confirmed;
+          if (!sameTyping(pane.typing, result.typing)) pane.typing = result.typing;
+        }
+      }
       if (checked && !accessChanged) return this.read(id);
       if (accessChanged || !available() || !result?.deadline() || !result.value) return;
       const { value, deadline } = result;
@@ -511,28 +603,9 @@ export class DocumentDrafts {
         if (!paragraphs || !draftParagraphs(doc)) {
           // A rich snapshot arrived during this edit. Preserve the typed buffer
           // for Copy without targeting any rich server blocks.
-          const recovery = new Doc();
-          let bytes: Uint8Array;
-          try {
-            editDraft(recovery, [], value);
-            bytes = encodeStateAsUpdate(recovery);
-          } finally {
-            recovery.destroy();
-          }
           guardCommit(tx, saveAllowed);
           const personal = yield* recordPersonalDocumentOrigin(tx, replica, id, access.draft.session, access.draft.generation);
-          yield* tx.run({ table: "document_drafts", key: id },
-            "UPDATE document_drafts SET recovery_text = ? WHERE page_id = ?", [value, id]);
-          // Keep the text in the existing account export and recovery journal.
-          yield* storeDetachedText(tx, id, access.draft.create_id, bytes, personal);
-          // The buffer holds the whole text as the person saw it. What each save typed into it, from the text the
-          // previous save left (or the editor's base, for the first), is what they keep if access to the page ends.
-          // Without either, nothing tells what they typed: the text is the page's, other people's included.
-          const previous = access.draft.recovery_text;
-          const seen = previous ?? (paragraphs ? draftText(paragraphs) : undefined);
-          const typed = seen === undefined ? "" : addedText(seen, value);
-          if (previous === null) yield* recordDraftText(tx, id, access.draft.create_id, typed);
-          else yield* appendDraftText(tx, id, access.draft.create_id, typed);
+          yield* keepBuffer(tx, id, access.draft, value, paragraphs && draftText(paragraphs), personal);
           return base;
         }
         const before = draftText(paragraphs);
@@ -558,6 +631,62 @@ export class DocumentDrafts {
     // Drafts are scheduled like editor rows: 2 seconds after the last save.
     this.sender.edited([id]);
     return saved;
+  }
+
+  /**
+   * Stores a change that was typed while its page could be edited (`typing`) and that `save` refused, because access to
+   * the page ended before the save's turn came. It is stored as the save would have stored it just before, and always
+   * under the page's lock (`holdOvertakenDocument`): with the draft's other unsent work, or, when there was none and the
+   * draft retired with the access, as the draft's only unsent work. It is not shown, copied, sent or discarded until the
+   * lock is released. `save` itself stays refused under a lock. Returns the base for the next change, or nothing when the
+   * change was not stored; what it was typed under then counts no more, so that a later end of access cannot bring back
+   * what a Discard, or this iPad deleting the space, has settled.
+   */
+  async keepOvertaken(id: string, value: string, base: Uint8Array | undefined, typing: Typing): Promise<Uint8Array | undefined> {
+    const { available, newId } = this;
+    const pane = this.mounted.get(id);
+    const proven = () => available() && !!pane && this.mounted.get(id) === pane && pane.typing === typing;
+    if (!pane || !base || !proven()) return;
+    const kept = await this.replica.write(function* (tx) {
+      if (!proven()) return;
+      const catalog = yield* readCatalogState(tx);
+      if (!catalog || catalog.session !== typing.session || catalog.watermark.incarnation !== typing.generation || (yield* recoveryLocked(tx))) return;
+      const [draft] = yield* tx.all<Draft>("SELECT * FROM document_drafts WHERE page_id = ?", [id]);
+      if (!draft || draft.create_id !== typing.createId || draft.session !== typing.session || draft.generation !== typing.generation) return;
+      // An end of access that found nothing unsent retires the draft and leaves nothing. Any other end left its reason or text.
+      if (draft.retired && (draft.access_ended || draft.refusal !== null || draft.recovery_text !== null)) return;
+      const editor = new Doc();
+      try {
+        applyUpdate(editor, base);
+        const paragraphs = incomplete(editor) ? undefined : draftParagraphs(editor);
+        if (!paragraphs) return;
+        const before = draftText(paragraphs);
+        if (before === value) return base;
+        const state = { ended: !!draft.retired, expired: !pane.deadline(), checking: !!catalog.reset };
+        const held = yield* holdOvertakenDocument(tx, { ...typing, pageId: id }, state);
+        if (!held) return;
+        guardCommit(tx, () => { if (!proven()) throw new ConnectionError("cancelled"); });
+        if (draft.recovery_text !== null) {
+          yield* keepBuffer(tx, id, draft, value, before, held.personal);
+          return base;
+        }
+        // The page's body and acknowledged rows went with the access: the draft waits for the body, as one that had
+        // unsent work does (`body_removed`), and never shows this row alone as the page.
+        if (draft.retired) {
+          yield* tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET retired = 0, body_removed = 1 WHERE page_id = ?", [id]);
+        }
+        const vector = encodeStateVector(editor);
+        editDraft(editor, paragraphs, value);
+        const operationId = newId();
+        yield* appendDocumentUpdate(tx, { pageId: id, operationId, bytes: encodeStateAsUpdate(editor, vector), origin: "local" });
+        yield* recordDraftText(tx, id, operationId, addedText(before, value));
+        return encodeStateAsUpdate(editor);
+      } finally {
+        editor.destroy();
+      }
+    });
+    if (!kept && pane.typing === typing) pane.typing = undefined;
+    return kept;
   }
 
   async retry(id: string) {
@@ -608,6 +737,13 @@ export class DocumentDrafts {
         "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = NULL, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?", [id]);
       yield* forgetAccessEnded(tx, id);
     });
+    // What was typed before a confirmed Discard is not to come back with a lock, nor is a read it overtook to say otherwise.
+    const pane = this.mounted.get(id);
+    if (pane) {
+      pane.commits++;
+      pane.open = false;
+      pane.typing = undefined;
+    }
     this.sender.reset(id);
   }
 

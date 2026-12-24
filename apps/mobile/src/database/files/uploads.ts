@@ -1,8 +1,9 @@
 import type { RequestOptions } from "../../connection/client";
-import { fileCellPermission, holdEdit, visibleFileCell } from "../../policy/pending";
+import { fileCellPermission, holdEdit, listedSpace, visibleFileCell } from "../../policy/pending";
 import { keptCopyChanged, type AuthoredFile } from "../../connection/assets";
 import { ConnectionError } from "../../connection/errors";
 import type { FileValue } from "../../reuse/database";
+import type { StorageLimitReason } from "../../reuse/storage";
 import type { MobileAssetStage, MobileAssetStageInput, MobileFileCellFinalized, MobileFileCellStart } from "../../reuse/contracts";
 import { type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
@@ -49,7 +50,8 @@ export const pendingFileCellWork = {
 
 export type FileCellReason =
   "too_large" | "storage_limit" | "no_permission" | "row_unavailable" | "property_unavailable" | "locked" | "too_many_files" | "damaged_copy" | "refused";
-export type FileCellFailure = { reason: FileCellReason; maxBytes?: number };
+/** `storageReason` is which limit a `storage_limit` refusal named, if the server said. */
+export type FileCellFailure = { reason: FileCellReason; storageReason?: StorageLimitReason; maxBytes?: number };
 export type FileCellTarget = { selection: DatabaseSelection; rowId: string; propertyId: string; rowTitle: string; propertyName: string };
 export type PickedFile = AuthoredFile & { stageId: string };
 type KeptSelection = DatabaseSelection & { fileCellWorkspaceId?: string };
@@ -106,6 +108,8 @@ export type FileCellDependencies = {
   send: () => void;
   requestId: () => string;
   now?: () => number;
+  /** Asks the server about a space again before a Retry after a storage refusal (`checkStorageRetry`). Throws to send nothing. */
+  checkStorage?: (workspaceId: string | undefined) => Promise<void>;
   /** Wakes the uploader at the earliest retry time. */
   schedule?: (at: number) => void;
 };
@@ -162,7 +166,10 @@ export function uploadFailure(error: unknown): { retry: number } | { restart: tr
       code === "file_upload_expired" || code === "id_reused" || code === "mobile_generation_changed") {
     return { restart: true };
   }
-  if (code === "storage_limit") return { refuse: { reason: "storage_limit" } };
+  if (code === "storage_limit") {
+    const { storageReason } = error.details;
+    return { refuse: { reason: "storage_limit", ...(storageReason && { storageReason }) } };
+  }
   if (status === 413 || code === "file_too_large" || error.code === "request_too_large") {
     return { refuse: { reason: "too_large", ...(error.details.maxBytes && { maxBytes: error.details.maxBytes }) } };
   }
@@ -470,6 +477,11 @@ export class FileCellUploads {
   /** Changes not sent: try a refused file again. A fresh upload uses new request IDs; the server remembers refusals. */
   async retry(id: string) {
     const { deps, replica } = this;
+    const [refused] = await readableFiles<Row>(replica, "SELECT * FROM database_file_uploads WHERE id = ? AND failure IS NOT NULL", [id]);
+    if (!refused) return;
+    if ((JSON.parse(refused.failure!) as FileCellFailure).reason === "storage_limit") {
+      await deps.checkStorage?.(await replica.readSnapshot((tx) => listedSpace(tx, refused.database_id)));
+    }
     await replica.write(function* (tx) {
       if (!(yield* writableFile(tx, replica, id))) return;
       yield* tx.run(

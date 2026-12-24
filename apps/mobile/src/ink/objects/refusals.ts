@@ -1,4 +1,5 @@
 import { canDiscardInk, inkReviewPermission, visibleInk } from "../../policy/pending";
+import { isStorageLimit, storedStorageLimitKey } from "../../policy/storage-limit";
 import type { ReadTransaction, Replica, Task } from "../../storage";
 import type { MessageKey } from "../../reuse/i18n";
 import { applyMergePatch, type MergePatch, type SurfaceMutation } from "../../reuse/surface";
@@ -321,7 +322,9 @@ export function describeTextRefusal(refusal: TextRefusal, pageTitle: string | un
   const quote = refusal.text ? `“${shortText(refusal.text)}”` : "";
   const text = (refusal.type ?? "text") === "text";
   const copyReason = (text ? COPY_REASONS : OBJECT_COPY_REASONS)[refusal.reason];
-  const reason = (!text && OBJECT_REASONS[refusal.reason]) || REASONS[refusal.reason];
+  const reason = isStorageLimit(refusal.reason)
+    ? storedStorageLimitKey(refusal.reason)
+    : (!text && OBJECT_REASONS[refusal.reason]) || REASONS[refusal.reason];
   const action = refusal.action === "style" && !text ? "ink.objectRestyled" : ACTIONS[refusal.action];
   return {
     title: `${kindTitle(refusal, t)} · ${t(action)}`,

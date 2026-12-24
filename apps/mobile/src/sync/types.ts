@@ -176,6 +176,8 @@ export interface SyncTransport {
   lifecycleRevisions?(): boolean;
   coverRevisions?(): boolean;
   prepareCover?: PrepareCover;
+  /** `checkStorageRetry` for this account. Retry of a cover a storage limit refused waits for it, and stops without it. */
+  checkStorage?(workspaceId: string | undefined): Promise<void>;
   supportsPropertyCommands?(): boolean;
   supportsExactCellDependencies?(): boolean;
   supportsExactCellBases?(): boolean;

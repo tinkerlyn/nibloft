@@ -1037,6 +1037,15 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   the open page, and is as locked as the rest. The reset is stored, so a relaunch or a failed request does not end it,
   and being offline does not begin it. Recovery text of a page this iPad deleted for good, itself or with its space, is
   offered during a check as before it: that the page is gone is known (`deletedHere`).
+  A change that `LocalDocument` typed just before a lock, and whose save comes after it, is not lost with the open page
+  either. That is a shared page, or one of the account's own whose policy deadline passed, which is all that locks it.
+  `save` refuses it, as it refuses everything under a lock, and `keepOvertaken` stores it, on the proof that `typing`
+  gave as it was typed: that this store had the page open to edit then, in this draft, session, restore generation and
+  space. It joins the locked rows, and counts as the person's own only if the live policy confirmed the space as theirs
+  as it was typed. When the page had nothing unsent, nothing was locked and the draft retired with the access: the
+  change is then stored with a lock of its own (`holdOvertakenDocument`), and once that is released the draft waits for
+  the page's body. An event that arrives after the app was told of a commit that can have ended access gets no proof,
+  and is stored nowhere while the page is locked.
   `SyncEngine.recheckHeldDocuments` alone releases a lock, on the server's exact proof for the page. The rules, and
   which work counts as the person's own, are in [Client policy](../../../../../docs/CLIENT-POLICY.md).
   An edit is the person's own only by the record it left when it was typed (`document_personal_origins`,

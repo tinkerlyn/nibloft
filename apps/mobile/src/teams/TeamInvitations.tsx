@@ -14,14 +14,23 @@ import { liveTeamAccount, refreshTeams } from "./discovery";
 import { teamText } from "./messages";
 
 type Inbox = { api: ReturnType<typeof teamClient>; data: TeamInbox };
-type Notice = "changed" | "expired" | "joined" | "unknown" | "failed" | "wait";
+type Notice = "changed" | "expired" | "joined" | "unknown" | "failed" | "wait" | "waiting";
+/** An offer the team can't honour yet, because it is full or its administrator has to approve the person first. */
+type Held = { offer: TeamInvitation; message?: string };
 const acceptRefusal = (error: unknown): Notice => {
   if (!(error instanceof ConnectionError)) return "unknown";
   if (error.details.status === 412) return "changed";
   if (error.details.status === 404 || error.details.serverCode === "not_found") return "expired";
   if (error.code === "throttled") return "wait";
+  if (error.details.status === 409 && error.details.serverCode === "team_member_limit") return "waiting";
   const { status, delivery } = error.details;
   return delivery === "unsent" || (status !== undefined && status >= 400 && status < 500 && status !== 408) ? "failed" : "unknown";
+};
+
+/** What the inbox read after the refusal says about the offer. Any difference, such as another role, is a new offer to review. */
+const heldNotice = ({ offer }: Held, { invitations }: TeamInbox): Notice => {
+  const current = invitations.find(({ id }) => id === offer.id);
+  return !current ? "expired" : JSON.stringify(current) === JSON.stringify(offer) ? "waiting" : "changed";
 };
 
 /** Mount for one confirmed member authorization. */
@@ -34,6 +43,7 @@ export function TeamInvitations({ identity, online, visible }: { identity: Accou
   const [inbox, setInbox] = useState<Inbox>();
   const [review, setReview] = useState<TeamInvitation>();
   const [notice, setNotice] = useState<Notice>();
+  const [held, setHeld] = useState<Held>();
   const [unsupported, setUnsupported] = useState(false);
   const [supported, setSupported] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -125,6 +135,7 @@ export function TeamInvitations({ identity, online, visible }: { identity: Accou
     const { signal } = controller;
     setJoining(true);
     setNotice(undefined);
+    setHeld(undefined);
     setReview(undefined);
     let result: Notice;
     try {
@@ -138,6 +149,7 @@ export function TeamInvitations({ identity, online, visible }: { identity: Accou
     } catch (error) {
       if (signal.aborted) return;
       result = acceptRefusal(error);
+      if (result === "waiting" && error instanceof ConnectionError) setHeld({ offer, message: error.details.memberLimitMessage });
       if (error instanceof ConnectionError && error.code === "throttled") setRetryAt(Date.now() + (error.details.retryAfterMs ?? 60_000));
     }
     if (signal.aborted) return;
@@ -156,7 +168,11 @@ export function TeamInvitations({ identity, online, visible }: { identity: Accou
     setJoining(false);
   }
 
-  const announcement = notice && text(notice);
+  // Nothing is said about a held offer until the inbox confirms it, nor while this account can't be read.
+  const answered = ready && !joining ? inbox?.data : undefined;
+  const current = notice === "waiting" ? held && answered && heldNotice(held, answered) : notice;
+  const announcement =
+    current && (current === "waiting" ? [held?.message ?? t("policy.teamMemberLimit"), text("waiting")].join("\n\n") : text(current));
   useAnnounce(visible ? announcement : undefined);
   if (!visible || unsupported || (!ready && !supported && !announcement)) return null;
   const data = ready ? inbox?.data : undefined;
@@ -222,6 +238,7 @@ export function TeamInvitations({ identity, online, visible }: { identity: Accou
           consent.current = undefined;
           setReview(undefined);
           setNotice(undefined);
+          setHeld(undefined);
           setVersion((previous) => previous + 1);
         }}
       />

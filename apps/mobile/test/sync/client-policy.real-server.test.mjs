@@ -70,8 +70,8 @@ it.skipIf(!hasPdfInfo)("keeps quota-refused PDFs while another edit syncs, then 
     { key: discard, status: 413, error: "storage_limit" },
   ]);
   expect((await engine.readPageTree()).fileCreates?.map((row) => row.failure)).toEqual([
-    { message: "policy.storageLimit", retry: true },
-    { message: "policy.storageLimit", retry: true },
+    { message: "policy.storageLimit", reason: "instance_limit", retry: true },
+    { message: "policy.storageLimit", reason: "instance_limit", retry: true },
   ]);
   expect(await readFile(await replica.originalPath(hash))).toEqual(bytes);
 

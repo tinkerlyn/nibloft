@@ -21,6 +21,15 @@ it("uses the server's actual byte limit and never guesses when omitted", () => {
   expect(fileFailure(apiError(413, {}))).toEqual({ message: "typedCreate.tooLarge" });
 });
 
+it("keeps the limit a storage refusal names next to the general message the queue acts on", () => {
+  expect(fileFailure(apiError(413, { error: "storage_limit", reason: "pool_limit" }))).toEqual({
+    message: "policy.storageLimit",
+    reason: "pool_limit",
+    retry: true,
+  });
+  expect(fileFailure(apiError(413, { error: "storage_limit", reason: "later_limit" }))).toEqual({ message: "policy.storageLimit", retry: true });
+});
+
 it("retains uncertain attempts including receipts for other bytes", () => {
   expect(fileFailure(new ConnectionError("offline"))).toBeUndefined();
   expect(fileFailure(apiError(502, {}))).toBeUndefined();

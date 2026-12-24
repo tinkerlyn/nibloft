@@ -131,6 +131,7 @@ import { useCustomIconLibrary } from "../icons/useCustomIcons";
 import type { PageFrame } from "../sync/types";
 import { nativePageId, openAccountDatabaseModel } from "../sync/native";
 import { RetryParentFirst } from "../sync/engine";
+import { storageRetryFailure } from "../policy/member-storage";
 import { createSidebarRow } from "../database/writes";
 import { usePluginCatalog } from "../plugins/usePluginCatalog";
 import { DatabasePage } from "../database/DatabasePage";
@@ -884,6 +885,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
 
   function editError(error?: unknown) {
     Alert.alert(t(error instanceof RetryParentFirst ? error.key : "mobileSidebar.editFailed"));
+  }
+
+  /** A Retry of work a storage limit refused sends nothing when the server can't be asked first. */
+  function retryError(error: unknown) {
+    if (!(error instanceof ConnectionError)) return editError(error);
+    // A sync locks the work if the person can no longer edit there.
+    if (error.code === "forbidden") replica.send();
+    Alert.alert(t(storageRetryFailure(error)));
   }
 
   function rename(source: PageFrame, title: string) {
@@ -1699,7 +1708,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
             style={styles.held}
             titleStyle={[styles.title, foreground]}
             textStyle={foreground}
-            failed={editError}
+            failed={retryError}
           />
           <MarkRefusals
             refused={refusedMarks}
@@ -1884,7 +1893,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
                         ]);
                         return;
                       }
-                      void replica.engine?.resubmitNotSent(command.id).then(replica.send).catch(editError);
+                      void replica.engine?.resubmitNotSent(command.id).then(replica.send).catch(retryError);
                     },
                     replica.offline && command.type !== "timer.log",
                   )}

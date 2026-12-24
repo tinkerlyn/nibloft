@@ -1,5 +1,5 @@
 import { expect, it, vi } from "vitest";
-import { ConnectionError } from "../../src/connection/errors";
+import { apiError, ConnectionError } from "../../src/connection/errors";
 import { LOCALES } from "../../src/reuse/i18n";
 import { parseTeams, teamClient, teamRouteUnavailable, type TeamInvitation } from "../../src/teams/client";
 import { teamWorkspaceFilter } from "../../src/teams/context";
@@ -63,4 +63,19 @@ it("localizes each team control and the reviewed offer in all supported language
     expect(text("teamAttempt", { name: "Research" })).toContain("Research");
   }
   for (const key of keys) expect(new Set(LOCALES.map((locale) => teamText(locale)(key))).size).toBe(5);
+});
+
+it("keeps the server's words for a team that can't take the person in, bounded and free of control characters", () => {
+  const message = "Approval\u202e needed\u0007 first. " + "x".repeat(600);
+  const { memberLimitMessage } = apiError(409, { error: "team_member_limit", message }).details;
+  expect(memberLimitMessage).toMatch(/^Approval needed first\. x+$/);
+  expect(memberLimitMessage!.length).toBeLessThanOrEqual(500);
+  for (const refused of [
+    apiError(409, { error: "team_member_limit", message: { text: "Full" } }),
+    apiError(409, { error: "team_member_limit", message: " " }),
+    apiError(409, { error: "conflict", message: "Private detail" }),
+    apiError(500, { error: "team_member_limit", message: "Private detail" }),
+  ]) {
+    expect(refused.details.memberLimitMessage).toBeUndefined();
+  }
 });

@@ -2,10 +2,11 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Alert, Pressable, Text, TextInput, View } from "react-native";
 import { copyShellText } from "../../modules/shell";
 import { useAccountPreferences, useAccountPresentation } from "../account/preferences/AccountProvider";
+import { ConnectionError } from "../connection/errors";
 import type { AccountIdentity } from "../connection/types";
 import { colors, space } from "../design/tokens";
 import { flushDocumentDrafts, openDocumentDrafts, wakeAccountSync } from "../sync/native";
-import type { DocumentDrafts } from "./drafts";
+import type { DocumentDrafts, Typing } from "./drafts";
 
 /** `waiting`: what shows while the draft waits for the page's body (the page loading, or why it cannot yet). */
 export function LocalDocument({ pageId, children, waiting }: { pageId: string; children: ReactNode; waiting?: ReactNode }) {
@@ -78,6 +79,8 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   const base = useRef<Uint8Array | undefined>(undefined);
   const task = useRef<Promise<void> | undefined>(undefined);
   const queued = useRef<string | undefined>(undefined);
+  /** The last change typed while the page could be edited, until it is stored: `keep` stores it should a lock come first. */
+  const proven = useRef<{ value: string; typing: Typing } | undefined>(undefined);
   /** Counts the times access came into question: a read that began before one shows and copies nothing. */
   const access = useRef(0);
   /** The text left the screen as access came into question. What was typed and not stored waits, to be shown and saved again. */
@@ -97,6 +100,8 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
         access.current++;
         hidden.current = true;
         setDraft(undefined);
+        // A change whose save failed before, for another reason, is not left to the open page either.
+        if (proven.current) submit();
       }
       const current = ++revision;
       const value = await store.read(pageId);
@@ -135,12 +140,29 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       stop?.();
       refresh.current = undefined;
       clearTimeout(timer.current);
+      // The page closes: what is still to be stored is tried once more, before the draft is released.
+      if (proven.current) submit();
       void Promise.resolve(task.current).finally(async () => {
         await release?.();
         void flushDocumentDrafts(identity)?.catch(() => undefined);
       }).catch(() => undefined);
     };
   }, [store, identity, pageId]);
+
+  /**
+   * A save was refused for want of access. What was typed while the page could still be edited is stored under the lock
+   * that came first, where it waits with the draft for access to be proven; a change typed later stays with the open
+   * page, as the save's refusal leaves it. Returns whether something was stored.
+   */
+  async function keep() {
+    const change = proven.current;
+    const kept = change && await store.keepOvertaken(pageId, change.value, base.current, change.typing).catch(() => undefined);
+    if (!kept) return false;
+    base.current = kept;
+    if (proven.current === change) proven.current = undefined;
+    if (queued.current === change.value) queued.current = undefined;
+    return true;
+  }
 
   function submit() {
     if (task.current) return;
@@ -149,12 +171,15 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       let retried = false;
       while (queued.current !== undefined) {
         const value = queued.current;
+        const change = proven.current;
         queued.current = undefined;
         try {
           base.current = await store.save(pageId, value, base.current);
+          if (proven.current === change) proven.current = undefined;
           retried = false;
-        } catch {
+        } catch (failure) {
           queued.current ??= value;
+          if (failure instanceof ConnectionError && failure.code === "forbidden" && await keep()) continue;
           if (!retried) {
             // Keep the basis of the typed input. save() rebases its Yjs delta on
             // the current replica even when a snapshot changed during the write.
@@ -216,6 +241,9 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
         maxLength={24_000}
         onChangeText={(value) => {
           queued.current = value;
+          // Nothing for an event that comes after access did: the change before it is still the last one proven.
+          const typing = store.typing(pageId);
+          if (typing) proven.current = { value, typing };
           // The field's last event can arrive after its text left the screen.
           setDraft((shown) => shown && { ...shown, text: value });
           submit();
@@ -244,11 +272,15 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
             const typed = queued.current;
             queued.current = undefined;
             void Promise.resolve(task.current).then(() => store.discard(pageId))
-              .then(() => { if (live.current) setDraft(undefined); })
+              .then(() => {
+                proven.current = undefined;
+                if (live.current) setDraft(undefined);
+              })
               .catch(() => {
                 // Refused, as when access came into question under the open confirmation: nothing typed is lost.
                 queued.current ??= typed;
                 setError(true);
+                if (proven.current) submit();
               });
           } },
         ]))}

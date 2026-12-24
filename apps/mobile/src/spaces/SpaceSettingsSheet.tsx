@@ -24,6 +24,7 @@ import { identityDraft, identityInput, SpaceIdentityForm, type IdentityDraft } f
 import { IconPickerAnchor } from "../icons/IconPicker";
 import { customIconId } from "../reuse/icons";
 import { useAnnounce, useRetryWait, useSpaceAdmin } from "./useSpaceAdmin";
+import { YourStorage } from "../policy/YourStorage";
 import { canCreateInTeam, teamLabel } from "../teams/client";
 import { refreshTeams, useTeamDiscovery } from "../teams/discovery";
 import { teamText } from "../teams/messages";
@@ -476,6 +477,7 @@ function AccountSpaceSettingsSheet({
                 {orderControls(selectedSpace, spaces.indexOf(selectedSpace))}
               </SettingsGroup>
             )}
+            <YourStorage identity={identity} workspaceId={selectedSpace.id} />
             {admin.readMembers && engine && (!catalog.reset || catalog.reset === "access_changed") ? (
               <MembershipControls
                 key={JSON.stringify([selectedSpace.id, selectedSpace.role, catalog.session, catalog.generation, catalog.reset])}
