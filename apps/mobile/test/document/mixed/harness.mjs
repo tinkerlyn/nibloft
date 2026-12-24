@@ -46,7 +46,8 @@ function ok(response) {
  *
  * Clocks: the iPad's timers (the editing session's probes, the sender's schedule and back-offs) run only when the
  * test moves its manual clock with `advance`, which moves the in-process server's clock by the same amount, so the
- * request and write budgets of both sides agree. The browser runs on real time; everything that waits for it waits
+ * request and write budgets of both sides agree. (The harness moves it itself in one case: a read waits for the
+ * session's request budget, see `finished`.) The browser runs on real time; everything that waits for it waits
  * on observable state (`waitUntil`), never on a fixed delay.
  */
 export async function mixedWorld() {
@@ -375,15 +376,46 @@ export async function mixedWorld() {
     };
     client.configureAccountRecovery(beginRecovery);
 
+    // A session's read waits while its 10 requests a minute are used up, and that minute passes on the iPad's clock,
+    // which stands still while a scenario waits for the iPad. Such a wait would never end (it was the rare hang of the
+    // scenarios with two text nodes: they open the page again until two random client IDs come in the order they need,
+    // a request each time). So the clock moves to where the budget has room, as time does in the app, and only then.
+    const { poller } = sessions;
+    const acquire = poller.acquire.bind(poller);
+    let waiting = 0;
+    poller.acquire = async () => {
+      waiting++;
+      try {
+        await acquire();
+      } finally {
+        waiting--;
+      }
+    };
+    async function finished(work, what) {
+      let ended = false;
+      const end = within(work, what).finally(() => {
+        ended = true;
+      });
+      end.catch(() => undefined);
+      while (!ended) {
+        await Promise.race([end, new Promise((resolve) => setTimeout(resolve, 250))]);
+        const room = Math.max(sessions.requests.next(), poller.waitUntil);
+        if (ended || !waiting || room <= mono()) continue;
+        offset += room - mono();
+        await tick();
+      }
+      return end;
+    }
+
     /** Lets the download queue, the sessions, the journal and the sender finish what they started. */
     async function settle() {
       for (let round = 0; round < 3; round++) {
         await tick();
-        await within(sessions.poller.settled(), "the iPad's probes to settle");
+        await finished(poller.settled(), "the iPad's probes to settle");
         await within(queue.settled(), "the iPad's download queue to settle");
         for (const pageId of documents.keys()) await within(Promise.resolve(sessions.session(pageId)?.settled()), "the iPad's editing session to settle");
         await within(drafts.journal.settled(), "the iPad's journal to settle");
-        await within(drafts.sender.settled(), "the iPad's sender to settle");
+        await finished(drafts.sender.settled(), "the iPad's sender to settle");
         await quiet();
       }
     }
@@ -538,7 +570,7 @@ export async function mixedWorld() {
       /** Waits for queued rows, then sends at once, as on pane close or connection return. */
       async flush() {
         await within(drafts.journal.settled(), "the iPad's journal to settle before a send");
-        await within(drafts.sender.flush(context), "the iPad's sender to flush");
+        await finished(drafts.sender.flush(context), "the iPad's sender to flush");
         await settle();
       },
       /** Update requests work again (reads never failed): the sender's backoff ends and the rows are sent at once. */

@@ -267,3 +267,7 @@ The `together.*` scenarios put every family on one page to save time; `NIBLOFT_M
 Every call of the harness to the browser, the server or the iPad's code has a limit and names itself when it passes
 (`wait.mjs`, held by `waits`): "No answer within 60000 ms: the page helper "ready" in the browser". A test that stops
 without such a message hangs outside the harness.
+
+The iPad's clock stands still unless a test moves it, with one exception: when the harness waits for a read that the
+iPad holds back because its 10 requests a minute are used up, it moves the clock to where the next one is allowed. That
+wait never ended before, and was a rare hang of the scenarios with two text nodes in `faults`.
