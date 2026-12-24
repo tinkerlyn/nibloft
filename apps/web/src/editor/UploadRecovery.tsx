@@ -121,13 +121,17 @@ export function UploadRecoveryActions({ recovery, progress = false }: { recovery
   if (!recovery) return null;
   if (!count && !locked && !temporary && !errors.length) {
     return progress && busy ? (
-      <p className="my-1 text-xs text-neutral-500" role="status">
+      <p className="sticky top-14 z-20 my-1 md:top-2 w-fit rounded-md bg-white px-1 text-xs text-neutral-500 dark:bg-neutral-900" role="status">
         {t("common.uploading")}
       </p>
     ) : null;
   }
   return (
-    <div className="my-1 space-y-1 rounded-md bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200" contentEditable={false}>
+    <div
+      // Above a whole page or synced block it stays in view: the image refused may be far below its beginning. The page's bar is above it on phones.
+      className={`${progress ? "sticky top-14 z-20 md:top-2 " : ""}my-1 space-y-1 rounded-md bg-amber-50 p-2 text-xs text-amber-900 dark:bg-amber-950 dark:text-amber-200`}
+      contentEditable={false}
+    >
       <div role="status">
         {locked && <p>{t("editor.uploadRecoveryLocked")}</p>}
         {temporary && <p>{t("editor.uploadRecoveryTemporary")}</p>}
