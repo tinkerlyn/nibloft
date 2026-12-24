@@ -1688,6 +1688,23 @@ describe("two iPads joined the same lines, unsent", () => {
   });
 });
 
+test("Enter in a line, and its first part joined up, is no line put back: its second part stays where the browser moved the line into one that was gone", () => {
+  for (const oneRow of [false, true]) {
+    const scene = page("Title", "Alpha", "first part second part", "Omega", "Psi");
+    expect(apply(scene.device.model, { type: "splitBlock", block: ref(scene.device, 2), offset: 11 })).toMatchObject({ ok: true });
+    joinUp(scene.device, 2);
+    // Another browser deleted "Omega"; this one, which has not read that, joins the line into it.
+    cut(scene.server, 3);
+    scene.web.transact(() => {
+      typeAt(scene.web, 3, 0, "first part second part");
+      cut(scene.web, 2);
+    });
+    send(scene.web, scene.server);
+    const rows = oneRow ? [Y.mergeUpdates(scene.device.written)] : scene.device.written;
+    expect(finish(relaunch(scene, scene.origin, [], rows))).toEqual(["Title", "Alphafirst part ", "second part", "Psi"]);
+  }
+});
+
 test("the repair says what it copied: each unit of the line, and none left out", () => {
   const scene = crossed(["Title", "Alpha", line("Meet ", mention, " at five"), "Omega", "Psi"], 2);
   const fragment = scene.device.doc.getXmlFragment(field);

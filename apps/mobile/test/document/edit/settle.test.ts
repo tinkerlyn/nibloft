@@ -448,6 +448,54 @@ describe("the browser deletes the paragraph the iPad's join kept, before it read
         if (strict && how === "open") expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, fallbacks: { unaccounted: 1 } });
       });
 
+    it(`${updates}, no line is put back: Enter in a line, its first part joined up, the request fails and the iPad is killed: the second part stays`, async () => {
+      const w = await world(cleanup, undefined, { strict });
+      const seed = new Y.Doc();
+      cleanup.push(async () => seed.destroy());
+      const body = seed.getXmlFragment(DOCUMENT_FIELD);
+      writeContent(
+        body,
+        ["Title", "Alpha", "first part second part", "Omega", "Psi"].map((value) => content.paragraph(null, value)),
+      );
+      w.server.web("p", Y.encodeStateAsUpdate(seed));
+      const d = await w.launch();
+      await d.download();
+      const a = d.open();
+      await d.settle();
+      const sends = waits(d);
+      expect(a.edit({ type: "split", at: { block: a.view!.blocks[2]!.ref, offset: 11 } }).status).toBe("applied");
+      expect(joinInto(a, 2).status).toBe("applied");
+      await d.settle();
+      expect(a.text()).toEqual(["Title", "Alphafirst part ", "second part", "Omega", "Psi"]);
+      sends();
+      w.fault.send = () => new ConnectionError("offline");
+      await d.send();
+      w.fault.send = undefined;
+      d.kill();
+      // One browser deletes "Omega"; another, which has not read that, joins the line into it.
+      const other = new Y.Doc();
+      cleanup.push(async () => other.destroy());
+      Y.applyUpdate(other, Y.encodeStateAsUpdate(seed));
+      other.getXmlFragment(DOCUMENT_FIELD).delete(3, 1);
+      w.server.web("p", Y.encodeStateAsUpdate(other));
+      seed.transact(() => {
+        ((body.get(3) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "first part second part");
+        body.delete(2, 1);
+      });
+      w.server.web("p", Y.encodeStateAsUpdate(seed));
+      const again = await w.launch();
+      const opened = again.open();
+      await again.settle();
+      for (let k = 0; k < 3; k++) {
+        await w.time.advance(PROBE_INTERVAL);
+        await again.settle();
+        await again.send();
+        await again.settle();
+      }
+      expect(opened.text()).toEqual(["Title", "Alphafirst part ", "second part", "Psi"]);
+      expect(paragraphs(w.server.doc("p"))).toEqual(["Title", "Alphafirst part ", "second part", "Psi"]);
+    });
+
     // The send that fails stores the rows as one: the join, the line put back and the person's deletion of that line.
     for (const answer of ["the request fails", "the reply is lost"])
       it(`${updates}, the person deletes the line put back, ${answer} and the iPad is killed: it stays deleted`, async () => {

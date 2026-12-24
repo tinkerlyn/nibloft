@@ -3000,7 +3000,9 @@ a guess about what another device saw.
     before the join arrives, they settle, and the line they leave empty goes (`dropLines`). Once the server holds the
     join, the line stays.
   - *After a relaunch* the journal's rows say it all: a line put back was written right after a node that its row lists
-    as deleted. Where the page was downloaded again in between, the server has collected the line and the join's copy,
+    as deleted. An Enter in a line and a join of its first part look the same in one row; so what that line says must also
+    have been written before into a node that is gone (`noteLinesAgain`). Where the page was downloaded again in between,
+    the server has collected the line and the join's copy,
     so there is nothing on the page to compare with. What the rows wrote is compared instead: the join's row holds the
     text of the copy that went. One stored row can hold several edits, and a line deleted in one has letters in common
     with a line joined in another, so a line counts there only when all of its text was copied and all the row wrote

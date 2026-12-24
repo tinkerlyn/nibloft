@@ -1838,18 +1838,37 @@ export class MoveTracker {
 
   /** Notes the lines a replayed row put back, as `writeLines` did; the row can hold the move that removed them as well, as the app stores neighbouring rows as one. */
   private noteLinesAgain(transaction: Y.Transaction, ds: DeleteSet) {
-    const noted = new Set<string>();
+    const lines = new Map<string, { line: { node: Y.ID; line: Y.ID; cause: End }; pairs: Pair[]; copies: Y.Item[] }>();
     for (let k = this.moves.length; k-- && !this.existed(transaction, this.moves[k]!.pairs[0]!.copy); ) {
       for (const pair of this.moves[k]!.pairs) {
         const [source, copy] = [itemAt(this.doc, pair.source)?.item, itemAt(this.doc, pair.copy)?.item];
         const back = source && copy && this.lineOf(transaction, ds, source, copy);
         const cause = back && this.deletedBy.get(keyOf(back.node.client, back.node.clock));
         if (!cause) continue;
-        pair.line = true;
         const key = keyOf(back.line.client, back.line.clock);
-        if (!noted.has(key)) this.linesAgain.push({ ...back, cause });
-        noted.add(key);
+        const found = lines.get(key) ?? { line: { ...back, cause }, pairs: [], copies: [] };
+        lines.set(key, found);
+        found.pairs.push(pair);
+        if (found.copies[found.copies.length - 1] !== copy) found.copies.push(copy);
       }
+    }
+    if (!lines.size) return;
+    // Enter in a line, and its first part joined up, look the same in one row: but nothing that line says went before.
+    let went = "";
+    const kinds = new Set<string | undefined>();
+    for (const list of this.goneStructs()) {
+      for (const { item, offset } of list) {
+        if (Y.isDeleted(ds, Y.createID(item.id.client, item.id.clock + offset))) continue;
+        if (item.content instanceof Y.ContentString) went += item.content.str[offset]!;
+        else kinds.add(kindOf(item));
+      }
+    }
+    for (const { line, pairs, copies } of lines.values()) {
+      const texts = copies.filter(({ content }) => content instanceof Y.ContentString);
+      const sure = texts.length ? texts.some(({ content }) => went.includes((content as Y.ContentString).str)) : copies.some((copy) => kinds.has(kindOf(copy)));
+      if (!sure && !pairs.some((pair) => pair.line)) continue;
+      for (const pair of pairs) pair.line = true;
+      this.linesAgain.push(line);
     }
   }
 
