@@ -632,7 +632,7 @@ describe("undo and redo", () => {
     expect(states().at(-1)).toEqual({ type: "state", canUndo: false, canRedo: true });
   });
 
-  test("a remote change to a block an undo step touched clears both stacks; elsewhere it keeps them", () => {
+  test("someone else's typing keeps a step of typing, in the same block and elsewhere", () => {
     const session = open([p("mine"), p("theirs")]);
     applies(session, { type: "insert", at: point(session.ref(0), 4), text: "!" });
     const peer = new Y.Doc();
@@ -648,8 +648,10 @@ describe("undo and redo", () => {
     remote(1, "R");
     expect(session.controller.state()).toEqual({ canUndo: true, canRedo: false });
     remote(0, "R");
-    expect(session.controller.state()).toEqual({ canUndo: false, canRedo: false });
+    expect(session.controller.state()).toEqual({ canUndo: true, canRedo: false });
     expect(session.deliveries.filter((delivery) => delivery.type === "remote")).toHaveLength(2);
+    applies(session, { type: "undo" });
+    expect(session.texts()).toEqual(["Rmine", "Rtheirs"]);
     peerBinding.destroy();
     peer.destroy();
   });

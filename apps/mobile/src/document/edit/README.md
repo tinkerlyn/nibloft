@@ -350,10 +350,12 @@ step before its update may leave the device:
   Yjs has no dry run for a step: its size is known only once it has run in the editing document, and putting that back
   means a rebuilt document with a new undo manager, whose stacks start empty (the old stack items refer to items of the
   replaced document). Keeping the step for later would not help, since it would be just as large then.
-- **Remote changes.** Undoing a structural edit can delete a Yjs element together with content a peer added inside it,
-  so a remote change that touches a block an undo or redo step affected clears both stacks. A remote change touches a
-  block when it changes the block's children or attributes or deletes it. Keeping text steps across remote edits is
-  later work.
+- **Lost text.** Yjs 13.6.33 can also bring back less than a step deleted: when it splits a deleted item while it
+  restores the text around it, it forgets the end. A step after which something it deleted is not back, or something is
+  gone that it had not written, is refused as for divergence. Before a step runs, the context also tells Yjs where the
+  copies of the step's own characters start and end: a copy an earlier undo wrote can have merged with the text restored
+  behind it, and Yjs would delete the whole.
+- **Changes by someone else.** They can take steps from the history; [below](#changes-by-someone-else).
 
 **How far the protection check reaches.** The context looks at each Yjs type the step changes: a run of text (the
 text of a text block between two inline elements), the children of a block, a block's attributes, or those of an inline
@@ -361,7 +363,7 @@ item such as a mention, which every copy of it writes again. It refuses the step
 
 - an opaque block holds the changed type, at any depth: a block of an unknown type or with an unknown attribute, so a
   list a newer client gave an unknown attribute refuses steps in all of its items;
-- a changed inline item is opaque (a remote change that makes it so has cleared the stacks already);
+- a changed inline item is opaque (a remote change that makes it so has taken the step from the history already);
 - a changed run of text holds protected text or an opaque inline anywhere, even away from the change. This is the
   model's own unit: it refuses typing anywhere in a run of text holding a mark it does not know;
 - the step would delete a block or inline element that holds protected text or an opaque block or inline inside it.
@@ -370,6 +372,43 @@ Nothing else counts. Protected content in a sibling item, in another run of text
 or an inline element), or anywhere else in the Document does not stop the step. So one protected item in a list does
 not disable undo for edits in its sibling items, and a step that adds or removes a sibling item is allowed as long as
 that item holds nothing protected. The undo tests cover each of these cases.
+
+### Changes by someone else
+
+Undoing an Enter deletes the paragraph it made, with whatever someone typed in it meanwhile. So a step goes from the
+history as soon as someone else changes a block it reached: one it inserted, deleted or changed, or a copy of one that an
+undo brought back. Steps in other blocks stay.
+
+A step that is typing alone stays while the change is typing too. Such a step wrote or deleted only characters and their
+marks: typing, deleting, replacing, cutting in one paragraph, bold, a link. Yjs keeps the characters by their IDs, so
+undoing it takes away the person's own characters, wherever they stand by now, and brings back what the person deleted;
+nobody else's go. That is also so for typing still on its way: the first characters of an empty paragraph come with a new
+`Y.XmlText`, and undoing them leaves that text in place, empty, for what someone else typed in it. What someone else
+deleted of the person's typing stays deleted, and a step of which nothing is left is passed over.
+
+| The step on the iPad | Someone else types in its block | Someone else does more there |
+| --- | --- | --- |
+| Typing, deleting, bold and other marks, links, in one paragraph | Stays | Goes |
+| Enter, Backspace and Delete that join, a block type, indent, a pasted line break | Goes | Goes |
+| A mention, a date, a page link, a chip, or typing over one; anything not named here | Goes | Goes |
+
+"More" is an Enter that moved characters of the paragraph, a join, another type, a line break or a mention in it, an
+attribute other than the stamps of who edited it last, or its deletion; the first characters of a paragraph that was empty,
+which come with a text of their own; a mark this device does not know; and a repair of the iPad's own typing after a move.
+
+A step that goes takes the older ones with it, since they can only be undone after it. The newer ones stay. On the
+redo stack it takes the ones that could only be redone after it. The view hears of it only when nothing is left to undo or
+redo. A step of a kind that is in doubt goes: a refused undo is an annoyance, an undo that deletes someone else's words a
+loss.
+
+The browser finds what was typed by comparing the text before and after, so a letter typed in front of an equal one of
+the iPad's can count as the iPad's, and the other as the browser's. Undo then takes the wrong one of the two, as it does
+between two browsers.
+
+`undo.others.test.ts` has each kind of step and of change, and `undo.others.random.test.ts` a random walk of both sides
+in which every character says who wrote it.
+
+### The undo manager
 
 Until the session exists, `createEditingContext` (`context.ts`) creates the manager with the binding, and every
 controller on that context shares its history: the selections, the checks and the stack clearing.
@@ -2919,7 +2958,9 @@ Actions is off for this repository). A change to the editor session, the journal
 | --- | --- | --- | --- |
 | Both clients type in the same and in neighbouring paragraphs, online, in a seeded random order | All states converge; each token appears exactly once and in its typed order. | `online` | Pass |
 | The browser types in another paragraph, then the iPad undoes its own typing | Only the iPad's typing goes, on every side; the browser's stays. | `online` | Pass |
-| The browser types in the same paragraph, then the iPad asks to undo | Refused as `undo-unavailable` (a remote change to the block clears the stacks); nothing changes. | `online` | Pass |
+| The browser types inside the iPad's typing and beside it in the same paragraph; the iPad undoes, redoes and undoes it | Only the iPad's typing goes and comes back, on every side; the browser's stays. | `online` | Pass |
+| The iPad deletes a word, the browser types on both sides, then the iPad undoes the deletion | The word is back, on every side; the browser's typing stays. | `online` | Pass |
+| The iPad presses Enter, joins two paragraphs or makes one a heading, the browser types there, the iPad types more and undoes twice | Its later typing goes; the older step is refused as `undo-unavailable` and nothing changes. | `online` | Pass |
 | The web adds a table, a callout, tabs, an image and a plugin block; the iPad types, splits and joins around them, makes a paragraph after one, and tries to delete one, across one and join into one | The blocks keep their fingerprint, the browser still draws them, the iPad shows cards; the deletes and the join are refused as `protected`. | `protected` | Pass |
 | The browser and the iPad type and press Enter beside the cards at the same moment | The cards keep their fingerprint; every token once. | `protected` | Pass |
 | The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. | `protected` | Pass |
@@ -5057,8 +5098,7 @@ edit of the same lines. These a person can meet in ordinary use:
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
   repairing them, as on `main` (walk seed 346, [What remains](#what-remains)).
-- Formatting over several blocks, and pasting formatting; moving blocks; undo kept across remote edits; live reads,
-  presence and remote carets.
+- Formatting over several blocks, and pasting formatting; moving blocks; live reads, presence and remote carets.
 - **What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it: known
   fault, not yet cured** (decided: the deletion may win, as between two browsers). A person selects from the middle of
   one paragraph to the middle of a later one and deletes that or types over it; someone else is typing in a paragraph in
