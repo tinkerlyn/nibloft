@@ -302,6 +302,33 @@ describe("structure", () => {
     expect(session.texts()).toEqual(["in list", "---", "last"]);
   });
 
+  test("a divider puts the caret below it: at the start of the text after it, or in an empty paragraph made there", () => {
+    const list = node("bulletList", {}, item(p("item")));
+    for (const [body, at, texts, caret] of [
+      [[p("above"), p("below")], 0, ["above", "---", "below"], 2],
+      [[p("above"), heading("h", 2, "below")], 0, ["above", "---", "below"], 2],
+      [[p("above")], 0, ["above", "---", ""], 2],
+      [[p("first"), p("")], 1, ["first", "", "---", ""], 3],
+      [[p("above"), list, p("end")], 0, ["above", "---", "", "item", "end"], 2],
+      [[p("above"), node("futureBlock", {}, p("payload"))], 0, ["above", "---", "", "[Block not shown on iPad]"], 2],
+      [[list, p("end")], 0, ["item", "---", "end"], 2],
+      [[], 0, ["---", ""], 1],
+    ] as const) {
+      const session = open(body, { trailingParagraph: true });
+      const before = session.texts();
+      const { selection } = applies(session, { type: "insertBlock", at: point(session.ref(at), 0), blockType: "divider" });
+      expect(session.texts()).toEqual(texts);
+      expect(selection).toEqual(range(session.ref(caret), 0));
+      // What is typed next goes below the line, and the divider is one step to undo.
+      applies(session, { type: "insert", at: selection!.from, text: "typed " });
+      expect(session.texts()[caret]).toBe(`typed ${texts[caret]}`);
+      applies(session, { type: "undo" });
+      expect(session.texts()).toEqual(texts);
+      applies(session, { type: "undo" });
+      expect(session.texts()).toEqual(before);
+    }
+  });
+
   test("deleteBlock removes a divider; a card is protected and other blocks are unsupported", () => {
     const session = open([p("a"), node("horizontalRule"), node("futureBlock", {}, p("x")), p("b")]);
     refuses(session, { type: "deleteBlock", block: session.ref(2) }, "protected");

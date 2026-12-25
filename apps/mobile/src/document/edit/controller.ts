@@ -724,19 +724,32 @@ export class DocumentController {
     return this.outcome(this.runner().apply(intent), keep);
   }
 
-  /** A divider or quote after the root block holding the caret; a page body never ends with it. */
+  /**
+   * A divider or quote after the root block holding the caret; a page body never ends with it. The caret goes on in the
+   * new quote, and below the divider: at the start of the text block after it, or in an empty paragraph made there.
+   */
   private insertBlock(at: Point, blockType: "divider" | "quote"): Outcome {
-    const name = blockType === "divider" ? "horizontalRule" : "blockquote";
     let before: string | undefined;
     if (at.block !== PLACEHOLDER_REF) {
       const located = this.locate(at);
       if (typeof located === "string") return refused(located);
       before = this.nextRoot(located.entry.root);
     }
+    if (blockType === "divider") {
+      const below = before === undefined ? undefined : this.tree().get(before)?.block;
+      return this.outcome(
+        this.program((runner) => {
+          const inserted = runner.apply({ type: "insertBlock", blockType: "horizontalRule", before });
+          if (!inserted.ok) return inserted;
+          if (below?.kind !== "text-block") return runner.apply({ type: "insertBlock", blockType: "paragraph", before });
+          return { ...inserted, selection: this.context.binding.createSelection(caretAt(below.ref, 0)) };
+        }),
+      );
+    }
     const trailing = before === undefined && this.context.trailingParagraph;
     let inserted: EditResult | undefined;
     const result = this.program((runner) => {
-      inserted = runner.apply({ type: "insertBlock", blockType: name, before });
+      inserted = runner.apply({ type: "insertBlock", blockType: "blockquote", before });
       if (!inserted.ok || !trailing) return inserted;
       return runner.apply({ type: "insertBlock", blockType: "paragraph" });
     });

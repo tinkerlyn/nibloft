@@ -148,7 +148,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
-| `insertBlock` | `insertBlock` before the next root block; a page body never ends with the new block (the controller adds the trailing paragraph the web would add) |
+| `insertBlock` | `insertBlock` before the next root block; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
 | `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
 | `undo`, `redo` | The session's undo manager |
 

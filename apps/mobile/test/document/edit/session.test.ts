@@ -248,6 +248,26 @@ describe("recording", () => {
     expect(paragraphs(w.server.doc("p"))).toEqual(paragraphs(live(d)));
   });
 
+  it("journals and sends a divider and what is typed below it, and undo takes each back", async () => {
+    const { w, d, a } = await opened([p("alpha")]);
+    const divided = a.edit({ type: "insertBlock", at: { block: a.view!.blocks[0]!.ref, offset: 5 }, blockType: "divider" });
+    expect(divided.status).toBe("applied");
+    const below = divided.status === "applied" ? divided.selection!.from : undefined;
+    expect(a.edit({ type: "insert", at: below!, text: "beta" }).status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(await d.rows()).toEqual([]);
+    expect(freshFlattening(w.server.doc("p")).map((block) => [block.kind, blockText(block)])).toEqual([
+      ["paragraph", "alpha"],
+      ["divider", "\uFFFC"],
+      ["paragraph", "beta"],
+    ]);
+    expect([a.undo().status, a.undo().status]).toEqual(["applied", "applied"]);
+    await expectSound(d, a);
+    await d.send();
+    expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
+  });
+
   it("sends or recovers a batch whole: a paste that cannot be placed after a restore becomes recovery text with all its lines", async () => {
     const { w, d, a } = await opened([p("alpha")]);
     const original = w.server.snapshot("p").update;

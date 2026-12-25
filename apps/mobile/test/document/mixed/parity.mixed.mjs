@@ -34,6 +34,38 @@ for (const [title, family, needle, atStart, edit, web] of parityCases) {
   it(`parity with the web: ${title} (${family})`, () => parity({ content: fixtureJson(family), needle, atStart, edit, web }));
 }
 
+/** Runs each edit in a batch of its own, the next one at the caret the last left, and then types there. */
+const thenType =
+  (...edits) =>
+  (pane) => {
+    let caret;
+    for (const edit of edits) {
+      const [ack] = pane.batch([edit(pane, caret)]);
+      expect(ack).toMatchObject({ status: "applied" });
+      caret = ack.selection.from;
+    }
+    return [{ type: "insert", at: caret, text: "typed" }];
+  };
+const type = (tab) => tab.page.keyboard.type("typed");
+
+// A divider takes the caret below it, into the text after it or a new empty paragraph.
+for (const [title, texts, lines] of [
+  ["with a paragraph after it", ["Above", "Below"], ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"]],
+  ["at the end of the page", ["Above"], ["paragraph: Above", "horizontalRule", "paragraph: typed"]],
+])
+  it(`parity with the web: a divider, then typing, ${title}`, () =>
+    parity({
+      content: { type: "doc", content: texts.map(paragraph) },
+      needle: "Above",
+      atStart: false,
+      edit: thenType((p) => ({ type: "insertBlock", at: at(p, "Above"), blockType: "divider" })),
+      web: async (tab) => {
+        expect(await tab.command("setHorizontalRule")).toBe(true);
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad: lines, web: lines }),
+    }));
+
 const nextToList = (list) => ({
   type: "doc",
   content: [
