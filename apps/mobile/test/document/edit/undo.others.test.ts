@@ -554,7 +554,8 @@ describe("faults of Yjs 13.6.33 that lose text when a step is undone", () => {
     w.meet();
   });
 
-  test("a step that would bring back less than it deleted is refused, and the page stays as it was", () => {
+  /** A line joined to the one above it, with a letter of theirs in the middle of what the iPad deleted and brought back. */
+  const joined = () => {
     const w = open([p("above"), p("abcdef"), p("end")]);
     w.ipad({ type: "delete", range: range(w.ref("abcdef"), 2, 4) });
     w.types("z", { after: "abc" });
@@ -563,8 +564,29 @@ describe("faults of Yjs 13.6.33 that lose text when a step is undone", () => {
     w.meet();
     expect(w.texts()).toEqual(["above", "abcdzef", "end"]);
     w.ipad({ type: "joinBackward", at: point(w.ref("abcdzef"), 0) });
+    expect(w.texts()).toEqual(["aboveabcdzef", "end"]);
+    return w;
+  };
+
+  test("an item that Yjs would split while it restores the text around it comes back whole", () => {
+    const w = joined();
+    expect(w.undo()).toBe("applied");
+    // Their letter stands where they typed it: between the two that the iPad had deleted at that moment.
+    expect(w.texts()).toEqual(["above", "abczdef", "end"]);
+    w.meet();
+    expect(w.redo()).toBe("applied");
+    expect([...w.texts()[0]].sort().join("")).toBe([..."aboveabcdzef"].sort().join(""));
+    w.meet();
+  });
+
+  test("a step that would bring back less than it deleted is refused, and the page stays as it was", () => {
+    const w = joined();
     const results: StepResult["status"][] = [];
     const { context } = w.session;
+    // Yjs as it is, without the split before the step (`splitAtCopies`): the check behind it has to hold alone.
+    const { doc } = w.session;
+    const on = doc.on.bind(doc);
+    doc.on = ((name: "update", listener: () => void) => ((name as string) === "beforeTransaction" ? listener : on(name, listener))) as typeof doc.on;
     const step = context.step.bind(context);
     context.step = (direction) => {
       const result = step(direction);

@@ -372,10 +372,13 @@ export class EditingContext implements UndoHistory {
     // Yjs (13.6.33) looks up the copy of an item and deletes the whole of what it finds, also when the copy has merged
     // with the text restored after it, which may be someone else's: tell it where the step's own copies start and end.
     step.insertions = latest(this.current.doc.store, step.insertions);
+    const { doc } = this.current;
     const run = this.holding(() => {
+      doc.on("beforeTransaction", splitAtCopies);
       try {
         return direction === "undo" ? manager.undo() : manager.redo();
       } finally {
+        doc.off("beforeTransaction", splitAtCopies);
         this.typing = false;
         this.reaches = new WeakMap();
         items.unshift(...rest);
@@ -478,8 +481,8 @@ export class EditingContext implements UndoHistory {
 
   /**
    * Whether a step took away what it had not written, or brought back less than it had deleted: text would be lost, and
-   * maybe someone else's. The first cannot happen while `observe` drops the steps it should; the second can in Yjs
-   * 13.6.33, which forgets the end of a deleted item that it splits while it restores the text around it.
+   * maybe someone else's. The first cannot happen while `observe` drops the steps it should, nor the second while
+   * `splitAtCopies` leaves Yjs nothing to split.
    */
   private loses(step: StackItem, transactions: readonly Y.Transaction[]): boolean {
     const { store } = this.current.doc;
@@ -836,6 +839,28 @@ function latest(store: Y.Doc["store"], set: DeleteSet): DeleteSet {
     for (const { clock, len } of ranges) follow(client, clock, clock + len);
   });
   return Y.mergeDeleteSets([found]);
+}
+
+/**
+ * Splits items and the copies that undo and redo wrote of them until each copy starts an item and is as long as its
+ * original. Yjs (13.6.33) follows an item to its copy by the first character alone, and puts what it restores beside the
+ * whole of what it finds there: once someone typed inside the copy, or it holds more than one item, that is another
+ * place. And an item it splits while it restores the text around it loses its end. Runs at the start of the step's own
+ * transaction, at whose end Yjs merges again the copies that still belong together.
+ */
+function splitAtCopies(transaction: Y.Transaction) {
+  // An item split for its copy can be a copy itself: again, until nothing is split.
+  for (let splits = -1; splits < transaction._mergeStructs.length; ) {
+    splits = transaction._mergeStructs.length;
+    const copied: Y.Item[] = [];
+    transaction.doc.store.clients.forEach((structs) => {
+      for (const struct of structs) if (struct instanceof Y.Item && struct.redone) copied.push(struct);
+    });
+    for (const { id, length, redone } of copied) {
+      const copy = Y.getItemCleanStart(transaction, redone!);
+      if (copy.length < length) Y.getItemCleanStart(transaction, Y.createID(id.client, id.clock + copy.length));
+    }
+  }
 }
 
 /** Sets whether Yjs keeps a deleted item, with what holds it, for an undo or redo to bring back. */

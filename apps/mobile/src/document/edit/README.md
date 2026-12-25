@@ -351,11 +351,19 @@ step before its update may leave the device:
   Yjs has no dry run for a step: its size is known only once it has run in the editing document, and putting that back
   means a rebuilt document with a new undo manager, whose stacks start empty (the old stack items refer to items of the
   replaced document). Keeping the step for later would not help, since it would be just as large then.
-- **Lost text.** Yjs 13.6.33 can also bring back less than a step deleted: when it splits a deleted item while it
-  restores the text around it, it forgets the end. A step after which something it deleted is not back, or something is
-  gone that it had not written, is refused as for divergence. Before a step runs, the context also tells Yjs where the
-  copies of the step's own characters start and end: a copy an earlier undo wrote can have merged with the text restored
-  behind it, and Yjs would delete the whole.
+- **Text back in its place, all of it and once.** An undo or redo writes what it brings back as copies, and Yjs 13.6.33
+  finds the copy of an item by its first character alone. Two things go wrong once a line that was brought back is edited
+  again, and the context cures both before the step runs:
+  - *A copy that merged with the text behind it.* Yjs deletes the whole, so undoing a paste of two lines after Return and
+    Backspace took the line away as well. The context tells Yjs exactly which characters the step wrote (`latest`).
+  - *A copy that was typed in, or holds more than one item.* Yjs puts the text beside it in the wrong place: "X-Ythree"
+    came back as "X-threeY". It also splits such an item while it restores, and then forgets the end. The context splits
+    the items and their copies alike first (`splitAtCopies`).
+
+  After each step it still checks: when something the step deleted is not back, or something is gone that the step had not
+  written, the step is refused as for divergence. One rare case of text in the wrong order remains, listed under
+  [Not yet supported](#not-yet-supported). `undo.order.test.ts` has the cases, and `undo.alone.random.test.ts` walks at
+  random through one person's edits and compares the page after every undo and redo with the one it should give.
 - **Changes by someone else.** They can take steps from the history; [below](#changes-by-someone-else).
 
 **How far the protection check reaches.** The context looks at each Yjs type the step changes: a run of text (the
@@ -5026,6 +5034,12 @@ edit of the same lines. These a person can meet in ordinary use:
   someone deletes or joins to another in a browser at the same moment, and sends are slower while typing;
 - a page with a very long history of unsent edits can open slowly: how slowly was not measured on an iPad.
 
+- **Undo can put text or a line back in the wrong order: known fault, not yet cured.** No text is lost, and nothing stands
+  twice. It takes a word that was deleted and brought back with undo, then lines pasted or joined inside it, and a further
+  edit of the line that is undone: "aJK" comes back as "aKJ". Yjs looks for the place of "K" by the "b" that stood before
+  it. The copy of that "b" is gone for good, and Yjs goes on from the old "b" instead of from its copy. 20 of the 127,000
+  undos and redos of 5,000 random walks; a cure means other restore code than Yjs's own. Pinned in `undo.order.test.ts`,
+  "FAULT: lines pasted into a word that an undo had brought back ...".
 - **A read stored after a sign-in can lose a paragraph `main` keeps, or show text twice: known fault, not yet
   cured** (accepted in review as a known exception; worse than `main`). Signed in again as a read is
   written, in the same restore generation, the read is stored with its repair ([Storing a read](#storing-a-read), step
