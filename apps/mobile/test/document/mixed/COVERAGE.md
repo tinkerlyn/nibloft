@@ -54,7 +54,7 @@ is.
 Each edit is made on each side while the other types in the same block. H1 to H3 are the heading levels, Nested is a
 bulleted list inside an item. The callout has an emoji and a background. Tests are in `together.text` (T),
 `together.moves` (V), `together.inline` (I), `together.links` (L), `together.mentions` (N),
-`together.ranges` (R).
+`together.ranges` (R), `together.formats` (Y).
 
 | Edit                                                                                   | Paragraph | H1  | H2  | H3  | Heading in an item | Bullets | Numbers | Nested | To-do | Quote | Callout | Divider | Test                                                                                                                              |
 | -------------------------------------------------------------------------------------- | --------- | --- | --- | --- | ------------------ | ------- | ------- | ------ | ----- | ----- | ------- | ------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -88,6 +88,11 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 | A mark or a link over two and four blocks, on the iPad; typing in the first, a middle and the last one, and below | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "makes the text of two and four blocks of every family bold", "links the text …" |
 | Bold over four blocks taken off, undone and redone on the iPad; typing in the same places | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "bold over four blocks of every family is taken off, undone and redone" |
 | Undo and redo of the iPad's deletion of two and four blocks; typing in the line below  | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "undo and redo on the iPad of a deletion"                                                                                       |
+| Headings of two and four blocks, on the iPad; typing in the first, a middle and the last one | B1 | B | B | B | B | B1 | B1 | B1 | B1 | B1 | B1 | – | Y "makes headings of two and four blocks" |
+| A list of them, or one of another kind; the same typing | B1 | B1 | B1 | B1 | ✗ | B1 | B1 | B1 | B1 | B1 | B1 | – | Y "makes a list of" |
+| Into a quote or a callout, or out of one; the same typing | B1 | B1 | B1 | B1 | B1 | – | – | – | – | B1 | B1 | – | Y "puts in a quote, or takes out of one", "puts in a callout, …" |
+| Indent of three items, outdent of two and four; the same typing | – | – | – | – | – | B1 | B1 | B1 | B1 | – | – | – | Y "indents", "outdents" |
+| Each of these four, with typing in the line below; undone and redone with typing there | B | B | B | B | B | B | B | B | B | B | B | – | Y the same; "undo and redo on the iPad of every format" |
 
 - A paragraph changes into heading 2, a bullet, a number and a to-do; heading 3 and each list into a paragraph; a quoted
   paragraph and one in a callout into a heading; a heading in an item into a paragraph of the item.
@@ -102,7 +107,8 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   in both orders, and in the last block when its edit arrives first ("a range that starts or ends inside code"). Bold and
   a link over lines with code between them and at their end, and off again, while the browser types in that code: the
   code takes no mark and stays on screen in the browser (**B**, "the iPad makes lines bold and links them, with code
-  between them"); the web's editor would delete code with a mark in it. In
+  between them"); the web's editor would delete code with a mark in it. In `together.formats` it is a family as well:
+  headings and a list make text of it, with its line breaks, and a quote and a callout take it in as code (**B1**). In
   `together.code`, on the page and in a callout, a quote and a list item, in both orders: both type in the same lines,
   press Enter and Tab, delete and paste (**B**); one side leaves the code with Enter on its last empty line while the
   other types in it (**B**); the browser changes the language and the wrapping while the iPad types (**B**). A line
@@ -313,6 +319,7 @@ trip while both are online; while a browser is offline it is as long as the brow
 | Test                                                                                            | The fault                                                                                                                                                                          | README entry                                                                      | Line it breaks                                          |
 | ----------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- | ------------------------------------------------------- |
 | `FAULT:` in `together.moves` (3): a join; another type; indent and outdent                      | iPad's first: what one side typed into text the other side moved is lost.                                                                                                          | What remains, "The window"                                                        | 1                                                       |
+| `FAULT:` in `together.formats` (6): another type, a list, a quote, a callout or a depth for several blocks | iPad's first: what the browser typed in lines the format writes anew is lost. In the line below, and where only a heading's level changes, it stays. | What remains, "The window" | 1 |
 | `FAULT:` in `together.inline`: an atom or a line break deleted                                  | iPad's first: the same for what was typed after it, because the deletion makes the rest of the line anew.                                                                          | What remains, "The window"                                                        | 1                                                       |
 | `FAULT:` in `together.mentions`: the iPad shows a chip as a link                                | iPad's first: the same for what the browser typed after the chip, because the text on both sides of it becomes one run.                                                            | What remains, "The window"                                                        | 1                                                       |
 | `FAULT:` in `together.moves`: the browser moves a block past another                            | iPad's first: what the iPad typed into the block that ends below is lost, also when the browser moved the other one.                                                               | What remains, "A block the browser swaps with the one beside it"                  | 1                                                       |
@@ -381,6 +388,8 @@ The two pins of the browser's Enter before the iPad's unsent typing need no cure
   list above); the others were not tried.
 - Indent and outdent of an item that holds a heading, and a heading in a numbered item or a to-do.
 - A swap in the browser by dragging a block, or of several selected blocks at once.
+- The same type, list, quote, callout or depth for the same several blocks on both sides at once. For one block it is held
+  above, with its faults.
 - A code block the iPad moves, or a line it moves past one, while the browser types in either. Without a browser:
   `moves.test.ts`, and the walk of `random.test.ts`, where a second copy of the page types meanwhile.
 - The same quote, callout or divider moved by both sides, and one line moved up by one side and down by the other. In the
