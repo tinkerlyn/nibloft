@@ -888,6 +888,7 @@ export const it: Catalogue = {
   "machineKeys.action.policyRead": "Leggere i limiti e le impostazioni salvati e quelli in vigore.",
   "machineKeys.action.policyWrite": "Modificare i limiti e le opzioni delle funzionalità nell’ambito della chiave, rispettando i massimali dell’istanza.",
   "machineKeys.action.teamsWrite": "Creare team.",
+  "machineKeys.action.teamKeysWrite": "Creare, ruotare e revocare chiavi per i team creati da questa chiave.",
   "machineKeys.action.usageRead": "Leggere i contatori di spazio, persone, API, MCP, IA e chiamate macchina.",
   "machineKeys.activity": "Attività",
   "machineKeys.activity.empty": "Ancora nessuna chiamata.",
@@ -925,6 +926,7 @@ export const it: Catalogue = {
   "machineKeys.form.needTeam": "Inserisci l'ID del team.",
   "machineKeys.form.policyWriteWarning":
     "Chiunque abbia questa chiave può aumentare o ridurre i limiti e attivare o disattivare le funzionalità nell’ambito selezionato. I tetti dell’istanza continuano ad applicarsi a team e account.",
+  "machineKeys.form.teamKeysWarning": "Chiunque abbia questa chiave può creare chiavi per ogni team creato con essa, con qualsiasi azione del team tranne i backup. Ciò include gestire i membri, approvare quelli nuovi e modificare i limiti del team. Quelle chiavi smettono di funzionare quando questa termina.",
   "machineKeys.form.scope": "Risorsa",
   "machineKeys.form.scopeAccount": "Un solo account",
   "machineKeys.form.scopeAccountHelp": "La chiave raggiunge solo quell'account.",
@@ -986,6 +988,8 @@ export const it: Catalogue = {
   "machineKeys.intro":
     "Una chiave macchina permette a un altro server, come uno script di provisioning, una sincronizzazione della rubrica o una console di hosting, di gestire questa istanza tramite l'API macchina. Nulla è attivo finché non emetti una chiave. Emetti una chiave per ogni integrazione, con la risorsa più ristretta e il minor numero di azioni possibile.",
   "machineKeys.issue": "Emetti una chiave",
+  "machineKeys.issuedBy": "Creata da “{name}”",
+  "machineKeys.endedWithIssuer": "Ha smesso di funzionare insieme alla chiave che l'ha creata",
   "machineKeys.loadError": "Non è stato possibile caricare le chiavi macchina.",
   "machineKeys.noExpiry": "Nessuna scadenza",
   "machineKeys.notice.revoked": "«{name}» è stata revocata. Ha smesso di funzionare subito.",
@@ -995,6 +999,7 @@ export const it: Catalogue = {
   "machineKeys.reload": "Ricarica",
   "machineKeys.revoke.action": "Revoca",
   "machineKeys.revoke.backupRun": "Le operazioni di backup in coda avviate con questa chiave verranno bloccate. Una copia già in trasferimento può ancora raggiungere la destinazione.",
+  "machineKeys.revoke.teamKeys": "Smettono di funzionare anche tutte le chiavi del team che ha creato, a meno che non sia stata ruotata e un'altra chiave di quella rotazione funzioni ancora.",
   "machineKeys.revoke.body": "Tutto ciò che usa {prefix}… smette subito di funzionare. L'operazione non si può annullare.",
   "machineKeys.revoke.confirm": "Revoca ora",
   "machineKeys.revoke.title": "Revocare «{name}»?",
@@ -1003,6 +1008,7 @@ export const it: Catalogue = {
   "machineKeys.rotate": "Ruota",
   "machineKeys.rotate.help":
     "Emette una nuova chiave con la stessa risorsa e le stesse azioni. La vecchia chiave continua a funzionare durante la sovrapposizione, così l'integrazione può passare alla nuova.",
+  "machineKeys.rotate.teamKeys": "Le chiavi del team che ha creato continuano a funzionare con la nuova chiave. Se questa chiave potrebbe essere trapelata, revocala invece.",
   "machineKeys.rotate.newExpiry": "La nuova chiave scade",
   "machineKeys.rotate.overlap": "La vecchia chiave continua a funzionare per",
   "machineKeys.rotate.overlapHelp": "Scegli «Nessuna» per fermare la vecchia chiave appena è emessa la nuova.",
@@ -4127,6 +4133,7 @@ export const it: Catalogue = {
   "workspace.shared": "Spazio condiviso",
   "error.creationKey": "Invia un'intestazione Idempotency-Key da 1 a 128 caratteri tra lettere ASCII, cifre, trattini bassi e trattini.",
   "error.creationKeyReused": "Questa chiave Idempotency-Key è già stata usata per un'altra richiesta di creazione.",
+  "error.teamKeyLimit": "Questo team ha già {count} chiavi attive create da un'altra chiave. Revocane prima una oppure ruota senza sovrapposizione.",
   "error.sharingRoleConflict": "Un'altra persona ha modificato questo accesso.",
   "error.commandIdReused": "Questo ID comando è già stato usato con dati diversi.",
   "error.surfaceBodyUnavailable": "Impossibile aprire il disegno di questa pagina.",

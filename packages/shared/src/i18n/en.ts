@@ -788,6 +788,7 @@ export const en = {
   "machineKeys.action.policyRead": "Read the stored and effective limits and switches.",
   "machineKeys.action.policyWrite": "Change limits and feature switches within the key’s scope, subject to instance ceilings.",
   "machineKeys.action.teamsWrite": "Create teams.",
+  "machineKeys.action.teamKeysWrite": "Make, rotate and revoke keys for the teams this key creates.",
   "machineKeys.action.usageRead": "Read storage, people, API, MCP, AI and machine call counters.",
   "machineKeys.activity": "Activity",
   "machineKeys.activity.empty": "No calls yet.",
@@ -825,6 +826,7 @@ export const en = {
   "machineKeys.form.needTeam": "Enter the team's ID.",
   "machineKeys.form.policyWriteWarning":
     "Anyone with this key can raise or lower limits and change feature switches within the selected scope. Instance ceilings still apply to team and account policy.",
+  "machineKeys.form.teamKeysWarning": "Anyone with this key can create keys for each team it created, with any team action except backups. That includes managing members, approving new ones and changing the team's limits. Those keys stop when this one ends.",
   "machineKeys.form.scope": "Resource",
   "machineKeys.form.scopeAccount": "One account",
   "machineKeys.form.scopeAccountHelp": "The key reaches only that account.",
@@ -886,6 +888,8 @@ export const en = {
   "machineKeys.intro":
     "A machine key lets another server, such as a provisioning script, a directory sync or a hosting console, manage this instance through the machine API. Nothing is enabled until you issue a key. Issue one key per integration, with the narrowest resource and the fewest actions it needs.",
   "machineKeys.issue": "Issue a key",
+  "machineKeys.issuedBy": "Made by “{name}”",
+  "machineKeys.endedWithIssuer": "Stopped with the key that made it",
   "machineKeys.loadError": "The machine keys couldn't be loaded.",
   "machineKeys.noExpiry": "No expiry",
   "machineKeys.notice.revoked": "“{name}” was revoked. It stopped working at once.",
@@ -895,6 +899,7 @@ export const en = {
   "machineKeys.reload": "Reload",
   "machineKeys.revoke.action": "Revoke",
   "machineKeys.revoke.backupRun": "Queued backup jobs from this key will be blocked. A copy already being sent may still reach its destination.",
+  "machineKeys.revoke.teamKeys": "All team keys it made stop too, unless it was rotated and another key of that rotation still works.",
   "machineKeys.revoke.body": "Anything using {prefix}… stops working immediately. This can't be undone.",
   "machineKeys.revoke.confirm": "Revoke now",
   "machineKeys.revoke.title": "Revoke “{name}”?",
@@ -903,6 +908,7 @@ export const en = {
   "machineKeys.rotate": "Rotate",
   "machineKeys.rotate.help":
     "Issues a new key with the same resource and actions. The old key keeps working during the overlap, so the integration can switch over.",
+  "machineKeys.rotate.teamKeys": "Team keys it made keep working with the new key. If this key may have leaked, revoke it instead.",
   "machineKeys.rotate.newExpiry": "New key expires",
   "machineKeys.rotate.overlap": "Old key keeps working for",
   "machineKeys.rotate.overlapHelp": "Choose none to stop the old key as soon as the new one is issued.",
@@ -4095,6 +4101,7 @@ export const en = {
   "workspace.shared": "Shared space",
   "error.creationKey": "Send an Idempotency-Key with 1 to 128 letters, digits, underscores or hyphens.",
   "error.creationKeyReused": "This Idempotency-Key is already in use for a different creation request.",
+  "error.teamKeyLimit": "This team already has {count} active keys that another key made. Revoke one first, or rotate without an overlap.",
   "error.sharingRoleConflict": "Someone else changed this grant.",
   "error.commandIdReused": "This command ID was already used with a different payload.",
   "error.surfaceBodyUnavailable": "This page’s drawing could not be opened.",

@@ -115,7 +115,9 @@ export function createFakeServer(options: FakeServerOptions = {}) {
   const holds = new Map<string, Promise<void>>();
   let issued = 0;
 
-  const statusOf = (k: MachineKey): MachineKey["status"] => (k.revokedAt ? "revoked" : k.expiresAt && new Date(k.expiresAt) <= NOW ? "expired" : "active");
+  const ownStatus = (k: MachineKey): MachineKey["status"] => (k.revokedAt ? "revoked" : k.expiresAt && new Date(k.expiresAt) <= NOW ? "expired" : "active");
+  /** A key made by another one ends with it (rotations of that one aside). */
+  const statusOf = (k: MachineKey) => (k.issuedBy && ownStatus(keys.find(({ id }) => id === k.issuedBy)!) !== "active" ? "revoked" : ownStatus(k));
   const view = (k: MachineKey) => ({ ...k, status: statusOf(k) });
 
   async function handle(input: string, init: RequestInit = {}): Promise<Response> {

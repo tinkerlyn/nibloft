@@ -36,7 +36,8 @@ export const machineKeys = sqliteTable(
     actions: text("actions", { mode: "json" }).$type<string[]>().notNull(),
     // The instance the key was issued on. A database copied to another instance does not carry working keys.
     instanceId: text("instance_id").notNull(),
-    // The administrator who issued it. The key stops working when they are no longer an active administrator.
+    // The administrator who issued it. The key stops working when they are no longer an active administrator. For a key
+    // made by another key, the administrator of that one, whose own checks count instead (see issuedBy).
     createdBy: text("created_by").notNull(),
     // Set when it expires on its own, or when a rotation gives it a short overlap.
     expiresAt: integer("expires_at", { mode: "timestamp_ms" }),
@@ -45,11 +46,28 @@ export const machineKeys = sqliteTable(
     revokedBy: text("revoked_by"),
     // The key this one replaced, when it came from a rotation.
     rotatedFrom: text("rotated_from"),
+    // The instance key that made this team key ("team-keys:write"); null for a key an administrator issued. It works only
+    // while that key, or one it was rotated from or to, still does.
+    issuedBy: text("issued_by"),
     lastUsedAt: integer("last_used_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("machine_keys_hash_unique").on(t.tokenHash), index("machine_keys_scope_idx").on(t.scopeKind, t.scopeId)],
+  (t) => [
+    uniqueIndex("machine_keys_hash_unique").on(t.tokenHash),
+    index("machine_keys_scope_idx").on(t.scopeKind, t.scopeId),
+    index("machine_keys_rotated_idx").on(t.rotatedFrom),
+  ],
 );
+
+/**
+ * Which integration created a team through the machine API: the first key of its line of rotations. Only that line may
+ * make keys for the team. Teams from before this was recorded have no row, and neither do teams made in other ways.
+ */
+export const machineTeams = sqliteTable("machine_teams", {
+  teamId: text("team_id").primaryKey(),
+  writerId: text("writer_id").notNull(),
+  createdAt: createdAt(),
+});
 
 /**
  * One line per authenticated machine call: which key, what it did, to what, and how it ended. Never request bodies,

@@ -14,6 +14,7 @@ export const MACHINE_ACTIONS = [
   "accounts:write",
   "accounts:identity-check",
   "teams:write",
+  "team-keys:write",
   "members:read",
   "members:match",
   "members:write",
@@ -52,7 +53,15 @@ export const ACTIONS_BY_SCOPE: Record<MachineScopeKind, readonly MachineAction[]
 };
 
 /** The actions that change something (the others only read). */
-export const WRITE_ACTIONS: readonly MachineAction[] = ["accounts:write", "teams:write", "members:write", "groups:write", "policy:write", "backup:run"];
+export const WRITE_ACTIONS: readonly MachineAction[] = [
+  "accounts:write",
+  "teams:write",
+  "team-keys:write",
+  "members:write",
+  "groups:write",
+  "policy:write",
+  "backup:run",
+];
 
 /** Lifetimes offered when issuing or rotating (days); `null` is no expiry, never the default. */
 export const EXPIRY_CHOICES: readonly number[] = [30, 90, 180, 365];
@@ -74,6 +83,8 @@ export interface MachineKey {
   revokedAt: string | null;
   lastUsedAt: string | null;
   rotatedFrom: string | null;
+  /** The ID of the key that made it, for a key no administrator issued. */
+  issuedBy?: string;
 }
 
 export interface MachineAuditEntry {
@@ -160,7 +171,8 @@ function isKey(v: unknown): v is MachineKey {
     maybeText(v.expiresAt) &&
     maybeText(v.revokedAt) &&
     maybeText(v.lastUsedAt) &&
-    maybeText(v.rotatedFrom)
+    maybeText(v.rotatedFrom) &&
+    (v.issuedBy === undefined || text(v.issuedBy))
   );
 }
 
