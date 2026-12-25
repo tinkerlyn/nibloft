@@ -8,18 +8,17 @@ import { ExternalImage } from "./ExternalImage";
 import { InheritedContext, openLink, ProseText, prosePlugins, typeStyle, useReader, type Reader, type TypeToken } from "./Prose";
 import { codeLanguageLabel, linkTarget, listMarker, pathOf, proseText, type ListItem, type ReadBlock } from "./model";
 import { Spot, useJumpInto } from "./reveal";
+import { blockSpace, headingGap, itemSpace } from "./spacing";
 
 const headingTokens: Record<1 | 2 | 3, TypeToken> = { 1: typography.heading1, 2: typography.heading2, 3: typography.heading3 };
-/** Space above a heading, after the web's `.nibloft-content h1 { mt-8 }`, `h2 { mt-6 }`, `h3 { mt-4 }`. */
-const headingGap: Record<1 | 2 | 3, number> = { 1: space[8], 2: space[6], 3: space[4] };
 const body = typography.contentBody;
 const mono = "Menlo";
 
-/** Space above a block that follows another one: the web's `> * + * { mt-2 }`, more above headings. */
+/** Space above a block that follows another one, more above headings. */
 export function blockGap(block: ReadBlock) {
   if (block.kind === "heading") return headingGap[block.level];
-  if (block.kind === "toggle" && block.level) return headingGap[block.level] - space[2];
-  return space[2];
+  if (block.kind === "toggle" && block.level) return headingGap[block.level] - blockSpace;
+  return blockSpace;
 }
 
 /** The blocks of one container, one under the other. */
@@ -722,7 +721,7 @@ function FallbackBlock({ block }: { block: Extract<ReadBlock, { kind: "fallback"
 
 const styles = StyleSheet.create({
   divider: { height: StyleSheet.hairlineWidth * 2, marginVertical: space[4] },
-  itemGap: { marginTop: space[0.5] },
+  itemGap: { marginTop: itemSpace },
   item: { flexDirection: "row", alignItems: "flex-start" },
   itemContent: { flex: 1, minWidth: 0 },
   marker: { width: space[6], textAlign: "center" },

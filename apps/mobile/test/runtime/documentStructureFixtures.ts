@@ -78,7 +78,7 @@ export const emptyLeftProtections = ["attribute", "child", "mark"] as const;
 
 interface BlockquoteScenario extends Scenario {
   quote: Path;
-  key: "handle" | "Backspace" | "Delete";
+  key: "handle" | "Backspace" | "Delete" | "Enter";
   shape: string;
 }
 
@@ -152,6 +152,47 @@ export const blockquoteScenarios: readonly BlockquoteScenario[] = [
         shape: shape("q(p(only) p(after))"),
         removes: [[...context.path, index + 1].join("/")],
       },
+      {
+        name: `Enter on the only, empty quoted line removes the quote ${context.name}`,
+        document: () => context.wrap(quote(p(""))),
+        target,
+        quote: path,
+        command: { type: "splitBlock", offset: 0 },
+        key: "Enter",
+        shape: shape("p()"),
+        removes: [path.join("/")],
+      },
+      {
+        name: `Enter on the empty last line ends the quote ${context.name}`,
+        document: () => context.wrap(quote(p("only"), p(""))),
+        target: [...path, 1],
+        quote: path,
+        command: { type: "splitBlock", offset: 0 },
+        key: "Enter",
+        shape: shape("q(p(only)) p()"),
+        removes: [[...path, 1].join("/")],
+      },
+      {
+        name: `Enter on an empty first line puts it above the quote ${context.name}`,
+        document: () => context.wrap(quote(p(""), p("keep"))),
+        target,
+        quote: path,
+        command: { type: "splitBlock", offset: 0 },
+        key: "Enter",
+        shape: shape("p() q(p(keep))"),
+        removes: [target.join("/")],
+      },
+      {
+        name: `Enter on an empty middle line splits the quote ${context.name}`,
+        document: () => context.wrap(quote(p("only"), p(""), p("keep"))),
+        target: [...path, 1],
+        quote: path,
+        command: { type: "splitBlock", offset: 0 },
+        key: "Enter",
+        shape: shape("q(p(only)) q(p() p(keep))"),
+        // The half with more lines stays in the quote that was there.
+        removes: [[...path, 0].join("/")],
+      },
     ];
   }),
   ...["after", ""].map((value): BlockquoteScenario => ({
@@ -165,6 +206,38 @@ export const blockquoteScenarios: readonly BlockquoteScenario[] = [
     trailingParagraph: true,
     ...(value ? { removesText: ["1/0", 0, value.length] } : {}),
   })),
+  ...[true, false].map((trailingParagraph): BlockquoteScenario => ({
+    name: `Enter ends a quote with text after it${trailingParagraph ? " on a page" : ""}`,
+    document: () => [p("head"), quote(p("only"), p("")), p("tail")],
+    target: [1, 1],
+    quote: [1],
+    command: { type: "splitBlock", offset: 0 },
+    key: "Enter",
+    shape: "p(head) q(p(only)) p() p(tail)",
+    trailingParagraph,
+    removes: ["1/1"],
+  })),
+  {
+    name: "Enter ends a quote above the page's empty last line",
+    document: () => [p("head"), quote(p("only"), p("")), p("")],
+    target: [1, 1],
+    quote: [1],
+    command: { type: "splitBlock", offset: 0 },
+    key: "Enter",
+    shape: "p(head) q(p(only)) p() p()",
+    trailingParagraph: true,
+    removes: ["1/1"],
+  },
+  {
+    name: "Enter splits a quote between mapped siblings",
+    document: () => [p("head"), quote(p("only"), p(""), p("keep")), p("tail")],
+    target: [1, 1],
+    quote: [1],
+    command: { type: "splitBlock", offset: 0 },
+    key: "Enter",
+    shape: "p(head) q(p(only)) q(p() p(keep)) p(tail)",
+    removes: ["1/1", "1/2"],
+  },
   {
     name: "the quote's own handle deletes the entire quote",
     document: () => [quote(p("only"))],
@@ -336,6 +409,16 @@ export const structureScenarios: readonly Scenario[] = [
   },
   { name: "lift nested item", document: nested, target: [0, 0, 1, 0], command: { type: "outdentListItem" }, removes: ["0/0/1"] },
   { name: "convert prose to list", document: prose, target: [1], command: { type: "convertToList", listType: "bulletList" }, removes: ["1"] },
+  { name: "wrap prose in a quote", document: prose, target: [1], command: { type: "wrapInQuote" }, removes: ["1"] },
+  { name: "wrap an empty line in a quote", document: () => [p("before"), p(""), p("after")], target: [1], command: { type: "wrapInQuote" }, removes: ["1"] },
+  { name: "wrap the only line in a quote", document: () => [p("")], target: [0], command: { type: "wrapInQuote" }, removes: ["0"] },
+  {
+    name: "wrap an empty heading between two quotes",
+    document: () => [quote(p("one")), xml("heading"), quote(p("two"))],
+    target: [1],
+    command: { type: "wrapInQuote" },
+    removes: ["1"],
+  },
   { name: "change prose to heading", document: prose, target: [1], command: { type: "setBlockType", blockType: "heading", level: 2 }, removes: ["1"] },
   { name: "delete prose", document: prose, target: [1], command: { type: "deleteBlock" }, removes: ["1"] },
   { name: "delete sole prose", document: () => [p("target")], target: [0], command: { type: "deleteBlock" }, removesText: ["0/0", 0, 6] },

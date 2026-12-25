@@ -30,7 +30,7 @@ The adapter turns every editable text block into one display block and every oth
 | --- | --- | --- |
 | Paragraphs and headings 1–3, at the root, in list items and in quotes | Text block with alignment and text colour | Full text editing and marks |
 | Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check |
-| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Backspace lifts the line out |
+| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
 | Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | Delete as a unit; not editable inside |
@@ -140,7 +140,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | --- | --- |
 | `insert`, `replace`, `delete` in one block | `replaceText` |
 | `paste` | `replaceText` for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
-| `split` | `splitBlock` on the leaf; on a root card or divider, `insertBlock` of a paragraph after it |
+| `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
 | `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list or quote) |
 | `joinForward` | `joinBlocks` with the next leaf |
 | `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
@@ -148,7 +148,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
-| `insertBlock` | `insertBlock` before the next root block; a page body never ends with the new block (the controller adds the trailing paragraph the web would add) |
+| `insertBlock` | `insertBlock` before the next root block; for a quote on an empty line of the page, `wrapInQuote`, which takes that line in; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
 | `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
 | `undo`, `redo` | The session's undo manager |
 
@@ -185,7 +185,7 @@ controller compares the block text with what the view predicted; if they differ,
 | Where | Commands |
 | --- | --- |
 | Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists, ⌘Z, ⌘⇧Z, ⇧Return |
-| Edit menu on a selection | Bold, Italic, Underline, Strikethrough, Code, Link; Open Link inside a link |
+| Edit menu on a selection | Bold, Italic, Link, Underline, Strikethrough, Code; Open Link inside a link. Before the system's own items |
 | Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Divider), indent, outdent, to-do check, undo, redo |
 | Checkbox | Toggles the to-do |
 
@@ -194,7 +194,8 @@ The link prompt is a native alert. JavaScript validates the address with the rea
 ## Paste
 
 Paste inserts the pasteboard's plain text. Each line after the first becomes a new block, exactly as if Enter had been
-pressed, so lines pasted into a list item become items. Rich text from other apps and Nibloft's own copies paste as
+pressed, so lines pasted into a list item become items. A blank line pasted into a quote stays in it, where Enter on an
+empty line would end the quote. Rich text from other apps and Nibloft's own copies paste as
 their plain text. Rich and multi-block paste need a fragment intent in the model and are later work.
 
 Each further line is one `splitBlock` and one `replaceText`, and each soft break one `insertHardBreak` and one
@@ -4804,6 +4805,10 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   the web joins its text to the quote's last line. No text is lost either way. TipTap's quote handles the key itself;
   the model does what ProseMirror's own join does, which is what the comparison tests in `apps/web` call, so they see no
   difference. Pinned in `parity.mixed.mjs`, "known difference ... Backspace beside a quote".
+- **Quote and Divider in the block type menu.** On an empty line of the page, Quote takes the line in, as on the web. On
+  a line with text the web puts the quote around that line; the iPad leaves the line and adds an empty quote below it.
+  Divider on an empty line takes the line's place on the web; on the iPad the empty line stays above the divider. Both go
+  below the whole list or quote the caret is in. Pinned in `parity.mixed.mjs`, "known difference ... Quote and Divider".
 - **Typing in a list item the browser moves** is shown once, in another place. When a browser swaps two list items,
   y-tiptap writes each item's new text into the item that was there. What the iPad typed meanwhile stays with the item
   it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.

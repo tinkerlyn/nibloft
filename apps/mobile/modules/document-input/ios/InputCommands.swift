@@ -2,7 +2,8 @@ import UIKit
 
 /// The edit menu, the shortcut bar, the link prompt, pasteboard and drop handling, links and scrolling.
 extension DocumentInputView: UITextPasteDelegate {
-  static let formatCommands = ["bold", "italic", "underline", "strike", "code", "link"]
+  /// Link third: about five fit before the menu's arrow.
+  static let formatCommands = ["bold", "italic", "link", "underline", "strike", "code"]
   static let blockTypes: [(name: String, symbol: String)] = [
     ("paragraph", "text.alignleft"), ("heading1", "1.square"), ("heading2", "2.square"), ("heading3", "3.square"),
     ("bullet", "list.bullet"), ("ordered", "list.number"), ("task", "checklist"), ("quote", "text.quote"), ("divider", "minus"),
@@ -49,7 +50,7 @@ extension DocumentInputView: UITextPasteDelegate {
     if let name = sender.accessibilityIdentifier { command(name) }
   }
 
-  /// Formatting on a selection, and Open Link inside a link, after the system's own items.
+  /// Formatting on a selection, and Open Link inside a link.
   func editMenuItems(for range: NSRange) -> [UIMenuElement] {
     var items: [UIMenuElement] = []
     if !readOnly && range.length > 0 { items += Self.formatCommands.map { command(named: $0) } }
@@ -59,7 +60,8 @@ extension DocumentInputView: UITextPasteDelegate {
 
   func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
     let items = editMenuItems(for: range)
-    return UIMenu(children: suggestedActions + (items.isEmpty ? [] : [UIMenu(title: "", options: .displayInline, children: items)]))
+    // First: the menu shows only a few items at once, and the system's own are many.
+    return UIMenu(children: (items.isEmpty ? [] : [UIMenu(title: "", options: .displayInline, children: items)]) + suggestedActions)
   }
 
   /// A tapped link (read-only, where UIKit makes links tappable) is followed by JavaScript.

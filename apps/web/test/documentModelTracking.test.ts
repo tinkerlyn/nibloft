@@ -1,4 +1,5 @@
 import { findParentNode, getExtensionField } from "@tiptap/core";
+import { wrapIn } from "@tiptap/pm/commands";
 import { type Node as PMNode } from "@tiptap/pm/model";
 import { liftListItem, sinkListItem, wrapInList } from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -177,6 +178,52 @@ for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const
       }
       expect(compared).toBe(129);
       expect(failures).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      vi.stubGlobal("window", undefined);
+    }
+  });
+}
+
+const quoteEdits = {
+  "Enter on an empty quoted line": {
+    documents: { only: [""], last: ["one", ""], middle: ["one", "", "two"], first: ["", "two"] },
+    quoted: true,
+    intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
+    web: enter,
+  },
+  "an empty line made a quote": {
+    documents: { only: [""], between: ["one", "", "two"] },
+    quoted: false,
+    intent: (block: string): EditIntent => ({ type: "wrapInQuote", block }),
+    web: (state: EditorState, pos: number) => run(wrapIn(schema.nodes.blockquote), state, pos),
+  },
+};
+
+for (const [title, { documents, quoted, intent, web: webEdit }] of Object.entries(quoteEdits)) {
+  test.each(["none", "same-recent", "other-recent", "same-old"] as const)(`${title} writes the same edit stamps as the web, existing: %s`, (stamp) => {
+    const line = (text = "") => schema.node("paragraph", stampAttrs(stamp), text ? schema.text(text) : undefined);
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.setSystemTime(NOW);
+    try {
+      const tracked = EditTracking.configure({ user });
+      for (const [name, texts] of Object.entries(documents)) {
+        const lines = texts.map(line);
+        const base = serialized(schema.node("doc", null, [line("before"), ...(quoted ? [schema.node("blockquote", null, lines)] : lines), line("after")]), 10);
+        const native = clone(base, 20);
+        const web = clone(base, 21);
+        const model = bindDocument(frag(native), { user, now: Date.now });
+        const view = webPeer(web, getExtensionField(tracked, "addProseMirrorPlugins", { options: tracked.options })!());
+        const { ref, start } = blocksOf(model, webDoc(base)).find((block) => block.length === 0)!;
+        expect(apply(model, intent(ref)).ok).toBe(true);
+        view.dispatch(webEdit(view.state, start)!);
+        vi.runOnlyPendingTimers();
+        expect(normalizedWire(frag(native)), name).toEqual(normalizedWire(frag(web)));
+        view.destroy();
+        model.destroy();
+        for (const doc of [base, native, web]) doc.destroy();
+      }
     } finally {
       vi.useRealTimers();
       vi.stubGlobal("window", undefined);

@@ -107,6 +107,7 @@ function editsAt(all: readonly Block[], index: number): EditIntent[] {
     { type: "setBlockType", block, blockType: "heading" },
     { type: "convertToList", block, listType: "bulletList" },
     { type: "convertToList", block, listType: "taskList" },
+    { type: "wrapInQuote", block },
     { type: "replaceText", range: range(block, 0, 1), text: "" },
   ];
 }

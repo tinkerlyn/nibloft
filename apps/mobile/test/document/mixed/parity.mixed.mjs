@@ -34,6 +34,109 @@ for (const [title, family, needle, atStart, edit, web] of parityCases) {
   it(`parity with the web: ${title} (${family})`, () => parity({ content: fixtureJson(family), needle, atStart, edit, web }));
 }
 
+/** Runs each edit in a batch of its own, the next one at the caret the last left, and then types there. */
+const thenType =
+  (...edits) =>
+  (pane) => {
+    let caret;
+    for (const edit of edits) {
+      const [ack] = pane.batch([edit(pane, caret)]);
+      expect(ack).toMatchObject({ status: "applied" });
+      caret = ack.selection.from;
+    }
+    return [{ type: "insert", at: caret, text: "typed" }];
+  };
+const type = (tab) => tab.page.keyboard.type("typed");
+
+// A divider takes the caret below it, into the text after it or a new empty paragraph.
+for (const [title, texts, lines] of [
+  ["with a paragraph after it", ["Above", "Below"], ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"]],
+  ["at the end of the page", ["Above"], ["paragraph: Above", "horizontalRule", "paragraph: typed"]],
+])
+  it(`parity with the web: a divider, then typing, ${title}`, () =>
+    parity({
+      content: { type: "doc", content: texts.map(paragraph) },
+      needle: "Above",
+      atStart: false,
+      edit: thenType((p) => ({ type: "insertBlock", at: at(p, "Above"), blockType: "divider" })),
+      web: async (tab) => {
+        expect(await tab.command("setHorizontalRule")).toBe(true);
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad: lines, web: lines }),
+    }));
+
+// Enter on the empty line that Enter made ends the quote, the list or the to-dos, and typing goes on below. Between two
+// quoted lines the first of these splits the quote in two and the next one takes the line out.
+const enterAt = (needle) => (p, caret) => ({ type: "split", at: caret ?? at(p, needle) });
+const quoted = (...texts) => ({ type: "blockquote", content: texts.map(paragraph) });
+const listed = (list, item, attrs) => ({ type: list, content: [{ type: item, ...(attrs && { attrs }), content: [paragraph("Alpha")] }] });
+for (const [title, block, presses, lines] of [
+  ["a quote", quoted("Alpha"), 2, ["blockquote", "  paragraph: Alpha", "paragraph: typed"]],
+  ["a quote, between two lines", quoted("Alpha", "Omega"), 2, ["blockquote", "  paragraph: Alpha", "blockquote", "  paragraph: typed", "  paragraph: Omega"]],
+  [
+    "a quote, between two lines, once more",
+    quoted("Alpha", "Omega"),
+    3,
+    ["blockquote", "  paragraph: Alpha", "paragraph: typed", "blockquote", "  paragraph: Omega"],
+  ],
+  ["a bulleted list", listed("bulletList", "listItem"), 2, ["bulletList", "  listItem", "    paragraph: Alpha", "paragraph: typed"]],
+  ["a numbered list", listed("orderedList", "listItem"), 2, ["orderedList{start=1}", "  listItem", "    paragraph: Alpha", "paragraph: typed"]],
+  ["to-dos", listed("taskList", "taskItem", { checked: false }), 2, ["taskList", "  taskItem{checked=false}", "    paragraph: Alpha", "paragraph: typed"]],
+])
+  it(`parity with the web: Enter ${presses} times in ${title}, then typing`, () => {
+    const all = [...lines, "paragraph: End"];
+    return parity({
+      content: { type: "doc", content: [block, paragraph("End")] },
+      needle: "Alpha",
+      atStart: false,
+      edit: thenType(...Array.from({ length: presses }, () => enterAt("Alpha"))),
+      web: async (tab) => {
+        for (let press = 0; press < presses; press++) await tab.page.keyboard.press("Enter");
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad: all, web: all }),
+    });
+  });
+
+// Quote on the empty line that Enter made takes that line in. On a line with text, and for Divider on an empty line, the
+// two differ in what becomes of the line itself.
+const insertAt = (blockType, needle) => (p, caret) => ({ type: "insertBlock", at: caret ?? at(p, needle), blockType });
+const MENU = 'known difference (README, Known differences from the web: "Quote and Divider in the block type menu")';
+for (const [title, texts, emptyLine, blockType, ipad, web = ipad] of [
+  ["Quote on an empty line", ["Above", "Below"], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"]],
+  ["Quote on the empty last line", ["Above"], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph"]],
+  [
+    `${MENU}: Divider on an empty line`,
+    ["Above", "Below"],
+    true,
+    "divider",
+    ["paragraph: Above", "paragraph", "horizontalRule", "paragraph: typedBelow"],
+    ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"],
+  ],
+  [
+    `${MENU}: Quote on a line with text`,
+    ["Above", "Below"],
+    false,
+    "quote",
+    ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"],
+    ["blockquote", "  paragraph: Abovetyped", "paragraph: Below"],
+  ],
+])
+  it(`${web === ipad ? "parity with the web: " : ""}${title}, then typing`, () =>
+    parity({
+      content: { type: "doc", content: texts.map(paragraph) },
+      needle: "Above",
+      atStart: false,
+      edit: thenType(...(emptyLine ? [enterAt("Above")] : []), insertAt(blockType, "Above")),
+      web: async (tab) => {
+        if (emptyLine) await tab.page.keyboard.press("Enter");
+        expect(await tab.command(blockType === "quote" ? "toggleBlockquote" : "setHorizontalRule")).toBe(true);
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad, web }),
+    }));
+
 const nextToList = (list) => ({
   type: "doc",
   content: [
@@ -110,7 +213,6 @@ it.fails(
 
 // Backspace at the start of a line beside a quote. TipTap's quote handles the key itself; the iPad joins as ProseMirror's
 // own command does, which is what the model's comparison tests call. No text is lost on either side.
-const quoted = (...texts) => ({ type: "blockquote", content: texts.map(paragraph) });
 const DIFFERS = 'known difference (README, Known differences from the web: "Backspace beside a quote")';
 it(`${DIFFERS}: at the start of a later line of a quote, the iPad joins it to the line above, and the web takes it out of the quote`, () =>
   parity({

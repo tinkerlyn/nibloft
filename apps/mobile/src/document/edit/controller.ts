@@ -724,19 +724,35 @@ export class DocumentController {
     return this.outcome(this.runner().apply(intent), keep);
   }
 
-  /** A divider or quote after the root block holding the caret; a page body never ends with it. */
+  /**
+   * A divider or quote after the root block holding the caret; a page body never ends with it. The caret goes on in the
+   * new quote, and below the divider: at the start of the text block after it, or in an empty paragraph made there.
+   */
   private insertBlock(at: Point, blockType: "divider" | "quote"): Outcome {
-    const name = blockType === "divider" ? "horizontalRule" : "blockquote";
     let before: string | undefined;
+    let emptyLine = false;
     if (at.block !== PLACEHOLDER_REF) {
       const located = this.locate(at);
       if (typeof located === "string") return refused(located);
-      before = this.nextRoot(located.entry.root);
+      const { entry } = located;
+      before = this.nextRoot(entry.root);
+      emptyLine = entry.parent === null && entry.model?.kind === "text-block" && entry.model.length === 0;
+    }
+    if (blockType === "divider") {
+      const below = before === undefined ? undefined : this.tree().get(before)?.block;
+      return this.outcome(
+        this.program((runner) => {
+          const inserted = runner.apply({ type: "insertBlock", blockType: "horizontalRule", before });
+          if (!inserted.ok) return inserted;
+          if (below?.kind !== "text-block") return runner.apply({ type: "insertBlock", blockType: "paragraph", before });
+          return { ...inserted, selection: this.context.binding.createSelection(caretAt(below.ref, 0)) };
+        }),
+      );
     }
     const trailing = before === undefined && this.context.trailingParagraph;
     let inserted: EditResult | undefined;
     const result = this.program((runner) => {
-      inserted = runner.apply({ type: "insertBlock", blockType: name, before });
+      inserted = runner.apply(emptyLine ? { type: "wrapInQuote", block: at.block } : { type: "insertBlock", blockType: "blockquote", before });
       if (!inserted.ok || !trailing) return inserted;
       return runner.apply({ type: "insertBlock", blockType: "paragraph" });
     });
@@ -855,11 +871,18 @@ export class DocumentController {
     return this.weight(item.block) + this.sum(copied);
   }
 
-  /** What Enter copies: the block, or in a list item the item, and the rest of the list when it lifts an empty item. */
+  /**
+   * What Enter copies: the block, or in a list item the item, and the rest of the list when it lifts an empty item. On
+   * an empty line between others of a quote, the lines that go into the second quote.
+   */
   private splitWeight(entry: Entry): number {
     const tree = this.tree();
     const leaf = tree.get(entry.block.ref);
     const holder = leaf?.parent;
+    if (leaf && holder?.kind === "block" && holder.name === "blockquote" && entry.model?.kind === "text-block" && entry.model.length === 0) {
+      const between = leaf.index > 0 && leaf.index < holder.children.length - 1;
+      return between ? this.weight(holder) : this.weight(entry.model);
+    }
     if (!leaf || holder?.kind !== "block" || (holder.name !== "listItem" && holder.name !== "taskItem")) return this.weight(entry.model);
     const empty = entry.model?.kind === "text-block" && entry.model.length === 0 && leaf.index === holder.children.length - 1;
     if (!empty) return this.weight(holder);
@@ -922,14 +945,17 @@ function insertText(runner: Runner, range: TextRange, text: string): EditResult 
   return runner.apply({ type: "replaceText", range: caretAt(block, offset + 1), text: final });
 }
 
-/** Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. */
+/**
+ * Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. A
+ * blank line does not end the quote it is pasted into.
+ */
 function pasteLines(runner: Runner, range: TextRange, lines: readonly string[]): EditResult {
   let result = insertText(runner, range, lines[0]);
   if (!result.ok) return result;
   let block = range.from.block;
   let caret = range.from.offset + lines[0].length;
   for (const line of lines.slice(1)) {
-    result = runner.apply({ type: "splitBlock", block, offset: caret });
+    result = runner.apply({ type: "splitBlock", block, offset: caret, stay: true });
     if (!result.ok) return result;
     const landing = runner.resolve(result.selection);
     if (!landing) return { ok: false, reason: "unsupported-structure" };

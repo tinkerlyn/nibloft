@@ -254,12 +254,12 @@ function pickStep(r: (n: number) => number, blocks: ReturnType<typeof textBlocks
           : [b];
     const target = pool[r(pool.length)];
     if (!target) return null;
-    const parent = state.doc.resolve(target.start);
-    // Empty quote exit is a wrapper lift, separate from the text split cases.
-    if (!target.length && parent.depth > 1 && parent.node(-1).type.name === "blockquote") return null;
     const offset = kind === 10 ? 0 : kind === 11 ? r(target.length + 1) : a;
+    const parent = state.doc.resolve(target.start);
+    const leavesQuote = !target.length && parent.depth > 1 && parent.node(-1).type.name === "blockquote";
+    const place = kind === 10 ? `split ${target.name} at zero` : kind === 11 ? "split with trailing blocks" : `split ${offset}`;
     return {
-      label: kind === 10 ? `split ${target.name} at zero` : kind === 11 ? "split with trailing blocks" : `split ${offset}`,
+      label: leavesQuote ? "Enter on an empty quoted line" : place,
       intent: { type: "splitBlock", block: target.ref, offset },
       web: (s) => enter(s, target.start + offset),
     };
@@ -386,6 +386,7 @@ afterAll(() => {
       "split paragraph at zero",
       "split heading at zero",
       "split with trailing blocks",
+      "Enter on an empty quoted line",
     ]),
   );
 });

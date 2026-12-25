@@ -177,7 +177,8 @@ subscriptions. The caller owns the Y.Doc.
   atoms. The web binding persists the mark on the text runs. Other intents
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
-  item, convert a text block to a list, indent or outdent a list item,
+  item, convert a text block to a list, put a text block in a quote of its
+  own (`wrapInQuote`), indent or outdent a list item,
   delete a known block, or perform Backspace at a text block's start.
   Deleting the sole paragraph of a quote through its handle clears the
   paragraph and keeps the quote. Backspace at the start can lift the line
@@ -190,8 +191,13 @@ subscriptions. The caller owns the Y.Doc.
   Enter inside a list item can split it. At the end of a heading later in
   the item, it inserts the new paragraph inside the same item. On an empty item it lifts the
   empty line out of its list, or creates a new blank item in the outer list
-  when TipTap does. A known block with opaque
-  descendants cannot be deleted. Multi-block paste is outside this API.
+  when TipTap does. On an empty line of a quote it does what
+  ProseMirror's `liftEmptyBlock` does: the last line leaves the quote and
+  goes below it, the first goes above it, and one in between splits the
+  quote in two, with the caret in the second quote's empty first line,
+  where Enter takes it out. `splitBlock` with `stay: true` keeps an empty
+  line in its quote, for the blank lines of a pasted text. A known block
+  with opaque descendants cannot be deleted. Multi-block paste is outside this API.
 - `replaceAcrossBlocks` deletes, or replaces with text, everything from a point
   in one text block (`from`) to a point in a later one (`to`). The page ends as
   the web's editor leaves it for the same selection and key: the first block is
@@ -318,6 +324,7 @@ to retained XML nodes even when some of their original characters move.
 | `backspaceAtBlockStart` lifting the first paragraph of a quote | Recreates the lifted paragraph. A single-line quote is removed. With more lines, the quote can survive or be recreated with its remaining content, depending on the surrounding blocks. | Same with a first, following or nested quote and inside a list item. Adjacent quotes can join. |
 | `backspaceAtBlockStart` in the paragraph immediately after a quote | Keeps the preceding quote and recreates the following paragraph inside it. | Same at the root, in a list item and inside a nested quote. |
 | `backspaceAtBlockStart` in the last paragraph of a web page after a quote | Recreates the line inside the quote and reuses the original paragraph and text type for the page's blank last line. | Same with the web's trailing-node extension enabled. |
+| `splitBlock` on an empty line of a quote | Recreates the empty line outside the quote. In the middle of a quote, recreates it and the lines on one side of it in a second quote. | Same with a first, following or nested quote and inside a list item. |
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |
