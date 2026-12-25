@@ -19,10 +19,11 @@ import { COPY_LIMIT, nodeWeight } from "./weight";
  * with an end belong to it, as on the web. As with a mark, the range can start or end beside a block that is no text block; what is
  * selected afterwards starts and ends in its lines.
  *
- * Three things differ. Text (`paragraph`) on lines that are text already takes those of a list out of it, as the iPad does
+ * Four things differ. Text (`paragraph`) on lines that are text already takes those of a list out of it, as the iPad does
  * for one line; on the web it does nothing. A callout chosen again is taken off; the web would put another one inside it.
  * And the newlines of code that a list makes text of become line breaks, as everywhere here (`code.ts`); the web leaves them
- * as characters, which look the same.
+ * as characters, which look the same. Where no list can be made, because a toggle's title would be in it, nothing changes;
+ * the web still takes the lines out of what holds them.
  */
 export type FormatBlocks = { type: "formatBlocks"; range: TextRange } & (
   { format: "paragraph" | ListName | "blockquote" | "callout" | "indent" | "outdent" } | { format: "heading"; level: 1 | 2 | 3 }
@@ -111,10 +112,10 @@ export function planFormatBlocks(
 
 const holderOf = (inspection: Inspection, entry: Entry) => inspection.parents.get(entry.parent)?.view.name ?? "";
 
-/** Whether a block of a type can stand where the line does: a list item starts with a paragraph. */
+/** Whether a block of a type can stand where the line does: a list item starts with a paragraph, a toggle with its title. */
 function standsAs(inspection: Inspection, entry: Entry, type: NodeType): boolean {
   const holder = holderOf(inspection, entry);
-  return type.name === "paragraph" || !isItem(holder) || entry.index > 0;
+  return holder !== "details" && (type.name === "paragraph" || !isItem(holder) || entry.index > 0);
 }
 
 /** Whether a block the model does not know holds lines of text that the web would give another type. */
@@ -250,7 +251,6 @@ function joinList(tr: Transaction, type: NodeType): Transaction {
  * keep the type and attributes they have.
  */
 export function clearNodes(tr: Transaction, from?: (holder: ProseMirrorNode) => boolean): Transaction {
-  const { paragraph } = schema.nodes;
   for (let before: ProseMirrorNode | undefined; before !== tr.doc && !before?.eq(tr.doc);) {
     before = tr.doc;
     const done = tr.mapping.maps.length;
@@ -260,7 +260,9 @@ export function clearNodes(tr: Transaction, from?: (holder: ProseMirrorNode) => 
       const range = tr.doc.resolve(mapping.map(pos)).blockRange(tr.doc.resolve(mapping.map(pos + node.nodeSize)));
       if (!range || (from && !from(range.parent))) return;
       const depth = liftTarget(range);
-      if (!from && node.isTextblock && !tr.doc.nodeAt(range.start)!.hasMarkup(paragraph)) tr.setNodeMarkup(range.start, paragraph);
+      // Plain text, but for the title of a toggle: nothing else can stand there.
+      const plain = range.parent.contentMatchAt(range.startIndex).defaultType!;
+      if (!from && node.isTextblock && !tr.doc.nodeAt(range.start)!.hasMarkup(plain)) tr.setNodeMarkup(range.start, plain);
       if (depth !== null) tr.lift(range, depth);
     });
   }

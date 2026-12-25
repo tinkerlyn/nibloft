@@ -39,6 +39,12 @@ const h = (value: string, level = 2) => schema.node("heading", { level, blockId:
 const code = (value: string) => schema.node("codeBlock", { language: "ts", blockId: `id-${value}` }, text(value));
 const [doc, li, ul, bq] = [node("doc"), node("listItem"), node("bulletList"), node("blockquote")];
 const [ti, tl, ol, callout] = [node("taskItem", { checked: true }), node("taskList"), node("orderedList", { start: 3 }), node("callout", { emoji: "🌧️" })];
+/** A toggle with every attribute it can have. */
+const tg = (title: string, ...held: PMNode[]) =>
+  schema.node("details", { level: 2, color: "green", blockId: `id-toggle-${title}` }, [
+    schema.node("detailsSummary", { blockId: `id-title-${title}` }, text(title)),
+    schema.node("detailsContent", null, held),
+  ]);
 const hr = () => schema.node("horizontalRule");
 const image = () => schema.node("image", { src: "https://example.com/heron.jpg", alt: "A heron" });
 const rich = () =>
@@ -68,6 +74,14 @@ const pages: Record<string, PMNode> = {
   "callouts, with a list and a quote": doc(callout(p("a"), p("b"), ul(li(p("c")), li(p("d")))), p("between"), callout(bq(p("e"), p("f")), p("g")), p("end")),
   "a list in a quote in an item": doc(ul(li(p("a"), bq(p("b"), ul(li(p("c")), li(p("d"))))), li(p("e"))), p("end")),
   "code among lines": doc(p("one"), code("a\n\n b\n"), p("two"), code("c"), code("d"), ul(li(p("e"), code("f")), li(p("g"))), p("end")),
+  "toggles among lines": doc(p("one"), tg("title", p("a"), h("b"), code("c\nd")), p("two"), tg("next", p("e")), p("end")),
+  "toggles with lists, and in them": doc(
+    p("one"),
+    tg("title", ul(li(p("a")), li(p("b"))), tg("inner", p("c"), p("d"))),
+    ul(li(p("e"), tg("held", p("f"))), li(p("g"))),
+    bq(tg("quoted", p("h")), p("i")),
+    p("end"),
+  ),
   "dividers and images between lines": doc(p("one"), hr(), p("two"), image(), h("three"), hr(), ul(li(p("a"), hr()), li(p("b"))), p("end")),
 };
 
@@ -139,7 +153,7 @@ const intentOf = ({ name: _name, web: _web, ...format }: Command, range: ReturnT
  * they hold. An image, which the model cannot write anew, comes before any text.
  */
 function kept(base: Y.Doc, edited: Y.Doc) {
-  const names = new Set(["paragraph", "heading", "codeBlock"]);
+  const names = new Set(["paragraph", "heading", "codeBlock", "detailsSummary"]);
   const linesOf = (from: Y.Doc) => {
     const blocks = [...frag(from).createTreeWalker((type) => type instanceof Y.XmlElement && names.has(type.nodeName))] as Y.XmlElement[];
     return blocks.map((block) => `${JSON.stringify(block._item!.id)} ${JSON.stringify(normalizedWire(block))}`);
@@ -196,6 +210,7 @@ interface Counts {
   named: number;
   unjoined: number;
   textOnLists: number;
+  noList: number;
 }
 /** What differs between the model and the web after a command on a range: the page, the selection, or what was written anew. */
 function difference(base: Y.Doc, range: Range, command: Command, counts: Counts, trailingParagraph = false): string[] {
@@ -218,6 +233,18 @@ function difference(base: Y.Doc, range: Range, command: Command, counts: Counts,
         counts.named++;
         const named = blocksInOrder(model.project().blocks).find(({ ref }) => ref === result.block);
         return named?.kind === "opaque-block" ? [] : [`${label}: refused without the name of what is in the way`];
+      }
+      if (!same && result.reason === "unsupported-structure" && /List$/.test(command.format)) {
+        // No list can be made of the title of a toggle. The web still takes the lines out of what holds them, as plain text.
+        const apart = clone(base, 20);
+        const other = webPeer(apart, trailingParagraph ? trailingNodePlugins : []);
+        select(other, range);
+        commandsOf(other).clearNodes();
+        other.destroy();
+        if (compared(apart) === its) {
+          counts.noList++;
+          return [];
+        }
       }
       return same && result.reason === "unsupported-structure" ? [] : [`${label}: refused, ${JSON.stringify(result)}\n  web   ${its}`];
     }
@@ -256,9 +283,11 @@ const expected: Record<keyof typeof pages, Partial<Counts>> = {
   "callouts, with a list and a quote": { changed: 574, refused: 146, textOnLists: 50 },
   "a list in a quote in an item": { changed: 230, refused: 70, textOnLists: 30 },
   "code among lines": { changed: 572, refused: 160, textOnLists: 42 },
+  "toggles among lines": { changed: 472, refused: 292, noList: 126 },
+  "toggles with lists, and in them": { changed: 1208, refused: 898, textOnLists: 182, noList: 402 },
   "dividers and images between lines": { changed: 176, refused: 30, named: 112, textOnLists: 6 },
 };
-const none = (): Counts => ({ changed: 0, refused: 0, named: 0, unjoined: 0, textOnLists: 0 });
+const none = (): Counts => ({ changed: 0, refused: 0, named: 0, unjoined: 0, textOnLists: 0, noList: 0 });
 
 test.each(Object.entries(pages))(
   "a block type, a list, a quote, a callout or a depth over every range of a page is as the web has it: %s",
@@ -285,12 +314,13 @@ test("several-line formats over random ranges of random pages, one after another
   // Lines that are alike, so that a guess by comparing them would go wrong.
   const line = () => [() => p("abc".slice(r(3))), () => p("a"), rich, () => p("ab", { color: "red" }), () => h("a", 1 + r(3)), () => p()][r(6)]();
   const block = (depth: number): PMNode => {
-    const kind = r(depth ? 11 : 7);
+    const kind = r(depth ? 12 : 7);
     if (kind < 5) return line();
     if (kind === 5) return code("a\nb".slice(r(3)));
     if (kind === 6) return r(3) ? hr() : image();
     const inside = () => [block(depth - 1), ...some(2, () => block(depth - 1))];
     if (kind === 7) return (r(2) ? bq : callout)(...inside());
+    if (kind === 11) return tg("ab".slice(r(3)), ...inside());
     const items = [line(), ...some(2, line)].map((first) => [first.type.name === "heading" ? p("a") : first, ...some(1, () => block(depth - 1))]);
     if (kind === 8) return tl(...items.map((content) => ti(...content)));
     return (kind === 9 ? ul : ol)(...items.map((content) => li(...content)));
@@ -315,10 +345,11 @@ test("several-line formats over random ranges of random pages, one after another
     }
   }
   expect(differences.slice(0, 4)).toEqual([]);
-  const { changed, refused, named, textOnLists } = counts;
-  expect(Math.min(changed, refused, named, textOnLists)).toBeGreaterThan(total / 20);
+  const { changed, refused, named, textOnLists, noList } = counts;
+  expect(Math.min(changed, refused, named, textOnLists, noList)).toBeGreaterThan(total / 20);
 }, 600_000);
 
+const isTitle = (type: unknown) => type instanceof Y.XmlElement && type.nodeName === "detailsSummary";
 /** Where the web changes the kind of a list it writes all its lines anew, and stamps those that stay as they were as well. */
 test("the lines a format changed are marked as edited as on the web, and no others", () => {
   const user = { id: "staff", name: "Staff" };
@@ -351,6 +382,8 @@ test("the lines a format changed are marked as edited as on the web, and no othe
           vi.runOnlyPendingTimers();
           const its = lines(web);
           for (const [index, { by, line }] of done ? lines(native).entries() : []) {
+            // The title of a toggle has no place for who edited it.
+            if (by === undefined) continue;
             const changed = line !== old[index].line;
             const where = `${JSON.stringify(range)}, ${command.name}, line ${index}`;
             expect(by, where).toBe(changed ? "staff" : null);
@@ -361,6 +394,7 @@ test("the lines a format changed are marked as edited as on the web, and no othe
             }
             stamped += Number(changed);
           }
+          expect([...frag(native).createTreeWalker(isTitle)].some((title) => (title as Y.XmlElement).getAttribute("editedBy"))).toBe(false);
           compared += Number(done);
           model.destroy();
           view.destroy();

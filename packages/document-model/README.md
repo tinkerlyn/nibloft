@@ -264,6 +264,11 @@ subscriptions. The caller owns the Y.Doc.
   A toggle that lies whole in the range goes. One that an end of it lies in keeps its title and its box, emptied where
   the range covers them. The model does not know which toggles are closed: a caller that shows them closed has to
   refuse a range over text nobody sees.
+
+  `formatBlocks` never changes the type of a title. Plain text and headings change every line in the range, also those
+  in a toggle. A list, a quote or a callout takes a toggle among the lines along whole, a list in the
+  item of the line above it. A list that would need a title for an item is refused; the web makes none either, but takes
+  the lines out of what holds them.
 - `moveBlock` moves a block up or down past the one beside it, as the web's
   Mod+Shift+Arrow does. `block` can be any line: what moves is the innermost list
   item around it, with all it holds, or else the block of the page it is or is in.

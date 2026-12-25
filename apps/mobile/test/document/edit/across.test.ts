@@ -749,6 +749,14 @@ describe("block types, quotes, callouts and depth", () => {
     }
   });
 
+  test("a toggle, which is a card, refuses every type for the lines around it, by name", () => {
+    const toggle = node("details", {}, node("detailsSummary", {}, text("title")), node("detailsContent", {}, p("held")));
+    const session = open(p("one"), toggle, p("two"), p("end"));
+    const name = session.replica.blocks[1].label;
+    for (const format of ["paragraph", "heading1", "bullet", "ordered", "task", "quote", "callout"] as const)
+      refuses(session, as(format, over(session, "one", "two")), { reason: "protected", name });
+  });
+
   test("what the lines are already is no change", () => {
     const session = open(p("one"), p("two"), heading("h", 2, "three"), heading("i", 2, "four"));
     const before = canonicalState(session.doc);

@@ -229,6 +229,50 @@ describe("what lines keep", () => {
   });
 });
 
+/** What the web does with toggles in a selection, open or closed: the model does not know which are open. */
+describe("toggles among the lines", () => {
+  const toggle = (title: string, ...held: Node[]): Node => [
+    "details",
+    { level: 2 },
+    ["detailsSummary", { blockId: `id-${title}` }, title],
+    ["detailsContent", {}, ...held],
+  ];
+  const h1 = (line: string): Node => ["heading", { level: 1 }, line];
+  const nodes = [p("alpha"), toggle("title", p("held"), code("let a")), p("omega")];
+
+  it.each<[string, How, Node[]]>([
+    [
+      "a heading: every line changes, also those in a toggle; its title does not",
+      { format: "heading", level: 1 },
+      [h1("alpha"), toggle("title", h1("held"), code("let a")), h1("omega")],
+    ],
+    ["a list: a toggle stays whole, in the item of the line above it", { format: "bulletList" }, [bullets(item(...nodes.slice(0, 2)), item(p("omega")))]],
+    ["a quote: a toggle goes into it whole", { format: "blockquote" }, [quote(...nodes)]],
+    ["a callout: a toggle goes into it whole", { format: "callout" }, [["callout", { emoji: expect.any(String) }, ...nodes] as Node]],
+  ])("%s", (_, how, expected) => {
+    const { page, over, apply, history, wrote } = scene(...nodes);
+    expect(apply(over("alpha", 1, "omega", 2), how)).toMatchObject({ ok: true });
+    expect(page()).toEqual(expected);
+    expect(wrote[0]).toMatchObject({ typed: [], undone: false });
+    history.undo();
+    expect(page()).toEqual(nodes);
+  });
+
+  it("a selection in one toggle changes what it holds, and one from its title never the title", () => {
+    const { page, over, apply } = scene(toggle("title", p("one"), p("two")), p("omega"));
+    expect(apply(over("title", 1, "one", 2), { format: "heading", level: 1 })).toMatchObject({ ok: true });
+    expect(page()).toEqual([toggle("title", h1("one"), p("two")), p("omega")]);
+    expect(apply(over("title", 1, "one", 2), { format: "paragraph" })).toMatchObject({ ok: true });
+    expect(apply(over("one", 1, "two", 2), { format: "bulletList" })).toMatchObject({ ok: true });
+    const listed = [toggle("title", bullets(item(p("one")), item(p("two")))), p("omega")];
+    expect(page()).toEqual(listed);
+    // Nothing that holds lines can hold a title without its toggle.
+    for (const how of HOW.filter(({ format }) => !["paragraph", "heading", "indent", "outdent"].includes(format)))
+      expect(apply(over("title", 1, "one", 2), how), how.format).toEqual({ ok: false, reason: "unsupported-structure" });
+    expect(page()).toEqual(listed);
+  });
+});
+
 describe("refusals", () => {
   const image: Node = ["image", { src: "https://example.com/heron.jpg" }];
   const table: Node = ["table", {}, ["tableRow", {}, ["tableCell", {}, p("cell")]]];

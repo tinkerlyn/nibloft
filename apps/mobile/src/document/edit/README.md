@@ -319,7 +319,7 @@ Bold, italic, underline, strikethrough, code, colour, highlight and links go ove
 
 The Block type menu, its shortcuts, Tab and ⇧Tab apply to every line of a selection over several blocks, also to those it
 only touches with an end (`formatBlocks.ts` in the model). The page ends up as the web's own commands leave it: its
-`documentModelFormatBlocks.test.ts` compares every range of eight pages, and random ones. In short:
+`documentModelFormatBlocks.test.ts` compares every range of ten pages, and random ones. In short:
 
 - **Text and headings** change each line where it stands. The first line of a list item has to be text, so a heading
   leaves it alone, or takes the lines out of their lists if no line can change where it stands.
@@ -337,7 +337,7 @@ What to know beside that:
   outside one, a quote or a callout around items of one list alone. Code block and Divider are for one line; so is a to-do's check.
 - **Refused as `protected`, by name:** a card, or a line with something this version does not know, that the edit would
   write anew. Text and headings write nothing but the lines they change, so they pass over a card without text lines.
-  Dividers go along.
+  A toggle holds lines, so it is always in the way while it is a card. Dividers go along.
 - **Refused as `range-too-large`:** more than one update can hold, which is some 300 to 800 lines, depending on the format.
 - **Code** keeps every line it has. Text and headings leave it alone beside other lines, as on the web, and make text of it
   if only code is selected. In a quote, a callout or an item it stays code. Only code that would have to be the first line

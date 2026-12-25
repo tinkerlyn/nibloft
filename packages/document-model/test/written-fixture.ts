@@ -64,7 +64,7 @@ export function enterInCode(block: TextBlock, offset: number) {
 }
 /**
  * What else a random walk has: callouts or toggles in place of quotes, code among the lines, blocks that move past others, or
- * a type, a list, a quote, a callout or a depth for several lines at once, with code among them.
+ * a type, a list, a quote, a callout or a depth for several lines at once, with code and toggles among them.
  */
 export type Extra = "callouts" | "code" | "moves" | "toggles" | "formats";
 export const FORMATS = ["paragraph", "heading", "bulletList", "orderedList", "taskList", "blockquote", "callout", "indent", "outdent"] as const;
