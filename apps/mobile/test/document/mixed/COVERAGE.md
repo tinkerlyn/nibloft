@@ -202,6 +202,25 @@ every word is then there once, on the server and on the iPad.
 | A restore from the page's history in the browser, the iPad offline with unsent typing, or online                         | 1, 2     | `access` (2 tests)                                           |
 | The server lost text without a new generation: sent back once                                                            | 1, 2     | `faults` (3 tests, "the server lost")                        |
 
+## Names, carets and live reads
+
+`live` (7 tests), with a real browser. The iPad's side of the names is what its screens are given; `editor-screen.test.tsx` and
+`reader.test.tsx` hold how they are drawn.
+
+| What                                                                                                                                                        | Held by                                                               |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------- |
+| Each side names the other; the browser draws the iPad's caret where the person types, and it follows the iPad's typing and the browser's                    | "the browser shows the iPad's name and its caret"                     |
+| Both leave the browser when the keyboard is put away (the caret), the app goes to the background, the connection drops or the page closes, and come back    | the same                                                              |
+| Both leave the browser when the person signs out or loses access, and the iPad forgets the browser's name                                                   | "the browser drops the iPad's name and caret when …" (2)              |
+| A name that was only in the browser's presence is nowhere on the device: no table, file or write-ahead log                                                  | "the browser shows the iPad's name and its caret"                     |
+| What a browser types for a minute without a pause shows on the iPad within 7.2 seconds, the first word within half a second; at most 10 reads in any minute | "the iPad shows what a browser types for a minute"                    |
+| Both type for a minute: the same, at most 30 Document requests in any minute, sends included, and nothing lost or twice                                      | "both type for a minute"                                              |
+| A viewer's iPad shows the names and the browser's typing in the read view, and sends its name but never a caret                                             | "a viewer's iPad shows the names and the browser's typing"            |
+| A restore from the page's history in the browser, both with the page open: it shows on the iPad with the next read, and later typing there is kept          | "a history restore in the browser shows on the iPad"                  |
+
+The other scenarios run without live rooms, because many decide themselves when the iPad reads. `MIXED_LIVE=1` runs them
+with live rooms, except those that say they need the page's room closed or are about the ten-second check itself.
+
 ## Fixtures for every family
 
 - **Written on the web.** `families.web`: the browser writes the family, the iPad shows the expected lines, runs an edit

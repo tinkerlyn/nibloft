@@ -11,11 +11,20 @@ import { DOCUMENT_REQUESTS_PER_MINUTE, monotonic, SENDER_REQUESTS_PER_MINUTE, SE
  * the foreground; a snapshot difference for each page that changed. A page whose own send the server acknowledged
  * since its last pull skips the probe and fetches its snapshot directly: its sequence moved, and the update route's
  * reply carries a revision but no sequence, while the contract advances the saved sequence only after a snapshot.
- * There are no live reads yet.
+ * A page's live room (`document/live`) says when someone else changes the page: `ask` then fetches its snapshot soon
+ * instead of at the next probe. The room itself brings no text.
  */
 
 /** An open page is probed this often. */
 export const PROBE_INTERVAL = 10_000;
+/**
+ * Of the pages a live room asks to read, one is read this often, however much is typed there: nine in a minute, of the
+ * session's ten requests (`SESSION_REQUESTS_PER_MINUTE`). The tenth is for the probe a page opened meanwhile makes;
+ * without it that probe would make a live read wait for up to 5 seconds more.
+ */
+export const LIVE_READ_INTERVAL = 6_700;
+/** The first read after a quiet time waits this long, for the changes that come with it. */
+export const LIVE_READ_DELAY = 250;
 /** The changes route compares up to 64 pages per request. */
 export const PROBE_PAGES = 64;
 /** The session's share of the 30 requests a minute: what the sender leaves it. */
@@ -96,6 +105,11 @@ export class SessionRequests {
     return Math.max(own, this.account.next());
   }
 
+  /** Counts a request the download queue makes for a live room in the session's share; it records it for the account. */
+  count() {
+    this.made.push(this.clock());
+  }
+
   /**
    * The hook a request runs before it leaves: `check` first (is the request still wanted), then the budget, which
    * records the request as it leaves. Retries inside the connection layer run it again and are recorded too.
@@ -120,13 +134,16 @@ export type PolledPage = {
   readonly pageId: string;
   /** The restore generation and the sequence to probe with, or undefined while the page must not be probed. */
   position(): { generation: string; sequence: string; epoch?: number } | undefined;
-  /** The server's sequence moved. Resolves once the page fetched and stored what changed, or gave up. */
+  /** The server's sequence moved, or a live room says that the text did. Resolves once the page fetched and stored what changed, or gave up. */
   changed(sequence: string): Promise<void>;
   /** The page knows its sequence moved (its own send was acknowledged): it fetches its snapshot without a probe. */
   pending?(): boolean;
   /** The server no longer lets this account read the page in this generation. */
   unavailable(): void | Promise<void>;
 };
+
+/** A page that a live room asks to read: an open page, or one in the read view. */
+export type AskedPage = Pick<PolledPage, "pageId" | "changed"> & Partial<Pick<PolledPage, "position">>;
 
 export type PollerOptions = {
   wire: RemoteWire;
@@ -155,6 +172,12 @@ export class DocumentPoller {
   /** `Retry-After` of the last 429. */
   private waitUntil = 0;
   private destroyed = false;
+  /** Pages a live room asked to read, the longest waiting first, and whether each still lacks what it was asked for. */
+  private asked = new Map<AskedPage, (() => boolean) | undefined>();
+  private askedAt = 0;
+  private lastAsked = -Infinity;
+  /** When each open page was read because its room asked: such a page is not probed as well. */
+  private readLive = new WeakMap<AskedPage, number>();
 
   constructor(private options: PollerOptions) {}
 
@@ -173,13 +196,32 @@ export class DocumentPoller {
 
   remove(page: PolledPage) {
     this.pages.delete(page);
-    if (!this.pages.size) this.disarm();
+    this.forget(page);
+  }
+
+  /**
+   * Reads a page soon, as its live room says that someone changed it: without a probe, as the snapshot route has text the
+   * server has not saved yet, for which the page's sequence does not move. `lacks`: whether the page lacks the change; it
+   * is not asked while a read waits already, which will bring it.
+   */
+  ask(page: AskedPage, lacks?: () => boolean) {
+    if (this.destroyed || this.asked.has(page) || (lacks && !lacks())) return;
+    if (!this.asked.size) this.askedAt = this.now();
+    this.asked.set(page, lacks);
+    if (!this.running) this.arm();
+  }
+
+  /** The page closed: what its room asked for is not read. */
+  forget(page: AskedPage) {
+    this.asked.delete(page);
+    if (!this.pages.size && !this.asked.size) this.disarm();
   }
 
   /** Probes at once: a page opened, the connection returned or the app returned to the foreground. */
   wake() {
     if (this.destroyed) return;
     this.due = 0;
+    this.readLive = new WeakMap();
     if (this.running) this.again = true;
     else this.arm();
   }
@@ -210,6 +252,7 @@ export class DocumentPoller {
   destroy() {
     this.destroyed = true;
     this.pages.clear();
+    this.asked.clear();
     this.disarm();
   }
 
@@ -219,14 +262,14 @@ export class DocumentPoller {
   }
 
   private arm() {
-    if (this.destroyed || this.running || !this.pages.size) return;
-    const at = Math.max(this.due, this.waitUntil);
-    if (this.timer && this.timer.at <= at) return;
+    if (this.destroyed || this.running) return;
+    const at = Math.max(Math.min(this.pages.size ? this.due : Infinity, this.askDue()), this.waitUntil);
+    if (at === Infinity || (this.timer && this.timer.at <= at)) return;
     this.disarm();
     const handle = this.timers.setTimeout(
       () => {
         this.timer = undefined;
-        this.running = this.probe()
+        this.running = this.run()
           .catch(() => undefined)
           .finally(() => {
             this.running = undefined;
@@ -242,6 +285,33 @@ export class DocumentPoller {
     this.timer = { handle, at };
   }
 
+  private askDue() {
+    return this.asked.size ? Math.max(this.askedAt + LIVE_READ_DELAY, this.lastAsked + LIVE_READ_INTERVAL) : Infinity;
+  }
+
+  private async run() {
+    if (this.askDue() <= this.now()) await this.readAsked();
+    if (this.pages.size && this.due <= this.now()) await this.probe();
+  }
+
+  /** Reads the page that waited longest. The others, and changes that come from now on, wait for their turn. */
+  private async readAsked() {
+    this.lastAsked = this.now();
+    // Pages keep their place while the app is not active: it reads them when it is again.
+    if (!this.options.active()) return;
+    const [[page, lacks]] = this.asked as unknown as [[AskedPage, (() => boolean) | undefined]];
+    this.asked.delete(page);
+    if (page.position && !page.position()) return;
+    await page.changed("").catch(() => undefined);
+    // After a read that failed, the page is probed as if it had not been asked for.
+    if (!lacks?.()) this.readLive.set(page, this.now());
+  }
+
+  /** The page needs no probe: a read that its room asked for waits, or is not older than a probe would be. */
+  private followed(page: PolledPage) {
+    return this.asked.has(page) || this.now() - (this.readLive.get(page) ?? -Infinity) < PROBE_INTERVAL;
+  }
+
   private async probe() {
     const started = this.now();
     this.due = started + PROBE_INTERVAL;
@@ -250,7 +320,7 @@ export class DocumentPoller {
     const direct: { page: PolledPage; sequence: string }[] = [];
     for (const page of this.pages) {
       const position = page.position();
-      if (!position) continue;
+      if (!position || this.followed(page)) continue;
       if (page.pending?.()) {
         direct.push({ page, sequence: position.sequence });
         continue;

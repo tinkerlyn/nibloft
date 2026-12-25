@@ -137,6 +137,7 @@ async function prepareFixture() {
       if (!path.endsWith("/sessions/current")) return offline();
       return { status: 200, notModified: false, data: { session: { id: sessionId }, user: { id: identity.userId } } as T };
     },
+    openSocket: offline,
     readAssetChunk: offline,
     sendUploadChunk: offline,
     postFilePage: offline,

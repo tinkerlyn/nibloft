@@ -118,6 +118,7 @@ vi.mock("../../../src/document/read/usePageImages", () => {
   return { usePageImages: () => images, useCardPreviews: () => undefined };
 });
 vi.mock("../../../src/document/edit/EditablePage", () => ({ EditablePage: () => null }));
+vi.mock("../../../src/sync/native", () => ({ openDocumentEditing: vi.fn() }));
 vi.mock("../../../src/document/LocalDocument", () => ({ LocalDocument: ({ children }: { children: ReactNode }) => children }));
 
 const { createRoot } = createRequire(new URL("../../../../web/package.json", import.meta.url))("react-dom/client") as {

@@ -420,7 +420,8 @@ it.fails(
  */
 async function lostThenSignedInAgain() {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  // Without live rooms (MIXED_LIVE): the server can only lose text of a page whose room is closed, and the iPad's would keep it open.
+  const ipad = await w.device(undefined, { live: false });
   const pageId = await w.page([paragraph("Loss start")], ipad);
   let pane = ipad.open(pageId);
   await ipad.settle();
@@ -502,7 +503,8 @@ it("after signing in again with the editor closed, sends the text the server los
 // No bytes are accepted twice, and the text shows once.
 it("after the server lost text the iPad then typed into, sends the lost text once, not again under a second ID", async () => {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  // Without live rooms (MIXED_LIVE): the server can only lose text of a page whose room is closed, and the iPad's would keep it open.
+  const ipad = await w.device(undefined, { live: false });
   const pageId = await w.page([paragraph("Loss start")], ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();

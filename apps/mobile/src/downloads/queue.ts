@@ -274,6 +274,8 @@ export class DownloadQueue {
   private lastProgress = -Infinity;
   private statusListeners = new Set<() => void>();
   private documentAccessVersions = new Map<string, number>();
+  /** How often a page's body was fetched again under the version it had (`readAgain`): its name alone does not tell them apart. */
+  private readonly fetchedAgain = new Map<string, number>();
   /**
    * Pages last read with their unsent rows, or without them while the catalog awaits a grant check. A reader reads the
    * first again as a check begins, and the second as a catalog is written.
@@ -924,6 +926,11 @@ export class DownloadQueue {
       let accepted: string[] = [];
       const consume = () => {
         for (const key of accepted) this.consumed += this.held.get(key)?.delta ?? 0;
+        for (const { key, job, body } of batch) {
+          const { id } = job.page;
+          if (body && accepted.includes(key) && data.stored.get(id)?.version === body.version)
+            this.fetchedAgain.set(id, (this.fetchedAgain.get(id) ?? 0) + 1);
+        }
       };
       let rest: readonly MetadataWrite[] = batch;
       while (rest.length) {
@@ -1924,6 +1931,23 @@ export class DownloadQueue {
     }, true);
   };
 
+  /**
+   * Fetches the body of a Document in the read view again, as the page's live room says that its text changed. It is
+   * asked for whatever its version: the server's reply has text it has not saved yet, for which the version does not
+   * move. A page an editing session holds is the session's to read.
+   */
+  readAgain = async (pageId: string) => {
+    if (this.readers.current.get(pageId) !== "auto" || this.editing.has(pageId)) return;
+    await this.mutate(function* (tx) {
+      yield* tx.run(
+        { table: "download_pages", key: pageId },
+        `UPDATE download_pages SET wanted_version = version WHERE page_id = ? AND kind = 'document'
+           AND version IS NOT NULL AND body IS NOT NULL AND wanted_version IS NULL AND reason IS NULL`,
+        [pageId],
+      );
+    });
+  };
+
   settings = async (settings: Settings) => {
     if (settings.budget !== null && (!Number.isSafeInteger(settings.budget) || settings.budget < 0)) throw new TypeError("Invalid byte budget.");
     const before = this.data?.settings;
@@ -2093,6 +2117,7 @@ export class DownloadQueue {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) return null;
     // Taken before the read: a drop while it runs keeps what it layered out of the cache.
     const shown = this.shown.reader();
+    const again = this.fetchedAgain.get(pageId);
     let accessChanged = false;
     let checked = false;
     const stop = this.replica.subscribe(({ changes }) => {
@@ -2115,7 +2140,8 @@ export class DownloadQueue {
       if (unsent && checked && !accessChanged) return this.readDocument(pageId, pluginCandidate);
       if (unsent) this.unsentRead.set(pageId, unsent);
       else if (document) this.unsentRead.delete(pageId);
-      return this.accountAllowed() && !replica.restoredFromBackup && !accessChanged && result?.deadline() ? (document ?? null) : null;
+      if (!document || !this.accountAllowed() || replica.restoredFromBackup || accessChanged || !result?.deadline()) return null;
+      return again ? { ...document, shown: `${document.shown}/${again}` } : document;
     } finally {
       stop();
     }

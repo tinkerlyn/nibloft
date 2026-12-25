@@ -12,6 +12,15 @@ export type LoadedDocument = { version: string; shown: string; blocks: readonly 
 const cache = new WeakMap<Queue, Map<string, LoadedDocument>>();
 const CACHED_PAGES = 6;
 
+/** Keeps each block that reads as before, so that a page others type on draws only what they changed. */
+function keepUnchanged(before: readonly ReadBlock[], after: readonly ReadBlock[]): readonly ReadBlock[] {
+  const known = new Map(before.map((block) => [block.key, block]));
+  return after.map((block) => {
+    const old = known.get(block.key);
+    return old && JSON.stringify(old) === JSON.stringify(block) ? old : block;
+  });
+}
+
 /**
  * The blocks of a downloaded Document, or null when this iPad has no readable copy.
  *
@@ -29,7 +38,8 @@ export async function loadDocument(queue: Queue, pageId: string, issuer?: string
   if (cached?.shown === snapshot.shown) return cached;
   const doc = readReferenceDocument(snapshot.body);
   if (!doc) return null;
-  const loaded = { version: snapshot.version, shown: snapshot.shown, blocks: readBlocks(doc, issuer) };
+  const blocks = readBlocks(doc, issuer);
+  const loaded = { version: snapshot.version, shown: snapshot.shown, blocks: cached ? keepUnchanged(cached.blocks, blocks) : blocks };
   pages.delete(key);
   if (pages.size >= CACHED_PAGES) pages.delete(pages.keys().next().value!);
   pages.set(key, loaded);

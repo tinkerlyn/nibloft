@@ -78,7 +78,8 @@ vi.mock("expo-constants", () => ({
 vi.mock("../../../modules/shell", () => ({ copyShellText: ui.copy }));
 vi.mock("../../../modules/document-input", () => ({ documentInputModule: { writeCheckResult: ui.writeCheckResult } }));
 vi.mock("../../../src/account/preferences/AccountProvider", () => ({
-  useAccountPresentation: () => ({ t: (key: string) => key, scheme: "light", locale: "en" }),
+  useAccountPresentation: () => ({ t: (key: string, values?: { name?: string }) => (values?.name ? `${key} ${values.name}` : key), scheme: "light", locale: "en" }),
+  useAccountPreferences: () => ({ profile: { profile: { descriptor: { operations: { documents: { liveRead: true, presence: true, livePath: "/collab?device=1" } } } } } }),
 }));
 vi.mock("../../../src/design/Sheet", () => ({
   Sheet: (props: { children?: ReactNode }) => {
@@ -88,6 +89,7 @@ vi.mock("../../../src/design/Sheet", () => ({
 }));
 vi.mock("../../../src/downloads/context", () => ({ useDownloadQueue: () => undefined, usePageReadiness: () => ({ status: "ready" }) }));
 vi.mock("../../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));
+vi.mock("../../../src/sync/native", () => ({ openDocumentEditing: vi.fn() }));
 vi.mock("../../../src/document/input/DocumentInput", () => ({
   DocumentInput: (props: { ref?: unknown }) => {
     useImperativeHandle(props.ref as never, () => ({ deliver: ui.deliver, show: ui.show, command: vi.fn(), checkStep: vi.fn() }));
@@ -136,7 +138,24 @@ function fakeEditing() {
   };
   const panes: { pageId: string; send: (delivery: Delivery) => void; close: ReturnType<typeof vi.fn>; receive: ReturnType<typeof vi.fn> }[] = [];
   const head = { blocked: null as string | null, blockedCatalog: null as string | null, draft: false, unsentTooLarge: false };
+  const listenersOfPeople = new Set<() => void>();
+  /** The page's live room, as `joinEditor` hands it to the screen: closed panes are counted. */
+  const room = {
+    list: [] as { clientId: number; name: string; color: string }[],
+    peers: () => room.list,
+    subscribe: (listener: () => void) => {
+      listenersOfPeople.add(listener);
+      return () => void listenersOfPeople.delete(listener);
+    },
+    select: vi.fn(),
+    close: vi.fn(),
+    set: (names: string[]) => {
+      room.list = names.map((name, clientId) => ({ clientId, name, color: "#16a34a" }));
+      for (const listener of listenersOfPeople) listener();
+    },
+  };
   const editing = {
+    joinEditor: vi.fn((_pageId: string, _pane: unknown) => room),
     /** What the session delivers to the pane as it opens (a session already open sends its snapshot at once). */
     onOpen: undefined as ((send: (delivery: Delivery) => void) => void) | undefined,
     open: vi.fn((pageId: string, send: (delivery: Delivery) => void) => {
@@ -160,7 +179,7 @@ function fakeEditing() {
     session.state = state;
     for (const listener of listeners) listener(state);
   };
-  return { editing, session, panes, head, set };
+  return { editing, session, panes, head, set, room };
 }
 
 const snapshot = (text: string, revision = 0): Snapshot => ({ revision, blocks: [{ ref: "b", kind: "paragraph", runs: [{ text }] }] }) as unknown as Snapshot;
@@ -478,6 +497,47 @@ describe("places", () => {
     expect(recorded("sheet")).toEqual([]);
     expect(fake.editing.place).toHaveBeenCalledWith("p", { block: "heading-ref" });
     expect(ui.show.mock.calls).toEqual([[["heading"]]]);
+  });
+});
+
+describe("the page's live room", () => {
+  const people = () => recorded("view").filter((node) => node.accessibilityRole === "image").map((node) => node.accessibilityLabel);
+  const rows = () => recorded("view").filter(({ style }) => (style as { justifyContent?: string } | undefined)?.justifyContent === "flex-end").map(({ style }) => style);
+
+  it("names the others above the page, by VoiceOver labels, and the rest in one badge", async () => {
+    await show();
+    expect(fake.editing.joinEditor).toHaveBeenCalledExactlyOnceWith("p", expect.objectContaining({ session: fake.session }));
+    expect(people()).toEqual([]);
+    // The row is there before anyone comes: the text does not move when somebody does.
+    const empty = rows();
+    expect(empty).toEqual([expect.objectContaining({ height: 24 })]);
+    await act(async () => fake.room.set(["Ada", "🙂 Ben"]));
+    expect(rows()).toEqual(empty);
+    expect(people()).toEqual(["editor.presence Ada", "editor.presence 🙂 Ben"]);
+    expect(texts()).toEqual(expect.arrayContaining(["A", "🙂"]));
+    await act(async () => fake.room.set("ABCDEFGHIJ".split("")));
+    expect(people()).toEqual([..."ABCDEFG".split("").map((name) => `editor.presence ${name}`), "editor.presence H, editor.presence I, editor.presence J"]);
+    expect(texts()).toContain("+3");
+    await act(async () => fake.room.set([]));
+    expect(people()).toEqual([]);
+  });
+
+  it("tells the room of each selection and whether the text has the focus, and leaves with the page", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    const point = { block: "b", offset: 2 };
+    const event = (focused?: boolean): InputEvent => ({ type: "selection", selectionIntent: { revision: 0, selection: { from: point, to: point }, focused } }) as InputEvent;
+    await act(async () => input()!.onEvent(event(true)));
+    await act(async () => input()!.onEvent(event(false)));
+    await act(async () => input()!.onEvent(event()));
+    expect(fake.room.select.mock.calls).toEqual([[{ from: point, to: point }, true], [{ from: point, to: point }, false], [{ from: point, to: point }, false]]);
+    // The session hears of it as before.
+    expect(fake.panes[0]!.receive).toHaveBeenCalledTimes(3);
+    await show("q");
+    expect(fake.room.close).toHaveBeenCalledOnce();
+    expect(fake.room.close.mock.invocationCallOrder[0]).toBeLessThan(fake.panes[0]!.close.mock.invocationCallOrder[0]!);
+    expect(fake.editing.joinEditor).toHaveBeenLastCalledWith("q", expect.anything());
   });
 });
 

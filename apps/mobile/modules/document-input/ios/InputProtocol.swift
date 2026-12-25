@@ -262,6 +262,7 @@ struct NativeBatchMember: Codable {
 struct NativeSelection: Codable {
   var revision: Int
   var selection: InputSelection
+  var focused: Bool
 }
 
 struct NativeComposition: Codable {

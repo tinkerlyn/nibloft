@@ -56,6 +56,7 @@ import {
 } from "./types";
 import { containsUrl, pinnedUrl, requestAddress } from "./urls";
 import { gateForVault, type WithLock } from "./gate";
+import type { Socket, SocketClosed, SocketTransport } from "./socket";
 import { SessionRevocations } from "./revocations";
 import type { DeadlineHeaders } from "../policy/deadline";
 
@@ -104,6 +105,17 @@ export type RequestOptions = {
   observeOfflineDeadline?: (headers: DeadlineHeaders) => void;
 };
 
+/** A socket to the account's own server. The access token goes only to `hello`, which puts it in the first frame. */
+export type SocketOptions = {
+  hello: (accessToken: string) => Promise<Uint8Array>;
+  message: (bytes: Uint8Array) => void;
+  /** The socket ended by itself, or with the account's session on this iPad (`signed_out`); not after `close`. */
+  closed: (event: SocketClosed) => void;
+  /** The token the server refused last: it is renewed first, unless it was already. */
+  rejected?: string;
+  signal?: AbortSignal;
+};
+
 type InternalRequestOptions = RequestOptions & { pushWire?: { body?: string; signature?: string } };
 
 export type RequestResult<T> = { status: 304; etag?: string; notModified: true } | { status: number; etag?: string; notModified: false; data: T | undefined };
@@ -144,6 +156,7 @@ export type ConnectionDependencies = {
   vault: CredentialVault;
   transport: WireTransport;
   assetTransport?: AssetTransport;
+  socketTransport?: SocketTransport;
   crypto: ConnectionCrypto;
   clock: () => ClockReading;
   allowLoopbackHttp?: boolean;
@@ -171,6 +184,8 @@ export class ConnectionClient {
   private readonly bearerRevisions = new Map<string, number>();
   private readonly bearerListeners = new Set<(identity: AccountIdentity) => void>();
   private readonly revisions = new Map<string, number>();
+  /** How to end each account's open sockets, with its session. */
+  private readonly sockets = new Map<string, Set<() => void>>();
   /** Ended accounts whose kept credential still has to settle whether the server deleted them. */
   private readonly unsettled = new Map<string, { failures: number; notBefore: number }>();
   private readonly settlements = new Map<string, Promise<number | undefined>>();
@@ -703,6 +718,7 @@ export class ConnectionClient {
     const revision = this.revisions.get(accountKey(account)) ?? 0;
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
+      openSocket: (path: string, options: SocketOptions) => this.openSocket(account, path, options, revision),
       postFilePage: (idempotencyKey: string, fields: Record<string, string>, file: StagedUpload, signal: AbortSignal, check?: () => void) =>
         this.request<unknown>(
           account,
@@ -1012,11 +1028,8 @@ export class ConnectionClient {
     let response: AssetResponse;
     try {
       const profile = await abortable(this.profileForRequest(identity), options.signal);
-      const expiry = this.accessExpiry.get(key);
       let refreshed = false;
-      const needsRefresh =
-        credentials.pendingRefresh ||
-        (!this.recentRotation(credentials) && expiry?.token === credentials.accessToken && expiry.elapsed <= this.deps.clock().elapsedMs);
+      const needsRefresh = this.needsRefresh(key, credentials);
       if (options.skipCredentialRefresh && (needsRefresh || this.refreshes.has(`${key}:${revision}`))) throw new ConnectionError("cancelled");
       if (needsRefresh) {
         credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
@@ -1374,6 +1387,58 @@ export class ConnectionClient {
     }
   }
 
+  /**
+   * Opens a socket on the issuer's origin, never anywhere else, for the session that `revision` pins. A new token is
+   * asked for as for a request; the server's refusals come in frames, which the caller reads.
+   */
+  private async openSocket(identity: AccountIdentity, path: string, options: SocketOptions, revision: number): Promise<Socket> {
+    const transport = this.deps.socketTransport;
+    if (!transport) throw new ConnectionError("invalid_request");
+    assertActive(options.signal);
+    const url = requestAddress(identity.issuer, path, this.allowLoopbackHttp);
+    this.assertScope(identity.issuer, url);
+    const key = accountKey(identity);
+    let credentials = await this.readActive(key, revision);
+    const profile = await abortable(this.profileForRequest(identity), options.signal);
+    if (this.needsRefresh(key, credentials) || (credentials.accessToken === options.rejected && !this.recentRotation(credentials)))
+      credentials = await abortable(this.refresh(identity, profile, credentials, revision), options.signal);
+    const hello = await options.hello(credentials.accessToken);
+    assertActive(options.signal);
+    this.assertRevision(key, revision);
+    this.assertUsable(profile);
+    const open = this.sockets.get(key) ?? new Set();
+    this.sockets.set(key, open);
+    const socket = transport(url.href.replace(/^http/, "ws"), {
+      open: () => socket.send(hello),
+      message: options.message,
+      closed: (event) => {
+        open.delete(end);
+        options.closed(event);
+      },
+    });
+    const end = () => {
+      open.delete(end);
+      socket.close();
+      options.closed({ code: 0, reason: "signed_out" });
+    };
+    open.add(end);
+    return {
+      send: socket.send,
+      close: () => {
+        open.delete(end);
+        socket.close();
+      },
+    };
+  }
+
+  private needsRefresh(key: string, credentials: Credentials) {
+    const expiry = this.accessExpiry.get(key);
+    return (
+      !!credentials.pendingRefresh ||
+      (!this.recentRotation(credentials) && expiry?.token === credentials.accessToken && expiry.elapsed <= this.deps.clock().elapsedMs)
+    );
+  }
+
   private recentRotation(credentials: Credentials) {
     return credentials.rotatedAt !== undefined && recoveryRemaining(credentials.rotatedAt, this.deps.clock()) > recoveryWindowMs - rotationCooldown;
   }
@@ -1520,6 +1585,7 @@ export class ConnectionClient {
     this.accessExpiry.delete(key);
     this.bearerRevisions.set(key, (this.bearerRevisions.get(key) ?? 0) + 1);
     this.freshRejections.delete(key);
+    for (const end of [...(this.sockets.get(key) ?? [])]) end();
   }
 
   private revisionIs(key: string, revision: number) {

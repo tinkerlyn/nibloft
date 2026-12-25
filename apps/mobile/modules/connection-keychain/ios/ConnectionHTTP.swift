@@ -26,7 +26,11 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
   private let queue = DispatchQueue(label: "dev.nibloft.connection.http")
   private var transfers: [Int: Transfer] = [:]
   private var tasks: [String: URLSessionDataTask] = [:]
-  private lazy var session: URLSession = {
+  private lazy var session = Self.session(delegate: self, queue: queue)
+
+  /// The session of every connection to a server, sockets included (`ConnectionSocket`): no cookies, stored credentials
+  /// or cache. Its delegate follows no redirect, and answers challenges with `answer(to:)`.
+  static func session(delegate: URLSessionDelegate, queue: DispatchQueue) -> URLSession {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.httpCookieStorage = nil
     configuration.httpShouldSetCookies = false
@@ -37,8 +41,13 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     let delegateQueue = OperationQueue()
     delegateQueue.maxConcurrentOperationCount = 1
     delegateQueue.underlyingQueue = queue
-    return URLSession(configuration: configuration, delegate: self, delegateQueue: delegateQueue)
-  }()
+    return URLSession(configuration: configuration, delegate: delegate, delegateQueue: delegateQueue)
+  }
+
+  /// The system checks the server's certificate; no other credential is ever given.
+  static func answer(to challenge: URLAuthenticationChallenge) -> URLSession.AuthChallengeDisposition {
+    challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust ? .performDefaultHandling : .cancelAuthenticationChallenge
+  }
 
   func start(id: String, request: URLRequest, limit: Int, responseBody: ResponseBody = .text,
              upload: URL? = nil, progress: (@Sendable (Int) -> Void)? = nil, complete: @escaping @Sendable ([String: Any]) -> Void) {
@@ -166,13 +175,11 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     didReceive challenge: URLAuthenticationChallenge,
     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
-    let isTLS = challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust
-    completionHandler(isTLS ? .performDefaultHandling : .cancelAuthenticationChallenge, nil)
+    completionHandler(Self.answer(to: challenge), nil)
   }
 
   static func request(_ address: String, method: String, headers: [String: String], body: String?, timeoutMs: Double) -> URLRequest? {
-    guard let url = URL(string: address), let host = url.host, !host.isEmpty,
-      url.user == nil, url.password == nil, url.fragment == nil, allowsScheme(url, host: host) else { return nil }
+    guard let url = url(address) else { return nil }
     var request = URLRequest(url: url, timeoutInterval: timeoutMs / 1000)
     request.httpMethod = method
     request.httpShouldHandleCookies = false
@@ -210,10 +217,17 @@ final class ConnectionHTTP: NSObject, URLSessionDataDelegate, @unchecked Sendabl
     return (body, "multipart/form-data; boundary=\(boundary)")
   }
 
-  private static func allowsScheme(_ url: URL, host: String) -> Bool {
-    if url.scheme == "https" { return true }
+  /// An address with TLS, and no credentials or fragment. `plain` is allowed in Debug builds alone, on this device.
+  static func url(_ address: String, secure: String = "https", plain: String = "http") -> URL? {
+    guard let url = URL(string: address), let host = url.host, !host.isEmpty,
+      url.user == nil, url.password == nil, url.fragment == nil,
+      url.scheme == secure || allowsPlain(url, scheme: plain, host: host) else { return nil }
+    return url
+  }
+
+  private static func allowsPlain(_ url: URL, scheme: String, host: String) -> Bool {
 #if DEBUG
-    return url.scheme == "http" && (host == "localhost" || host == "::1" || host == "[::1]" || (host.hasPrefix("127.") && IPv4Address(host) != nil))
+    return url.scheme == scheme && (host == "localhost" || host == "::1" || host == "[::1]" || (host.hasPrefix("127.") && IPv4Address(host) != nil))
 #else
     return false
 #endif

@@ -31,6 +31,18 @@ export const connectionKeychain = requireNativeModule<{
     timeoutMs: number,
     maxResponseBytes?: number,
   ): Promise<Response | Failure>;
+  /** Opens a WebSocket under the rules of `request`. False: the address is not allowed. */
+  openSocket(id: string, url: string): boolean;
+  sendSocket(id: string, base64: string): void;
+  /** Ends the socket with a close frame; no event follows. */
+  closeSocket(id: string): void;
+  addListener(event: "socketOpened", listener: (event: { id: string }) => void): { remove(): void };
+  addListener(event: "socketMessage", listener: (event: { id: string; base64: string }) => void): { remove(): void };
+  /** `code` 0 without a close frame: `error` is the failure then. */
+  addListener(
+    event: "socketClosed",
+    listener: (event: { id: string; code: number; reason: string; error?: NativeFailure | null }) => void,
+  ): { remove(): void };
   requestCardImage(
     id: string,
     url: string,

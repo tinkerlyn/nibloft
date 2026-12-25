@@ -6,7 +6,9 @@ import { decodeCatalog } from "./catalog";
 import { ConnectionClient } from "./client";
 import type { Credentials, CredentialVault, OwedRevocation } from "./credentials";
 import { ConnectionError } from "./errors";
+import { base64ToBytes } from "../reuse/surface";
 import { assertActive, defaultTimeoutMs, type WireRequest, type WireResponse, type WireTransport } from "./http";
+import type { SocketEvents, SocketTransport } from "./socket";
 import { accountKey, type AccountIdentity } from "./types";
 import { externalCardImage } from "./urls";
 
@@ -163,6 +165,43 @@ const assetTransport: AssetTransport = async (request) => {
     : { ...response, asset: { base64, contentType: response.headers["content-type"] ?? "", contentRange: response.headers["content-range"] } };
 };
 
+const openSockets = new Map<string, SocketEvents>();
+let watchingSockets = false;
+
+function watchSockets() {
+  if (watchingSockets) return;
+  watchingSockets = true;
+  connectionKeychain.addListener("socketOpened", ({ id }) => openSockets.get(id)?.open());
+  connectionKeychain.addListener("socketMessage", ({ id, base64 }) => {
+    const bytes = base64ToBytes(base64);
+    if (bytes) openSockets.get(id)?.message(bytes);
+  });
+  connectionKeychain.addListener("socketClosed", ({ id, code, reason, error }) => {
+    const events = openSockets.get(id);
+    openSockets.delete(id);
+    events?.closed({ code, reason, error: error ?? undefined });
+  });
+}
+
+export const nativeSocketTransport: SocketTransport = (url, events) => {
+  watchSockets();
+  const id = String(++requestId);
+  openSockets.set(id, events);
+  if (!connectionKeychain.openSocket(id, url)) {
+    openSockets.delete(id);
+    throw new ConnectionError("invalid_url");
+  }
+  return {
+    // The server takes no frame over 4.5 KiB from a device, so the bytes fit one call's arguments.
+    send: (bytes) => {
+      if (openSockets.has(id)) connectionKeychain.sendSocket(id, btoa(String.fromCharCode(...bytes)));
+    },
+    close: () => {
+      if (openSockets.delete(id)) connectionKeychain.closeSocket(id);
+    },
+  };
+};
+
 export const nativeConnectionCrypto = {
   randomToken: () => base64url(btoa(String.fromCharCode(...getRandomValues(new Uint8Array(32))))),
   pkceChallenge: async (verifier: string) => base64url(await digestStringAsync(CryptoDigestAlgorithm.SHA256, verifier, { encoding: CryptoEncoding.BASE64 })),
@@ -182,6 +221,7 @@ export const createNativeConnection = () =>
     vault,
     transport: nativeWireTransport,
     assetTransport,
+    socketTransport: nativeSocketTransport,
     withLock: withNativeConnectionLock,
     crypto: nativeConnectionCrypto,
     clock: () => connectionKeychain.clock(),
