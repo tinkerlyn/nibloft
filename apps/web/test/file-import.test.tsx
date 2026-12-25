@@ -62,6 +62,15 @@ describe("Notebook and Whiteboard import UI", () => {
     expect(renderJob({ status: "failed", undone: true })).toContain(t("fileImport.undone"));
   });
 
+  it("says that an import that stopped halfway has to be undone before it is tried again", () => {
+    const report = { pages: 2, databases: 0, rows: 0, files: 0, links: 0, notes: {}, details: {} };
+    const failed = { status: "failed", errorCode: "storage_limit" } as const;
+    expect(renderJob({ ...failed, report })).toContain(t("fileImport.partial"));
+    expect(renderJob({ ...failed, report, undone: true })).not.toContain(t("fileImport.partial"));
+    expect(renderJob({ ...failed, report: { ...report, pages: 0 } })).not.toContain(t("fileImport.partial"));
+    expect(renderJob({ report })).not.toContain(t("fileImport.partial"));
+  });
+
   it("shows actionable failures and preserves the message from servers predating surface import", () => {
     expect(renderJob({ status: "failed", errorCode: "unsupported_surface_version" })).toContain(t("fileImport.error.surfaceVersion"));
     expect(renderJob({ status: "failed", errorCode: "unsupported_surface_layout" })).toContain(t("fileImport.error.surfaceLayout"));

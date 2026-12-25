@@ -152,6 +152,10 @@ describe("sharing policy controls", () => {
     expect(html).toContain(t("policy.guestsOff"));
     expect(html.match(/<input[^>]*type="checkbox"[^>]*>/)?.[0]).toContain("disabled");
     expect(html).not.toContain("data-invite-guest");
+    // The state of the space, not something that went wrong; and there is no link to speak of.
+    expect(html).not.toContain("text-red-600");
+    expect(html).toContain(t("plugins.disabled"));
+    expect(html).not.toContain(t("share.linkPaused").split("'")[0]);
   });
 
   it("keeps the existing link's removal and guest revocation available", () => {
@@ -159,6 +163,9 @@ describe("sharing policy controls", () => {
     expect(html.match(/<input[^>]*type="checkbox"[^>]*>/)?.[0]).toContain("checked");
     expect(html.match(/<input[^>]*type="checkbox"[^>]*>/)?.[0]).not.toContain("disabled");
     expect(html).toContain(t("share.removeAccess"));
+    // Neither "on" beside a text that says it is off, nor removed without being told what that does.
+    expect(html).toContain(t("share.paused"));
+    expect(html).toContain(t("share.linkPaused").split("'")[0]);
     expect(html).not.toContain("data-public-link-url");
     expect(html).not.toContain("data-published-views");
   });

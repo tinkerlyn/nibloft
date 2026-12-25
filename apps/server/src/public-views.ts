@@ -61,18 +61,20 @@ export type PublicLink = typeof publicLinks.$inferSelect;
 type Reach = Pick<PublicLink, "pageId" | "includeSubpages">;
 
 /**
- * Whether the owner of the page's space allows public links. The routes have asked for the link's own page; a page below
- * it can belong to another space in old data, and then that space's owner decides.
+ * Pages from `pageId` up to the link's own page (left out), or null when the link doesn't reach the page. The routes have
+ * asked whether the space of the link's own page allows public links; a page below it can belong to another space in old
+ * data, and then that space's owner decides (`allows`).
  */
-export const spaceAllows = (db: DbLike, root: { workspaceId: string }, page: { workspaceId: string }): boolean =>
-  page.workspaceId === root.workspaceId || featureAllowed(db, page.workspaceId, "publicLinks");
-
-/** Pages from `pageId` up to the link's own page (left out), or null when the link doesn't reach the page. */
-function pathBelow(db: DbLike, link: Reach, pageId: string): ChainEntry[] | null {
+function pathBelow(
+  db: DbLike,
+  link: Reach,
+  pageId: string,
+  allows = (workspaceId: string): boolean => featureAllowed(db, workspaceId, "publicLinks"),
+): ChainEntry[] | null {
   const chain = getChain(db, pageId);
   const root = chain.findIndex((c) => c.id === link.pageId);
   if (root < 0 || isTrashed(chain) || chain.some((entry) => entry.template)) return null;
-  if (!spaceAllows(db, chain[root]!, chain[0]!)) return null;
+  if (chain[0]!.workspaceId !== chain[root]!.workspaceId && !allows(chain[0]!.workspaceId)) return null;
   const below = chain.slice(0, root);
   if (link.includeSubpages) return below;
   // Without subpages: the rows of a database, and the databases embedded in a page, which are part of its content.
@@ -240,13 +242,27 @@ function publicCell(value: CellValue): CellValue {
 
 /**
  * What a link publishes, worked out as it is asked for and kept for the time of one request. `managed` is called when
- * the answer depends on synced blocks of a space whose policy speaks of public links.
+ * the answer depends on another space than that of the link's own page (synced blocks, pages below in old data) whose
+ * policy speaks of public links.
  */
 export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, managed: () => void) {
+  const settings = new Map<string, boolean | undefined>();
+  /** What the owner of a space says of public links, looked up once. */
+  const settingOf = (workspaceId: string) => {
+    if (!settings.has(workspaceId)) settings.set(workspaceId, featureSetting(db, workspaceId, "publicLinks"));
+    return settings.get(workspaceId);
+  };
+  /** Whether another space than that of the link's own page lets its pages be published. */
+  const allows = (workspaceId: string): boolean => {
+    const setting = settingOf(workspaceId);
+    if (setting) managed();
+    return setting !== false;
+  };
+
   const paths = new Map<string, ChainEntry[] | null>();
   const pathOf = (id: string) => {
     let path = paths.get(id);
-    if (path === undefined) paths.set(id, (path = pathBelow(db, link, id)));
+    if (path === undefined) paths.set(id, (path = pathBelow(db, link, id, allows)));
     return path;
   };
   /** The page is under the link's page (whether or not the rows on the way are published). */
@@ -324,7 +340,6 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
    * Neither is enough where the owner of the space the content lives in has turned public links off: it is then left out
    * like content that can't be read, with the linked views in it. Each block and each space is looked up once.
    */
-  const settings = new Map<string, boolean | undefined>();
   const verdicts = new Map<string, boolean>();
   const syncedPublished = (id: string): boolean => {
     let verdict = verdicts.get(id);
@@ -334,9 +349,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   const decideSynced = (id: string): boolean => {
     const chain = getChain(db, id);
     if (!chain.length || isTrashed(chain)) return false;
-    const { workspaceId } = chain[0]!;
-    if (!settings.has(workspaceId)) settings.set(workspaceId, featureSetting(db, workspaceId, "publicLinks"));
-    const setting = settings.get(workspaceId);
+    const setting = settingOf(chain[0]!.workspaceId);
     if (setting === false) return false;
     if (!inScope(id) && !(link.createdBy && atLeast(roleFromChain(db, link.createdBy, chain), "viewer"))) return false;
     if (setting !== undefined) managed();
@@ -486,7 +499,7 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, 
   /** Columns the database's own published views show. */
   const showsColumn = (databaseId: string, id: string) => link.wholeDatabases || ownViews(databaseId).some((v) => v.columns.has(id));
 
-  return { inScope, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
+  return { inScope, allows, contentOf: (content: ProseMirrorNode) => contentOf(content), columnsOf, showsColumn, rowCells, database };
 }
 
 /**

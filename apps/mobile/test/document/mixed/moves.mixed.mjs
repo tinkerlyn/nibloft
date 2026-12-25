@@ -119,9 +119,11 @@ it("an Enter every three seconds for two minutes, the page open: a read before e
   // The requests of each three seconds; the server counts 30 a minute per device session, the three routes together.
   const perStep = [];
   for (let step = 0; step < 40; step++) {
-    // Typing, then Enter inside it: the shorter half goes to a new paragraph, a move the browser may write into.
+    // Typing, then Enter inside what was typed six seconds before: the server has that text by now, so its shorter half
+    // goes to a new paragraph as a move the browser may write into. (Enter inside typing that is still to be sent moves
+    // nothing the browser has, and needs no read.)
     expect(applied(pane.typeEnd(step, ` k${step}z tail`))).toBe(true);
-    expect(applied(pane.splitAt(`k${step}z`))).toBe(true);
+    if (step >= 2) expect(applied(pane.splitAt(`k${step - 2}z`))).toBe(true);
     const before = w.requests.length;
     await w.advance(3_000);
     await ipad.settle();

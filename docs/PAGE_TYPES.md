@@ -331,6 +331,8 @@ work. The person who published the page does not matter. While the effective val
   make no rows public. The rest of the page stays public.
 - A database of that workspace that sits below a public page of another one is left out too: it answers `404 not_found`,
   relations to it are empty, and `link.databases` doesn't list it. Its views aren't marked as public in the app.
+- Calendar feeds, whose secret address anyone can read without signing in, leave out that workspace's rows and the names
+  of its databases and pages, also for feeds made before. The feed's settings name the databases left out.
 - Signed-in access through page permissions is unchanged. Public forms have their own switch, `publicForms`, which
   answers visitors of `/api/forms/:token` in the same way. It applies to the workspace of the form's page and to every
   workspace with a database the form writes to.
@@ -339,8 +341,9 @@ Turning links off keeps the stored link. Once the effective value is no longer `
 the same subpage setting, published views, password and expiry. Expiry keeps running in the meantime, so a link whose
 date has passed then returns `410 link_expired` until the date is extended or cleared. A link revoked with `DELETE`
 never comes back, and publishing the page again creates a new token. A page moved to another workspace follows that
-workspace's policy. While an effective value is set, `true` or `false`, public responses carry `Cache-Control: private,
-no-store`.
+workspace's policy. While an effective value is set, `true` or `false`, public responses and calendar feeds carry
+`Cache-Control: private, no-store`. That includes content of another workspace than the public page's own, whose policy
+counts too.
 
 Public readers can receive these errors:
 

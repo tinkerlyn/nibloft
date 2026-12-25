@@ -8,6 +8,9 @@ import { api } from "../src/lib/api";
 vi.mock("../src/lib/api", () => ({ api: vi.fn(), ApiError: Error }));
 vi.mock("../src/lib/branding", () => ({ useBranding: () => ({ name: "Nibloft" }) }));
 
+const policy = vi.hoisted(() => ({ limits: {} as { historyDays?: number } }));
+vi.mock("../src/lib/client-policy", () => ({ useWorkspacePolicy: () => policy }));
+
 const now = Date.UTC(2026, 9, 20, 12);
 const preview = {
   id: "batch",
@@ -21,17 +24,26 @@ const preview = {
 const onApprove = vi.fn();
 
 afterEach(() => {
+  policy.limits = {};
   vi.useRealTimers();
   setLocaleResolver(() => "en");
 });
 
 describe("history retention settings", () => {
-  it("offers an explicit first step and makes no request when settings render", () => {
-    const html = renderToStaticMarkup(
+  const render = () =>
+    renderToStaticMarkup(
       <QueryClientProvider client={new QueryClient()}>
         <HistoryRetentionSettings workspaceId="workspace-fixture" />
       </QueryClientProvider>,
     );
+
+  it("says nothing while the history of the space has no limit", () => {
+    expect(render()).toBe("");
+  });
+
+  it("offers an explicit first step and makes no request when settings render", () => {
+    policy.limits = { historyDays: 30 };
+    const html = render();
     expect(html).toContain(t("historyRetention.begin"));
     expect(html).not.toContain(t("historyRetention.apply"));
     expect(api).not.toHaveBeenCalled();

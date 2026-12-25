@@ -32,11 +32,11 @@ export class AccountSender extends DocumentSender {
   }
 
   /**
-   * After a strict refusal the open editor reads the server's state for the round (`full`). While it has no text, was
-   * found too large itself or holds a change that has no place, it asks for nothing, and the third refusal would send
-   * typing plain into a paragraph someone deleted, which loses it. So the sender asks then, as with the page closed, and
-   * the rows of a page the server does not answer whole wait. Once it does, they wait on for the editor to take the
-   * answer (its text arrives, the change gets its place) or to close, which plans the round without it.
+   * After a strict refusal the open editor reads the server's state for the round (`full`). While it has no text or
+   * was found too large itself, it asks for nothing, and the third refusal would send typing plain into a paragraph
+   * someone deleted, which loses it. So the sender asks then, as with the page closed, and the rows of a page the server
+   * does not answer whole wait. Once it does, they wait on for the editor to take the answer (its text arrives) or to
+   * close, which plans the round without it.
    */
   private asking(repair: MoveRepair): MoveRepair {
     let waits = false;

@@ -1,7 +1,8 @@
 import { expect, it } from "vitest";
 import { ConnectionError } from "../../../src/connection/errors";
+import { seesOpen } from "./expect.mjs";
 import { mixedWorld, paragraph, PROBE_INTERVAL } from "./harness.mjs";
-import { count } from "./model.mjs";
+import { accessReturns, expectLocked, expectNothingSent, expectSentOnce, unsent } from "./locked.mjs";
 import { keptAnywhere } from "./scan.mjs";
 import { applied, everyFamily, expectSame, first, lines, onIpad, onWeb, second, typedOnIpad, typedOnWeb, whole, words } from "./together.mjs";
 
@@ -120,32 +121,42 @@ const STAGES = {
     },
   },
 };
-/** Relaunches the iPad on the same files with the page open, sends what it holds and brings every side together. */
-async function relaunch(world) {
+/**
+ * Relaunches the iPad on the same files, opens the page once the launch's sync is done (or `atOnce`, before it), sends
+ * what the iPad holds and brings every side together.
+ */
+async function relaunch(world, { atOnce = false, see = seesOpen } = {}) {
   const { w, pageId, tab } = world;
   const ipad = await w.device();
+  if (!atOnce) await ipad.launched();
   const pane = ipad.open(pageId);
   await ipad.settle();
+  see(ipad.state(pageId));
   await ipad.flush();
   await w.converge(pageId, ipad, tab);
   return { ...world, ipad, pane };
 }
 
-for (const [stage, { after, die }] of Object.entries(STAGES)) {
-  it(`killed ${stage}, and relaunched after the browser typed in the same blocks: every edit once`, async () => {
-    const world = await everyFamily(keys);
-    const { w, tab } = world;
-    ipadEdits(world.pane);
-    await die(world);
-    await world.ipad.settle().catch(() => undefined);
-    expect(world.ipad.alive()).toBe(false);
-    w.network.onUpdate = undefined;
-    await browserTypes(tab);
+async function killedAt(stage, options) {
+  const { after, die } = STAGES[stage];
+  const world = await everyFamily(keys);
+  const { w, tab } = world;
+  ipadEdits(world.pane);
+  await die(world);
+  await world.ipad.settle().catch(() => undefined);
+  expect(world.ipad.alive()).toBe(false);
+  w.network.onUpdate = undefined;
+  await browserTypes(tab);
 
-    await expectSame(await relaunch(world), ended({ after }), { once });
-    expectAcceptedOnce(w);
-  });
+  await expectSame(await relaunch(world, options), ended({ after }), { once });
+  expectAcceptedOnce(w);
 }
+
+for (const stage of Object.keys(STAGES))
+  it(`killed ${stage}, and relaunched after the browser typed in the same blocks: every edit once`, () => killedAt(stage));
+
+it("killed after the answer is stored, and relaunched with the page opened before the launch's first sync: every edit once", () =>
+  killedAt("after the answer is stored", { atOnce: true }));
 
 // README, "Journal": the display does not wait for the commit, so a kill between the two loses the edit. What must hold:
 // it is lost whole, on the iPad too, and what was committed before it stays.
@@ -197,25 +208,26 @@ for (const [what, fault, after] of [
     expectAcceptedOnce(w);
   });
 
-// Three rounds of edits on each side with an hour between them, the iPad offline all along; the second round of each
-// goes into what the first one left.
-it("three hours offline with edits of every kind while the browser edits the same blocks, then the connection returns: every edit once", async () => {
+/** Three rounds of edits on each side with `wait` between them, the iPad offline all along; the second round of each goes into what the first one left. */
+async function threeRoundsOffline(wait, see = seesOpen) {
   const world = await everyFamily(keys);
   const { w, ipad, pageId, pane, tab } = world;
   const sent = w.requests.length;
   w.network.online = false;
   ipadEdits(pane);
   await browserTypes(tab);
-  await w.advance(3_600_000);
+  await w.advance(wait);
+  await ipad.settle();
+  see(ipad.state(pageId));
   for (const k of keys) applied(pane.typeAt(`alpha-${k}`, `ilater${k} `, { before: true }));
   for (const k of keys) await tab.typeAt(`after-${k}`, ` wlater${k}`);
-  await w.advance(3_600_000);
+  await w.advance(wait);
   applied(pane.splitAt("after-typpar"));
   applied(onIpad.setType(pane, "after-typpar", "bullet"));
   await onWeb.press(tab, "Enter", "wlaterchetod");
   await tab.page.keyboard.type("wlastline");
   await tab.ready();
-  await w.advance(3_600_000);
+  await w.advance(wait);
   await ipad.settle();
   expect(w.requests.slice(sent)).toEqual([]);
 
@@ -233,19 +245,21 @@ it("three hours offline with edits of every kind while the browser edits the sam
     { once: [...once, ...keys.flatMap((k) => [`ilater${k}`, `wlater${k}`]), "wlastline"] },
   );
   expectAcceptedOnce(w);
-});
+}
+
+it("nine minutes offline with edits of every kind while the browser edits the same blocks, then the connection returns: every edit once", () =>
+  threeRoundsOffline(3 * 60_000));
+it("three hours offline with edits of every kind while the browser edits the same blocks, then the connection returns: every edit once", () =>
+  threeRoundsOffline(3_600_000));
 
 /** Everything the page holds before access ends: the owner's words, the browser's typing and the iPad's sent edit. */
 const FOREIGN = ["qzxownertoken", "wbrowsertoken", "iackedtoken"];
 const OWN = ["iunsentone", "iunsenttwo"];
 /**
- * The owner removes the iPad's member while the iPad is offline with unsent edits, killed or not. The iPad cannot know:
- * it shows the page and takes edits until it is online again.
+ * The owner removes the iPad's member while the iPad is offline with unsent edits; `killed`: the iPad is killed meanwhile
+ * and relaunched offline. The iPad cannot know: it shows the page and takes edits until it is online again.
  */
-it.each([
-  ["and the iPad only then comes back online", false],
-  ["and the iPad, killed meanwhile, is relaunched offline and only then comes back online", true],
-])("access is revoked while the iPad is offline with unsent edits, %s: nothing is taken from it, and only its own typing stays", async (_, killed) => {
+async function revokedWhileOffline({ killed }, see = seesOpen) {
   const w = await mixedWorld();
   let ipad = await w.device();
   const pageId = await w.page([paragraph("Owner wrote qzxownertoken here"), paragraph("Tail line")], ipad);
@@ -273,10 +287,12 @@ it.each([
     pane = ipad.open(pageId);
     await ipad.settle();
   }
+  see(ipad.state(pageId));
   expect(pane.text().join("\n")).toContain("iunsentone");
   applied(pane.typeAt("iunsentone", " iunsenttwo"));
   await ipad.drafts.journal.settled();
   for (const [token, places] of Object.entries(await keptAnywhere(ipad, [...FOREIGN, ...OWN]))) expect(places, `${token} before`).not.toEqual([]);
+  const edits = await unsent(ipad, pageId);
 
   w.network.online = true;
   // The sender and the session ask first, as they do when the connection returns; then the catalog says why.
@@ -286,24 +302,21 @@ it.each([
   // Nothing of the iPad's was taken: the stored page and the receipts are as the revoke left them.
   expect(Buffer.from(w.contentState(pageId)).equals(stored)).toBe(true);
   expect(w.receipts()).toEqual(receipts);
-  for (const token of OWN) expect(count(w.storedText(pageId), token)).toBe(0);
-  // Nothing of the page stays on the iPad: not in a table, a file or the write-ahead log. Its own typing is recovery text.
+  // Nothing of the page stays on the iPad but its own unsent edits, locked: not in a table, a file or the write-ahead log.
   expect(ipad.state(pageId)).toEqual({ status: "ended" });
   expect(pane.text()).toEqual([]);
-  const kept = await keptAnywhere(ipad, [...FOREIGN, ...OWN]);
-  for (const token of FOREIGN) expect(kept[token], token).toEqual([]);
-  for (const token of OWN)
-    expect(
-      kept[token].filter((where) => !where.includes("sync_detached_updates") && !where.startsWith("file ")),
-      token,
-    ).toEqual([]);
-  expect(await ipad.recovered(pageId)).toBe(" iunsentone\n iunsenttwo");
+  await expectLocked(ipad, pageId, { edits, own: OWN, foreign: FOREIGN });
   // Nothing more is asked for the page, or sent.
-  const requests = w.requests.length;
-  await w.advance(PROBE_INTERVAL * 3);
-  await ipad.settle();
-  expect(w.requests.slice(requests)).toEqual([]);
-});
+  await expectNothingSent(w, ipad, pageId, OWN);
+
+  await accessReturns({ w, ipad });
+  await expectSentOnce(w, ipad, pageId, [...FOREIGN, ...OWN]);
+}
+
+it("access is revoked while the iPad is offline with unsent edits, and the iPad only then comes back online: nothing is taken from it, only its own unsent edits stay, locked, and they are sent once when access returns", () =>
+  revokedWhileOffline({ killed: false }));
+it("access is revoked while the iPad is offline with unsent edits, and the iPad, killed meanwhile, is relaunched offline and only then comes back online: nothing is taken from it, only its own unsent edits stay, locked, and they are sent once when access returns", () =>
+  revokedWhileOffline({ killed: true }));
 
 /**
  * The server goes back to a backup made before the iPad's last sent edits, as a new generation. What the iPad sent after
@@ -311,12 +324,10 @@ it.each([
  *
  * - typed in the same launch as the sent edits, it counts on them (Yjs numbers one session's edits in one row, so it has
  *   no place without them) and becomes recovery text (README, "Restore generation");
- * - typed after a relaunch, it has its place in the restored page, and is sent once.
+ * - typed after a relaunch, it has its place in the restored page, and is sent once. `relaunch` says whether the iPad has
+ *   its connection at that relaunch and loses it before the typing (`online`), or has none (`offline`).
  */
-it.each([
-  ["typed in the same launch becomes recovery text", false],
-  ["typed after a relaunch is sent once", true],
-])("the server is restored to a backup from before the iPad's sent edits: they are not sent again, and unsent typing %s", async (_, relaunched) => {
+async function restoredFromBefore({ relaunch }, see = seesOpen) {
   const w = await mixedWorld();
   let ipad = await w.device();
   const pageId = await w.page([paragraph("First line"), paragraph("Second line"), paragraph("Third line")], ipad);
@@ -331,13 +342,16 @@ it.each([
   await tab.typeAt("Third", " wafter");
   await w.converge(pageId, ipad, tab);
   const before = w.sentRows().map(({ id }) => id);
-  w.network.online = false;
-  if (relaunched) {
+  w.network.online = relaunch === "online";
+  if (relaunch) {
     ipad.kill();
     ipad = await w.device();
+    if (relaunch === "online") await ipad.launched();
     pane = ipad.open(pageId);
     await ipad.settle();
+    w.network.online = false;
   }
+  see(ipad.state(pageId));
   applied(pane.typeAt("ibefore", " iunsent"));
   await ipad.drafts.journal.settled();
   expect(pane.text()).toEqual(["First ibefore iunsent line", "Second isent", " line", "Third wafter line"]);
@@ -360,12 +374,17 @@ it.each([
   await w.converge(pageId, ipad, fresh);
   await expectSame(
     { w, ipad, pageId, pane, tab: fresh },
-    [`paragraph: First ibefore${relaunched ? " iunsent" : ""} line`, "paragraph: Second line", "paragraph: Third line"],
-    { once: ["ibefore", ...(relaunched ? ["iunsent"] : [])], recovered: relaunched ? undefined : " iunsent" },
+    [`paragraph: First ibefore${relaunch ? " iunsent" : ""} line`, "paragraph: Second line", "paragraph: Third line"],
+    { once: ["ibefore", ...(relaunch ? ["iunsent"] : [])], recovered: relaunch ? undefined : " iunsent" },
   );
   const after = w.sentRows().slice(before.length);
-  expect(after).toHaveLength(relaunched ? 1 : 0);
+  expect(after).toHaveLength(relaunch ? 1 : 0);
   for (const { id } of after) expect(before).not.toContain(id);
   expect(await fresh.wrote()).toBe(false);
   expect(other.errors).toEqual([]);
-});
+}
+
+const RESTORED = "the server is restored to a backup from before the iPad's sent edits: they are not sent again, and unsent typing";
+it(`${RESTORED} typed in the same launch becomes recovery text`, () => restoredFromBefore({}));
+it(`${RESTORED} typed after a relaunch is sent once`, () => restoredFromBefore({ relaunch: "online" }));
+it(`${RESTORED} typed after a relaunch without a connection is sent once`, () => restoredFromBefore({ relaunch: "offline" }));

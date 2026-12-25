@@ -98,8 +98,19 @@ export async function mixedWorld() {
   // --- The iPad's connection: the fixture transport, with faults -------------------------------------------------
   /** Every request the iPad made to the Document routes, with its body and outcome. */
   const requests = [];
+  /** Every launch of the iPad's app (`device`), dead ones among them. */
+  const launches = new Set();
+  let connected = true;
   const network = {
-    online: true,
+    get online() {
+      return connected;
+    },
+    /** The connection drops or returns: each launch hears of it, as `onConnectionPathChanged` tells `sync/native.ts`. */
+    set online(value) {
+      if (connected === value) return;
+      connected = value;
+      for (const launch of launches) launch.pathChanged();
+    },
     /**
      * Called with each Document update request before it leaves, and awaited. It may return "lose" (the request never
      * reaches the server and the iPad cannot tell), "drop" (the server applies it and the reply is lost) or a function
@@ -225,6 +236,13 @@ export async function mixedWorld() {
       next.run();
       await quiet();
     }
+  }
+
+  /** Moves the clocks by `ms`, and runs what a launch does when its permission to show pages runs out on the way. */
+  async function pass(ms) {
+    const expired = [...launches].map((launch) => launch.expires(ms)).filter(Boolean);
+    offset += ms;
+    for (const run of expired) await run();
   }
 
   /**
@@ -358,23 +376,67 @@ export async function mixedWorld() {
     // The account's recovery, as the slot runs it (`beginRecovery` and `updateAccount` in `sync/native.ts`), with the
     // recovery journal in memory.
     let journaled = null;
-    const recovery = new AccountRecovery(manager, replicaIdentity, {
-      load: async () => structuredClone(journaled),
-      save: async (intent) => {
-        journaled = structuredClone(intent);
+    const recovery = new AccountRecovery(
+      manager,
+      replicaIdentity,
+      {
+        load: async () => structuredClone(journaled),
+        save: async (intent) => {
+          journaled = structuredClone(intent);
+        },
+        remove: async () => {
+          journaled = null;
+        },
       },
-      remove: async () => {
-        journaled = null;
-      },
-    });
+      () => client.confirmsAccountDeletion(identity),
+      () => client.finishAccountDeletion(identity),
+    );
     const beginRecovery = async (_identity, reason) => {
       ending = true;
-      engine.freeze();
+      engine.freeze(reason === "sign_out");
       editing.destroy();
-      if (reason === "sign_out" || reason === "session_revoked") await recovery.begin(reason);
-      await recovery.begin(reason, replica);
+      try {
+        if (reason === "sign_out" || reason === "session_revoked") await recovery.begin(reason);
+        await recovery.begin(reason, replica);
+      } finally {
+        if (reason === "sign_out") engine.endPolicySession();
+      }
     };
-    client.configureAccountRecovery(beginRecovery);
+    client.configureAccountRecovery(beginRecovery, () => recovery.settledAtLockedChoice());
+
+    // The account's sync as the app runs it by itself (`startAccountSync` and `updateAccount` in `sync/native.ts`): at
+    // launch, when the connection returns, when the app comes to the foreground and when the access token was renewed,
+    // each time reading the policy again and then sending what waits. `settle` runs it. The app's pass every 30 seconds
+    // in between is `syncCatalog`, which a scenario calls where the catalog's news matter.
+    let owed = true;
+    const stopRenewals = client.subscribeBearerRenewal(() => {
+      owed = true;
+    });
+    cleanup(async () => stopRenewals(), "the iPad's watch for a new access token");
+    const syncOwed = async () => {
+      if (!owed || !online()) return;
+      owed = false;
+      const { phase } = await within(engine.sync(), "the iPad's own catalog sync");
+      if (phase === "idle" && online()) await finished(drafts.sender.flush(context), "the iPad's sender to flush after its sync");
+    };
+    /** The launch's own sync, for a scenario where the person opens a page only once it is done. */
+    const launched = () => within(engine.sync(), "the iPad's sync at launch");
+    launches.add({
+      pathChanged() {
+        if (!alive) return;
+        engine.invalidatePolicy();
+        owed = true;
+      },
+      /**
+       * The clock is about to move by `ms`: returns what the app does if its permission to show pages runs out on the way.
+       * Online, the pass every 30 seconds has renewed it before that; offline, the engine's own timer, which runs on the
+       * real clock, takes the pages away.
+       */
+      expires(ms) {
+        if (!canRead() || !(engine.policies?.nextExpiry() <= ms)) return undefined;
+        return () => within(online() ? engine.sync() : engine.checkPolicyDeadlines(), "the iPad's policy deadline");
+      },
+    });
 
     // A session's read waits while its 10 requests a minute are used up, and that minute passes on the iPad's clock,
     // which stands still while a scenario waits for the iPad. Such a wait would never end (it was the rare hang of the
@@ -411,6 +473,7 @@ export async function mixedWorld() {
     async function settle() {
       for (let round = 0; round < 3; round++) {
         await tick();
+        await syncOwed();
         await finished(poller.settled(), "the iPad's probes to settle");
         await within(queue.settled(), "the iPad's download queue to settle");
         for (const pageId of documents.keys()) await within(Promise.resolve(sessions.session(pageId)?.settled()), "the iPad's editing session to settle");
@@ -523,6 +586,7 @@ export async function mixedWorld() {
       context,
       open,
       settle,
+      launched,
       /**
        * The app moves to the background, as `startAccountSync` handles it: the editor's queued updates commit and are
        * sent while the app still runs; probes and scheduled sends stop.
@@ -532,19 +596,26 @@ export async function mixedWorld() {
         await within(drafts.background(), "the iPad's drafts to go to the background");
         await settle();
       },
-      /** The app returns to the foreground: backoffs end, the sessions probe and the sender runs at once. */
+      /**
+       * The app returns to the foreground: the policy is read again, backoffs end, the sessions probe and the sender runs
+       * at once.
+       */
       async foreground() {
         foreground = true;
+        engine.invalidatePolicy();
+        await within(engine.checkPolicyDeadlines(), "the iPad's policy deadline");
         drafts.sender.resume();
         sessions.resume();
+        owed = true;
+        await settle();
         await this.flush();
       },
       /** The account's recovery journal, as the slot keeps it. */
       recoveryIntent: () => recovery.getIntent(),
       /**
        * What the slot does next with an account whose recovery began (`updateAccount` in `sync/native.ts`): drains the
-       * engine, signs a credential out if one is left, and finishes the recovery (the replica is deleted, or scrubbed for
-       * the person's choice when it holds unsent work).
+       * engine, signs a credential out if one is left, and finishes the recovery (the replica is deleted, or scrubbed but
+       * for the unsent work it keeps, locked, when it holds any).
        */
       async finishRecovery() {
         const intent = await within(recovery.getIntent(), "the iPad's recovery journal");
@@ -559,6 +630,23 @@ export async function mixedWorld() {
           await within(recovery.finish(), "the iPad's recovery to finish");
         }
         await quiet();
+      },
+      /**
+       * After `signInAgain`: the slot asks the server and opens the account again, as `updateAccount` does. Resolves with
+       * whether it did. The editing ended with the account: the pages open again in the next launch.
+       */
+      async resumeRecovery() {
+        const resumed = await within(recovery.resumeAfterSignIn(replicaIdentity, engine), "the iPad's recovery to resume");
+        if (resumed) ending = false;
+        return resumed;
+      },
+      /**
+       * The person agrees to erase the account's locked work. The app offers that only once the server confirmed that the
+       * account was deleted: otherwise this resolves with false and changes nothing.
+       */
+      async eraseLocked() {
+        await within(client.settleAccountDeletion(identity), "the answer whether the account was deleted");
+        return (await within(recovery.reviewErase(), "the review of the erase")) && within(recovery.eraseLocked(), "the erase");
       },
       /** Whether the account's slot is ending (its recovery began). */
       ending: () => ending,
@@ -578,15 +666,19 @@ export async function mixedWorld() {
         drafts.sender.resume();
         await this.flush();
       },
-      /** The connection returns, as the app reports it: backoffs end, then the rows are sent at once. */
+      /**
+       * The connection is back, as the app reports it: backoffs end and the sessions and the sender ask at once, the
+       * catalog and the policy are read again, and then the rows are sent.
+       */
       async reconnected() {
-        sessions.resume();
         drafts.sender.resume();
+        sessions.resume();
+        await settle();
         await this.flush();
       },
       /** The next probe: the clocks move by the probe interval and the session pulls what changed. */
       async poll() {
-        offset += PROBE_INTERVAL;
+        await pass(PROBE_INTERVAL);
         await settle();
       },
       /**
@@ -594,7 +686,7 @@ export async function mixedWorld() {
        * evaluation window (two seconds per account), inside which a further poll gets the quiet reply by design.
        */
       async syncCatalog() {
-        offset += CATALOG_DIGEST_INTERVAL_MS;
+        await pass(CATALOG_DIGEST_INTERVAL_MS);
         const state = await within(engine.sync(), "the iPad's catalog sync");
         await settle();
         return state;
@@ -753,7 +845,7 @@ export async function mixedWorld() {
     },
     /** Moves the iPad's and the server's clocks, then runs the iPad's timers that came due. */
     async advance(ms) {
-      offset += ms;
+      await pass(ms);
       await tick();
     },
     /** Creates a Document page in the shared space with these blocks (ProseMirror JSON), and lists it on the iPad. */

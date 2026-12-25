@@ -3,6 +3,7 @@ import { dateTimeFormat, numberFormat, t } from "@nibloft/shared";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/ui";
 import { api, ApiError } from "../lib/api";
+import { useWorkspacePolicy } from "../lib/client-policy";
 
 type Review = { status: "unconfigured" } | { status: "configured"; historyDays: number; startedAt: number; eligibleAt: number };
 type Preview = {
@@ -35,6 +36,7 @@ function failure(error: unknown) {
   return "historyRetention.requestFailed";
 }
 
+/** For the owner of a space whose history has a limit: without one there is nothing to review. */
 export function HistoryRetentionSettings({ workspaceId }: { workspaceId: string }) {
   const path = `/workspaces/${encodeURIComponent(workspaceId)}/history-retention`;
   const queryClient = useQueryClient();
@@ -44,6 +46,7 @@ export function HistoryRetentionSettings({ workspaceId }: { workspaceId: string 
   const [error, setError] = useState<ReturnType<typeof failure> | "historyRetention.applyUnknown" | null>(null);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef<AbortController | null>(null);
+  const limited = useWorkspacePolicy(workspaceId)?.limits.historyDays !== undefined;
   useEffect(() => () => inFlight.current?.abort(), []);
 
   async function run(action: (signal: AbortSignal) => Promise<void>, applying = false) {
@@ -98,6 +101,7 @@ export function HistoryRetentionSettings({ workspaceId }: { workspaceId: string 
       }
     }, true);
 
+  if (!limited && !review && !error) return null;
   return (
     <section className="space-y-3">
       <h2 className="text-lg font-semibold">{t("historyRetention.title")}</h2>

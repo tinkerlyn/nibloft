@@ -6,7 +6,7 @@ import { canCreateInTeam } from "../team-workspaces/client";
 import { useTeamWorkspaces } from "../team-workspaces/queries";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Bot, ExternalLink, Import, SquarePen, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound, Users } from "lucide-react";
 import {
@@ -26,7 +26,7 @@ import {
 } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
-import { useAccountManagementUrl } from "../lib/client-policy";
+import { useAccountManagementUrl, useServerHasTeams } from "../lib/client-policy";
 import { uploadImage } from "../lib/image-upload";
 import { useSession } from "../lib/session";
 import { getTheme, setTheme, type ThemeChoice } from "../lib/theme";
@@ -68,6 +68,10 @@ export function AccountPage() {
   const plugins = usePlugins();
   const { discovery, scope: teamScope } = useTeamWorkspaces();
   const managedTeams = discovery.isSuccess ? (discovery.data ?? []).filter(canCreateInTeam) : [];
+  // Someone invited is in no team yet. A link to one of these sections opens it before the policy is read, or without it.
+  const hasTeams = useServerHasTeams(user?.id ?? "") || !!discovery.data?.length;
+  const { section: linked } = useParams();
+  const teamSection = (id: string) => hasTeams || linked === id;
   useAppPluginsVersion();
   // A guest has no space to import into, and no tokens nor connected apps.
   const member = user?.role !== "guest";
@@ -81,8 +85,8 @@ export function AccountPage() {
     { id: "emails", icon: Mail, label: () => t("account.emails") },
     ...(member
       ? [
-          { id: "draft-recovery", icon: ShieldCheck, label: () => t("teamDraft.title") },
-          { id: "team-invitations", icon: Mail, label: () => invitationText("title") },
+          ...(teamSection("draft-recovery") ? [{ id: "draft-recovery", icon: ShieldCheck, label: () => t("teamDraft.title") }] : []),
+          ...(teamSection("team-invitations") ? [{ id: "team-invitations", icon: Mail, label: () => invitationText("title") }] : []),
           ...(managedTeams.length ? [{ id: "team-groups", icon: Users, label: () => t("teamGroups.title") }] : []),
           { id: "capture", icon: SquarePen, label: () => t("capture.capture") },
           ...pluginSections.map(([id, section]) => ({ id: `plugin-${id}`, icon: section.icon, label: () => section.label })),

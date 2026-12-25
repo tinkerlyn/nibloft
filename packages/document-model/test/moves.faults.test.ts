@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
-import { agree, apply, blocks, field, ipad, pull, ref, replica, send } from "./moves-fixture";
+import { agree, apply, blocks, field, ipad, pull, ref, replica, send, typeAt } from "./moves-fixture";
 
 /**
  * Faults of the `MoveTracker` that are known and open, each to fix before the iPad's Document editor is switched on (the
@@ -256,5 +256,39 @@ describe("the person joins a line up again that the browser wrote anew, and the 
   test("FAULT: opened again, it shows twice", () => {
     // Wanted: ["Title", "typed AlphaBeta line", "Omega"].
     expect(opened(true)).toEqual(["Title", "typed AlphaBeta lineBeta line", "Omega"]);
+  });
+});
+
+/**
+ * The person deletes "Gone" and joins "Beta" into "Alpha", unsent. A browser joins "Beta" to "Gone", which it still shows,
+ * and "Alpha" to "Title". The second join takes the line the iPad's copy is in. No fault of the server is needed.
+ */
+describe("a browser joins a line into one the person deleted, and joins the line the iPad's copy is in", () => {
+  function joined(between: boolean) {
+    const scene = page(...["Title", "Alpha", "Gone", "Beta"].map((text) => paragraph(text)));
+    const { server, web, device } = scene;
+    deleteLine(scene, 2);
+    joinUp(scene, 2);
+    expect(blocks(device.doc)).toEqual(["Title", "AlphaBeta"]);
+    const joinInto = (line: number, offset: number, from: number, text: string) => {
+      web.transact(() => {
+        typeAt(web, line, offset, text);
+        web.getXmlFragment(field).delete(from, 1);
+      });
+      send(web, server);
+    };
+    joinInto(2, 4, 3, "Beta");
+    if (between) pull(device, server);
+    joinInto(0, 5, 1, "Alpha");
+    return finish(scene);
+  }
+
+  test("read one after the other, the line follows", () => {
+    expect(joined(true)).toEqual(["TitleAlphaBeta"]);
+  });
+
+  test("FAULT: read together, the line is lost", () => {
+    // Wanted: ["TitleAlphaBeta"].
+    expect(joined(false)).toEqual(["TitleAlpha"]);
   });
 });

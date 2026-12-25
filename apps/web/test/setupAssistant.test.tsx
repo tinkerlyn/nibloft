@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
-import { SetupAssistantPage } from "../src/pages/SetupAssistant";
+import { SetupAssistantCard, SetupAssistantPage } from "../src/pages/SetupAssistant";
 
 // The page's own language module needs a browser; the tests choose the language themselves.
 vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
@@ -61,4 +61,18 @@ it("doesn't ask for a key before the server has answered", () => {
   expect(waiting).not.toContain(tIn("en", "setupWizard.assistant.intro"));
   // The other steps don't depend on the answer.
   expect(show("mail")).toContain(tIn("en", "setupWizard.mail.intro"));
+});
+
+it("gives the notice about finishing the setup a line of its own on a phone, not a sliver beside its button", () => {
+  const client = new QueryClient();
+  client.setQueryData(["onboarding"], { setup: true });
+  const html = renderToStaticMarkup(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <SetupAssistantCard />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  expect(html).toContain("data-setup-card");
+  expect(html).toMatch(/<div class="min-w-48 flex-1[^"]*"><p class="font-semibold">/);
 });
