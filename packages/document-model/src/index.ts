@@ -129,10 +129,11 @@ function validateTransactionStart(fragment: Y.XmlFragment, transaction: Y.Transa
   switch (intent.type) {
     case "replaceText":
     case "toggleMark":
+    case "setMark":
     case "insertInline":
     case "indentCode":
     case "outdentCode":
-      target = before.entries.get(intent.range.from.block);
+      if (intent.range.from.block === intent.range.to.block) target = before.entries.get(intent.range.from.block);
       break;
     case "insertHardBreak":
     case "setBlockAttribute":

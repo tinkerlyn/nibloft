@@ -9,6 +9,7 @@ enum InputAction: Equatable {
 
   /// Undo and redo are made nowhere in particular: no change is in their way.
   var history: Bool { self == .undo || self == .redo }
+  var link: Bool { if case .link = self { return true } else { return false } }
 }
 
 struct InputRequest {
@@ -82,9 +83,28 @@ struct InputQueue {
 
   mutating func endDelivery() { shown = nil }
 
+  /// What the link prompt was opened over, moved through every change until the person answers it.
+  private var prompted: InputRequest?
+
+  mutating func beginPrompt(over selection: InputSelection) {
+    prompted = InputRequest(action: .link(nil), target: selection, generation: generation, received: 0)
+  }
+
+  mutating func endPrompt() { prompted = nil }
+
+  /// Adds the prompt's answer behind the other requests: a link for the text it was opened over, nil to remove it.
+  mutating func answerPrompt(_ href: String?, now: Double) {
+    guard var request = prompted else { return }
+    prompted = nil
+    request.action = .link(href)
+    request.received = now
+    waiting.append(request)
+  }
+
   mutating func clear() {
     // Another text altogether, and nothing says what changed.
     shown?.conflict = .others
+    prompted?.conflict = .others
     waiting.removeAll()
     pending = nil
     startAnswers()
@@ -110,6 +130,7 @@ struct InputQueue {
     }
     waiting = waiting.map(rebased)
     shown = shown.map(rebased)
+    prompted = prompted.map(rebased)
     pending = pending?.map { Member(request: rebased($0.request), sequence: $0.sequence, dependencies: $0.dependencies) }
   }
 
@@ -158,11 +179,12 @@ struct InputQueue {
     return request.conflict != nil ? conflict(request, now: now) : RefusedInput(reason: ack.reason ?? .unsupported, name: ack.name)
   }
 
-  /// The refusal of a request that something changed under. Over several blocks it is told, and holds back what follows.
+  /// The refusal of a request that something changed under. For a link it is told, as the person has just written its
+  /// address; over several blocks it is told too, and holds back what follows.
   private mutating func conflict(_ request: InputRequest, now: Double) -> RefusedInput {
-    guard request.target.acrossBlocks else { return RefusedInput(reason: .conflict) }
-    changed = (request.generation, now)
-    return RefusedInput(reason: .changed)
+    let across = request.target.acrossBlocks
+    if across { changed = (request.generation, now) }
+    return RefusedInput(reason: across || request.action.link ? .changed : .conflict)
   }
 
   /// The batch is answered: what is queued again goes first.
@@ -258,10 +280,12 @@ struct InputQueue {
     if let edit = try blockEdit(request, block: block, index: index, in: blocks) { return edit }
     if target.acrossBlocks {
       switch request.action {
-      case .backward, .forward, .text, .paste, .softBreak: break
+      case .backward, .forward, .text, .paste, .softBreak:
+        if let refusal = coordinates.refusal(across: target) { throw refusal }
+      // JavaScript knows which cards hold text to mark, and names one in the way.
+      case .mark, .link: break
       default: throw InputRefusal.unsupported
       }
-      if let refusal = coordinates.refusal(across: target) { throw refusal }
     } else if let reason = coordinates.refuses(target) { throw reason }
     if block.kind == .codeBlock, !target.acrossBlocks, let edit = codeEdit(request) { return edit }
     switch request.action {

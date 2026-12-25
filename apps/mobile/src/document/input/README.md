@@ -17,8 +17,8 @@ the display projection and never submits the contents of the text view.
 - Points use a block ref and UTF-16 offset. The newline separating two blocks
   belongs to neither, so the end of one block and the start of the next are
   distinct points. A soft break is U+2028 and an atom occupies one U+FFFC.
-  A selection can span several blocks, and so can a deletion, a replacement
-  and a paste ([below](#a-range-over-several-blocks)).
+  A selection can span several blocks, and so can a deletion, a replacement,
+  a paste, a mark and a link ([below](#a-range-over-several-blocks)).
 - Reject isolated surrogates and endpoints inside a surrogate pair. UIKit moves
   the caret by grapheme and handles text-interaction gestures. Swift uses
   composed-character ranges for backspace and forward delete. IMEs and
@@ -96,7 +96,8 @@ and the next one have unit tests that run on the Mac (`test/document/input`).
 ### A range over several blocks
 
 Backspace, a typed key, Return, a cut and a paste over a selection of several
-blocks are one `delete`, `replace` or `paste` edit with the whole range. It is
+blocks are one `delete`, `replace` or `paste` edit with the whole range, and a
+mark or a link over it is one `toggleMark` or `setLink`. It is
 always the last member of its batch. Two rules differ from an edit in one block:
 
 - **Any change by someone else to a block from the first to the last one of the
@@ -119,6 +120,11 @@ else since. A key pressed at a caret or in one block never spreads over several
 blocks because the selection changed meanwhile. Keys typed within a second after
 a `changed` refusal over the same selection are refused as well, so that the
 rest of a word does not go where its first letter was refused.
+
+The link prompt keeps its place while it is open. Its answer is for the text that
+was selected when it opened, wherever changes moved that text, and is refused as
+`changed` if someone else changed that text itself, in one block as well: the
+person cannot see the page change behind the alert.
 
 A key that UIKit hands over while Swift applies a delivery (see above) counts as
 pressed over what was selected when the delivery arrived, not over what the

@@ -82,6 +82,8 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 | The same, typing in a middle one, which goes                                           | F         | F   | F   | F   | F                  | F       | F       | F      | F     | F     | F       | –       | R "FAULT: the iPad deletes, types over or pastes over four blocks"                                                                |
 | The same from one list, quote or callout into the next; typing in a later line of that | –         | –   | –   | –   | ✗                  | B1      | B1      | ✗      | B1    | B1    | B1      | –       | R "deletes from one list, quote or callout into the next"; as a deletion alone                                                    |
 | Two and four whole lines cut, on the iPad; typing in the line below                    | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "cuts two and four whole lines"                                                                                                 |
+| A mark or a link over two and four blocks, on the iPad; typing in the first, a middle and the last one, and below | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "makes the text of two and four blocks of every family bold", "links the text …" |
+| Bold over four blocks taken off, undone and redone on the iPad; typing in the same places | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "bold over four blocks of every family is taken off, undone and redone" |
 | Undo and redo of the iPad's deletion of two and four blocks; typing in the line below  | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "undo and redo on the iPad of a deletion"                                                                                       |
 
 - A paragraph changes into heading 2, a bullet, a number and a to-do; heading 3 and each list into a paragraph; a quoted
@@ -94,7 +96,10 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 - Code, whose lines are lines of one block, has no column above. In `together.ranges` it is a family like the others,
   with the same marks. A range that starts in a line of text and ends in code, or the other way round, with a code
   block between: deleted, typed over and pasted over while the browser types in the first block and in the line below,
-  in both orders, and in the last block when its edit arrives first ("a range that starts or ends inside code"). In
+  in both orders, and in the last block when its edit arrives first ("a range that starts or ends inside code"). Bold and
+  a link over lines with code between them and at their end, and off again, while the browser types in that code: the
+  code takes no mark and stays on screen in the browser (**B**, "the iPad makes lines bold and links them, with code
+  between them"); the web's editor would delete code with a mark in it. In
   `together.code`, on the page and in a callout, a quote and a list item, in both orders: both type in the same lines,
   press Enter and Tab, delete and paste (**B**); one side leaves the code with Enter on its last empty line while the
   other types in it (**B**); the browser changes the language and the wrapping while the iPad types (**B**). A line
@@ -113,10 +118,10 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 - "One edit over blocks" is a deletion, typing over them, and a paste of one line and of three. A cut reaches the iPad's
   TypeScript as a deletion; the view puts the copy on the pasteboard first.
 - **An edit over several blocks that the iPad's view has not sent yet when the browser's edit arrives** is refused, and
-  nothing is deleted: R "a deletion over three lines waits in the iPad's view", one order, with the view's own queue
+  nothing changes: R "a deletion over three lines waits in the iPad's view" and "bold over three lines …", one order, with the view's own queue
   (Swift, on a Mac alone) between the person and the TypeScript. The rule itself is held by `test/document/input`: unit
   tests in Swift, and a random run of that queue against the controller.
-- **What the iPad cannot do at all**, so no row has it as the iPad's edit: format several blocks at once; move a block past
+- **What the iPad cannot do at all**, so no row has it as the iPad's edit: give several blocks another type or depth at once; move a block past
   another; make a nested item plain text in one step, or the first line of an item a heading; paste rich text. It refuses
   the middle ones as `unsupported` and changes nothing.
 - `online` "both clients type in the same and in neighbouring paragraphs" adds a seeded random order of typing, online.
@@ -132,6 +137,7 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 | Overlapping marks                                                                                           | Set on the iPad                                                                                                                                                                                                  | S    | `families.web` marks, `families.ipad` marks                                   |
 | Bold; a to-do checked                                                                                       | Set in the browser, in a line the iPad joins, gives another type or indents                                                                                                                                      | F    | I "the browser makes a word bold in a line the iPad joins"                    |
 | Bold, a link; a to-do checked                                                                               | Set on the iPad, in a line the browser joins, gives another type, splits or indents                                                                                                                              | F    | I "the iPad makes a word bold, links one and checks a to-do"                  |
+| Bold, a link, over four lines | Set on the iPad, while the browser gives one of the lines another type; the others keep the mark | F | R "FAULT: the iPad makes four lines bold, or links them" |
 | A link, however it is stored                                                                                | Taken off, given another address or typed in by the browser; on the iPad typing before, at both edges of, in and after it, deleting or replacing a part, Enter in it, joining the next line to it, undo and redo | B    | L "the iPad edits in and around a link", "the iPad's undo", "the iPad's redo" |
 | A link, however it is stored                                                                                | Its line made a heading or a list in the browser, typing in it on the iPad. The iPad's first: "another block type" in `together.moves`                                                                           | B1   | L "a word the iPad types in a link keeps the link"                            |
 | A link the server or an editor writes today                                                                 | Taken off or given another address on the iPad, typing in its line in the browser                                                                                                                                | B    | L "the iPad takes a link off or changes its address"                          |

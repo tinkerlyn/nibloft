@@ -209,6 +209,10 @@ export class FixtureDocument {
     const range = { from: target.from.offset, to: target.to.offset };
     if (!scalarBoundary(text, range.from) || !scalarBoundary(blockText(blocks[endBlock]), range.to)) return refused("invalid-range");
     if (endBlock !== index) {
+      if (edit.type === "toggleMark" || edit.type === "setLink") {
+        const operations = this.marked(edit, target);
+        return typeof operations === "string" ? refused(operations) : applied(this.commit(operations, target), target);
+      }
       return refused(blocks.slice(index, endBlock + 1).some((item) => isAtom(item) || item.protected?.length) ? "protected" : "unsupported");
     }
     if (range.from > range.to) return refused("invalid-range");
@@ -281,21 +285,8 @@ export class FixtureDocument {
       case "toggleMark":
       case "setLink": {
         if (range.from === range.to) return refused("unsupported");
-        let mark: Mark | undefined;
-        if (edit.type === "setLink" && edit.href != null) {
-          const href = normalizeHref(edit.href);
-          if (!href || !linkTarget(href)) return refused("invalid-text");
-          mark = { type: "link", href };
-        }
-        const selected = sliceRuns(block.runs, range.from, range.to);
-        const remove = edit.type === "toggleMark" ? selected.every((run) => run.marks?.some((item) => sameMark(item, edit.mark))) : !mark;
-        const type = edit.type === "toggleMark" ? edit.mark.type : "link";
-        const added = edit.type === "toggleMark" ? edit.mark : mark;
-        const runs = selected.map((run) => {
-          const marks = (run.marks ?? []).filter((item) => item.type !== type);
-          return { ...run, marks: remove || !added ? marks : [...marks, added] };
-        });
-        return applied(this.commit([{ type: "attributes", block: block.ref, range, runs }], target), target);
+        const operations = this.marked(edit, target);
+        return typeof operations === "string" ? refused(operations) : applied(this.commit(operations, target), target);
       }
       case "split": {
         if (block.protected?.length) return refused("protected");
@@ -415,6 +406,42 @@ export class FixtureDocument {
     const patch = this.advance({ type: "replaceBlocks", index: 0, count: this.snapshot.blocks.length, blocks: entry.blocks });
     const selection = entry.selection && entry.blocks.some((block) => block.ref === entry.selection!.from.block) ? entry.selection : undefined;
     return { sequence, status: "applied", patch, selection };
+  }
+
+  /** A mark or a link over the text of one or more blocks, off only if all of it has the mark. Dividers are passed over. */
+  private marked(edit: Extract<Edit, { type: "toggleMark" | "setLink" }>, { from, to }: Selection): Operation[] | Refusal {
+    let mark: Mark | undefined;
+    if (edit.type === "toggleMark") mark = edit.mark;
+    else if (edit.href != null) {
+      const href = normalizeHref(edit.href);
+      if (!href || !linkTarget(href)) return "invalid-text";
+      mark = { type: "link", href };
+    }
+    const { blocks } = this.snapshot;
+    const covered = blocks.slice(
+      blocks.findIndex((block) => block.ref === from.block),
+      blocks.findIndex((block) => block.ref === to.block) + 1,
+    );
+    const pieces = covered.map((block) => ({
+      block,
+      range: { from: block.ref === from.block ? from.offset : 0, to: block.ref === to.block ? to.offset : blockText(block).length },
+    }));
+    if (pieces.some(({ block, range }) => block.kind !== "divider" && touchesProtection(block, range))) return "protected";
+    const texts = pieces
+      .filter(({ block, range }) => !isAtom(block) && range.from < range.to)
+      .map((piece) => ({ ...piece, runs: sliceRuns(piece.block.runs, piece.range.from, piece.range.to) }));
+    if (!texts.length) return "unsupported";
+    const wanted = edit.type === "toggleMark" ? edit.mark : undefined;
+    const remove = wanted ? texts.every(({ runs }) => runs.every((run) => run.marks?.some((item) => sameMark(item, wanted)))) : !mark;
+    return texts.map(({ block, range, runs }) => ({
+      type: "attributes",
+      block: block.ref,
+      range,
+      runs: runs.map((run) => {
+        const others = (run.marks ?? []).filter((item) => item.type !== (wanted?.type ?? "link"));
+        return { ...run, marks: remove || !mark ? others : [...others, mark] };
+      }),
+    }));
   }
 
   private restyle(next: Block): Operation {

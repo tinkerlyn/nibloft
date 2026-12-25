@@ -173,8 +173,16 @@ subscriptions. The caller owns the Y.Doc.
   adjacent to protected text. Replacing a range in a clean block with
   atoms uses the web's inline reconciliation, so matching atoms and
   common text prefixes or suffixes can keep their original Yjs items.
-  `toggleMark` handles a nonempty range of known text across supported inline
-  atoms. The web binding persists the mark on the text runs. Other intents
+  `toggleMark` and `setMark` (`marks.ts`) handle a nonempty range of known text,
+  in one block or over several ones and the supported inline atoms between them.
+  `toggleMark` takes the mark off if all the text that can have it has it with the
+  given attributes, and else puts it on. `setMark` replaces it everywhere, or takes
+  it off, and leaves text that has it so already alone. Code blocks, dividers and
+  other blocks without text for a mark are passed over and do not count for on or off;
+  a block that holds such text and that the model cannot read refuses the edit and is
+  named. Which marks a block takes is asked of the schema (`allowsMarkType`): the web's
+  editor deletes a block with a mark in it that its type does not take, for everyone.
+  The web binding persists the mark on the text runs. Other intents
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
   item, convert a text block to a list or a list to another kind
@@ -337,7 +345,7 @@ to retained XML nodes even when some of their original characters move.
 
 | Intent and fixture | Original items deleted or recreated by the model | Web comparison |
 | --- | --- | --- |
-| `replaceText` within a run, `toggleMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. In text that repeats, `replaceText` on the web can delete other, equal characters ([below](#which-of-two-equal-characters-a-deletion-takes)). |
+| `replaceText` within a run, `toggleMark`, `setMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. In text that repeats, `replaceText` on the web can delete other, equal characters ([below](#which-of-two-equal-characters-a-deletion-takes)). |
 | `replaceText` on a range in clean prose with inline atoms | Reconciles mapped atoms and matches remaining children by content and type. For example, deleting the first of two same-name atoms can keep its XML node and rewrite its attributes. Retained text shares the common prefix and suffix chosen by the web's text diff. | Same original Yjs item deletion set and peer-edit survival in the differential fixtures. |
 | `replaceText` removing a hard break between text runs | Deletes the break and recreates the following run in the preceding run. | Same. |
 | `insertBlock` or `insertListItem` before an existing neighbor | Keeps all original items. | Same. |
@@ -765,6 +773,10 @@ Edits across blocks have their tests in `ranges*.test.ts`. The web's
 pages, each kind of block at both ends and in between, and random pages
 (`RANGE_PAGES`, 60 by default). The iPad's `ranges.undo.test.ts` undoes the largest
 deletion that is let through.
+
+Marks have theirs in `marks.test.ts`. The web's `documentModelMarks.test.ts` compares
+them with its own commands and its link dialog: every range of seven pages, random pages
+(`MARK_PAGES`, 60 by default), and what two browsers make of the same edit and typing.
 
 Inserted items have theirs in `inlines.test.ts` and, with a browser typing in the same
 line, in `inlines.moves.test.ts`. The web's `documentModelInlines.test.ts` compares

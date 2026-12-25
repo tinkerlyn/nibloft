@@ -137,10 +137,11 @@ for (name, op, expected) in own {
 check(mapSelection(from(at("b", 0), to: at("b", 5)), through: splice("b", 7, 7, "x"), before: five, next: five, mode: .edit(by: .others)) == from(at("b", 0), to: at("b", 5)),
       "a change elsewhere in one block is no conflict")
 
-/// The four edits a person makes over a selection.
+/// What a person does with a selection.
 let overSelection: [(String, InputAction, InputEdit.Kind, String?)] = [
   ("delete", .backward, .delete, nil), ("forward delete", .forward, .delete, nil), ("type over", .text("x"), .replace, "x"),
   ("paste over", .paste("one\ntwo"), .paste, "one\ntwo"), ("line break over", .softBreak, .replace, "\u{2028}"), ("Return over", .text("\n"), .paste, "\n"),
+  ("bold over", .mark(.bold), .toggleMark, nil), ("a link over", .link("https://example.com"), .setLink, nil),
 ]
 for (name, action, kind, text) in overSelection {
   var screen = InputScreen(five)
@@ -392,6 +393,55 @@ do { // What is in the way: a card, or protected text, by its name. Dividers go 
   check(screen.refusals.last == RefusedInput(reason: .protected, name: "Callout"), "a refusal keeps the name it came with")
 }
 
+do { // Cards and protected text are JavaScript's to judge for a mark: it passes over those without text to mark.
+  var screen = InputScreen([block("a", "one"), card("t", "Table"), block("b", "two")])
+  screen.select(from(at("a", 1), to: at("b", 1)))
+  screen.submit(.mark(.highlight))
+  check(screen.last?.range == from(at("a", 1), to: at("b", 1)) && screen.last?.mark == InputMark(type: .highlight, color: "yellow"), "a mark over a card is sent")
+  screen.refused(.protected, name: "Table")
+  check(screen.refusals == [RefusedInput(reason: .protected, name: "Table")], "and its refusal names the card")
+}
+
+do { // Bold, then italics before the answer: the first only changes how the text looks, so the second is still for it.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.mark(.bold))
+  screen.submit(.mark(.italic))
+  let bold = five[1...3].map { InputOperation(type: .attributes, block: $0.ref, range: InputSpan(from: 0, to: $0.length), runs: $0.runs) }
+  screen.applied(bold)
+  check(screen.sent.count == 2 && screen.last?.mark?.type == .italic && screen.last?.range == three && screen.refusals.isEmpty, "both marks are set")
+}
+
+// The link prompt: its answer is for the text it was opened over, whatever happens to the page and the selection meanwhile.
+let word = from(at("c", 0), to: at("c", 6))
+let moves = beside.map { (three, $0.0, $0.1, $0.2) } + [(word, "typing before it", splice("c", 0, 0, "new "), from(at("c", 4), to: at("c", 10)))]
+for (target, change, op, moved) in moves {
+  var screen = InputScreen(five)
+  screen.select(target)
+  screen.requests.beginPrompt(over: target)
+  screen.remote(op)
+  screen.select(InputSelection(at("c", 0)))
+  screen.answer("https://example.com")
+  check(screen.last?.type == .setLink && screen.last?.range == moved && screen.last?.href == "https://example.com", "a link after \(change)")
+  check(screen.refusals.isEmpty, "a link after \(change) is not refused")
+}
+for target in [three, word] {
+  for op in [splice("c", 3, 3, "new"), blocks(2, 1, [block("n", "new")])] {
+    var screen = InputScreen(five)
+    screen.select(target)
+    screen.requests.beginPrompt(over: target)
+    screen.remote(op)
+    screen.answer("https://example.com")
+    check(screen.sent.isEmpty && screen.refusals.map(\.reason) == [.changed], "a change in the text the prompt was opened over refuses the link, and says so")
+  }
+  var screen = InputScreen(five)
+  screen.select(target)
+  screen.requests.beginPrompt(over: target)
+  screen.requests.endPrompt()
+  screen.answer("https://example.com")
+  check(screen.sent.isEmpty && screen.refusals.isEmpty, "a cancelled prompt does nothing")
+}
+
 do { // What a copy holds: exactly what the selection covers, a line break at its edge included.
   var page = [block("a", "above"), block("b", "one"), block("c", ""), block("d", "two"), card("t", "Table"), block("x", "", .divider), block("e", "below")]
   page[0].runs.append(InputRun(text: "\u{fffc}", atom: InputAtom(kind: .known, label: "@Ada")))
@@ -415,8 +465,8 @@ do { // The line breaks inside code are real ones on the pasteboard, wherever th
   }
 }
 
-do { // Formatting over several blocks is still refused.
-  for action in [InputAction.mark(.bold), .link("https://example.com"), .blockType("heading1"), .indent, .insertBlock("divider"), .callout] {
+do { // Another block type and the like over several blocks are still refused.
+  for action in [InputAction.blockType("heading1"), .indent, .insertBlock("divider"), .callout] {
     var screen = InputScreen(five)
     screen.select(three)
     screen.submit(action)

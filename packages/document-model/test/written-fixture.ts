@@ -134,8 +134,15 @@ export function anyEdit(
       return moving({ type: "setBlockType", block: ref, blockType: r(2) ? "heading" : "paragraph" });
     case 12:
       return moving({ type: "convertToList", block: ref, listType: (["bulletList", "orderedList", "taskList"] as const)[r(3)]! });
-    case 13:
-      return moving({ type: "toggleMark", range: range(ref, at, to), mark: "bold" });
+    case 13: {
+      // Over up to three lines, by what is there already: another draw would change the walk of every seed.
+      const last = texts[texts.indexOf(block) + typed.length - 1] ?? block;
+      return moving({
+        type: "toggleMark",
+        range: { from: { block: ref, offset: at }, to: { block: last.ref, offset: last === block ? to : Math.min(last.length, to) } },
+        mark: "bold",
+      });
+    }
     case 14:
       return moving({ type: "insertBlock", blockType: r(2) ? "paragraph" : "horizontalRule" });
     case 15:
