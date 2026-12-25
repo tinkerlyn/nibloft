@@ -18,7 +18,7 @@ import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimi
 import { surfaceHead } from "../surface-store.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
 import { listProperties } from "../databases.js";
-import { publicationOf, spaceAllows, type PublicLink } from "../public-views.js";
+import { publicationOf, type PublicLink } from "../public-views.js";
 import {
   calendarDateProp,
   calendarSources,
@@ -57,7 +57,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       markManaged(req);
     }
     if (setting === false) throw publicUnavailable(req, markManaged);
-    // Synced blocks can come from a space with a policy of its own: see syncedPublished in public-views.ts.
+    // Synced blocks, and in old data pages below, can be of a space with a policy of its own: see public-views.ts.
     publications.set(
       link,
       publicationOf(db, link, publicRow, () => markManaged(req)),
@@ -375,7 +375,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const root = getPageMeta(db, link.pageId)!;
     const subpages = link.includeSubpages
       ? treePages(listDescendants(db, root.id))
-          .filter((page) => spaceAllows(db, root, page))
+          .filter((page) => page.workspaceId === root.workspaceId || publication(link).allows(page.workspaceId))
           .map(toSummary)
       : [];
     return { root: { ...toSummary(root), parentId: null, position: 0 }, pages: subpages };

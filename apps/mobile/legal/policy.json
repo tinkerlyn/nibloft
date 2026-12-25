@@ -117,8 +117,14 @@
       "reason": "The locked Metro build dependency declares MPL 2.0 and includes its licence text."
     },
     {
+      "name": "@isaacs/nonrecursive-glob-match",
+      "version": "1.1.10",
+      "licence": "BlueOak-1.0.0",
+      "reason": "The locked package declares the Blue Oak Model License and includes its licence text."
+    },
+    {
       "name": "minimatch",
-      "version": "10.2.6",
+      "version": "11.0.22",
       "licence": "BlueOak-1.0.0",
       "reason": "The locked package declares the Blue Oak Model License and includes its licence text."
     },

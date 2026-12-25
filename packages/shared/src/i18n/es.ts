@@ -647,6 +647,7 @@ export const es: Catalogue = {
   "calendarBlock.feedHelp":
     "Suscríbete a estas fechas desde el calendario de tu teléfono u ordenador (Google, Apple, Outlook, Thunderbird). Se actualiza solo, en modo de solo lectura.",
   "calendarBlock.feedLink": "Enlace iCal privado",
+  "calendarBlock.feedLeftOut": "Los enlaces públicos están desactivados en algunos espacios, así que este enlace no incluye: {names}.",
   "calendarBlock.feedPrivate": "Cualquiera con este enlace ve estas fechas: guárdalo para ti. «Nuevo enlace» desactiva el anterior.",
   "calendarBlock.hidden": { one: "{count} base de datos que no puedes ver", other: "{count} bases de datos que no puedes ver" },
   "calendarBlock.noDatabase": "Ninguna otra base de datos.",
