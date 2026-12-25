@@ -650,12 +650,14 @@ describe("text a strict round moves into the recovery text", () => {
     const replica = await setup();
     const [row] = await append(replica, entry(editor().edit("x"), "three"));
     await replica.write((tx) => moveTypedToRecovery(tx, "p", new Map(), "earlier"));
-    const stored = () => replica.read("SELECT e.typed, x.bytes FROM document_edits e JOIN sync_detached_updates x USING (page_id)");
+    const stored = () =>
+      replica.read("SELECT e.typed, u.written, x.bytes FROM document_edits e JOIN document_updates u USING (page_id, operation_id) JOIN sync_detached_updates x USING (page_id)");
     const before = await stored();
     await replica.write((tx) => holdDocumentEdits(tx, { pageId: "p" }, generation));
     await expect(replica.write((tx) => moveTypedToRecovery(tx, "p", new Map([[row!, { text: "", record: untold() }]]), "three", { personal: true }))).rejects.toMatchObject({ code: "forbidden" });
     expect(await stored()).toEqual(before);
-    expect(before).toMatchObject([{ typed: "three" }]);
+    expect(before).toMatchObject([{ typed: "three", written: expect.any(Uint8Array) }]);
+    expect(await replica.readSnapshot((tx) => readRecords(tx, "p"))).toEqual([]);
   });
 });
 

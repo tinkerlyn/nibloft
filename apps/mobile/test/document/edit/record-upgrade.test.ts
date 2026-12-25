@@ -4,6 +4,7 @@ import { recorded } from "../../../src/document/edit/record";
 import { mergeUndispatched, readPendingRows, readRecords } from "../../../src/document/edit/journal";
 import { documentRecordMigration } from "../../../src/document/edit/migration";
 import { recoveryUpdate } from "../../../src/document/edit/access";
+import { releaseDocumentEdits } from "../../../src/policy/document-access";
 import { acknowledgeDocumentUpdate, appendDocumentUpdate, type Replica } from "../../../src/storage";
 import { storageTransaction } from "../../../src/storage/transaction";
 import { replicaMigrations } from "../../../src/storage/migrations";
@@ -63,6 +64,9 @@ describe("migration 608, the records of editor rows", () => {
     const records = await d.replica.readSnapshot((tx) => readRecords(tx, unsent));
     expect(records.length).toBeGreaterThan(0);
     expect(records.every(({ record }) => record === undefined)).toBe(true);
+    // The upgrade also locks recovery text of an earlier build until access to its page is confirmed (migration 104).
+    expect(await d.recovered("gone")).toBeUndefined();
+    await d.replica.write((tx) => releaseDocumentEdits(tx, "gone"));
     expect(await d.recovered("gone")).toBe("Kept words");
     // A draft saved and sent after the upgrade writes no record either: only the editor does.
     await d.drafts.save(unsent, "Unsent line and more");
