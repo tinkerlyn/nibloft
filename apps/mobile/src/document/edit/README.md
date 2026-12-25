@@ -4480,7 +4480,7 @@ and the controller where the attempt ends. A row of several attempts joins their
 | Row | Its record |
 | --- | --- |
 | What the person did | `edit` |
-| The tracker's repair: by the session (with a read, in the read's write), by the sender's read before a send, or by the write that stores a newer body ([A body stored under unsent rows](#a-body-stored-under-unsent-rows)) | `repair`: what it copied and why it deleted |
+| The tracker's repair: by the session (with a read, in the read's write), by the sender's read before a send, or by the write that stores a newer body, under unsent rows ([A body stored under unsent rows](#a-body-stored-under-unsent-rows)) or an open page ([A body stored under an open page](#a-body-stored-under-an-open-page)) | `repair`: what it copied and why it deleted |
 | What the server lost, sent again | `server`: complete, and it says nothing of its units: the kind says that nothing in it was typed here |
 | A naming row: a strict round's, or the one for typing whose place is gone (`recoverPlaceless`) | `naming`: `gone` pairs each copy it names with the unit that copy stands for, when that is gone from the server's state. Complete when that or the recovery text is the reason for every unit it names; a paragraph or a text node is no unit, and goes with what it held |
 | A draft's row, a row of server state (set-aside rows too), a row from before migration 608 | none |
