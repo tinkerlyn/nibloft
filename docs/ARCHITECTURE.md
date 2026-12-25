@@ -59,12 +59,14 @@ cover it. Lists that would otherwise read the whole instance first narrow their 
 search: `reach` in `routes/search.ts`, the spaces they are in and the subtrees of pages shared with them, read from the
 views below), then check each page here.
 
-Three things sit beside it:
+These sit beside it:
 
 - **Public links and public forms** (`routes/public.ts`, `routes/buttons.ts`) serve people without an account, and
   only what the link names. Their password and end date are checked in `public-access.ts`, on every request: the
   password is exchanged for a cookie limited to the link's addresses and signed with the link's token and password
   hash, so a new password invalidates it.
+- **Calendar feeds** (`ical.ts`, `routes/calendar.ts`) are secret addresses, one per user and calendar block. They show
+  what that user can read, except from spaces whose owner has turned public links off (`sharing-policy.ts`).
 - **Tokens** narrow a user's rights to some spaces, read-only or not. They never widen them.
 - **Home** belongs to the account. Each member has one hidden space of kind `account`
   (`own-space.ts`), made at signup, of which they are the only member: it is never listed, shared, renamed or

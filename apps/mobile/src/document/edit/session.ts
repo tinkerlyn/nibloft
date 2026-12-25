@@ -1,7 +1,8 @@
 import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument } from "../../policy/document-access";
 import * as Y from "yjs";
 import { ConnectionError } from "../../connection/errors";
-import { readableDocument, readableRows } from "../../downloads/store";
+import type { EditingHold, FetchedBody } from "../../downloads/queue";
+import { DownloadFenced, readableDocument, readableRows } from "../../downloads/store";
 import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, type DocumentEditTracking, type MoveTracker } from "../../reuse/document";
 import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit, storageTransaction } from "../../storage/transaction";
@@ -52,7 +53,7 @@ export type SessionOptions = {
   replica: Replica;
   drafts: Pick<DocumentDrafts, "journal" | "sender" | "requests" | "watchAccess" | "retain">;
   /** The download queue's hold (`DownloadQueue.holdForEditing`). */
-  downloads: { holdForEditing(pageId: string, applies?: () => boolean): () => void };
+  downloads: { holdForEditing(pageId: string, hold?: EditingHold): () => void };
   wire: RemoteWire;
   /** The account slot's check, as given to `DocumentDrafts`: false once the slot closes. */
   available: () => boolean;
@@ -448,6 +449,8 @@ export class DocumentSession {
    * state back from another replica and lose it again. A body is kept only when the newer one lacks part of it.
    */
   private replaced: Uint8Array[] = [];
+  /** How often server state was applied to the editing document: whether some came while the sender's read was under way. */
+  private merges = 0;
   /** The acknowledged rows add to the body: the build's first pull fetches a snapshot at once to compare. */
   private verify = false;
   /** The highest sequence of an acknowledged local row seen, and the one the last completed pull started after. */
@@ -493,11 +496,12 @@ export class DocumentSession {
   private releaseRetain?: () => Promise<void>;
   private readonly releaseHold: () => void;
   /**
-   * The build has read the page and applies a newer body itself (`refreshBody`): set in the write or snapshot that reads
-   * it, cleared when the build goes. Until then a body the queue stores is stored with the rebuild (`followBody`), and
-   * the build reads it.
+   * The build has read the page: set in the write or snapshot that reads it, cleared when the build goes. Until then a
+   * body the queue stores is stored with the rebuild (`followBody`), and the build reads it.
    */
-  private applyingBodies = false;
+  private hasRead = false;
+  /** From the turn a newer body is applied to the editing document until its write is over (`storeBody`). */
+  private storing?: Promise<void>;
   private readonly stopSubscription: () => void;
   private readonly polled: PolledPage;
   private closed = false;
@@ -507,7 +511,7 @@ export class DocumentSession {
     readonly pageId: string,
   ) {
     const { replica, downloads } = registry.options;
-    this.releaseHold = downloads.holdForEditing(pageId, () => this.applyingBodies);
+    this.releaseHold = downloads.holdForEditing(pageId, { applies: () => this.appliesBodies(), store: this.storeBody });
     this.stopSubscription = replica.subscribe(({ changes }) => this.changed(changes));
     this.polled = {
       pageId,
@@ -663,7 +667,7 @@ export class DocumentSession {
     if (epoch !== this.epoch || this.closed) return;
     let found: Found;
     const reads = (found: Found) => {
-      if (epoch === this.epoch && !this.closed) this.applyingBodies = found.kind === "ready";
+      if (epoch === this.epoch && !this.closed) this.hasRead = found.kind === "ready";
     };
     try {
       // A replica restored from a backup is only read. Otherwise the head is written with the read (see `headHeld`).
@@ -691,7 +695,7 @@ export class DocumentSession {
       found = { kind: "ended" };
     }
     if (epoch !== this.epoch || this.closed) return;
-    this.applyingBodies = found.kind === "ready";
+    this.hasRead = found.kind === "ready";
     if (found.kind !== "ready") {
       this.set({ status: found.kind });
       // The sender reconciles rows of an earlier session or generation before it sends anything of the page.
@@ -757,7 +761,7 @@ export class DocumentSession {
 
   /** Closes and destroys the editing document; queued rows still commit or are refused by their own checks. */
   private teardown() {
-    this.applyingBodies = false;
+    this.hasRead = false;
     this.stopWatch?.();
     this.stopWatch = undefined;
     for (const pane of this.panes) {
@@ -847,12 +851,7 @@ export class DocumentSession {
     const epoch = this.epoch;
     if (chain.broken) return this.stop(chain, epoch);
     const pageId = this.pageId;
-    const admit: JournalAdmit = function* (tx) {
-      if (chain.broken) return false;
-      if ((yield* pageOpen(tx, pageId)) && (yield* headHeld(tx, pageId))) return true;
-      chain.broken = chain.refused = true;
-      return false;
-    };
+    const admit = this.admits(chain);
     const { journal } = this.registry.options.drafts;
     for (const { update, typed } of rows) {
       journal.queue({ pageId, session: edited.session, generation: edited.generation, update, typed, server }, admit, repair).then(
@@ -863,6 +862,17 @@ export class DocumentSession {
         },
       );
     }
+  }
+
+  /** Admits a row or a group of the chain while the page is a Document this account may read and the build's head exists. */
+  private admits(chain: { broken: boolean; refused: boolean }): JournalAdmit {
+    const pageId = this.pageId;
+    return function* (tx) {
+      if (chain.broken) return false;
+      if ((yield* pageOpen(tx, pageId)) && (yield* headHeld(tx, pageId))) return true;
+      chain.broken = chain.refused = true;
+      return false;
+    };
   }
 
   /** A row of the chain was refused or failed: rebuild, or for a failed write become read-only `failed`. */
@@ -919,7 +929,7 @@ export class DocumentSession {
         if (authority) void this.reload();
         return;
       case "open":
-        if (body) void this.refreshBody().catch(() => undefined);
+        if (body) void this.refreshBody(rows).catch(() => undefined);
         if (authority) void this.refreshAuthority().catch(() => undefined);
         if (rows) void this.readAcknowledged().catch(() => undefined);
         return;
@@ -1053,8 +1063,8 @@ export class DocumentSession {
    * Applies what a snapshot reply holds beyond the editing document with the session's remote origin (calling
    * `applied`), notes it as server state and repairs this iPad's moves against it; then stores the reply as a remote row,
    * with the head when the reply names its sequence, and the repair's rows, as one group of the journal: one write, in
-   * the order they were applied (the README, "Storing a read"). `sender`: it is the sender's read. Returns whether it
-   * was applied and stored.
+   * the order they were applied (the README, "Storing a read"). `since`: it is the sender's read, which left after that
+   * many merges. Returns whether it was applied and stored.
    */
   private async storeServerState(
     epoch: number,
@@ -1062,10 +1072,12 @@ export class DocumentSession {
     snapshot: DocumentSnapshot | RemoteSnapshot,
     whole: boolean,
     applied?: () => void,
-    sender = false,
+    since?: number,
   ) {
     const { newId } = this.registry.options;
     const built = () => !this.closed && epoch === this.epoch && sameTarget(this.edited, edited);
+    // A body on its way to the replica is server state too, which this read is compared with there (`regained`).
+    while (this.storing) await this.storing;
     const target = this.context;
     if (!built() || !target || this.holdsReads()) return false;
     // A full state is stored as what the editing document lacks of it, not whole (the delete set stays whole).
@@ -1093,6 +1105,7 @@ export class DocumentSession {
     this.reading = repair;
     try {
       if (server) this.tracker?.serverHolds(server.sv);
+      const newest = since === this.merges;
       this.apply(epoch, edited, update, head?.sequence);
       // Sent alone, a deletion that is half of a move would take the text from everyone, and an edit made while the page
       // hides that text could too. So nothing the server lost is sent, and the page takes no edits, in this same turn.
@@ -1102,8 +1115,14 @@ export class DocumentSession {
       // What the server lost becomes a local row that the sender owns from now on: it is not compared again.
       if (server && this.known) this.known = lost && !this.torn ? server : union(this.known, server);
       // A reply that shows that the server lost something says nothing of who deleted what: what a session sends back
-      // (`restoreLost`) brings this iPad's own deletions to a server that lacks the join that made them.
-      this.repairMoves(epoch, edited, sender, lost ? undefined : server);
+      // (`restoreLost`) brings this iPad's own deletions to a server that lacks the join that made them. While a move may
+      // be torn the page sends nothing back and every reply looks so, and the repair deletes no copy (`settle: false`).
+      // Not while the server's own state waits for text this page has not got either (`document_dependencies_missing`): it
+      // can hold the deletion of a move and not the insertion, and this iPad's copy of the text is then the only one that
+      // shows. Nor when the page took other server state while the read was under way: it can be the newer one, and a
+      // browser's words deleted or moved since would come back from this one.
+      const read = newest && server && Y.snapshotContainsUpdate(server, update) ? server : undefined;
+      this.repairMoves(epoch, edited, read, lost && !this.torn ? undefined : server);
     } finally {
       this.reading = undefined;
     }
@@ -1176,12 +1195,7 @@ export class DocumentSession {
       return Promise.resolve(false);
     }
     const pageId = this.pageId;
-    const admit: JournalAdmit = function* (tx) {
-      if (chain.broken) return false;
-      if ((yield* pageOpen(tx, pageId)) && (yield* headHeld(tx, pageId))) return true;
-      chain.broken = chain.refused = true;
-      return false;
-    };
+    const admit = this.admits(chain);
     let stored = false;
     const store: JournalRead = function* (tx) {
       stored = yield* current(tx, pageId, edited);
@@ -1256,21 +1270,26 @@ export class DocumentSession {
    * Repairs this iPad's moves against what the server is known to hold, in one transaction the journal records like
    * any other change (`released`): what another replica saved into a part this iPad moved is copied after the moved
    * text, own typing a browser moved away follows the browser's copy, and an own copy of text the server deleted
-   * meanwhile goes. A read-only or incomplete build repairs nothing, but for the sender's read of a page not read yet: its
-   * round plans on the repair. Without it, typing a browser moved would become recovery text and show on the page too
-   * after the page's own read, and a row with a move would leave without `strict` at the first refusal.
+   * meanwhile goes. A read-only build repairs nothing, and an incomplete one only for a read of the sender's (`read`): what
+   * leaves next is planned on the repair. Without it, typing a browser moved would become recovery text and show on the
+   * page too after the page's own read, and a row with a move would leave without `strict` at the first refusal. It repairs
+   * against that read alone: while a move may be torn, `known` holds a deletion the server lacks, and what a browser wrote
+   * into text this iPad moved would count as deleted with it, and not be copied, though the server still shows it. A page
+   * that opened incomplete has no `known` until a read finds it whole and it is built again (`waited`).
    * `moment` is the read that calls for the repair, or the newer body, when it holds all the iPad knows of the server.
    * Without it, as at a build, no own copy goes: `known` can hold deletions of this iPad's own rows that the server
    * took without the iPad hearing back.
    */
-  private repairMoves(epoch: number, edited: Target, sender = false, moment?: Y.Snapshot) {
+  private repairMoves(epoch: number, edited: Target, read?: Y.Snapshot, moment?: Y.Snapshot) {
     const { tracker, known, context } = this;
-    if (!tracker || !known || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
-    const first = sender && this.unread && !this.torn && !pending(context.doc);
     const readOnly = this.readOnlyReason();
-    if (readOnly !== null && !(first && readOnly === "incomplete")) return;
+    // `incomplete` hides that the page is view-only as well: nothing written there would leave.
+    const server = readOnly === null ? (known ?? read) : readOnly === "incomplete" && this.writable ? read : undefined;
+    if (!tracker || !server || !context || this.closed || epoch !== this.epoch || !sameTarget(this.edited, edited)) return;
     try {
-      tracker.repair(known, moment ?? null);
+      // An own copy goes only on a page that would notice the server losing the other one, and send it back
+      // (`restoreLost`): deleted here before that, the text would be gone from every device.
+      tracker.repair(server, moment ?? null, { settle: !!known && !this.torn && !pending(context.doc) });
     } catch {
       // Nothing is lost by a repair that did not run: the next read or build tries again.
     }
@@ -1283,7 +1302,9 @@ export class DocumentSession {
    * commits before the sender plans its request. Before a strict request (`strict`), only an own move of text the server
    * holds calls for the read: strict mode refuses what the other reads were for (the README, "Edits that move text").
    * After a strict refusal (`full`), the server's full state is read whatever the moves, and returned once stored and
-   * applied to the editing document; when it is not, nothing is returned, and the sender's round writes nothing.
+   * applied to the editing document; when it is not, nothing is returned, and the sender's round writes nothing. While a
+   * newer body waits (`behind`), the read is made whatever the page holds, and typing whose place it finds gone becomes
+   * recovery text.
    */
   private moveRepair: MoveRepair = async (_pageId, read, options = {}) => {
     await this.loading?.catch(() => undefined);
@@ -1291,24 +1312,35 @@ export class DocumentSession {
     const epoch = this.epoch;
     // After a failed write of a read's group the page reads again, whatever this build knows of its moves.
     const again = !!options.full || this.unstored.size > 0;
-    if (!tracker || !known || !edited || this.closed || this.value.status !== "open") return;
-    // A page that takes no edits because rows are set aside, not read yet or with a move that may be torn, takes the read
-    // after a refusal: typed before that, and refused, its text becomes recovery text as on any other page.
-    const waits = again && (this.torn || this.unread);
+    if (!tracker || !edited || this.closed || this.value.status !== "open") return;
+    // A page that is incomplete takes the read after a refusal: typed before that, and refused, its text becomes recovery
+    // text as on any other page.
     const readOnly = this.readOnlyReason();
-    if (readOnly !== null && !(waits && readOnly === "incomplete")) return;
+    if (readOnly !== null && !(again && readOnly === "incomplete")) return;
     const sender = this.registry.options.drafts.sender;
     if (!again) {
-      if (!(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
+      if (!options.behind && !(options.strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
       const last = this.movesRead;
       if (last && last.version === tracker.version && sender.mono() - last.at < MOVE_READ_FRESH_MS) return;
     }
     // Only what the server holds beyond the editing document: the reply is stored as what the document lacks of it.
     const vector = this.context && Y.encodeStateVector(this.context.doc);
+    const merges = this.merges;
     const snapshot = await read(edited.generation, !options.full && vector && vector.length <= VECTOR_LIMIT ? vector : undefined);
-    if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, true))) return undefined;
+    if (!(await this.storeServerState(epoch, edited, snapshot, true, undefined, merges))) return undefined;
+    // A reply older than the page's own can leave half of a move: the next pull reads again, not only the next acknowledged send.
+    if (this.torn) this.verify = true;
+    // Not repaired against (`storeServerState`). After a strict refusal the sender writes nothing then, and its next round
+    // reads again. Before a send the rows leave all the same, not repaired, and only a send after one that failed reads again.
+    if (this.merges !== merges + 1 && (this.incomplete || !this.known)) return undefined;
     this.movesRead = { version: tracker.version, at: sender.mono() };
     await this.registry.options.drafts.journal.settled();
+    // The body this read stands in for would have kept typing whose place is gone (`storeBody`).
+    if (options.behind) {
+      await this.recoverPlaceless(edited).catch((error: unknown) => {
+        throw error instanceof ConnectionError ? error : new RepairUnstored(error);
+      });
+    }
     return snapshot;
   };
 
@@ -1325,8 +1357,9 @@ export class DocumentSession {
    * after a write that failed. While the repair is still not stored, it rejects and the page's rows stay (`RepairUnstored`):
    * the read or its write failed, or the page takes no read, as after a failed write of typing until Retry. It rejects
    * as well when the page closed or was built again while the server's answer was on its way: what that answer called for
-   * was not made, and the next attempt, by the new build or without a session, makes it. After a strict refusal (`full`)
-   * the round writes nothing then and the rows go strict again, which the server refuses as before.
+   * was not made, and the next attempt, by the new build or without a session, makes it. The same when the answer completed
+   * a page that opened waiting (`waited`): that page is built again and repairs first. After a strict refusal (`full`) the
+   * round writes nothing when the answer was not taken, and the rows go strict again, which the server refuses as before.
    */
   private repairBeforeSend: MoveRepair = async (pageId, read, options) => {
     if (this.unstored.size) await this.registry.options.drafts.journal.settled();
@@ -1344,7 +1377,7 @@ export class DocumentSession {
     // A page the sender stopped (`locked`, `forbidden`, `gone`) sends nothing and reads nothing: only the sender can end
     // the block, once the catalog allows the page again, and it holds the rows itself until this session has read.
     const stopped = !!this.blocked && this.blocked !== "clock" && failure === undefined;
-    if ((this.holdsRows() && !stopped) || (!options?.full && !snapshot && answered !== undefined && answered !== this.epoch)) throw new RepairUnstored(failure);
+    if ((this.holdsRows() && !stopped) || (!options?.full && answered !== undefined && answered !== this.epoch)) throw new RepairUnstored(failure);
     if (failure !== undefined) throw failure;
     return snapshot;
   };
@@ -1399,6 +1432,7 @@ export class DocumentSession {
   private apply(epoch: number, edited: Target, update: Uint8Array, sequence: string | undefined) {
     const context = this.context;
     if (this.closed || epoch !== this.epoch || !context || !sameTarget(this.edited, edited)) return;
+    this.merges++;
     try {
       Y.applyUpdate(context.doc, update, SESSION_REMOTE_ORIGIN);
     } catch {
@@ -1449,53 +1483,170 @@ export class DocumentSession {
     this.publish();
   }
 
-  /** The queue published a newer body: apply what the editing document lacks, then drop the rows it covers. */
-  private async refreshBody() {
-    const edited = this.edited;
-    const epoch = this.epoch;
-    if (!edited || !this.context) return;
+  /**
+   * Whether a newer body is stored through this session (`storeBody`): it has read the page, and its build repairs, or
+   * is about to show. Otherwise, as on a page that takes no edits, the queue stores the body with what it calls for
+   * (`followBody`), once the rows the session queued are stored, and the session builds from that. The queue asks again
+   * as long as this holds and `storeBody` did not apply the body: a build that failed says no.
+   */
+  private appliesBodies(): boolean {
+    if (this.closed) return false;
+    if (this.hasRead && (this.context ? this.repairsBodies() : !!this.loading)) return true;
+    return this.registry.options.drafts.journal.pending(this.pageId);
+  }
+
+  private repairsBodies(): boolean {
+    const reason = this.readOnlyReason();
+    return !!this.context && (reason === null || reason === "incomplete" || reason === "too-large");
+  }
+
+  /**
+   * For the download queue (`EditingHold.store`): stores a newer body in one write with everything it calls for, all of it
+   * or none (the README, "A body stored under an open page"). In the journal's write, behind every row released before:
+   * the queue's part (`write`), which can refuse the body; then the body is applied to the editing document as
+   * another replica's change, in one turn with the repair it calls for; then the repair's rows, and recovery text for
+   * typing the body leaves without a place. Until that turn the page knows nothing of the body, so a write that fails or is
+   * refused before it leaves the page as it is. A write that fails after it is tried once more; failed again, the page is
+   * built again from the replica, which holds the body before, with the page's rows waiting for the repair as after a
+   * read that could not be stored (`recordRead`).
+   */
+  private storeBody = async (body: FetchedBody, write: (tx: WriteTransaction) => Task<boolean>): Promise<boolean | undefined> => {
+    while (this.loading || this.storing) await (this.loading ?? this.storing)?.catch(() => undefined);
+    const { chain, edited, epoch, pageId } = this;
+    const { drafts, newId, replica } = this.registry.options;
+    if (!edited || !this.repairsBodies()) {
+      await drafts.journal.settled();
+      return undefined;
+    }
+    const built = () => !this.closed && epoch === this.epoch && sameTarget(this.edited, edited);
+    const repairs = () => built() && this.repairsBodies();
+    const mark = {};
+    let live = true;
+    let stored = false;
+    let applied = false;
+    let previous: { body: Uint8Array } | undefined;
+    let over = () => {};
+    try {
+      await drafts.journal.queueBody(
+        pageId,
+        {
+          store: function* (tx) {
+            stored = false;
+            live = yield* current(tx, pageId, edited);
+            if (!live) return false;
+            [previous] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [pageId]);
+            return (stored = yield* write(tx));
+          },
+          apply: () => {
+            if (!repairs()) throw new DownloadFenced();
+            applied = true;
+            const storing = (this.storing = new Promise<void>((resolve) => (over = resolve)));
+            void storing.then(() => this.storing === storing && (this.storing = undefined));
+            const repair: Uint8Array[] = [];
+            this.reading = repair;
+            try {
+              if (body.version !== this.bodyVersion) this.applyBody(epoch, edited, body);
+            } finally {
+              this.reading = undefined;
+            }
+            if (repair.length) this.unstored.add(mark);
+            return repair.map((update) => ({ pageId, session: edited.session, generation: edited.generation, update, typed: "" }));
+          },
+          after: function* (tx) {
+            yield* recoverPlaceless(tx, replica, pageId, body.bytes, newId, undefined, previous?.body);
+          },
+        },
+        this.admits(chain),
+      );
+    } catch (error) {
+      // Refused with the page's rows, or the build went or stopped repairing before it was applied: the queue asks again.
+      if (chain.broken) return void this.stop(chain, epoch);
+      if (!applied && !repairs()) return undefined;
+      if (applied) {
+        if (!(error instanceof DownloadFenced)) chain.broken = true;
+        // The rows rejected with it have heard by the time the journal is idle again. A read waits until then too.
+        const ended = over;
+        over = () => {};
+        void drafts.journal.settled().then(() => {
+          if (!this.failed) this.rebuild(epoch);
+          ended();
+        });
+      }
+      throw error instanceof ConnectionError ? new DownloadFenced() : error;
+    } finally {
+      over();
+    }
+    // Left out: signed in again, or, tried again, refused by the queue after the page had applied it.
+    if (!live || (applied && !stored)) this.rebuild(epoch);
+    if (!live) return undefined;
+    if (!stored) return false;
+    this.unstored.delete(mark);
+    // What a row still waits for is not in this body: a repair of an earlier try, say. Only a read ends that, and the
+    // poll finds nothing newer than the body, so it is told to read.
+    if (this.incomplete) this.verify = true;
+    // Rows the newer body does not cover are newer than it, or the server lost them: the next pull compares.
+    void this.dropCovered(edited)
+      .then((left) => left && built() && (this.verify = true))
+      .catch(() => undefined);
+    return true;
+  };
+
+  /**
+   * The queue stored a newer body itself, with what it calls for, as this build does not repair (`appliesBodies`). With
+   * `rows` of that write the page is built again from both; otherwise the body called for nothing: apply what the editing
+   * document lacks, then drop the rows it covers.
+   */
+  private async refreshBody(rows: boolean) {
+    const { edited, epoch, bodyVersion } = this;
+    if (!edited || !this.context || this.storing) return;
     const pageId = this.pageId;
     const found = await this.registry.options.replica.readSnapshot(function* (tx) {
       if (!(yield* current(tx, pageId, edited))) return;
       const [body] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${readableDocument}`, [pageId]);
       return body;
     });
-    const context = this.context;
-    if (!found || epoch !== this.epoch || !context || !sameTarget(this.edited, edited) || found.version === this.bodyVersion) return;
-    this.bodyVersion = found.version;
+    // A body applied since (`storeBody`) is newer than the one read.
+    if (!found || epoch !== this.epoch || !this.context || !sameTarget(this.edited, edited) || this.bodyVersion !== bodyVersion) return;
+    if (found.version === bodyVersion) return;
+    if (rows) return this.rebuild(epoch);
+    this.applyBody(epoch, edited, { bytes: found.body, version: found.version });
+    if ((await this.dropCovered(edited)) && epoch === this.epoch) this.verify = true;
+  }
+
+  /** Applies a newer body to the editing document as another replica's change, and repairs this iPad's moves against it. */
+  private applyBody(epoch: number, edited: Target, { bytes, version }: FetchedBody) {
+    this.bodyVersion = version;
     // The replica no longer holds the body it replaced. When the newer body lacks part of it, it stays in memory for
     // the build, and the next poll fetches a snapshot to compare: the server lost that part, or the newer body is
     // older than a pull.
     const previous = this.body;
-    this.body = found.body;
-    if (previous && this.known && !holds(found.body, previous)) {
+    this.body = bytes;
+    if (previous && this.known && !holds(bytes, previous)) {
       this.replaced.push(previous);
       this.verify = true;
     }
-    if (found.body.length > SNAPSHOT_LIMIT && !this.tooLarge) {
-      this.tooLarge = true;
-      this.publish();
-    }
     try {
-      this.tracker?.serverHolds(Y.decodeStateVector(Y.encodeStateVectorFromUpdate(found.body)));
+      this.tracker?.serverHolds(Y.decodeStateVector(Y.encodeStateVectorFromUpdate(bytes)));
     } catch {
       // Not decodable: what another replica moved is matched without own units.
     }
-    this.apply(epoch, edited, Y.diffUpdate(found.body, Y.encodeStateVector(context.doc)), found.version);
+    this.apply(epoch, edited, Y.diffUpdate(bytes, Y.encodeStateVector(this.context!.doc)), version);
     // The body is server state of this generation: if the server loses part of it later, the next pull finds that.
     if (this.known) {
       let moment: Y.Snapshot | undefined;
       try {
-        const state = stateOf(found.body);
+        const state = stateOf(bytes);
         if (covers(state, this.known)) moment = state;
         this.known = union(this.known, state);
       } catch {
         // Not decodable: compared no further.
       }
-      this.repairMoves(epoch, edited, false, moment);
+      this.repairMoves(epoch, edited, undefined, moment);
     }
-    // Rows the newer body does not cover are newer than it, or the server lost them: the next pull compares.
-    if ((await this.dropCovered(edited)) && epoch === this.epoch) this.verify = true;
+    if (bytes.length > SNAPSHOT_LIMIT && !this.tooLarge) {
+      this.tooLarge = true;
+      this.publish();
+    }
   }
 
   /**

@@ -513,6 +513,20 @@ describe("the browser changes the line after it was put back, before the join re
     expect(finish(scene)).toEqual(["Title", "Omega", "Psi"]);
   });
 
+  test.each(kinds)("it deletes it, and a repair that settles nothing leaves the line; the next that may takes it whole (%s)", (_, second) => {
+    const scene = crossed(["Title", "Alpha", second, "Omega", "Psi"], 2);
+    pull(scene.device, scene.server);
+    const before = shown(scene.device.doc);
+    cut(scene.web, 1);
+    send(scene.web, scene.server);
+    Y.applyUpdate(scene.device.doc, Y.encodeStateAsUpdate(scene.server));
+    const state = Y.snapshot(scene.server);
+    scene.device.tracker.repair(state, state, { settle: false });
+    expect(shown(scene.device.doc)).toEqual(before);
+    scene.device.tracker.repair(state);
+    expect(shown(scene.device.doc)).toEqual(["Title", "Omega", "Psi"]);
+  });
+
   test.each(kinds)("it moves it: the line shows once, where the browser put it (%s)", (_, second, text) => {
     const scene = crossed(["Title", "Alpha", second, "Omega", "Psi"], 2);
     pull(scene.device, scene.server);

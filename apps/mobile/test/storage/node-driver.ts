@@ -5,7 +5,7 @@ import { constants, copyFile, lstat, mkdir, mkdtemp, open, readFile, readdir, re
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Binding, ReplicaFiles, Row, SqlDriver } from "../../src/storage/driver";
+import type { Binding, ReplicaFiles, Row, SqlConnection, SqlDriver } from "../../src/storage/driver";
 import { databaseName } from "../../src/storage/layout";
 
 async function exists(path: string) {
@@ -29,10 +29,13 @@ async function sync(path: string) {
 
 const leases = new Map<string, symbol>();
 
+/** Lets a test stand between a replica and its database, to break a statement or a commit (`document/edit/disk-fault.ts`). */
+export const between: { wrap?: (connection: SqlConnection) => SqlConnection } = {};
+
 export const nodeSql: SqlDriver = {
   async open(directory) {
     const db = new DatabaseSync(join(directory, databaseName));
-    return {
+    const connection: SqlConnection = {
       async exec(sql) {
         db.exec(sql);
       },
@@ -54,6 +57,7 @@ export const nodeSql: SqlDriver = {
         db.close();
       },
     };
+    return between.wrap?.(connection) ?? connection;
   },
   async version(directory) {
     const scratch = await mkdtemp(join(tmpdir(), "nibloft-schema-"));

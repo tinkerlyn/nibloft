@@ -1,6 +1,7 @@
 import { documentEditsHeld, recordPersonalDocumentOrigin, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
 import { mergeUpdates, parseUpdateMeta } from "yjs";
 import { ConnectionError } from "../../connection/errors";
+import { DownloadFenced } from "../../downloads/store";
 import {
   acknowledgeDocumentUpdate,
   appendDocumentUpdate,
@@ -12,7 +13,7 @@ import {
   type Task,
   type WriteTransaction,
 } from "../../storage";
-import { guardCommit, storageTransaction } from "../../storage/transaction";
+import { betweenStatements, guardCommit, storageTransaction } from "../../storage/transaction";
 import { recoveryLocked } from "../../sync/outbox";
 import { deleteDraftText, orphanedDraftText, serverColumn, serverStateRows } from "./access";
 
@@ -349,12 +350,15 @@ export type JournalRead = (tx: WriteTransaction) => Task<boolean>;
 
 /**
  * One call's rows. `read`, when there is one, writes server state the editing session applied before it is stored (its
- * remote rows and head), ahead of `entries`, the rows that follow from it: all of them commit in one write or none.
+ * remote rows and head, or a newer body), ahead of `entries`, the rows that follow from it: all of them commit in one
+ * write or none.
  */
 type Waiter = {
   pageId: string;
   read?: JournalRead;
-  /** A repair a stored body or a build called for: the server state it was made against is stored, and no later read makes it again. */
+  /** A newer body's group (`JournalBody.after`): the last of its write, with `entries` stored. */
+  after?: (tx: WriteTransaction) => Task<void>;
+  /** A repair a build called for: the server state it was made against is stored, and no later read makes it again. */
   repair?: boolean;
   entries: (JournalEntry & { operationId: string })[];
   admit?: JournalAdmit;
@@ -362,16 +366,37 @@ type Waiter = {
   reject: (error: unknown) => void;
 };
 
+/** A newer body of a page an editing session has open, stored with everything that follows from it (`queueBody`). */
+export type JournalBody = {
+  /** Writes the body. False: it left itself out, and nothing of the group is written. */
+  store: JournalRead;
+  /**
+   * Applies the body to the editing document and returns the rows that released. Called once, however often the write is
+   * tried, when the body and every row released before are written, in the turn that finds none waiting: what is released
+   * later is stored behind them.
+   */
+  apply: () => readonly JournalEntry[];
+  /** Writes what those rows leave to do. */
+  after: (tx: WriteTransaction) => Task<void>;
+};
+
+type BodyWaiter = JournalBody & Pick<Waiter, "pageId" | "admit" | "resolve" | "reject">;
+
 /**
  * Queues the session's local updates. Each call issues its write in the same turn, so rows commit in call order.
  * Calls made while a write is in flight join the next write. A failed write rejects its entries and every entry
  * queued behind it, because later updates can depend on the lost ones; the session then rebuilds from the replica.
  * With a read's group (`queueRead`) or a repair among them, all of them are written once more first, under the same IDs
  * and in the same order: the typing behind it is not lost for a read that could not be stored (the README, "Storing a
- * read", step 5).
+ * read", step 5). Failed again, the rows of other pages are written without them. A newer body (`queueBody`) that fails
+ * before the page has applied it takes nothing with it.
  */
 export class DocumentJournal {
   private queued: Waiter[] = [];
+  /** The rows of the write under way. */
+  private committing: Waiter[] = [];
+  /** Newer bodies no page has applied yet, one per write. */
+  private bodies: BodyWaiter[] = [];
   private writing?: Promise<void>;
 
   constructor(
@@ -405,6 +430,25 @@ export class DocumentJournal {
     });
   }
 
+  /**
+   * A newer body of a page its editing session has open, in one write with the rows that follow from it (the README, "A
+   * body stored under an open page"). Resolves once that write committed, the body stored or left out. Rejects with the
+   * error of a write that failed before the body was applied, at once and for the body alone: the rows in that write are
+   * written again without it. Applied, the group is written once more like a read's, behind a write of its own for the
+   * rows released before it. The download queue's own refusal (`DownloadFenced`) also concerns the body alone.
+   */
+  queueBody(pageId: string, body: JournalBody, admit: JournalAdmit): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.bodies.push({ ...body, pageId, admit, resolve, reject });
+      this.writing ??= this.drain();
+    });
+  }
+
+  /** Whether rows of the page wait for their write, or for its commit. */
+  pending(pageId: string): boolean {
+    return [...this.committing, ...this.queued].some((waiter) => waiter.pageId === pageId && waiter.entries.length > 0);
+  }
+
   /** Waits until every queued update has committed or failed, for example before the app moves to the background. */
   async settled(): Promise<void> {
     while (this.writing) await this.writing;
@@ -412,28 +456,63 @@ export class DocumentJournal {
 
   private async drain() {
     const available = this.options.available ?? (() => true);
+    const { newId } = this.options;
     const replica = this.replica;
+    // What was released since the write began (`queueBody`).
+    const released = () => this.queued.splice(0);
     let again = false;
-    while (this.queued.length) {
-      const batch = this.queued.splice(0);
-      const refused = new Set<Waiter>();
+    let alone = false;
+    while (this.queued.length || this.bodies.length) {
+      // Tried again, the rows ahead of an applied body have a write of their own: they do not fail with it.
+      const ahead: number = again ? this.queued.findIndex(({ after }) => after) : -1;
+      const batch: Waiter[] = (this.committing = this.queued.splice(0, ahead > 0 ? ahead : this.queued.length));
+      // Nor do the rows that wait already wait for a body's write: once, so that typing never keeps the body out.
+      alone = !again && !alone && batch.length > 0;
+      const body = again || alone ? undefined : this.bodies.shift();
+      let applied = false;
+      const refused = new Set<Waiter | BodyWaiter>();
       const written = new Set<Waiter>();
       try {
         await replica.write(function* (tx) {
           refused.clear();
           written.clear();
           if (!available() || (yield* recoveryLocked(tx))) throw new ConnectionError("cancelled");
-          for (const waiter of batch) {
-            if ((yield* documentEditsHeld(tx, waiter.pageId)) || (waiter.admit && !(yield* waiter.admit(tx)))) {
-              refused.add(waiter);
-              continue;
-            }
-            if (waiter.read && !(yield* waiter.read(tx))) continue;
-            for (const entry of waiter.entries) {
+          function* append(entries: Waiter["entries"]): Task<void> {
+            for (const entry of entries) {
               yield* recordPersonalDocumentOrigin(tx, replica, entry.pageId, entry.session, entry.generation);
               yield* appendDocumentEdit(tx, entry);
             }
+          }
+          function* refuses({ pageId, admit }: Pick<Waiter, "pageId" | "admit">): Task<boolean> {
+            return (yield* documentEditsHeld(tx, pageId)) || (!!admit && !(yield* admit(tx)));
+          }
+          function* put(waiter: Waiter): Task<void> {
+            if (yield* refuses(waiter)) {
+              refused.add(waiter);
+              return;
+            }
+            if (waiter.read && !(yield* waiter.read(tx))) return;
+            yield* append(waiter.entries);
             if (waiter.entries.length) written.add(waiter);
+            if (waiter.after) yield* waiter.after(tx);
+          }
+          for (const waiter of batch) yield* put(waiter);
+          if (body && (yield* refuses(body))) refused.add(body);
+          else if (body && (yield* body.store(tx))) {
+            for (let more = released(); more.length; more = released()) {
+              batch.push(...more);
+              for (const waiter of more) yield* put(waiter);
+            }
+            const { pageId, store, after, admit, resolve, reject } = body;
+            const group: Waiter = { pageId, read: store, after, admit, resolve, reject, entries: [] };
+            yield* betweenStatements(() => {
+              group.entries = body.apply().map((entry) => ({ ...entry, operationId: newId() }));
+              applied = true;
+              batch.push(group);
+            });
+            yield* append(group.entries);
+            if (group.entries.length) written.add(group);
+            yield* after(tx);
           }
           guardCommit(tx, () => {
             if (!available()) throw new ConnectionError("cancelled");
@@ -442,18 +521,31 @@ export class DocumentJournal {
       } catch (error) {
         const failed = [...batch, ...this.queued.splice(0)];
         // A `ConnectionError` is the account's: its slot closed, or recovery holds the replica.
-        again = !again && !(error instanceof ConnectionError) && failed.some(({ read, repair }) => read || repair);
+        const account = error instanceof ConnectionError;
+        const left = body && !applied ? body : error instanceof DownloadFenced ? batch.find(({ after }) => after) : undefined;
+        left?.reject(error);
+        if (left && !account) {
+          this.queued = failed.filter((waiter) => waiter !== left);
+          continue;
+        }
+        again = !again && !account && failed.some(({ read, repair }) => read || repair);
         if (again) this.queued = failed;
-        else for (const waiter of failed) waiter.reject(error);
+        else {
+          // Failed again. Rows of other pages did not call for it and build on none of it: they have a write of their own.
+          const pages = new Set(failed.filter(({ read, repair }) => read || repair).map(({ pageId }) => pageId));
+          this.queued = account || !pages.size ? [] : failed.filter(({ pageId }) => !pages.has(pageId));
+          for (const waiter of failed) if (waiter !== left && !this.queued.includes(waiter)) waiter.reject(error);
+        }
         continue;
       }
-      again = false;
-      for (const waiter of batch) {
+      again = again && ahead > 0;
+      for (const waiter of body && !applied ? [...batch, body] : batch) {
         if (refused.has(waiter)) waiter.reject(new ConnectionError("forbidden"));
         else waiter.resolve();
       }
       if (written.size) this.options.written?.([...new Set([...written].map(({ pageId }) => pageId))]);
     }
+    this.committing = [];
     this.writing = undefined;
   }
 }

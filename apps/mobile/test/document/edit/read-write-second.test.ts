@@ -6,6 +6,7 @@ import { ConnectionError } from "../../../src/connection/errors";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import type { Task, WriteTransaction } from "../../../src/storage";
 import { author, paragraphs, world, type World } from "./session-fixture";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.set(randomBytes(bytes.length)), bytes) }));
@@ -13,7 +14,7 @@ vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.s
 /**
  * A second event while a repair is not stored (the edit README, "Storing a read", step 5). The iPad has an unsent join of
  * "Beta line" into "Alpha line". A browser types into Beta, or makes the same join; the page's own read or a body stored
- * under the open page calls for a repair, and its write fails, once or twice in a row. From the first failed write until
+ * under the open page calls for a repair, and the write of both fails, once or twice in a row. From the first failed write until
  * the repair is stored the page's rows wait, and at one point of that wait something else happens (`EVENTS`): the refusal
  * of a request that left before, a further change by the browser, with or without a body that brings it, an edit, the
  * page closed, Retry, a kill, another sign-in, another failed write. The points are the start and the end of every write,
@@ -22,7 +23,7 @@ vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.s
  *
  * `read-write-sweep.test.ts` has one event only, and missed what needs two: a page that stayed read-only after a refusal,
  * and a line shown twice after a newer body. By default every event at the first point and in the middle of two of the
- * eight ways the wait starts; `NIBLOFT_SECOND_EVENT=1` runs every point of all eight (3,384 runs),
+ * eight ways the wait starts; `NIBLOFT_SECOND_EVENT=1` runs every point of all eight (2,764 runs),
  * and `NIBLOFT_SECOND_EVENT_OUT` names a file that takes one line of JSON per run, to compare two versions.
  */
 const ALL = process.env.NIBLOFT_SECOND_EVENT === "1";
@@ -129,7 +130,8 @@ async function run(strict: boolean, start: Start, second?: { event: Event; point
     else if (event === "killed") d.kill();
     else if (event === "signed in again") work.push(d.publish({ session: "session-2" }));
     else if (event === "a write fails") next = 1;
-    if (event.endsWith("body") || event === "the same body again") work.push(d.download());
+    // Not in the turn of the write it falls into: nothing in the app starts another call from inside the replica's.
+    if (event.endsWith("body") || event === "the same body again") work.push(Promise.resolve().then(() => d.download()));
     if (event === "closed and opened") a = d.open();
     if (event.startsWith("the browser")) changed = Number(w.server.sequence("p"));
   };
@@ -154,6 +156,18 @@ async function run(strict: boolean, start: Start, second?: { event: Event; point
   replica.write = (...args) => {
     // The journal's own writes: other writes of the page go on beside them.
     const journals = String(args[0]).includes("recoveryLocked");
+    // A body's write fails as it commits: the page has applied the body. Before that, the page knows nothing of it.
+    if (start.by === "body" && armed && journals && left > 0) {
+      const work = args[0] as (tx: WriteTransaction) => Task<unknown>;
+      return around(() =>
+        write(function* (tx: WriteTransaction) {
+          yield* work(tx);
+          left--;
+          seen.failed++;
+          throw new Error("disk I/O error");
+        }),
+      );
+    }
     if ((armed && journals && left > 0) || (seen.failed && next > 0)) {
       if (left > 0) left--;
       else next--;
@@ -164,7 +178,7 @@ async function run(strict: boolean, start: Start, second?: { event: Event; point
   };
   const { journal } = d.drafts;
   const queueRead = journal.queueRead.bind(journal);
-  const queue = journal.queue.bind(journal);
+  const queueBody = journal.queueBody.bind(journal);
   let arming = false;
   const arm = () => {
     if (!arming || armed) return;
@@ -175,9 +189,9 @@ async function run(strict: boolean, start: Start, second?: { event: Event; point
     if (args[2].length) arm();
     return queueRead(...args);
   };
-  journal.queue = (...args) => {
+  journal.queueBody = (...args) => {
     if (start.by === "body") arm();
-    return queue(...args);
+    return queueBody(...args);
   };
   const wire = d.sendContext.wire;
   const send = wire.send.bind(wire);
@@ -275,15 +289,13 @@ async function run(strict: boolean, start: Start, second?: { event: Event; point
 }
 
 /**
- * A recorded fault, not one of the wait: a body brought the browser's join of the line the person joined too, and what
- * it called for was never stored, as two writes in a row failed or the app was killed. The line shows twice (the README,
- * "Not yet supported", "A newer body an open session applies"; pinned in `read-write-body.test.ts`). Nothing is lost.
+ * A recorded fault, not one of the wait: a body with the browser's join of the line the person joined too is stored after
+ * another sign-in and before the page's rows are placed in it, so nothing repairs it and the line shows twice, with a working
+ * disk too (the README, "Not yet supported", "A line joined here and by another device"). Here the sign-in falls between
+ * the failed write of that body and its second try, which leaves the body out; the queue then stores it itself.
  */
-const recorded = (wrong: string[], start: Start, event: Event) =>
-  (start.browser === "joins" || event.startsWith("the browser joins")) &&
-  (start.by === "body" || event.includes("body")) &&
-  (start.fails === 2 || event === "killed" || event === "a write fails") &&
-  wrong.join() === "Beta line x2+0";
+const recorded = (start: Start, event: Event, point: number) =>
+  start.by === "body" && start.browser === "joins" && start.fails === 1 && event === "signed in again" && point <= 2;
 
 const STARTS: Start[] = ALL
   ? (["read", "body"] as const).flatMap((by) => (["types", "joins"] as const).flatMap((browser) => [1, 2].map((fails) => ({ by, browser, fails }))))
@@ -308,7 +320,6 @@ for (const strict of [false, true])
         const points = await lengths.get(isAnswer(event))!;
         expect(points).toBeGreaterThan(2);
         const bad: string[] = [];
-        let known = 0;
         for (const point of ALL ? Array.from({ length: points }, (_, i) => i + 1) : [1, Math.ceil(points / 2)]) {
           const end = await run(strict, start, { event, point });
           if (OUT)
@@ -317,11 +328,10 @@ for (const strict of [false, true])
               `${JSON.stringify({ cell: `${strict ? "strict" : "plain"} ${start.by} ${start.browser} ${start.fails} ${event}`, point, ...end })}\n`,
             );
           if (!end.fired) bad.push(`point ${point}: nothing happened`);
-          else if (recorded(end.wrong, start, event)) known++;
+          else if (recorded(start, event, point)) expect(end.wrong).toEqual(["Beta line x2+0"]);
           else if (end.wrong.length) bad.push(`point ${point}: ${end.wrong.join(", ")} | ${end.page} | ${end.recovered}`);
           for (const stop of cleanup.splice(0).reverse()) await stop();
         }
-        if (known) console.log(`${known} of ${ALL ? points : 2} show the line twice, the recorded fault`);
         expect(bad).toEqual([]);
       });
     },

@@ -642,6 +642,7 @@ export const en = {
   "calendarBlock.feedHelp":
     "Subscribe to these dates from your phone or computer calendar (Google, Apple, Outlook, Thunderbird). It refreshes on its own, read-only.",
   "calendarBlock.feedLink": "Private iCal link",
+  "calendarBlock.feedLeftOut": "Public links are turned off for some spaces, so this feed leaves out: {names}.",
   "calendarBlock.feedPrivate": 'Anyone with this link sees these dates: keep it to yourself. "New link" turns the old one off.',
   "calendarBlock.hidden": { one: "{count} database you can't see", other: "{count} databases you can't see" },
   "calendarBlock.noDatabase": "No other database.",

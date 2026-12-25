@@ -649,6 +649,7 @@ export const fr: Messages = {
   "calendarBlock.feedHelp":
     "Abonnez-vous à ces dates depuis l'agenda de votre téléphone ou de votre ordinateur (Google, Apple, Outlook, Thunderbird). Il se met à jour tout seul, en lecture seule.",
   "calendarBlock.feedLink": "Lien iCal privé",
+  "calendarBlock.feedLeftOut": "Les liens publics sont désactivés dans certains espaces. Ce lien ne montre donc pas : {names}.",
   "calendarBlock.feedPrivate": "Toute personne qui a ce lien voit ces dates : gardez-le pour vous. « Nouveau lien » désactive l'ancien.",
   "calendarBlock.hidden": { one: "{count} base que vous ne pouvez pas voir", other: "{count} bases que vous ne pouvez pas voir" },
   "calendarBlock.noDatabase": "Aucune autre base.",

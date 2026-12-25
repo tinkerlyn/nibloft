@@ -6,12 +6,10 @@ import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { author, world, type TestPane, type World } from "./session-fixture";
 
 /**
- * An open session applies a newer body itself and repairs in a write of its own (`refreshBody`): the queue's write that
- * stores the body commits, and before the session's repair the page closes, or the person signs in again (the edit
- * README, "What remains", "A body an open session applies"). Closing the page there leaves a join the browser made too
- * twice, as a kill does. Typing in a paragraph the browser deleted is lost when nothing happens in between, as on
- * `main` ("A deletion that reaches an editing session in a body"). Each pinned as a `FAULT:` test; from the second
- * review's probe.
+ * A newer body stored under an open page, in one write with the repair it calls for (the edit README, "A body stored
+ * under an open page"), and as that write has committed the page closes, or the person signs in again. From the second
+ * review's probe: while the repair had a write of its own, closing the page there left a join the browser made too twice,
+ * and typing in a paragraph the browser deleted was lost when nothing happened in between.
  */
 
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -99,65 +97,55 @@ const repairs: Record<string, { act: (a: TestPane, web: Web) => void; words: str
   },
 };
 const thens = ["nothing happens", "the page closes", "signed in again"] as const;
-const faults: Record<string, readonly (typeof thens)[number][]> = {
-  "a join the browser made too settles": ["the page closes"],
-  "typing in a paragraph the browser deleted": ["nothing happens"],
-};
 
-describe("a newer body an open session repairs itself, and between the queue's write and that repair", () => {
+describe("a newer body stored through the open page, and as it is stored", () => {
   for (const strict of [false, true])
     for (const [name, { act, words }] of Object.entries(repairs))
-      for (const then of thens) {
-        const fault = faults[name]?.includes(then) ?? false;
-        (fault ? it.fails : it)(
-          `${fault ? "FAULT: " : ""}${name}; ${then}${strict ? " (strict)" : ""}`,
-          async () => {
-            const w = await world(cleanup, undefined, { strict });
-            seed(w, [p("Alpha line"), p("Beta line"), p("Gamma line")]);
-            const d = await w.launch();
-            await d.download();
-            let armed = false;
-            let changing: Promise<unknown> | undefined;
-            const pane = d.open();
-            // As soon as the queue's write stores the newer body, before the session's own repair.
-            const stop = d.replica.subscribe(({ changes }) => {
-              if (!armed || !changes.some(({ table }) => table === "download_pages")) return;
-              armed = false;
-              if (then === "the page closes") pane.close();
-              if (then === "signed in again") changing = d.publish({ session: "session-2" });
-            });
-            cleanup.push(async () => stop());
+      for (const then of thens)
+        it(`${name}; ${then}${strict ? " (strict)" : ""}`, async () => {
+          const w = await world(cleanup, undefined, { strict });
+          seed(w, [p("Alpha line"), p("Beta line"), p("Gamma line")]);
+          const d = await w.launch();
+          await d.download();
+          let armed = false;
+          let changing: Promise<unknown> | undefined;
+          const pane = d.open();
+          // As soon as the newer body is stored.
+          const stop = d.replica.subscribe(({ changes }) => {
+            if (!armed || !changes.some(({ table }) => table === "download_pages")) return;
+            armed = false;
+            if (then === "the page closes") pane.close();
+            if (then === "signed in again") changing = d.publish({ session: "session-2" });
+          });
+          cleanup.push(async () => stop());
+          await d.settle();
+          let online = false;
+          d.setOnline(() => online);
+          d.sendContext.online = () => false;
+          act(pane, browser(w));
+          await d.settle();
+          armed = true;
+          await d.download();
+          await changing;
+          await d.settle();
+          expect(armed).toBe(false);
+          online = true;
+          d.sendContext.online = () => true;
+          const b = d.open();
+          for (let i = 0; i < 5; i++) {
+            await d.send();
+            await w.time.advance(30_000);
             await d.settle();
-            let online = false;
-            d.setOnline(() => online);
-            d.sendContext.online = () => false;
-            act(pane, browser(w));
-            await d.settle();
-            armed = true;
-            await d.download();
-            await changing;
-            await d.settle();
-            expect(armed).toBe(false);
-            online = true;
-            d.sendContext.online = () => true;
-            const b = d.open();
-            for (let i = 0; i < 5; i++) {
-              await d.send();
-              await w.time.advance(30_000);
-              await d.settle();
-            }
-            b.close();
-            const page = blocks(w.server.doc("p")).join("|");
-            const recovered = (await d.recovered()) ?? "";
-            const wrong = ["Alpha", "Gamma", ...words]
-              .map((word) => [word, count(page, word) + count(recovered, word)] as const)
-              .filter(([, total]) => total !== 1)
-              .map(([word, total]) => `${word} x${total}`);
-            if (count(recovered, "wbrowser")) wrong.push("wbrowser recovered");
-            expect(wrong, JSON.stringify({ page, recovered })).toEqual([]);
-            expect(await d.rows()).toEqual([]);
-          },
-          60_000,
-        );
-      }
+          }
+          b.close();
+          const page = blocks(w.server.doc("p")).join("|");
+          const recovered = (await d.recovered()) ?? "";
+          const wrong = ["Alpha", "Gamma", ...words]
+            .map((word) => [word, count(page, word) + count(recovered, word)] as const)
+            .filter(([, total]) => total !== 1)
+            .map(([word, total]) => `${word} x${total}`);
+          if (count(recovered, "wbrowser")) wrong.push("wbrowser recovered");
+          expect(wrong, JSON.stringify({ page, recovered })).toEqual([]);
+          expect(await d.rows()).toEqual([]);
+        }, 60_000);
 });

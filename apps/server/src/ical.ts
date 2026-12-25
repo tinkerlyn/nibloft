@@ -1,11 +1,12 @@
-import { eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { calendarDateProp, calendarSources, type CalendarSource, type DateValue } from "@nibloft/shared";
 import { pages } from "./db/schema.js";
 import type { Db } from "./db/index.js";
 import type { ProseMirrorNode } from "./collab.js";
-import { getPageMeta } from "./pages.js";
+import { getPageMeta, type PageMeta } from "./pages.js";
 import { getPageRole } from "./permissions.js";
 import { listProperties, listRowPages, toRow } from "./databases.js";
+import { featureSetting } from "./sharing-policy.js";
 
 /** Sources of the calendar block with this id in a page's content, or null if the block is gone. */
 export function findCalendarBlock(content: ProseMirrorNode | null | undefined, blockId: string): CalendarSource[] | null {
@@ -31,23 +32,72 @@ export interface CalendarEvent {
   updatedAt: Date;
 }
 
-/**
- * Dated rows of a calendar block, as one user sees them: databases they can no longer read are left out.
- * Null when the user can't read the page, or the block was removed.
- */
-export function calendarEvents(db: Db, userId: string, pageId: string, blockId: string, appUrl: string): { title: string; events: CalendarEvent[] } | null {
+/** What the owner of each space says of public links (sharing-policy.ts), each space looked up once. */
+function publicLinkSettings(db: Db) {
+  const settings = new Map<string, boolean | undefined>();
+  return {
+    off(workspaceId: string): boolean {
+      if (!settings.has(workspaceId)) settings.set(workspaceId, featureSetting(db, workspaceId, "publicLinks"));
+      return settings.get(workspaceId) === false;
+    },
+    /** Whether a policy speaks of public links in any of the spaces asked about. */
+    managed: () => [...settings.values()].some((setting) => setting !== undefined),
+  };
+}
+
+/** A calendar block's page and databases, as one user sees them. Null when they can't read the page, or the block was removed. */
+function readableCalendar(db: Db, userId: string, pageId: string, blockId: string) {
   if (!getPageRole(db, userId, pageId)) return null;
-  const page = db.select({ title: pages.title, content: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
+  const page = db.select({ title: pages.title, workspaceId: pages.workspaceId, content: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
   const sources = findCalendarBlock(page?.content as ProseMirrorNode | null, blockId);
   if (!page || !sources) return null;
-  const events: CalendarEvent[] = [];
-  for (const source of sources) {
+  const databases = sources.flatMap((source): { source: CalendarSource; meta: PageMeta }[] => {
     const meta = getPageMeta(db, source.databaseId);
-    if (meta?.kind !== "database" || !getPageRole(db, userId, meta.id)) continue;
+    return meta?.kind === "database" && getPageRole(db, userId, meta.id) ? [{ source, meta }] : [];
+  });
+  return { page, databases };
+}
+
+/** Titles of the databases a feed of this block leaves out because public links are turned off in their space, among those the user can read. */
+export function calendarFeedLeftOut(db: Db, userId: string, pageId: string, blockId: string): string[] {
+  const spaces = publicLinkSettings(db);
+  const databases = readableCalendar(db, userId, pageId, blockId)?.databases ?? [];
+  return databases.filter(({ meta }) => spaces.off(meta.workspaceId)).map(({ meta }) => meta.title);
+}
+
+/**
+ * Dated rows of a calendar block for its feed, as one user sees them: databases they can no longer read are left out.
+ * Whoever has the feed's address reads it without signing in, like a public link: nothing of a space whose owner has
+ * turned public links off is in it, neither rows nor the page's title. `managed` tells that a policy speaks of public
+ * links in a space concerned: the answer is then not to be kept. Null when the user can't read the page, or the block
+ * was removed.
+ */
+export function calendarEvents(
+  db: Db,
+  userId: string,
+  pageId: string,
+  blockId: string,
+  appUrl: string,
+): { title: string; events: CalendarEvent[]; managed: boolean } | null {
+  const calendar = readableCalendar(db, userId, pageId, blockId);
+  if (!calendar) return null;
+  const spaces = publicLinkSettings(db);
+  const title = spaces.off(calendar.page.workspaceId) ? "" : calendar.page.title;
+  const events: CalendarEvent[] = [];
+  for (const { source, meta } of calendar.databases) {
+    if (spaces.off(meta.workspaceId)) continue;
+    // In old data a row can belong to another space than its database: then that space's owner decides too.
+    const elsewhere = db
+      .select({ id: pages.id, workspaceId: pages.workspaceId })
+      .from(pages)
+      .where(and(eq(pages.parentId, meta.id), ne(pages.workspaceId, meta.workspaceId)))
+      .all();
+    const leftOut = new Set(elsewhere.filter((r) => spaces.off(r.workspaceId)).map((r) => r.id));
     const properties = listProperties(db, meta.id);
     const prop = calendarDateProp(properties, source.propertyId);
     if (!prop) continue;
     for (const r of listRowPages(db, meta.id)) {
+      if (leftOut.has(r.id)) continue;
       const value = toRow(r, properties).values[prop.id] as DateValue | string | null;
       if (!value) continue;
       const { start, end } = typeof value === "string" ? { start: value, end: null } : value;
@@ -64,7 +114,7 @@ export function calendarEvents(db: Db, userId: string, pageId: string, blockId: 
       });
     }
   }
-  return { title: page.title, events };
+  return { title, events, managed: spaces.managed() };
 }
 
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
