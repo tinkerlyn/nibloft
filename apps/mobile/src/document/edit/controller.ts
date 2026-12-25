@@ -954,7 +954,9 @@ export class DocumentController {
 
   /** What `setBlockType` and the like do for one line, for the lines of several blocks: an undo step of its own. */
   private formatBlocks(range: Selection, format: BlockFormat): Outcome {
-    return this.tried((runner) => runner.apply({ type: "formatBlocks", range, ...modelFormat(format) }));
+    const outcome = this.tried((runner) => runner.apply({ type: "formatBlocks", range, ...modelFormat(format) }));
+    // The page would not grow; the lines are too many for one edit.
+    return !outcome.ok && outcome.reason === "too-large" ? refused("range-too-large") : outcome;
   }
 
   /** Makes the whole list the caret's item is in one of another kind, as the web's commands do. */

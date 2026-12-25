@@ -1,14 +1,15 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { content, type ContentNode } from "../../../src/document/input/prototypeDocument";
-import { type Acknowledgment, type Edit, type Refused, type Selection } from "../../../src/document/input/protocol";
+import { type Acknowledgment, type BlockFormat, type BlockKind, type Edit, type Refused, type Selection } from "../../../src/document/input/protocol";
 import { CAPTURE_WINDOW_MS, UPDATE_LIMIT } from "../../../src/document/edit/context";
 import { COPY_LIMIT, INSERT_LIMIT, PASTE_LINE_LIMIT } from "../../../src/document/edit/controller";
 import { canonicalState, contentDocument, editing, point, releasedPeer } from "./helpers";
 
 /**
  * Edits over a selection that spans several blocks, as the input sends them: delete, type over, paste over and Return
- * over, marks and links. What the page looks like after each is the model's decision, held against the web's own editor in
- * `apps/web/test/documentModelRanges.test.ts` and `documentModelMarks.test.ts`; here is what the controller makes of it.
+ * over, marks and links, block types, quotes, callouts and depth. What the page looks like after each is the model's
+ * decision, held against the web's own editor in `apps/web/test/documentModelRanges.test.ts`, `documentModelMarks.test.ts`
+ * and `documentModelFormatBlocks.test.ts`; here is what the controller makes of it.
  */
 
 const { text, paragraph, heading, node } = content;
@@ -601,6 +602,176 @@ describe("marks and links", () => {
     refuses(session, { type: "setLink", range: whole, href }, { reason: "too-large" });
     const linked = open(...Array.from({ length: 100 }, (_, index) => p("", text(`line ${index}`, { type: "link", attrs: { href } }))));
     refuses(linked, { type: "setLink", range: range(linked, 0, 0, 99, 4), href: null }, { reason: "range-too-large" });
+  });
+});
+
+describe("block types, quotes, callouts and depth", () => {
+  const SIGNS: Partial<Record<BlockKind, string>> = { heading1: "# ", heading2: "## ", heading3: "### ", bullet: "- ", task: "[] ", codeBlock: "` " };
+  /** Each block as Markdown would write it, `!` for a callout. */
+  const drawn = (session: Session) =>
+    session.replica.blocks.map((block, index) => {
+      const { kind, quote = 0, depth = 0, callouts = [], marker, label, continuation } = block;
+      const text = kind === "card" ? `#${label}` : kind === "divider" ? "---" : session.text(index);
+      return `${"!".repeat(callouts.length)}${">".repeat(quote)}${"  ".repeat(depth)}${continuation ? "+ " : ""}${kind === "ordered" ? `${marker} ` : (SIGNS[kind] ?? "")}${text}`;
+    });
+  const as = (format: BlockFormat, selection: Selection): Edit => ({ type: "formatBlocks", range: selection, format });
+  /** From the middle of one line to the middle of another, by the words they start with. */
+  const over = (session: Session, first: string, last: string) => {
+    const place = (word: string) => session.replica.blocks.findIndex((_, index) => session.text(index).startsWith(word));
+    return range(session, place(first), 1, place(last), 2);
+  };
+
+  /** What each format makes of "one 1" to "three 3" of the four lines of a family. */
+  const MADE: Record<string, Partial<Record<BlockFormat, string[]>>> = {
+    paragraphs: {
+      heading1: ["# one 1", "# two 2", "# three 3", "four 4"],
+      bullet: ["- one 1", "- two 2", "- three 3", "four 4"],
+      ordered: ["1. one 1", "2. two 2", "3. three 3", "four 4"],
+      task: ["[] one 1", "[] two 2", "[] three 3", "four 4"],
+      quote: [">one 1", ">two 2", ">three 3", "four 4"],
+      callout: ["!one 1", "!two 2", "!three 3", "four 4"],
+    },
+    "headings 2": {
+      paragraph: ["one 1", "two 2", "three 3", "## four 4"],
+      heading3: ["### one 1", "### two 2", "### three 3", "## four 4"],
+      bullet: ["- one 1", "- two 2", "- three 3", "## four 4"],
+      quote: [">## one 1", ">## two 2", ">## three 3", "## four 4"],
+    },
+    bullets: {
+      paragraph: ["one 1", "two 2", "three 3", "- four 4"],
+      heading1: ["# one 1", "# two 2", "# three 3", "- four 4"],
+      bullet: ["one 1", "two 2", "three 3", "- four 4"],
+      ordered: ["1. one 1", "2. two 2", "3. three 3", "4. four 4"],
+      task: ["[] one 1", "[] two 2", "[] three 3", "[] four 4"],
+      outdent: ["one 1", "two 2", "three 3", "- four 4"],
+    },
+    numbers: { ordered: ["one 1", "two 2", "three 3", "1. four 4"], bullet: ["- one 1", "- two 2", "- three 3", "- four 4"] },
+    "to-dos": { task: ["one 1", "two 2", "three 3", "[] four 4"], paragraph: ["one 1", "two 2", "three 3", "[] four 4"] },
+    quote: {
+      heading1: ["># one 1", "># two 2", "># three 3", ">four 4"],
+      quote: ["one 1", "two 2", "three 3", ">four 4"],
+      bullet: [">- one 1", ">- two 2", ">- three 3", ">four 4"],
+      callout: ["!>one 1", "!>two 2", "!>three 3", ">four 4"],
+    },
+    callout: {
+      callout: ["one 1", "two 2", "three 3", "!four 4"],
+      heading1: ["!# one 1", "!# two 2", "!# three 3", "!four 4"],
+      quote: ["!>one 1", "!>two 2", "!>three 3", "!four 4"],
+    },
+  };
+
+  test.each(
+    Object.entries(MADE).flatMap(([family, formats]) => Object.entries(formats).map(([format, lines]) => [format as BlockFormat, family, lines] as const)),
+  )("%s over three lines of %s: one undo step, and the selection stays over the same text", (format, family, lines) => {
+    const session = open(p("above"), ...FAMILIES[family].body, p("below"));
+    const peer = releasedPeer(session.context);
+    const before = drawn(session);
+    const selected = over(session, "one", "three");
+    const ack = applies(session, as(format, selected));
+    expect(drawn(session)).toEqual(["above", ...lines, "below"]);
+    expect(ack.selection).toEqual(over(session, "one", "three"));
+    expect(applies(session, { type: "undo" }).selection).toEqual(over(session, "one", "three"));
+    expect([drawn(session), session.controller.state().canUndo]).toEqual([before, false]);
+    applies(session, { type: "redo" });
+    expect(drawn(session)).toEqual(["above", ...lines, "below"]);
+    peer.check();
+  });
+
+  test("items go under the one before them and back, with what is under them; the first of a list cannot, nor can lines outside one", () => {
+    const session = open(bullets([p("one")], [p("two")], [p("three"), bullets([p("four")])], [p("five")]), p("six"));
+    applies(session, as("indent", over(session, "two", "three")));
+    expect(drawn(session)).toEqual(["- one", "  - two", "  - three", "    - four", "- five", "six"]);
+    applies(session, as("outdent", over(session, "two", "four")));
+    expect(drawn(session)).toEqual(["- one", "- two", "- three", "  - four", "- five", "six"]);
+    refuses(session, as("indent", over(session, "one", "two")), { reason: "unsupported" });
+    refuses(session, as("indent", over(session, "five", "six")), { reason: "unsupported" });
+    refuses(session, as("outdent", over(session, "five", "six")), { reason: "unsupported" });
+  });
+
+  test("lines become one list with the lists of that kind around them, and one list changes its kind whole", () => {
+    const session = open(bullets([p("one")]), p("two"), p("three"), bullets([p("four")]), list("orderedList", "listItem", [p("five")]), p("end"));
+    applies(session, as("bullet", over(session, "two", "three")));
+    expect(drawn(session)).toEqual(["- one", "- two", "- three", "- four", "1. five", "end"]);
+    applies(session, as("ordered", over(session, "two", "three")));
+    expect(drawn(session)).toEqual(["1. one", "2. two", "3. three", "4. four", "5. five", "end"]);
+  });
+
+  test("Text and headings leave alone what is no line; anything else moves a divider along and refuses a card, by name", () => {
+    const session = open(
+      p("one"),
+      divider,
+      node("mathBlock", { latex: "x^2" }),
+      node("codeBlock", { language: "ts" }, text("let a")),
+      p("two"),
+      p("below"),
+      p("end"),
+    );
+    const label = session.replica.blocks[2].label;
+    applies(session, as("heading2", over(session, "one", "two")));
+    expect(drawn(session)).toEqual(["## one", "---", `#${label}`, "` let a", "## two", "below", "end"]);
+    applies(session, as("paragraph", over(session, "one", "two")));
+    expect(drawn(session)).toEqual(["one", "---", `#${label}`, "` let a", "two", "below", "end"]);
+    for (const format of ["quote", "callout", "bullet"] as const)
+      refuses(session, as(format, over(session, "one", "two")), { reason: "protected", name: label });
+    // Selected at an end it is in the way as well; touched there it is not.
+    refuses(session, as("quote", range(session, 2, 0, 5, 1)), { reason: "protected", name: label });
+    const { selection } = applies(session, as("quote", range(session, 2, 1, 5, 1)));
+    expect(drawn(session)).toEqual(["one", "---", `#${label}`, ">` let a", ">two", ">below", "end"]);
+    expect(selection).toEqual(range(session, 3, 0, 5, 1));
+    applies(session, as("quote", range(session, 0, 0, 1, 1)));
+    expect(drawn(session).slice(0, 2)).toEqual([">one", "---"]);
+  });
+
+  test("a card that holds lines refuses a heading too, and so does a line the iPad does not know", () => {
+    const session = open(p("one"), table, p("before ", node("futureInline", { a: 1 })), p("end"));
+    const name = session.replica.blocks[1].label;
+    for (const format of ["heading1", "quote"] as const) {
+      refuses(session, as(format, over(session, "one", "before")), { reason: "protected", name });
+      refuses(session, as(format, over(session, "before", "end")), { reason: "protected", name: expect.stringMatching(/^before /) as unknown as string });
+    }
+  });
+
+  test("what the lines are already is no change", () => {
+    const session = open(p("one"), p("two"), heading("h", 2, "three"), heading("i", 2, "four"));
+    const before = canonicalState(session.doc);
+    expect(applies(session, as("paragraph", over(session, "one", "two"))).selection).toEqual(over(session, "one", "two"));
+    applies(session, as("heading2", over(session, "three", "four")));
+    expect(canonicalState(session.doc)).toEqual(before);
+    expect(session.controller.state().canUndo).toBe(false);
+  });
+
+  test("dividers alone have no line to change", () => {
+    const session = open(p("one"), divider, divider, p("two"));
+    refuses(session, as("bullet", range(session, 1, 0, 2, 1)), { reason: "unsupported" });
+  });
+
+  test("a type right after typing in one of the lines, and typing right after a type: each its own undo step", () => {
+    const session = open(p("one"), p("two"), p("end"));
+    const { from, to } = over(session, "one", "two");
+    session.batch([{ type: "insert", at: from, text: "x" }, as("task", { from: point(from.block, 2), to })]);
+    expect(drawn(session)).toEqual(["[] oxne", "[] two", "end"]);
+    applies(session, { type: "insert", at: point(session.ref(1), 3), text: "!" });
+    applies(session, { type: "undo" });
+    expect(drawn(session)).toEqual(["[] oxne", "[] two", "end"]);
+    applies(session, { type: "undo" });
+    expect(drawn(session)).toEqual(["oxne", "two", "end"]);
+    applies(session, { type: "undo" });
+    expect(drawn(session)).toEqual(["one", "two", "end"]);
+  });
+
+  test("a page of many lines can be changed whole, one that holds more text than an edit may copy is refused", () => {
+    const session = open(...Array.from({ length: 300 }, (_, index) => p(`line ${index}`)));
+    const whole = (of: Session) => range(of, 0, 0, of.replica.blocks.length - 1, 1);
+    applies(session, as("bullet", whole(session)));
+    // And the line a page always ends with.
+    expect(kinds(session)).toEqual([...Array(300).fill("bullet"), "paragraph"]);
+    applies(session, { type: "undo" });
+    applies(session, as("heading1", whole(session)));
+    // By its length, and by what it takes to write it: three bytes for each of these characters.
+    for (const line of ["x".repeat(1_000), "漢".repeat(400)]) {
+      const long = open(...Array.from({ length: 100 }, () => p(line)));
+      for (const format of ["heading1", "bullet", "quote", "callout"] as const) refuses(long, as(format, whole(long)), { reason: "range-too-large" });
+    }
   });
 });
 

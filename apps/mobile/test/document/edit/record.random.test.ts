@@ -184,8 +184,12 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
     };
     const kind = block.kind === "codeBlock" && r.chance(0.15) ? -1 : r.int(100);
     if (kind < 0) add("code indented");
-    const edits: Edit[] =
-      kind < 0
+    const below = editor.replica.blocks[editor.replica.blocks.indexOf(block) + 1 + r.int(3)];
+    const format = r.pick(["paragraph", "heading1", "bullet", "ordered", "task", "quote", "callout", "indent", "outdent"] as const);
+    const lineFormats = below && r.chance(0.05);
+    const edits: Edit[] = lineFormats
+      ? [{ type: "formatBlocks", range: { from: point(ref, at), to: point(below.ref, r.int(2) && blockText(below).length) }, format }]
+      : kind < 0
         ? [{ type: r.pick(["indentCode", "indentCode", "outdentCode"] as const), range: span() }]
         : kind < 12
           ? [{ type: "replace", range: span(), text: r.chance(0.2) ? token(1) + hardBreak + token(1) : token(1 + r.int(3)) }]
@@ -220,6 +224,7 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
                                 : typing();
     const { acks, took } = editor.batch(...edits);
     for (const { status } of acks) add(status);
+    if (lineFormats && acks[0].status === "applied") add("several formatted");
     holds("nothing written outside an attempt", took.length, 0);
   }
 

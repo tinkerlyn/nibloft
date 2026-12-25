@@ -246,7 +246,15 @@ export class FixtureDocument {
         const card = covered.find((item) => item.kind === "card" || item.protected?.length);
         if (card) return refused("protected");
         const next = this.formatted(covered, edit.format);
-        return next ? applied(this.commit(next.map((block) => this.restyle(block)), target), target) : refused("unsupported");
+        return next
+          ? applied(
+              this.commit(
+                next.map((block) => this.restyle(block)),
+                target,
+              ),
+              target,
+            )
+          : refused("unsupported");
       }
       return refused(blocks.slice(index, endBlock + 1).some((item) => isAtom(item) || item.protected?.length) ? "protected" : "unsupported");
     }
@@ -367,10 +375,7 @@ export class FixtureDocument {
       case "outdent":
       case "toggleTask": {
         if (edit.type === "toggleTask" ? block.kind !== "task" : !isList(block)) return refused("unsupported");
-        const next: Block =
-          edit.type === "toggleTask"
-            ? { ...block, checked: !block.checked }
-            : indented(block, edit.type);
+        const next: Block = edit.type === "toggleTask" ? { ...block, checked: !block.checked } : indented(block, edit.type);
         return applied(this.commit([this.restyle(next)], target));
       }
     }

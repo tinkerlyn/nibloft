@@ -26,6 +26,12 @@ export type FormatBlocks = { type: "formatBlocks"; range: TextRange } & (
   { format: "paragraph" | ListName | "blockquote" | "callout" | "indent" | "outdent" } | { format: "heading"; level: 1 | 2 | 3 }
 );
 
+/**
+ * What one edit may copy. Wider than for the edits of one line, whose update is not measured before it is sent: past this no
+ * update fits, and whoever applies the edit holds it to its true size.
+ */
+const FORMAT_LIMIT = 4 * COPY_LIMIT;
+
 export function planFormatBlocks(
   fragment: Y.XmlFragment,
   inspection: Inspection,
@@ -92,7 +98,7 @@ export function planFormatBlocks(
   // Something beside the lines that would have to be written anew with them.
   if (beside) return { reason: "protected-content", block: unknownIn(beside) };
   if (typeof plan === "string") return plan;
-  if (copied > COPY_LIMIT) return { reason: "unsupported-structure", tooLarge: true };
+  if (copied > FORMAT_LIMIT) return { reason: "unsupported-structure", tooLarge: true };
   const changed = changedLines(before!, made!.doc);
   return () => {
     const placement = plan();
