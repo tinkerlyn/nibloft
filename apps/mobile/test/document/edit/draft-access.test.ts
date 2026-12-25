@@ -436,8 +436,9 @@ describe("a page created on this iPad, when access to it ends", () => {
     const { d, id } = await draftPage("First line");
     await d.drafts.save(id, "First line\nd1-8", (await d.drafts.read(id))!.base);
     const [recorded] = await recordedText(d, id);
+    // As build 11 and earlier wrote the second row: a row of its own, with no record.
+    d.drafts["openRows"].clear();
     await d.drafts.save(id, "First line\nd1-84 and on", (await d.drafts.read(id))!.base);
-    // As build 11 and earlier wrote the second row.
     await d.replica.write((tx) =>
       tx.run({ table: "document_draft_edits" }, "DELETE FROM document_draft_edits WHERE operation_id <> ?", [recorded!.operation_id]),
     );

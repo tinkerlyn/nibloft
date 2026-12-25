@@ -59,6 +59,8 @@ export function addedText(before: string, after: string): string {
   return next === rest.length ? kept.join("") : "";
 }
 
+const letters = (text: string) => text.replaceAll("\n", "").length;
+
 type Decoded = ReturnType<typeof decodeUpdate>;
 type Shape = {
   /** The clients the row inserts items of. */
@@ -169,6 +171,21 @@ export function insertsText(row: Uint8Array): boolean {
 }
 
 /**
+ * Whether a save of a draft shows all it did in what it recorded: it inserted no more than it typed. A save that did
+ * (Enter in the middle of a line moves its end) keeps a row of its own, for `deletesOthersText` and `endedTyping` to
+ * find.
+ */
+export function insertsOnlyTyped(row: Uint8Array, typed: string): boolean {
+  const read = shape(row);
+  return !!read && letters(read.text) <= letters(typed);
+}
+
+/** The clients whose items `after` deletes and `before`, an earlier state of the same document, does not. */
+export function deletesItemsOf(before: Uint8Array, after: Uint8Array): number[] {
+  return deletedSince(decodeUpdate(after).ds, decodeUpdate(before).ds).map(({ client }) => client);
+}
+
+/**
  * Whether an unsent save of a draft deleted text of someone else's, as far as the rows can tell. A letter typed over
  * the same letter of theirs changes nothing, so it is in no record ("ask Anna" typed over a line that begins with "a"
  * records "sk Anna"), and such a save looks like one that only deleted. Takes every row of the page this iPad wrote, in
@@ -187,7 +204,6 @@ export function deletesOthersText(rows: readonly { bytes: Uint8Array; unsent: bo
   const shapes = rows.map(({ bytes }) => shape(bytes));
   // What the person already sent counts as someone else's here: a letter typed over the same letter of it is missing too.
   const own = ownClients(shapes.filter((_, index) => rows[index]!.unsent));
-  const letters = (text: string) => text.replaceAll("\n", "").length;
   let known = mergeDeleteSets([]);
   let first = true;
   for (const [index, row] of shapes.entries()) {

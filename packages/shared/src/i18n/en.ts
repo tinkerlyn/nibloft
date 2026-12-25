@@ -4964,4 +4964,7 @@ export const en = {
   "mobileDocumentEditor.mentions": "Suggestions",
   "mobileDocumentEditor.mentions.count": { one: "{count} suggestion", other: "{count} suggestions" },
   "mobileDocumentEditor.banner": "Page status",
+  "mobileDocumentEditor.unsent.waiting": "Not sent yet",
+  "mobileDocumentEditor.unsent.offline": "Offline · Changes will send when you reconnect.",
+  "mobileDocumentEditor.unsent.none": "No unsent changes left",
 } as const;

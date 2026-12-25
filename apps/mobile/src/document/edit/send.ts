@@ -188,6 +188,8 @@ export type DraftPolicy = {
   /** Undefined when the page has no unretired draft. */
   read(tx: ReadTransaction, pageId: string): Task<DraftState | undefined>;
   block(tx: WriteTransaction, pageId: string, draft: DraftState, block: Block | null, catalog: string | null): Task<void>;
+  /** Called before a request with these rows is handed on: from then on they keep their IDs and bytes. */
+  leaving?(pageId: string, operationIds: readonly string[]): void;
 };
 
 /**
@@ -963,6 +965,7 @@ export class DocumentSender {
       }
       const operationIds = rows.map(({ operationId }) => operationId);
       this.last = id;
+      this.options.policy.leaving?.(id, operationIds);
       try {
         await context.wire.send(
           id,

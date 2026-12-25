@@ -463,6 +463,7 @@ export async function mixedWorld() {
     launches.add({
       pathChanged() {
         if (!alive) return;
+        drafts.setOffline(!network.online);
         engine.invalidatePolicy();
         owed = true;
         if (online()) editing.live?.wake();
@@ -734,6 +735,17 @@ export async function mixedWorld() {
       /** The editing session's state for the page. */
       state: (pageId) => sessions.session(pageId)?.state,
       senderReads: () => senderReads,
+      /**
+       * What the page says of its unsent edits (`PageStatus`), an entry each time that changes: the status, or `sent`
+       * once nothing is left to send, or `hidden` when its edits are locked.
+       */
+      unsent(pageId) {
+        const said = [];
+        const show = (status, sent) => said.push(status ?? (sent ? "sent" : "hidden"));
+        const stop = drafts.watchUnsent(pageId, show, mono, { set: manual.setTimeout, clear: manual.clearTimeout });
+        cleanup(async () => stop(), "the iPad's status of unsent edits");
+        return said;
+      },
       /** The editing document's plain text, as the iPad's model holds it. */
       modelText: (pageId) => plainText(documents.get(pageId)().getXmlFragment("default")),
       /** Waits for queued rows, then sends at once, as on pane close or connection return. */

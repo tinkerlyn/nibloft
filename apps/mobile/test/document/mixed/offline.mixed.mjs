@@ -1,4 +1,6 @@
 import { expect, it } from "vitest";
+import { SidebarEdits } from "../../../src/sidebar/edits";
+import { waitUntil } from "./wait.mjs";
 import { mixedWorld, paragraph } from "./harness.mjs";
 
 const MINUTE = 60_000;
@@ -152,4 +154,47 @@ it("keeps a page locked whose access was taken away while the iPad was offline, 
   await expectLocked(again, [shared], [reopened[0]]);
   await expectOpen(again, [own], [reopened[1]], "start typed");
   expect(w.storedText(shared)).not.toContain("typed");
+});
+
+it("a page says that its typing is not sent while the iPad is offline, a page made there too, until the server has it, and the browser then shows it", async () => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const known = await w.page([paragraph("Alpha line")], ipad);
+  const pane = ipad.open(known);
+  await ipad.settle();
+  const tab = await w.web.open(known);
+
+  w.network.online = false;
+  const made = crypto.randomUUID();
+  await new SidebarEdits(ipad.engine).create({ id: made, workspaceId: w.workspaceId, parentId: null, title: "Made offline", pageType: "document", linkInParent: false });
+  ipad.drafts.retain(made);
+  const said = [ipad.unsent(known), ipad.unsent(made)];
+  await type(ipad, [pane], "Alpha line", " typed offline");
+  await ipad.drafts.save(made, "First words", (await ipad.drafts.read(made)).base);
+  await w.advance(1_000);
+  await ipad.settle();
+  await w.advance(3_000);
+  expect(said).toEqual([[], []]);
+  await w.advance(3_000);
+  expect(said).toEqual([["offline"], ["offline"]]);
+  await w.advance(MINUTE);
+  expect(said).toEqual([["offline"], ["offline"]]);
+
+  // Back online, nothing sent yet: the page does not claim that it is.
+  w.network.online = true;
+  expect(said).toEqual([["offline", "waiting"], ["offline", "waiting"]]);
+  expect(w.storedText(known)).not.toContain("typed offline");
+  await ipad.syncCatalog();
+  await ipad.reconnected();
+  await w.advance(1_000);
+  await ipad.settle();
+  expect(said).toEqual([["offline", "waiting", "sent"], ["offline", "waiting", "sent"]]);
+  // The browser gets the text with nothing more from the iPad.
+  const asked = w.requests.filter(({ kind }) => kind === "updates").length;
+  await waitUntil(async () => (await tab.plain()).includes("Alpha line typed offline"), { what: "the browser to show the typing" });
+  const other = await w.web.open(made);
+  await waitUntil(async () => (await other.plain()).includes("First words"), { what: "the browser to show the new page's text" });
+  expect(w.requests.filter(({ kind }) => kind === "updates")).toHaveLength(asked);
+  expectSent(w, [known], "typed offline");
+  expectSent(w, [made], "First words");
 });

@@ -5010,4 +5010,7 @@ export const fr: Messages = {
   "mobileDocumentEditor.mentions": "Suggestions",
   "mobileDocumentEditor.mentions.count": { one: "{count} suggestion", other: "{count} suggestions" },
   "mobileDocumentEditor.banner": "État de la page",
+  "mobileDocumentEditor.unsent.waiting": "Pas encore envoyé",
+  "mobileDocumentEditor.unsent.offline": "Hors ligne · Les modifications seront envoyées à la reconnexion.",
+  "mobileDocumentEditor.unsent.none": "Plus aucune modification à envoyer",
 };

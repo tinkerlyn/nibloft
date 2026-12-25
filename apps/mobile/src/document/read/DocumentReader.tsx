@@ -12,6 +12,7 @@ import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import { ShellContext } from "../../shell/context";
 import { ScrollerContext, type Scroller } from "../../tabs/scroller";
 import { pageAt, type Place } from "../places";
+import { PageStatus } from "../UnsentStatus";
 import { blockGap, DocumentBlock } from "./blocks";
 import { JumpBody, useJump, type Jump } from "./jump";
 import { loadDocument, type LoadedDocument } from "./load";
@@ -81,15 +82,19 @@ function ReadPage(props: Props) {
 function EditableRoute(props: Props) {
   const access = usePageReader(props.pageId);
   return (
-    <EditablePage pageId={props.pageId} pages={props.pages} fill={props.fill} queue={access.queue} place={props.place} read={(local) => <ReadBody {...props} access={access} local={local} />} />
+    <EditablePage pageId={props.pageId} pages={props.pages} fill={props.fill} queue={access.queue} place={props.place} read={(local, editable) => <ReadBody {...props} access={access} local={local} editable={editable} />} />
   );
 }
 
-/** `live`: the page is on screen here alone, not under the editor or in its place, so its live room is joined here. */
-function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, local = true, live = false }: Props & {
+/**
+ * `live`: the page is on screen here alone, not under the editor or in its place, so its live room is joined here and
+ * its unsent edits are told of here. `editable`: the native editor takes the place of a draft that has gone over to it.
+ */
+function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, local = true, live = false, editable = false }: Props & {
   access: ReturnType<typeof usePageReader>;
   local?: boolean;
   live?: boolean;
+  editable?: boolean;
 }) {
   const { queue, readiness } = access;
   const presentation = useAccountPresentation();
@@ -149,7 +154,13 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
   if (state === "blocks") {
     content = (
       <ReaderContext.Provider value={reader}>
-        <LivePeople peers={peers} />
+        {live ? (
+          <PageStatus pageId={pageId}>
+            <LivePeople peers={peers} />
+          </PageStatus>
+        ) : (
+          <LivePeople peers={peers} />
+        )}
         {readiness.status === "incomplete" && (
           <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelSecondary[scheme] }]}>
             {t(reasons[readiness.reason])}
@@ -175,7 +186,7 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
   if (!local) return content;
   // A draft waiting for its body shows the page loading, or why it cannot yet; never the body itself, which it is
   // offered again with, as text to edit, once its own read sees it.
-  return <LocalDocument key={pageId} pageId={pageId} waiting={state === "load" ? content : loading}>{content}</LocalDocument>;
+  return <LocalDocument key={pageId} pageId={pageId} waiting={state === "load" ? content : loading} editor={editable}>{content}</LocalDocument>;
 }
 
 function formatBytes(bytes: number) {

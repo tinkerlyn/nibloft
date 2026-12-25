@@ -1,7 +1,7 @@
 import { expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { refreshAfter } from "../../src/downloads/model";
-import { appendDocumentUpdate } from "../../src/storage";
+import { acknowledgeDocumentUpdate, appendDocumentUpdate } from "../../src/storage";
 import { catalog, fixture, page, space } from "./fixtures";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
@@ -221,5 +221,54 @@ it("downloads again, for a reader still open on it, the body of a page restored 
   await f.queue.settled();
   expect(f.calls.bodies).toEqual(["note", "note"]);
   expect(await f.queue.readDocument("note")).toBeTruthy();
+  close();
+});
+
+it("checks an open page as typing starts and once the server has all of it, and not for each keystroke", async () => {
+  const root = makeTestTempDir("nibloft-typed-page-");
+  const f = await fixture(root);
+  onTestFinished(async () => {
+    await f.close();
+    await removeTestTempDir(root);
+  });
+  await catalog(f.replica, [space(), page("note")]);
+  const close = f.queue.viewPage("note");
+  await f.queue.settled();
+  const type = async (operationId: string) => {
+    await f.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "note", operationId, origin: "local", bytes: Uint8Array.of(0, 0) }));
+    await f.queue.settled();
+  };
+  const sent = async (...ids: string[]) => {
+    for (const id of ids) await f.replica.write((tx) => acknowledgeDocumentUpdate(tx, "note", id));
+    await f.queue.settled();
+  };
+  for (let key = 0; key < 40; key++) {
+    await type(`key-${key}`);
+    f.tick(200);
+  }
+  expect(f.calls.changes).toEqual(["note"]);
+
+  // Part of it is sent: the body would still lack the rest.
+  await sent(...Array.from({ length: 16 }, (_, key) => `key-${key}`));
+  expect(f.calls.changes).toEqual(["note"]);
+  // The server has it all, 8 seconds after the first check: the next one is due 2 seconds later, and reads the new body.
+  f.setVersion("2");
+  await sent(...Array.from({ length: 24 }, (_, key) => `key-${key + 16}`));
+  expect(f.calls.changes).toEqual(["note"]);
+  f.tick(2_000);
+  f.queue.wake();
+  await f.queue.settled();
+  expect(f.calls.changes).toEqual(["note", "note"]);
+  expect((await f.queue.readDocument("note"))?.version).toBe("2");
+
+  // Someone who pauses after every word has every word acknowledged: still one check in 10 seconds at most.
+  for (let word = 0; word < 10; word++) {
+    await type(`word-${word}`);
+    f.tick(1_000);
+    await sent(`word-${word}`);
+    f.tick(2_000);
+  }
+  expect(f.calls.changes.length).toBeLessThanOrEqual(2 + 3);
+  expect(f.calls.changes.length).toBeGreaterThan(2);
   close();
 });

@@ -860,7 +860,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   monotonic clock (`performance.now()`), so moving the iPad's clock neither stretches nor shortens them; the wall
   clock is used only for new IDs and the clock check below.
 - **Scheduling.** Drafts are scheduled like editor rows, 2 seconds after the last save or 10 seconds after the oldest
-  unsent one. Attaching the sender (app start, account switch) runs a pass at once, and a page a pass finds without
+  unsent one, and by nothing else: their field used to send after every pause of 400 ms as well, which used up the
+  minute's requests while someone typed. A draft whose page the server does not know yet waits for the creation, and is
+  sent as soon as the sync confirms it (`sendConfirmed` in `drafts.ts`). Attaching the sender (app start, account switch) runs a pass at once, and a page a pass finds without
   a schedule, such as rows an earlier launch left, is sent in that pass. A send at once (pane close, background,
   connection return, Retry) skips the 2 and 10 second delays but not a page's backoff; `resume()`, on returning to
   the foreground and on connection return, ends the backoffs and clock waits first. `Retry-After`, the checkpoint
@@ -2414,12 +2416,28 @@ Yjs updates of the same body, so they carry over unchanged. The editor's sender 
 sends every page in sequence order and a draft's rows and later editor rows stay in order. Where its rules differ
 from the old draft sender's is listed under [As built](#as-built).
 
-`LocalDocument` still edits a draft as plain text until it retires ([The screen](#the-screen)). The next time the page
-is opened after that, it opens in the native editor like any Document. An empty Document shows one placeholder block
+`LocalDocument` still edits a draft as plain text until it retires ([The screen](#the-screen)). From then on the page
+shows in the native editor like any Document. An empty Document shows one placeholder block
 that exists only in the display; the first text typed into it inserts a paragraph. Drafts with recovery text keep
 showing it with Copy and Discard. Opening unretired drafts in the native editor as well (the editing document would
 start from the downloaded body, if any, and the draft's rows) is not built; `LocalDocument` and the plain-text editing
 in `draftText.ts` can go once it is, and `draftParagraphs` and `draftText` remain for reading recovery.
+
+- **One row while nothing left.** The field saves its whole text after every keystroke. What a save adds goes into the
+  page's last row while no request was made with that row, by the same writer, up to 8 KiB, so that a line of typing is
+  one row and one request, not one a key. The row keeps its ID, and its record of typed text grows with it. The sender
+  tells the drafts which rows it is about to send (`DraftPolicy.leaving`); from then on, and after a relaunch, a row is
+  never written to again. A save checks that once more as it commits and starts a new row if its row left meanwhile. A
+  save that deletes stored text, or that inserts more than was typed (Enter in someone else's line moves the end of it),
+  gets a row of its own, since the rules below look at such rows one at a time. So does every save while a grant check
+  is under way: the rows from before it stay as they are until access is known.
+- **Going over to the editor.** A draft retires in the read that finds every row acknowledged and covered by the
+  downloaded body. It does so while the page is open only where the editor takes the field's place, and only while
+  nobody is in the field and it has nothing left to save (`retain(id, idle)`), in every pane that shows it: the native
+  view has no way to take over a caret, so a person who is typing stays in the field. The body is checked at most once
+  in 10 seconds ([The page that is typed into](../../downloads/README.md#the-page-that-is-typed-into)), so the change
+  comes within about 10 seconds of leaving the field. The field keeps its text and takes no more until the editor shows.
+  A key that was already on its way takes the draft back in its save (`takeBack`), and the page stays in the field.
 
 ### Typed text, access and sessions
 
@@ -2666,6 +2684,8 @@ describer's labels and the cards' readings; the slot closes it when the account 
   again as changes arrive, for ten seconds and until the person scrolls or types, since search can know a newer version
   than the session opened with. After that the page stays at its top. Contents entries in a card's sheet and links to a
   block of the same page close the sheet, if there is one, and go the same way. Nothing here writes to the document.
+- **Unsent edits.** The same row says on its left when the page's edits are not on the server though they should be:
+  [Unsent edits](#unsent-edits).
 - **Banner.** One plain banner above the text for each read-only reason, announced to VoiceOver. Its message is one
   element labelled "Page status: …", read once; its actions follow as buttons of their own. The page stays readable
   and selectable behind it.
@@ -2753,6 +2773,30 @@ Block type then lands on the text view under the bar and moves the caret there (
 happens on the input prototype screen too, with no editor screen or session, and with the keyboard inset turned off;
 the check relaunches the app before that step. Whether a finger on an iPad passes through the same way is for the
 hardware check.
+
+### Unsent edits
+
+A page says quietly, above its text, that typing is not sent (`PageStatus` in `UnsentStatus.tsx`, `watchUnsent` in
+`unsent.ts`). It is the same in the editor, in the plain field of a draft and in the read view.
+
+| The page's unsent rows | It says |
+| --- | --- |
+| None, or all of them younger than below | Nothing |
+| With a connection: the last edit is 5 seconds old, or the oldest 15 | "Not sent yet" |
+| Offline, as the sidebar tells it: the oldest is 5 seconds old | "Offline · Changes will send when you reconnect." |
+| Locked, blocked or recovered: a banner or a message explains them | Nothing: that message is the only one |
+
+- **When.** The sender lets an edit go 2 seconds after the last one and 10 seconds after the oldest at the latest, so
+  with a working connection neither time is reached, however long someone types. Once shown it stays, through more typing,
+  until no row is left without the server's acknowledgement. A request whose answer was lost leaves its
+  rows unsent. Rows a page had when it opened count as old offline; with a connection they get the same 5 seconds, since they
+  are about to be sent.
+- **Source.** The journal's rows of the page that are not acknowledged, without those that only give back text the server
+  lost, read when the table changes and at most four times a second. It asks the server for nothing and writes nothing.
+  While the page's edits are locked the rows are not read, and what was shown goes at once.
+- **VoiceOver** hears it once as it appears and "No unsent changes left" once as the last row is acknowledged, and nothing
+  as the wording changes between the two states, as rows are locked, or beside a banner. The text follows Dynamic Type;
+  the row keeps its height while it is empty, so that the page's text does not move.
 
 ## Acceptance harness
 
