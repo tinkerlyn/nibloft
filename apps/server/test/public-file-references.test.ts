@@ -1,11 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
+import { mkdir, writeFile } from "node:fs/promises";
 import type { FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { LINK_DEFAULTS, writeContent, type ProseMirrorNode } from "../src/collab.js";
 import { eq } from "drizzle-orm";
 import { attachments, pages } from "../src/db/schema.js";
 import { createFilePage } from "../src/file-pages.js";
-import { fileStore } from "../src/files.js";
+import { fileStore, FolderStore, uploadsDir } from "../src/files.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -49,12 +50,17 @@ async function filePage(parentId: string, filename: string) {
   return { id: page.id, attachmentId: attachment.id };
 }
 
-/** An image uploaded to an ordinary page. */
-async function image(pageId: string, filename: string, id: string = randomUUID()) {
+function imageFixture(pageId: string, filename: string, id: string = randomUUID()) {
   const bytes = Buffer.from(`GIF89a ${filename}`);
-  await fileStore(app.config.dataDir).putBuffer(id, bytes, "image/gif");
-  app.db.insert(attachments).values({ id, pageId, filename, mimeType: "image/gif", size: bytes.length, createdBy: userId }).run();
-  return id;
+  return { bytes, row: { id, pageId, filename, mimeType: "image/gif", size: bytes.length, createdBy: userId } };
+}
+
+/** An image uploaded to an ordinary page. */
+async function image(pageId: string, filename: string, id?: string) {
+  const { bytes, row } = imageFixture(pageId, filename, id);
+  await fileStore(app.config.dataDir).putBuffer(row.id, bytes, row.mimeType);
+  app.db.insert(attachments).values(row).run();
+  return row.id;
 }
 
 const file = (id: string) => `/api/attachments/${id}`;
@@ -425,9 +431,33 @@ describe("a public Document's references to files", () => {
   });
 
   it("looks up more files than fit in one query", async () => {
-    const { published, outside } = await scene();
-    const inside: string[] = [];
-    for (let i = 0; i < 1002; i++) inside.push(await image(published, `${i}.gif`));
+    const published = await admin.createPage(space, "Published");
+    const unpublished = await admin.createPage(space, "Unpublished");
+    const outside = await image(unpublished, "outside.gif");
+    const fixtures = Array.from({ length: 1002 }, (_, i) => imageFixture(published, `${i}.gif`));
+    const store = new FolderStore(uploadsDir(app.config.dataDir));
+    await mkdir(store.dir, { recursive: true });
+    // Seed committed files directly with bounded concurrency.
+    const concurrency = 64;
+    await Promise.all(
+      Array.from({ length: concurrency }, async (_, start) => {
+        for (let i = start; i < fixtures.length; i += concurrency) {
+          const { bytes, row } = fixtures[i]!;
+          await writeFile(store.path(row.id), bytes);
+        }
+      }),
+    );
+    // The synthetic GIFs have no searchable text, so keep them out of the OCR queue.
+    const rows = fixtures.map(({ row }) => ({ ...row, textStatus: "unsupported" as const }));
+    app.db.transaction((tx) => {
+      const batchSize = 64;
+      for (let i = 0; i < rows.length; i += batchSize) {
+        tx.insert(attachments)
+          .values(rows.slice(i, i + batchSize))
+          .run();
+      }
+    });
+    const inside = fixtures.map(({ row }) => row.id);
     const ids = [...inside.slice(0, 499), outside, ...inside.slice(499, 1000), outside.toUpperCase(), ...inside.slice(1000)];
     await writeContent(app.collab, app.db, published, { type: "doc", content: ids.map((id) => ({ type: "image", attrs: { src: file(id) } })) });
     const { content, served } = await visit(published);

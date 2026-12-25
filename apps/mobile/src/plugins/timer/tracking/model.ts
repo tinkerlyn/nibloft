@@ -10,6 +10,7 @@ import {
   type TrackerFields,
 } from "../../../reuse/timer";
 import { elapsed, MINUTE, skip, stop, type TimerAlert, type TimerPreferences, type TimerState } from "../core/clock";
+import type { TrackedRun } from "./destination";
 
 export type TrackerStart = { id: string; fields: TrackerFields; comment: string };
 export type LogInput = {
@@ -47,6 +48,7 @@ export type LogCandidate = {
   kind: "countdown" | "focus" | "stop" | "skip";
   askBeforeSaving: boolean;
   checkedPromptSession?: number;
+  run?: TrackedRun;
 };
 
 function candidateFor(state: TimerState, at: number, kind: LogCandidate["kind"], prefs: TimerPreferences): LogCandidate | undefined {
@@ -79,7 +81,7 @@ export function previewLogCandidate(candidate: LogCandidate) {
   return interval(candidate, candidate.kind === "focus" || candidate.kind === "skip");
 }
 
-export function resolveLogCandidate(candidate: LogCandidate, tracker: TimerTracker): (LogInput & { durationMs: number }) | undefined {
+export function resolveLogCandidate(candidate: LogCandidate, tracker: Pick<TimerTracker, "pomodoroLog" | "databaseId" | "minMinutes">): (LogInput & { durationMs: number }) | undefined {
   const { state, kind } = candidate;
   const { sessionStart, trackerId, mode, fields, comment } = state;
   const perFocus = mode === "pomodoro" && tracker.pomodoroLog === "focus";
@@ -97,7 +99,7 @@ export function resolveLogCandidate(candidate: LogCandidate, tracker: TimerTrack
   };
 }
 
-export function isShortTimerLog(log: LogInput, tracker: TimerTracker) {
+export function isShortTimerLog(log: LogInput, tracker: Pick<TimerTracker, "minMinutes">) {
   return !timerLogLongEnough(log, tracker);
 }
 

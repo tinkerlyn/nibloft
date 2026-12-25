@@ -1,6 +1,8 @@
+import { storageLimitReason } from "../policy/storage-limit";
 import { mobileStepUpActionClass, type MobileStepUpActionClass } from "../reuse/security";
 import { mobileSharingConflictSchema, type PageRole } from "../reuse/sharing";
 import { WORKSPACE_ROLES, type WorkspaceRole } from "../reuse/spaces";
+import type { StorageLimitReason } from "../reuse/storage";
 
 const messages = {
   invalid_url: "Enter a valid server address.",
@@ -74,7 +76,11 @@ export class ConnectionError extends Error {
     readonly details: {
       status?: number;
       importLimitMessage?: string;
+      /** Why a team can't take the person in yet, in the server's words: it is full, or its administrator has to approve them. */
+      memberLimitMessage?: string;
       maxBytes?: number;
+      /** Which limit a `storage_limit` refusal names. Absent when the server names none or one this app doesn't know. */
+      storageReason?: StorageLimitReason;
       target?: string;
       instanceId?: string;
       retryAfterMs?: number;
@@ -120,7 +126,7 @@ const apiCodes: Record<string, ConnectionErrorCode> = {
 };
 
 export function apiError(status: number, body: unknown, retryAfterMs?: number, oauth = false): ConnectionError {
-  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, message, spaces, maxBytes } = record(body);
+  const { error, error_reason: reason, actionClass: requestedClass, reason: resetReason, retryAfter, retryAfterSeconds, message, spaces, maxBytes } = record(body);
   const actionClass = status === 403 && error === "step_up_required" ? mobileStepUpActionClass.safeParse(requestedClass).data : undefined;
   const sharingConflict = status === 409 && error === "sharing_role_conflict" ? mobileSharingConflictSchema.safeParse(body).data : undefined;
   const { currentRole } = record(body);
@@ -136,11 +142,14 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
   else if (status === 403) fallback = "forbidden";
   else if (status === 410) fallback = "gone";
   else if (status === 423) fallback = "locked";
+  const storageReason = status === 413 && error === "storage_limit" ? storageLimitReason(resetReason) : undefined;
   const knownForStatus = status === 429 || status >= 500 ? undefined : known;
   return new ConnectionError(knownForStatus ?? fallback, {
     status,
     ...(status === 413 && (error === "too_large" || error === "file_too_large") && { importLimitMessage: displayText(message, 512) }),
+    ...(status === 409 && error === "team_member_limit" && { memberLimitMessage: displayText(message, 500) }),
     ...(status === 413 && Number.isSafeInteger(maxBytes) && typeof maxBytes === "number" && maxBytes > 0 && { maxBytes }),
+    ...(storageReason && { storageReason }),
     ...(actionClass && { actionClass }),
     ...(sharingConflict && { currentSharingRole: sharingConflict.currentRole }),
     ...(status === 409 && error === "sharing_role_conflict" && { currentWorkspaceRole: currentRole === null ? null : workspaceConflict }),
@@ -162,6 +171,9 @@ export function apiError(status: number, body: unknown, retryAfterMs?: number, o
       }),
     retryAfterMs:
       retryAfterMs ??
+      (status === 429 && typeof retryAfterSeconds === "number" && Number.isSafeInteger(retryAfterSeconds) && retryAfterSeconds >= 0
+        ? Math.min(Number.MAX_SAFE_INTEGER, retryAfterSeconds * 1000)
+        : undefined) ??
       (status === 409 &&
       error === "catalog_snapshot_only" &&
       Number.isSafeInteger(retryAfter) &&

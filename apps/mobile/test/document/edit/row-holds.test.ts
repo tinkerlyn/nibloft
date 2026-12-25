@@ -6,12 +6,13 @@ import { ReplicaManager } from "../../../src/storage/manager";
 import { purgeConfirmedPermanentDelete, withCatalogRead } from "../../../src/sync/catalog";
 import { pendingSyncWork } from "../../../src/sync/outbox";
 import { selection } from "../../database/fixture";
-import { identity } from "../../downloads/fixtures";
+import { identity, page } from "../../downloads/fixtures";
+import type { PageFrame } from "../../../src/sync/types";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { cleanup } from "./access-fixture";
 import { scanReplica } from "./replica-scan";
 import { database, DB, SERVER } from "./row-fixture";
-import { expectEnded, expectHeld, expectHeldAfterWebDelete, expectSentAfterRestore, publishOn, unsentRow } from "./row-hold-fixture";
+import { expectAccessLocked, expectEnded, expectHeld, expectHeldAfterWebDelete, expectSentAfterRestore, publishOn, unsentRow } from "./row-hold-fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -21,6 +22,76 @@ vi.mock("expo-crypto", () => ({
     return bytes;
   },
 }));
+
+it.each(["draft", "editor"] as const)("keeps a team row's %s update locked until an exact resource check", async (kind) => {
+  const d = await unsentRow(kind, true);
+  await d.remove("r1");
+  expect(await d.replica.read("SELECT page_id, database_id FROM document_edit_holds")).toEqual([{ page_id: "r1", database_id: DB }]);
+  expect(await d.drafts.read("r1")).toBeUndefined();
+  expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+  expect(await d.readable("r2")).toBe(true);
+  await d.upsert("r1");
+  await d.flush();
+  expect(d.sent()).toEqual([]);
+  expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+});
+
+describe.each(["draft", "editor"] as const)("a team row with an unsent %s row that the catalog lists itself, as a favourite or one of the recents", (kind) => {
+  const listed = { ...page("r1"), kind: "row", parentId: DB } as PageFrame;
+  const holds = (d: Awaited<ReturnType<typeof unsentRow>>) => d.replica.read("SELECT page_id, workspace_id, database_id FROM document_edit_holds");
+
+  it("follows its database once it is dropped from them: not locked, still readable, sent once", async () => {
+    const d = await unsentRow(kind, true);
+    await d.publish([database(), listed]);
+    await d.publish([database()]);
+    expect(await holds(d)).toEqual([]);
+    expect(await d.held()).toBe(false);
+    expect(await d.readable("r1")).toBe(true);
+    expect((await d.unsent()).map(({ operation_id }) => operation_id)).toEqual(d.before);
+    for (let i = 0; i < 2; i++) await d.flush();
+    expect(d.accepted()).toEqual([{ id: d.before[0], update: d.beforeBytes }]);
+    expect(await d.recovered("r1")).toBeUndefined();
+  });
+
+  it("is locked when its database goes with it, and stays so until the server proves the grant", async () => {
+    const d = await unsentRow(kind, true);
+    await d.publish([database(), listed]);
+    await d.publish([]);
+    expect(await holds(d)).toEqual([{ page_id: "r1", workspace_id: "w", database_id: DB }]);
+    await expectAccessLocked(d);
+    await expectSentAfterRestore(d);
+  });
+
+  it("is locked when its database stays with no right to edit it", async () => {
+    const d = await unsentRow(kind, true);
+    await d.publish([database(), listed]);
+    await d.publish([{ ...database(), role: "viewer" } as PageFrame]);
+    await expectAccessLocked(d);
+  });
+
+  it("is locked when its database no longer lists it, whatever the trash shows", async () => {
+    for (const trash of [[], ["r1"]]) {
+      const d = await unsentRow(kind, true);
+      await d.publish([database(), listed]);
+      await d.remove("r1");
+      expect(await holds(d)).toEqual([]);
+      await d.publish([database()], { trash });
+      await expectAccessLocked(d);
+      await expectSentAfterRestore(d);
+    }
+  });
+
+  it("is locked under the database the catalog showed it in, not one this iPad recorded before it moved", async () => {
+    const d = await unsentRow(kind, true);
+    await d.publish([database(), listed]);
+    await d.replica.write(function* (tx) {
+      yield* tx.run({ table: "document_row_sources", key: "r1" }, "INSERT OR REPLACE INTO document_row_sources(page_id, database_id) VALUES ('r1', 'earlier')");
+      yield* tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET database_id = 'earlier' WHERE page_id = 'r1'");
+    });
+    await d.publish([]);
+    expect(await holds(d)).toEqual([{ page_id: "r1", workspace_id: "w", database_id: DB }]);
+  });
+});
 
 describe.each(["draft", "editor"] as const)("a database row with an unsent %s row, trashed on the web", (kind) => {
   it("the batch first: held, and still once the catalog shows the trash; restored, it sends its row", async () => {

@@ -3,15 +3,11 @@ import { Transform } from "node:stream";
 import { t, type FileImportJob } from "@nibloft/shared";
 import { and, eq, isNull, notInArray, sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
-import { readContent } from "../../../collab.js";
-import type { FileImportOptions } from "../../../import-files.js";
-import { requirePageRole } from "../../../permissions.js";
 import type { DbLike } from "../../../db/index.js";
 import { pages } from "../../../db/schema.js";
 import { pageMeta, sortPages } from "../../../pages.js";
 import { HttpError } from "../../../http.js";
 import { recheckMobileAccess } from "../../access.js";
-import { replaceDocument } from "./history.js";
 import { contentBudget, contentReceipt } from "./requests.js";
 
 const MiB = 1024 * 1024;
@@ -103,18 +99,5 @@ export function acceptMobileImport(
     receipt.authorize(tx);
     checkDestination(tx);
   };
-  const writeDocument: NonNullable<FileImportOptions["writeDocument"]> = (pageId, doc, append) => {
-    const publish = db.transaction(
-      (tx) => {
-        authorize(tx);
-        requirePageRole(tx, receipt.actor.userId, pageId, "editor");
-        const current = append ? readContent(req.server.collab, tx, pageId) : null;
-        const content = current ? { ...current, content: [...(current.content ?? []), ...(doc.content ?? [])] } : doc;
-        return replaceDocument(req.server, tx, pageId, content);
-      },
-      { behavior: "immediate" },
-    );
-    publish();
-  };
-  return { previous, authorize, writeDocument };
+  return { previous, authorize };
 }

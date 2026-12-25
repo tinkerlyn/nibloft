@@ -2,6 +2,7 @@ import { ConnectionError, isTerminal } from "../connection/errors";
 import { abortable, assertActive } from "../connection/http";
 import type { SyncEngine } from "../sync";
 import type { CommandContext } from "../sync/types";
+import { includeTeamEntries, sameShareTeam } from "../teams/directory";
 import { spaceWriteScope, type SpaceAdminClient, type SpaceAttempt, type SpaceChange } from "./admin";
 
 type Services = {
@@ -25,9 +26,12 @@ function definitiveRefusal(error: unknown): error is ConnectionError {
 export class SettledSpaceWrite extends ConnectionError {
   readonly outcomeUnknown: boolean;
 
-  constructor(error: ConnectionError) {
+  constructor(error: ConnectionError, replayingTeamCreation = false) {
     super(error.code, error.details);
-    this.outcomeUnknown = !error.details.serverCode || unavailableReceipts.includes(error.details.serverCode);
+    this.outcomeUnknown =
+      !error.details.serverCode ||
+      unavailableReceipts.includes(error.details.serverCode) ||
+      (replayingTeamCreation && error.details.serverCode === "not_found");
   }
 }
 
@@ -47,8 +51,10 @@ export async function writeSpace(
     if (change) {
       if ((await store.attempts()).some((saved) => spaceWriteScope(saved.change) === spaceWriteScope(change))) throw new ConnectionError("locked");
       await guard(change);
-      const catalog = await abortable(engine.refreshSpaceCatalog(), signal);
+      const creatingInTeam = change.kind === "create" && change.teamId !== undefined;
+      const catalog = await abortable(creatingInTeam ? engine.refreshSpaceCatalog(true) : engine.refreshSpaceCatalog(), signal);
       assertActive(signal);
+      if (creatingInTeam && catalog.refreshDeferred) throw new ConnectionError("cancelled");
       if (scope && (catalog.session !== scope.session || catalog.generation !== scope.generation)) {
         throw new ConnectionError("cancelled", { serverCode: "mobile_generation_changed" });
       }
@@ -56,6 +62,19 @@ export async function writeSpace(
       const selfLeave = change.kind === "member" && change.grant.id === accountId && change.grant.role === null;
       if (change.kind !== "create" && (!space || (!selfLeave && space.role !== "owner"))) {
         throw new ConnectionError("forbidden");
+      }
+      if ((change.kind === "member" || change.kind === "group") && change.pickerTeam) {
+        const team = change.pickerTeam;
+        await client.assertSession(catalog.session, signal);
+        const membership = await client.read(change.space, signal);
+        const unavailable = () => new ConnectionError("forbidden", { serverCode: "share_team_changed" });
+        if (!sameShareTeam(team, membership.team) || !membership.members.some(({ userId, role }) => userId === accountId && role === "owner")) {
+          throw unavailable();
+        }
+        const directory = await client.directory(team, signal);
+        const entries =
+          change.kind === "member" ? directory.members : team.grantsOnly ? directory.groups : includeTeamEntries(await client.groups(signal), directory.groups);
+        if (!entries.some(({ id }) => id === change.grant.id)) throw unavailable();
       }
       await beforeReserve?.();
       assertActive(signal);
@@ -82,7 +101,7 @@ export async function writeSpace(
         if (!signal.aborted && definitiveRefusal(error)) {
           await store.clear(current.key);
           await engine.refreshSpaceCatalog(true).catch(() => undefined);
-          throw new SettledSpaceWrite(error);
+          throw new SettledSpaceWrite(error, !change && current.change.kind === "create" && current.change.teamId !== undefined);
         }
         throw error;
       }

@@ -18,7 +18,7 @@ import { SecurityPane } from "./SecurityPane";
  * The pane of each section: one line per section. A pane that lists many rows with its own scroll view (`scrolls`) is
  * not wrapped in the detail's scroll view. To add a section, add its id and label to `sections.ts` and mount its pane here.
  */
-export const panes: Record<AccountSectionId, { Pane: ComponentType; scrolls?: boolean }> = {
+export const panes: Record<AccountSectionId, { Pane: ComponentType<{ visible: boolean }>; scrolls?: boolean }> = {
   profile: { Pane: ProfilePane },
   security: { Pane: SecurityPane },
   language: { Pane: LanguagePane },

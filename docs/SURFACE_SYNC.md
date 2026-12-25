@@ -1571,12 +1571,47 @@ ZIP writer stream the file and clean it up. Do not buffer an entire space's ink 
 body fails export rather than emitting an empty surface. A missing head returns `409 surface_body_unavailable`;
 a malformed stored surface that cannot be exported returns `500 internal`.
 
-**Not in the first release:** Surface archive uploads and imports. `POST /api/import/surface` returns
-`400 invalid_input` to an admitted session. Bearers receive `403 token_not_allowed`. The generic file import
-job reports `errorCode: "invalid_input"` for a standalone upload or ZIP member with the
-`.nibloft-surface.json` suffix (case-insensitive), before creating pages.
+### Surface interchange
 
-**Backups** include all surface tables in their SQLite snapshot. The restore marker is described in
+Use Import from files to upload a single exported ZIP or a standalone `.nibloft-surface.json`. In a ZIP, each surface member and
+its Markdown stub share the same path stem. Version 1 accepts live Notebook sheets and Whiteboard boards with strokes, text,
+sticky notes and shapes. Sheet paper, height, scope and item order, packed ink and transforms travel with the body. The destination
+allocates new page, sheet and item IDs and assigns new revision and sequence values. A Whiteboard's board scope uses the new page
+ID. Inert JSON inside paper and payloads stays inert.
+
+For a mixed ZIP, Markdown supplies Document bodies and in-archive page links, database projections supply rows and display
+values, and the File manifest supplies original PDFs. The job preserves the exported folder hierarchy and associates database
+rows by their source IDs within the archive. Mixed hierarchies go into the workspace root or under a Document parent. A
+destination database accepts a flat group of typed stubs. The importer remaps links to newly imported pages and files.
+
+A new workspace ZIP that includes File pages alongside Documents or databases uses the mixed layout even without a drawing.
+Its root `nibloft-assets.json` manifest identifies the layout, including when its attachment list is empty. The version 1
+manifest records each ordinary attachment's owner projection, member path, original filename, MIME type, size and SHA-256.
+This includes unlinked files. The importer verifies each declared attachment before publication. Older surface ZIPs can lack
+owner metadata. Their linked files can travel with Documents that reference them, and the import report lists unused files.
+[File-only imports](PAGE_TYPES.md#duplicating-exporting-and-importing-file-pages) and ordinary Markdown, CSV, HTML, Word and
+text imports keep their existing behavior.
+
+The entire typed batch is validated before publication. Unknown surface versions give `unsupported_surface_version`, unknown
+item types give `unsupported_item_type`, and unsupported ZIP layouts give `unsupported_surface_layout`. Malformed surface records
+give `invalid_input`. Member counts, expanded ZIP size, attachment sizes, per-surface limits and the destination's storage limit
+all apply. A surface JSON member can expand to at most 512 MiB within the aggregate import limit. Storage-limit failures give
+`storage_limit`. Permission and page type checks run again before publication. A failed job publishes no pages or attachment records.
+
+Browser sessions can also send a single archive as JSON to [the surface import endpoint](API.md#typed-bodies-in-zip-exports).
+The direct desktop app and phone PWA use the web import flow. The iPad and future native phone clients can consume imported
+bodies through the native surface manifest, item and file endpoints.
+
+A user export contains readable live content in the formats above. Surface version 1 has no attachment-bearing canvas items.
+Document and database projections carry their usual Markdown and tabular fidelity. Destination columns can be inferred from
+exported display values. Rich file-quote anchors, database relations,
+people and file cells, view definitions and plugin records do not round-trip as live references. A user export omits source grants,
+share links, revision history, drawing tombstones, annotations and reading state.
+
+An instance restore uses the SQLite snapshot and matching stored files. That snapshot includes the surface tables, history,
+permissions and instance accounts. Keep the original application secret so the instance can read its restored settings. Restore
+the matching bucket separately when object storage is configured. Follow the [deployment restore procedure](DEPLOYMENT.md) to
+reset restored device sessions before reopening access. The surface sync epoch changes on restore as described in
 [Lifecycle](#lifecycle-and-recovery).
 
 **Purge.** At startup and hourly, select expired receipts and tombstones with the age indexes. Expiry is at
@@ -1847,7 +1882,7 @@ Derived data and public links
 52. Typed text appears in search after the indexer runs; strokes never mark `text_dirty`; a deleted sheet's text
     disappears.
 53. `copyTree` of a notebook: fresh sheet and item IDs on the new page, rev 1, no tombstones. The copies are independent.
-54. Export contains the Markdown stub and only live authorized scope data. The server refuses surface imports.
+54. Export contains the Markdown stub and only live authorized scope data. Re-import rebuilds the live scopes and items with fresh identities.
 55. Public link: manifest and items without `createdBy`, no deleted sheets, 404 out of scope, expired and
     password-locked links refused, no write route.
 56. Events: a write sends a committed hint at most once per burst. Tests use two tokens of the same user with

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { mobileApiPrefix } from "../../src/connection/client";
+import { visibleCommand } from "../../src/policy/pending";
 import { MOBILE_COMMAND_BATCH_MAX } from "../../src/reuse/contracts";
 import { cells, follow, ok } from "./cell-edit-fixture.mjs";
 
@@ -22,7 +23,7 @@ async function drain(engine, replica, limitMs = 240_000) {
   const started = performance.now();
   for (;;) {
     const state = await engine.sync();
-    const [{ waiting }] = await replica.read("SELECT COUNT(*) AS waiting FROM sync_outbox WHERE state IN ('queued', 'sent')");
+    const [{ waiting }] = await replica.read(`SELECT COUNT(*) AS waiting FROM sync_outbox WHERE state IN ('queued', 'sent') AND ${visibleCommand}`);
     if (!waiting) return performance.now() - started;
     if (performance.now() - started > limitMs) throw new Error("The outbox did not drain: " + JSON.stringify(state));
     const wait = state.phase === "retry" ? Math.max(0, state.retryAt - Date.now()) : 0;
@@ -188,7 +189,7 @@ async function passes(fixture, count, { refuseFirstCommandBatch = false, hook } 
   const states = [];
   for (let pass = 0; pass < count; pass++) {
     states.push(await engine.sync());
-    const [{ waiting }] = await replica.read("SELECT COUNT(*) AS waiting FROM sync_outbox WHERE state IN ('queued', 'sent')");
+    const [{ waiting }] = await replica.read(`SELECT COUNT(*) AS waiting FROM sync_outbox WHERE state IN ('queued', 'sent') AND ${visibleCommand}`);
     if (!waiting) break;
   }
   const answered = f.requests
@@ -416,10 +417,8 @@ it("sends edits across two databases with page titles and icons, and holds only 
   for (const id of titled.slice(5)) expect(ok(await browser.get("/api/pages/" + id)).page.icon).toBe("🌊");
   expect(ok(await browser.get(dbB + "/rows/" + rowsB[19])).row.values[fieldsB[3]]).toBe(1080);
   expect(ok(await browser.get(db + "/rows/" + rowsA[19])).row.values[fieldsA[3]]).toBe(80);
-  // The lost row is listed under Changes not sent, as with single requests.
-  const held = await engine.readNotSent();
-  expect(held).toHaveLength(1);
-  expect(held[0]).toMatchObject({ reason: "access_changed", command: { type: "row.setCells", payload: { id: lostRow } } });
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(await replica.read(`SELECT command->>'$.payload.id' AS target FROM sync_outbox WHERE NOT (${visibleCommand})`)).toEqual([{ target: lostRow }]);
   expect(ok(await browser.get(dbC + "/rows/" + lostRow)).row.values[lostField] ?? null).toBe(null);
   expect(metrics.throttled).toBe(0);
   expect(metrics.singleRevisions).toBe(0);

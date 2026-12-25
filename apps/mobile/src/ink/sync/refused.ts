@@ -1,3 +1,4 @@
+import { canDiscardInk, visibleInk } from "../../policy/pending";
 import type { Replica } from "../../storage";
 
 /**
@@ -31,7 +32,7 @@ export function* readRefusedInk(tx: Parameters<Parameters<Replica["readSnapshot"
        (SELECT m.value->>'$.paper.kind' FROM json_each(CASE WHEN json_valid(o.mutations) THEN o.mutations ELSE '[]' END) m
           WHERE m.value->>'op' = 'updateScope' AND m.value->>'$.paper.kind' IS NOT NULL LIMIT 1) AS paper
      FROM surface_ink_ops o LEFT JOIN ink_recovery r ON r.kind = 'surface' AND r.sequence = o.sequence
-     WHERE o.state = 'failed' OR r.sequence IS NOT NULL ORDER BY o.sequence`,
+     WHERE ${visibleInk('o.page_id')} AND (o.state = 'failed' OR r.sequence IS NOT NULL) ORDER BY o.sequence`,
   );
   return rows.map((row) => ({
     sequence: row.sequence,
@@ -47,11 +48,12 @@ export function* readRefusedInk(tx: Parameters<Parameters<Replica["readSnapshot"
 /** Remove one refused or set-aside operation from this iPad. A queued one is never touched. */
 export function discardRefusedInk(replica: Replica, sequence: number, pageId: string) {
   return replica.write(function* (tx) {
+    if (!(yield* canDiscardInk(tx, replica, pageId))) return;
     const result = yield* tx.run(
       { table: "surface_ink_ops", key: discardedInk(pageId) },
-      `DELETE FROM surface_ink_ops WHERE sequence = ?
+      `DELETE FROM surface_ink_ops WHERE sequence = ? AND page_id = ?
          AND (state = 'failed' OR sequence IN (SELECT sequence FROM ink_recovery WHERE kind = 'surface'))`,
-      [sequence],
+      [sequence, pageId],
     );
     if (result.changes) yield* tx.run({ table: "ink_recovery", key: pageId }, "DELETE FROM ink_recovery WHERE kind = 'surface' AND sequence = ?", [sequence]);
   });
@@ -86,6 +88,7 @@ export function groupRefusedInk(entries: readonly RefusedInk[]): (RefusedInk | S
 /** Remove every operation of a page that was set aside as a whole. Refused and queued work stays. */
 export function discardSetAsideInk(replica: Replica, pageId: string) {
   return replica.write(function* (tx) {
+    if (!(yield* canDiscardInk(tx, replica, pageId))) return;
     const result = yield* tx.run(
       { table: "surface_ink_ops", key: discardedInk(pageId) },
       "DELETE FROM surface_ink_ops WHERE page_id = ? AND sequence IN (SELECT sequence FROM ink_recovery WHERE kind = 'surface' AND page_id = ?)",

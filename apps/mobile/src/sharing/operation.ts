@@ -2,6 +2,7 @@ import { preferenceCommandId } from "../account/preferences/sync";
 import { ConnectionError, isTerminal } from "../connection/errors";
 import type { MessageKey } from "../reuse/i18n";
 import type { PageRole } from "../reuse/sharing";
+import { includeTeamEntries, sameShareTeam, type DirectoryEntry, type ShareTeam } from "../teams/directory";
 import { needsCatalogRefresh, sameSharingScope, type ShareContext, type ShareSnapshot, type SharingCache } from "./cache";
 import type { SharingClient, ShareWriteOptions } from "./client";
 import {
@@ -47,6 +48,7 @@ export function sharingFailure(error: unknown, writing = false, change?: ShareCh
     if (serverCode === "mobile_generation_changed" || serverCode === "commands_reset")
       return { message: "mobileSharing.generationChanged", retry: "sync", hide: true };
     if (serverCode === "catalog_changed") return { message: "mobileSharing.catalogChanged", retry: "read", hide: true };
+    if (serverCode === "share_team_changed") return { message: "mobileSharing.teamDirectoryUnavailable", retry: "read" };
     if (serverCode === "shares_changed") return { message: "mobileSharing.changedMeanwhile", retry: false };
     if (serverCode === "sharing_role_conflict")
       return { message: "mobileSharing.changedMeanwhile", retry: false, currentRole: error.details.currentSharingRole };
@@ -80,6 +82,8 @@ export type ShareAttempt = {
   readonly before: string | undefined;
   readonly receipt?: { key: string; generation: string };
   readonly expectedRole?: PageRole | null;
+  readonly team?: ShareTeam;
+  readonly newTeamRecipient?: boolean;
   recipientName: string;
   wireChange?: ShareChange;
   dispatched?: boolean;
@@ -94,6 +98,9 @@ export type SharingOptions = {
   };
   expectedRoles?: boolean;
   emailLookup?: boolean;
+  pinRead?: (session: string, signal: AbortSignal) => Promise<SharingClient>;
+  subscribeAuthorization?: (invalidate: () => void) => () => void;
+  refreshTeamDiscovery?: () => void;
 };
 
 export function sharingOptions(
@@ -102,6 +109,7 @@ export function sharingOptions(
 ): SharingOptions {
   return {
     receipts: flags?.writeReceipts === true ? receipts : undefined,
+    pinRead: receipts?.pin,
     expectedRoles: flags?.expectedRoles === true,
     emailLookup: flags?.emailLookup === true,
   };
@@ -114,6 +122,9 @@ const manageDenied = () => new ConnectionError("api_error", { status: 403, serve
 
 export function createSharingOperation(client: SharingClient, cache: SharingCache, pageId: string, guest: boolean, options: SharingOptions = {}) {
   const { receipts, expectedRoles, emailLookup } = options;
+  const teamChanged = () => new ConnectionError("forbidden", { serverCode: "share_team_changed" });
+  let restrictedSession: string | undefined;
+  const access = new WeakMap<ShareSnapshot, ShareContext>();
 
   function forget(attempt: ShareAttempt) {
     if (cache.pendingWrites.get(pageId) === attempt) cache.pendingWrites.delete(pageId);
@@ -145,24 +156,52 @@ export function createSharingOperation(client: SharingClient, cache: SharingCach
     if (!context) throw sharingUnavailable();
     try {
       if (needsCatalogRefresh(context.reset)) throw generationChanged();
-      const list = visibleShares(await client.read(pageId, signal), { ...context, role: readOnly ? "viewer" : context.role, guest, online: true });
+      const readSignal = signal ?? new AbortController().signal;
+      const readPinned = receipts && options.pinRead;
+      const reader = readPinned ? await readPinned(context.session, readSignal) : client;
+      let response = await reader.read(pageId, readSignal);
+      if (readSignal.aborted) throw new ConnectionError("cancelled");
+      if (response.team && options.pinRead && !readPinned) {
+        if (response.team.grantsOnly) restrictedSession = context.session;
+        response = await (await options.pinRead(context.session, readSignal)).read(pageId, readSignal);
+      }
+      const list = visibleShares(response, { ...context, role: readOnly ? "viewer" : context.role, guest, online: true });
+      if (readSignal.aborted) throw new ConnectionError("cancelled");
+      if (list.team?.grantsOnly) restrictedSession = context.session;
+      if (!readOnly && context.role === "full" && !guest && !list.team && restrictedSession === context.session) throw teamChanged();
       const snapshot = { list, readAt: Date.now() };
-      if (signal?.aborted) throw new ConnectionError("cancelled");
-      if (!(await cache.save(pageId, context, snapshot))) {
+      if (!(await cache.save(pageId, context, snapshot, readSignal))) {
+        if (readSignal.aborted) throw new ConnectionError("cancelled");
         const current = await cache.context(pageId);
         if (!current) throw sharingUnavailable();
         if (needsCatalogRefresh(current.reset) || context.generation !== current.generation) throw generationChanged();
         throw catalogChanged();
       }
+      access.set(snapshot, context);
       return snapshot;
     } catch (error) {
-      if (sharingFailure(error).hide) await cache.clear(pageId).catch(() => undefined);
+      if (!signal?.aborted && sharingFailure(error).hide) await cache.clear(pageId).catch(() => undefined);
       throw error;
     }
   }
 
+  async function picker(snapshot: ShareSnapshot, signal: AbortSignal) {
+    const context = access.get(snapshot);
+    if (!context) throw catalogChanged();
+    const { team } = snapshot.list;
+    const reader = options.pinRead && (team || receipts) ? await options.pinRead(context.session, signal) : client;
+    await checkScope(context, signal);
+    const directory = team && (await reader.directory(team, signal));
+    const groups = team?.grantsOnly ? (directory?.groups ?? []) : includeTeamEntries(await reader.groups(signal), directory?.groups ?? []);
+    if (team && !sameShareTeam((await reader.read(pageId, signal)).team, team)) throw teamChanged();
+    const current = await checkScope(context, signal);
+    if (team && (current.reset || current.catalogSeq !== context.catalogSeq)) throw catalogChanged();
+    return { members: directory?.members, groups };
+  }
+
   return {
     refresh,
+    picker,
     async pendingAttempt() {
       return pendingIn(await cache.context(pageId));
     },
@@ -172,11 +211,23 @@ export function createSharingOperation(client: SharingClient, cache: SharingCach
       attempt.failure = undefined;
       return true;
     },
-    async prepare(change: ShareChange, snapshot: ShareSnapshot, groups: readonly GroupChoice[], permission: SharingPermission): Promise<ShareAttempt> {
+    async prepare(
+      change: ShareChange,
+      snapshot: ShareSnapshot,
+      groups: readonly GroupChoice[],
+      permission: SharingPermission,
+      members: readonly DirectoryEntry[] = [],
+    ): Promise<ShareAttempt> {
       const context = await cache.context(pageId);
       if (!context) throw sharingUnavailable();
       if (needsCatalogRefresh(context.reset)) throw generationChanged();
-      if (pendingIn(context) || !allowsChange(change, snapshot.list, groups, { ...permission, role: context.role, guest }, emailLookup)) {
+      const original = access.get(snapshot);
+      if (original && !sameSharingScope(original, context)) throw catalogChanged();
+      const { team } = snapshot.list;
+      if (
+        pendingIn(context) ||
+        !allowsChange(change, snapshot.list, groups, { ...permission, role: context.role, guest }, emailLookup && !team?.grantsOnly, members)
+      ) {
         throw new ConnectionError("forbidden");
       }
       if (change.kind === "invite" && pendingInvitationForEmail(snapshot.list, change.email)?.id !== change.replaceInvitationId) {
@@ -189,7 +240,9 @@ export function createSharingOperation(client: SharingClient, cache: SharingCach
         before: changeTarget(change, snapshot.list),
         receipt: receipts && Object.freeze({ key: preferenceCommandId(Date.now(), receipts.randomBytes(16)), generation: context.generation }),
         expectedRole: expectedRoles ? expectedDirectRole(change, snapshot.list) : undefined,
-        recipientName: shareRecipient(change, snapshot.list, groups),
+        team,
+        newTeamRecipient: !!team && (change.kind === "group" || change.kind === "person") && expectedDirectRole(change, snapshot.list) === null,
+        recipientName: shareRecipient(change, snapshot.list, groups, members),
       };
     },
     async send(attempt: ShareAttempt, groups: readonly GroupChoice[], online: boolean, signal: AbortSignal, retry = false) {
@@ -198,8 +251,9 @@ export function createSharingOperation(client: SharingClient, cache: SharingCach
       if (retry || attempt.dispatched) {
         if (!retry || attempt.failure?.retry !== "write" || (attempt.failure.retryAfter ?? 0) > Date.now()) throw new ConnectionError("forbidden");
       }
+      const alreadyDispatched = attempt.dispatched;
       attempt.sending = true;
-      let stage: "read" | "lookup" | "session" | "write" = "read";
+      let stage: "read" | "recheck" | "lookup" | "session" | "write" = "read";
       try {
         const context = await cache.context(pageId);
         if (!context) throw sharingUnavailable();
@@ -210,10 +264,25 @@ export function createSharingOperation(client: SharingClient, cache: SharingCach
 
         const change = attempt.change;
         let wireChange = attempt.wireChange;
+        if (wireChange && attempt.team) {
+          // A receipt can settle the old payload only while the resource is still in the reviewed team.
+          stage = "recheck";
+          const current = await refresh(signal);
+          if (!sameShareTeam(attempt.team, current.list.team)) throw teamChanged();
+          await checkScope(context, signal);
+          stage = "read";
+        }
         // A receipted request may already have changed the list. Only the server can settle the original write.
         if (!wireChange) {
           const snapshot = await refresh(signal);
           const current = await checkScope(context, signal);
+          if (!sameShareTeam(attempt.team, snapshot.list.team)) throw teamChanged();
+          let members: DirectoryEntry[] = [];
+          if (attempt.newTeamRecipient && (change.kind === "group" || change.kind === "person")) {
+            const choices = await picker(snapshot, signal);
+            members = choices.members ?? [];
+            if (!(change.kind === "group" ? choices.groups : members).some(({ id }) => id === change.id)) throw teamChanged();
+          }
           if (change.kind === "invite") {
             const person = directShareForEmail(snapshot.list, change.email);
             if (person) throw new SharingConflict(snapshot, person);
@@ -221,14 +290,17 @@ export function createSharingOperation(client: SharingClient, cache: SharingCach
           const serverGuardsRole = attempt.expectedRole !== undefined && change.kind !== "invite";
           if (!serverGuardsRole) {
             if (changeTarget(change, snapshot.list) !== attempt.before) throw new SharingConflict(snapshot);
-            if (!allowsChange(change, snapshot.list, groups, { role: current.role, guest, online }, emailLookup)) throw new ConnectionError("forbidden");
+            if (!allowsChange(change, snapshot.list, groups, { role: current.role, guest, online }, emailLookup && !attempt.team?.grantsOnly, members)) {
+              throw new ConnectionError("forbidden");
+            }
           }
           wireChange = change;
-          if (change.kind === "invite" && emailLookup) {
+          if (change.kind === "invite" && emailLookup && !attempt.team?.grantsOnly) {
             const email = emailAddress.safeParse(change.email);
             if (!email.success) throw new ConnectionError("invalid_request");
             stage = "lookup";
-            const person = await client.lookup(email.data, signal);
+            const lookup = attempt.team && options.pinRead ? await options.pinRead(context.session, signal) : client;
+            const person = await lookup.lookup(email.data, signal);
             stage = "read";
             if (person) {
               wireChange = { kind: "person", id: person.id, role: change.role };
@@ -239,9 +311,10 @@ export function createSharingOperation(client: SharingClient, cache: SharingCach
         }
 
         stage = "session";
-        const writer = receiptServices ? await receiptServices.pin(context.session, signal) : client;
+        const pin = receiptServices?.pin ?? (attempt.team ? options.pinRead : undefined);
+        const writer = pin ? await pin(context.session, signal) : client;
         stage = "read";
-        if (attempt.receipt || emailLookup) await checkScope(context, signal);
+        if (pin || emailLookup) await checkScope(context, signal);
         if (attempt.receipt) {
           const pending = pendingIn(context);
           if (pending && pending !== attempt) throw new ConnectionError("forbidden", { status: 403 });
@@ -263,7 +336,23 @@ export function createSharingOperation(client: SharingClient, cache: SharingCach
             : sharingFailure(error, stage === "write", attempt.change, replayable);
         const retryLookup = stage === "lookup" && error instanceof ConnectionError && error.code === "throttled";
         const retrySession = stage === "session" && replayable && failure.retry === "read" && !failure.hide;
-        attempt.failure = retryLookup || retrySession ? { ...failure, retry: "write" } : failure;
+        const details = error instanceof ConnectionError ? error.details : undefined;
+        const missingTeamResource = attempt.team && details?.status === 404;
+        const blockedScope = ["share_team_changed", "manage_sharing_denied"].includes(details?.serverCode ?? "");
+        const retryRecheck =
+          stage === "recheck" && (signal.aborted || details?.serverCode === "catalog_changed" || (failure.retry === "read" && !failure.hide && !blockedScope));
+        attempt.failure = missingTeamResource
+          ? alreadyDispatched
+            ? uncertainWrite(false)
+            : {
+                message: stage === "write" && attempt.change.kind === "invite" ? "mobileSharing.refused" : "mobileSharing.teamDirectoryUnavailable",
+                retry: "read",
+              }
+          : retryRecheck
+            ? { ...uncertainWrite(true), retryAfter: failure.retryAfter }
+            : retryLookup || retrySession
+              ? { ...failure, retry: "write" }
+              : failure;
         if (attempt.failure.hide) await cache.clear(pageId).catch(() => undefined);
         throw error;
       } finally {

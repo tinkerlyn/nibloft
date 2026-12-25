@@ -13,6 +13,7 @@ const mock = vi.hoisted(() => ({
   retire: vi.fn(async () => {}),
   dismissDatabaseFile: vi.fn(async () => {}),
   replica: {},
+  accounts: [] as unknown[],
 }));
 
 vi.mock("expo-crypto", () => ({ randomUUID: () => "unused" }));
@@ -29,7 +30,11 @@ vi.mock("../../src/account/recovery/flow", () => ({
 }));
 vi.mock("../../src/account/recovery/native", () => ({ fileJournal: () => ({}) }));
 vi.mock("../../src/connection/runtime", () => ({
-  connection: { configureAccountRecovery: mock.configure, configureAccountDeletion: vi.fn() },
+  connection: {
+    configureAccountRecovery: mock.configure,
+    configureAccountDeletion: vi.fn(),
+    getSnapshot: () => ({ accounts: mock.accounts, profiles: [] }),
+  },
   partitionId: async () => "account",
 }));
 vi.mock("../../src/storage/expo", () => ({
@@ -47,6 +52,7 @@ beforeEach(() => {
   mock.endImports.mockClear();
   mock.retire.mockClear();
   mock.dismissDatabaseFile.mockClear();
+  mock.accounts = [{ identity, state: "signed_out", deletionIntent: "confirmed" }];
 });
 
 it.each(["session_expired", "needs_sign_in", "sign_out"] as const)("counts unfinished imports and stops the runtime on %s", async (reason) => {
@@ -82,4 +88,15 @@ it("fences imports before purging a deleted account", async () => {
   finishFence();
   await expect(deletion).resolves.toBe(true);
   expect(mock.finish).toHaveBeenCalledTimes(1);
+});
+
+const active = { identity, state: "online" };
+it("leaves the work of an account that signed in again before the purge", async () => {
+  mock.accounts = [active];
+  await expect(finishDeletedAccount(identity, "account_deleted")).resolves.toBe(false);
+  mock.accounts = [{ identity, state: "signed_out", deletionIntent: "confirmed" }];
+  const deletion = finishDeletedAccount(identity, "account_deleted");
+  mock.accounts = [active];
+  await expect(deletion).resolves.toBe(false);
+  for (const step of [mock.begin, mock.endImports, mock.finish]) expect(step).not.toHaveBeenCalled();
 });

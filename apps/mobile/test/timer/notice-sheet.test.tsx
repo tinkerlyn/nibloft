@@ -98,6 +98,7 @@ function mount(initial = [draft("log")]) {
       snapshot: emptyTimer, foreground: true, reviews, selectedReview, selectReview,
       tracking: { canRenew: () => true } as ReturnType<typeof useTimer>["tracking"],
       saveReview: async () => {},
+      canCopyReview: async (id) => reviews.some(({ command }) => command.id === id),
       discardReview: async (id) => { setReviews((previous) => previous.filter(({ command }) => command.id !== id)); selectReview(undefined); },
     };
     return <TimerSheet open={false} onClose={() => {}} openSavedEntry={openRow} />;

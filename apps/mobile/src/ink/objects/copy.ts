@@ -1,3 +1,4 @@
+import { inkReviewPermission } from "../../policy/pending";
 import type { Replica } from "../../storage";
 import type { SurfaceInkSync } from "../sync/surface";
 import { newUuid } from "../sync/uuid";
@@ -41,6 +42,8 @@ export function refusalCopyId(refusal: Pick<TextRefusal, "pageId" | "sequences">
  * listed to copy by hand. Resolves false when nothing was added.
  */
 export async function addRefusedTextAsCopy(replica: Replica, engine: SurfaceInkSync, refusal: TextRefusal): Promise<boolean> {
+  const permitted = await replica.readSnapshot((tx) => inkReviewPermission(tx, replica, refusal.pageId));
+  if (!permitted()) return false;
   if (!canCopyRefusedText(refusal)) return false;
   await engine.load();
   const last = engine.lastSeen(refusal.itemId);

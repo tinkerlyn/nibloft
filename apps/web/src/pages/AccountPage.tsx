@@ -1,8 +1,14 @@
+import { DraftRecoverySettings } from "../team-draft-recovery/DraftRecoverySettings";
+import { TeamInvitations } from "../team-invitations/TeamInvitations";
+import { invitationText } from "../team-invitations/messages";
+import { TeamGroupsSettings } from "../team-groups/TeamGroupsSettings";
+import { canCreateInTeam } from "../team-workspaces/client";
+import { useTeamWorkspaces } from "../team-workspaces/queries";
 import { DeviceSessions } from "../components/DeviceSessions";
 import { useState, type FormEvent, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { BookOpen, Bot, Import, SquarePen, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound } from "lucide-react";
+import { BookOpen, Bot, ExternalLink, Import, SquarePen, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound, Users } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
   EMAIL_KINDS,
@@ -18,8 +24,10 @@ import {
   type TwoFactorSetup,
   type TwoFactorStatus,
 } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
+import { useAccountManagementUrl } from "../lib/client-policy";
+import { uploadImage } from "../lib/image-upload";
 import { useSession } from "../lib/session";
 import { getTheme, setTheme, type ThemeChoice } from "../lib/theme";
 import { setSidebarBranding, useSidebarBranding } from "../lib/sidebarBranding";
@@ -27,12 +35,15 @@ import { DEFAULT_SHORTCUTS, setSidebarFullWidth, useSidebarFullWidth } from "../
 import { setTabsEnabled, useTabs } from "../lib/tabs";
 import { pickFiles } from "../editor/upload";
 import { Avatar } from "../components/Avatar";
+import { ImageUploadError, useImageUpload } from "../components/ImageUpload";
 import { SidebarShortcutsSetting } from "../components/SidebarShortcutsSetting";
 import { useShortcutIds } from "../components/SidebarToolbar";
 import { Button, ErrorText, Field, LanguageSelect, Rich, Select } from "../components/ui";
 import { setLocale } from "../lib/i18n";
 import { NotionImport } from "../components/NotionImport";
 import { PasskeysPanel } from "../components/Passkeys";
+import { SsoLink } from "../components/SsoLink";
+import { SsoMailbox } from "../components/SsoMailbox";
 import { startTour } from "../lib/onboarding";
 import { FileImportSection } from "../components/FileImport";
 import { AgentActivityList, ApiTokens, McpConnect } from "../components/ApiTokens";
@@ -55,6 +66,8 @@ export function AccountPage() {
   const version = useVersion();
   const services = useConnectedServices();
   const plugins = usePlugins();
+  const { discovery, scope: teamScope } = useTeamWorkspaces();
+  const managedTeams = discovery.isSuccess ? (discovery.data ?? []).filter(canCreateInTeam) : [];
   useAppPluginsVersion();
   // A guest has no space to import into, and no tokens nor connected apps.
   const member = user?.role !== "guest";
@@ -68,6 +81,9 @@ export function AccountPage() {
     { id: "emails", icon: Mail, label: () => t("account.emails") },
     ...(member
       ? [
+          { id: "draft-recovery", icon: ShieldCheck, label: () => t("teamDraft.title") },
+          { id: "team-invitations", icon: Mail, label: () => invitationText("title") },
+          ...(managedTeams.length ? [{ id: "team-groups", icon: Users, label: () => t("teamGroups.title") }] : []),
           { id: "capture", icon: SquarePen, label: () => t("capture.capture") },
           ...pluginSections.map(([id, section]) => ({ id: `plugin-${id}`, icon: section.icon, label: () => section.label })),
           { id: "import", icon: Import, label: () => t("account.import") },
@@ -79,7 +95,7 @@ export function AccountPage() {
     { id: "delete", icon: Trash2, label: () => t("account.danger") },
   ];
   // Links to connected services and plugin sections wait for them to load.
-  const { current, redirect } = useSettingsSection("/account", sections, OLD_IDS, !member || (!services.isPending && !plugins.isPending));
+  const { current, redirect } = useSettingsSection("/account", sections, OLD_IDS, !member || (!services.isPending && !plugins.isPending && !discovery.isPending));
   if (!user) return null;
   if (!current) return redirect;
   const plugin = pluginSections.find(([id]) => `plugin-${id}` === current)?.[1];
@@ -115,6 +131,8 @@ export function AccountPage() {
             <PluginSection />
           </PluginBoundary>
         </Section>
+      ) : current === "team-groups" ? (
+        <TeamGroupsSettings key={teamScope} accountId={user.id} teams={managedTeams} scope={teamScope} />
       ) : (
         <AccountSection id={current} user={user} services={services.data ?? []} />
       )}
@@ -129,11 +147,13 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
         <>
           <ProfileSection user={user} />
           <EmailSection key={user.email} user={user} />
+          <AccountManagementSection userId={user.id} />
         </>
       );
     case "security":
       return (
         <>
+          <SsoLink key={user.id} userId={user.id} />
           <PasswordSection />
           <TwoFactorSection />
           <Section title={t("passkeys.title")}>
@@ -153,6 +173,10 @@ function AccountSection({ id, user, services }: { id: string; user: PublicUser; 
           <SidebarSection user={user} />
         </>
       );
+    case "draft-recovery":
+      return <DraftRecoverySettings key={user.id} accountId={user.id} />;
+    case "team-invitations":
+      return user.role === "guest" ? null : <TeamInvitations account={user} />;
     case "capture":
       return (
         <Section title={t("capture.capture")}>
@@ -209,6 +233,23 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
   );
 }
 
+function AccountManagementSection({ userId }: { userId: string }) {
+  const destination = useAccountManagementUrl(userId);
+  if (!destination) return null;
+  return (
+    <Section title={t("account.management")}>
+      <a
+        href={destination}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="inline-flex items-center gap-1.5 text-sm font-medium underline underline-offset-2"
+      >
+        {t("account.managePlan")} <ExternalLink size={14} aria-hidden="true" />
+      </a>
+    </Section>
+  );
+}
+
 /** Puts the updated user in the session cache. */
 function useSetMe() {
   const qc = useQueryClient();
@@ -228,7 +269,10 @@ function ProfileSection({ user }: { user: PublicUser }) {
   const [name, setName] = useState(user.name);
   const [error, setError] = useState<unknown>(null);
   const [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const photo = useImageUpload(async (file, retry) => {
+    if (file.size > AVATAR_MAX_BYTES) throw new Error(t("error.imageTooLarge"));
+    setMe((await uploadImage<{ user: PublicUser }>("/auth/me/avatar", file, retry)).user);
+  });
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -243,22 +287,7 @@ function ProfileSection({ user }: { user: PublicUser }) {
 
   async function upload() {
     const [file] = await pickFiles("image/png,image/jpeg,image/webp,image/gif");
-    if (!file) return;
-    setError(null);
-    if (file.size > AVATAR_MAX_BYTES) return setError(new Error(t("error.imageTooLarge")));
-    setBusy(true);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      const res = await fetch("/api/auth/me/avatar", { method: "POST", body: form, credentials: "same-origin" });
-      const data = await res.json();
-      if (!res.ok) throw new ApiError(res.status, data.error, data.message);
-      setMe(data.user);
-    } catch (err) {
-      setError(err);
-    } finally {
-      setBusy(false);
-    }
+    if (file) await photo.upload(file);
   }
 
   async function removeAvatar() {
@@ -267,11 +296,11 @@ function ProfileSection({ user }: { user: PublicUser }) {
 
   return (
     <Section title={t("account.profile")}>
-      <div className="mb-4 flex items-center gap-4">
+      <div className="flex items-center gap-4">
         <Avatar name={user.name} url={user.avatarUrl} size={64} />
         <div className="flex gap-2">
-          <Button variant="ghost" onClick={upload} disabled={busy}>
-            {busy ? t("common.uploading") : user.avatarUrl ? t("account.changePhoto") : t("account.addPhoto")}
+          <Button variant="ghost" onClick={upload} disabled={photo.busy}>
+            {photo.busy ? t("common.uploading") : user.avatarUrl ? t("account.changePhoto") : t("account.addPhoto")}
           </Button>
           {user.avatarUrl && (
             <Button variant="danger" onClick={removeAvatar}>
@@ -280,7 +309,8 @@ function ProfileSection({ user }: { user: PublicUser }) {
           )}
         </div>
       </div>
-      <form onSubmit={save} className="space-y-3">
+      <ImageUploadError {...photo} />
+      <form onSubmit={save} className="mt-4 space-y-3">
         <Field
           label={t("account.displayName")}
           value={name}
@@ -305,6 +335,7 @@ function ProfileSection({ user }: { user: PublicUser }) {
 
 function EmailSection({ user }: { user: PublicUser }) {
   const setMe = useSetMe();
+  const [search] = useSearchParams();
   const mail = useQuery({ queryKey: ["email-prefs"], queryFn: () => api<{ enabled: boolean; prefs: EmailPrefs }>("/account/email") });
   const [email, setEmail] = useState(user.email);
   const [currentPassword, setCurrentPassword] = useState("");
@@ -312,7 +343,9 @@ function EmailSection({ user }: { user: PublicUser }) {
   const [busy, setBusy] = useState(false);
   const [sentTo, setSentTo] = useState<string>();
   const isCurrent = email.trim().toLowerCase() === user.email;
-  const canSubmit = !isCurrent || (!user.emailVerified && mail.data?.enabled);
+  const confirmMailbox = user.role !== "guest" && search.get("confirmMailbox") === "1";
+  const canConfirm = isCurrent && (!user.emailVerified || confirmMailbox) && mail.data?.enabled;
+  const canSubmit = !isCurrent || canConfirm;
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -353,6 +386,7 @@ function EmailSection({ user }: { user: PublicUser }) {
           disabled={busy}
         />
         {!user.emailVerified && <p className="text-sm text-neutral-500">{t("account.emailUnverified")}</p>}
+        {confirmMailbox && <p className="text-sm text-neutral-500">{invitationText("mailboxConfirmation")}</p>}
         {canSubmit && (
           <Field
             label={t("account.currentPassword")}
@@ -367,11 +401,17 @@ function EmailSection({ user }: { user: PublicUser }) {
         <ErrorText error={error} />
         <div className="flex items-center gap-3">
           <Button type="submit" disabled={!canSubmit || busy}>
-            {isCurrent && !user.emailVerified ? t("account.confirmEmail") : t("account.changeEmail")}
+            {isCurrent && (!user.emailVerified || confirmMailbox) ? t("account.confirmEmail") : t("account.changeEmail")}
           </Button>
         </div>
         {sentTo && <p role="status" className="text-sm text-neutral-500">{t("account.emailConfirmationSent", { email: sentTo })}</p>}
+        {confirmMailbox && (
+          <Link className="inline-block text-sm font-medium underline underline-offset-2" to="/account/team-invitations">
+            {invitationText("checkInbox")}
+          </Link>
+        )}
       </form>
+      {(user.role !== "guest" || !user.emailVerified) && <SsoMailbox userId={user.id} />}
     </Section>
   );
 }

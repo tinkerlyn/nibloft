@@ -42,6 +42,12 @@ const browserRoles = new Map([
   ["POST /api/auth/reset", "Reset link"],
   ["GET /api/auth/sso/start", "Public"],
   ["GET /api/auth/sso/callback", "SSO browser challenge and IdP"],
+  ["GET /api/auth/sso/link", "Browser cookie"],
+  ["HEAD /api/auth/sso/link", "Browser cookie"],
+  ["POST /api/auth/sso/link/start", "Local browser cookie and password"],
+  ["POST /api/auth/sso/link/confirm", "Local browser cookie and link review"],
+  ["GET /api/auth/sso/mailbox", "Browser cookie"],
+  ["POST /api/auth/sso/mailbox/start", "Browser cookie of an account with an SSO identity"],
   ["OPTIONS /api/oauth/*", "Public"],
   ["POST /api/oauth/register", "Public client"],
   ["POST /api/oauth/token", "OAuth grant"],
@@ -194,6 +200,27 @@ it("accounts for every registered route with a device owner or a legacy reason",
         expect(other.role, key).toBe("Legacy route policy");
         expect(other.online, key).toBe("—");
         expect(other.reason, key).toBeTruthy();
+      } else if (other.owner === "Team draft recovery") {
+        expect(other.role, key).toBe("Member device");
+        expect(other.online, key).toBe("Yes");
+        expect(entry, key).toEqual({ credentials: "device", methods: ["POST"], minimum: "editor", guests: false, kind: "account", target: "self" });
+      } else if (other.owner === "Team directory") {
+        expect(other.role, key).toBe("Member device");
+        expect(other.online, key).toBe("Yes");
+        expect(entry, key).toEqual({ credentials: "device", methods: ["GET"], minimum: "viewer", guests: false, kind: "team", param: "teamId" });
+      } else if (other.owner === "Team invitations" || other.owner === "Team discovery") {
+        const method = key.startsWith("GET ") ? "GET" : "POST";
+        expect(other.role, key).toBe("Member device");
+        expect(other.online, key).toBe("Yes");
+        expect(entry, key).toEqual({ credentials: "device", methods: [method], minimum: method === "GET" ? "viewer" : "editor", guests: false, kind: "account", target: "self" });
+      } else if (other.owner === "Client policy") {
+        expect(other.role, key).toBe("Member device");
+        expect(other.online, key).toBe("Yes");
+        expect(other.reason, key).toBeTruthy();
+        const resource = key === "GET /api/mobile/v1/account/policy"
+          ? { kind: "account", target: "self" }
+          : { kind: "space", param: "workspaceId" };
+        expect(entry, key).toMatchObject({ credentials: "device", methods: ["GET"], minimum: "viewer", guests: false, ...resource });
       } else {
         const owner =
           entry?.credentials === "public"

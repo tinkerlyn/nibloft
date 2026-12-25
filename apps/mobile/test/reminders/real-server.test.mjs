@@ -225,14 +225,15 @@ it("keeps the browser's insertion order for same-time reminders after a reload a
 
 it("holds an inbox action without sending it after a catalog grant is revoked", async () => {
   const test = await setup();
-  const { engine } = await test.reopen();
+  const { engine, replica } = await test.reopen();
   expect(await engine.sync()).toEqual({ phase: "idle" });
   const inbox = await engine.readReminderInbox();
   await queueInboxAction(engine, inbox.reminders[0]);
   json(await test.browser.delete("/api/pages/" + test.pageId + "/shares/" + test.userId));
   expect(await engine.sync()).toEqual({ phase: "idle" });
   expect(test.requests).toEqual([]);
-  expect((await engine.readNotSent())[0]?.reason).toBe("access_changed");
+  expect(await engine.readNotSent()).toEqual([]);
+  expect(await replica.read("SELECT id FROM sync_outbox WHERE state <> 'applied'")).toHaveLength(1);
 });
 
 it("does not prioritize comment-page fetches for inbox-only journal commands", async () => {

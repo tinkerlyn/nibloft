@@ -3,8 +3,9 @@ import { and, count, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { t, type GroupDetail, type GroupSummary } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { groupMembers, groups, pageGroupPermissions, pages, users, workspaceGroupMembers, workspaces } from "./db/schema.js";
-import { HttpError } from "./http.js";
+import { HttpError, notFound } from "./http.js";
 import { avatarUrl } from "./users.js";
+import { groupScopeForWorkspace } from "./team-workspaces.js";
 
 /**
  * Groups of people: made by administrators (Administration › Groups) or by the company's directory through SCIM.
@@ -17,7 +18,7 @@ export type GroupRow = typeof groups.$inferSelect;
 export const groupNotFound = () => new HttpError(404, "group_not_found", t("error.groupNotFound"));
 
 export function findGroup(db: DbLike, id: string): GroupRow | undefined {
-  return db.select().from(groups).where(eq(groups.id, id)).get();
+  return db.select().from(groups).where(and(eq(groups.id, id), isNull(groups.teamId))).get();
 }
 
 export function requireGroup(db: DbLike, id: string): GroupRow {
@@ -26,12 +27,32 @@ export function requireGroup(db: DbLike, id: string): GroupRow {
   return g;
 }
 
+/** Same scope predicate for grant writes and sharing lists. */
+export function groupFitsWorkspace(group: Pick<GroupRow, "teamId">, scope: ReturnType<typeof groupScopeForWorkspace>) {
+  return group.teamId === null ? !scope.restricted : group.teamId === scope.teamId;
+}
+
+export function findGrantGroup(db: DbLike, workspaceId: string, groupId: string) {
+  const scope = groupScopeForWorkspace(db, workspaceId);
+  const group = db.select().from(groups).where(eq(groups.id, groupId)).get();
+  const allowed = group && groupFitsWorkspace(group, scope) ? group : undefined;
+  if (!allowed && scope.teamId) throw notFound();
+  return allowed;
+}
+
+/** Resolve a grant recipient without exposing groups from another team. */
+export function requireGrantGroup(db: DbLike, workspaceId: string, groupId: string): GroupRow {
+  const group = findGrantGroup(db, workspaceId, groupId);
+  if (!group) throw groupNotFound();
+  return group;
+}
+
 /** Two groups can't have the same name (whatever the case): people pick them by name. */
 export function assertNameFree(db: Db, name: string, exceptId?: string) {
   const taken = db
     .select({ id: groups.id })
     .from(groups)
-    .where(and(sql`lower(${groups.name}) = ${name.toLowerCase()}`, ...(exceptId ? [ne(groups.id, exceptId)] : [])))
+    .where(and(isNull(groups.teamId), sql`lower(${groups.name}) = ${name.toLowerCase()}`, ...(exceptId ? [ne(groups.id, exceptId)] : [])))
     .get();
   if (taken) throw new HttpError(409, "group_name_taken", t("error.groupNameTaken"));
 }
@@ -91,13 +112,20 @@ export function groupMemberIds(db: Db, groupId: string): string[] {
     .map((r) => r.id);
 }
 
-/** How many people each group has (disabled accounts not counted). */
+/** How many people each group has (not counting disabled accounts or, in a team's group, people waiting for a place). */
 export function memberCounts(db: Db, groupIds?: string[]): Map<string, number> {
   const rows = db
     .select({ id: groupMembers.groupId, n: count() })
     .from(groupMembers)
     .innerJoin(users, eq(users.id, groupMembers.userId))
-    .where(and(eq(users.disabled, false), ...(groupIds ? [inArray(groupMembers.groupId, groupIds.length ? groupIds : [""])] : [])))
+    .innerJoin(groups, eq(groups.id, groupMembers.groupId))
+    .where(and(
+      eq(users.disabled, false),
+      sql`(${groups.teamId} IS NULL OR (${users.role} <> 'guest' AND EXISTS (
+        SELECT 1 FROM team_members tm WHERE tm.team_id = ${groups.teamId} AND tm.user_id = ${users.id} AND tm.waiting_id IS NULL
+      )))`,
+      groupIds ? inArray(groupMembers.groupId, groupIds.length ? groupIds : [""]) : undefined,
+    ))
     .groupBy(groupMembers.groupId)
     .all();
   return new Map(rows.map((r) => [r.id, r.n]));
@@ -117,6 +145,7 @@ export function listGroups(db: Db, userId: string): GroupSummary[] {
   return db
     .select()
     .from(groups)
+    .where(isNull(groups.teamId))
     .orderBy(sql`lower(${groups.name})`)
     .all()
     .map((g) => ({ id: g.id, name: g.name, description: g.description, memberCount: counts.get(g.id) ?? 0, mine: mine.has(g.id), scim: g.scim }));
@@ -129,6 +158,7 @@ export function listGroupDetails(db: Db, userId: string): GroupDetail[] {
     db
       .select()
       .from(groups)
+      .where(isNull(groups.teamId))
       .all()
       .map((g) => [g.id, g]),
   );

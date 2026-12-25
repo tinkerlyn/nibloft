@@ -34,7 +34,7 @@ export function toPublicUser(u: UserRow): PublicUser {
   };
 }
 
-type NewUser = { name: string; email: string; role: UserRole; locale: Locale; emailVerified?: boolean; ssoSubject?: string };
+type NewUser = { name: string; email: string; role: UserRole; locale: Locale; emailVerified?: boolean };
 
 export async function createUser(db: Db, input: NewUser & { password: string }): Promise<UserRow> {
   const passwordHash = await hashPassword(input.password);
@@ -42,9 +42,13 @@ export async function createUser(db: Db, input: NewUser & { password: string }):
 }
 
 /** Call inside a transaction so the user and their starter space commit together. */
-export function insertUser(db: DbLike, input: NewUser & { passwordHash: string }): UserRow {
-  const { name, email, emailVerified, passwordHash, role, locale, ssoSubject } = input;
-  const user = db.insert(users).values({ id: randomUUID(), name, email, emailVerified, passwordHash, role, locale, ssoSubject }).returning().get();
+export function insertUser(db: DbLike, input: NewUser & { passwordHash: string; staged?: true }): UserRow {
+  const { name, email, emailVerified, passwordHash, role, locale, staged } = input;
+  const user = db
+    .insert(users)
+    .values({ id: randomUUID(), name, email, emailVerified, passwordHash, role, locale, ...(staged && { disabled: true, provisioningState: "staged" }) })
+    .returning()
+    .get();
   // Keep the first-run latch even if a future users migration rebuilds the table and drops its trigger.
   db.run(sql`INSERT OR IGNORE INTO mobile_first_run (id) VALUES (1)`);
   if (role !== "guest") {
@@ -52,6 +56,23 @@ export function insertUser(db: DbLike, input: NewUser & { passwordHash: string }
     createStarterSpace(db, user.id, locale);
   }
   return user;
+}
+
+/** Ordinary administrative enablement may not bypass provisioning. A disable also cancels a pending activation. */
+export function administrativeProvisioningState(
+  user: Pick<UserRow, "provisioningState">,
+  disabled: boolean | undefined,
+  identityChanged = false,
+): UserRow["provisioningState"] {
+  const state = user.provisioningState;
+  if (disabled === false && (state === "staged" || state === "revoked")) {
+    throw new HttpError(409, "account_activation_unavailable", t("error.accountDisabled"));
+  }
+  if (disabled || identityChanged) {
+    if (state === "staged") return "revoked";
+    if (state === "activated") return null;
+  }
+  return state;
 }
 
 export const userLookupInput = z.object({ email: z.string().trim().toLowerCase().max(254).default("") });

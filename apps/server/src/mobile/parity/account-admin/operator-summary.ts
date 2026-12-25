@@ -1,15 +1,18 @@
-import type {
-  AdminPluginInfo,
-  BackupSchedule,
-  BackupScheduleInput,
-  MailSettings,
-  MailSettingsInput,
-  SsoSettings,
-  SsoSettingsInput,
-  coverSearchSettingsInput,
-  updatePluginInput,
+import {
+  mailSecretFate,
+  t,
+  type AdminPluginInfo,
+  type BackupSchedule,
+  type BackupScheduleInput,
+  type MailSettings,
+  type MailSettingsInput,
+  type SsoSettings,
+  type SsoSettingsInput,
+  type coverSearchSettingsInput,
+  type updatePluginInput,
 } from "@nibloft/shared";
 import type { z } from "zod";
+import { backupPassword } from "../../../backups.js";
 import { HttpError } from "../../../http.js";
 
 // Render every field in the same parsed input types the handlers use. Fields for the other provider or destination
@@ -31,6 +34,9 @@ export function mailEffect(input: MailSettingsInput, saved: MailSettings | null)
   if (input.provider === "smtp" && (!relay || !/^[a-z0-9.:[\]_-]+$/i.test(relay.host))) {
     throw new HttpError(400, "invalid_input", "Use a host name or IP address for the SMTP relay.");
   }
+  const secret = mailSecretFate(saved, input);
+  // The save would refuse it: say so before asking for an approval.
+  if (relay && secret === "required") throw new HttpError(400, "invalid_input", t("mail.passwordAgain"));
   return (
     describe({
       provider: `Send instance email, including account recovery, through ${input.provider === "smtp" ? "SMTP" : "Resend"}.`,
@@ -43,9 +49,9 @@ export function mailEffect(input: MailSettingsInput, saved: MailSettings | null)
             user: `SMTP user ${relay.user || "(no authentication)"}.`,
             password: !relay.user
               ? "SMTP password removed."
-              : relay.password
+              : secret === "given"
                 ? "SMTP password replaced."
-                : saved?.provider === "smtp" && saved.hasSecret
+                : secret === "kept"
                   ? `SMTP password kept (sent to ${relay.host}).`
                   : "SMTP password kept (none saved).",
           } satisfies Fields<NonNullable<MailSettingsInput["smtp"]>>)
@@ -106,17 +112,17 @@ function backupDestination(dest: BackupScheduleInput["destination"] | BackupSche
     );
   }
   const url = cleanOperatorUrl(dest.url);
-  const keepsPassword = "hasPassword" in dest ? dest.hasPassword : saved?.type === "webdav" && saved.hasPassword;
-  const changed = saved?.type === "webdav" && url !== saved.url ? " The saved password is used even though the destination URL changes." : "";
+  // A run uses the saved destination as it is. The save would refuse a missing password: say so before asking for an approval.
+  const password = "hasPassword" in dest ? (dest.hasPassword ? "kept" : "none") : backupPassword(saved, dest);
   return describe({
     type: "WebDAV folder",
     url: `${url}.`,
     username: `WebDAV username ${dest.username}.`,
     password:
-      "password" in dest && dest.password
+      password === "given"
         ? "WebDAV password replaced."
-        : keepsPassword
-          ? `WebDAV password kept (sent to ${url}).${changed}`
+        : password === "kept"
+          ? `WebDAV password kept (sent to ${url}).`
           : "WebDAV password kept (none saved).",
   } satisfies Fields<Extract<BackupScheduleInput["destination"], { type: "webdav" }>>);
 }

@@ -1,5 +1,7 @@
 import { PAGE_ROLES, WORKSPACE_ROLES } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
+import { guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
+import { inheritedTeamShareAllowedSql } from "../../team-access-sql.js";
 import type { MobilePrincipal } from "../sessions/store.js";
 
 // The browser takes 50 rows per notification source before checking access,
@@ -23,19 +25,22 @@ const badgeQuery = `
     SELECT page_id FROM due UNION SELECT page_id FROM replies UNION SELECT page_id FROM mentions
   ),
   spaces(id) AS MATERIALIZED (
-    SELECT DISTINCT workspace_id FROM effective_workspace_members WHERE user_id = @userId AND role IN (${WORKSPACE_ROLES.map((role) => `'${role}'`).join(", ")})
+    SELECT DISTINCT workspace_id FROM effective_workspace_members
+    WHERE user_id = @userId AND NOT @guest AND role IN (${WORKSPACE_ROLES.map((role) => `'${role}'`).join(", ")})
   ),
-  grants(id) AS MATERIALIZED (
-    SELECT DISTINCT page_id FROM effective_page_permissions WHERE user_id = @userId AND role IN (${PAGE_ROLES.map((role) => `'${role}'`).join(", ")})
+  grants(id, local_only) AS MATERIALIZED (
+    SELECT DISTINCT page_id, local_only FROM effective_page_permissions WHERE user_id = @userId AND role IN (${PAGE_ROLES.map((role) => `'${role}'`).join(", ")})
   ),
   chain(root, id, parent_id, deleted_at, in_space, depth) AS (
     SELECT p.id, p.id, p.parent_id, p.deleted_at, w.id IS NOT NULL, 0
     FROM candidates c CROSS JOIN pages p ON p.id = c.id LEFT JOIN spaces w ON w.id = p.workspace_id
+    WHERE ${guestWorkspaceAllowedSql("p.workspace_id")}
     UNION ALL SELECT c.root, p.id, p.parent_id, p.deleted_at, c.in_space, c.depth + 1
     FROM chain c CROSS JOIN pages p ON p.id = c.parent_id WHERE c.depth < 1000
   ),
   readable AS MATERIALIZED (
-    SELECT c.root AS id FROM chain c LEFT JOIN grants g ON g.id = c.id
+    SELECT c.root AS id FROM chain c JOIN pages target ON target.id = c.root JOIN pages ancestor ON ancestor.id = c.id
+    LEFT JOIN grants g ON g.id = c.id AND ${inheritedTeamShareAllowedSql("target.workspace_id", "ancestor.workspace_id", "@userId", "g.local_only")}
     GROUP BY c.root HAVING NOT max(c.deleted_at IS NOT NULL) AND (max(c.in_space) OR max(g.id IS NOT NULL))
   ),
   notifications AS (
@@ -52,12 +57,12 @@ const badgeQuery = `
 `;
 
 export function personalReminderBadge(db: Db) {
-  const count = db.$client.prepare<{ userId: string; now: number }, { count: number; nextDue: number | null }>(badgeQuery);
+  const count = db.$client.prepare<{ userId: string; guest: number; now: number }, { count: number; nextDue: number | null }>(badgeQuery);
   const cache = new Map<string, { stamp: string; count: number; checkedAt: number; nextDue: number | null }>();
   return ({ user }: MobilePrincipal, now: number, stamp: string) => {
     const existing = cache.get(user.id);
     if (existing?.stamp === stamp && now >= existing.checkedAt && (existing.nextDue === null || now < existing.nextDue)) return existing.count;
-    const updated = count.get({ userId: user.id, now })!;
+    const updated = count.get({ userId: user.id, guest: Number(user.role === "guest"), now })!;
     cache.delete(user.id);
     if (cache.size >= 4096) cache.delete(cache.keys().next().value!);
     cache.set(user.id, { ...updated, stamp, checkedAt: now });

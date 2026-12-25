@@ -4,16 +4,20 @@ import { AccessibilityInfo, Alert, findNodeHandle, KeyboardAvoidingView, Modal, 
 import { SafeAreaView } from "react-native-safe-area-context";
 import { ConnectionError } from "../../connection/errors";
 import { connection } from "../../connection/runtime";
-import { accountKey, type AccountIdentity, type ServerProfile } from "../../connection/types";
+import { accountKey, type AccountConnection, type AccountIdentity, type ServerProfile } from "../../connection/types";
 import { SettingsRow, SettingsSection } from "../../design/SettingsList";
 import { colors, layout, space } from "../../design/tokens";
+import { currentLocale } from "../../reuse/i18n";
 import { deletionWorkCounts, exportDeletionWork, getRecoverySnapshot, subscribeDeletionWork, subscribeRecovery } from "../../sync/native";
 import { useAccountPreferences, useAccountPresentation } from "../preferences/AccountProvider";
 import { SettingsButton, SettingsInput, SettingsSwitch, SettingsText, styles as controlStyles } from "../preferences/SettingsUI";
+import type { ExportResult } from "../recovery/flow";
+import { recoveryMessages } from "../recovery/messages";
 import { shareWork } from "../recovery/native";
 import { deletionAuthentication } from "./authentication";
 import { matchesEmail, type AccountDeletion, type DeletionResult } from "./flow";
 import { accountDeletion, canDeleteOnline, getDeletionNetwork, hasRemainingAccount, holdDeletionSheet, subscribeDeletionNetwork } from "./native";
+import { removalMessage } from "./outcome";
 
 type Target = { identity: AccountIdentity; profile: ServerProfile };
 type Review = Awaited<ReturnType<AccountDeletion["open"]>>;
@@ -23,6 +27,15 @@ function unexportedKey(counts: Counts) {
   return counts.pendingUploads || counts.stagedFiles || counts.otherWork || counts.unfinishedImports
     ? JSON.stringify([counts.pendingUploads, counts.stagedFiles, counts.otherWork, counts.unfinishedImports])
     : undefined;
+}
+
+/** A sign-in can find a deleted account again while its data still goes from this iPad. Then only that is said. */
+function progressMessage(
+  { deletionIntent, deletionDisproved }: Pick<AccountConnection, "deletionIntent" | "deletionDisproved">,
+  t: ReturnType<typeof useAccountPresentation>["t"],
+) {
+  if (deletionIntent === "confirmed") return deletionDisproved ? recoveryMessages[currentLocale()].removing : t("mobileDeletion.removing");
+  return deletionIntent && t("mobileDeletion.pending");
 }
 
 export function AccountDeletionRow() {
@@ -50,9 +63,9 @@ export function AccountDeletionRow() {
 
   function done(result: DeletionResult) {
     setTarget(undefined);
-    if (result === "deleted") {
+    if (result === "deleted" || result === "removed") {
       if (!hasRemainingAccount()) go("/sign-in");
-      Alert.alert(t("mobileDeletion.deleted"));
+      Alert.alert(removalMessage(result));
     } else if (result === "unconfirmed") {
       Alert.alert(t("mobileDeletion.unconfirmed"));
     }
@@ -61,10 +74,7 @@ export function AccountDeletionRow() {
   return (
     <>
       {account && profile && (
-        <SettingsSection
-          scheme={scheme}
-          footer={account.deletionIntent ? t(account.deletionIntent === "confirmed" ? "mobileDeletion.removing" : "mobileDeletion.pending") : reason}
-        >
+        <SettingsSection scheme={scheme} footer={progressMessage(account, t) ?? reason}>
           <SettingsRow
             scheme={scheme}
             chevron={false}
@@ -82,7 +92,7 @@ export function AccountDeletionRow() {
           selected={() => current.current}
           online={path && account?.state === "online" && accountKey(account.identity) === accountKey(target.identity)}
           upgrade={profile?.state === "upgrade_required"}
-          intent={accounts.find((entry) => accountKey(entry.identity) === accountKey(target.identity))?.deletionIntent}
+          entry={accounts.find(({ identity }) => accountKey(identity) === accountKey(target.identity))}
           close={() => setTarget(undefined)}
           done={done}
         />
@@ -96,7 +106,7 @@ function DeletionSheet({
   selected,
   online,
   upgrade,
-  intent,
+  entry,
   close,
   done,
 }: {
@@ -104,7 +114,7 @@ function DeletionSheet({
   selected: () => AccountIdentity | undefined;
   online: boolean;
   upgrade: boolean;
-  intent?: "pending" | "confirmed";
+  entry?: AccountConnection;
   close: () => void;
   done: (result: DeletionResult) => void;
 }) {
@@ -114,13 +124,14 @@ function DeletionSheet({
   const [review, setReview] = useState<Review>();
   const [counts, setCounts] = useState<Counts>();
   const [confirmedFiles, setConfirmedFiles] = useState<string>();
-  const [exported, setExported] = useState(false);
+  const [exportResult, setExportResult] = useState<ExportResult | "failed">();
   const [typed, setTyped] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>();
   const [result, setResult] = useState<DeletionResult>();
-  const [finished, setFinished] = useState<"deleted" | "unconfirmed" | "recovery" | "closed">();
+  const [finished, setFinished] = useState<"deleted" | "removed" | "unconfirmed" | "recovery" | "closed">();
   const [retryAt, setRetryAt] = useState<number>();
+  const intent = entry?.deletionIntent;
   const pending = !!intent;
   const [openedPending] = useState(() => !!intent);
   const recoveries = useSyncExternalStore(subscribeRecovery, getRecoverySnapshot);
@@ -201,7 +212,7 @@ function DeletionSheet({
       setTyped("");
       if (openedPending) setFinished("closed");
     }
-    if (next === "deleted" || next === "unconfirmed" || next === "recovery") setFinished(next);
+    if (next === "deleted" || next === "removed" || next === "unconfirmed" || next === "recovery") setFinished(next);
   }
 
   const filesKey = counts && unexportedKey(counts);
@@ -235,21 +246,28 @@ function DeletionSheet({
 
   const refusal = error instanceof ConnectionError ? error.details.deletionRefusal : undefined;
   const message =
-    intent === "confirmed"
-      ? t("mobileDeletion.removing")
-      : pending
-        ? t("mobileDeletion.pending")
-        : upgrade
-          ? t("mobileAuth.appUpdate")
-          : error
-            ? errorMessage(error, t)
-            : result === "kept"
-              ? t("mobileDeletion.kept")
-              : !online
-                ? t("mobileDeletion.offline")
-                : undefined;
+    entry && pending
+      ? progressMessage(entry, t)
+      : upgrade
+        ? t("mobileAuth.appUpdate")
+        : error
+          ? errorMessage(error, t)
+          : result === "kept"
+            ? t("mobileDeletion.kept")
+            : !online
+              ? t("mobileDeletion.offline")
+              : undefined;
 
-  const exportFeedback = exported ? t("mobileDeletion.exported") : undefined;
+  const copy = recoveryMessages[currentLocale()];
+  const exportFeedback =
+    exportResult &&
+    {
+      exported: t("mobileDeletion.exported"),
+      incomplete: copy.exportIncomplete,
+      withheld: copy.exportWithheld,
+      empty: copy.nothingToExport,
+      failed: copy.failed,
+    }[exportResult];
   useEffect(() => {
     if (message) AccessibilityInfo.announceForAccessibility(message);
   }, [message]);
@@ -308,17 +326,18 @@ function DeletionSheet({
                   label={t("mobileDeletion.export")}
                   disabled={busy}
                   onPress={() => {
-                    setExported(false);
+                    setExportResult(undefined);
                     run(async () => {
-                      setExported(
-                        await exportDeletionWork(
-                          identity,
-                          shareWork,
-                          (count) =>
-                            t("mobileDeletion.exportSummary", { count }) +
-                            (counts?.unfinishedImports ? "\n" + t("mobileImport.discardOnAccountEnd", { count: counts.unfinishedImports }) : ""),
-                        ),
-                      );
+                      // Closing the share sheet says nothing: the work is still there to export.
+                      await exportDeletionWork(
+                        identity,
+                        shareWork,
+                        (count) =>
+                          t("mobileDeletion.exportSummary", { count }) +
+                          (counts?.unfinishedImports ? "\n" + t("mobileImport.discardOnAccountEnd", { count: counts.unfinishedImports }) : ""),
+                        setExportResult,
+                        // Nothing was asked of the server, so this failure isn't one of the deletion.
+                      ).catch(() => setExportResult("failed"));
                     });
                   }}
                 />

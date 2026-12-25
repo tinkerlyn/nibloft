@@ -1,5 +1,5 @@
-import { useMemo, useSyncExternalStore } from "react";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useSyncExternalStore } from "react";
+import { useQuery, type QueryClient } from "@tanstack/react-query";
 import {
   anchorFirstPage,
   t,
@@ -9,10 +9,30 @@ import {
   type AnnotationsResponse,
   type FileAnnotation,
 } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { api, apiWithSource, ApiError } from "../lib/api";
 import { readerKeys } from "../lib/reader";
 import { randomId } from "../lib/browser";
+import { draftAccessError, mayUseDraft } from "../lib/draft-access";
+import { authorizationGeneration, checkAuthorization, hasPageAccessLoss, invalidatePageAuthorization } from "../lib/offline-authorization";
+import { attachmentAccessId } from "../lib/resource-authorization";
+import { sessionChanging, sessionStamp, stableSession } from "../lib/session-change";
 import { toast } from "../components/Toasts";
+import {
+  acquireAnnotationJournal,
+  annotationJournalKey,
+  annotationJournalLease,
+  hasAnnotationCheckpoint,
+  offlineAnnotationBinding,
+  openAnnotationJournal,
+  rememberAnnotationBinding,
+  type AnnotationCheckpoint,
+  type AnnotationChange as Change,
+  type AnnotationDestination,
+  type SentAnnotation as Sent,
+} from "./annotation-journal";
+import { verifyAnnotationAccess } from "./annotation-access";
+import { annotationPdfRevision, forgetPdfInkDraft, isIsolatedPdfInk, sealPdfInkDraft } from "./annotation-recovery";
+import { recoveryUnavailable, withRecoverySession, type RecoveryScope } from "../team-draft-recovery/client";
 
 /**
  * The annotations of a file, as the reader shows them. Read once, then only what changed (`?since=`), when the server
@@ -26,82 +46,17 @@ export interface AnnotationSet {
   cursor: string | null;
 }
 
-/** Annotations with changes not yet answered by the server: what the server says meanwhile doesn't replace them. */
-const pending = new Map<string, number>();
-/** The rev the server last gave each annotation: the base of the next change. */
-const serverRev = new Map<string, number>();
-/** Annotations changed here and not sent yet (ink while drawing): the server's copy doesn't replace them either. */
-const staged = new Set<string>();
-const held = (id: string) => pending.has(id) || staged.has(id) || unsaved.has(id);
-/** Changes of one annotation, sent in order. */
-const chains = new Map<string, Promise<unknown>>();
-
-type Change = { color?: AnnotationColor; comment?: string | null; anchor?: AnnotationAnchor };
-/** What a request asked the server to make of an annotation: the fields of a PUT, or those of a PATCH. */
-type Sent = Partial<Pick<FileAnnotation, "kind" | "color" | "comment" | "anchor">>;
-
-/**
- * Requests whose answer never came (no network, a timeout, a proxy that gave up) and that may have been saved anyway,
- * all made on the same rev. When a later request on that rev is refused because the server is one rev further, and that
- * rev is this person's and holds what one of these asked for, it was that request arriving: not someone else's change.
- *
- * The rule: remembered requests are what this screen last had from the server for that annotation, so they are the
- * base of its next change and tell their own arrival from someone else's change. They are forgotten as soon as the
- * screen shows a version the server confirmed instead (a write's answer, a refusal looked into, which also keeps the
- * person's version beside, the version Discard asks for, or the list or a live event bringing a version or deletion of
- * something nothing here holds), and on Discard, unless it goes back to the very rev they were made on.
- */
-const lost = new Map<string, { baseRev: number; sent: Sent[] }>();
-
-/** Numbers the changes as they are queued, so that those queued before a given moment can be told apart. */
-let queued = 0;
-/**
- * Annotations whose person's version was kept beside someone else's: the changes queued for them until then are in the
- * kept copy (they showed on screen before it was made), and are not sent on the original, which is now theirs.
- */
-const keptUntil = new Map<string, number>();
-
-/**
- * An annotation (or a change of one) that the server didn't take, and that is shown anyway: marked as not saved until
- * it is saved again or discarded. It exists on this screen only: a reload or leaving the file loses it.
- */
 export interface UnsavedAnnotation {
   id: string;
-  attachmentId: string;
-  /** Why, in words for the person. */
   message: string;
-  /** The server has this annotation already (a change of it wasn't saved); otherwise it is a new one. */
   existing: boolean;
-  /** The rev the change was made on: a new try is checked against it, so that someone else's change is noticed. */
   baseRev: number;
-  /** The server's version before the change (what "discard" goes back to), when it is known. */
   previous: FileAnnotation | null;
-  /** A new try may keep the id: the refusal wasn't about the id, and the first try may even have arrived. */
   sameId: boolean;
-  /**
-   * How a new try sends it: the whole annotation (PUT), or, for changes of a saved annotation made only of field
-   * changes, those fields (PATCH), as they were first sent, so that the server checks it the same way.
-   */
+  /** Retrying field edits uses PATCH on the original revision. */
   patch: Change | null;
-  /** A new try is on its way. */
+  deleting?: boolean;
   busy: boolean;
-}
-const unsaved = new Map<string, UnsavedAnnotation>();
-let unsavedList: UnsavedAnnotation[] = [];
-const unsavedListeners = new Set<() => void>();
-function setUnsaved(id: string, entry: UnsavedAnnotation | null) {
-  if (entry) unsaved.set(id, entry);
-  else if (!unsaved.delete(id)) return;
-  unsavedList = [...unsaved.values()];
-  unsavedListeners.forEach((l) => l());
-}
-const subscribeUnsaved = (l: () => void) => (unsavedListeners.add(l), () => void unsavedListeners.delete(l));
-
-/** What of a file's annotations isn't saved. */
-export const unsavedOf = (attachmentId: string) => unsavedList.filter((u) => u.attachmentId === attachmentId);
-export function useUnsaved(attachmentId: string) {
-  const all = useSyncExternalStore(subscribeUnsaved, () => unsavedList);
-  return useMemo(() => all.filter((u) => u.attachmentId === attachmentId), [all, attachmentId]);
 }
 
 /** Why a request was refused, in words: the server's own message when it has one. */
@@ -131,43 +86,17 @@ function sameValue(a: unknown, b: unknown): boolean {
 const holds = (a: FileAnnotation, sent: Sent) =>
   (Object.keys(sent) as (keyof Sent)[]).every((k) => (k === "comment" ? (a.comment || null) === (sent.comment || null) : sameValue(a[k], sent[k])));
 
-async function fetchAnnotations(qc: QueryClient, attachmentId: string): Promise<AnnotationSet> {
-  const key = readerKeys.annotations(attachmentId);
-  const before = qc.getQueryData<AnnotationSet>(key);
-  const since = before?.cursor ? `?since=${encodeURIComponent(before.cursor)}` : "";
-  const res = await api<AnnotationsResponse>(`/attachments/${attachmentId}/annotations${since}`);
-  // Merged into what is there now: local changes may have been made while waiting.
-  const now = qc.getQueryData<AnnotationSet>(key) ?? before;
-  const byId = new Map(res.full ? [] : (now?.byId ?? []));
-  if (res.full && now) for (const [id, a] of now.byId) if (held(id)) byId.set(id, a);
-  for (const a of res.annotations) {
-    serverRev.set(a.id, a.rev);
-    // What "discard" goes back to follows the server: this list won't bring this version again.
-    const mark = unsaved.get(a.id);
-    if (mark?.existing) setUnsaved(a.id, { ...mark, previous: a });
-    if (held(a.id) && (now?.byId.has(a.id) || staged.has(a.id))) continue;
-    // Shown now, as the server has it: the next change is made on it.
-    if (!held(a.id)) lost.delete(a.id);
-    byId.set(a.id, a);
-  }
-  for (const id of res.deleted) {
-    serverRev.delete(id);
-    const mark = unsaved.get(id);
-    if (mark?.existing) setUnsaved(id, { ...mark, previous: null });
-    if (held(id)) continue;
-    lost.delete(id);
-    byId.delete(id);
-  }
-  return { byId, cursor: res.cursor };
-}
-
-export function useAnnotations(attachmentId: string) {
-  const qc = useQueryClient();
+export function useAnnotations(store: AnnotationStore) {
   return useQuery({
-    queryKey: readerKeys.annotations(attachmentId),
-    queryFn: () => fetchAnnotations(qc, attachmentId),
+    queryKey: store.key,
+    queryFn: ({ signal }) => store.fetchAnnotations(signal),
+    enabled: store.readable(),
     staleTime: 30_000,
   });
+}
+
+export function useAnnotationStatus(store: AnnotationStore) {
+  return useSyncExternalStore(store.subscribe, store.status);
 }
 
 export interface Author {
@@ -193,24 +122,319 @@ interface SendOptions {
 }
 
 /** What the reader does to annotations: each change shows at once, and is sent. */
-export function annotationStore(qc: QueryClient, attachmentId: string, me: Author) {
-  const key = readerKeys.annotations(attachmentId);
-  const get = (id: string) => qc.getQueryData<AnnotationSet>(key)?.byId.get(id) ?? null;
-  const setLocal = (id: string, a: FileAnnotation | null) =>
+export function annotationStore(qc: QueryClient, attachmentId: string, me: Author, destination?: AnnotationDestination) {
+  const key = destination ? [...readerKeys.annotations(attachmentId), randomId()] : readerKeys.annotations(attachmentId);
+  const stamp = sessionStamp();
+  const generation = authorizationGeneration();
+  const controller = new AbortController();
+  const pending = new Map<string, number>();
+  const serverRev = new Map<string, number>();
+  const staged = new Set<string>();
+  const partialInk = new Set<string>();
+  const chains = new Map<string, Promise<unknown>>();
+  const lost = new Map<string, { baseRev: number; sent: Sent[] }>();
+  const keptUntil = new Map<string, number>();
+  const unsaved = new Map<string, UnsavedAnnotation>();
+  const checkpoints = new Map<string, AnnotationCheckpoint>();
+  const listeners = new Set<() => void>();
+  let queued = 0;
+  let parked = false;
+  const hidden = new Set<string>();
+  let release: (() => void) | null = null;
+  let authority: Awaited<ReturnType<typeof verifyAnnotationAccess>> | ReturnType<typeof offlineAnnotationBinding>;
+  let journal: ReturnType<typeof openAnnotationJournal> | undefined;
+  let recoveryScope: { scope: RecoveryScope; pdfRevision: string } | undefined;
+  let nextRecoveryProbe = 0;
+  let inkPermit: { id: string; token: symbol; recovery: NonNullable<typeof recoveryScope> } | undefined;
+  let status = { items: [] as UnsavedAnnotation[], temporary: false, waiting: !!destination, locked: false, heldOffline: false, checking: false };
+  function publish(next: Partial<typeof status> = {}) {
+    status = { ...status, ...next, items: allowed() ? [...unsaved.values()] : [] };
+    listeners.forEach((listen) => listen());
+  }
+  function setUnsaved(id: string, entry: UnsavedAnnotation | null) {
+    if (entry) unsaved.set(id, entry);
+    else if (!unsaved.delete(id)) return;
+    publish();
+  }
+  const held = (id: string) => pending.has(id) || staged.has(id) || unsaved.has(id);
+  const current = () => {
+    checkAuthorization();
+    return !controller.signal.aborted && stamp === sessionStamp() && generation === authorizationGeneration() && !sessionChanging();
+  };
+  const attached = (editing: boolean) => (!destination || !hasPageAccessLoss(destination.pageId)) && mayUseDraft(attachmentAccessId(attachmentId), editing);
+  const readable = () => current() && !parked && (!destination || !!me.id) && attached(false) && (!journal || attached(true));
+  const allowed = () => readable() && attached(true) && (!destination || (!!journal && authority?.permissions.canAnnotate === true));
+  const get = (id: string) => (readable() ? (qc.getQueryData<AnnotationSet>(key)?.byId.get(id) ?? null) : null);
+  const setLocal = (id: string, a: FileAnnotation | null) => {
+    if (!allowed()) return;
     qc.setQueryData<AnnotationSet>(key, (s) => {
       const byId = new Map(s?.byId ?? []);
       if (a) byId.set(id, a);
       else byId.delete(id);
       return { byId, cursor: s?.cursor ?? null };
     });
-
-  const url = (id: string) => `/attachments/${attachmentId}/annotations/${id}`;
-
-  /** The server's copy of an annotation: its answer, "missing" (404), or "unreachable" (anything else went wrong). */
-  const fetchOne = (id: string) =>
-    api<{ annotation: FileAnnotation }>(url(id)).catch((e: unknown) =>
-      e instanceof ApiError && e.status === 404 ? ("missing" as const) : ("unreachable" as const),
+  };
+  const markFor = (id: string) => (allowed() ? unsaved.get(id) : undefined);
+  const mayChange = (a: FileAnnotation | null) => !destination || (!!authority && (!a || canChange(a, me.id, authority.permissions)));
+  const accessRefused = (error: unknown) => error instanceof ApiError && [401, 403, 404, 410].includes(error.status);
+  const activePdfRevision = () => destination && authority?.instance && annotationPdfRevision(me.id, authority.instance, destination);
+  const eligible = () => allowed() && authority?.permissions.canEditAll === true && document.visibilityState === "visible";
+  function prepareInkRecovery() {
+    const instance = authority?.instance;
+    if (!destination || !instance || !navigator.onLine || !eligible() || !crypto.subtle || !navigator.locks || Date.now() < nextRecoveryProbe) return;
+    nextRecoveryProbe = Infinity;
+    void withRecoverySession(me.id, controller.signal, async (session) => {
+      const scope = await session.scope(destination.workspaceId);
+      if (scope.instanceId !== instance) throw recoveryUnavailable();
+      const fresh = await verifyAnnotationAccess(me.id, destination, session.signal, true);
+      if (!fresh.permissions.canAnnotate || !fresh.permissions.canEditAll || fresh.instance !== instance) throw recoveryUnavailable();
+      const pdfRevision = activePdfRevision();
+      if (!pdfRevision) throw recoveryUnavailable();
+      await session.verify();
+      return { scope: Object.freeze(scope), pdfRevision };
+    }).then(
+      (candidate) => {
+        if (eligible() && activePdfRevision() === candidate.pdfRevision) recoveryScope = candidate;
+        nextRecoveryProbe = 0;
+      },
+      (error: unknown) => {
+        const delay = error instanceof ApiError && [403, 404, 405].includes(error.status) ? 300_000 : 15_000;
+        nextRecoveryProbe = Math.max(Date.now() + delay, error instanceof ApiError ? (error.retryAt ?? 0) : 0);
+      },
     );
+  }
+  function park(confirmFileLoss = false) {
+    parked = true;
+    controller.abort();
+    release?.();
+    release = null;
+    if (confirmFileLoss) invalidatePageAuthorization(attachmentAccessId(attachmentId));
+    publish({ locked: true, waiting: false, checking: false });
+  }
+  function saveCheckpoints() {
+    if (!journal || !allowed()) return false;
+    const saved = journal.save([...checkpoints.values()]);
+    if (saved === status.temporary) publish({ temporary: !saved });
+    return saved;
+  }
+  function invalidateRecovery(record?: AnnotationCheckpoint) {
+    if (record?.teamDraft) forgetPdfInkDraft(me.id, record.teamDraft.binding);
+  }
+  function remember(
+    id: string,
+    mine: FileAnnotation | null,
+    previous: FileAnnotation | null,
+    patch: Change | null,
+    completedInk?: string,
+    permit?: symbol,
+  ) {
+    if (!journal) return;
+    const prior = checkpoints.get(id);
+    const captured = inkPermit?.id === completedInk ? inkPermit : undefined;
+    if (captured) inkPermit = undefined;
+    const newInk =
+      captured &&
+      captured.token === permit &&
+      completedInk === id &&
+      eligible() &&
+      !previous &&
+      !patch &&
+      !serverRev.has(id) &&
+      !lost.has(id) &&
+      (!prior || (partialInk.has(id) && !prior.teamDraft)) &&
+      captured.recovery.pdfRevision === activePdfRevision();
+    const record: AnnotationCheckpoint = {
+      id,
+      mine,
+      previous: prior ? prior.previous : previous,
+      baseRev: prior?.baseRev ?? lost.get(id)?.baseRev ?? serverRev.get(id) ?? previous?.rev ?? 0,
+      sameId: prior?.sameId ?? true,
+      patch: patch && (prior ? prior.patch && { ...prior.patch, ...patch } : previous ? patch : null),
+      unanswered: prior?.unanswered ?? lost.get(id)?.sent ?? [],
+      beforeDelete: mine === null ? (prior?.mine ? { annotation: prior.mine, patch: prior.patch } : prior?.beforeDelete) : undefined,
+    };
+    if (newInk && destination && isIsolatedPdfInk(record, me.id, destination)) {
+      record.teamDraft = { binding: Object.freeze({ ...captured.recovery.scope, draftRef: randomId() }), pdfRevision: captured.recovery.pdfRevision };
+    }
+    invalidateRecovery(prior);
+    checkpoints.set(id, record);
+    if (completedInk && partialInk.delete(completedInk) && completedInk !== id) checkpoints.delete(completedInk);
+    if (saveCheckpoints() && record.teamDraft && destination) void sealPdfInkDraft(me.id, destination, record, current);
+  }
+  function revise(id: string, fields: Partial<AnnotationCheckpoint>) {
+    const record = checkpoints.get(id);
+    if (!record) return;
+    const next = { ...record, ...fields };
+    if (!next.teamDraft) invalidateRecovery(record);
+    if (next.teamDraft && (next.baseRev !== 0 || !next.sameId || next.previous || next.mine !== record.mine)) {
+      invalidateRecovery(record);
+      delete next.teamDraft;
+    }
+    checkpoints.set(id, next);
+    saveCheckpoints();
+  }
+  function forget(id: string) {
+    invalidateRecovery(checkpoints.get(id));
+    if (checkpoints.delete(id)) saveCheckpoints();
+  }
+  function recover() {
+    for (const record of journal?.records ?? []) {
+      if (!current() || !allowed()) return;
+      const { id, mine, previous, baseRev, sameId, patch, unanswered } = record;
+      checkpoints.set(id, record);
+      if (
+        [mine, previous, record.beforeDelete?.annotation].some((item) => item && (item.id !== id || item.attachmentId !== attachmentId)) ||
+        !mayChange(previous ?? mine ?? record.beforeDelete?.annotation ?? null)
+      ) {
+        hidden.add(id);
+        continue;
+      }
+      if (unanswered.length) lost.set(id, { baseRev, sent: unanswered });
+      setLocal(id, mine);
+      setUnsaved(id, { id, message: "", existing: baseRev > 0, baseRev, previous, sameId, patch, deleting: !mine, busy: false });
+    }
+  }
+  async function connect() {
+    if (!destination || !current() || !me.id) return;
+    try {
+      const leaseKey = annotationJournalLease(me.id, destination);
+      const lease = await acquireAnnotationJournal(leaseKey, controller.signal);
+      if (!current()) {
+        lease?.();
+        return;
+      }
+      if (!lease) {
+        publish({ waiting: false, temporary: true });
+        return;
+      }
+      release = lease;
+      const durableHere = !!navigator.locks && destination.sha !== null;
+      let live = false;
+      try {
+        authority = await verifyAnnotationAccess(me.id, destination, controller.signal);
+        live = true;
+      } catch (error) {
+        if (!durableHere || !(error instanceof ApiError) || error.status !== 0 || !current() || !attached(true)) throw error;
+        // A still-authorized offline reader can start new work. Opening any saved draft requires a live grant.
+        authority = offlineAnnotationBinding(leaseKey, stamp);
+        if (!authority) throw error;
+        if (hasAnnotationCheckpoint(annotationJournalKey(me.id, authority.instance, destination, stamp))) {
+          release();
+          release = null;
+          publish({ waiting: false, heldOffline: true });
+          return;
+        }
+      }
+      if (!current() || !authority?.permissions.canAnnotate || !attached(true)) {
+        release();
+        release = null;
+        if (current()) publish({ waiting: false });
+        return;
+      }
+      const durable = durableHere && authority.instance !== null;
+      if (live && durable && authority.instance) {
+        rememberAnnotationBinding(leaseKey, { stamp, instance: authority.instance, canEditAll: authority.permissions.canEditAll });
+      }
+      const journalKey = annotationJournalKey(me.id, authority.instance, destination, stamp);
+      journal = openAnnotationJournal(journalKey, durable);
+      recover();
+      publish({ waiting: false, temporary: journal.temporary });
+      if (live && durable && !journal.temporary) prepareInkRecovery();
+    } catch (error) {
+      release?.();
+      release = null;
+      if (!current()) return;
+      if (accessRefused(error)) park();
+      else publish({ waiting: false, temporary: true });
+    }
+  }
+  function dispose() {
+    controller.abort();
+    release?.();
+    release = null;
+    if (destination) qc.removeQueries({ queryKey: key, exact: true });
+  }
+  async function recheck(id?: string) {
+    if (!destination) return allowed();
+    if (!allowed() || status.checking) return false;
+    publish({ checking: true });
+    try {
+      const fresh = await verifyAnnotationAccess(me.id, destination, controller.signal);
+      const record = id === undefined ? undefined : checkpoints.get(id);
+      if (!allowed()) return false;
+      if (
+        fresh.instance !== authority?.instance ||
+        !fresh.permissions.canAnnotate ||
+        (authority.permissions.canEditAll && !fresh.permissions.canEditAll) ||
+        ((record?.previous ?? record?.mine) && !canChange((record.previous ?? record.mine)!, me.id, fresh.permissions))
+      ) {
+        park();
+        return false;
+      }
+      authority = fresh;
+      return true;
+    } catch (error) {
+      if (current() && accessRefused(error)) park();
+      return false;
+    } finally {
+      publish({ checking: false });
+    }
+  }
+
+  async function fetchAnnotations(signal?: AbortSignal): Promise<AnnotationSet> {
+    const before = qc.getQueryData<AnnotationSet>(key);
+    const since = before?.cursor ? `?since=${encodeURIComponent(before.cursor)}` : "";
+    let res: AnnotationsResponse;
+    try {
+      res = await api<AnnotationsResponse>(`/attachments/${encodeURIComponent(attachmentId)}/annotations${since}`, { signal });
+    } catch (error) {
+      if (destination && current() && accessRefused(error)) park(true);
+      throw error;
+    }
+    if (!readable() || signal?.aborted) throw draftAccessError();
+    // Merged into what is there now: local changes may have been made while waiting.
+    const now = qc.getQueryData<AnnotationSet>(key) ?? before;
+    const byId = new Map(res.full ? [] : (now?.byId ?? []));
+    if (res.full && now) for (const [id, a] of now.byId) if (held(id)) byId.set(id, a);
+    for (const a of res.annotations) {
+      if (checkpoints.get(a.id)?.teamDraft) revise(a.id, { teamDraft: undefined });
+      if (!held(a.id)) serverRev.set(a.id, a.rev);
+      // What "discard" goes back to follows the server: this list won't bring this version again.
+      const mark = unsaved.get(a.id);
+      if (mark?.existing) setUnsaved(a.id, { ...mark, previous: a });
+      if (held(a.id) && (now?.byId.has(a.id) || staged.has(a.id) || checkpoints.has(a.id))) continue;
+      // Shown now, as the server has it: the next change is made on it.
+      if (!held(a.id)) lost.delete(a.id);
+      byId.set(a.id, a);
+    }
+    for (const id of res.deleted) {
+      if (checkpoints.get(id)?.teamDraft) revise(id, { teamDraft: undefined });
+      if (!held(id)) serverRev.delete(id);
+      const mark = unsaved.get(id);
+      if (mark?.existing) setUnsaved(id, { ...mark, previous: null });
+      if (held(id)) continue;
+      lost.delete(id);
+      byId.delete(id);
+    }
+    return { byId, cursor: res.cursor };
+  }
+
+  const url = (id: string) => `/attachments/${encodeURIComponent(attachmentId)}/annotations/${encodeURIComponent(id)}`;
+
+  /** A missing annotation and loss of file access can both return 404. */
+  async function fetchOne(id: string) {
+    try {
+      const result = await apiWithSource<{ annotation: FileAnnotation }>(url(id), controller.signal);
+      return result.fromOffline ? ("unreachable" as const) : result.data;
+    } catch (error) {
+      if (!current()) return "unreachable" as const;
+      if (error instanceof ApiError && error.status === 404) {
+        return !destination || (await recheck(id)) ? ("missing" as const) : ("unreachable" as const);
+      }
+      if (destination && accessRefused(error)) park();
+      return "unreachable" as const;
+    }
+  }
 
   /** Whether the server's copy is one of this person's own requests on `baseRev` that got no answer, arrived. */
   const ownLostRequest = (id: string, a: FileAnnotation, baseRev: number) => {
@@ -238,9 +462,10 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
     pending.set(id, (pending.get(id) ?? 0) + 1);
     const ticket = ++queued;
     const run = async () => {
+      if (!allowed()) return;
       // Already in the copy kept beside someone else's version: sending it would overwrite theirs.
       if (!deleting && (keptUntil.get(id) ?? 0) >= ticket) return;
-      const mark = unsaved.get(id);
+      const mark = markFor(id);
       // Behind a change that wasn't saved: what is shown goes with the next try. A try discarded meanwhile isn't made.
       if (retrying ? !mark : mark) {
         if (mark && !retrying) absorb(mark, op);
@@ -250,8 +475,8 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
       // got no answer. Never a rev the list brought meanwhile for something not saved, which may be someone else's.
       const own = retrying ? mark : restore;
       const unanswered = lost.get(id);
-      let existed = own ? own.existing : unanswered ? unanswered.baseRev > 0 : serverRev.has(id);
-      let baseRev = own ? own.baseRev : unanswered ? unanswered.baseRev : (serverRev.get(id) ?? 0);
+      let existed = own ? own.existing : unanswered ? unanswered.baseRev > 0 : serverRev.has(id) || (checkpoints.get(id)?.baseRev ?? 0) > 0;
+      let baseRev = own ? own.baseRev : unanswered ? unanswered.baseRev : (serverRev.get(id) ?? checkpoints.get(id)?.baseRev ?? 0);
       let known = mark?.previous ?? restore?.previous ?? (existed ? previous : null);
       let adopted = false;
       for (;;) {
@@ -264,24 +489,48 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
             ? op.change
             : null;
         try {
-          const { annotation } = await api<{ annotation: FileAnnotation }>(
-            op.kind === "delete" ? `${url(id)}?baseRev=${baseRev}` : url(id),
-            op.kind === "delete"
-              ? { method: "DELETE" }
-              : op.kind === "patch"
-                ? { method: "PATCH", body: { ...op.change, baseRev } }
-                : { method: "PUT", body: { kind: body!.kind, color: body!.color, anchor: body!.anchor, comment: body!.comment, baseRev } },
-          );
-          serverRev.set(id, annotation.rev);
+          const knownAttempts = lost.get(id)?.sent ?? [];
+          const attempts = sent && !knownAttempts.some((attempt) => sameValue(attempt, sent)) ? [...knownAttempts, sent] : knownAttempts;
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]);
+          let saved: FileAnnotation | undefined;
+          const transmit = async () => {
+            if (!allowed()) return;
+            revise(id, { baseRev, unanswered: attempts });
+            const { annotation } = await api<{ annotation: FileAnnotation }>(
+              op.kind === "delete" ? `${url(id)}?baseRev=${baseRev}` : url(id),
+              op.kind === "delete"
+                ? { method: "DELETE", signal }
+                : op.kind === "patch"
+                  ? { method: "PATCH", body: { ...op.change, baseRev }, signal }
+                  : { method: "PUT", body: { kind: body!.kind, color: body!.color, anchor: body!.anchor, comment: body!.comment, baseRev }, signal },
+            );
+            saved = annotation;
+          };
+          if (destination) await stableSession(transmit, signal);
+          else await transmit();
+          if (!allowed() || !saved) return;
+          serverRev.set(id, saved.rev);
           lost.delete(id);
           setUnsaved(id, null);
-          // A later change of this one is still on its way: it shows already.
-          if ((pending.get(id) ?? 0) <= 1) setLocal(id, annotation.deletedAt ? null : annotation);
+          // Keep the latest checkpoint when a later change is queued or a stroke is still staged.
+          if ((pending.get(id) ?? 0) > 1 || staged.has(id)) revise(id, { baseRev: saved.rev, previous: saved, unanswered: [] });
+          else {
+            forget(id);
+            setLocal(id, saved.deletedAt ? null : saved);
+          }
           return;
         } catch (e) {
-          // Deleting what the server never had: done.
-          if (deleting && e instanceof ApiError && e.status === 404) {
+          if (!allowed()) return;
+          if (destination && e instanceof ApiError && accessRefused(e) && e.status !== 404) {
+            park();
+            return;
+          }
+          // Check file access before treating an ambiguous 404 as a deletion.
+          if (deleting && e instanceof ApiError && e.status === 404 && (!destination || (await recheck(id)))) {
+            if (!allowed()) return;
             lost.delete(id);
+            forget(id);
+            setUnsaved(id, null);
             return;
           }
           const status = e instanceof ApiError ? e.status : 0;
@@ -289,6 +538,7 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
           let unexplained = false;
           if (status === 409 || status === 404) {
             const found = await fetchOne(id);
+            if (!allowed()) return;
             unexplained = found === "unreachable";
             if (found !== "unreachable") {
               // This person's earlier request, whose answer was lost, did arrive: sent again on the rev it made.
@@ -299,6 +549,7 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
                 known = found.annotation;
                 serverRev.set(id, baseRev);
                 lost.delete(id);
+                revise(id, { baseRev, previous: known, unanswered: [] });
                 continue;
               }
               const theirs = found === "missing" || found.annotation.deletedAt ? null : found.annotation;
@@ -310,8 +561,9 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
                 const mine = get(id);
                 setUnsaved(id, null);
                 setLocal(id, theirs);
-                if (retrying && mine) keepBeside(id, mine, !theirs);
-                else toast({ text: t("reader.changedMeanwhile"), tone: "error" });
+                if (retrying && mine && !deleting) keepBeside(id, mine, !theirs);
+                forget(id);
+                if (!retrying || !mine || deleting) toast({ text: t("reader.changedMeanwhile"), tone: "error" });
                 return;
               }
             }
@@ -320,10 +572,18 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
           // No answer, or a server error, which doesn't say it wasn't saved: remembered, in case it did arrive.
           if (sent && (status === 0 || status >= 500)) {
             const l = lost.get(id);
-            if (l?.baseRev === baseRev) l.sent.push(sent);
-            else lost.set(id, { baseRev, sent: [sent] });
+            if (l?.baseRev !== baseRev) lost.set(id, { baseRev, sent: [sent] });
+            else if (!l.sent.some((attempt) => sameValue(attempt, sent))) l.sent = [...l.sent, sent];
           }
+          const sameId = existed || unexplained || (status !== 409 && status !== 404);
+          revise(id, { baseRev, previous: checkpoints.get(id)?.previous ?? known, sameId, unanswered: lost.get(id)?.sent ?? [] });
           if (deleting) {
+            if (destination) {
+              setLocal(id, previous);
+              setUnsaved(id, { id, existing: existed, previous: known ?? previous, baseRev, message, sameId: true, patch: null, deleting: true, busy: false });
+              toast({ text: `${failed} ${message}`.trim(), tone: "error" });
+              return;
+            }
             setLocal(id, previous);
             const back = restore ?? (existed ? null : newMark(id, ""));
             if (back) setUnsaved(id, { ...back, message: options.failedMark?.(message) ?? message, busy: false });
@@ -335,13 +595,12 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
           if (!get(id)) return;
           setUnsaved(id, {
             id,
-            attachmentId,
             message,
             existing: existed,
             baseRev,
             previous: known,
             // An id the server refuses (in use, deleted) needs a new one.
-            sameId: existed || unexplained || (status !== 409 && status !== 404),
+            sameId,
             patch: !existed ? null : retrying ? (mark?.patch ?? null) : op.kind === "patch" ? op.change : null,
             busy: false,
           });
@@ -363,7 +622,6 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
 
   const newMark = (id: string, message: string): UnsavedAnnotation => ({
     id,
-    attachmentId,
     message,
     existing: false,
     baseRev: 0,
@@ -387,7 +645,11 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
     keptUntil.set(original, queued);
     const id = randomId();
     const text = deleted ? t("reader.keptDeleted") : t("reader.keptBeside");
-    setLocal(id, { ...mine, id, rev: 0, createdBy: me.id, createdByName: me.name, updatedBy: me.id });
+    const copy = { ...mine, id, rev: 0, createdBy: me.id, createdByName: me.name, updatedBy: me.id };
+    invalidateRecovery(checkpoints.get(original));
+    checkpoints.delete(original);
+    remember(id, copy, null, null);
+    setLocal(id, copy);
     setUnsaved(id, newMark(id, text));
     toast({ text, tone: "error" });
   }
@@ -397,13 +659,94 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
    * new one whose first save got no answer may be there: it is deleted too.
    */
   function drop(id: string, before: FileAnnotation, failed: string, failedMark?: (reason: string) => string) {
-    const mark = unsaved.get(id);
+    const mark = markFor(id);
+    staged.delete(id);
     setUnsaved(id, null);
-    if (!serverRev.has(id) && !pending.has(id) && !lost.has(id) && !mark?.existing) return;
+    if (!serverRev.has(id) && !pending.has(id) && !lost.has(id) && !mark?.existing && !checkpoints.get(id)?.baseRev) return forget(id);
+    remember(id, null, before, null);
     return send(id, before, { kind: "delete" }, failed, { restore: mark, failedMark });
   }
 
+  function retry(id: string) {
+    if (!allowed()) return;
+    const mark = markFor(id);
+    const a = get(id);
+    if (!mark || mark.busy) return;
+    if (mark.deleting) {
+      setLocal(id, null);
+      setUnsaved(id, { ...mark, busy: true });
+      return send(id, mark.previous, { kind: "delete" }, t("reader.deleteFailed"), { retrying: true });
+    }
+    if (!a) return setUnsaved(id, null);
+    const nextId = mark.existing || mark.sameId ? id : randomId();
+    if (nextId !== id) {
+      const next = { ...a, id: nextId, rev: 0 };
+      invalidateRecovery(checkpoints.get(id));
+      checkpoints.delete(id);
+      remember(nextId, next, null, null);
+      setUnsaved(id, null);
+      lost.delete(id);
+      setLocal(id, null);
+      setLocal(nextId, next);
+    }
+    setUnsaved(nextId, { ...mark, id: nextId, baseRev: nextId === id ? mark.baseRev : 0, busy: true });
+    const op: Op = mark.existing && mark.patch ? { kind: "patch", change: mark.patch } : { kind: "put", body: () => get(nextId) };
+    return send(nextId, mark.previous, op, t("reader.saveFailed"), { retrying: true });
+  }
+
+  function discard(id: string) {
+    if (!allowed()) return;
+    const mark = markFor(id);
+    if (!mark || (destination && mark.busy)) return;
+    const mine = get(id);
+    const beforeDelete = mark.deleting ? checkpoints.get(id)?.beforeDelete : undefined;
+    if (beforeDelete) {
+      revise(id, { mine: beforeDelete.annotation, patch: beforeDelete.patch, beforeDelete: undefined });
+      setLocal(id, beforeDelete.annotation);
+      setUnsaved(id, { ...mark, patch: beforeDelete.patch, message: "", deleting: false });
+      return;
+    }
+    if (!mark.existing && !mark.deleting) {
+      setLocal(id, null);
+      if (!mine) {
+        forget(id);
+        return setUnsaved(id, null);
+      }
+      return drop(id, mine, t("reader.discardFailed"), (reason) => `${t("reader.discardFailed")} ${reason}`.trim());
+    }
+    forget(id);
+    setUnsaved(id, null);
+    // Keep an unanswered request if discard returns to the revision that request used.
+    if (lost.get(id)?.baseRev !== mark.previous?.rev) lost.delete(id);
+    setLocal(id, mark.previous);
+    if (mark.previous) serverRev.set(id, mark.previous.rev);
+    void fetchOne(id).then((found) => {
+      if (!allowed() || found === "unreachable" || held(id)) return;
+      lost.delete(id);
+      if (found !== "missing") serverRev.set(id, found.annotation.rev);
+      else serverRev.delete(id);
+      setLocal(id, found === "missing" || found.annotation.deletedAt ? null : found.annotation);
+    });
+  }
+
   return {
+    key,
+    connect,
+    dispose,
+    pause: () => {
+      parked = true;
+    },
+    status: () => status,
+    items: () => (allowed() ? status.items : []),
+    subscribe: (listener: () => void) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+    readable,
+    editable: allowed,
+    fetchAnnotations,
     get,
     /** Makes a new annotation; its id is made here, as the protocol wants (docs/READER.md). */
     create(draft: AnnotationDraft): FileAnnotation {
@@ -426,93 +769,99 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
         updatedAt: now,
         deletedAt: null,
       };
+      if (!allowed() || hidden.has(id)) return a;
+      remember(id, a, null, null);
       setLocal(id, a);
       void send(id, null, { kind: "put", body: a }, t("reader.saveFailed"));
       return a;
     },
     update(id: string, change: Change) {
       const before = get(id);
-      if (!before) return;
-      setLocal(id, { ...before, ...change, updatedAt: new Date().toISOString(), updatedBy: me.id } as FileAnnotation);
+      if (!allowed() || !before || hidden.has(id) || !mayChange(before)) return;
+      const after = { ...before, ...change, updatedAt: new Date().toISOString(), updatedBy: me.id };
+      remember(id, after, before, change);
+      setLocal(id, after);
       return send(id, before, { kind: "patch", change }, t("reader.saveFailed"));
     },
     remove(id: string) {
+      if (!allowed()) return;
       const before = get(id);
-      if (!before) return;
+      if (!before || hidden.has(id) || !mayChange(before)) return;
       setLocal(id, null);
       return drop(id, before, t("reader.deleteFailed"));
     },
     /** Shown at once, sent later by `flush` (ink, while drawing). */
-    stage(id: string, a: FileAnnotation | null) {
+    stage(id: string, a: FileAnnotation | null, change: Change | null = null, completedInk?: string, permit?: symbol) {
+      const before = get(id);
+      if (!allowed() || hidden.has(id) || !mayChange(before ?? a)) return false;
+      remember(id, a, before, change, completedInk, permit);
       staged.add(id);
       setLocal(id, a);
+      return true;
+    },
+    /** Capture authority at the start of a live pointer gesture, before any intent is journaled. */
+    beginPdfInk(id: string) {
+      if (!destination || !eligible() || status.temporary || checkpoints.has(id) || serverRev.has(id) || get(id)) return;
+      const ready = recoveryScope;
+      if (ready && ready.pdfRevision === activePdfRevision()) {
+        const token = Symbol();
+        inkPermit = { id, token, recovery: ready };
+        return token;
+      }
+      prepareInkRecovery();
+    },
+    /** Checkpoint a live stroke without adding a second visible mark underneath the pointer. */
+    checkpointInk(a: FileAnnotation) {
+      if (!allowed() || a.attachmentId !== attachmentId || a.createdBy !== me.id) return;
+      partialInk.add(a.id);
+      remember(a.id, a, null, null);
+    },
+    cancelInk(id: string) {
+      if (inkPermit?.id === id) inkPermit = undefined;
+      if (allowed() && partialInk.delete(id)) forget(id);
+    },
+    flushComment(id: string, previous: FileAnnotation, comment: string | null) {
+      if (!allowed() || !staged.has(id) || hidden.has(id) || !mayChange(previous)) return;
+      staged.delete(id);
+      return send(id, previous, { kind: "patch", change: { comment } }, t("reader.saveFailed"));
     },
     /** Sends the annotation as it is now: created or replaced, or deleted when it is gone. */
     flush(id: string, before: FileAnnotation | null) {
+      if (!allowed() || hidden.has(id)) return;
       staged.delete(id);
       const a = get(id);
       if (!a) {
         // Drawn and erased before it was sent: nothing to take away.
-        if (!before) return void setUnsaved(id, null);
+        if (!before) {
+          forget(id);
+          return setUnsaved(id, null);
+        }
         return drop(id, before, t("reader.saveFailed"));
       }
       return send(id, before, { kind: "put", body: a }, t("reader.saveFailed"));
     },
-    /**
-     * Tries again to save what wasn't saved. A new annotation whose id the server refused gets a new one (and starts
-     * again from revision 0); one that merely couldn't be saved keeps its id, so that a first try that did arrive
-     * isn't saved twice. A change of an annotation the server has is sent again as it was sent (the fields, or the
-     * whole annotation), on the rev it was made on.
-     */
     retry(id: string) {
-      const mark = unsaved.get(id);
-      const a = get(id);
-      if (!mark || mark.busy) return;
-      if (!a) return setUnsaved(id, null);
-      const nextId = mark.existing || mark.sameId ? id : randomId();
-      if (nextId !== id) {
-        setUnsaved(id, null);
-        lost.delete(id);
-        setLocal(id, null);
-        setLocal(nextId, { ...a, id: nextId, rev: 0 });
-      }
-      setUnsaved(nextId, { ...mark, id: nextId, baseRev: nextId === id ? mark.baseRev : 0, busy: true });
-      // The annotation as it is when the request goes out: changes made while waiting are in it.
-      const op: Op = mark.existing && mark.patch ? { kind: "patch", change: mark.patch } : { kind: "put", body: () => get(nextId) };
-      return send(nextId, mark.previous, op, t("reader.saveFailed"), { retrying: true });
+      if (!markFor(id)) return;
+      return destination
+        ? recheck(id).then((ok) => {
+            if (ok) return retry(id);
+          })
+        : retry(id);
     },
-    /**
-     * Gives up what wasn't saved: a change of a saved annotation goes back to the server's version (asked for again, in
-     * case it changed); a new annotation goes, and is deleted on the server too in case a first save that got no answer
-     * arrived. If that deletion can't be made, it stays, marked, with what happened.
-     */
     discard(id: string) {
-      const mark = unsaved.get(id);
-      if (!mark) return;
-      const mine = get(id);
-      if (!mark.existing) {
-        setLocal(id, null);
-        if (!mine) return setUnsaved(id, null);
-        return drop(id, mine, t("reader.discardFailed"), (reason) => `${t("reader.discardFailed")} ${reason}`.trim());
+      if (!markFor(id)) return;
+      return destination
+        ? recheck(id).then((ok) => {
+            if (ok) return discard(id);
+          })
+        : discard(id);
+    },
+    async review(ids: string[], action: "retry" | "discard") {
+      if (!(await recheck())) return;
+      for (const id of ids) {
+        if (action === "retry") await retry(id);
+        else await discard(id);
       }
-      setUnsaved(id, null);
-      // Requests that got no answer are forgotten, unless they were made on the version this goes back to: if one
-      // arrived, the next change is then recognised as made after it, not refused as made after someone else's.
-      if (lost.get(id)?.baseRev !== mark.previous?.rev) lost.delete(id);
-      if (mark.previous) {
-        // What shows is that version: the next change is made on its rev.
-        setLocal(id, mark.previous);
-        serverRev.set(id, mark.previous.rev);
-      }
-      // The server's version now: someone may have changed it since.
-      void fetchOne(id).then((found) => {
-        if (found === "unreachable" || held(id)) return;
-        // What is shown now is the server's version: the next change is made on it.
-        lost.delete(id);
-        if (found !== "missing") serverRev.set(id, found.annotation.rev);
-        else serverRev.delete(id);
-        setLocal(id, found === "missing" || found.annotation.deletedAt ? null : found.annotation);
-      });
     },
   };
 }

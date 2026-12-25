@@ -1,5 +1,9 @@
+import { guardCommit, storageTransaction } from "../storage/transaction";
+import type { RequestOptions } from "../connection/client";
+import { capturePermission, commandDeadlineChecks, editHeld, holdEdit, listedSpace, pendingAccessChange, reconcilePendingEdits, supportsPendingEdits, unappliedFileCell, visibleCommand, visibleFileCell, visibleInk } from "../policy/pending";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { seedDocument } from "../document/drafts";
+import { endDocumentAccess, endDraftAccess, releaseTrashHold } from "../document/edit/access";
 import { galleryDestination, gallerySnapshot, type GallerySelection } from "../gallery/creation";
 import { localDay } from "../reuse/database";
 import { needsInkSnapshot } from "../ink/sync/cache";
@@ -18,12 +22,15 @@ import {
   canRetryTimerLog,
   timerLogIsExpired,
   hasTimerLogRun,
+  holdUnboundTimerLogs,
+  originalTimerGrant,
   prepareTimerLog,
   readTrackerAccess,
   reserveTimerRun,
   trackerRefreshChange,
   type ClaimTimerLog,
 } from "../plugins/timer/tracking/journal";
+import { readTimerDestination } from "../plugins/timer/tracking/destination";
 import { isViewCommand, type ViewDraft } from "../database/view-config/command";
 import { isPageActionCommand, isSidebarCommand, pageActionCapabilities } from "../page-actions/commands";
 import { primePageActionRevisions, readLifecycleRevision, readRemoteLifecycle, rememberLifecycle, rememberPagedTrashRevisions } from "../page-actions/revisions";
@@ -64,6 +71,7 @@ import {
   fingerprints,
   finishFilePurges,
   markReset,
+  purgeHeldDocumentCaches,
   readCatalogState,
   readFrames,
   removeConfirmedSpace,
@@ -112,10 +120,24 @@ import type {
   SyncServices,
   SyncState,
   SyncTransport,
+  PageFrame,
   SpaceCatalog,
   SpaceFrame,
 } from "./types";
 import { batchedRevisions, revisionCandidates, revisionPass } from "./revisionBatch";
+import { DevicePolicies, policyAccessEnded } from "../policy/device";
+import { isStorageLimit } from "../policy/storage-limit";
+import { attachFilePolicies, confirmedDocumentPolicyCheck, rememberWorkspacePluginDenials, workspacePolicyChange } from "../policy/file-access";
+import {
+  documentEditHolds,
+  fenceDocumentsForPolicy,
+  movePersonalDocumentOrigin,
+  personalWorkspaceCheck,
+  readHeldDocuments,
+  readHeldPersonalWork,
+  releaseDocumentEdits,
+  type HeldDocument,
+} from "../policy/document-access";
 
 const stopping = new Set(["session_expired", "session_revoked", "needs_sign_in", "signed_out", "server_identity_changed", "identity_mismatch"]);
 
@@ -188,6 +210,7 @@ export class SyncEngine {
 
   readonly personal?: PersonalReplica;
   private coverTask?: { abort: AbortController; work: Promise<void> };
+  private readonly coverRetries = new Map<string, Promise<string>>();
   private state: SyncState = { phase: "idle" };
   private readonly listeners = new Set<() => void>();
   private running?: Promise<SyncState>;
@@ -203,6 +226,9 @@ export class SyncEngine {
   readonly discovery: DiscoveryReplica;
   readonly libraryLinks?: LibraryLinkSync;
   readonly savedSearches: SavedSearches;
+  private readonly policies?: DevicePolicies;
+  private policyAlarm?: ReturnType<typeof setTimeout>;
+  private documentProofRetryAt = 0;
   private readonly now: () => number;
   private readonly jitter: () => number;
 
@@ -212,6 +238,17 @@ export class SyncEngine {
   ) {
     this.now = services.now ?? Date.now;
     this.jitter = services.jitter ?? Math.random;
+    const { clientPolicy, policyClock, bearerRevision } = services.transport;
+    if (clientPolicy) {
+      this.policies = new DevicePolicies(clientPolicy, this.now, policyClock, bearerRevision, () => {
+        void this.checkPolicyDeadlines().catch(() => undefined);
+      });
+      attachFilePolicies(replica, this.policies);
+      replica.closeSignal.addEventListener("abort", () => {
+        clearTimeout(this.policyAlarm);
+        this.policies?.invalidate();
+      }, { once: true });
+    }
     if (services.transport.libraryLinks)
       this.libraryLinks = new LibraryLinkSync(replica, services.transport.libraryLinks, this.personalDataAvailable, this.now);
     this.discovery = new DiscoveryReplica(
@@ -222,7 +259,7 @@ export class SyncEngine {
       this.libraryLinks?.retry,
     );
     this.savedSearches = new SavedSearches(replica, services, this.personalDataAvailable, this.subscribeStatus);
-    this.filePages = new FilePageQueue(replica, this.personalDataAvailable, this.now);
+    this.filePages = new FilePageQueue(replica, this.personalDataAvailable, this.now, () => this.policies?.invalidate(false));
     this.capture = new CaptureQueue(replica, () => !this.frozen, this.now);
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
     this.spaceAdmin = new SpaceAdminStore(replica, () => !this.frozen && !replica.restoredFromBackup);
@@ -330,13 +367,22 @@ export class SyncEngine {
           if (state && !state.reset) return { generation: state.watermark.incarnation, session: state.session };
         });
 
-  readSidebarSnapshot = () => readSidebarSnapshot(this.replica, this.frozen);
+  readSidebarSnapshot = async () => {
+    await this.checkPolicyDeadlines();
+    return readSidebarSnapshot(this.replica, this.frozen);
+  };
   readPageTree = async () => (await this.readSidebarSnapshot()).tree;
   /** Read the page and its scoped journal from the same SQLite snapshot. */
-  readDiscussion = (id: string, panel = false) => readDiscussion(this.replica, id, () => !this.frozen, panel);
+  readDiscussion = async (id: string, panel = false) => {
+    await this.checkPolicyDeadlines();
+    return readDiscussion(this.replica, id, () => !this.frozen, panel);
+  };
   supportsTasks = () => this.services.transport.personal?.support().tasks === true;
 
-  readTasks = () => readTasks(this.replica, this.personalDataAvailable);
+  readTasks = async () => {
+    await this.checkPolicyDeadlines();
+    return readTasks(this.replica, this.personalDataAvailable);
+  };
 
   queueTask(observed: TaskRow, checked: boolean | undefined, at = new Date(this.now()), active = () => true) {
     const intent = { id: observed.id, observed, checked, today: taskToday(at) };
@@ -359,7 +405,10 @@ export class SyncEngine {
     return personal.taskAssignees(pageId, await this.services.transport.session(), signal);
   }, 64, () => this.replica);
 
-  readReminderInbox = () => readReminderInbox(this.replica, () => !this.frozen && !this.replica.restoredFromBackup);
+  readReminderInbox = async () => {
+    await this.checkPolicyDeadlines();
+    return readReminderInbox(this.replica, () => !this.frozen && !this.replica.restoredFromBackup);
+  };
   readDownloadedReminders = () => readDownloadedReminders(this.replica, () => !this.frozen && !this.replica.restoredFromBackup, this.now());
 
   supportsCommentWrites = () => this.services.transport.personal?.support().commentWrites === true;
@@ -415,9 +464,13 @@ export class SyncEngine {
     return () => this.listeners.delete(listener);
   };
 
-  readLocalFields = (target: string) => (this.frozen ? Promise.resolve({}) : readLocalFields(this.replica, target));
-  readNotSent = () =>
-    this.frozen || this.replica.restoredFromBackup
+  readLocalFields = async (target: string) => {
+    await this.checkPolicyDeadlines();
+    return this.frozen ? {} : readLocalFields(this.replica, target);
+  };
+  readNotSent = async () => {
+    await this.checkPolicyDeadlines();
+    return this.frozen || this.replica.restoredFromBackup
       ? Promise.resolve([])
       : this.replica.readSnapshot(function* (tx) {
           if (yield* recoveryLocked(tx)) return [];
@@ -431,25 +484,31 @@ export class SyncEngine {
           );
         });
 
-  readNotSentCount = () =>
-    this.frozen || this.replica.restoredFromBackup
+  };
+
+  readNotSentCount = async () => {
+    await this.checkPolicyDeadlines();
+    return this.frozen || this.replica.restoredFromBackup
       ? Promise.resolve(0)
       : this.replica.readSnapshot(function* (tx) {
           if (yield* recoveryLocked(tx)) return 0;
-          const [row] = yield* tx.all<{ count: number }>(`SELECT count(*) AS count FROM sync_outbox WHERE ${notSentFilter}`);
+          const [row] = yield* tx.all<{ count: number }>(`SELECT count(*) AS count FROM sync_outbox WHERE ${notSentFilter} AND ${visibleCommand}`);
           return row!.count;
         });
 
+  };
+
   /** The shell uses pending targets for badges, dependent edits and waiting for new surfaces. */
-  readPendingPageCommands = () =>
-    this.frozen || this.replica.restoredFromBackup
+  readPendingPageCommands = async () => {
+    await this.checkPolicyDeadlines();
+    return this.frozen || this.replica.restoredFromBackup
       ? Promise.resolve([])
       : this.replica.readSnapshot(function* (tx) {
           if (yield* recoveryLocked(tx)) return [];
           const resetting = !!(yield* readCatalogState(tx))?.reset;
           return yield* tx.all<{ id: string; type: CommandDraft["type"]; target: string }>(
             `SELECT id, json_extract(command, '$.type') AS type, coalesce(json_extract(command, '$.payload.id'), 'favorites') AS target
-             FROM sync_outbox WHERE state IN ('queued', 'sent') AND (type IN
+             FROM sync_outbox WHERE ${visibleCommand} AND state IN ('queued', 'sent') AND (type IN
                ('page.create', 'page.rename', 'page.move', 'page.trash', 'page.restore', 'page.duplicate', 'page.deletePermanently', 'page.setIcon', 'page.setCover', 'row.duplicate', 'favorite.add', 'favorite.remove', 'favorites.reorder')
                OR (type = 'row.create' AND json_extract(command, '$.payload.pageType') IN ('notebook', 'whiteboard')))
              AND (? = 0 OR type IN ('page.create', 'page.rename', 'page.move'))
@@ -457,6 +516,8 @@ export class SyncEngine {
             [Number(resetting)],
           );
         });
+
+  };
 
   /** Invalidate the sidebar for data changes and when the catalog becomes hidden or readable again. */
   subscribeSidebar = (listener: () => void, catalog = false) => {
@@ -472,7 +533,7 @@ export class SyncEngine {
       if (
         changes.some(
           ({ table, key }) =>
-            table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" ||
+            table === "sync_frames" || table === "sync_outbox" || table === "file_page_outbox" || table === "sync_recovery" || table === documentEditHolds ||
             (catalog && ["sidebar_revisions", "document_drafts", "document_trash", "sync_detached_updates"].includes(table)) || (table === "sync_catalog" && (catalog || key === "reset")),
         )
       )
@@ -489,14 +550,20 @@ export class SyncEngine {
       if (changes.some(({ table }) => table === "sync_outbox" || table === "capture_queue" || table === "sync_recovery")) listener();
     });
 
+  canCopyNotSent = async (id: string) => {
+    const entries = await this.readNotSent();
+    return entries.some(({ command }) => command.id === id);
+  };
+
   discardNotSent = (id: string) => this.removeHeldEdit(id);
 
-  private removeHeldEdit = (id: string, beforeDiscard?: (tx: WriteTransaction) => Task<void>) =>
-    this.frozen
+  private removeHeldEdit = async (id: string, beforeDiscard?: (tx: WriteTransaction) => Task<void>) => {
+    await this.checkPolicyDeadlines();
+    return this.frozen
       ? Promise.resolve(false)
       : this.replica
           .write(function* (tx) {
-            if (yield* recoveryLocked(tx)) return false;
+            if ((yield* recoveryLocked(tx)) || (yield* editHeld(tx, "command", id))) return false;
             if (beforeDiscard) yield* beforeDiscard(tx);
             return yield* discardNotSent(tx, id);
           })
@@ -504,6 +571,8 @@ export class SyncEngine {
             if (discarded) await finishFilePurges(this.replica).catch(() => undefined);
             return discarded;
           });
+
+  };
 
   /** Return null when the live values already satisfy the held intent. */
   async resubmitNotSent(
@@ -527,6 +596,7 @@ export class SyncEngine {
     } = {},
   ): Promise<string | null> {
     if (this.frozen) throw new Error("Finish account recovery before editing.");
+    await this.checkPolicyDeadlines();
     const { entries, frames, catalog } = await this.replica.readSnapshot(function* (tx) {
       if (yield* recoveryLocked(tx)) throw new Error("Finish account recovery before editing.");
       return { entries: yield* readOutbox(tx, true), frames: yield* readFrames(tx), catalog: yield* readCatalogState(tx) };
@@ -802,6 +872,7 @@ export class SyncEngine {
 
   async dismissGallery(id: string, active: () => boolean) {
     // Reconcile even an ambiguous attempt before unlocking a fresh selection.
+    await this.checkPolicyDeadlines();
     if (!active()) throw new ConnectionError("cancelled");
     const context = await this.refreshSpaceCatalog(true);
     const available = () => active() && this.personalDataAvailable();
@@ -818,13 +889,13 @@ export class SyncEngine {
         throw new ConnectionError("cancelled");
       yield* tx.run(
         { table: "sync_outbox" },
-        "DELETE FROM sync_outbox WHERE id = ? AND state IN ('not_sent','applied') AND json_extract(command, '$.type') = 'gallery.create'",
+        `DELETE FROM sync_outbox WHERE id = ? AND state IN ('not_sent','applied') AND json_extract(command, '$.type') = 'gallery.create' AND ${visibleCommand}`,
         [id],
       );
     });
   }
 
-  private async sendGallery(command: MobileGalleryCommand, { session, generation }: CommandContext) {
+  private async sendGallery(command: MobileGalleryCommand, { session, generation }: CommandContext, guard?: RequestOptions["beforeSend"]) {
     const { transport } = this.services;
     const denied = transport.checkGalleryAccess ? await transport.checkGalleryAccess(session, !!command.payload.parentId) : "gallery_unavailable";
     if (denied) throw new ConnectionError("forbidden", { serverCode: denied });
@@ -835,6 +906,7 @@ export class SyncEngine {
       if (!catalog.spaces.some((space) => space.id === command.payload.workspaceId && galleryDestination(space)))
         throw new ConnectionError("forbidden", { serverCode: "no_permission" });
       if (commandTime(command.id) <= this.now() - MOBILE_COMMAND_RETENTION_MS) throw new ConnectionError("forbidden", { serverCode: "expired" });
+      return guard?.();
     };
     await beforeSend();
     try {
@@ -912,7 +984,7 @@ export class SyncEngine {
           : {} };
         observation = { session: old.session, generation: old.generation, target };
         draft = { ...draft, base: previous.base, dependsOn: previous.dependsOn };
-        yield* tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE id = ? AND state = 'queued' AND wire_command IS NULL", [old.id]);
+        yield* tx.run({ table: "sync_outbox" }, `DELETE FROM sync_outbox WHERE id = ? AND state = 'queued' AND wire_command IS NULL AND ${visibleCommand}`, [old.id]);
       }
       const id = yield* enqueueIn(tx, services, draft, effect, observation);
       if (effect.coverDraft) yield* keepCoverDraft(tx, id, file);
@@ -937,7 +1009,26 @@ export class SyncEngine {
     await finishFilePurges(replica).catch(() => undefined);
   }
 
-  private async retryCoverPreparation(entry: Entry) {
+  /** More taps on one cover's Retry wait for the first, so the server is asked once. */
+  private retryCoverPreparation(entry: Entry): Promise<string> {
+    const running = this.coverRetries.get(entry.id);
+    if (running) return running;
+    const retry = this.requeueCover(entry).finally(() => this.coverRetries.delete(entry.id));
+    this.coverRetries.set(entry.id, retry);
+    return retry;
+  }
+
+  private async requeueCover(entry: Entry) {
+    if (isStorageLimit(entry.reason)) {
+      const { transport } = this.services;
+      const pageId = targetId(entry.command);
+      const workspaceId = await this.replica.readSnapshot((tx) => listedSpace(tx, pageId));
+      if (!transport.checkStorage) throw new ConnectionError("offline", { delivery: "unsent" });
+      await transport.checkStorage(workspaceId);
+      // The account, its access or the cover can have changed during that read. The write below checks the rest.
+      if (this.frozen) throw new Error("Finish account recovery before editing.");
+      await this.checkPolicyDeadlines();
+    }
     await this.replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
       if (!catalog || catalog.reset || catalog.session !== entry.session || catalog.watermark.incarnation !== entry.generation || (yield* recoveryLocked(tx))) {
@@ -948,7 +1039,7 @@ export class SyncEngine {
       const result = yield* tx.run(
         { table: "sync_outbox", key: entry.id },
         `UPDATE sync_outbox SET state = 'queued', reason = NULL
-         WHERE id = ? AND state = 'not_sent' AND reason = ? AND wire_command IS NULL`,
+         WHERE id = ? AND state = 'not_sent' AND reason = ? AND wire_command IS NULL AND ${visibleCommand}`,
         [entry.id, entry.reason],
       );
       if (!result.changes) throw new Error("The edit is no longer available for review.");
@@ -971,7 +1062,8 @@ export class SyncEngine {
     const cancel = () => abort.abort();
     this.replica.closeSignal.addEventListener("abort", cancel, { once: true });
     const unsubscribe = this.replica.subscribe(({ changes }) => {
-      if (changes.some(({ table, key }) => (table === "sync_catalog" && key === "reset") || table === "sync_recovery")) cancel();
+      if (changes.some(({ table, key }) => (table === "sync_catalog" && key === "reset") || table === "sync_recovery" ||
+        (table === pendingAccessChange && key === request.id))) cancel();
     });
     const allowed = () => !abort.signal.aborted && this.coverPreparationAllowed();
     let requestSync = false;
@@ -986,7 +1078,7 @@ export class SyncEngine {
           return;
         }
       } catch (error) {
-        if (error instanceof ConnectionError && stopping.has(error.code)) return;
+        if (error instanceof ConnectionError && (error.code === "cancelled" || stopping.has(error.code))) return;
         failure = error;
       }
       if (!allowed()) return;
@@ -1011,6 +1103,7 @@ export class SyncEngine {
           const retryAfter = coverRetryDelay(failure);
           if (retryAfter !== undefined && (yield* deferCover(tx, id, now, retryAfter))) return;
           const reason = retryAfter === undefined ? coverFailure(failure, request.draft.kind) : "cover_retry_exhausted";
+          if (reason === "no_permission") yield* holdEdit(tx, "command", id);
           yield* report(tx, id, reason ?? "cover_refused", JSON.parse(current.command));
         }
       });
@@ -1030,6 +1123,7 @@ export class SyncEngine {
   }
 
   async cancelPermanentDelete(id: string): Promise<CancelPermanentDelete> {
+    await this.checkPolicyDeadlines();
     const available = () => !this.frozen && !this.replica.restoredFromBackup && !this.replica.closeSignal.aborted;
     if (!available()) return "unavailable";
     return this.replica.write(function* (tx) {
@@ -1039,6 +1133,7 @@ export class SyncEngine {
   }
 
   async pendingCover(pageId: string) {
+    await this.checkPolicyDeadlines();
     if (this.frozen || this.replica.restoredFromBackup) return;
     const draft = await this.replica.readSnapshot(function* (tx) {
       const catalog = yield* readCatalogState(tx);
@@ -1046,7 +1141,7 @@ export class SyncEngine {
       const [row] = yield* tx.all<{ draft: string }>(
         `SELECT json_extract(effect, '$.coverDraft') AS draft FROM sync_outbox
         WHERE json_extract(command, '$.type') = 'page.setCover' AND json_extract(command, '$.payload.id') = ?
-          AND state IN ('queued', 'sent') AND session = ? AND generation = ? ORDER BY sequence DESC LIMIT 1`,
+          AND state IN ('queued', 'sent') AND session = ? AND generation = ? AND ${visibleCommand} ORDER BY sequence DESC LIMIT 1`,
         [pageId, catalog.session, catalog.watermark.incarnation],
       );
       return row?.draft ? JSON.parse(row.draft) as NonNullable<LocalEffect["coverDraft"]> : undefined;
@@ -1060,16 +1155,17 @@ export class SyncEngine {
     return this.replica.write(function* (tx) {
       if (yield* recoveryLocked(tx)) return;
       yield* tx.run({ table: "sync_outbox" },
-        "UPDATE sync_outbox SET effect = json_set(effect, '$.timer.log.unsupportedReviewShown', json('true')) WHERE id = ? AND state = 'not_sent' AND json_extract(command, '$.type') = 'timer.log'",
+        `UPDATE sync_outbox SET effect = json_set(effect, '$.timer.log.unsupportedReviewShown', json('true')) WHERE id = ? AND state = 'not_sent' AND json_extract(command, '$.type') = 'timer.log' AND ${visibleCommand}`,
         [id]);
     });
   }
 
   async reviewTimerLog(id: string, review?: TimerLogReview) {
     if (!this.supportsTimerTracking()) throw new Error("Tracker operations are unavailable.");
+    await this.checkPolicyDeadlines();
     const context = await this.onlineWriteContext();
     if (!context) throw new Error("Refresh the account before retrying this log.");
-    const { services, supportsTimerTracking } = this;
+    const { replica, services, supportsTimerTracking } = this;
     const available = () => !this.frozen && supportsTimerTracking();
     return this.replica.write(function* (tx) {
       const catalog = yield* readCatalogState(tx);
@@ -1100,9 +1196,11 @@ export class SyncEngine {
         throw new Error("This Timer entry cannot be retried.");
 
       const input = command.payload.input;
+      const destination = readTimerDestination(input.destination);
+      if (destination && !(yield* originalTimerGrant(tx, destination, entry.effect.timer?.log?.workspaceGrant))) throw new Error("no_permission");
       const trackerId = input.trackerId;
       if (typeof trackerId !== "string") throw new Error("Refresh the account before retrying this log.");
-      const { reason, tracker } = yield* readTrackerAccess(tx, context, trackerId);
+      const { reason, tracker } = yield* readTrackerAccess(tx, replica, context, trackerId);
       if (reason || !tracker) throw new Error(reason);
       if (typeof input.databaseId === "string" && input.databaseId !== tracker.databaseId) throw new Error("definition_edited");
       const [claim] = yield* tx.all<{ command_id: string }>("SELECT command_id FROM timer_log_claims WHERE run_key = ?", [
@@ -1139,6 +1237,7 @@ export class SyncEngine {
       }
       const next = parseTimerCommand({ ...command, id: commandId, payload: { id: commandId, input: nextInput } });
       const log = { ...entry.effect.timer?.log };
+      delete log.recovery;
       if (edited) log.reviewEdited = true;
       delete log.review;
       if (renewed) log.renewed = true;
@@ -1158,18 +1257,32 @@ export class SyncEngine {
 
   supportsTimerTracking = () => this.services.transport.personal?.support().timerTracking === true;
 
+  boundTimerAccount = () => this.services.transport.personal?.support().timerLogDestination === true
+    ? this.services.transport.timerLogAccountId : undefined;
+
   private claimTimerLog: ClaimTimerLog = (tx, candidate, context, prerequisite, promptSession) => {
-    const { services, supportsTimerTracking } = this;
+    const { services, supportsTimerTracking, boundTimerAccount } = this;
     return (function* () {
       const sessionStart = candidate.state.sessionStart;
-      const effect = { prerequisite, sessionStart, candidate, promptSession };
-      const prepared = yield* prepareTimerLog(tx, context, candidate, effect);
+      const run = candidate.run;
+      const originUnverified = !run && !!boundTimerAccount();
+      const effect = {
+        prerequisite, sessionStart, candidate, promptSession, workspaceGrant: run?.workspaceGrant,
+        ...(originUnverified && { originUnverified: true }),
+      };
+      const prepared = originUnverified
+        ? { kind: "unresolved", reason: "no_permission", databaseId: undefined } as const
+        : yield* prepareTimerLog(tx, context, candidate, effect);
       if (prepared.kind === "short") return prepared.runKey;
       if (prepared.kind === "skip") return;
 
       const id = newCommandId(services);
       if (prepared.kind === "ready" && !(yield* reserveTimerRun(tx, context.generation, prepared.input.runKey, id))) return;
       const reason = supportsTimerTracking() ? prepared.reason : "timer_unavailable";
+      const input = prepared.kind === "ready" ? prepared.input : { trackerId: candidate.state.trackerId, ...(prepared.databaseId && { databaseId: prepared.databaseId }) };
+      const draftRef = prepared.kind === "ready" && run?.scope && !prepared.input.comment && !Object.keys(prepared.input.fields).length
+        ? services.timerRecoveryRef?.()
+        : undefined;
       yield* enqueueIn(
         tx,
         services,
@@ -1177,14 +1290,22 @@ export class SyncEngine {
           type: "timer.log",
           base: {},
           dependsOn: [],
-          payload: { id, input: prepared.kind === "ready" ? prepared.input : { trackerId: candidate.state.trackerId } },
+          payload: {
+            id,
+            input: { ...input, ...(run && { destination: run.destination }) },
+          },
         },
-        { timer: { log: prepared.kind === "ready" ? prepared.effect : effect } },
+        { timer: { log: {
+          ...(prepared.kind === "ready" ? prepared.effect : effect),
+          ...(draftRef && run?.scope && { recovery: { ...run.scope, draftRef } }),
+        } } },
         context,
         undefined,
         undefined,
         id,
       );
+      if (originUnverified || (prepared.kind === "unresolved" && prepared.databaseId) ||
+          (run && !(yield* originalTimerGrant(tx, run.destination, run.workspaceGrant)))) yield* holdEdit(tx, "command", id);
       if (reason)
         yield* tx.run(
           { table: "sync_outbox", key: reason === "timer_tracker_needs_refresh" ? trackerRefreshChange : undefined },
@@ -1348,8 +1469,9 @@ export class SyncEngine {
   }
 
   /** Fences the next replay and lets accepted work drain. Recovery owns the replica from here. */
-  freeze() {
+  freeze(keepPolicyForSignOut = false) {
     this.frozen = true;
+    if (!keepPolicyForSignOut) this.endPolicySession();
     this.filePages.cancel();
     this.suspendCoverPreparation();
     this.personal?.cancelBackfill();
@@ -1407,7 +1529,8 @@ export class SyncEngine {
     if (!transport.captureCommand) throw new ConnectionError("update_server");
     const session = await transport.session();
     const cached = await this.readSpaceCatalog();
-    const context = cached && !cached.reset && cached.session === session ? cached : await this.refreshSpaceCatalog(true);
+    const scoped = capture.destination.pageId !== null || this.policies?.hasDeadline("") === true;
+    const context = !scoped && cached && !cached.reset && cached.session === session ? cached : await this.refreshSpaceCatalog(true);
     const id = mobileCommandIdSchema.safeParse(capture.clientId).success ? capture.clientId : this.newSpaceAdminKey();
     if (id !== capture.clientId && !(await this.capture.assignCommandId(capture, id))) throw new ConnectionError("cancelled");
     const parsed = mobileCaptureCommandSchema.safeParse({
@@ -1417,10 +1540,18 @@ export class SyncEngine {
     const beforeSend = async () => {
       const current = await this.readSpaceCatalog();
       if (!current || current.reset || current.session !== context.session || current.generation !== context.generation) {
-        throw new ConnectionError("cancelled");
+        throw new ConnectionError("cancelled", { delivery: "unsent" });
       }
+      const replica = this.replica;
+      return replica.prepareDispatch(function* (tx) {
+        const permitted = yield* capturePermission(tx, replica, capture.id, true);
+        return () => {
+          if (!permitted()) throw new ConnectionError("cancelled", { delivery: "unsent" });
+        };
+      });
     };
     try {
+      await (await beforeSend())(async () => undefined);
       const result = await transport.captureCommand({ incarnation: context.generation, commands: [parsed.data] }, context.session, { beforeSend });
       const outcome = result.outcomes[0];
       if (result.incarnation !== context.generation || result.outcomes.length !== 1 || outcome?.id !== id) {
@@ -1475,7 +1606,9 @@ export class SyncEngine {
         return { ...cached, refreshDeferred: true };
       }
       const session = await this.services.transport.session();
-      const delay = await this.pull(session, false);
+      let delay = await this.pull(session, false);
+      if (!delay) delay = await this.refreshPolicies(session);
+      if (!delay) await this.reconcileEditAccess(session);
       if (delay) this.publish({ phase: "retry", reason: "snapshot_only", retryAt: this.now() + delay });
       const catalog = await this.readSpaceCatalog();
       if (!catalog || catalog.reset || catalog.session !== session) throw new ConnectionError("cancelled");
@@ -1494,6 +1627,7 @@ export class SyncEngine {
     this.removingSpace = (async () => {
       await this.assertSpaceAccess();
       await removeConfirmedSpace(this.replica, id, generation, this.now(), kind);
+      this.policies?.retainWorkspaces((await this.readSpaceCatalog())?.spaces.map(({ id }) => id) ?? []);
     })().finally(() => {
       this.removingSpace = undefined;
     });
@@ -1534,9 +1668,236 @@ export class SyncEngine {
 
   /** Call after a completed sign-in. The pass will validate the new session before replay. */
   signedIn() {
+    this.invalidatePolicy();
     this.attempts = 0;
     this.publish({ phase: "idle" });
     return this.running ? this.running.then(() => this.sync()) : this.sync();
+  }
+
+  invalidatePolicy = () => this.policies?.invalidate();
+  endPolicySession = () => this.policies?.endSession();
+  losePolicyAccess = () => {
+    this.policies?.endSession(true);
+    this.filePages.cancel();
+    return this.checkPolicyDeadlines(true);
+  };
+
+  checkPolicyDeadlines = async (ended = false) => {
+    const boundTimer = !!this.boundTimerAccount();
+    if ((!this.policies && !ended && !boundTimer) || this.replica.closeSignal.aborted) return;
+    clearTimeout(this.policyAlarm);
+    this.policyAlarm = undefined;
+    const remaining = this.policies?.nextExpiry() ?? Infinity;
+    if (Number.isFinite(remaining)) {
+      this.policyAlarm = setTimeout(() => {
+        void this.checkPolicyDeadlines().catch(() => undefined);
+      }, Math.min(2_147_483_647, Math.max(1, Math.ceil(remaining))));
+    }
+    const replica = this.replica;
+    await this.filePages.enforceDeadlines(this.policies?.enrolledScopes() ?? []);
+    const now = this.now();
+    const purged = await replica.write(function* (tx) {
+      if (yield* recoveryLocked(tx)) return false;
+      const current = yield* readCatalogState(tx);
+      if (boundTimer) yield* holdUnboundTimerLogs(tx);
+      yield* reconcilePendingEdits(tx, replica, current?.session, false, ended, undefined, boundTimer);
+      const fenced = yield* fenceDocumentsForPolicy(tx, replica, yield* readFrames(tx), {
+        session: current?.session, generation: current?.watermark.incarnation, accessEnded: ended,
+      });
+      yield* purgeHeldDocumentCaches(tx, fenced, now);
+      return fenced.length > 0;
+    });
+    if (purged) await finishFilePurges(replica);
+  };
+
+  selectWorkspace(id: string) {
+    if (!this.policies || this.frozen) return;
+    return this.readSpaceCatalog().then(async (catalog) => {
+      if (!catalog?.spaces.some((space) => space.id === id)) return;
+      await this.running;
+      if (this.frozen) return;
+      this.policies?.invalidate(false);
+      if (this.waitingToRetry()) await this.refreshSpaceCatalog(true);
+      else await this.sync();
+    }).catch(() => undefined);
+  }
+
+  private async refreshPolicies(session: string): Promise<number> {
+    const policies = this.policies;
+    if (!policies) return 0;
+    const catalog = await this.readSpaceCatalog();
+    if (!catalog || catalog.reset || catalog.session !== session || this.frozen) return 0;
+    const workspaces = catalog.spaces.map(({ id }) => id);
+    const lost = await policies.refresh(session, workspaces, catalog.generation);
+    await this.replica.write(function* (tx) {
+      const changed = yield* rememberWorkspacePluginDenials(tx, policies, session, workspaces, "timer");
+      if (changed || lost.length) storageTransaction(tx).invalidate({ table: workspacePolicyChange });
+    });
+    await this.checkPolicyDeadlines();
+    if (!lost.length || this.frozen) return 0;
+    // Keep holds in place if the fresh catalog cannot establish surviving page grants.
+    await this.filePages.lockAccess(lost, session);
+    return this.pull(session);
+  }
+
+  private async reconcileEditAccess(session: string) {
+    const replica = this.replica;
+    const context = await replica.readSnapshot(function* (tx) {
+      if (yield* supportsPendingEdits(tx)) return yield* readCatalogState(tx);
+    });
+    const bearer = this.services.transport.bearerRevision?.();
+    if (!context || context.session !== session || context.reset) return;
+    const candidates = await replica.read<{ id: string; editor: number }>(
+      `SELECT id, max(editor) AS editor FROM (
+         SELECT command->>'$.payload.id' AS id, command->>'$.payload.databaseId' AS database_id,
+           command->>'type' = 'row.setCells' AS editor FROM sync_outbox
+         WHERE command->>'type' IN ('row.setCells', 'row.duplicate') AND state <> 'applied' AND NOT (${visibleCommand})
+         UNION SELECT row_id, database_id, 1 FROM database_file_uploads
+         WHERE ${unappliedFileCell} AND NOT (${visibleFileCell("database_file_uploads")})
+         UNION SELECT ink_sources.page_id, database_id, 1 FROM ink_sources
+         WHERE NOT (${visibleInk("ink_sources.page_id")})
+       ) WHERE EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || database_id)
+         AND NOT EXISTS (SELECT 1 FROM sync_frames WHERE key = 'page:' || id) GROUP BY id`,
+    );
+    const verifiedRows = new Map<string, "viewer" | "editor">();
+    const generation = context.watermark.incarnation;
+    const transport = this.services.transport;
+    const verifyEditor = rowAccessProbe(transport, { session, generation });
+    for (const { id, editor } of candidates) {
+      if (editor) {
+        if (await verifyEditor(id)) verifiedRows.set(id, "editor");
+      } else {
+        try {
+          const result = await transport.revisions(id, session, "icon");
+          if (result.incarnation !== generation) throw new ResetRequired("generation_changed");
+          if (result.id === id) verifiedRows.set(id, "viewer");
+        } catch (error) {
+          if (!(error instanceof ConnectionError) || error.details.status !== 404) throw error;
+        }
+      }
+    }
+    const currentBearer = () => bearer === this.services.transport.bearerRevision?.() && !this.frozen;
+    const boundTimer = () => !!this.boundTimerAccount();
+    await replica.write(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      if (currentBearer() && catalog?.session === session && !catalog.reset &&
+          sameWatermark(context.watermark, catalog.watermark) && !(yield* recoveryLocked(tx))) {
+        guardCommit(tx, () => {
+          if (!currentBearer()) throw new ConnectionError("cancelled");
+        });
+        const timerDestinationSupported = boundTimer();
+        if (timerDestinationSupported) yield* holdUnboundTimerLogs(tx);
+        yield* reconcilePendingEdits(tx, replica, session, true, false, verifiedRows, timerDestinationSupported);
+      }
+    });
+    await this.recheckHeldDocuments(session);
+  }
+
+  /**
+   * Unlocks held Document edits the server vouches for now. A listed page needs its exact editor proof, in the
+   * workspace it was held in; only edits that began in the account's own workspace may follow their page to another of
+   * the account's own. A page that is gone from the account's own workspace leaves what was typed as recovery text.
+   * Text already isolated from a personal page is never sent, so it needs the account's confirmed policy alone.
+   */
+  private async recheckHeldDocuments(session: string) {
+    if (this.now() < this.documentProofRetryAt) return;
+    const replica = this.replica;
+    const transport = this.services.transport;
+    const bearer = transport.bearerRevision?.();
+    let superseded = false;
+    const stop = replica.subscribe(({ changes }) => {
+      if (changes.some(({ table }) => ["sync_catalog", "sync_frames", "sync_recovery", documentEditHolds, workspacePolicyChange].includes(table))) {
+        superseded = true;
+      }
+    });
+    const current = () => !superseded && !this.frozen && !replica.closeSignal.aborted && bearer === transport.bearerRevision?.();
+    try {
+      const context = await replica.readSnapshot(function* (tx) {
+        const catalog = yield* readCatalogState(tx);
+        if (!catalog || catalog.reset || catalog.session !== session || (yield* recoveryLocked(tx))) return;
+        const holds = yield* readHeldDocuments(tx);
+        if (!holds.length) return;
+        const frames = new Map((yield* readFrames(tx)).flatMap((frame) => frame.type === "page" || frame.type === "space"
+          ? [[frame.type + ":" + frame.id, frame] as const] : []));
+        const generation = catalog.watermark.incarnation;
+        const permitted = yield* confirmedDocumentPolicyCheck(tx, replica, session);
+        const personal = yield* readHeldPersonalWork(tx, session, generation);
+        const candidates: { hold: HeldDocument; page?: PageFrame; listed: boolean; recovered?: boolean; origin?: string }[] = [];
+        for (const hold of holds) {
+          if (hold.generation !== generation) continue;
+          const frame = frames.get("page:" + hold.page_id);
+          const page = frame?.type === "page" ? frame : undefined;
+          const listed = !!page || (hold.database_id !== null && frames.has("page:" + hold.database_id));
+          const { recovered, origin } = personal.get(hold.page_id) ?? {};
+          if (!recovered) {
+            if (page?.locked) continue;
+            if (!listed && (!origin || !(yield* personalWorkspaceCheck(tx, replica, session, generation, origin))())) continue;
+          }
+          candidates.push({ hold, page, listed, recovered, origin });
+        }
+        return { generation, permitted, candidates, frames };
+      });
+      if (!context || !current()) return;
+      const { generation, permitted, candidates, frames } = context;
+      const scopesOf = (workspaceId: string | null) => (workspaceId !== null && frames.has("space:" + workspaceId) ? ["", workspaceId] : [""]);
+      /** `own`: workspaces that must be the account's own as the write commits. */
+      const approved = new Map<string, { scopes: string[]; own: string[]; movedTo?: string; gone?: boolean }>();
+      for (const { hold, page, listed, recovered, origin } of candidates) {
+        if (!current()) return;
+        if (recovered) {
+          approved.set(hold.page_id, { scopes: scopesOf(hold.workspace_id), own: [] });
+          continue;
+        }
+        try {
+          const proof = await transport.revisions(hold.page_id, session);
+          if (!listed || proof.incarnation !== generation || proof.id !== hold.page_id) continue;
+          const location = proof.fields.location?.value;
+          if (proof.fields.lifecycle?.value !== null || proof.fields.pageType?.value !== "document" ||
+            typeof location !== "object" || location === null || Array.isArray(location) || typeof location.workspaceId !== "string" ||
+            (hold.database_id !== null && hold.database_id !== location.parentId)) continue;
+          const { workspaceId } = location;
+          const moved = hold.workspace_id !== null && hold.workspace_id !== workspaceId;
+          if (moved && (!origin || page?.workspaceId !== workspaceId)) continue;
+          const scopes = scopesOf(workspaceId);
+          if (permitted(scopes)) approved.set(hold.page_id, moved && origin ? { scopes, own: [origin, workspaceId], movedTo: workspaceId } : { scopes, own: [] });
+        } catch (error) {
+          if (!(error instanceof ConnectionError) || policyAccessEnded(error) || error.details.status === 401) throw error;
+          if (error.code === "malformed") continue;
+          if (error.code === "throttled" || error.details.status === 429) {
+            this.documentProofRetryAt = this.now() + (error.details.retryAfterMs ?? 60_000);
+            break;
+          }
+          if (error.details.status === 404 && error.details.serverCode === "not_found" && !page && origin) {
+            approved.set(hold.page_id, { scopes: scopesOf(origin), own: [origin], gone: true });
+          }
+          if (error.details.status !== 403 && error.details.status !== 404 && error.details.serverCode !== "target_trashed") break;
+        }
+      }
+      if (!approved.size || !current()) return;
+      await replica.write(function* (tx) {
+        if (!current()) return;
+        const fresh = yield* confirmedDocumentPolicyCheck(tx, replica, session);
+        for (const [id, { scopes, own, movedTo, gone }] of approved) {
+          const owned: (() => boolean)[] = [];
+          for (const workspaceId of own) owned.push(yield* personalWorkspaceCheck(tx, replica, session, generation, workspaceId));
+          const confirmed = () => fresh(scopes) && owned.every((check) => check());
+          if (!confirmed()) continue;
+          guardCommit(tx, () => {
+            if (!current() || !confirmed()) throw new ConnectionError("cancelled");
+          });
+          yield* releaseDocumentEdits(tx, id);
+          if (gone) {
+            yield* endDocumentAccess(tx, id, true);
+            yield* endDraftAccess(tx, id, "access", true);
+          } else {
+            if (movedTo) yield* movePersonalDocumentOrigin(tx, id, movedTo);
+            yield* releaseTrashHold(tx, id);
+          }
+        }
+      });
+    } finally {
+      stop();
+    }
   }
 
   private catalogProjection(): CatalogProjection {
@@ -1627,6 +1988,7 @@ export class SyncEngine {
 
   private async reset(reason: string, announce = true) {
     if (announce) this.publish({ phase: "reset", reason });
+    this.policies?.clearWorkspaceOwnership();
     await this.replica.write((tx) => markReset(tx, reason));
   }
 
@@ -1663,6 +2025,7 @@ export class SyncEngine {
           return applyChanges(this.replica, session, current.frames, batch, this.now(), read);
         });
         await finishFilePurges(this.replica);
+        if (this.policies) this.policies.retainWorkspaces((await this.readSpaceCatalog())?.spaces.map(({ id }) => id) ?? []);
         if (!verify) {
           void this.resumeSearch().catch(() => undefined);
           return 0;
@@ -1697,10 +2060,19 @@ export class SyncEngine {
         return this.state;
       }
       await finishFilePurges(this.replica);
+      await this.checkPolicyDeadlines();
       const session = await this.services.transport.session();
       const deferred = new Set<string>();
       const confirmedFiles = await this.filePages.confirmed();
+      const fileAccessHolds = await this.filePages.accessHolds();
       let delay = await this.pull(session);
+      if (!delay && !this.frozen) delay = await this.refreshPolicies(session);
+      if (!delay && !this.frozen && this.policies && fileAccessHolds.length) {
+        // The policy read can succeed with a viewer role. Check the actual File
+        // destination again before an earlier hold can be lifted.
+        delay = await this.pull(session);
+      }
+      if (!delay && !this.frozen) await this.reconcileEditAccess(session);
       if (!this.proofExpiryLimited && !this.frozen) {
         await this.replica.write(limitProofExpiry);
         this.proofExpiryLimited = true;
@@ -1801,9 +2173,27 @@ export class SyncEngine {
           const incarnation = context.generation;
           const first = batch[0]!.command;
           const commands = batch.map(({ command }) => command);
+          const replica = this.replica;
+          const available = () => !this.frozen;
+          const beforeSend = () => replica.prepareDispatch(function* (tx) {
+            const catalog = yield* readCatalogState(tx);
+            if (catalog?.session !== session || catalog.watermark.incarnation !== incarnation || (yield* recoveryLocked(tx))) {
+              throw new ConnectionError("cancelled", { delivery: "unsent" });
+            }
+            const permitted = yield* commandDeadlineChecks(tx, replica, session, batch.map(({ entry }) => entry), true);
+            for (const { entry } of batch) {
+              if (!(yield* tx.all(`SELECT 1 FROM sync_outbox WHERE id = ? AND state = 'sent' AND ${visibleCommand}`, [entry.id])).length)
+                throw new ConnectionError("cancelled", { delivery: "unsent" });
+            }
+            return () => {
+              if (!available() || batch.some(({ entry }) => !permitted(entry.id))) throw new ConnectionError("cancelled", { delivery: "unsent" });
+            };
+          }, new Set(["sync_catalog", "sync_frames", "sync_outbox", "sync_recovery", pendingAccessChange, workspacePolicyChange]));
+          // Transports without a dispatch hook still receive an already scoped batch.
+          await (await beforeSend())(async () => undefined);
           const response =
             first.type === "gallery.create"
-              ? await this.sendGallery(first, context)
+              ? await this.sendGallery(first, context, beforeSend)
               : isTimerCommand(first)
                 ? await transport.timerCommand?.(
                     {
@@ -1812,12 +2202,14 @@ export class SyncEngine {
                       ...(first.type === "timer.log" && batch[0]?.entry.effect.timer?.log?.retry && { retry: true }),
                     },
                     session,
+                    ...(this.policies || (first.type === "timer.log" && first.payload.input.destination !== undefined) ? [{ beforeSend }] : []),
                   )
                 : isPersonalCommand(first)
-                  ? await personal?.commands({ incarnation, commands: commands.filter(isPersonalCommand) }, session)
+                  ? await personal?.commands({ incarnation, commands: commands.filter(isPersonalCommand) }, session, ...(this.policies ? [{ beforeSend }] : []))
                   : await transport.commands(
                       { incarnation, commands: commands.filter((command) => !isTimerCommand(command) && !isPersonalCommand(command)) },
                       session,
+                      ...(this.policies ? [{ beforeSend }] : []),
                     );
           if (!response) throw new ConnectionError("malformed");
           if (response === "defer_gallery") deferred.add(first.id);
@@ -1828,6 +2220,11 @@ export class SyncEngine {
           pulledAfterSend = false;
         } catch (error) {
           if (!(error instanceof ConnectionError)) throw error;
+          if (error.code === "cancelled" && error.details.delivery === "unsent") {
+            await restoreRejectedDispatch(this.replica, batch, true);
+            await this.checkPolicyDeadlines();
+            throw error;
+          }
           if (error.code === "update_server" && error.details.delivery === "unsent") {
             await restoreRejectedDispatch(this.replica, batch, true);
             continue;
@@ -1895,7 +2292,10 @@ export class SyncEngine {
       if (!pulledAfterSend && !delay && !this.frozen) delay = await this.pull(session);
       const sendFilePage = this.services.transport.sendFilePage;
       if (!delay && !this.frozen) {
-        await this.filePages.reconcile(confirmedFiles);
+        // A queued creation can gain its exact page identity only after this pass applies its receipt.
+        if (batches > 0) await this.recheckHeldDocuments(session);
+        await this.filePages.refreshAccess(session, fileAccessHolds, (id) => this.policies?.confirmsWorkspace(session, id) === true);
+        await this.filePages.reconcile(confirmedFiles, session);
         if (sendFilePage) await this.filePages.start(session, sendFilePage, this.services.transport.fileCreationEnabled, this.syncTaskChanges);
       }
       // Replay uncertain replies before pulling their authoritative comments. A
@@ -1928,6 +2328,10 @@ export class SyncEngine {
       else if (coverRetry) this.publish({ phase: "retry", reason: "cover_preparation", retryAt: coverRetry });
       else this.publish({ phase: "idle" });
     } catch (error) {
+      if (policyAccessEnded(error)) {
+        await this.losePolicyAccess();
+        await this.filePages.lockAccess();
+      }
       if (error instanceof ResetRequired) await this.reset(error.reason);
       else if (error instanceof ConnectionError && error.details.serverCode === "personal_reset" && error.details.reason === "generation_changed") {
         await this.reset("generation_changed");

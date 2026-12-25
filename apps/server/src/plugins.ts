@@ -14,6 +14,7 @@ import {
   type ClientPluginInfo,
   type ConnectedAccount,
   type FValue,
+  FormulaError,
   type PageRole,
   type PluginFormulaFunction,
   type PluginManifest,
@@ -29,15 +30,23 @@ import {
   trackerInputSchema,
   readTimerRunKey,
 } from "@nibloft/shared";
-import type { Db } from "./db/index.js";
-import { attachments, pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
+import { insertAttachment } from "./attachments.js";
+import type { Db, DbLike } from "./db/index.js";
+import { pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
 import { listProperties, optionValueById, validateValues } from "./databases.js";
 import type { LiveEvents } from "./events.js";
 import { fileStore, streamToTemp } from "./files.js";
 import { HttpError, notFound, unauthorized } from "./http.js";
+import { workspaceScope, type PolicyScope } from "./policy.js";
+import { formulaPluginAllowed, pluginsAllowed, requirePlugins } from "./plugin-policy.js";
+import { policyMessage } from "./policy-messages.js";
+import { assertAccountStorageCapacity, pageStorageWorkspace, writeStoredAttachment } from "./storage-quota.js";
+import type { PluginUsage } from "./usage-limits.js";
+import { requestCredential } from "./ai/access.js";
+import type { AiChatInput, AiChatPiece, AiChatStatus, AiService } from "./ai/service.js";
 import { presetCells } from "./capture.js";
 import { knownUserIds } from "./users.js";
-import { getPageRole, requirePageRole } from "./permissions.js";
+import { getPageRole, getWorkspaceRole, requirePageRole } from "./permissions.js";
 import { parseMarkdown } from "./markdown-in.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { t } from "@nibloft/shared";
@@ -73,7 +82,20 @@ export interface PluginRequest {
   body: unknown;
   headers: Record<string, string | string[] | undefined>;
   recheck?: () => void;
+  /** With `nibloft.aiProvider`: the server's AI provider, asked as the signed-in person making this request. */
+  ai?: PluginAi;
 }
+
+/** Every call names the page, whose owner pays. The person needs a browser session and may not be a guest. */
+export interface PluginAi {
+  models: (pageId: string) => ReturnType<AiService["models"]>;
+  /** One request under the caller's own ID, never repeated. It ends when the person leaves. */
+  chat: (input: Omit<AiChatInput, "resourceId"> & { pageId: string }) => Promise<AsyncIterable<AiChatPiece>>;
+  status: (pageId: string, requestId: string) => Promise<AiChatStatus>;
+}
+
+/** Settings of the Assistant that have no effect while it goes through the server's AI provider. */
+const PROVIDER_MANAGED = new Set(["provider", "apiKey", "model", "address", "allowGuests"]);
 
 type TimerUser = NonNullable<PluginRequest["user"]>;
 export interface MobileTimerHandlers {
@@ -92,7 +114,7 @@ export interface MobileTimerHandlers {
   ) => { trackerId: string; databaseId: string; entryId: string; title: string; values: Record<string, unknown>; reviewedProperties: string[]; reviewTitle: boolean };
   rememberLog: (user: TimerUser, record: { entryId: string; rowId: string; trackerId: string; databaseId: string; runKey?: string }) => void;
   trackerDatabase: (user: TimerUser, trackerId: string) => string | undefined;
-  findLog: (user: TimerUser, entryId: string, run?: string, previousEntryId?: string) => { rowId: string; databaseId: string } | undefined;
+  findLog: (user: TimerUser, entryId: string, run?: string, previousEntryId?: string) => { entryId: string; rowId: string; databaseId: string } | undefined;
 }
 
 /** Sends the browser to another address (e.g. a sign-in page of another service). */
@@ -136,7 +158,12 @@ export interface ServerPluginApi {
   /** Adds an API route, served at /api/plugins/<id><path>. Paths may hold parameters: /items/:itemId. */
   route: (method: Method, path: string, handler: (req: PluginRequest) => unknown, opts?: { public?: boolean }) => void;
   registerMobileTimer?: (handlers: MobileTimerHandlers) => void;
-  timerTracker?: { schema: typeof trackerInputSchema; columnsValid: typeof trackerColumnsValid; readRunKey: typeof readTimerRunKey };
+  timerTracker?: {
+    schema: typeof trackerInputSchema;
+    columnsValid: typeof trackerColumnsValid;
+    readRunKey: typeof readTimerRunKey;
+    workspaceAllowed: (userId: string, workspaceId: string) => boolean;
+  };
   writeTimerLog?: (userId: string, input: unknown) => Promise<{ rowId: string }>;
   /** Runs a task every `ms` milliseconds (at least one second) while the plugin is enabled. */
   every: (ms: number, task: () => unknown) => void;
@@ -144,6 +171,13 @@ export interface ServerPluginApi {
   formulaFunction: (name: string, spec: { min: number; max: number; help: string; run: (args: FValue[]) => FValue }) => void;
   /** Access checks: a plugin only shows users what they may see. */
   pages: { role: (userId: string, pageId: string) => PageRole | null };
+  /** The server's usage counters for AI requests (limits, switch and tokens). Missing on a server that doesn't count usage. */
+  usage?: PluginUsage;
+  /**
+   * Set when the server sends the Assistant's requests to its AI provider: they go through `ai` of the request, and
+   * the plugin's own provider settings are left out of `settings`.
+   */
+  aiProvider?: { host: string };
   /** Throw this from a route to answer with an error status and message. */
   HttpError: typeof HttpError;
   /** Language of the user being served ("en", "fr"…), to write messages in it. */
@@ -222,6 +256,18 @@ function userStoreKey(key: string): string {
   return key;
 }
 
+function pluginAccountScope(userId?: string): PolicyScope {
+  return userId === undefined ? { kind: "instance" } : { kind: "account", id: userId };
+}
+
+export { requirePlugins } from "./plugin-policy.js";
+
+function checkPluginStorageGrowth(tx: DbLike, userId: string, value: string, previous: string | undefined) {
+  requirePlugins(tx, pluginAccountScope(userId));
+  const growth = Buffer.byteLength(value) - Buffer.byteLength(previous ?? "");
+  if (growth > 0) assertAccountStorageCapacity(tx, userId, growth);
+}
+
 interface Route {
   method: Method;
   parts: string[];
@@ -265,12 +311,16 @@ export class PluginManager {
       maxUploadMb: number;
       appUrl: string;
       /** Calls the API in the process, as the given user. */
-      inject: (userId: string, method: Method, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
+      inject: (pluginId: string, userId: string, method: Method, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
       sendEvent: LiveEvents["send"];
       writeTimerLog?: ServerPluginApi["writeTimerLog"];
       /** Called after a plugin attached a file (to read its text for search). */
       onAttachment?: () => void;
       onSidebarChanged?: (items: import("./mobile/catalog/extras.js").SidebarPlugin[]) => void;
+      /** What plugins may count against the server's usage limits (see usage-limits.ts). */
+      usage?: PluginUsage;
+      /** The server's AI provider, when the Assistant has to use it. */
+      aiProvider?: { host: string; service: AiService };
     },
   ) {
     this.key = secretKey(opts.appSecret, "nibloft-plugin-settings");
@@ -325,6 +375,10 @@ export class PluginManager {
     return row ? row.enabled : p.builtin && p.manifest.enabledByDefault;
   }
 
+  isInstalled(id: string): boolean {
+    return this.installed.has(id);
+  }
+
   // --- Settings ---------------------------------------------------------------------------------
 
   private encrypt(value: string): string {
@@ -335,11 +389,27 @@ export class PluginManager {
     return decryptSecret(this.key, value);
   }
 
+  /** Whether the server's AI provider stands in for this plugin's own provider settings. */
+  private usesProvider(p: Installed): boolean {
+    return p.builtin && p.manifest.id === "assistant" && !!this.opts.aiProvider;
+  }
+
+  /** The host of the server's AI provider, when the Assistant uses it. */
+  assistantProvider(): string | undefined {
+    const p = this.installed.get("assistant");
+    return p && this.usesProvider(p) ? this.opts.aiProvider!.host : undefined;
+  }
+
+  /** The settings in force: all of them, but for those the server's AI provider replaces. */
+  private activeSettings(p: Installed) {
+    return this.usesProvider(p) ? p.manifest.settings.filter((s) => !PROVIDER_MANAGED.has(s.key)) : p.manifest.settings;
+  }
+
   /** Setting values with defaults filled in and passwords decrypted. */
   private settingsOf(p: Installed): Record<string, unknown> {
     const stored = this.row(p.manifest.id)?.settings ?? {};
     const out: Record<string, unknown> = {};
-    for (const s of p.manifest.settings) {
+    for (const s of this.activeSettings(p)) {
       const v = stored[s.key];
       if (s.type === "password") out[s.key] = typeof v === "string" ? this.decrypt(v) : null;
       else out[s.key] = v ?? s.default ?? (s.type === "boolean" ? false : null);
@@ -399,14 +469,25 @@ export class PluginManager {
           registerMobileTimer: (handlers: MobileTimerHandlers) => {
             runtime.mobileTimer = handlers;
           },
-          timerTracker: { schema: trackerInputSchema, columnsValid: trackerColumnsValid, readRunKey: readTimerRunKey },
+          timerTracker: {
+            schema: trackerInputSchema,
+            columnsValid: trackerColumnsValid,
+            readRunKey: readTimerRunKey,
+            workspaceAllowed: (userId, workspaceId) =>
+              this.db.transaction((tx) => {
+                const role = getWorkspaceRole(tx, userId, workspaceId);
+                return (role === "owner" || role === "editor") && pluginsAllowed(tx, workspaceScope(tx, workspaceId), id);
+              }),
+          },
           writeTimerLog: this.opts.writeTimerLog,
         }),
       every: (ms, task) => {
         const t = setInterval(
           () => {
             Promise.resolve()
-              .then(task)
+              .then(() => {
+                if (pluginsAllowed(this.db, pluginAccountScope())) return task();
+              })
               .catch((e) => log.error(`[plugin ${id}] task: ${redact(e)}`));
           },
           Math.max(1000, ms),
@@ -415,10 +496,27 @@ export class PluginManager {
         runtime.timers.push(t);
       },
       formulaFunction: (name, spec) => {
-        const remove = registerFormulaFunction(name, { min: spec.min, max: spec.max, help: spec.help, run: (args) => spec.run(args) });
+        const remove = registerFormulaFunction(name, {
+          min: spec.min,
+          max: spec.max,
+          help: spec.help,
+          run: (args) => {
+            if (!formulaPluginAllowed(this.db, id)) throw new FormulaError(policyMessage("plugins_off"));
+            return spec.run(args);
+          },
+        });
         runtime.formulas.push({ info: { name, min: spec.min, max: spec.max === Infinity ? 99 : spec.max, help: spec.help }, remove });
       },
-      pages: { role: (userId, pageId) => getPageRole(this.db, userId, pageId) },
+      pages: {
+        role: (userId, pageId) =>
+          this.db.transaction((tx) => {
+            const role = getPageRole(tx, userId, pageId);
+            return role && pluginsAllowed(tx, workspaceScope(tx, pageStorageWorkspace(tx, pageId)), id) ? role : null;
+          }),
+      },
+      // Only the built-in assistant counts AI requests: other plugins are the administrator's own code, but not the server's.
+      usage: p.builtin && id === "assistant" ? this.opts.usage : undefined,
+      aiProvider: this.usesProvider(p) ? { host: this.opts.aiProvider!.host } : undefined,
       HttpError,
       locale: currentLocale,
       userSecrets: {
@@ -438,8 +536,8 @@ export class PluginManager {
           if (p.runtime === runtime) this.opts.sendEvent(userId, { type: "plugin", pluginId: id, data: JSON.parse(json) });
         },
       },
-      cells: { fromText: (userId, databaseId, values, opts) => this.cellsFromText(userId, databaseId, values, opts) },
-      attachments: { create: (input) => this.createAttachment(input) },
+      cells: { fromText: (userId, databaseId, values, opts) => this.cellsFromText(id, userId, databaseId, values, opts) },
+      attachments: { create: (input) => this.createAttachment(id, input) },
       binary: (data, contentType) => new PluginBinary(data, contentType),
       redirect: (url) => new PluginRedirect(url),
       stream: (data, contentType = "text/plain; charset=utf-8") =>
@@ -449,7 +547,8 @@ export class PluginManager {
       net: { request: outboundRequest, isPrivateAddress },
       request: async (userId, method, apiPath, body) => {
         if (!apiPath.startsWith("/")) throw new Error('An API path starts with "/".');
-        const res = await this.opts.inject(userId, method, apiPath, body);
+        requirePlugins(this.db, pluginAccountScope(userId));
+        const res = await this.opts.inject(id, userId, method, apiPath, body);
         if (res.status >= 400) throw new HttpError(res.status, res.json?.error ?? "error", res.json?.message ?? `HTTP ${res.status}`);
         return res.json;
       },
@@ -502,12 +601,22 @@ export class PluginManager {
       set: (userId, key, value) => {
         userStoreKey(key);
         const json = boundedJson(value, 256 * 1024);
-        const updatedAt = new Date();
-        this.db
-          .insert(pluginUserStore)
-          .values({ pluginId, userId, key, value: json, updatedAt })
-          .onConflictDoUpdate({ target: [pluginUserStore.pluginId, pluginUserStore.userId, pluginUserStore.key], set: { value: json, updatedAt } })
-          .run();
+        this.db.transaction(
+          (tx) => {
+            const previous = tx
+              .select({ value: pluginUserStore.value })
+              .from(pluginUserStore)
+              .where(and(owner(userId), eq(pluginUserStore.key, key)))
+              .get();
+            checkPluginStorageGrowth(tx, userId, json, previous?.value);
+            const updatedAt = new Date();
+            tx.insert(pluginUserStore)
+              .values({ pluginId, userId, key, value: json, updatedAt })
+              .onConflictDoUpdate({ target: [pluginUserStore.pluginId, pluginUserStore.userId, pluginUserStore.key], set: { value: json, updatedAt } })
+              .run();
+          },
+          { behavior: "immediate" },
+        );
       },
       delete: (userId, key) => {
         this.db
@@ -527,6 +636,7 @@ export class PluginManager {
   }
 
   private cellsFromText(
+    pluginId: string,
     userId: string,
     databaseId: string,
     values: Record<string, string>,
@@ -534,6 +644,7 @@ export class PluginManager {
   ): Record<string, unknown> {
     const { page } = requirePageRole(this.db, userId, databaseId, "viewer");
     if (page.kind !== "database") throw notFound();
+    requirePlugins(this.db, workspaceScope(this.db, page.workspaceId), pluginId);
     const user = this.db.select().from(users).where(eq(users.id, userId)).get();
     if (!user || user.disabled) throw notFound();
     const properties = listProperties(this.db, databaseId);
@@ -565,30 +676,67 @@ export class PluginManager {
 
   private setUserSecret(pluginId: string, userId: string, value: unknown) {
     const encrypted = encryptSecret(this.userKey, JSON.stringify(value ?? null));
-    this.db
-      .insert(pluginUserData)
-      .values({ pluginId, userId, value: encrypted, updatedAt: new Date() })
-      .onConflictDoUpdate({ target: [pluginUserData.pluginId, pluginUserData.userId], set: { value: encrypted, updatedAt: new Date() } })
-      .run();
+    this.db.transaction(
+      (tx) => {
+        const previous = tx
+          .select({ value: pluginUserData.value })
+          .from(pluginUserData)
+          .where(and(eq(pluginUserData.pluginId, pluginId), eq(pluginUserData.userId, userId)))
+          .get();
+        checkPluginStorageGrowth(tx, userId, encrypted, previous?.value);
+        const updatedAt = new Date();
+        tx.insert(pluginUserData)
+          .values({ pluginId, userId, value: encrypted, updatedAt })
+          .onConflictDoUpdate({ target: [pluginUserData.pluginId, pluginUserData.userId], set: { value: encrypted, updatedAt } })
+          .run();
+      },
+      { behavior: "immediate" },
+    );
   }
 
-  private async createAttachment(input: Parameters<ServerPluginApi["attachments"]["create"]>[0]): Promise<PluginAttachment> {
-    requirePageRole(this.db, input.userId, input.pageId, "editor");
-    const max = this.opts.maxUploadMb * 1024 * 1024;
+  private async createAttachment(pluginId: string, input: Parameters<ServerPluginApi["attachments"]["create"]>[0]): Promise<PluginAttachment> {
     const source = Buffer.isBuffer(input.data)
       ? Readable.from([input.data])
       : input.data instanceof Readable
         ? input.data
         : Readable.fromWeb(input.data as never);
-    const id = randomUUID();
     const store = fileStore(this.opts.dataDir);
-    const tmp = await streamToTemp(store, source, max, () => new HttpError(413, "too_large", t("error.fileTooLarge", { max: max / 1024 / 1024 })));
-    const size = await store.putFile(id, tmp.file);
-    const filename = (input.filename || "file").replace(/[\\/\r\n]/g, "_").slice(0, 255);
-    const mimeType = input.mimeType.split(";")[0]!.trim().toLowerCase() || "application/octet-stream";
-    this.db.insert(attachments).values({ id, pageId: input.pageId, filename, mimeType, size, createdBy: input.userId }).run();
-    this.opts.onAttachment?.();
-    return { id, filename, mimeType, size, url: `/api/attachments/${id}` };
+    let tempFile: string | undefined;
+    try {
+      const workspaceId = this.db.transaction((tx) => {
+        requirePageRole(tx, input.userId, input.pageId, "editor");
+        const workspaceId = pageStorageWorkspace(tx, input.pageId);
+        requirePlugins(tx, workspaceScope(tx, workspaceId), pluginId);
+        return workspaceId;
+      });
+      const filename = (input.filename || "file").replace(/[\\/\r\n]/g, "_").slice(0, 255);
+      const mimeType = input.mimeType.split(";")[0]!.trim().toLowerCase() || "application/octet-stream";
+      const max = this.opts.maxUploadMb * 1024 * 1024;
+      const tmp = await streamToTemp(store, source, max, () => new HttpError(413, "too_large", t("error.fileTooLarge", { max: max / 1024 / 1024 })));
+      tempFile = tmp.file;
+      const size = tmp.size;
+      const id = randomUUID();
+      await writeStoredAttachment(
+        this.db,
+        store,
+        { id, workspaceId, accountId: input.userId, bytes: size },
+        async () => {
+          if ((await store.putFile(id, tmp.file, mimeType)) !== size) throw notFound();
+        },
+        (tx) => {
+          const { page } = requirePageRole(tx, input.userId, input.pageId, "editor");
+          requirePlugins(tx, workspaceScope(tx, page.workspaceId), pluginId);
+          const value = insertAttachment(tx, { id, pageId: page.id, filename, mimeType, size, createdBy: input.userId });
+          return { value, workspaceId: page.workspaceId };
+        },
+        (err) => this.opts.log.warn({ err, attachmentId: id }, "Couldn't discard a plugin attachment upload"),
+      );
+      this.opts.onAttachment?.();
+      return { id, filename, mimeType, size, url: `/api/attachments/${id}` };
+    } finally {
+      source.destroy();
+      if (tempFile) await fs.promises.rm(tempFile, { force: true });
+    }
   }
 
   // --- Admin ------------------------------------------------------------------------------------
@@ -598,20 +746,21 @@ export class PluginManager {
       const stored = this.row(p.manifest.id)?.settings ?? {};
       const values: AdminPluginInfo["values"] = {};
       const current = this.settingsOf(p);
-      for (const s of p.manifest.settings) {
+      const settings = this.activeSettings(p);
+      for (const s of settings) {
         values[s.key] = s.type === "password" ? { set: typeof stored[s.key] === "string" } : (current[s.key] as string | number | boolean);
       }
       return {
         id: p.manifest.id,
         name: localized(p.manifest.name),
         version: p.manifest.version,
-        description: localized(p.manifest.description),
+        description: this.usesProvider(p) ? t("plugins.assistantProvider", { host: this.opts.aiProvider!.host }) : localized(p.manifest.description),
         author: p.manifest.author ?? null,
         homepage: p.manifest.homepage ?? null,
         builtin: p.builtin,
         enabled: this.isEnabled(p),
         error: p.error,
-        settings: p.manifest.settings.map(localizeSetting),
+        settings: settings.map(localizeSetting),
         values,
       };
     });
@@ -625,6 +774,9 @@ export class PluginManager {
     for (const [key, v] of Object.entries(input.values ?? {})) {
       const s = p.manifest.settings.find((x) => x.key === key);
       if (!s) throw new HttpError(400, "invalid_setting", t("error.unknownSetting", { key }));
+      if (!this.activeSettings(p).includes(s)) {
+        throw new HttpError(409, "setting_managed", t("plugins.settingManaged", { name: localized(s.label) }));
+      }
       if (v === null) delete settings[key];
       else if (s.type === "password") settings[key] = this.encrypt(String(this.checkValue(s, v)));
       else settings[key] = this.checkValue(s, v);
@@ -644,6 +796,7 @@ export class PluginManager {
 
   /** Plugins that keep an account of the user on another service, and that account. */
   userAccounts(userId: string): ConnectedAccount[] {
+    if (!pluginsAllowed(this.db, pluginAccountScope(userId))) return [];
     const out: ConnectedAccount[] = [];
     for (const p of this.installed.values()) {
       const spec = p.runtime?.account;
@@ -662,6 +815,7 @@ export class PluginManager {
   async disconnectAccount(pluginId: string, userId: string) {
     const spec = this.installed.get(pluginId)?.runtime?.account;
     if (!spec) throw notFound();
+    requirePlugins(this.db, pluginAccountScope(userId));
     await spec.disconnect(userId);
   }
 
@@ -687,13 +841,15 @@ export class PluginManager {
 
   /** Connections declared by plugins whose browser code is currently served. */
   clientConnectOrigins(): string[] {
+    if (!pluginsAllowed(this.db, pluginAccountScope())) return [];
     return [...this.installed.values()].flatMap((p) => (p.runtime && p.manifest.client ? p.manifest.connectOrigins : []));
   }
 
   /** Every installed plugin's blocks (so pages keep them even when a plugin is off), and the enabled ones' code. */
-  clientList(): ClientPluginInfo[] {
+  clientList(userId?: string): ClientPluginInfo[] {
+    const allowed = pluginsAllowed(this.db, pluginAccountScope(userId));
     return [...this.installed.values()].map((p) => {
-      const enabled = !!p.runtime;
+      const enabled = allowed && !!p.runtime;
       return {
         id: p.manifest.id,
         name: localized(p.manifest.name),
@@ -702,7 +858,7 @@ export class PluginManager {
         clientUrl: enabled && p.manifest.client ? `/api/plugins/${p.manifest.id}/client.js?v=${encodeURIComponent(p.manifest.version)}` : null,
         blocks: p.manifest.blocks.map(localizeBlock),
         propertyTypes: p.manifest.propertyTypes.map(localizePropertyType),
-        formulaFunctions: p.runtime?.formulas.map((f) => f.info) ?? [],
+        formulaFunctions: enabled ? (p.runtime?.formulas.map((f) => f.info) ?? []) : [],
       };
     });
   }
@@ -710,13 +866,13 @@ export class PluginManager {
   /** A column type of an enabled plugin. */
   propertyType(pluginId: string, typeId: string) {
     const p = this.installed.get(pluginId);
-    return p?.runtime ? p.manifest.propertyTypes.find((x) => x.id === typeId) : undefined;
+    return p?.runtime && pluginsAllowed(this.db, pluginAccountScope()) ? p.manifest.propertyTypes.find((x) => x.id === typeId) : undefined;
   }
 
   /** The browser code of an enabled plugin. */
-  clientFile(id: string): string | null {
+  clientFile(id: string, userId?: string): string | null {
     const p = this.installed.get(id);
-    if (!p?.runtime || !p.manifest.client) return null;
+    if (!p?.runtime || !p.manifest.client || !pluginsAllowed(this.db, pluginAccountScope(userId))) return null;
     return this.resolveFile(p.dir, p.manifest.client);
   }
 
@@ -724,9 +880,9 @@ export class PluginManager {
    * A static file of an enabled plugin's `assets/` folder (a library, a stylesheet, images…), with its content type;
    * null when there is none or the type isn't one served.
    */
-  assetFile(id: string, rest: string): { file: string; contentType: string } | null {
+  assetFile(id: string, rest: string, userId?: string): { file: string; contentType: string } | null {
     const p = this.installed.get(id);
-    if (!p?.runtime) return null;
+    if (!p?.runtime || !pluginsAllowed(this.db, pluginAccountScope(userId))) return null;
     const contentType = ASSET_TYPES[path.extname(rest).toLowerCase()];
     if (!contentType) return null;
     if (p.builtin && id === "timer" && rest === "review-rules.js") {
@@ -744,14 +900,17 @@ export class PluginManager {
     return { file, contentType };
   }
 
-  mobileTimer() {
-    return this.installed.get("timer")?.runtime?.mobileTimer;
+  mobileTimer(userId?: string, tx: DbLike = this.db) {
+    return pluginsAllowed(tx, pluginAccountScope(userId)) ? this.installed.get("timer")?.runtime?.mobileTimer : undefined;
   }
 
   /** Serves /api/plugins/<id>/<path> from the plugin's routes. */
   async handle(id: string, rest: string, req: FastifyRequest, reply: FastifyReply, recheck?: () => void) {
     const p = this.installed.get(id);
+    const timer = p?.builtin && id === "timer";
+    if (timer) reply.header("cache-control", "private, no-store");
     if (!p?.runtime) throw notFound();
+    const runtime = p.runtime;
     const parts = rest.split("?")[0]!.split("/").filter(Boolean).map(decodeURIComponent);
     for (const route of p.runtime.routes) {
       if (route.method !== req.method || route.parts.length !== parts.length) continue;
@@ -760,15 +919,39 @@ export class PluginManager {
       if (!ok) continue;
       if (!route.public && !req.user) throw unauthorized();
       const u = req.user;
+      if (u) requirePlugins(this.db, pluginAccountScope(u.id));
+      else if (!pluginsAllowed(this.db, pluginAccountScope())) throw notFound();
+      const check =
+        timer && u
+          ? () => {
+              recheck?.();
+              if (p.runtime !== runtime) throw notFound();
+              requirePlugins(this.db, pluginAccountScope(u.id));
+            }
+          : recheck;
+      const gone = new AbortController();
+      const provider = this.usesProvider(p) ? this.opts.aiProvider!.service : undefined;
+      const credential = () => ({ ...requestCredential(req), assistant: true });
+      if (provider) reply.raw.on("close", () => gone.abort());
       const result = await route.handler({
         user: u ? { id: u.id, name: u.name, email: u.email, role: u.role } : null,
         params,
         query: (req.query ?? {}) as Record<string, string>,
         body: req.body,
         headers: req.headers,
-        recheck,
+        recheck: check,
+        ai: provider && {
+          models: async (pageId) => {
+            const caller = credential();
+            const found = await provider.models(caller, { resourceId: pageId });
+            provider.recoverChats(caller, pageId);
+            return found;
+          },
+          chat: async ({ pageId, ...input }) => provider.chat(credential(), { ...input, resourceId: pageId }, gone.signal),
+          status: async (pageId, requestId) => provider.chatStatus(credential(), { resourceId: pageId, requestId }),
+        },
       });
-      recheck?.();
+      check?.();
       if (result instanceof PluginRedirect) return reply.redirect(result.url);
       if (result instanceof PluginStream) {
         const stream = result.data;

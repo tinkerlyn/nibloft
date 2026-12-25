@@ -5,6 +5,7 @@ import { Choices } from "../account/preferences/SettingsUI";
 import { COVER_GRADIENTS, COVER_SOURCE_NAMES, type CoverSource } from "../reuse/covers";
 import { Sheet } from "../design/Sheet";
 import { SettingsRow, SettingsSection } from "../design/SettingsList";
+import { isStorageLimit, storedStorageLimitKey } from "../policy/storage-limit";
 import { colors, hitTarget, radius, space, typography, type Scheme } from "../design/tokens";
 import type { Translate } from "../sidebar/model";
 import type { LifecycleResult } from "./edits";
@@ -95,13 +96,15 @@ export function CoverSheet({ t, scheme, online, canUpload, gallery, setCover, ch
       }
       const failure = coverFailure(error);
       setMessage(
-        failure === "cover_storage_limit"
-          ? "mobilePageActions.coverStorageLimit"
-          : failure === "cover_too_large"
-            ? "mobilePageActions.coverTooLarge"
-            : failure === "cover_not_image"
-              ? "mobilePageActions.coverFormats"
-              : "mobileSidebar.editFailed",
+        isStorageLimit(failure)
+          ? storedStorageLimitKey(failure)
+          : failure === "cover_storage_limit"
+            ? "mobilePageActions.coverStorageLimit"
+            : failure === "cover_too_large"
+              ? "mobilePageActions.coverTooLarge"
+              : failure === "cover_not_image"
+                ? "mobilePageActions.coverFormats"
+                : "mobileSidebar.editFailed",
       );
     } finally {
       editing.current = false;

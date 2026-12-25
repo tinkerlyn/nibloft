@@ -1,14 +1,19 @@
 import { useEffect, useRef, useState } from "react";
 import type { Editor } from "@tiptap/react";
 import { ChevronDown } from "lucide-react";
-import { selectionMenus, type PluginSelectionMenu } from "./registry";
+import { selectionMenus, subscribeToAppPlugins, useAppPluginsVersion, type PluginSelectionMenu } from "./registry";
 import { openSelectionPanel, selectedText } from "../editor/selectionPanel";
 
 /** Runs an entry of a plugin's selection menu on the current selection. */
-export function runSelectionAction(editor: Editor, pageId: string, menu: PluginSelectionMenu, action: PluginSelectionMenu["actions"][number]) {
+export function runSelectionAction(editor: Editor, pageId: string, menu: PluginSelectionMenu, action: PluginSelectionMenu["actions"][number], current: () => boolean) {
+  const allowed = () => current() && !editor.isDestroyed && editor.isEditable;
+  if (!allowed()) return;
   const text = selectedText(editor);
   try {
-    void Promise.resolve(action.run({ text, pageId, showPanel: (render) => openSelectionPanel(editor, render, { label: menu.label }) })).catch((e) =>
+    void Promise.resolve(action.run({ text, pageId, showPanel: (render) => {
+      if (!allowed()) throw new DOMException("Plugin context changed", "AbortError");
+      return openSelectionPanel(editor, render, { label: menu.label, allowed, subscribe: subscribeToAppPlugins });
+    } })).catch((e) =>
       console.warn("Selection menu entry failed", e),
     );
   } catch (e) {
@@ -49,8 +54,9 @@ export function SelectionMenuEntries({ menu, onPick }: { menu: PluginSelectionMe
 }
 
 /** Buttons of plugins' selection menus, in the menu shown over a selection. */
-export function PluginSelectionButtons({ editor, pageId }: { editor: Editor; pageId: string }) {
-  const [open, setOpen] = useState<string | null>(null);
+export function PluginSelectionButtons({ editor, pageId, workspaceId }: { editor: Editor; pageId: string; workspaceId: string }) {
+  useAppPluginsVersion();
+  const [open, setOpen] = useState<{ id: string; current: () => boolean } | null>(null);
   const ref = useRef<HTMLDivElement>(null);
   // A click elsewhere closes the drop-down.
   useEffect(() => {
@@ -61,32 +67,33 @@ export function PluginSelectionButtons({ editor, pageId }: { editor: Editor; pag
     document.addEventListener("mousedown", onDown);
     return () => document.removeEventListener("mousedown", onDown);
   }, [open]);
-  const menus = selectionMenus();
+  const menus = selectionMenus(workspaceId, pageId);
+  const openId = open?.current() ? open.id : null;
   if (!menus.length) return null;
   return (
     <div ref={ref} className="relative flex items-center">
       <span className="mx-0.5 h-5 w-px bg-neutral-200 dark:bg-neutral-700" />
-      {menus.map(({ id, menu }) => (
+      {menus.map(({ id, menu, current }) => (
         <div key={id} className="relative">
           <button
             type="button"
             aria-haspopup="menu"
-            aria-expanded={open === id}
-            className={`flex items-center gap-1 rounded px-1.5 py-1 text-sm ${open === id ? "bg-neutral-200 dark:bg-neutral-700" : "hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
-            onClick={() => setOpen((o) => (o === id ? null : id))}
+            aria-expanded={openId === id}
+            className={`flex items-center gap-1 rounded px-1.5 py-1 text-sm ${openId === id ? "bg-neutral-200 dark:bg-neutral-700" : "hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
+            onClick={() => { if (current()) setOpen(openId === id ? null : { id, current }); }}
             data-selection-menu={id}
           >
             {menu.icon && <span>{menu.icon}</span>}
             <span className="whitespace-nowrap">{menu.label}</span>
             <ChevronDown size={13} />
           </button>
-          {open === id && (
+          {openId === id && (
             <div className="nt-pop absolute top-full left-0 z-50 mt-1.5 rounded-lg border border-neutral-200 bg-white shadow-lg dark:border-neutral-700 dark:bg-neutral-900">
               <SelectionMenuEntries
                 menu={menu}
                 onPick={(a) => {
                   setOpen(null);
-                  runSelectionAction(editor, pageId, menu, a);
+                  runSelectionAction(editor, pageId, menu, a, current);
                 }}
               />
             </div>

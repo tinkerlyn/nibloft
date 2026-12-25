@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Download, ExternalLink } from "lucide-react";
 import {
@@ -11,11 +11,14 @@ import {
   type NotionImportStatus,
   type MessageKey,
 } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { api, checkStorageRetry } from "../lib/api";
+import { policyMessage, refreshClientPolicy, storageChanged, useWorkspacePolicy } from "../lib/client-policy";
 import { useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Button, ErrorText, Field, Rich, Select } from "./ui";
+import { YourStorage } from "./YourStorage";
 
 const COUNTS = ["pages", "databases", "rows", "files", "updated", "unchanged"] as const;
+type ImportJob = NotionImportJob & { errorCode?: string; errorReason?: string };
 
 /** Import from Notion, in "My account". */
 export function NotionImport() {
@@ -23,6 +26,7 @@ export function NotionImport() {
   const editable = (workspaces.data ?? []).filter((w) => w.role === "owner" || w.role === "editor");
   const [chosen, setChosen] = useState("");
   const workspaceId = chosen || editable[0]?.id || "";
+  useWorkspacePolicy(workspaceId);
   const [token, setToken] = useState("");
   const [newToken, setNewToken] = useState(false);
   const [refresh, setRefresh] = useState(false);
@@ -31,26 +35,37 @@ export function NotionImport() {
 
   const status = useQuery({
     queryKey: ["notion-import", workspaceId],
-    queryFn: () => api<NotionImportStatus>(`/import/notion?workspaceId=${workspaceId}`),
+    queryFn: () => api<NotionImportStatus & { job: ImportJob | null }>(`/import/notion?workspaceId=${workspaceId}`),
     enabled: !!workspaceId,
     // Follows the job while it runs.
     refetchInterval: (q) => (q.state.data?.job?.status === "running" ? 1000 : false),
   });
   const job = status.data?.job ?? null;
   const running = job?.status === "running";
+  const followed = useRef<string>(undefined);
 
   // The sidebar shows the imported pages once the job is over.
   useEffect(() => {
-    if (job && job.status !== "running") void refreshPages();
-  }, [job?.status, job?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (job?.status === "running") followed.current = job.id;
+    if (job && job.status !== "running") {
+      void refreshPages();
+      // An import that ended before this was opened changes nothing now.
+      if (followed.current === job.id) void storageChanged();
+      followed.current = undefined;
+      if (job.errorCode === "storage_limit") void refreshClientPolicy();
+    }
+  }, [job?.status, job?.id, job?.errorCode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const start = useMutation({
-    mutationFn: (withToken: boolean) =>
-      api<{ job: NotionImportJob }>(`/import/notion`, {
+    mutationFn: async ({ withToken, retry }: { withToken: boolean; retry: boolean }) => {
+      if (retry) await checkStorageRetry(workspaceId);
+      return api<{ job: NotionImportJob }>(`/import/notion`, {
         method: "POST",
         body: { workspaceId, ...(withToken ? { token: token.trim() } : {}), ...(refresh && !withToken ? { refresh: true } : {}) },
-      }),
+      });
+    },
     onSuccess: ({ job }) => {
+      followed.current = job.id;
       setToken("");
       setNewToken(false);
       setRefresh(false);
@@ -59,6 +74,7 @@ export function NotionImport() {
       return qc.invalidateQueries({ queryKey: ["notion-import", workspaceId] });
     },
   });
+  const begin = (withToken: boolean) => start.mutate({ withToken, retry: !!start.error || job?.errorCode === "storage_limit" });
   const forget = useMutation({
     mutationFn: () => api(`/import/notion/connection?workspaceId=${workspaceId}`, { method: "DELETE" }),
     onSuccess: () => qc.invalidateQueries({ queryKey: ["notion-import", workspaceId] }),
@@ -80,7 +96,7 @@ export function NotionImport() {
         <>
           <label className="block text-sm">
             <span className="mb-1 block font-medium">{t("notion.space")}</span>
-            <Select value={workspaceId} onChange={(e) => setChosen(e.target.value)} disabled={running}>
+            <Select value={workspaceId} onChange={(e) => setChosen(e.target.value)} disabled={running || start.isPending}>
               {editable.map((w) => (
                 <option key={w.id} value={w.id}>
                   {w.name}
@@ -88,6 +104,8 @@ export function NotionImport() {
               ))}
             </Select>
           </label>
+
+          <YourStorage workspaceId={workspaceId} />
 
           {askToken && (
             <section className="space-y-3">
@@ -116,7 +134,7 @@ export function NotionImport() {
                 className="space-y-3"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  if (token.trim()) start.mutate(true);
+                  if (token.trim()) begin(true);
                 }}
               >
                 <Field
@@ -163,7 +181,7 @@ export function NotionImport() {
                   </span>
                 </label>
                 <div className="flex flex-wrap gap-2">
-                  <Button onClick={() => start.mutate(false)} disabled={running || start.isPending}>
+                  <Button onClick={() => begin(false)} disabled={running || start.isPending}>
                     {t("notion.again")}
                   </Button>
                   <Button variant="ghost" onClick={() => setNewToken(true)} disabled={running}>
@@ -187,7 +205,7 @@ export function NotionImport() {
   );
 }
 
-function JobView({ job }: { job: NotionImportJob }) {
+function JobView({ job }: { job: ImportJob }) {
   const r = job.report;
   const counts = COUNTS.filter((k) => r[k] > 0 || k === "pages");
   const notes = Object.entries(r.notes);
@@ -207,7 +225,9 @@ function JobView({ job }: { job: NotionImportJob }) {
           <p className="text-xs text-neutral-500">{t("notion.running")}</p>
         </div>
       ) : job.status === "failed" ? (
-        <p className="text-sm text-red-600 dark:text-red-400">{t("notion.failed", { error: job.error ?? "" })}</p>
+        <p className="text-sm text-red-600 dark:text-red-400">
+          {t("notion.failed", { error: (job.errorCode && policyMessage(job.errorCode, job.errorReason)) || job.error || "" })}
+        </p>
       ) : (
         <p className="text-sm font-medium">{r.pages + r.databases + r.unchanged === 0 ? t("notion.nothing") : t("notion.done")}</p>
       )}

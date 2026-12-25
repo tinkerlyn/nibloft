@@ -1,3 +1,4 @@
+import { useInkRecoveryAdmission } from "../teams/recovery/admission";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { PageAction } from "../design/PageAction";
 import { usePageInset } from "../shell/GutterFrame";
@@ -301,7 +302,7 @@ export function SurfaceInkPage({ board, ...props }: PageProps & { board: boolean
   return <SurfaceBody key={engine.key} reader={reader} engine={engine.value} board={board} {...props} />;
 }
 
-function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageProps & { engine: SurfaceInkSync; reader: PageReader; board: boolean }) {
+function SurfaceBody({ engine, reader, board, scheme, t, identity, focused = true }: PageProps & { engine: SurfaceInkSync; reader: PageReader; board: boolean }) {
   const overlayInset = useOverlayInset();
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const state = useSyncLoop(engine, board ? "whiteboard" : "notebook", reader);
@@ -352,7 +353,9 @@ function SurfaceBody({ engine, reader, board, scheme, t, focused = true }: PageP
           key={scope.id}
           queue={reader.queue}
           engine={engine}
+          identity={identity}
           scope={scope}
+          recoveryEnabled={snapshot.editable && !incomplete}
           board={board}
           dark={dark}
           focused={focused && !overview}
@@ -409,6 +412,8 @@ function SurfaceCanvas({
   queue,
   engine,
   scope,
+  recoveryEnabled,
+  identity,
   board,
   dark,
   focused,
@@ -426,6 +431,8 @@ function SurfaceCanvas({
   queue: PageReader["queue"];
   engine: SurfaceInkSync;
   scope: SurfaceScope;
+  recoveryEnabled: boolean;
+  identity: AccountIdentity;
   board: boolean;
   dark: boolean;
   focused: boolean;
@@ -442,7 +449,9 @@ function SurfaceCanvas({
 }) {
   const scopeId = scope.id;
   const source = useCallback(() => strokeItems(engine.getSnapshot().items, scopeId), [engine, scopeId]);
-  const journal = useCallback((commit: InkCommit) => engine.commit(scopeId, commit.edits), [engine, scopeId]);
+  const epoch = engine.getSnapshot().manifest?.epoch;
+  const admit = useInkRecoveryAdmission(identity, engine.pageId, epoch && { kind: "surface", ...epoch, scope: scopeId }, focused && recoveryEnabled);
+  const journal = (commit: InkCommit) => engine.commit(scopeId, commit.edits, admit(commit));
   const retain = useCallback<RetainInkChannel>(() => {
     const lease = queue?.openReader(engine.pageId);
     return () => {
@@ -495,7 +504,7 @@ export function FileInkPage(props: PageProps) {
   return <FileBody key={engine.key} engine={engine.value} {...props} />;
 }
 
-function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { engine: FileInkSync }) {
+function FileBody({ engine, pageId, scheme, t, identity, focused = true }: PageProps & { engine: FileInkSync }) {
   const overlayInset = useOverlayInset();
   const snapshot = useSyncExternalStore(engine.subscribe, engine.getSnapshot);
   const state = useSyncLoop(engine, "file", usePageReader(pageId));
@@ -542,6 +551,7 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
       <FileCanvas
         key={path}
         engine={engine}
+        identity={identity}
         localFile={localFile!}
         dark={scheme === "dark"}
         // The outline sheet covers the page: the canvas lets go of the tool picker, which would sit over the sheet.
@@ -611,6 +621,7 @@ function FileBody({ engine, pageId, scheme, t, focused = true }: PageProps & { e
 /** The PDF view and its feed, mounted together. */
 function FileCanvas({
   engine,
+  identity,
   localFile,
   dark,
   focused,
@@ -620,6 +631,7 @@ function FileCanvas({
   onError,
 }: {
   engine: FileInkSync;
+  identity: AccountIdentity;
   localFile: string;
   dark: boolean;
   focused: boolean;
@@ -630,7 +642,8 @@ function FileCanvas({
   onError: (message: string) => void;
 }) {
   const source = useCallback(() => engine.getSnapshot().items, [engine]);
-  const journal = useCallback((commit: InkCommit) => engine.commit(commit.edits), [engine]);
+  const admit = useInkRecoveryAdmission(identity, engine.pageId, engine.recoveryTarget(), focused);
+  const journal = (commit: InkCommit) => engine.commit(commit.edits, admit(commit));
   const feed = useInkFeed({ source, subscribe: engine.subscribe, journal, onJournalled, onError, retain: engine.retainCanvas });
   return (
     <PDFInkView

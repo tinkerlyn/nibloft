@@ -5,7 +5,7 @@ import { and, count, countDistinct, eq, inArray, ne } from "drizzle-orm";
 import type { FastifyRequest } from "fastify";
 import { deleteUserSessions } from "../../../auth/sessions.js";
 import type { DbLike } from "../../../db/index.js";
-import { effectiveWorkspaceMembers, users, workspaceMembers, workspaces } from "../../../db/schema.js";
+import { effectiveWorkspaceMembers, users, workspaceMembers, workspaceOwnership, workspaces } from "../../../db/schema.js";
 import { audit } from "../../../audit.js";
 import { HttpError, unauthorized } from "../../../http.js";
 import { avatarsDir, type UserRow } from "../../../users.js";
@@ -32,9 +32,10 @@ export function deleteAccount(req: FastifyRequest, authenticated: UserRow, autho
       }
 
       const mine = tx
-        .select({ id: workspaces.id, name: workspaces.name, role: workspaceMembers.role })
+        .select({ id: workspaces.id, name: workspaces.name, role: workspaceMembers.role, teamId: workspaceOwnership.teamId })
         .from(workspaceMembers)
         .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
+        .leftJoin(workspaceOwnership, eq(workspaceOwnership.workspaceId, workspaces.id))
         .where(eq(workspaceMembers.userId, user.id))
         .all();
       // Others in the space, by themselves or through a group.
@@ -53,8 +54,8 @@ export function deleteAccount(req: FastifyRequest, authenticated: UserRow, autho
       const toDelete: string[] = [];
       const blocking: { id: string; name: string }[] = [];
       for (const ws of mine) {
-        if (members(ws.id) === 0) toDelete.push(ws.id);
-        // Others work in it: someone has to own it first.
+        if (!ws.teamId && members(ws.id) === 0) toDelete.push(ws.id);
+        // A team space belongs to the team even when only one person holds a grant.
         else if (ws.role === "owner" && members(ws.id, "owner") === 0) blocking.push({ id: ws.id, name: ws.name });
       }
       if (blocking.length) {

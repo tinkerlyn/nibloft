@@ -4,6 +4,7 @@ import { act, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { ConnectionClient } from "../../src/connection/client";
+import { ConnectionError } from "../../src/connection/errors";
 import type { WireTransport } from "../../src/connection/http";
 import type { AccountIdentity, ServerProfile } from "../../src/connection/types";
 import { refreshAfter } from "../../src/downloads/model";
@@ -85,8 +86,15 @@ vi.mock("../../src/downloads/context", async () => {
 vi.mock("../../src/connection/runtime", () => ({
   connection: {
     subscribe: () => () => {},
+    subscribeAuthorization: () => () => {},
     getSnapshot: () => ({ accounts: [...native.owners.values()].map((identity) => ({ identity, state: "online" })) }),
+    pinAccount: async () => ({
+      request: async () => {
+        throw new ConnectionError("api_error", { status: 404, serverCode: "not_found" });
+      },
+    }),
   },
+  onConnectionPathChanged: () => ({ remove() {} }),
 }));
 vi.mock("../../src/sync/native", () => ({
   openAccountSync: async () => ({ personalDataAvailable: () => true, subscribe: () => () => {} }),

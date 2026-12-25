@@ -61,6 +61,7 @@ vi.mock("../../src/account/preferences/SettingsUI", () => ({
   styles: {},
 }));
 vi.mock("../../src/connection", () => ({ connection: {} }));
+vi.mock("../../src/teams/discovery", () => ({ refreshTeams: vi.fn() }));
 vi.mock("../../src/sharing/native", () => ({ SharingMenu: "SharingMenu" }));
 vi.mock("../../src/sharing/useSharing", () => ({ useSharing: ui.mockSharing }));
 
@@ -73,12 +74,22 @@ type ElementProps = {
   children?: unknown;
 };
 
-function render({ waiting, busy = false, lookup = true }: { waiting?: Partial<ShareAttempt>; busy?: boolean; lookup?: boolean } = {}) {
+function render({
+  waiting,
+  busy = false,
+  lookup = true,
+  restricted = false,
+}: {
+  waiting?: Partial<ShareAttempt>;
+  busy?: boolean;
+  lookup?: boolean;
+  restricted?: boolean;
+} = {}) {
   ui.state = 0;
   ui.lookup = lookup;
   ui.mockSharing.mockReturnValue({
-    snapshot: { list: shareList, readAt: 123 },
-    groupChoices: { groups },
+    snapshot: { list: restricted ? { ...shareList, team: { id: "team", grantsOnly: true } } : shareList, readAt: 123 },
+    groupChoices: { groups, members: restricted ? [{ id: "team-member", name: "Team member" }] : undefined },
     manage: true,
     live: true,
     busy,
@@ -122,8 +133,8 @@ function render({ waiting, busy = false, lookup = true }: { waiting?: Partial<Sh
     row(label: string) {
       return result.find(({ type, props }) => type === "SettingsRow" && props.label === label)?.props;
     },
-    emailMenu() {
-      const menu = result.find(({ type, props }) => type === "SharingMenu" && JSON.parse(props.configuration!).label === "Access");
+    emailMenu(label = "Access") {
+      const menu = result.find(({ type, props }) => type === "SharingMenu" && JSON.parse(props.configuration!).label === label);
       return JSON.parse(menu!.props.configuration!);
     },
   };
@@ -204,6 +215,14 @@ it("offers the existing member roles for scoped email sharing and guest roles fo
       .emailMenu()
       .options.map(({ id }: { id: string }) => id),
   ).toEqual(["editor", "commenter", "viewer"]);
+});
+
+it("offers the team person picker and a policy-permitted guest invitation in a restricted share", () => {
+  const view = render({ restricted: true });
+  expect(view.emailMenu("Add a person…").options).toEqual([{ id: "team-member", label: "Team member", selected: false }]);
+  expect(view.button("Share")).toBeUndefined();
+  expect(view.button("Send the invitation")).toBeDefined();
+  expect(view.emailMenu().options.map(({ id }: { id: string }) => id)).toEqual(["editor", "commenter", "viewer"]);
 });
 
 it("offers the page's link to copy or hand to the system share sheet", () => {

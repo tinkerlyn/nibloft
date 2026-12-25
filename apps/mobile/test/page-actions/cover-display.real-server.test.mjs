@@ -37,10 +37,11 @@ function send(url, method, headers, body, ca) {
   });
 }
 
-async function connect(local, instance) {
+async function connect(local, instance, policy) {
   let catalog = { profiles: [], accounts: [] };
   const credentials = new Map();
   const ca = await readFile(local.caPath);
+  const ranges = [];
   const client = new ConnectionClient({
     vault: {
       loadCatalog: async () => structuredClone(catalog),
@@ -57,7 +58,13 @@ async function connect(local, instance) {
         credentials.delete(key);
       },
     },
-    transport: (input) => local.transport(input),
+    transport: (input) => {
+      // An older server has no policy route, so nothing bounds how long its content stays readable offline.
+      if (policy === "legacy" && input.url.endsWith("/api/mobile/v1/account/policy")) {
+        return Promise.resolve({ status: 403, headers: {}, body: '{"error":"mobile_route_not_allowed"}' });
+      }
+      return local.transport(input);
+    },
     // The native asset session: ranged downloads, and the cover upload as one multipart body.
     assetTransport: async ({ url, method, headers, asset }) => {
       if (asset.kind === "cover") {
@@ -77,6 +84,7 @@ async function connect(local, instance) {
         );
         return { status: res.statusCode, headers: res.headers, body: bytes.toString("utf8") };
       }
+      ranges.push(url);
       const { res, bytes } = await send(url, method, headers, undefined, ca);
       const ok = res.statusCode >= 200 && res.statusCode < 300;
       return {
@@ -95,10 +103,10 @@ async function connect(local, instance) {
   const profile = await client.connectServer(instance.issuer);
   const { handle, authorizeUrl } = await client.beginAuthorization(profile, { redirectUri: "https://nibloft.com/ipad/callback" });
   const identity = await client.completeAuthorization(handle, await instance.approve(authorizeUrl));
-  return { client, identity };
+  return { client, identity, ranges };
 }
 
-async function withDevice(run) {
+async function withDevice(run, { policy = "bounded" } = {}) {
   const local = await startConnectionServers();
   const root = await mkdtemp(join(tmpdir(), "nibloft-cover-display-"));
   let f;
@@ -107,7 +115,7 @@ async function withDevice(run) {
     const browser = new Client(instance.app);
     browser.cookie = instance.cookie;
     const workspace = await browser.personalWorkspace();
-    const { client, identity } = await connect(local, instance);
+    const { client, identity, ranges } = await connect(local, instance, policy);
     const wire = downloadWire(client, identity, [], undefined, async (bytes) => hash(bytes));
     const account = { canonicalOrigin: identity.issuer, instanceId: identity.instanceId, accountId: identity.userId };
     const openEngine = () =>
@@ -140,7 +148,7 @@ async function withDevice(run) {
         engine = install(openEngine());
       },
     };
-    return await run({ instance, browser, workspace, identity, device });
+    return await run({ instance, browser, workspace, identity, device, ranges });
   } finally {
     await f?.close();
     await local.close();
@@ -183,8 +191,12 @@ async function pickCover(device, pageId, bytes, online = true) {
   });
 }
 
-it("shows a cover set on the iPad on a page kept offline once it was sent, also after a relaunch", async () => {
-  await withDevice(async ({ browser, workspace, identity, device }) => {
+const relaunches = [
+  ["shows it offline after a relaunch on a server without offline deadlines", "legacy"],
+  ["keeps it locked offline after a relaunch until the server confirms access", "bounded"],
+];
+it.each(relaunches)("shows a cover set on the iPad on a page kept offline once it was sent, and %s", async (_name, policy) => {
+  const run = async ({ instance, browser, workspace, identity, device, ranges }) => {
     const pageId = await browser.createPage(workspace, "Kept trip");
     await settle(device);
     await device.f.queue.pin({ kind: "page", id: pageId }, true);
@@ -202,11 +214,32 @@ it("shows a cover set on the iPad on a page kept offline once it was sent, also 
     const owners = await device.f.replica.read("SELECT owner FROM replica_blob_owners WHERE hash = ?", [createHash("sha256").update(bytes).digest("hex")]);
     expect(owners.map(({ owner }) => owner)).toEqual(["download:" + pageId]);
 
+    const downloaded = ranges.length;
+    instance.setOffline(true);
     await device.relaunch();
     device.f.network("offline");
     await device.f.queue.settled();
+    if (policy === "bounded") {
+      // The app can't tell how much of the deadline passed while it was closed. The picture stays on the iPad, unseen.
+      const hash = createHash("sha256").update(bytes).digest("hex");
+      const locked = async () => {
+        expect(await shownCover(device, identity, pageId)).toEqual({ value: shown.value, bytes: null });
+        const { replica } = device.f;
+        expect(await replica.read("SELECT verified FROM download_assets WHERE page_id = ? AND hash = ?", [pageId, hash])).toEqual([{ verified: 1 }]);
+        expect(await readFile(await replica.originalPath(hash))).toEqual(bytes);
+      };
+      await locked();
+      // A check that never reaches the server confirms nothing.
+      expect(await device.engine.sync()).not.toEqual({ phase: "idle" });
+      await locked();
+      instance.setOffline(false);
+      // Without the wait that the failed check set.
+      expect(await device.engine.signedIn()).toEqual({ phase: "idle" });
+    }
     expect((await shownCover(device, identity, pageId)).bytes).toEqual(bytes);
-  });
+    expect(ranges).toHaveLength(downloaded);
+  };
+  await withDevice(run, { policy });
 }, 60_000);
 
 it("shows a cover set on the iPad on an open page that is not kept offline", async () => {

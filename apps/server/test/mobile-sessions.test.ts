@@ -604,11 +604,21 @@ describe("device principal and session revocation", () => {
 
   it("denies every registered route and method outside the mobile allowlist", async () => {
     let tokens = await signIn();
+    const workspaceId = await admin.personalWorkspace();
     const allowed = new Map([
       [`DELETE ${PATH}/:id`, 404],
       // The guard matches the browser session ID against the caller's own sessions before step-up.
       ["DELETE /api/mobile/v1/account/browser-sessions/:id", 404],
       ["GET /api/capabilities", 200],
+      ["GET /api/mobile/v1/account/policy", 200],
+      ["GET /api/mobile/v1/account/teams", 200],
+      ["GET /api/mobile/v1/account/team-invitations", 200],
+      ["POST /api/mobile/v1/account/team-invitations/accept", 400],
+      ["POST /api/mobile/v1/account/draft-recovery/scope", 400],
+      ["POST /api/mobile/v1/account/draft-recovery/request", 400],
+      ["POST /api/mobile/v1/account/draft-recovery/check", 400],
+      ["GET /api/mobile/v1/teams/:teamId/directory", 404],
+      ["GET /api/mobile/v1/workspaces/:workspaceId/policy", 200],
       ["GET /api/mobile/v1/actions/revisions", 400],
       ["GET /api/mobile/v1/annotations", 400],
       ["POST /api/mobile/v1/annotations", 400],
@@ -694,7 +704,10 @@ describe("device principal and session revocation", () => {
     for (const [route, { method, url }] of routes) {
       if (url.startsWith("/api/mobile/")) expect(app.mobileScopes.has(route), route).toBe(true);
       if (requests++ % limit === 0 && requests > 1) tokens = await signIn();
-      const target = url.replace(/:[\w]+/g, "route-check").replace(/\*$/, "route-check");
+      const target =
+        route === "GET /api/mobile/v1/workspaces/:workspaceId/policy"
+          ? url.replace(":workspaceId", workspaceId)
+          : url.replace(/:[\w]+/g, "route-check").replace(/\*$/, "route-check");
       const response = await mobile(tokens.access_token, target, method);
       if (sharingPublicRoutes.has(route)) {
         const anonymous = await anon.request(method, target);

@@ -13,7 +13,7 @@ import { ReplicaManager } from "../../../src/storage/manager";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { replaceCatalog } from "../../../src/sync/catalog";
 import { uuid7 } from "../../../src/sync/outbox";
-import { generation as firstGeneration, identity, page, space } from "../../downloads/fixtures";
+import { generation as firstGeneration, identity, page } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer, refuse, type Access } from "./fake-server";
 import { rerunnable } from "./helpers";
@@ -187,8 +187,9 @@ async function run(seed: number, steps: number) {
       state === "trash" ? [{ id, workspaceId: "w", pageType: null, title: id, icon: null, deletedAt: "2027-01-15T10:00:00.000Z" }] : [],
     );
     const frames = [
-      { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null, trash: { pages: trash, more: false } },
-      space(),
+      { type: "sidebar", hidden: [], homePageId: "home", inboxPageId: null, captureTargetPageId: null, trash: { pages: trash, more: false } },
+      // The pages are under Home, whose workspace has no space frame.
+      page("home"),
       ...[...EDITORS, ...draftPages].filter((id) => out.get(id) !== "trash" && out.get(id) !== "gone").map(frame),
     ] as Catalog;
     seq++;
@@ -498,7 +499,7 @@ async function run(seed: number, steps: number) {
     const id = randomUUID();
     draftPages.push(id);
     webTokensOf.set(id, new Set());
-    await new SidebarEdits(engineFor(device.replica)).create({ id, workspaceId: "w", title: "Draft", parentId: null, linkInParent: false });
+    await new SidebarEdits(engineFor(device.replica)).create({ id, workspaceId: "w", title: "Draft", parentId: "home", linkInParent: false });
     await device.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
     await publish(device.replica);
     draft = { id, generation: deviceGeneration, open: true };

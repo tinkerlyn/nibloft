@@ -1,18 +1,20 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import { effectivePagePermissions } from "./db/schema.js";
 import { homePageOf } from "./home.js";
 import { breadcrumbFor, toDetail } from "./pages.js";
-import { getWorkspaceRole, requirePageRole } from "./permissions.js";
+import { getWorkspaceRole, pageReader, requirePageRole, requiresLocalPageShares, type ChainEntry } from "./permissions.js";
+import { featureSetting } from "./sharing-policy.js";
 
 export function readablePageDetail(db: Db, userId: string, pageId: string) {
   const { page, chain, role } = requirePageRole(db, userId, pageId, "viewer");
   const isMember = getWorkspaceRole(db, userId, page.workspaceId) !== null;
+  const localOnly = chain.length > 1 && requiresLocalPageShares(db, userId, page.workspaceId);
   let visibleFrom = chain.length; // ancestors at index < visibleFrom are visible
   if (!isMember) {
-    const shared = new Set(
+    const shared = new Map(
       db
-        .select({ id: effectivePagePermissions.pageId })
+        .select({ id: effectivePagePermissions.pageId, localOnly: sql<number>`min(${effectivePagePermissions.localOnly})` })
         .from(effectivePagePermissions)
         .where(
           and(
@@ -23,11 +25,23 @@ export function readablePageDetail(db: Db, userId: string, pageId: string) {
             ),
           ),
         )
+        .groupBy(effectivePagePermissions.pageId)
         .all()
-        .map((r) => r.id),
+        .map((r) => [r.id, r.localOnly]),
     );
-    visibleFrom = Math.max(...chain.map((c, i) => (shared.has(c.id) ? i + 1 : 0)));
+    visibleFrom = Math.max(...chain.map((c, i) => (shared.has(c.id) && (c.workspaceId === page.workspaceId || (!localOnly && shared.get(c.id) === 0)) ? i + 1 : 0)));
   }
-  const breadcrumb = breadcrumbFor(chain, (c) => chain.indexOf(c) < visibleFrom);
-  return toDetail(page, role, breadcrumb, homePageOf(db, userId) === page.id);
+  const ancestors = chain.slice(1);
+  const canReadOutside = pageReader(
+    db,
+    userId,
+    ancestors.filter((c) => c.workspaceId !== page.workspaceId).map((c) => c.id),
+  );
+  const canSee = (c: ChainEntry) => (c.workspaceId === page.workspaceId ? chain.indexOf(c) < visibleFrom : canReadOutside(c.id));
+  const breadcrumb = breadcrumbFor(chain, canSee);
+  const parent = ancestors[0];
+  // An unconfigured direct share historically returned its same-space parent ID without a breadcrumb.
+  const legacyParent = !localOnly && parent?.workspaceId === page.workspaceId && visibleFrom === 1 && featureSetting(db, page.workspaceId, "guests") === undefined;
+  const parentId = parent && (canSee(parent) || legacyParent) ? page.parentId : null;
+  return toDetail({ ...page, parentId }, role, breadcrumb, homePageOf(db, userId) === page.id);
 }

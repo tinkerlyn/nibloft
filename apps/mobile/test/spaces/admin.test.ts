@@ -36,7 +36,7 @@ function fixture(options: { online?: boolean; guest?: boolean; role?: "editor" |
     removeConfirmedSpace: vi.fn(async () => {}),
   };
   const send = vi.fn(async (_attempt: SpaceAttempt, _signal: AbortSignal) => ({ id: "team", accessLost: false as const }));
-  const client = { send, read: vi.fn(), lookup: vi.fn(), groups: vi.fn() };
+  const client = { send, read: vi.fn(), lookup: vi.fn(), groups: vi.fn(), assertSession: vi.fn(), directory: vi.fn() };
   const guard = (change: SpaceChange) => assertSpaceWrite(operations, change, options.online ?? true, options.guest ?? false);
   return { engine, client, accountId: "owner", guard, store, send };
 }

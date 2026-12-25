@@ -3,8 +3,8 @@ import { appendDocumentUpdate, type Replica } from "../../../src/storage";
 import { replaceCatalog, withCatalogRead } from "../../../src/sync/catalog";
 import type { PageFrame } from "../../../src/sync/types";
 import { selection } from "../../database/fixture";
-import { generation, space } from "../../downloads/fixtures";
-import { author, trashed } from "./access-fixture";
+import { generation } from "../../downloads/fixtures";
+import { author, HOME, homeFrames, recheckDocumentGrant, trashed } from "./access-fixture";
 import { scanReplica } from "./replica-scan";
 import { database, DB, rowsDevice, SERVER } from "./row-fixture";
 
@@ -17,8 +17,8 @@ type Catalog = Parameters<typeof replaceCatalog>[3];
  * Rows `r1` and `r2` of database `DB`, each holding the server's text. Row `r1` has unsent work: a draft (it was created
  * on this iPad, its create applied, and the projection lists it) with an unsent draft row, or an unsent editor row.
  */
-export async function unsentRow(kind: "draft" | "editor") {
-  const d = await rowsDevice(["r1", "r2"]);
+export async function unsentRow(kind: "draft" | "editor", team = false, databaseFrame = database()) {
+  const d = await rowsDevice(["r1", "r2"], { team, databaseFrame });
   const ipad = author();
   if (kind === "draft") {
     const typed = ipad.append(TYPED);
@@ -50,6 +50,7 @@ export async function unsentRow(kind: "draft" | "editor") {
     /** The unsent row's bytes, as the update route carries them. */
     beforeBytes: Buffer.from(bytes).toString("base64url"),
     unsent,
+    locked: async () => (await d.replica.read("SELECT 1 FROM document_edit_holds WHERE page_id = 'r1'")).length > 0,
     /** Whether the trash holds row `r1`. */
     held: async () => (await d.replica.read("SELECT 1 FROM document_trash WHERE page_id = 'r1'")).length > 0,
     hold: () => d.replica.read<{ root: string; database_id: string | null }>("SELECT root, database_id FROM document_trash"),
@@ -80,6 +81,23 @@ export async function expectHeld(d: UnsentRow) {
   expect(d.sent()).toEqual([]);
 }
 
+export async function expectAccessLocked(d: UnsentRow) {
+  expect(await d.locked()).toBe(true);
+  expect(await d.recovered("r1")).toBeUndefined();
+  expect(await d.drafts.read("r1")).toBeUndefined();
+  expect(await d.sidebarRecovery()).not.toContain("r1");
+  await expect(d.drafts.discard("r1")).rejects.toMatchObject({ code: "forbidden" });
+  expect(await d.replica.read("SELECT operation_id, hex(bytes) AS bytes FROM document_updates WHERE page_id = 'r1' AND acknowledged = 0"))
+    .toEqual([{ operation_id: d.before[0], bytes: Buffer.from(d.beforeBytes, "base64url").toString("hex").toUpperCase() }]);
+  expect(await scanReplica(d.replica, [SERVER + "r1"])).toEqual([]);
+  await d.flush();
+  expect(d.sent()).toEqual([]);
+}
+
+export async function recheckRowGrant(d: UnsentRow, frame: PageFrame) {
+  await recheckDocumentGrant(d.replica, { id: "r1", workspaceId: frame.workspaceId, parentId: DB });
+}
+
 /**
  * Restored: the projection lists the row again and a newer catalog lets it send its row once, under its own ID and with
  * its own bytes. `frame` is the database as the catalogs list it.
@@ -87,6 +105,10 @@ export async function expectHeld(d: UnsentRow) {
 export async function expectSentAfterRestore(d: UnsentRow, frame: PageFrame = database()) {
   await d.publish([frame]);
   await d.upsert("r1");
+  if (await d.locked()) {
+    await expectAccessLocked(d);
+    await recheckRowGrant(d, frame);
+  }
   expect(await d.held()).toBe(false);
   await d.publish([frame]);
   await d.download(d.server.snapshot("r1").update, "r1");
@@ -128,8 +150,8 @@ let seq = 1_000;
 /** A catalog write on `replica`, listing database `DB`, with `trash` in the trash list. */
 export function publishOn(replica: Replica, session: string, trash: string[], read: Parameters<Parameters<typeof withCatalogRead>[1]>[0]) {
   const list = [
-    { type: "sidebar", hidden: [], homePageId: null, inboxPageId: null, captureTargetPageId: null, trash: { pages: trash.map(trashed), more: false } },
-    space(),
+    { type: "sidebar", hidden: [], homePageId: HOME, inboxPageId: null, captureTargetPageId: null, trash: { pages: trash.map(trashed), more: false } },
+    ...homeFrames,
     database(),
   ] as Catalog;
   seq++;

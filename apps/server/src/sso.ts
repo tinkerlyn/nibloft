@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { eq } from "drizzle-orm";
 import { createRemoteJWKSet, jwtVerify, type JWTPayload } from "jose";
 import {
@@ -19,6 +19,8 @@ const ROW = "default";
 const OIDC_CLOCK_TOLERANCE_SECONDS = 60;
 /** Where the provider sends people back. */
 export const SSO_CALLBACK = "/api/auth/sso/callback";
+export const SSO_LINK_STATE_PREFIX = "link.";
+export const SSO_MAILBOX_STATE_PREFIX = "mailbox.";
 export const SCIM_PATH = "/api/scim/v2";
 
 interface Discovery {
@@ -30,6 +32,7 @@ interface Discovery {
 
 /** Who signed in, as the provider says. */
 export interface SsoIdentity {
+  issuer: string;
   subject: string;
   email: string | null;
   /** Null when the provider omits the verification claim. */
@@ -40,21 +43,47 @@ export interface SsoIdentity {
 const b64url = (b: Buffer) => b.toString("base64url");
 
 /** Single sign-on with an OpenID Connect provider, and the SCIM token, as administrators set them. */
-export function createSso(opts: { db: Db; appSecret: string; appUrl: string; deviceSessionsChanged?: (ids: Iterable<string>) => void }) {
+export function createSso(opts: {
+  db: Db;
+  appSecret: string;
+  appUrl: string;
+  strictLinking?: boolean;
+  deviceSessionsChanged?: (ids: Iterable<string>) => void;
+}) {
   const { db } = opts;
   const key = secretKey(opts.appSecret, "nibloft-sso");
   const row = () =>
     db.select().from(ssoSettings).where(eq(ssoSettings.id, ROW)).get();
+  type SettingsRow = NonNullable<ReturnType<typeof row>>;
+  const settings = (r: SettingsRow) => {
+    const c = ssoSettingsInput.parse(r.config);
+    if (opts.strictLinking) c.linkByEmail = false;
+    return c;
+  };
+  const loginRevision = (r: SettingsRow) => {
+    const { loginRevision: revision } = r.config as { loginRevision?: string };
+    return `${opts.strictLinking ? "strict" : "standard"}:${revision ?? "legacy"}`;
+  };
   const config = (): SsoSettingsInput | null => {
     const r = row();
-    return r ? ssoSettingsInput.parse(r.config) : null;
+    return r ? settings(r) : null;
   };
+  function callbackConfig(revision: string): SsoSettingsInput | null {
+    const r = row();
+    return r && loginRevision(r) === revision ? settings(r) : null;
+  }
+  function linkProvider() {
+    const r = row();
+    if (!r) return null;
+    const { issuer, label } = settings(r);
+    return { issuer, label, revision: loginRevision(r) };
+  }
   const redirectUri = () => `${opts.appUrl}${SSO_CALLBACK}`;
 
   function get(): SsoSettings | null {
     const r = row();
     if (!r) return null;
-    const { clientSecret: _, ...c } = ssoSettingsInput.parse(r.config);
+    const { clientSecret: _, ...c } = settings(r);
     return {
       ...c,
       deviceSessionHours: c.deviceSessionHours ?? null,
@@ -65,29 +94,29 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string; dev
   }
 
   function save(input: SsoSettingsInput): SsoSettings {
-    const old = row();
-    const oldConfig = old ? ssoSettingsInput.parse(old.config) : null;
-    // A secret is kept only for the same application at the same provider.
     const issuer = input.issuer.replace(/\/+$/, "");
-    const sameApp =
-      oldConfig?.issuer === issuer &&
-      oldConfig.clientId === input.clientId;
-    const secret = input.clientSecret
-      ? encryptSecret(key, input.clientSecret)
-      : sameApp
-        ? (old?.secret ?? null)
-        : null;
-    if (!secret)
-      throw new HttpError(400, "invalid_input", t("sso.secretRequired"));
+    if (isEntra(issuer) && !entraTenant(issuer))
+      throw new HttpError(400, "invalid_input", t("error.invalidInput"));
     if (input.signup === "domains" && !input.domains.length)
       throw new HttpError(400, "invalid_input", t("sso.domainsRequired"));
     const { clientSecret: _, ...stored } = input;
-    const values = {
-      config: { ...stored, issuer, deviceSessionHours: input.deviceSessionHours === undefined && sameApp ? oldConfig?.deviceSessionHours : input.deviceSessionHours },
-      secret,
-      updatedAt: new Date(),
-    };
     const capped = db.transaction((tx) => {
+      const old = row();
+      const oldConfig = old ? settings(old) : null;
+      // A secret is kept only for the same application at the same provider.
+      const sameApp = oldConfig?.issuer === issuer && oldConfig.clientId === input.clientId;
+      const secret = input.clientSecret ? encryptSecret(key, input.clientSecret) : sameApp ? old?.secret : null;
+      if (!secret) throw new HttpError(400, "invalid_input", t("sso.secretRequired"));
+      const values = {
+        config: {
+          ...stored,
+          issuer,
+          loginRevision: randomUUID(),
+          deviceSessionHours: input.deviceSessionHours === undefined && sameApp ? oldConfig.deviceSessionHours : input.deviceSessionHours,
+        },
+        secret,
+        updatedAt: new Date(),
+      };
       const ended = oldConfig && !sameApp ? capSsoDevices(tx, null) : [];
       // Changing the provider or the OIDC application requires fresh approval.
       if (oldConfig && !sameApp) {
@@ -123,15 +152,15 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string; dev
 
   // The provider's endpoints, read once from its discovery document.
   let discovery: {
-    issuer: string;
+    revision: string;
     doc: Discovery;
     jwks: ReturnType<typeof createRemoteJWKSet>;
     at: number;
   } | null = null;
-  async function discover(issuer: string) {
+  async function discover(issuer: string, revision: string) {
     if (
       discovery &&
-      discovery.issuer === issuer &&
+      discovery.revision === revision &&
       Date.now() - discovery.at < 24 * 3600_000
     )
       return discovery;
@@ -149,14 +178,17 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string; dev
         t("sso.unreachable", { reason: (err as Error).message }),
       );
     }
-    if (!doc.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri)
+    // Keep the advertised issuer for token verification. A provider may advertise its trailing slash, or Entra's lowercase tenant.
+    const tenantId = isEntra(issuer) ? entraTenant(issuer) : null;
+    const issuerMatches = doc?.issuer === issuer || doc?.issuer === `${issuer}/` || (tenantId && doc?.issuer === entraIssuer(tenantId));
+    if (!issuerMatches || !doc?.authorization_endpoint || !doc.token_endpoint || !doc.jwks_uri)
       throw new HttpError(
         502,
         "sso_unreachable",
         t("sso.unreachable", { reason: "discovery" }),
       );
     discovery = {
-      issuer,
+      revision,
       doc,
       jwks: createRemoteJWKSet(new URL(doc.jwks_uri)),
       at: Date.now(),
@@ -165,16 +197,21 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string; dev
   }
 
   /** Where to send the browser, and what to remember until it comes back. */
-  async function begin(fresh = false): Promise<{
+  async function begin(fresh = false, boundRevision?: string, statePrefix = boundRevision === undefined ? "" : SSO_LINK_STATE_PREFIX): Promise<{
     url: string;
     state: string;
     nonce: string;
     verifier: string;
+    revision: string;
   }> {
-    const c = config();
-    if (!c) throw new HttpError(404, "sso_off", t("sso.off"));
-    const { doc } = await discover(c.issuer);
-    const state = b64url(randomBytes(24));
+    const r = row();
+    if (!r) throw new HttpError(404, "sso_off", t("sso.off"));
+    const c = settings(r);
+    const revision = loginRevision(r);
+    if (boundRevision !== undefined && boundRevision !== revision) throw new HttpError(409, "sso_changed", t("sso.errorExpired"));
+    const { doc } = await discover(c.issuer, revision);
+    if (!callbackConfig(revision)) throw new HttpError(409, "sso_changed", t("sso.errorExpired"));
+    const state = statePrefix + b64url(randomBytes(24));
     const nonce = b64url(randomBytes(24));
     const verifier = b64url(randomBytes(32));
     const url = new URL(doc.authorization_endpoint);
@@ -189,23 +226,23 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string; dev
       code_challenge_method: "S256",
     }).toString();
     if (fresh) url.searchParams.set("max_age", "0");
-    return { url: url.toString(), state, nonce, verifier };
+    return { url: url.toString(), state, nonce, verifier, revision };
   }
 
   /** Trades the code for the ID token, checks it, and says who signed in. */
   async function finish(
     code: string,
-    nonce: string,
-    verifier: string,
-    freshSince?: number,
+    { nonce, verifier, revision, freshSince }: { nonce: string; verifier: string; revision: string; freshSince?: number },
+    freshTolerance = OIDC_CLOCK_TOLERANCE_SECONDS,
   ): Promise<SsoIdentity> {
-    const c = config();
     const r = row();
-    if (!c || !r) throw new HttpError(404, "sso_off", t("sso.off"));
+    if (!r || loginRevision(r) !== revision) throw new Error("SSO settings changed");
+    const c = settings(r);
     const secret = r.secret ? decryptSecret(key, r.secret) : null;
     if (!secret)
       throw new HttpError(400, "sso_secret", t("sso.secretUnreadable"));
-    const { doc, jwks } = await discover(c.issuer);
+    const { doc, jwks } = await discover(c.issuer, revision);
+    if (!callbackConfig(revision)) throw new Error("SSO settings changed");
     const res = await fetch(doc.token_endpoint, {
       method: "POST",
       headers: {
@@ -234,15 +271,19 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string; dev
     const { payload } = await jwtVerify(body.id_token, jwks, {
       issuer: doc.issuer,
       audience: c.clientId,
+      requiredClaims: ["sub", "iat", "exp"],
       clockTolerance: OIDC_CLOCK_TOLERANCE_SECONDS,
     });
     if (payload.nonce !== nonce) throw new Error("nonce");
+    if ((payload.azp !== undefined || (Array.isArray(payload.aud) && payload.aud.length > 1)) && payload.azp !== c.clientId) {
+      throw new Error("azp");
+    }
     const authTime = payload.auth_time;
     if (freshSince !== undefined && (
-      typeof authTime !== "number" || !Number.isInteger(authTime) || authTime < Math.floor(freshSince / 1000) - OIDC_CLOCK_TOLERANCE_SECONDS ||
-      authTime > Math.floor(Date.now() / 1000) + OIDC_CLOCK_TOLERANCE_SECONDS
+      typeof authTime !== "number" || !Number.isInteger(authTime) || authTime < Math.floor(freshSince / 1000) - freshTolerance ||
+      authTime > Math.floor(Date.now() / 1000) + freshTolerance
     )) throw new Error("auth_time");
-    return identity(payload, c.issuer);
+    return identity(payload, doc.issuer);
   }
 
   // SCIM: one token, shown once to administrators.
@@ -274,6 +315,8 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string; dev
     info,
     begin,
     finish,
+    callbackConfig,
+    linkProvider,
     newScimToken,
     removeScimToken,
     scimTokenValid,
@@ -282,8 +325,18 @@ export function createSso(opts: { db: Db; appSecret: string; appUrl: string; dev
 
 export type Sso = ReturnType<typeof createSso>;
 
+export const guid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+export const isEntra = (issuer: string) => new URL(issuer).hostname === "login.microsoftonline.com";
+export const entraIssuer = (tenantId: string) => `https://login.microsoftonline.com/${tenantId}/v2.0`;
+
+export function entraTenant(issuer: string) {
+  const tenantId = new URL(issuer).pathname.split("/")[1];
+  return tenantId && guid.test(tenantId) && issuer === entraIssuer(tenantId) ? tenantId.toLowerCase() : null;
+}
+
 /** Microsoft puts the address in "email" only when the mailbox has one; "preferred_username" is the sign-in name. */
 function identity(p: JWTPayload, issuer: string): SsoIdentity {
+  if (typeof p.sub !== "string" || !p.sub.trim() || p.sub.length > 255) throw new Error("sub");
   const str = (v: unknown) =>
     typeof v === "string" && v.trim() ? v.trim() : null;
   const address = (v: unknown) => {
@@ -292,10 +345,20 @@ function identity(p: JWTPayload, issuer: string): SsoIdentity {
   };
   const claimedEmail = address(p.email);
   const email = claimedEmail ?? address(p.preferred_username) ?? address(p.upn);
-  const entra = new URL(issuer).hostname === "login.microsoftonline.com";
+  const entra = isEntra(issuer);
+  let subject = p.sub;
+  if (entra) {
+    const tenantId = entraTenant(issuer);
+    if (!tenantId || typeof p.tid !== "string" || p.tid.toLowerCase() !== tenantId || typeof p.oid !== "string" || !guid.test(p.oid)) {
+      throw new Error("Entra tenant or object ID");
+    }
+    issuer = entraIssuer(tenantId);
+    subject = p.oid.toLowerCase();
+  }
   const verified = p.email_verified === undefined && entra ? p.xms_edov : p.email_verified;
   return {
-    subject: String(p.sub),
+    issuer,
+    subject,
     email,
     // A verification claim about "email" cannot vouch for a fallback sign-in name.
     emailVerified: verified === undefined ? null : !!claimedEmail && verified === true,

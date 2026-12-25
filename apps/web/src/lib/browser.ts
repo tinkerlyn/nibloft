@@ -12,7 +12,8 @@ export function randomId(): string {
 }
 
 /** Copies a text to the clipboard; resolves false when the browser refuses. */
-export async function copyText(text: string): Promise<boolean> {
+export async function copyText(text: string, allowed: () => boolean = () => true): Promise<boolean> {
+  if (!allowed()) return false;
   try {
     if (navigator.clipboard) {
       await navigator.clipboard.writeText(text);
@@ -21,6 +22,7 @@ export async function copyText(text: string): Promise<boolean> {
   } catch {
     // Falls back to the old way below.
   }
+  if (!allowed()) return false;
   const area = document.createElement("textarea");
   area.value = text;
   area.setAttribute("readonly", "");

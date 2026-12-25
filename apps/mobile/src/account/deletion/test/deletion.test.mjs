@@ -3,7 +3,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { FakeAuthenticator } from "../../../../../server/test/fixtures/fake-authenticator.ts";
 import { startFakeOidc } from "../../../../../server/test/oidc-fake.ts";
 import { AccountDeletion, deletionPath, matchesEmail } from "../flow";
@@ -20,6 +20,7 @@ import { accountLayout } from "../../../storage/layout";
 import { ReplicaManager } from "../../../storage/manager";
 import { pendingSyncWork } from "../../../sync/outbox";
 import { currentSession } from "../../../../test/connection/real-server.mjs";
+import { catalog, page, space } from "../../../../test/downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../../../test/storage/node-driver";
 import { deletionServer } from "./server-fixture.mjs";
 
@@ -683,13 +684,22 @@ it("authenticates an SSO account through a fresh browser sign-in and deletes it"
     ).status,
   ).toBe(200);
   const user = await f.server.user("SSO account");
-  f.server.db.prepare("UPDATE users SET sso_subject = ?, password_hash = '' WHERE id = ?").run(user.id, user.id);
+  expect(
+    (await f.server.send(`/api/admin/users/${user.id}`, { method: "PATCH", browser: admin, body: { email: user.email } })).status,
+  ).toBe(200);
+  f.server.db.prepare("UPDATE users SET password_hash = '' WHERE id = ?").run(user.id);
+  const subject = randomUUID();
   const login = async (_user, browser = new Map(), flow) => {
     const next = flow ? "/oauth/mobile-step-up?flow=" + flow + "&complete=1" : "/";
     const auth = await f.server.send("/api/auth/sso/start?next=" + encodeURIComponent(next), { method: "GET", browser });
     expect(auth.status).toBe(302);
     if (flow) expect(new URL(auth.headers.location).searchParams.get("max_age")).toBe("0");
-    const query = idp.authorize(auth.headers.location, { sub: user.id, auth_time: Math.floor(Date.now() / 1000) });
+    const query = idp.authorize(auth.headers.location, {
+      sub: subject,
+      email: user.email,
+      email_verified: true,
+      auth_time: Math.floor(Date.now() / 1000),
+    });
     const callback = await f.server.send("/api/auth/sso/callback?" + query, { method: "GET", browser });
     expect(callback.headers.location).toBe(next);
     return browser;
@@ -1003,6 +1013,7 @@ it("restores only positive deletion probe deadlines from the catalog", async () 
 it("counts the exported commands and documents together and names both kinds of unexported file work", async () => {
   const f = await fixture();
   const { replica } = await f.seed(f.identity);
+  await catalog(replica, [space(), page("page")]);
   await replica.write(function* (tx) {
     yield* appendDocumentUpdate(tx, { pageId: "page", operationId: "local", bytes: recoveryUpdate("Typed offline"), origin: "local" });
     yield* tx.run(
@@ -1028,20 +1039,25 @@ it("counts the exported commands and documents together and names both kinds of 
   const stage = await replica.createStaging({ authored: true });
   await replica.appendStaging(stage, Uint8Array.of(3, 4));
   const recovery = f.recovery(f.identity);
+  const result = vi.fn();
   expect(await recovery.deletionCounts()).toEqual({ queued: 1, notSent: 2, documentUpdates: 1, pendingUploads: 1, stagedFiles: 1, otherWork: false });
   expect(
     await recovery.exportBeforeDeletion(
       async (content) => {
         const [summary, json] = content.split("\n\n");
         expect(summary).toBe("Edits: 4");
-        const { commands, documentUpdates } = JSON.parse(json);
+        const { commands, documentUpdates, unreadable } = JSON.parse(json);
+        // Neither the staged file nor the kept upload is in the export.
+        expect(unreadable).toEqual(["unfinished-files", "attachments"]);
         expect(commands.map(({ command }) => command.type)).toEqual(["queued sample", "held sample", "clock skew sample"]);
         // The page's unsent draft row, as the text it typed.
         expect(documentUpdates.map(({ operationId }) => operationId)).toEqual(["unsent-text"]);
         return true;
       },
       (count) => `Edits: ${count}`,
+      result,
     ),
-  ).toBe(true);
+  ).toBe(false);
+  expect(result.mock.calls).toEqual([["incomplete"]]);
   expect(await replica.countAuthoredStaging()).toBe(1);
 }, 30_000);

@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_PRINT_OPTIONS, readPrintOptions } from "../src/lib/print";
+import { DEFAULT_PRINT_OPTIONS, printPage, readPrintOptions } from "../src/lib/print";
+import { captureContentAccess } from "../src/lib/content-access";
+import { acceptAuthorization, beginAuthorization, endAuthorization, invalidateWorkspaceAuthorization } from "../src/lib/offline-authorization";
 
 const storage = (value: string | null) => ({ getItem: () => value, setItem: () => {} });
 
@@ -28,4 +30,40 @@ describe("print options", () => {
     vi.stubGlobal("localStorage", undefined);
     expect(readPrintOptions()).toEqual(DEFAULT_PRINT_OPTIONS);
   });
+});
+
+it("does not print an old page after access is lost while the print dialog is preparing", async () => {
+  const print = vi.fn();
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal("window", { print });
+  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => frames.push(callback));
+  vi.stubGlobal("document", {
+    documentElement: { classList: { contains: () => false, remove() {} }, dataset: {} },
+    querySelector: () => ({ querySelectorAll: () => [] }),
+  });
+  try {
+    beginAuthorization("editor", false, false);
+    acceptAuthorization(undefined, "unsupported");
+    acceptAuthorization("team-space", "unsupported");
+    const allowed = captureContentAccess("page", "team-space");
+    const finish = async () => {
+      frames.shift()!(0);
+      await Promise.resolve();
+      frames.shift()!(0);
+    };
+    const before = printPage(DEFAULT_PRINT_OPTIONS, allowed);
+    await finish();
+    await before;
+    expect(print).toHaveBeenCalledOnce();
+
+    const pending = printPage(DEFAULT_PRINT_OPTIONS, allowed);
+    invalidateWorkspaceAuthorization("team-space");
+    await finish();
+    await pending;
+    await printPage(DEFAULT_PRINT_OPTIONS, allowed);
+    expect(print).toHaveBeenCalledOnce();
+  } finally {
+    endAuthorization();
+    vi.unstubAllGlobals();
+  }
 });

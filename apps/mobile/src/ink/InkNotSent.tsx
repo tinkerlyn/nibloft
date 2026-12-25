@@ -1,6 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { inkReviewPermission } from "../policy/pending";
+import { storageRetryFailure } from "../policy/member-storage";
+import { isStorageLimit, storedStorageLimitKey } from "../policy/storage-limit";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Alert, Text, View, type StyleProp, type TextStyle, type ViewStyle } from "react-native";
-import type { AccountIdentity } from "../connection/types";
+import { accountKey, type AccountIdentity } from "../connection/types";
 import type { MessageKey } from "../reuse/i18n";
 import type { PageFrame } from "../sync/types";
 import type { Replica } from "../storage";
@@ -14,13 +17,19 @@ import { describeTextRefusal, discardRefusedText, mergeRefusedInk, readTextRefus
  * Notebook and Whiteboard work this iPad could not send, for Changes not sent: gestures and sheet operations the
  * server refused (kept off the page, `state = 'failed'`) and those set aside because the page itself changed (a
  * restore, the trash, a lost share: `ink_recovery`). Each says what it was and why it was not sent, and can be
- * discarded. Nothing here is retried on its own. Payloads are never read into JavaScript: SQLite summarizes them,
- * except a refused text's, which is listed once with what was typed (./objects/refusals.ts) and can be added back as
- * a copy.
+ * discarded. Nothing here is retried on its own; work a storage limit refused has Retry. Payloads are never read into
+ * JavaScript: SQLite summarizes them, except a refused text's, which is listed once with what was typed
+ * (./objects/refusals.ts) and can be added back as a copy.
  */
+
+/** A listed entry, with Retry where the server refused the work only because its space had no storage left. */
+export type ListedInk = InkEntry & { retry?: () => Promise<void> };
+
+const storageRefused = (entry: InkEntry) => isStorageLimit("kind" in entry ? entry.reason : "sequence" in entry && !entry.detached ? entry.error : undefined);
 
 /** Refused Notebook and Whiteboard work of the account, kept current. */
 export function useRefusedInk(identity: AccountIdentity) {
+  const retrying = useRef(new Set<string>());
   const [state, setState] = useState<{ replica?: Replica; entries: InkEntry[] }>({ entries: [] });
   useEffect(() => {
     setState({ entries: [] });
@@ -34,14 +43,19 @@ export function useRefusedInk(identity: AccountIdentity) {
           const mine = ++version;
           void replica.readSnapshot(function* (tx) {
             const ink = yield* readRefusedInk(tx);
-            return mergeRefusedInk(ink, ink.length ? yield* readTextRefusals(tx) : []);
+            const allowed = new Set<string>();
+            for (const id of new Set(ink.map(({ pageId }) => pageId))) {
+              if ((yield* inkReviewPermission(tx, replica, id))()) allowed.add(id);
+            }
+            return mergeRefusedInk(ink.filter(({ pageId }) => allowed.has(pageId)),
+              allowed.size ? (yield* readTextRefusals(tx)).filter(({ pageId }) => allowed.has(pageId)) : []);
           }).then(
             (entries) => current && mine === version && setState({ replica, entries }),
             () => current && mine === version && setState({ replica, entries: [] }),
           );
         };
         detach = replica.subscribe(({ changes }) => {
-          if (changes.some(({ table }) => table === "surface_ink_ops" || table === "ink_recovery")) refresh();
+          if (changes.some(({ table }) => table === "surface_ink_ops" || table === "ink_recovery" || table === "ink_access")) refresh();
         });
         refresh();
       },
@@ -52,9 +66,31 @@ export function useRefusedInk(identity: AccountIdentity) {
       detach?.();
     };
   }, [identity]);
+  const entries = useMemo(
+    () =>
+      state.entries.map((entry): ListedInk => {
+        if (!storageRefused(entry)) return entry;
+        const { pageId } = entry;
+        return {
+          ...entry,
+          // One Retry covers everything on the page the space had no room for, so more taps ask the server nothing.
+          async retry() {
+            const key = accountKey(identity) + "\n" + pageId;
+            if (retrying.current.has(key)) return;
+            retrying.current.add(key);
+            try {
+              await (await import("./sync/runtime")).retryInkStorage(identity, pageId);
+            } finally {
+              retrying.current.delete(key);
+            }
+          },
+        };
+      }),
+    [identity, state.entries],
+  );
   return {
     /** The entries Changes not sent lists, and counts: a text and its follow-ups are one, a page set aside is one. */
-    entries: state.entries,
+    entries,
     /** One refused operation, one text's refused operations, or all the work of a page set aside as a whole. */
     discard: (entry: InkEntry) =>
       !state.replica
@@ -96,6 +132,7 @@ export function refusedLabel(entry: RefusedInk, t: Translate): string {
 
 /** Why it was not sent, and what that means for the person. */
 export function refusedMessage(entry: RefusedInk, t: Translate): string {
+  if (!entry.detached && isStorageLimit(entry.error)) return t(storedStorageLimitKey(entry.error));
   const sheet = entry.ops.some((op) => sheetOps.has(op));
   const key: MessageKey = entry.detached
     ? "mobileNotebook.refusedDetached"
@@ -154,7 +191,7 @@ export function InkRefusals({
   onCopy,
   failed,
 }: {
-  entries: readonly InkEntry[];
+  entries: readonly ListedInk[];
   pages: ReadonlyMap<string, PageFrame>;
   t: Translate;
   button: (label: string, press: () => void) => ReactNode;
@@ -166,6 +203,8 @@ export function InkRefusals({
   failed(error: unknown): void;
 }) {
   return entries.map((entry) => {
+    const { retry } = entry;
+    const retryButton = retry && button(t("surfaceSync.retry"), () => void retry().catch((error: unknown) => Alert.alert(t(storageRetryFailure(error)))));
     const page = pages.get(entry.pageId);
     const title = page ? pageTitle(page, t) : t("common.untitled");
     if ("kind" in entry) {
@@ -187,6 +226,7 @@ export function InkRefusals({
                 failed,
               ),
             )}
+          {retryButton}
           {button(t("mobileSidebar.discard"), () =>
             Alert.alert(lines.discardTitle, lines.discardMessage, [
               { text: t("common.cancel"), style: "cancel" },
@@ -209,6 +249,7 @@ export function InkRefusals({
               {`“${shortText(text)}”`}
             </Text>
           ))}
+        {retryButton}
         {button(t(single ? "mobileSidebar.discard" : "mobileNotebook.discardChanges"), () =>
           Alert.alert(t(single ? "mobileSidebar.discard" : "mobileNotebook.discardChanges"), discardMessage(entry, title, t), [
             { text: t("common.cancel"), style: "cancel" },

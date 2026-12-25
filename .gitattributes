@@ -4,3 +4,7 @@ docker/Dockerfile text eol=lf
 
 # Preserve the bytes recorded in the mobile migration checksums.
 apps/server/migrations/mobile/*.sql text eol=lf
+
+# The database and files a released server wrote, for the upgrade test.
+apps/server/test/fixtures/release-*/** -text
+apps/server/test/fixtures/release-*/files/** binary

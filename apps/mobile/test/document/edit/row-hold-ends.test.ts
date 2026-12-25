@@ -14,7 +14,7 @@ import { generation, page } from "../../downloads/fixtures";
 import { author, device, RESTORED } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { database, DB, rowsDevice, SERVER } from "./row-fixture";
-import { expectEnded, expectHeld, expectSentAfterRestore, TYPED, unsentRow, type UnsentRow } from "./row-hold-fixture";
+import { expectAccessLocked, expectEnded, expectHeld, expectSentAfterRestore, TYPED, unsentRow, type UnsentRow } from "./row-hold-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -282,19 +282,21 @@ const unseen = [
 
 describe.each(["draft", "editor"] as const)("a database row with an unsent %s row, trashed on the web", (kind) => {
   describe.each(unseen)("%s", (_, frame, options) => {
+    const inaccessible = frame === shared;
+    const check = inaccessible ? expectAccessLocked : expectHeld;
     /** Trashed on the web: the batch leaves the row out, and the catalogs show nothing of it. */
     async function trashed() {
-      const d = await unsentRow(kind);
+      const d = await unsentRow(kind, false, frame());
       await d.publish([frame()], options);
       await d.remove("r1");
-      await expectHeld(d);
+      await check(d);
       // The person opens the database day after day: never listed, never ended.
       for (let day = 0; day < 3; day++) {
         d.projection.next([]);
         expect(await d.model.refresh(selection)).toBe("current");
         await d.publish([frame()], options);
       }
-      await expectHeld(d);
+      await check(d);
       return d;
     }
 
@@ -303,16 +305,17 @@ describe.each(["draft", "editor"] as const)("a database row with an unsent %s ro
       await expectSentAfterRestore(d, frame());
     });
 
-    it("its database leaves the catalog: still held; deleted for good from this iPad, access ends", async () => {
+    it(inaccessible ? "keeps the inaccessible edits locked after permanent deletion" : "recovers typing when a known personal row is deleted for good", async () => {
       const d = await trashed();
       await d.publish([], options);
-      await expectHeld(d);
+      await check(d);
       await d.publish([], options);
-      await expectHeld(d);
+      await check(d);
       await d.replica.write((tx) => purgeConfirmedPermanentDelete(tx, DB, Date.now()));
-      await expectEnded(d);
+      if (inaccessible) await expectAccessLocked(d);
+      else await expectEnded(d);
       await d.publish([], options);
-      expect(await d.recovered("r1")).toBe(TYPED);
+      expect(await d.recovered("r1")).toBe(inaccessible ? undefined : TYPED);
     });
   });
 });

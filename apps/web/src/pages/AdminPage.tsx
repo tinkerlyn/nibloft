@@ -6,6 +6,7 @@ import {
   Mail,
   Palette,
   FileStack,
+  Server,
   Puzzle,
   ScrollText,
   ShieldCheck,
@@ -31,6 +32,7 @@ import { GuestsAdmin } from "./GuestsAdmin";
 import { GroupsAdmin } from "./GroupsAdmin";
 import { AuditLogAdmin } from "./AuditLogAdmin";
 import { InviteAdmin } from "./InviteAdmin";
+import { MachineKeysAdmin } from "./MachineKeysAdmin";
 import { SetupAssistantCard } from "./SetupAssistant";
 import { UpdateBanner, VersionLine } from "../components/UpdateNotice";
 import { SettingsLayout, useSettingsSection, type SettingsSection } from "../components/SettingsLayout";
@@ -48,6 +50,7 @@ const SECTIONS: SettingsSection[] = [
   { id: "branding", icon: Palette, label: () => t("admin.nav.branding") },
   { id: "covers", icon: ImageIcon, label: () => t("admin.nav.covers") },
   { id: "security", icon: ShieldCheck, label: () => t("admin.nav.security") },
+  { id: "machine-keys", icon: Server, label: () => t("admin.nav.machineKeys") },
   { id: "activity", icon: ScrollText, label: () => t("admin.nav.activity") },
   { id: "plugins", icon: Puzzle, label: () => t("admin.nav.plugins") },
 ];
@@ -104,6 +107,8 @@ function AdminSection({ id }: { id: string }) {
       return <CoverSearchAdmin />;
     case "security":
       return <SecurityAdmin />;
+    case "machine-keys":
+      return <MachineKeysAdmin />;
     case "activity":
       return <AuditLogAdmin />;
     case "plugins":

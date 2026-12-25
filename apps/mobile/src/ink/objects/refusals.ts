@@ -1,3 +1,5 @@
+import { canDiscardInk, inkReviewPermission, visibleInk } from "../../policy/pending";
+import { isStorageLimit, storedStorageLimitKey } from "../../policy/storage-limit";
 import type { ReadTransaction, Replica, Task } from "../../storage";
 import type { MessageKey } from "../../reuse/i18n";
 import { applyMergePatch, type MergePatch, type SurfaceMutation } from "../../reuse/surface";
@@ -103,7 +105,7 @@ export function* readTextRefusals(tx: ReadTransaction): Task<TextRefusal[]> {
   const rows = yield* tx.all<Row>(
     `SELECT sequence, page_id, mutations, CASE WHEN ${activeSurfaceInk} THEN error ELSE coalesce(error, '${SET_ASIDE}') END AS error,
        NOT (${activeSurfaceInk}) AS detached
-     FROM surface_ink_ops WHERE state = 'failed' OR NOT (${activeSurfaceInk}) ORDER BY sequence`,
+     FROM surface_ink_ops WHERE ${visibleInk("surface_ink_ops.page_id")} AND (state = 'failed' OR NOT (${activeSurfaceInk})) ORDER BY sequence`,
   );
   if (!rows.length) return [];
   const pages = [...new Set(rows.map((row) => row.page_id))];
@@ -177,7 +179,13 @@ export function* readTextRefusals(tx: ReadTransaction): Task<TextRefusal[]> {
 }
 
 export function readRefusedTexts(replica: Replica) {
-  return replica.readSnapshot((tx) => readTextRefusals(tx));
+  return replica.readSnapshot(function* (tx) {
+    const visible = [];
+    for (const entry of yield* readTextRefusals(tx)) {
+      if ((yield* inkReviewPermission(tx, replica, entry.pageId))()) visible.push(entry);
+    }
+    return visible;
+  });
 }
 
 /**
@@ -187,6 +195,7 @@ export function readRefusedTexts(replica: Replica) {
 export function discardRefusedText(replica: Replica, refusal: Pick<TextRefusal, "pageId" | "sequences">) {
   const { pageId, sequences } = refusal;
   return replica.write(function* (tx) {
+    if (!(yield* canDiscardInk(tx, replica, pageId))) return;
     for (const sequence of sequences) {
       yield* tx.run(
         { table: "surface_ink_ops", key: discardedInk(pageId) },
@@ -313,7 +322,9 @@ export function describeTextRefusal(refusal: TextRefusal, pageTitle: string | un
   const quote = refusal.text ? `“${shortText(refusal.text)}”` : "";
   const text = (refusal.type ?? "text") === "text";
   const copyReason = (text ? COPY_REASONS : OBJECT_COPY_REASONS)[refusal.reason];
-  const reason = (!text && OBJECT_REASONS[refusal.reason]) || REASONS[refusal.reason];
+  const reason = isStorageLimit(refusal.reason)
+    ? storedStorageLimitKey(refusal.reason)
+    : (!text && OBJECT_REASONS[refusal.reason]) || REASONS[refusal.reason];
   const action = refusal.action === "style" && !text ? "ink.objectRestyled" : ACTIONS[refusal.action];
   return {
     title: `${kindTitle(refusal, t)} · ${t(action)}`,

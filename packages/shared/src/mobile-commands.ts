@@ -22,7 +22,7 @@ import { mobileActionPayloads, mobileActionResultSchema, type MobileActionType }
 import { commentBodyInput, resolveThreadInput } from "./comments.js";
 import { checkTaskInput } from "./tasks.js";
 import { createPageInput, movePageInput, reorderFavoritesInput, savedSearchInput, updatePageInput } from "./pages.js";
-import { mobileTimerPreferencesPatch } from "./mobile-timer.js";
+import { mobileTimerLogDestination, mobileTimerPreferencesPatch } from "./mobile-timer.js";
 import { reorderWorkspacesInput } from "./workspaces.js";
 import { captureInput } from "./capture.js";
 import { t } from "./i18n/index.js";
@@ -30,6 +30,8 @@ import { t } from "./i18n/index.js";
 export const MOBILE_COMMAND_RETENTION_MS = 30 * 24 * 60 * 60_000;
 export const MOBILE_COMMAND_FUTURE_MS = 5 * 60_000;
 export const MOBILE_COMMAND_BATCH_MAX = 50;
+/** Optional command response header containing the IDs refused by the storage limit. */
+export const MOBILE_STORAGE_LIMITED_COMMANDS_HEADER = "nibloft-storage-limited-commands";
 /** These handlers can commit a batch prefix before preparing files outside SQLite. */
 export const MOBILE_COMMAND_FILE_PREPARATION = ["page.restore", "page.duplicate", "row.duplicate", "inbox.capture"] as const satisfies readonly MobileDeviceCommand["type"][];
 export const MOBILE_COMMAND_BATCH_MAX_BYTES = 256 * 1024;
@@ -154,7 +156,13 @@ export const mobileCommandSchema = z.discriminatedUnion("type", [
   command("page.rename", z.strictObject({ id, title: updatePageInput.shape.title.unwrap() })),
   command("page.move", movePageInput.strict().extend({ id })),
   command("row.create", createRowInput.omit({ templateId: true }).strict().extend({ id: targetId, databaseId: id, initialSheetId: targetId.optional() })),
-  command("row.setCells", z.strictObject({ id, databaseId: id, values: rowInput.shape.values.unwrap(), exactBases: z.literal(true).optional() })),
+  command("row.setCells", z.strictObject({
+    id,
+    databaseId: id,
+    values: rowInput.shape.values.unwrap(),
+    exactBases: z.literal(true).optional(),
+    fileUploadId: z.uuidv7().regex(/^[a-f0-9-]+$/).optional(),
+  })),
   command(
     "preferences.set",
     updateMeInput.pick({ locale: true, dateOrder: true }).extend({
@@ -208,11 +216,14 @@ const personalCommands = [
   command("notification.read", z.strictObject({ id })),
   command("notification.dismiss", z.strictObject({ id })),
 ] as const;
-const timerCommand = <T extends "timer.start" | "timer.stop" | "timer.log">(type: T) =>
+const timerCommand = <T extends "timer.start" | "timer.stop">(type: T) =>
   command(type, z.strictObject({ id: commandId, input: z.record(z.string(), z.json()) }));
 const timerStart = timerCommand("timer.start");
 const timerStop = timerCommand("timer.stop");
-const timerLog = timerCommand("timer.log");
+const timerLog = command("timer.log", z.strictObject({
+  id: commandId,
+  input: z.object({ destination: mobileTimerLogDestination.optional() }).catchall(z.json()),
+}));
 
 const baseRev = z
   .int()

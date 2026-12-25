@@ -44,7 +44,7 @@ export function ButtonBlockView({ node, updateAttributes, editor, extension }: N
             pageId={pageId}
             rowDatabaseId={rowDatabaseId}
             defaultLabel={t("command.button")}
-            publicSource={pageId && node.attrs.id ? { pageId, blockId: node.attrs.id } : undefined}
+            publicSource={pageId && node.attrs.id ? { pageId, blockId: node.attrs.id, workspaceId: page.data?.workspaceId } : undefined}
             onClose={() => {
               setEditing(false);
               if (node.attrs.config === null) updateAttributes({ config: emptyButtonConfig() });

@@ -45,8 +45,8 @@ export function currentPage(): PluginPageInfo | null {
   if (!page || page.kind === "block") return null;
   let info = pageInfo.get(page);
   if (!info) {
-    const { id, title, icon, kind, parentId } = page;
-    info = Object.freeze({ id, title, icon, kind, databaseId: kind === "row" ? parentId : null });
+    const { id, title, icon, kind, parentId, workspaceId } = page;
+    info = Object.freeze({ id, title, icon, kind, workspaceId, databaseId: kind === "row" ? parentId : null });
     pageInfo.set(page, info);
   }
   return info;

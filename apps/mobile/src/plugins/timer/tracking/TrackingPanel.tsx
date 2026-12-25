@@ -13,7 +13,7 @@ import { TrackerRun } from "./TrackerRun";
 type Selection =
   | { kind: "history" | "run"; tracker: TimerTracker }
   | { kind: "edit"; tracker: TimerTracker }
-  | { kind: "template"; workspaces: Awaited<ReturnType<TrackingRemote["workspaces"]>> };
+  | { kind: "template" };
 
 function makeTracker(databaseId: string): TimerTracker {
   const defaults = trackerInputSchema.parse({ name: "Tracker", databaseId, whenProperty: "placeholder" });
@@ -52,7 +52,7 @@ function TemplateEditor({
         <TrackerButton title={t("common.cancel")} onPress={close} disabled={busy} />
         <TrackerButton
           title={t("common.add")}
-          disabled={!space || busy}
+          disabled={busy || !workspaces.some(({ id }) => id === space)}
           onPress={() => {
             setBusy(true);
             setError(undefined);
@@ -71,10 +71,9 @@ export function TrackingPanel({ remote, controller, idle }: { remote: TrackingRe
   const { t, locale } = useAccountPresentation();
   const [view, setView] = useState<Awaited<ReturnType<TrackingRemote["read"]>>>();
   const [selection, select] = useState<Selection>();
-  const [workspaces, setWorkspaces] = useState<Awaited<ReturnType<TrackingRemote["workspaces"]>>>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<MessageKey>();
-  const selectedId = selection?.kind === "history" || selection?.kind === "run" ? selection.tracker.id : undefined;
+  const selectedId = selection && "tracker" in selection ? selection.tracker.id : undefined;
   const online = view?.online === true;
   useEffect(() => {
     let alive = true;
@@ -97,19 +96,8 @@ export function TrackingPanel({ remote, controller, idle }: { remote: TrackingRe
   }, [remote, selectedId]);
   useEffect(() => {
     if (!online) return;
-    let alive = true;
     void remote.refresh().catch(() => undefined);
-    void remote
-      .workspaces()
-      .then((items) => {
-        if (alive) setWorkspaces(items);
-      })
-      .catch(() => {
-        if (alive) setWorkspaces([]);
-      });
-    return () => {
-      alive = false;
-    };
+    void remote.workspaces().catch(() => undefined);
   }, [remote, online]);
   const close = () => {
     select(undefined);
@@ -129,15 +117,17 @@ export function TrackingPanel({ remote, controller, idle }: { remote: TrackingRe
   if (!view?.supported) return null;
   const trackers = view.list?.value.trackers ?? [];
   const databases = view.list?.value.databases ?? [];
+  const workspaces = view.workspaces ?? [];
   const time = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
   const minutes = (value: number) =>
     new Intl.NumberFormat(locale, { style: "unit", unit: "minute", unitDisplay: "short", maximumFractionDigits: 2 }).format(value);
   function age(fetchedAt: number, stale: boolean) {
     return <TrackerText>{t(stale ? "mobileTracker.stale" : "mobileTracker.updated", { time: time.format(fetchedAt) })}</TrackerText>;
   }
-  if (selection?.kind === "edit" && online) return <TrackerEditor tracker={selection.tracker} {...{ databases, remote, close }} />;
-  if (selection?.kind === "template" && online) return <TemplateEditor workspaces={selection.workspaces} {...{ remote, close }} />;
   const accessibleTracker = view.access?.reason ? undefined : view.access?.tracker;
+  if (selection?.kind === "edit" && online && databases.some(({ id }) => id === selection.tracker.databaseId))
+    return <TrackerEditor tracker={selection.tracker} {...{ databases, remote, close }} />;
+  if (selection?.kind === "template" && online && workspaces.length) return <TemplateEditor {...{ workspaces, remote, close }} />;
   if (selection?.kind === "run" && idle && accessibleTracker?.id === selection.tracker.id && controller)
     return (
       <>
@@ -145,7 +135,7 @@ export function TrackingPanel({ remote, controller, idle }: { remote: TrackingRe
         <TrackerRun tracker={accessibleTracker} {...{ online, remote, close }} start={(startTracker) => controller.command({ startTracker })} />
       </>
     );
-  if (selection?.kind === "history") {
+  if (selection?.kind === "history" && accessibleTracker?.id === selection.tracker.id) {
     const history = view.history?.value;
     return (
       <View style={controlStyles.section}>
@@ -192,6 +182,7 @@ export function TrackingPanel({ remote, controller, idle }: { remote: TrackingRe
       <TrackerText heading>{t("mobileTracker.trackers")}</TrackerText>
       {!online && <TrackerText status>{t("mobileTracker.offline")}</TrackerText>}
       {view.list && age(view.list.fetchedAt, !online || !!error)}
+      {view.policyBlocked && <TrackerText status>{t("policy.pluginsOff")}</TrackerText>}
       {!trackers.length && <TrackerText>{t("mobileTracker.noTrackers")}</TrackerText>}
       {error && <TrackerText status>{t(error)}</TrackerText>}
       {trackers.map((tracker) => {
@@ -238,14 +229,14 @@ export function TrackingPanel({ remote, controller, idle }: { remote: TrackingRe
           {!!databases.length && (
             <TrackerButton title={t("mobileTracker.newTracker")} onPress={() => select({ kind: "edit", tracker: makeTracker(databases[0]!.id) })} />
           )}
-          {!!workspaces.length && <TrackerButton title={t("mobileTracker.fromTemplate")} onPress={() => select({ kind: "template", workspaces })} />}
+          {!!workspaces.length && <TrackerButton title={t("mobileTracker.fromTemplate")} onPress={() => select({ kind: "template" })} />}
           <TrackerButton
             title={t("mobileTracker.refresh")}
             disabled={busy}
             onPress={() =>
               void run(async () => {
                 await remote.refresh();
-                setWorkspaces(await remote.workspaces());
+                await remote.workspaces();
               })
             }
           />

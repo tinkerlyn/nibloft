@@ -1,28 +1,29 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorContent, NodeViewWrapper, useEditor, type NodeViewProps } from "@tiptap/react";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
-import { HocuspocusProvider } from "@hocuspocus/provider";
+import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
-import { IndexeddbPersistence } from "y-indexeddb";
+import { authorizedCollab, openDocumentJournal } from "./authorized-collab";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { Copy, ExternalLink, Plus, RefreshCw, Unlink } from "lucide-react";
 import { atLeast, t, type ClientPluginInfo, type PageSummary, type SyncedBlockInfo, type SyncedBlockSummary, type UserDirectoryEntry, type GroupSummary } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
-import { PAGE_DB_PREFIX } from "../lib/offline";
 import { useSession } from "../lib/session";
 import { cachedPageTitle, keys, useRefreshPages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { pageIcon } from "../lib/icons";
 import { useIsTouch } from "../lib/mobile";
-import { usePlugins } from "../plugins/registry";
+import { subscribeToAppPlugins, usePlugins } from "../plugins/registry";
+import { usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { BlockShortcuts } from "./blockActions";
 import { insertFiles } from "./upload";
+import { UploadRecoveryActions, useEditorUploads } from "./UploadRecovery";
 import { colorFor } from "./PageEditor";
 import { copySyncedBlock, unsyncBlock, type SyncedBlockOptions } from "./syncedBlock";
 import { LinkEditorHost } from "./LinkEditor";
@@ -94,6 +95,7 @@ function SyncedContent({
     return () => window.clearTimeout(timer);
   }, [refetch]);
   const plugins = usePlugins();
+  usePluginResourceWorkspace(info.isSuccess ? id : undefined);
   const touch = useIsTouch();
   const [pagesAnchor, setPagesAnchor] = useState<HTMLElement | null>(null);
   const [copied, setCopied] = useState(false);
@@ -176,17 +178,19 @@ function collabUrl(): string {
 /** The synced block's own editor, on the hidden page holding its content: live, kept offline, as any page. */
 function SyncedEditor({ id, editable, ancestors, plugins }: { id: string; editable: boolean; ancestors: string[]; plugins: ClientPluginInfo[] }) {
   const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider } | null>(null);
+  const accountId = useSession().user?.id;
   useEffect(() => {
+    if (!accountId) return;
     const doc = new Y.Doc();
-    const local = new IndexeddbPersistence(PAGE_DB_PREFIX + id, doc);
-    const provider = new HocuspocusProvider({ url: collabUrl(), name: id, document: doc, token: "session" });
+    const local = openDocumentJournal(accountId, id, doc, editable);
+    const { provider, destroy } = authorizedCollab(collabUrl(), id, doc, accountId, editable, true);
     setCollab({ doc, provider });
     return () => {
-      provider.destroy();
-      void local.destroy();
+      destroy();
+      void local?.destroy();
       doc.destroy();
     };
-  }, [id]);
+  }, [id, accountId, editable]);
   if (!collab) return null;
   return <InnerEditor key={id} id={id} editable={editable} ancestors={ancestors} plugins={plugins} doc={collab.doc} provider={collab.provider} />;
 }
@@ -215,11 +219,16 @@ function InnerEditor({
   const navigate = useNavigate();
   const navigateRef = useRef(navigate);
   navigateRef.current = navigate;
+  const pluginCanWrite = useCallback(
+    () => provider.isSynced && provider.isAuthenticated && provider.configuration.websocketProvider.status === "connected",
+    [provider],
+  );
   const ctx: CommandContext = useMemo(
     () => ({
       pageId: id,
       workspaceId: "",
       plugins,
+      pluginCanWrite,
       userId: user?.id ?? null,
       people: () => qc.getQueryData<UserDirectoryEntry[]>(keys.users) ?? [],
       groups: () => qc.getQueryData<GroupSummary[]>(keys.groups) ?? [],
@@ -230,7 +239,7 @@ function InnerEditor({
         return [...seen.values()];
       },
     }),
-    [id, plugins, user?.id, qc, refreshPages],
+    [id, plugins, pluginCanWrite, user?.id, qc, refreshPages],
   );
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
   const editor = useEditor(
@@ -242,12 +251,13 @@ function InnerEditor({
           plugins,
           pageLink: { titleFor: (target) => cachedPageTitle(qc, target) },
           pageId: id,
+          pluginCanWrite,
           navigate: (path) => navigateRef.current(path),
           syncedAncestors: ancestors,
         }),
         Collaboration.configure({ document: doc }),
         CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
-        createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_INSIDE), t("editor.noCommand")),
+        createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_INSIDE), t("editor.noCommand"), undefined, subscribeToAppPlugins),
         createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
         BlockShortcuts,
       ],
@@ -264,6 +274,7 @@ function InnerEditor({
     [doc, provider],
   );
   editorRef.current = editor;
+  const uploads = useEditorUploads(editor, id, editable);
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
@@ -275,6 +286,7 @@ function InnerEditor({
   }, [qc, id]);
   return (
     <div data-synced-inner="">
+      <UploadRecoveryActions recovery={uploads} progress />
       <EditorContent editor={editor} />
       {editor && editable && <LinkEditorHost editor={editor} pageId={id} />}
     </div>

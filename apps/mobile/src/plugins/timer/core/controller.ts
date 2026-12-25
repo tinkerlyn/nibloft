@@ -5,7 +5,10 @@ import { Queue } from "../../../storage/transaction";
 import type { SyncEngine } from "../../../sync";
 import { readCatalogState } from "../../../sync/catalog";
 import { recoveryLocked } from "../../../sync/outbox";
-import { readTrackerAccess, resolveTimerPromptLogs, type ClaimTimerLog } from "../tracking/journal";
+import type { CommandContext } from "../../../sync/types";
+import { readTrackerAccess, resolveTimerPromptLogs, trackingWorkspace, type ClaimTimerLog } from "../tracking/journal";
+import { runFor, type TrackedRun } from "../tracking/destination";
+import type { RecoveryScope } from "../../../teams/recovery/client";
 import type { TimerAlerts } from "./alerts";
 import {
   advance,
@@ -51,6 +54,7 @@ type TimerServices = {
   wakeSync?: () => void;
   checkBeforeCompletion?: () => Promise<unknown>;
   trackingAvailable?: () => boolean;
+  prepareTrackerRecovery?: (destination: TrackedRun["destination"], trackerId: string, context: CommandContext) => Promise<RecoveryScope | undefined>;
 };
 
 export class TimerController {
@@ -72,7 +76,7 @@ export class TimerController {
   constructor(
     private readonly replica: Replica,
     private readonly engine: Pick<SyncEngine, "enqueue"> &
-      Partial<Pick<SyncEngine, "enqueueTimer" | "personalDataAvailable" | "subscribeStatus" | "supportsTimerTracking">>,
+      Partial<Pick<SyncEngine, "enqueueTimer" | "personalDataAvailable" | "subscribeStatus" | "supportsTimerTracking" | "boundTimerAccount">>,
     private readonly services: TimerServices,
   ) {
     const detachReplica = replica.subscribe(({ changes }) => {
@@ -391,7 +395,8 @@ export class TimerController {
       });
       return;
     }
-    const access = tracking && trackerId ? await this.replica.readSnapshot((tx) => readTrackerAccess(tx, context, trackerId)) : undefined;
+    const replica = this.replica;
+    const access = tracking && trackerId ? await replica.readSnapshot((tx) => readTrackerAccess(tx, replica, context, trackerId)) : undefined;
     const { state } = current;
     const activity = this.activityAt(current);
     const deadline = state.mode === "countdown" ? phaseAlert(state)?.fireAt : undefined;
@@ -400,13 +405,41 @@ export class TimerController {
     const plan = planSyncedTimer(current, now, action, tracking ? { tracker: access?.tracker, editable: !!access && !access.reason } : undefined, prompt);
     if (!plan) return;
     const { drafts, next, logs, boundaryDraft, manualLog } = plan;
+    const accountId = start && this.engine.boundTimerAccount?.();
+    const tracker = start && access?.tracker;
+    let started: TrackedRun | undefined;
+    if (start && accountId && tracker && next.state.sessionStart !== null && next.state.sessionStart !== state.sessionStart) {
+      const observed = await replica.readSnapshot(function* (tx) {
+        const workspaceId = yield* trackingWorkspace(tx, tracker.databaseId);
+        if (!workspaceId) return;
+        const [grant] = yield* tx.all("SELECT 1 FROM sync_frames WHERE key = ? AND frame->>'role' IN ('editor', 'owner')", ["space:" + workspaceId]);
+        return { workspaceId, workspaceGrant: !!grant };
+      });
+      if (observed) {
+        const destination = { accountId, databaseId: tracker.databaseId, workspaceId: observed.workspaceId };
+        const { minMinutes, maxHours, pomodoroLog } = tracker;
+        const scope = observed.workspaceGrant && !start.comment && !Object.keys(start.fields).length
+          ? await this.services.prepareTrackerRecovery?.(destination, tracker.id, context)
+          : undefined;
+        started = {
+          trackerId: tracker.id,
+          sessionStart: next.state.sessionStart,
+          generation: context.generation,
+          destination,
+          workspaceGrant: observed.workspaceGrant,
+          rules: { minMinutes, maxHours, pomodoroLog },
+          scope,
+        };
+      }
+    }
+    const trackedRun = started ?? runFor(current.trackedRun, next.state, context.generation);
     const active = () => this.active();
     const trackingAvailable = this.trackingAvailable;
     const resolved = action && typeof action === "object" && "prompt" in action ? action : undefined;
     if (!drafts.length && !logs.length && !manualLog && !resolved) {
       await this.replica.write(function* (tx) {
         yield* expectTimer(tx, current);
-        if (active() && !(yield* recoveryLocked(tx))) yield* saveTimer(tx, next, "controller");
+        if (active() && !(yield* recoveryLocked(tx))) yield* saveTimer(tx, { ...next, trackedRun }, "controller");
       });
       return;
     }
@@ -419,16 +452,19 @@ export class TimerController {
         if (resolved) yield* resolveTimerPromptLogs(tx, context.generation, resolved.prompt.session, resolved.choice === "discard" ? "discard" : "keep");
         const held = next.prompt?.kind === "max" ? next.prompt.session : undefined;
         for (const log of logs) {
-          shortLog = (yield* claim(tx, { ...log, checkedPromptSession: next.checkedPromptSession }, context, ids[boundaryDraft], held)) ?? shortLog;
+          const run = runFor(current.trackedRun, log.state, context.generation);
+          shortLog = (yield* claim(tx, { ...log, run, checkedPromptSession: next.checkedPromptSession }, context, ids[boundaryDraft], held)) ?? shortLog;
         }
         if (manualLog) {
           const prerequisite = ids[drafts.findLastIndex(({ type }) => type !== "timer.prefs.set")];
-          shortLog = (yield* claim(tx, { ...manualLog, checkedPromptSession: next.checkedPromptSession }, context, prerequisite)) ?? shortLog;
+          const run = runFor(current.trackedRun, manualLog.state, context.generation);
+          shortLog = (yield* claim(tx, { ...manualLog, run, checkedPromptSession: next.checkedPromptSession }, context, prerequisite)) ?? shortLog;
         }
         yield* saveTimer(
           tx,
           {
             ...next,
+            trackedRun,
             shortLog,
             pending: [...current.pending, ...ids],
             pendingPrefs: drafts.at(-1)?.type === "timer.prefs.set" ? ids.at(-1) : current.pendingPrefs,
@@ -441,8 +477,9 @@ export class TimerController {
         yield* expectTimer(tx, current);
         if ((yield* readCatalogState(tx))?.reset || tracking !== trackingAvailable()) throw new TimerChanged();
         if (tracking && trackerId) {
-          const latest = yield* readTrackerAccess(tx, context, trackerId);
+          const latest = yield* readTrackerAccess(tx, replica, context, trackerId);
           if (JSON.stringify(latest) !== JSON.stringify(access)) throw new TimerChanged();
+          if (started && (yield* trackingWorkspace(tx, started.destination.databaseId)) !== started.destination.workspaceId) throw new TimerChanged();
         }
       },
     );
@@ -461,7 +498,7 @@ export class TimerController {
     const context = sync?.context;
     this.promptAt = undefined;
     if (trackerId && context && this.trackingAvailable() && !current.prompt) {
-      const { tracker } = await this.replica.readSnapshot((tx) => readTrackerAccess(tx, context, trackerId));
+      const { tracker } = await this.replica.readSnapshot((tx) => readTrackerAccess(tx, this.replica, context, trackerId));
       const schedule = timerPromptSchedule(state, tracker, prefs, this.activityAt(current), current.checkedPromptSession);
       this.promptAt = Math.min(schedule.maxAt ?? Infinity, schedule.idleAt ?? Infinity);
     }

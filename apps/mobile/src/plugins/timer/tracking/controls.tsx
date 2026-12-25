@@ -8,6 +8,7 @@ import type { MessageKey } from "../../../reuse/i18n";
 export function trackingError(error: unknown): MessageKey {
   if (error instanceof ConnectionError) {
     if (error.code === "offline" || error.code === "timeout") return "mobileTracker.offline";
+    if (error.details.serverCode === "plugins_off") return "policy.pluginsOff";
     if (error.details.serverCode === "timer_columns") return "mobileTracker.wrongColumn";
     if (error.details.status === 403) return "error.forbidden";
     if (error.details.status === 404) return "error.notFound";

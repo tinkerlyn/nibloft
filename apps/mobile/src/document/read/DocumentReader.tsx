@@ -1,5 +1,5 @@
 import { LocalDocument } from "../LocalDocument";
-import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
@@ -19,6 +19,8 @@ import { readerState } from "./state";
 /** Blocks drawn with the first frame; the rest follow a batch per frame, so a long page opens at once. */
 export const FIRST_BATCH = 40;
 export const NEXT_BATCH = 80;
+
+const subscribeEmpty = () => () => {};
 
 /** The account catalog's pages: titles for the read view, and the frame fields the editor's gate reads. */
 export type CatalogPages = ReadonlyMap<string, { title: string } & Partial<GateFrame>>;
@@ -79,7 +81,8 @@ function ReadBody({ pageId, pages, otherwise, access, local = true }: Props & { 
   const presentation = useAccountPresentation();
   const plugins = usePluginCatalog();
   const shell = useContext(ShellContext);
-  const [loaded, setLoaded] = useState<{ pageId: string; queue: typeof queue; document: LoadedDocument | null }>();
+  const [loaded, setLoaded] = useState<{ pageId: string; queue: typeof queue; accessVersion: number; document: LoadedDocument | null }>();
+  const accessVersion = useSyncExternalStore(queue?.subscribe ?? subscribeEmpty, () => queue?.documentAccessVersion?.(pageId) ?? 0);
   const issuer = useAccountPreferences().account?.identity.issuer;
 
   // Read again when the download's state changes: a first copy, a newer version, or access lost.
@@ -91,15 +94,16 @@ function ReadBody({ pageId, pages, otherwise, access, local = true }: Props & { 
       .then((document) => {
         if (current)
           setLoaded((previous) =>
-            previous?.document === document && previous.pageId === pageId && previous.queue === queue ? previous : { pageId, queue, document },
+            previous?.document === document && previous.pageId === pageId && previous.queue === queue && previous.accessVersion === accessVersion
+              ? previous : { pageId, queue, accessVersion, document },
           );
       });
     return () => {
       current = false;
     };
-  }, [queue, pageId, readiness, issuer]);
+  }, [queue, pageId, readiness, issuer, accessVersion]);
 
-  const document = loaded?.queue === queue && loaded?.pageId === pageId ? loaded.document : undefined;
+  const document = loaded?.queue === queue && loaded?.pageId === pageId && loaded.accessVersion === accessVersion ? loaded.document : undefined;
   const images = usePageImages(queue, pageId, readiness, document?.blocks);
 
   const previews = useCardPreviews(queue, pageId, document?.version);

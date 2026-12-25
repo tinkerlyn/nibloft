@@ -8,9 +8,8 @@ import { storageTransaction } from "../../../src/storage/transaction";
 import { removeConfirmedSpace } from "../../../src/sync/catalog";
 import { discardNotSent } from "../../../src/sync/outbox";
 import { page } from "../../downloads/fixtures";
-import { RESTORED } from "./access-fixture";
+import { recheckDocumentGrant, RESTORED } from "./access-fixture";
 import { build11, legacyDevice } from "./legacy-device";
-import { scanReplica } from "./replica-scan";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -141,7 +140,6 @@ describe("a page created on this iPad, on a replica build 11 wrote", () => {
 });
 
 const BOB = "Bob kqsecret words";
-const SECRET = ["kqsecret", "secret words"];
 const draftRow = async (d: Legacy, id: string) =>
   (
     await d.replica.read<{ retired: number; refusal: string | null; recovery_text: string | null; access_ended: number }>(
@@ -213,19 +211,37 @@ async function build11Purge(d: Legacy, id: string) {
   });
 }
 
-/** After the catalog write that ends it: retired, its rows, buffer and set-aside rows gone, and nothing of Bob's left. */
-async function ended(d: Legacy, id: string, recovered: string | undefined) {
-  expect(await draftRow(d, id)).toEqual({ retired: 1, refusal: null, recovery_text: null, access_ended: recovered ? 1 : 0 });
-  expect(await setAside(d, id)).toEqual([]);
-  expect(await unsent(d, id)).toEqual([]);
-  expect(await d.recovered(id)).toBe(recovered);
-  expect(await scanReplica(d.replica, SECRET)).toEqual([]);
-  expect(await d.sidebarRecovery()).toEqual(recovered ? [id] : []);
+async function legacyPayload(d: Legacy, id: string) {
+  return {
+    pending: await unsent(d, id),
+    detached: await d.replica.read("SELECT operation_id, bytes FROM sync_detached_updates WHERE page_id = ? ORDER BY sequence", [id]),
+    buffer: await d.replica.read("SELECT recovery_text FROM document_drafts WHERE page_id = ?", [id]),
+  };
 }
 
-// Every state a page created on the iPad can be in on a replica build 11 wrote, and what the first catalog write after
-// the upgrade does with it (settleDrafts). A draft whose access ended on build 11 ends; every other draft is left as it
-// is and sends its rows as build 11 would.
+async function expectLegacyLock(d: Legacy, id: string, original: Awaited<ReturnType<typeof legacyPayload>>) {
+  expect(await d.replica.read("SELECT page_id FROM document_edit_holds WHERE page_id = ?", [id])).toEqual([{ page_id: id }]);
+  expect(await draftRow(d, id)).toMatchObject({ retired: 0 });
+  expect(await d.drafts.read(id)).toBeUndefined();
+  expect(await d.recovered(id)).toBeUndefined();
+  expect(await d.sidebarRecovery()).not.toContain(id);
+  await expect(d.drafts.discard(id)).rejects.toMatchObject({ code: "forbidden" });
+  await d.flush();
+  expect(sent(d)).toEqual([]);
+  expect(await legacyPayload(d, id)).toEqual(original);
+}
+
+async function grantDraft(d: Legacy, id: string) {
+  const frame = page(id);
+  await d.publish([frame]);
+  if ((await d.replica.read("SELECT 1 FROM document_edit_holds WHERE page_id = ?", [id])).length) {
+    await recheckDocumentGrant(d.replica, frame);
+    await d.publish([frame]);
+  }
+}
+
+// The first catalog after upgrade can settle a still-authorized draft. An older
+// purge supplies no current grant for the rows and mixed buffers it set aside.
 describe("the first catalog write after the upgrade from build 11", () => {
   it.each(["queued", "sent", "not_sent", "applied"])(
     "leaves a page created offline, its create command %s, as it is while the catalog does not list it, and sends its rows once it does",
@@ -243,7 +259,7 @@ describe("the first catalog write after the upgrade from build 11", () => {
       expect(await unsent(d, id)).toEqual(before);
       expect(await d.recovered(id)).toBeUndefined();
       await setCreate(d, "applied");
-      await d.publish([page(id)]);
+      await grantDraft(d, id);
       await d.flush();
       await d.flush();
       expect(sent(d)).toEqual(before.map(({ operation_id, bytes }) => ({ id: operation_id, bytes: Buffer.from(bytes) })));
@@ -262,59 +278,62 @@ describe("the first catalog write after the upgrade from build 11", () => {
     expect(await d.drafts.read(id)).toMatchObject({ text: `Mine\n${BOB}\nTyped into the buffer`, issue: "rich" });
   });
 
-  it("ends a draft whose access ended on build 11 with a row holding someone else's moved words: the reader never shows them", async () => {
+  it("locks a draft whose access ended on build 11 with a row holding someone else's moved words", async () => {
     const { d, id } = await enterInBobsLine();
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
     // Offline, before any catalog write: nothing of the set-aside row's bytes, which hold Bob's words.
     expect(await d.drafts.read(id)).toBeUndefined();
     await d.publish([]);
-    await ended(d, id, undefined);
+    await expectLegacyLock(d, id, original);
     expect(await d.drafts.read(id)).toBeUndefined();
   });
 
-  it("ends a draft whose access ended on build 11 with a plain-text buffer holding someone else's line", async () => {
+  it("locks a draft whose access ended on build 11 with a plain-text buffer holding someone else's line", async () => {
     const { d, id } = await enterInBobsLine();
     await build11Buffer(d, id, `Mine\n${BOB}\nTyped into the buffer`);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
     expect(await d.drafts.read(id)).toBeUndefined();
     await d.publish([]);
-    await ended(d, id, undefined);
+    await expectLegacyLock(d, id, original);
     await d.publish([]);
-    await ended(d, id, undefined);
+    await expectLegacyLock(d, id, original);
   });
 
-  it("ends a draft whose access ended on build 11 with only a plain-text buffer", async () => {
+  it("locks a draft whose access ended on build 11 with only a plain-text buffer", async () => {
     const { d, id } = await sentFirstLine("Mine");
     await webLine(d, id, BOB);
     await build11Buffer(d, id, `Mine\n${BOB}`);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
     await d.publish([]);
-    await ended(d, id, undefined);
+    await expectLegacyLock(d, id, original);
   });
 
-  it("ends a draft whose access ended on build 11 with a line of the person's own, which it offers, before the catalog write and after", async () => {
+  it("keeps a line from a revoked legacy draft inaccessible until the exact Document is authorized again", async () => {
     const { d, id } = await sentFirstLine("First line");
     await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
-    expect(await d.drafts.read(id)).toEqual({ text: "Unsent at revocation", issue: "gone", recovered: true });
+    await expectLegacyLock(d, id, original);
     await d.publish([]);
-    await ended(d, id, "Unsent at revocation");
-    expect(await d.drafts.read(id)).toEqual({ text: "Unsent at revocation", issue: "gone", recovered: true });
-    // Granted again later: the page opens from the server's body, and the text says that access ended.
     await d.publish([page(id)]);
-    expect(await d.drafts.read(id)).toEqual({ text: "Unsent at revocation", issue: "ended", recovered: true });
-    await expect(d.drafts.save(id, "More")).rejects.toMatchObject({ code: "forbidden" });
+    await expectLegacyLock(d, id, original);
+    await grantDraft(d, id);
+    expect(await d.recovered(id)).toBe("Unsent at revocation");
   });
 
-  it("ends it once when killed inside that write, after a relaunch", async () => {
+  it("preserves the locked draft across a crash inside catalog settlement and relaunch", async () => {
     const { d, id } = await sentFirstLine("First line");
     await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
     await build11Buffer(d, id, `First line\n${BOB}\nUnsent at revocation`);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
     const before = await setAside(d, id);
     kill.armed = true;
@@ -323,10 +342,10 @@ describe("the first catalog write after the upgrade from build 11", () => {
     expect(await setAside(d, id)).toEqual(before);
     await d.upgrade();
     await d.publish([]);
-    await ended(d, id, "Unsent at revocation");
+    await expectLegacyLock(d, id, original);
     await d.upgrade();
     await d.publish([]);
-    await ended(d, id, "Unsent at revocation");
+    await expectLegacyLock(d, id, original);
   });
 
   it("leaves a draft whose access ended on build 11 with nothing unsent as build 11 did: granted again, it retires as any draft its body covers", async () => {
@@ -343,22 +362,24 @@ describe("the first catalog write after the upgrade from build 11", () => {
     expect(await d.recovered(id)).toBeUndefined();
   });
 
-  it("ends a draft whose page build 11 purged when it moved to the trash, which build 11 did not hold", async () => {
+  it("keeps locked legacy edits when the trash lists the Document", async () => {
     const { d, id } = await sentFirstLine("First line");
     await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
     await d.publish([], { trash: [id] });
-    await ended(d, id, "Unsent at revocation");
+    await expectLegacyLock(d, id, original);
   });
 
-  it("ends a draft of an earlier catalog session whose access ended on build 11, and keeps one the new session lists", async () => {
+  it("keeps a revoked legacy draft locked in a new session and preserves a still-authorized draft", async () => {
     const gone = await sentFirstLine("First line");
     await gone.d.drafts.save(gone.id, "First line\nUnsent at revocation", (await gone.d.drafts.read(gone.id))!.base);
     await build11Purge(gone.d, gone.id);
+    const original = await legacyPayload(gone.d, gone.id);
     await gone.d.upgrade();
     await gone.d.publish([], { session: "session-2" });
-    await ended(gone.d, gone.id, "Unsent at revocation");
+    await expectLegacyLock(gone.d, gone.id, original);
 
     const { d, id } = await sentFirstLine("Mine");
     await webLine(d, id, BOB);
@@ -368,25 +389,25 @@ describe("the first catalog write after the upgrade from build 11", () => {
     expect(await draftRow(d, id)).toMatchObject({ retired: 0, recovery_text: `Mine\n${BOB}` });
   });
 
-  it("ends a draft of an earlier restore generation whose access ended on build 11", async () => {
+  it("keeps a revoked legacy draft locked across an instance restore", async () => {
     const { d, id } = await sentFirstLine("First line");
     await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
     await d.publish([], { generation: RESTORED });
-    await ended(d, id, "Unsent at revocation");
+    await expectLegacyLock(d, id, original);
   });
 
-  it("leaves a database row's draft, whose access the catalog does not decide: only its set-aside rows become text", async () => {
+  it("keeps a legacy database row's set-aside edits locked without an exact row grant", async () => {
     const { d, id } = await sentFirstLine("First line");
     await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.replica.write((tx) => tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET database_id = 'database' WHERE page_id = ?", [id]));
     await d.upgrade();
     await d.publish([]);
-    expect(await draftRow(d, id)).toEqual({ retired: 0, refusal: null, recovery_text: null, access_ended: 1 });
-    expect(await setAside(d, id)).toEqual([]);
-    expect(await d.recovered(id)).toBe("Unsent at revocation");
+    await expectLegacyLock(d, id, original);
   });
 
   it("keeps a draft whose create command waited for a lost reply when access ended on build 11: granted again, it sends what was typed after, once", async () => {
@@ -399,13 +420,15 @@ describe("the first catalog write after the upgrade from build 11", () => {
     await d.drafts.save(id, "Typed after the purge", read!.base);
     const typed = await unsent(d, id);
     expect(typed).toHaveLength(1);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
     await d.publish([]);
     expect(await draftRow(d, id)).toMatchObject({ retired: 0 });
     expect(await unsent(d, id)).toEqual(typed);
+    await expectLegacyLock(d, id, original);
     // The replay is answered with its saved outcome, and access is granted again.
     await setCreate(d, "applied");
-    await d.publish([page(id)]);
+    await grantDraft(d, id);
     await d.download(id);
     await d.flush();
     await d.flush();
@@ -448,30 +471,17 @@ async function endedWhileCreating(state: string) {
   await setCreate(d, state);
   return { d, id };
 }
-const noneOfBobs = (read: { text: string } | undefined) => expect(read?.text ?? "").not.toContain("kqsecret");
-
-// A draft whose page is neither listed nor held by the trash, but whose create command is still in the outbox, is not
-// ended: the page may still be created or listed again. Its buffer stays in the replica, and the reader shows it only
-// as the text an end of access would keep.
+// The old create receipt can advance independently of the held Document.
 describe("a draft out of reach while its create command waits, after the upgrade from build 11", () => {
-  it.each([
-    ["sent", "rich"],
-    ["not_sent", "forbidden"],
-  ] as const)("with its create command %s, shows none of the buffer's other text, and ends as before once the command resolves", async (state, issue) => {
+  it.each(["sent", "not_sent"] as const)("keeps the original buffer inaccessible while its create command is %s and after it resolves", async (state) => {
     const { d, id } = await endedWhileCreating(state);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
-    const before = await d.drafts.read(id);
-    expect(before).toMatchObject({ text: "Unsent mine", issue });
-    noneOfBobs(before);
+    await expectLegacyLock(d, id, original);
     for (let i = 0; i < 2; i++) {
       await d.publish([]);
-      const read = await d.drafts.read(id);
-      expect(read).toMatchObject({ text: "Unsent mine", issue });
-      noneOfBobs(read);
-      // Nothing stored changes: the buffer stays until the command is sent or discarded.
-      expect(await draftRow(d, id)).toEqual({ retired: 0, refusal: null, recovery_text: `Mine\n${BOB}\nUnsent mine\nTyped into the buffer`, access_ended: 1 });
-      expect(await scanReplica(d.replica, SECRET)).toEqual(["document_drafts.recovery_text", "sync_detached_updates.bytes"]);
+      await expectLegacyLock(d, id, original);
     }
     const [draft] = await d.replica.read<{ create_id: string }>("SELECT create_id FROM document_drafts WHERE page_id = ?", [id]);
     if (state === "not_sent") expect(await d.replica.write((tx) => discardNotSent(tx, draft!.create_id))).toBe(true);
@@ -482,41 +492,39 @@ describe("a draft out of reach while its create command waits, after the upgrade
       expect(await draftRow(d, id)).toMatchObject({ retired: 0 });
     }
     await d.publish([]);
-    await ended(d, id, "Unsent mine");
-    expect(await d.drafts.read(id)).toEqual({ text: "Unsent mine", issue: "gone", recovered: true });
+    await expectLegacyLock(d, id, original);
   });
 
-  it("ends a draft the gallery created whose access ended on build 11: build 11's purge deleted its acknowledged gallery command", async () => {
+  it("locks a gallery draft when the old purge already deleted its acknowledged create command", async () => {
     const { d, id } = await sentFirstLine("First line");
     await fromGallery(d);
     await d.drafts.save(id, "First line\nUnsent at revocation", (await d.drafts.read(id))!.base);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     expect(await d.replica.read("SELECT id FROM sync_outbox")).toEqual([]);
     await d.upgrade();
     await d.publish([]);
-    await ended(d, id, "Unsent at revocation");
+    await expectLegacyLock(d, id, original);
   });
 
-  it("keeps a draft the gallery created whose gallery command waited for a lost reply until its acknowledgment is dismissed, showing none of the buffer's other text", async () => {
+  it("retains a gallery draft's locked buffer when its lost reply arrives and the acknowledgment is dismissed", async () => {
     const { d, id } = await endedWhileCreating("sent");
     await fromGallery(d);
     await build11Purge(d, id);
+    const original = await legacyPayload(d, id);
     await d.upgrade();
     await d.publish([]);
-    noneOfBobs(await d.drafts.read(id));
+    await expectLegacyLock(d, id, original);
     // The replay is acknowledged. The gallery's acknowledgment stays in the outbox until the person dismisses it.
     await setCreate(d, "applied");
     await d.publish([]);
     await d.publish([]);
-    expect(await draftRow(d, id)).toMatchObject({ retired: 0 });
-    const read = await d.drafts.read(id);
-    expect(read).toMatchObject({ text: "Unsent mine", issue: "rich" });
-    noneOfBobs(read);
+    await expectLegacyLock(d, id, original);
     await d.replica.write((tx) =>
       tx.run({ table: "sync_outbox" }, "DELETE FROM sync_outbox WHERE state IN ('not_sent', 'applied') AND json_extract(command, '$.type') = 'gallery.create'"),
     );
     await d.publish([]);
-    await ended(d, id, "Unsent mine");
+    await expectLegacyLock(d, id, original);
   });
 
   it("shows and saves a page created offline, never listed, as before", async () => {
@@ -533,7 +541,7 @@ describe("a draft out of reach while its create command waits, after the upgrade
     expect(await draftRow(d, id)).toEqual({ retired: 0, refusal: null, recovery_text: null, access_ended: 0 });
   });
 
-  it("reads as without access, with Retry, right after its space is left, showing none of the buffer's other text; kept once the catalog lists the page again", async () => {
+  it("locks the buffer when its workspace is left and sends it only after exact page authorization returns", async () => {
     const { d, id } = await sentFirstLine("Mine");
     await webLine(d, id, BOB);
     await d.drafts.save(id, `Mine\n${BOB}\nUnsent mine`, (await d.drafts.read(id))!.base);
@@ -541,11 +549,12 @@ describe("a draft out of reach while its create command waits, after the upgrade
     await d.upgrade();
     await d.publish([page(id)]);
     const before = await unsent(d, id);
-    // Leaving the space hides its pages until the next catalog confirms a remaining grant (here a grant on the page).
+    const original = await legacyPayload(d, id);
     await removeConfirmedSpace(d.replica, "w", d.generation(), 1_800_000_000_000, "leave");
-    expect(await d.drafts.read(id)).toEqual({ text: "Unsent mine", issue: "forbidden", missing: true });
-    expect(await draftRow(d, id)).toMatchObject({ retired: 0, recovery_text: `Mine\n${BOB}\nUnsent mine\nTyped into the buffer` });
+    await expectLegacyLock(d, id, original);
     await d.publish([page(id)]);
+    await expectLegacyLock(d, id, original);
+    await grantDraft(d, id);
     expect(await draftRow(d, id)).toMatchObject({ retired: 0, recovery_text: `Mine\n${BOB}\nUnsent mine\nTyped into the buffer` });
     await d.download(id);
     await d.flush();

@@ -38,7 +38,8 @@ interface Step {
   id: string;
   icon: LucideIcon;
   title: MessageKey;
-  intro: MessageKey;
+  /** A text, or one that depends on the server's answer (nothing is shown until it is there). */
+  intro: MessageKey | ((s: SetupStatus) => string);
   /** Already set up (a check in the list of steps), from the server's answer. */
   done?: (s: SetupStatus) => boolean;
   when?: (s: SetupStatus) => boolean;
@@ -161,7 +162,7 @@ const STEPS: Step[] = [
     id: "assistant",
     icon: Bot,
     title: "setupWizard.assistant.title",
-    intro: "setupWizard.assistant.intro",
+    intro: (s) => (s.assistant.provider ? t("setupWizard.assistant.introProvider", { host: s.assistant.provider }) : t("setupWizard.assistant.intro")),
     when: (s) => s.assistant.installed,
     done: (s) => s.assistant.enabled,
     body: () => (
@@ -325,7 +326,7 @@ export function SetupAssistantPage() {
           </p>
           <h1 className="text-2xl font-bold">{t(step.title)}</h1>
           <p className="mt-2 mb-6 max-w-2xl text-sm leading-relaxed text-neutral-600 dark:text-neutral-400">
-            <Rich text={t(step.intro)} />
+            <Rich text={typeof step.intro === "string" ? t(step.intro) : s ? step.intro(s) : ""} />
           </p>
 
           {s && step.id === "done" ? (

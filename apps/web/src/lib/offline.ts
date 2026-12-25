@@ -1,7 +1,27 @@
 import { useSyncExternalStore } from "react";
 import { t, type CellValue, type DatabaseData, type DatabaseRow, type PageDetail } from "@nibloft/shared";
-import { api, ApiError, isOfflineError, isOnline } from "./api";
+import { api, ApiError, apiWithSource, clearApiCooldowns, isOfflineError, isOnline } from "./api";
 import { randomId } from "./browser";
+import { checkAuthorization, authorizationVersion, authorizedPageWorkspace, hasAuthorizationSession, mayUnlockPage, subscribeAuthorization, subscribeAuthorizationFence, authorizationGeneration } from "./offline-authorization";
+import { draftAccessError, mayUseDraft, verifyDraftAccess } from "./draft-access";
+import { endPolicySession, pluginPolicy, policyMessage, refreshClientPolicy, refreshWorkspacePluginDecision, waitForClientPolicy } from "./client-policy";
+import { sessionChanging, sessionStamp, stableSession, subscribeToSessionChange } from "./session-change";
+import {
+  checkQueuedAccess,
+  EMPTY_JOURNAL,
+  isHeld,
+  isJournalKey,
+  LEGACY_QUEUE_KEY,
+  migrateJournal,
+  PAGE_PATH,
+  queuedPageId,
+  readJournal,
+  ROW_PATH,
+  saveJournal,
+  type Journal,
+  type QueuedChange,
+  type QueuedRefusal,
+} from "./offline-journal";
 
 /**
  * Changes made while the server can't be reached: database cells and page settings (title, icon, width).
@@ -9,20 +29,16 @@ import { randomId } from "./browser";
  * Each one overwrites the value on the server: the last change of a cell wins.
  * Page content doesn't go through here: it is a Yjs document, kept on the device and merged by the editor.
  */
-export interface QueuedChange {
-  path: string;
-  method: "PATCH";
-  body: Record<string, unknown>;
-}
-
-const QUEUE_KEY = "nibloft-offline-queue";
 const USER_KEY = "nibloft-offline-user";
 const OFFLINE_PAUSED_KEY = "nibloft-offline-paused";
+export const PENDING_SIGN_OUT_KEY = "nibloft-sign-out-pending";
 const API_CACHE = "nibloft-api";
 const SESSION_CACHE = "nibloft-session";
 const PENDING_SIGN_OUT = "/.nibloft/sign-out-pending";
 
 let activeOwner: string | null = null;
+let ownerStamp: string | undefined;
+let pausedInMemory = false;
 
 function storedOwner() {
   try {
@@ -33,6 +49,7 @@ function storedOwner() {
 }
 
 export function isOfflineDataPaused() {
+  if (pausedInMemory) return true;
   try {
     return localStorage.getItem(OFFLINE_PAUSED_KEY) === "1";
   } catch {
@@ -70,141 +87,414 @@ export function subscribeToOfflineOwner(listener: () => void) {
 }
 
 function canUseQueue(owner: string | null): owner is string {
-  return !!owner && owner === activeOwner && storedOwner() === owner && !isOfflineDataPaused();
+  return !!owner && owner === activeOwner && storedOwner() === owner && !isOfflineDataPaused() && ownerStamp === sessionStamp();
 }
 
-function load(): QueuedChange[] {
+function canUseOutbox(owner: string | null): owner is string {
+  if (!canUseQueue(owner) || ownerStamp !== sessionStamp() || sessionChanging()) return false;
   try {
-    return JSON.parse(localStorage.getItem(QUEUE_KEY) ?? "[]") as QueuedChange[];
+    return localStorage.getItem(PENDING_SIGN_OUT_KEY) !== "1";
   } catch {
-    return [];
+    return true;
   }
 }
 
-let queue = load();
 let failures: string[] = [];
-let state = { pending: queue.length, failures };
+const noFailures: string[] = [];
 const listeners = new Set<() => void>();
+const notify = () => listeners.forEach((listen) => listen());
 
-function changed() {
-  try {
-    if (queue.length) localStorage.setItem(QUEUE_KEY, JSON.stringify(queue));
-    else localStorage.removeItem(QUEUE_KEY);
-  } catch {
-    // Storage full or blocked: the queue still lives until the page is closed.
-  }
-  state = { pending: queue.length, failures };
-  listeners.forEach((l) => l());
+function write(owner: string, journal: Journal) {
+  saveJournal(owner, journal);
+  notify();
 }
 
-/** Number of changes waiting for the server, and the errors of those it refused. */
-export function useOfflineQueue() {
-  return useSyncExternalStore(
-    (l) => {
-      listeners.add(l);
-      return () => listeners.delete(l);
-    },
-    () => state,
+function holdPages(owner: string, pageIds: Iterable<string | undefined>) {
+  const journal = readJournal(owner);
+  const heldPages = new Set(journal.heldPages);
+  for (const id of pageIds) if (id) heldPages.add(id);
+  if (heldPages.size !== journal.heldPages.length) {
+    write(owner, { ...journal, heldPages: [...heldPages] });
+    return true;
+  }
+  return false;
+}
+
+function holdPending(owner: string) {
+  holdPages(
+    owner,
+    readJournal(owner).changes.map(({ path }) => queuedPageId(path)),
   );
+}
+
+function activeJournal() {
+  return canUseOutbox(activeOwner) ? readJournal(activeOwner) : EMPTY_JOURNAL;
+}
+
+function draftAvailable(path: string) {
+  const pageId = queuedPageId(path);
+  const database = ROW_PATH.exec(path)?.[1];
+  return !pageId || mayUseDraft(pageId, true, database);
+}
+
+function visibleChanges() {
+  const journal = activeJournal();
+  return journal.changes.filter(({ path }) => !isHeld(journal, path) && draftAvailable(path));
+}
+
+export function isQueuedPageHeld(id: string) {
+  return activeJournal().heldPages.includes(id);
+}
+
+export function hasQueuedPageEdits(id: string) {
+  return activeJournal().changes.some(({ path }) => queuedPageId(path) === id);
+}
+
+export function canCacheSavedPage(id: string) {
+  const journal = activeJournal();
+  const path = `/pages/${id}`;
+  return (
+    !isOfflineDataPaused() && (!activeOwner || canUseOutbox(activeOwner)) && !isHeld(journal, path) && draftAvailable(path) && !journal.changes.some((change) => change.path === path)
+  );
+}
+
+function queueState(journal: Journal, failures: string[]) {
+  const visible = journal.changes.filter(({ path }) => !isHeld(journal, path) && draftAvailable(path));
+  // The UI can resolve a refusal by its metadata object and never receives the edit itself.
+  const refused = visible.flatMap(({ refusal }) => (refusal ? [refusal] : []));
+  return { pending: visible.length, locked: journal.changes.length - visible.length, refused, failures };
+}
+
+let snapshot = { generation: -1, journal: EMPTY_JOURNAL, state: queueState(EMPTY_JOURNAL, noFailures) };
+function getSnapshot() {
+  checkAuthorization();
+  const journal = activeJournal();
+  const currentFailures = canUseOutbox(activeOwner) ? failures : noFailures;
+  if (snapshot.journal !== journal || snapshot.state.failures !== currentFailures || snapshot.generation !== authorizationVersion()) {
+    snapshot = { generation: authorizationVersion(), journal, state: queueState(journal, currentFailures) };
+  }
+  return snapshot.state;
+}
+
+function subscribeToQueue(listener: () => void) {
+  listeners.add(listener);
+  const stopSession = subscribeToSessionChange(listener);
+  const stopAuthorization = subscribeAuthorization(listener);
+  const onStorage = (event: StorageEvent) => {
+    if (isJournalKey(event.key) || event.key === USER_KEY || event.key === OFFLINE_PAUSED_KEY || event.key === PENDING_SIGN_OUT_KEY) listener();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => {
+    listeners.delete(listener);
+    stopSession();
+    stopAuthorization();
+    window.removeEventListener("storage", onStorage);
+  };
+}
+
+/** Counts and recovery actions for the active account's pending edits. */
+export function useOfflineQueue() {
+  return useSyncExternalStore(subscribeToQueue, getSnapshot);
 }
 
 export function dismissFailures() {
   failures = [];
-  changed();
+  notify();
 }
 
-function enqueue(change: QueuedChange) {
-  // Several edits of the same row or page in a row make one request.
-  const last = queue[queue.length - 1];
-  if (last && last.path === change.path) {
-    const values = last.body.values && change.body.values ? { values: { ...(last.body.values as object), ...(change.body.values as object) } } : {};
-    queue[queue.length - 1] = { ...last, body: { ...last.body, ...change.body, ...values } };
-  } else queue.push(change);
-  changed();
-}
-
-/**
- * Sends a change, or keeps it for later when the server can't be reached.
- * Returns the server's answer, or null when the change was queued.
- */
-export async function sendOrQueue<T>(path: string, body: Record<string, unknown>): Promise<T | null> {
+export function resolveQueuedRefusal(refusal: QueuedRefusal, retry: boolean) {
   const owner = activeOwner;
-  // Earlier changes go first, so the order is kept.
-  if (!isOnline() || queue.length) {
-    if (!canUseQueue(owner)) throw new ApiError(401, "unauthorized", t("error.unauthorized"));
-    enqueue({ path, method: "PATCH", body });
+  if (!canUseOutbox(owner)) return;
+  const journal = readJournal(owner);
+  const change = journal.changes.find((item) => item.refusal === refusal);
+  if (!change || !draftAvailable(change.path) || isHeld(journal, change.path) || (retry && (refusal.retryAt ?? 0) > Date.now())) return;
+  const changes = retry
+    ? journal.changes.map((item) => (item === change ? { ...item, id: randomId(), refusal: undefined } : item))
+    : journal.changes.filter((item) => item !== change);
+  write(owner, { ...journal, changes });
+  void flush();
+}
+
+function enqueue(owner: string, change: Omit<QueuedChange, "id">) {
+  const journal = readJournal(owner);
+  if (isHeld(journal, change.path)) throw accessDenied();
+  const changes = [...journal.changes];
+  const last = changes.at(-1);
+  // Keep the entry stable while it may be in flight.
+  if (last && !flushing && !last.refusal && !change.refusal && last.path === change.path && last.pluginId === change.pluginId) {
+    const values = last.body.values && change.body.values ? { values: { ...(last.body.values as object), ...(change.body.values as object) } } : {};
+    changes[changes.length - 1] = { ...last, id: randomId(), body: { ...last.body, ...change.body, ...values } };
+  } else changes.push({ ...change, id: randomId() });
+  write(owner, { ...journal, changes, sessionStamp: sessionStamp() });
+}
+
+const accessDenied = () => new ApiError(403, "forbidden", t("surfaceSync.noPermission"));
+export const isQueuedAccessRefusal = (e: unknown) =>
+  e instanceof ApiError && (e.status === 403 || e.status === 404) && e.code !== "offline_access_locked" && !policyMessage(e.code);
+
+/** Freezes both settings and cells of a row when a live resource read or write reports lost access. */
+export function observeQueuedPageAccess(id: string) {
+  const owner = activeOwner;
+  const stamp = sessionStamp();
+  return () => {
+    if (canUseOutbox(owner) && sessionStamp() === stamp && readJournal(owner).changes.some(({ path }) => queuedPageId(path) === id)) {
+      holdPages(owner, [id]);
+    }
+  };
+}
+
+/** Store an edit interrupted by a fence, under the owner that made it. */
+export function parkPageEdit(owner: string, path: string, body: Record<string, unknown>, pluginId?: string) {
+  const journal = readJournal(owner);
+  const pageId = queuedPageId(path);
+  if (!pageId) return;
+  const heldPages = journal.heldPages.includes(pageId) ? journal.heldPages : [...journal.heldPages, pageId];
+  write(owner, { ...journal, heldPages, changes: [...journal.changes, { id: randomId(), path, method: "PATCH", body, pluginId }] });
+}
+
+async function checkQueuedPlugin(workspaceId: string | undefined, pluginId: string) {
+  if (pluginPolicy()?.denied) throw new ApiError(403, "plugins_off", t("policy.pluginsOff"));
+  const decision = workspaceId ? await refreshWorkspacePluginDecision(workspaceId, pluginId) : "unknown";
+  if (decision === "denied" || pluginPolicy()?.denied) throw new ApiError(403, "plugins_off", t("policy.pluginsOff"));
+  if (decision !== "allowed") throw new ApiError(0, "offline", t("offline.unavailable"));
+}
+
+/** Sends a change, or returns null when it was kept for later. */
+export async function sendOrQueue<T>(path: string, body: Record<string, unknown>, pluginId?: string): Promise<T | null> {
+  const owner = activeOwner;
+  const stamp = sessionStamp();
+  if (!canUseOutbox(owner)) throw new ApiError(401, "unauthorized", t("error.unauthorized"));
+  const allowed = () => canUseOutbox(owner) && stamp === sessionStamp();
+  const pageId = queuedPageId(path);
+  const unlock = !!pageId && PAGE_PATH.test(path) && body.locked === false && Object.keys(body).length === 1 && mayUnlockPage(pageId);
+  const row = ROW_PATH.exec(path);
+  let workspaceId = pageId ? authorizedPageWorkspace(pageId) : undefined;
+  workspaceId ??= row ? authorizedPageWorkspace(row[1]!) : undefined;
+  if (!draftAvailable(path) && !unlock) {
+    if (!row || !isOnline() || !hasAuthorizationSession()) throw draftAccessError();
+    const verified = await verifyDraftAccess(owner, row[2]!, true, undefined, false);
+    if (!allowed() || verified.kind !== "row" || verified.parentId !== row[1]) throw draftAccessError();
+    workspaceId = verified.workspaceId;
+  }
+  if (!allowed()) throw draftAccessError();
+  const journal = activeJournal();
+  if (isHeld(journal, path) && !(unlock && isOnline())) throw accessDenied();
+  // Keep the order of changes to the same page or row. Other destinations can continue saving.
+  if (!isOnline() || (!unlock && journal.changes.some((item) => queuedPageId(item.path) === pageId))) {
+    enqueue(owner, { path, method: "PATCH", body, pluginId });
     void flush();
     return null;
   }
+  let parked = false;
+  const park = () => {
+    if (parked) return;
+    parked = true;
+    parkPageEdit(owner, path, body, pluginId);
+  };
+  const stop = subscribeAuthorizationFence(park);
   try {
-    return await api<T>(path, { method: "PATCH", body });
+    if (pluginId) {
+      if (!workspaceId && pageId) workspaceId = (await verifyDraftAccess(owner, pageId, true, undefined, false)).workspaceId;
+      await checkQueuedPlugin(workspaceId, pluginId);
+    }
+    if (parked || !allowed()) {
+      park();
+      return null;
+    }
+    const result = await api<T>(path, { method: "PATCH", body });
+    if (parked) return null;
+    if (!allowed()) throw new ApiError(401, "unauthorized", t("error.unauthorized"));
+    return result;
   } catch (e) {
-    if (!isOfflineError(e) || !canUseQueue(owner)) throw e;
-    enqueue({ path, method: "PATCH", body });
+    if (parked) return null;
+    if (!allowed()) {
+      park();
+      return null;
+    }
+    if ((e instanceof ApiError && (e.status === 401 || e.code === "offline_access_locked")) || isQueuedAccessRefusal(e)) park();
+    if (isQueuedAccessRefusal(e)) onFlushed();
+    if (e instanceof ApiError && e.status === 401) await clearOfflineData({ keepEdits: true });
+    const pluginRefusal = pluginId && e instanceof ApiError && e.code === "plugins_off" ? { code: e.code } : undefined;
+    if (!isOfflineError(e) && !pluginRefusal) throw e;
+    enqueue(owner, { path, method: "PATCH", body, pluginId, refusal: pluginRefusal });
     return null;
+  } finally {
+    stop();
   }
 }
 
 let flushing: Promise<void> | null = null;
 let onFlushed: () => void = () => {};
 
-/** Called once queued changes have reached the server, to reload what they changed. */
+/** Called when saved changes or access loss require a refresh of the live views. */
 export function setFlushedHandler(fn: () => void) {
   onFlushed = fn;
 }
 
-/** Sends the queued changes in order. Stops at the first one that can't reach the server. */
-export function flush(): Promise<void> {
-  if (flushing) return flushing;
+const canSend = ({ refusal }: QueuedChange) => !refusal || (refusal.retryAt !== undefined && refusal.retryAt <= Date.now());
+
+/** Only interactive access checks and reconnects revisit held drafts. The usual sync timer skips them. */
+export function flush(checkAccess = false): Promise<void> {
+  if (flushing) return checkAccess ? flushing.then(() => flush(true)) : flushing;
   const owner = activeOwner;
-  if (!queue.length || !navigator.onLine || !canUseQueue(owner)) return Promise.resolve();
-  flushing = (async () => {
-    // The cookie may have expired or changed in another tab while these edits were waiting.
-    const session = await api<{ user: { id: string } }>("/auth/me").catch(async (e: unknown) => {
-      if (e instanceof ApiError && e.status === 401 && canUseQueue(owner)) await clearOfflineData({ keepEdits: true });
-      return null;
-    });
-    if (session?.user.id !== owner || !isOnline()) return;
-    let sent = 0;
-    while (queue.length && canUseQueue(owner)) {
-      const change = queue[0];
-      try {
-        await api(change.path, { method: change.method, body: change.body });
-      } catch (e) {
-        if (e instanceof ApiError && (e.status === 401 || isOfflineError(e))) break;
-        // Refused (deleted row, access taken away…): dropped, and the user is told.
-        failures = [...failures, e instanceof ApiError ? e.message : String(e)];
+  if (!navigator.onLine || !canUseOutbox(owner)) return Promise.resolve();
+  const journal = readJournal(owner);
+  if (!journal.changes.some((change) => checkAccess || (!isHeld(journal, change.path) && canSend(change)))) return Promise.resolve();
+  const stamp = sessionStamp();
+  const startedWithPolicy = hasAuthorizationSession();
+  const sameSession = () => canUseOutbox(owner) && stamp === sessionStamp() && (!startedWithPolicy || hasAuthorizationSession());
+  let generation = authorizationGeneration();
+  const allowed = () => {
+    checkAuthorization();
+    return sameSession() && authorizationGeneration() === generation;
+  };
+  const expire = () => allowed() && clearOfflineData({ keepEdits: true });
+  const run = async () => {
+    if (!allowed()) return;
+    try {
+      const session = await apiWithSource<{ user: { id: string } }>("/auth/me");
+      if (!allowed() || session.fromOffline) return;
+      if (session.data.user.id !== owner) {
+        await expire();
+        return;
       }
-      if (!canUseQueue(owner) || queue[0] !== change) break;
-      queue = queue.slice(1);
-      sent++;
-      changed();
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) await expire();
+      return;
     }
-    if (sent) onFlushed();
-  })().finally(() => {
-    flushing = null;
-  });
+    if (hasAuthorizationSession()) await refreshClientPolicy();
+    await waitForClientPolicy();
+    // Policy refresh can lock one workspace. Check each destination under the new fence.
+    generation = authorizationGeneration();
+    const deferred = new Set<string>();
+    let refresh = false;
+    for (const change of readJournal(owner).changes) {
+      if (!allowed()) break;
+      const { path } = change;
+      const pageId = queuedPageId(path);
+      if (!pageId || deferred.has(pageId)) continue;
+      let journal = readJournal(owner);
+      if (!journal.changes.includes(change)) continue;
+      const held = isHeld(journal, path);
+      if (held && !checkAccess) continue;
+      const enforcePolicy = hasAuthorizationSession();
+      let verifiedWorkspace: string | undefined;
+      if (held || enforcePolicy) {
+        const pending = journal.changes.filter((item) => queuedPageId(item.path) === pageId);
+        let livePage: PageDetail | undefined;
+        if (enforcePolicy) {
+          try {
+            livePage = await verifyDraftAccess(owner, pageId, false, undefined, false);
+            verifiedWorkspace = livePage.workspaceId;
+          } catch {
+            deferred.add(pageId);
+            // A failed access read sent no edit. Other pages can still prove their current grants.
+            generation = authorizationGeneration();
+            continue;
+          }
+        }
+        // Check every pending destination before exposing or replaying any edits for the resource.
+        const access = await checkQueuedAccess(pageId, pending, livePage);
+        checkAuthorization();
+        if (!allowed()) break;
+        if (access === "expired") {
+          await expire();
+          break;
+        }
+        if (access !== "editable" || readJournal(owner) !== journal) {
+          if (livePage && access === "held") refresh = holdPages(owner, [pageId]) || refresh;
+          deferred.add(pageId);
+          continue;
+        }
+      }
+      if (!held && !canSend(change)) {
+        deferred.add(pageId);
+        continue;
+      }
+      let refusal = change.refusal;
+      if (canSend(change)) {
+        try {
+          if (change.pluginId) {
+            await checkQueuedPlugin(verifiedWorkspace, change.pluginId);
+            if (!allowed() || !readJournal(owner).changes.includes(change)) break;
+          }
+          await api(path, { method: change.method, body: change.body });
+          refusal = undefined;
+        } catch (e) {
+          if (!allowed()) break;
+          if (e instanceof ApiError && e.status === 401) {
+            await expire();
+            break;
+          }
+          if (isOfflineError(e) && change.pluginId) {
+            deferred.add(pageId);
+            continue;
+          }
+          if (isOfflineError(e) || !(e instanceof ApiError) || e.status >= 500 || e.code === "offline_access_locked") break;
+          if (isQueuedAccessRefusal(e)) {
+            refresh = holdPages(owner, [pageId]) || refresh;
+            deferred.add(pageId);
+            continue;
+          }
+          const code = policyMessage(e.code) ? e.code : e.status === 429 ? "too_many_requests" : undefined;
+          if (code) refusal = { code, retryAt: e.retryAt };
+          else if (held) {
+            // A live edit grant does not make an invalid or otherwise refused draft safe to drop.
+            deferred.add(pageId);
+            continue;
+          } else {
+            failures = [...failures, e.message];
+            refusal = undefined;
+          }
+        }
+      }
+      if (!allowed()) break;
+      journal = readJournal(owner);
+      if (!journal.changes.includes(change)) continue;
+      if (!held && isHeld(journal, path)) continue;
+      if (refusal) deferred.add(pageId);
+      const changes = journal.changes.flatMap((item) =>
+        item !== change ? [item] : refusal ? [refusal === change.refusal ? item : { ...item, id: randomId(), refusal }] : [],
+      );
+      const releaseHold = !!refusal || !changes.some((item) => queuedPageId(item.path) === pageId);
+      const heldPages = held && releaseHold ? journal.heldPages.filter((id) => id !== pageId) : journal.heldPages;
+      if (changes.length !== journal.changes.length || refusal !== change.refusal || heldPages !== journal.heldPages) {
+        write(owner, { ...journal, changes, heldPages });
+      }
+      refresh ||= !refusal;
+    }
+    if (refresh && allowed()) onFlushed();
+  };
+  const signal = AbortSignal.timeout(30_000);
+  const sync = async () => {
+    if (navigator.locks) await navigator.locks.request("nibloft-offline-replay", { signal }, () => stableSession(run, signal));
+    else await stableSession(run, signal);
+  };
+  flushing = sync()
+    .catch(() => {})
+    .finally(() => {
+      flushing = null;
+    });
   return flushing;
 }
 
-/** Tries again when the device comes back online, and every few seconds while changes are waiting. */
+/** The timer sends available edits. Focus and reconnect also recheck held destinations. */
 export function startOfflineSync() {
-  window.addEventListener("online", () => void flush());
+  const reconnect = () => void flush(true);
+  window.addEventListener("online", reconnect);
+  window.addEventListener("focus", reconnect);
   window.setInterval(() => {
-    if (queue.length) void flush();
-    // Tells whether the server is back, even when nothing on screen asks it.
+    const journal = activeJournal();
+    if (journal.changes.some((change) => !isHeld(journal, change.path) && canSend(change))) void flush();
     else if (!isOnline() && navigator.onLine) void api("/health").catch(() => {});
   }, 10_000);
   void flush();
 }
 
-const ROW_PATH = /^\/databases\/([^/]+)\/rows\/([^/]+)$/;
-const PAGE_PATH = /^\/pages\/([^/]+)$/;
-
 /** Queued values of a row, by property. */
-function queuedValues(databaseId: string, rowId: string): Record<string, CellValue> | null {
+function queuedValues(changes: QueuedChange[], databaseId: string, rowId: string): Record<string, CellValue> | null {
   let out: Record<string, CellValue> | null = null;
-  for (const c of queue) {
+  for (const c of changes) {
     const m = ROW_PATH.exec(c.path);
     if (m && m[1] === databaseId && m[2] === rowId) out = { ...(out ?? {}), ...(c.body.values as Record<string, CellValue>) };
   }
@@ -213,7 +503,11 @@ function queuedValues(databaseId: string, rowId: string): Record<string, CellVal
 
 /** A row with the changes still waiting for the server. */
 export function withQueuedRow(databaseId: string, row: DatabaseRow, titleProp?: string): DatabaseRow {
-  const values = queuedValues(databaseId, row.id);
+  return overlayRow(visibleChanges(), databaseId, row, titleProp);
+}
+
+function overlayRow(changes: QueuedChange[], databaseId: string, row: DatabaseRow, titleProp?: string): DatabaseRow {
+  const values = queuedValues(changes, databaseId, row.id);
   if (!values) return row;
   const title = titleProp && titleProp in values ? String(values[titleProp] ?? "") : row.title;
   return { ...row, title, values: { ...row.values, ...values } };
@@ -221,17 +515,23 @@ export function withQueuedRow(databaseId: string, row: DatabaseRow, titleProp?: 
 
 /** A database with the cell changes still waiting for the server. */
 export function withQueuedChanges(data: DatabaseData): DatabaseData {
-  if (!queue.length) return data;
+  const journal = activeJournal();
+  if (!journal.changes.length) return data;
+  const held = new Set(journal.heldPages);
+  const changes = journal.changes.filter(({ path }) => !isHeld(journal, path) && draftAvailable(path));
   const titleProp = data.properties.find((p) => p.type === "title")?.id;
-  return { ...data, rows: data.rows.map((r) => withQueuedRow(data.id, r, titleProp)) };
+  // Removing the held row also closes any open cell editor that copied an overlay into its own input state.
+  const rows = data.rows.filter((row) => !held.has(row.id)).map((row) => overlayRow(changes, data.id, row, titleProp));
+  return { ...data, rows };
 }
 
 /** Page lists (sidebar) with the titles and icons changed offline. */
 export function withQueuedPages<T extends { id: string; title: string; icon: string | null }>(pages: T[]): T[] {
-  if (!queue.some((c) => PAGE_PATH.test(c.path))) return pages;
+  const changes = visibleChanges().filter((c) => PAGE_PATH.test(c.path));
+  if (!changes.length) return pages;
   return pages.map((p) => {
     let out = p;
-    for (const c of queue) {
+    for (const c of changes) {
       const m = PAGE_PATH.exec(c.path);
       if (m && m[1] === p.id) out = { ...out, ...("title" in c.body ? { title: c.body.title } : {}), ...("icon" in c.body ? { icon: c.body.icon } : {}) };
     }
@@ -242,48 +542,43 @@ export function withQueuedPages<T extends { id: string; title: string; icon: str
 /** A page with the settings changes still waiting for the server. */
 export function withQueuedPage(page: PageDetail): PageDetail {
   let out = page;
-  for (const c of queue) {
+  for (const c of visibleChanges()) {
     const m = PAGE_PATH.exec(c.path);
     if (m && m[1] === page.id) out = { ...out, ...(c.body as Partial<PageDetail>) };
   }
   return out;
 }
 
-function clearQueue() {
-  queue = [];
-  failures = [];
-  changed();
-  try {
-    localStorage.removeItem(USER_KEY);
-  } catch {
-    // Nothing saved.
-  }
-}
-
-/** Clears saved API answers and locks any retained editor documents and outbox to their owner. */
+/** Parks the account's pending edits before closing the current offline session. */
 export async function clearOfflineData({ keepEdits = false, pendingSignOut = false } = {}) {
-  const keepOwnedEdits = keepEdits && !!storedOwner();
+  const owner = storedOwner();
+  if (owner) {
+    bindLegacyPageOwner(owner);
+    migrateJournal(owner);
+    holdPending(owner);
+  }
   activeOwner = null;
+  failures = [];
+  clearApiCooldowns();
+  endPolicySession();
   try {
     localStorage.setItem(OFFLINE_PAUSED_KEY, "1");
   } catch {
-    // The current tab still stops replaying the queue.
+    pausedInMemory = true;
   }
+  notify();
   window.dispatchEvent(new Event(OFFLINE_PAUSED_KEY));
-  if (!keepOwnedEdits) clearQueue();
 
   await Promise.allSettled([
-    endWorkerSession(),
-    clearApiData(pendingSignOut),
-    keepOwnedEdits ? undefined : clearPageData(),
-    keepOwnedEdits ? undefined : clearSurfaceCaches(),
+    endWorkerSession(keepEdits && !pendingSignOut),
+    keepEdits && !pendingSignOut ? undefined : clearApiData(pendingSignOut),
   ]);
 }
 
-async function endWorkerSession() {
+async function endWorkerSession(hold: boolean) {
   const sw = navigator.serviceWorker;
   const worker = sw?.controller ?? (await sw?.getRegistration())?.active;
-  worker?.postMessage({ type: "nibloft:session-ended" });
+  worker?.postMessage({ type: hold ? "nibloft:session-held" : "nibloft:session-ended" });
 }
 
 async function clearApiData(pendingSignOut: boolean) {
@@ -299,89 +594,67 @@ export async function finishOfflineSignOut() {
   if (typeof caches !== "undefined") await caches.delete(SESSION_CACHE);
 }
 
-async function clearPageData() {
-  if (typeof indexedDB === "undefined") return;
-  const dbs = (await indexedDB.databases?.()) ?? [];
-  await Promise.all(dbs.filter((d) => d.name?.startsWith(PAGE_DB_PREFIX)).map((d) => deleteDb(d.name!)));
-}
-
 export const PAGE_DB_PREFIX = "nibloft-page-";
+const LEGACY_PAGE_OWNER = "nibloft-page-legacy-owner";
 
-/**
- * Removes what Notebook and Whiteboard pages cached from the server (their manifests and items: other people's
- * content included) for every account but `keep`. The journal of each account's own gestures stays, keyed by that
- * account, so that its unsent work syncs when the same account signs in again; nothing of it is shown to anyone else.
- * The layout is the one of surface/sync/storage.ts, read here without loading the sync engine into the main bundle.
- */
-async function clearSurfaceCaches(keep?: string) {
-  if (typeof indexedDB === "undefined") return;
-  const dbs = (await indexedDB.databases?.()) ?? [{ name: SURFACE_DB }];
-  if (!dbs.some((d) => d.name === SURFACE_DB)) return;
-  const db = await new Promise<IDBDatabase | null>((resolve) => {
-    const req = indexedDB.open(SURFACE_DB);
-    // Never create the database here: an unexpected version is left alone.
-    req.onupgradeneeded = () => req.transaction?.abort();
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = req.onblocked = () => resolve(null);
-  });
-  if (!db) return;
+function bindLegacyPageOwner(owner: string | null) {
   try {
-    if (!db.objectStoreNames.contains("surface")) return;
-    const tx = db.transaction("surface", "readwrite");
-    const store = tx.objectStore("surface");
-    const cursor = store.openCursor();
-    cursor.onsuccess = () => {
-      const at = cursor.result;
-      if (!at) return;
-      const [scope, kind] = at.key as [string, string];
-      let account: unknown;
-      try {
-        account = (JSON.parse(scope) as unknown[])[1];
-      } catch {
-        account = undefined;
-      }
-      if (account !== keep) {
-        if (kind === "read") at.delete();
-        else if (kind === "meta") {
-          const { manifest: _manifest, etag: _etag, ...meta } = at.value as Record<string, unknown>;
-          // A new version makes an open store read the page again.
-          at.update({ ...meta, version: randomId() });
-        }
-      }
-      at.continue();
-    };
-    await new Promise<void>((resolve) => {
-      tx.oncomplete = tx.onabort = tx.onerror = () => resolve();
-    });
-  } finally {
-    db.close();
+    // Record a fresh browser too, so its first account cannot switch journal names on reload.
+    if (localStorage.getItem(LEGACY_PAGE_OWNER) === null) localStorage.setItem(LEGACY_PAGE_OWNER, owner ?? "");
+  } catch {
+    // Use the account-specific database when the previous owner cannot be established.
   }
 }
 
-const SURFACE_DB = "nibloft-surface-sync";
-
-const deleteDb = (name: string) =>
-  new Promise<void>((resolve) => {
-    const req = indexedDB.deleteDatabase(name);
-    req.onsuccess = req.onerror = () => resolve();
-  });
-
-/** Clears the data of another account before this one uses the offline copy. */
-export async function claimOfflineData(userId: string, isCurrentSession = () => true) {
-  if (storedOwner() !== userId) {
-    clearQueue();
-    await Promise.allSettled([clearPageData(), clearSurfaceCaches(userId)]);
-  } else if (activeOwner !== userId) {
-    queue = load();
-    failures = [];
-    changed();
+export function offlinePageDatabase(accountId: string, pageId: string) {
+  try {
+    if (localStorage.getItem(LEGACY_PAGE_OWNER) === accountId) return PAGE_DB_PREFIX + pageId;
+  } catch {
+    // Use the account-specific name.
   }
-  if (!isCurrentSession()) return;
+  return `${PAGE_DB_PREFIX}${encodeURIComponent(accountId)}:${pageId}`;
+}
+
+/** Selects an account's own journal without exposing any edits that still require an access check. */
+export async function claimOfflineData(userId: string, isCurrentSession = () => true, fromOffline = false) {
+  if (!isCurrentSession()) return null;
+  const previous = storedOwner();
+  const stamp = sessionStamp();
+  if (fromOffline && (previous !== userId || isOfflineDataPaused() || (ownerStamp !== undefined && ownerStamp !== stamp))) return null;
+  bindLegacyPageOwner(previous);
+  if (previous) {
+    migrateJournal(previous);
+  }
+  if (!previous) {
+    try {
+      localStorage.removeItem(LEGACY_QUEUE_KEY);
+    } catch {
+      // An unowned legacy queue cannot be migrated safely.
+    }
+  }
+  if (previous && (previous !== userId || (ownerStamp !== undefined && ownerStamp !== stamp))) holdPending(previous);
+  const priorStamp = readJournal(userId).sessionStamp;
+  if (priorStamp !== undefined && priorStamp !== stamp) {
+    holdPending(userId);
+    const journal = readJournal(userId);
+    saveJournal(userId, { ...journal, sessionStamp: stamp });
+  }
+  if (previous !== userId) {
+    activeOwner = null;
+    notify();
+  }
+  if (!isCurrentSession()) return null;
+  const activated = activeOwner !== userId || ownerStamp !== stamp;
+  if (activated) failures = [];
+  ownerStamp = stamp;
   activeOwner = userId;
+  pausedInMemory = false;
   try {
     localStorage.setItem(USER_KEY, userId);
     localStorage.removeItem(OFFLINE_PAUSED_KEY);
   } catch {
     // Checked again next time.
   }
+  notify();
+  return activated ? "activated" : "unchanged";
 }

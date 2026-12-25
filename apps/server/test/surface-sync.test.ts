@@ -1044,7 +1044,7 @@ describe("surface limits and projections", () => {
     expect(start.job.id).toBeTruthy();
     await vi.waitFor(async () => {
       const status = ok(await admin.get("/api/import/files?workspaceId=" + workspace));
-      expect(status.job).toMatchObject({ status: "failed", errorCode: "invalid_input", report: { pages: 0, rows: 0 } });
+      expect(status.job).toMatchObject({ status: "done", errorCode: null, report: { pages: 2, databases: 1, rows: 2 } });
     });
   });
 

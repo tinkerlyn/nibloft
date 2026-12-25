@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import {
   applyView,
+  atLeast,
   boardGroupProp,
   calendarDateProp,
   canGroupBy,
@@ -42,7 +43,8 @@ import {
   type ProjectRow,
 } from "./databases.js";
 import { getPageMeta, listDescendants, type PageMeta } from "./pages.js";
-import { getChain, isTrashed, type ChainEntry } from "./permissions.js";
+import { getChain, isTrashed, roleFromChain, type ChainEntry } from "./permissions.js";
+import { featureAllowed, featureSetting } from "./sharing-policy.js";
 import { inlineSyncedBlocks, shows } from "./synced-blocks.js";
 
 /**
@@ -58,11 +60,19 @@ import { inlineSyncedBlocks, shows } from "./synced-blocks.js";
 export type PublicLink = typeof publicLinks.$inferSelect;
 type Reach = Pick<PublicLink, "pageId" | "includeSubpages">;
 
+/**
+ * Whether the owner of the page's space allows public links. The routes have asked for the link's own page; a page below
+ * it can belong to another space in old data, and then that space's owner decides.
+ */
+export const spaceAllows = (db: DbLike, root: { workspaceId: string }, page: { workspaceId: string }): boolean =>
+  page.workspaceId === root.workspaceId || featureAllowed(db, page.workspaceId, "publicLinks");
+
 /** Pages from `pageId` up to the link's own page (left out), or null when the link doesn't reach the page. */
 function pathBelow(db: DbLike, link: Reach, pageId: string): ChainEntry[] | null {
   const chain = getChain(db, pageId);
   const root = chain.findIndex((c) => c.id === link.pageId);
   if (root < 0 || isTrashed(chain) || chain.some((entry) => entry.template)) return null;
+  if (!spaceAllows(db, chain[root]!, chain[0]!)) return null;
   const below = chain.slice(0, root);
   if (link.includeSubpages) return below;
   // Without subpages: the rows of a database, and the databases embedded in a page, which are part of its content.
@@ -228,8 +238,11 @@ function publicCell(value: CellValue): CellValue {
   return value.kind === "list" && "values" in value ? { ...value, values: value.values.map(publicCell) } : value;
 }
 
-/** What a link publishes, worked out as it is asked for and kept for the time of one request. */
-export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) {
+/**
+ * What a link publishes, worked out as it is asked for and kept for the time of one request. `managed` is called when
+ * the answer depends on synced blocks of a space whose policy speaks of public links.
+ */
+export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow, managed: () => void) {
   const paths = new Map<string, ChainEntry[] | null>();
   const pathOf = (id: string) => {
     let path = paths.get(id);
@@ -308,8 +321,27 @@ export function publicationOf(db: Db, link: PublicLink, projectRow: ProjectRow) 
   /**
    * Synced blocks are published with the page that shows them when their content is part of what the link publishes,
    * or when whoever made the link can read it: someone who can edit the page can't publish content they can't see.
+   * Neither is enough where the owner of the space the content lives in has turned public links off: it is then left out
+   * like content that can't be read, with the linked views in it. Each block and each space is looked up once.
    */
-  const syncedPublished = (id: string) => inScope(id) || (!!link.createdBy && canReadAs(db, link.createdBy)(id));
+  const settings = new Map<string, boolean | undefined>();
+  const verdicts = new Map<string, boolean>();
+  const syncedPublished = (id: string): boolean => {
+    let verdict = verdicts.get(id);
+    if (verdict === undefined) verdicts.set(id, (verdict = decideSynced(id)));
+    return verdict;
+  };
+  const decideSynced = (id: string): boolean => {
+    const chain = getChain(db, id);
+    if (!chain.length || isTrashed(chain)) return false;
+    const { workspaceId } = chain[0]!;
+    if (!settings.has(workspaceId)) settings.set(workspaceId, featureSetting(db, workspaceId, "publicLinks"));
+    const setting = settings.get(workspaceId);
+    if (setting === false) return false;
+    if (!inScope(id) && !(link.createdBy && atLeast(roleFromChain(db, link.createdBy, chain), "viewer"))) return false;
+    if (setting !== undefined) managed();
+    return true;
+  };
 
   /**
    * A page's content with that of its synced blocks. The views of a linked view in a synced block belong to the synced
@@ -507,7 +539,10 @@ export function validViewChoice(db: DbLike, link: Reach, choice: Record<string, 
   });
 }
 
-/** The views of a database (its own, or a block's) that some open public link shows, for the people editing them. */
+/**
+ * The views of a database (its own, or a block's) that some open public link shows, for the people editing them. A link
+ * that the policy of its page's space has turned off shows nothing.
+ */
 export function publishedViewIds(db: Db, databaseId: string, owner?: ViewOwner | null): string[] {
   const chain = getChain(db, databaseId);
   if (!chain.length) return [];
@@ -521,7 +556,8 @@ export function publishedViewIds(db: Db, databaseId: string, owner?: ViewOwner |
       ),
     )
     .all()
-    .filter((l) => (!l.expiresAt || l.expiresAt.getTime() > Date.now()) && pathBelow(db, l, databaseId));
+    .filter((l) => (!l.expiresAt || l.expiresAt.getTime() > Date.now()) && pathBelow(db, l, databaseId))
+    .filter((l) => featureAllowed(db, chain.find((c) => c.id === l.pageId)!.workspaceId, "publicLinks"));
   if (!links.length) return [];
   const views = listViews(db, databaseId, owner);
   const ids = new Set<string>();

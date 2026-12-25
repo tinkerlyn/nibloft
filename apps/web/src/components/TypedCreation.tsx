@@ -5,7 +5,10 @@ import { Check, ChevronDown, FileUp, LayoutTemplate, Plus } from "lucide-react";
 import { atLeast, matchTitle, OPTIONAL_PAGE_TYPES, t, type DatabaseData, type KnownPageType, type NewRowValues } from "@nibloft/shared";
 import { api, ApiError, createFilePage, createPage, isOfflineError, useOnline } from "../lib/api";
 import { createSurface } from "../lib/create-surface";
+import { storageChanged } from "../lib/client-policy";
+import { checkFilePageRetry } from "../lib/draft-access";
 import { canUseOfflineOwner } from "../lib/offline";
+import { authorizedPageWorkspace } from "../lib/offline-authorization";
 import { useSession } from "../lib/session";
 import { useCapabilities } from "../lib/capabilities";
 import { canBrowse, writableSpace } from "../lib/gallery";
@@ -15,6 +18,7 @@ import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 import { ActionMenu, actionItem } from "./ActionMenu";
 import { TemplateGallery } from "./TemplateGallery";
 import { Button, Field, Modal } from "./ui";
+import { YourStorage } from "./YourStorage";
 
 type Destination = { workspaceId: string; parentId?: string } | { databaseId: string; prefill: NewRowValues };
 type OptionalType = (typeof OPTIONAL_PAGE_TYPES)[number];
@@ -270,6 +274,9 @@ function FileUploadDialog({
   onCreated: (page: UploadResult["page"]) => void;
 }) {
   const online = useOnline();
+  const target = "databaseId" in destination ? authorizedPageWorkspace(destination.databaseId) : destination.workspaceId;
+  // Someone who only has a page share has no policy to read for its space.
+  const workspaceId = useWorkspaces().data?.find((space) => space.id === target)?.id;
   const input = useRef<HTMLInputElement>(null);
   const request = useRef<AbortController | null>(null);
   const attempt = useRef<{ key: string; destination: Awaited<ReturnType<typeof uploadDestination>> } | null>(null);
@@ -278,6 +285,7 @@ function FileUploadDialog({
   const [title, setTitle] = useState("");
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const [refused, setRefused] = useState(false);
   const [dragging, setDragging] = useState(false);
   const abort = useCallback(() => request.current?.abort(), []);
   useEffect(() => () => abort(), [abort]);
@@ -296,6 +304,7 @@ function FileUploadDialog({
     if (!picked?.length || request.current) return;
     attempt.current = null;
     setFile(null);
+    setRefused(false);
     setTitle("");
     const next = picked[0]!;
     if (picked.length !== 1 || !(next.type === "application/pdf" || (!next.type && /\.pdf$/i.test(next.name)))) {
@@ -313,8 +322,14 @@ function FileUploadDialog({
     request.current = controller;
     setError("");
     setProgress(0);
+    let checked = !refused;
     try {
       if (!online) throw new Error(t("typedCreate.offline"));
+      if (!checked) {
+        await checkFilePageRetry(destination);
+        checked = true;
+        if (controller.signal.aborted) return;
+      }
       const current = attempt.current ?? { key: randomId(), destination: await uploadDestination(destination, controller.signal) };
       if (controller.signal.aborted) return;
       attempt.current = current;
@@ -328,7 +343,11 @@ function FileUploadDialog({
       });
       if (!controller.signal.aborted) onCreated(page);
     } catch (e) {
-      if (!controller.signal.aborted) setError(isOfflineError(e) ? t("typedCreate.offline") : e instanceof Error ? e.message : String(e));
+      if (!controller.signal.aborted) {
+        // A retry that couldn't reach the server leaves the file refused.
+        setRefused(!checked || (refused && isOfflineError(e)) || (e instanceof ApiError && e.code === "storage_limit"));
+        setError(isOfflineError(e) ? t("typedCreate.offline") : e instanceof Error ? e.message : String(e));
+      }
     } finally {
       request.current = null;
       setProgress(null);
@@ -358,7 +377,10 @@ function FileUploadDialog({
         <button
           type="button"
           disabled={busy}
-          onClick={() => input.current?.click()}
+          onClick={() => {
+            void storageChanged();
+            input.current?.click();
+          }}
           onDragOver={(e) => {
             e.preventDefault();
             if (!busy) setDragging(true);
@@ -385,6 +407,7 @@ function FileUploadDialog({
             setTitle(e.target.value);
           }}
         />
+        <YourStorage workspaceId={workspaceId} adding={file?.size} />
         {busy && (
           <div className="space-y-1">
             <progress value={progress} max={100} aria-label={t("typedCreate.progress")} className="block h-2 w-full accent-blue-600" />
@@ -405,11 +428,11 @@ function FileUploadDialog({
             </Button>
           ) : (
             <Button type="button" variant="ghost" onClick={() => closeRef.current?.()}>
-              {t("common.cancel")}
+              {refused ? t("reader.discardUnsaved", { count: 1 }) : t("common.cancel")}
             </Button>
           )}
           <Button type="submit" disabled={!file || busy || !online}>
-            {t("typedCreate.submit")}
+            {t(refused ? "surfaceSync.retry" : "typedCreate.submit")}
           </Button>
         </div>
       </form>

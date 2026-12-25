@@ -180,19 +180,24 @@ export type Fault = {
  */
 /**
  * `strict`: the server's discovery advertises strict updates, and the sender sends them (the README, "Sending and
- * refusals"); a launch can say otherwise.
+ * refusals"); a launch can say otherwise. `team`: the pages are in a shared space, not one of the account's own.
  */
-export async function world(cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number; strict?: boolean } = {}) {
+export async function world(
+  cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number; team?: boolean; strict?: boolean } = {},
+) {
   const time = manualTime();
   const server = new FakeServer(() => time.real());
   cleanup.push(async () => server.destroy());
   const newId = () => uuid7(randomBytes(16), time.real());
   /** Another iPad of the same account, with its own replica, catalog, faults and request log, on the same server. */
-  const device = () => ipad(cleanup, time, server, newId, pages, options.clientIds, options.strict ?? false);
+  const device = () => ipad(cleanup, time, server, newId, pages, options);
   return { time, server, newId, device, ...device() };
 }
 
-function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: FakeServer, newId: () => string, pages: PageFrame[], clientIds: (() => number) | undefined, strictDefault: boolean) {
+function ipad(
+  cleanup: (() => Promise<unknown>)[], time: ManualTime, server: FakeServer, newId: () => string, pages: PageFrame[],
+  { clientIds, team = false, strict: strictDefault = false }: { clientIds?: () => number; team?: boolean; strict?: boolean },
+) {
   const seeded = new WeakSet<Y.Doc>();
   const root = makeTestTempDir("nibloft-session-");
   cleanup.push(() => removeTestTempDir(root));
@@ -250,15 +255,20 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
           };
           await (guard ? guard(start) : start());
         },
-        // Only the read before a send for moves (`repairMoves` in send.ts) passes a state vector, undefined or not; the
-        // sender's other reads (reconciling, expired IDs, missing dependencies) pass none.
-        snapshot: async (pageId, wireGeneration, ...vector: [stateVector?: Uint8Array]) => {
-          const failure = fault.senderSnapshot?.(pageId);
-          if (failure instanceof Error) throw failure;
-          const snapshot = server.snapshotAt(pageId, wireGeneration, vector[0]);
-          if (failure === "lose") throw new ConnectionError("timeout", { delivery: "unknown" });
-          reads.push({ kind: vector.length ? "moves" : "sender", pageId, order: Number(server.sequence(pageId)) });
-          return snapshot;
+        // Only the read before a send for moves (`repairMoves` in send.ts) passes a state vector (these pages' are never
+        // over its limit); the sender's other reads (a strict round, reconciling, expired IDs, missing dependencies)
+        // pass none.
+        snapshot: async (pageId, wireGeneration, stateVector, beforeSend) => {
+          const guard = await beforeSend?.();
+          const start = async () => {
+            const failure = fault.senderSnapshot?.(pageId);
+            if (failure instanceof Error) throw failure;
+            const snapshot = server.snapshotAt(pageId, wireGeneration, stateVector);
+            if (failure === "lose") throw new ConnectionError("timeout", { delivery: "unknown" });
+            reads.push({ kind: stateVector ? "moves" : "sender", pageId, order: Number(server.sequence(pageId)) });
+            return snapshot;
+          };
+          return guard ? guard(start) : start();
         },
       },
       online: () => alive && online(),
@@ -402,7 +412,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
           captureTargetPageId: null,
           trash: { pages: catalog.trash.map(trashed), more: false },
         },
-        space(),
+        { ...space(), kind: team ? "shared" : "account" },
         ...catalog.frames,
       ] as Catalog;
       catalog.seq++;
@@ -521,7 +531,7 @@ function ipad(cleanup: (() => Promise<unknown>)[], time: ManualTime, server: Fak
             if (!applied && session()) return false;
             if (!applied) {
               const dispatched = yield* tx.all<{ operation_id: string }>(dispatchedRows, [pageId]);
-              yield* followBody(tx, pageId, update, newId, left ?? new Set(dispatched.map((row) => row.operation_id)));
+              yield* followBody(tx, replica, pageId, update, newId, left ?? new Set(dispatched.map((row) => row.operation_id)));
             }
             yield* saveBody(tx, pageId, update, catalog.generation);
             yield* tx.run({ table: "download_pages", key: pageId }, "UPDATE download_pages SET version = ? WHERE page_id = ?", [version, pageId]);

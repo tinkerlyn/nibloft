@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   t,
   type AnnotationColor,
@@ -51,6 +51,7 @@ export const HIGHLIGHTER_COLORS: AnnotationColor[] = ["yellow", "green", "blue",
 
 /** Ink saved after this much time without drawing. */
 const INK_IDLE_MS = 1200;
+const STROKE_CHECKPOINT_MS = 250;
 
 interface InkChange {
   id: string;
@@ -67,6 +68,7 @@ type Active = { id: string; fresh?: boolean; focusComment?: boolean };
  */
 export function useInteractions(o: {
   info: FileInfo;
+  canAnnotate: boolean;
   content: RefObject<HTMLDivElement | null>;
   scroller: RefObject<HTMLDivElement | null>;
   store: AnnotationStore;
@@ -85,13 +87,13 @@ export function useInteractions(o: {
   goTo: (page: number, offset: number) => void;
 }) {
   const { info, content, scroller, store, me, settings, color, setColor, byPage, rotations, tool, sizes } = o;
-  const perms = info.permissions;
+  const perms = { ...info.permissions, canAnnotate: o.canAnnotate, canEditAll: o.canAnnotate && info.permissions.canEditAll };
   const latest = useRef(o);
   latest.current = o;
 
   const [selection, setSelection] = useState<TextAnchor | null>(null);
   const [active, setActive] = useState<Active | null>(null);
-  const { quote, dialog } = useQuoteToPage(info, settings);
+  const { quote, dialog } = useQuoteToPage(info, settings, store.readable);
 
   const readSel = useCallback(() => (content.current ? readSelection(content.current, latest.current.rotations) : null), [content]);
 
@@ -126,6 +128,11 @@ export function useInteractions(o: {
   };
 
   const quoteAnnotation = (a: FileAnnotation | null, fallback?: { page: number; quote: string; color: AnnotationColor }) => {
+    if (!store.readable()) return;
+    if (a) {
+      a = store.get(a.id);
+      if (!a) return;
+    }
     const text = a ? ((a.anchor as TextAnchor).text?.quote ?? a.comment ?? "") : (fallback?.quote ?? "");
     quote({
       attachmentId: info.file.id,
@@ -166,6 +173,10 @@ export function useInteractions(o: {
   const handlers = {
     // Copying from the pages keeps a space between lines (each line is its own piece of text).
     onCopy: (e: React.ClipboardEvent) => {
+      if (!store.readable()) {
+        e.preventDefault();
+        return;
+      }
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || !sel.rangeCount) return;
       const text = cleanQuote(rangeText(sel.getRangeAt(0)));
@@ -311,6 +322,7 @@ export function useInteractions(o: {
               setActive({ id: a.id, focusComment: true });
             }}
             onCopy={() => {
+              if (!store.readable()) return;
               void copyText(selection.text.quote).then((ok) => ok && toast({ text: t("common.copied") }));
               clearSelection();
             }}
@@ -334,7 +346,12 @@ export function useInteractions(o: {
             editable={canChange(activeAnnotation, me.id, perms)}
             focusComment={!!active.focusComment}
             onColor={(c) => store.update(activeAnnotation.id, { color: c })}
-            onComment={(comment) => store.update(activeAnnotation.id, { comment })}
+            canRead={() => !!store.get(activeAnnotation.id)}
+            onDraft={(comment) => {
+              const before = store.get(activeAnnotation.id);
+              return !!before && store.stage(before.id, { ...before, comment }, { comment });
+            }}
+            onComment={(previous, comment) => store.flushComment(activeAnnotation.id, previous, comment)}
             onDelete={() => {
               store.remove(activeAnnotation.id);
               setActive(null);
@@ -402,6 +419,9 @@ function useInk(o: {
   const pan = useRef<{ id: number; x: number; y: number } | null>(null);
   const stroke = useRef<{
     id: number;
+    draftId: string;
+    recoveryPermit?: symbol;
+    checkpointAt: number;
     page: number;
     box: DOMRect;
     rotation: Rotation;
@@ -430,10 +450,10 @@ function useInk(o: {
     base.current.delete(id);
     void latest.current.store.flush(id, before);
   };
-  const change = (c: InkChange, record = true) => {
+  const change = (c: InkChange, record = true, completedInk?: string, recoveryPermit?: symbol) => {
     const { store } = latest.current;
+    if (!store.stage(c.id, c.after, null, completedInk, recoveryPermit)) return;
     if (!base.current.has(c.id)) base.current.set(c.id, c.before);
-    store.stage(c.id, c.after);
     if (record) {
       undoStack.current.push(c);
       redoStack.current = [];
@@ -446,43 +466,56 @@ function useInk(o: {
     );
   };
 
-  const addStroke = (page: number, s: InkStroke) => {
-    const { store, me } = latest.current;
+  const inkAnnotation = (id: string, page: number, ink: InkStroke): FileAnnotation => {
+    const { attachmentId, me } = latest.current;
+    const now = new Date().toISOString();
+    const annotationColor = ink.tool === "highlighter" ? (ink.color as AnnotationColor) : (PEN_COLORS.find((p) => p.color === ink.color)?.annotation ?? "gray");
+    return {
+      id,
+      attachmentId,
+      kind: "ink",
+      color: annotationColor,
+      page,
+      anchor: { v: 1, pages: [{ page }], strokes: [ink] },
+      comment: null,
+      fileSha: null,
+      rev: 0,
+      createdBy: me.id,
+      createdByName: me.name,
+      updatedBy: me.id,
+      createdAt: now,
+      updatedAt: now,
+      deletedAt: null,
+    };
+  };
+
+  const addStroke = (page: number, ink: InkStroke, draftId: string, recoveryPermit?: symbol) => {
+    const { store } = latest.current;
     const id = session.current.get(page);
     const existing = id ? store.get(id) : null;
-    const now = new Date().toISOString();
-    if (existing && existing.kind === "ink") {
+    if (existing?.kind === "ink") {
       const anchor = existing.anchor as InkAnchor;
-      change({
-        id: existing.id,
-        before: existing,
-        after: { ...existing, anchor: { v: 1, pages: anchor.pages, strokes: [...anchor.strokes, s] }, updatedAt: now },
-      });
+      change(
+        {
+          id: existing.id,
+          before: existing,
+          after: { ...existing, anchor: { v: 1, pages: anchor.pages, strokes: [...anchor.strokes, ink] }, updatedAt: new Date().toISOString() },
+        },
+        true,
+        draftId,
+      );
       return;
     }
-    const newId = randomId();
-    session.current.set(page, newId);
-    const annotationColor = s.tool === "highlighter" ? (s.color as AnnotationColor) : (PEN_COLORS.find((p) => p.color === s.color)?.annotation ?? "gray");
-    change({
-      id: newId,
-      before: null,
-      after: {
-        id: newId,
-        attachmentId: latest.current.attachmentId,
-        kind: "ink",
-        color: annotationColor,
-        page,
-        anchor: { v: 1, pages: [{ page }], strokes: [s] },
-        comment: null,
-        fileSha: null,
-        rev: 0,
-        createdBy: me.id,
-        createdByName: me.name,
-        updatedBy: me.id,
-        createdAt: now,
-        updatedAt: now,
-        deletedAt: null,
-      },
+    session.current.set(page, draftId);
+    change({ id: draftId, before: null, after: inkAnnotation(draftId, page, ink) }, true, draftId, recoveryPermit);
+  };
+
+  const storedStroke = (s: NonNullable<typeof stroke.current>) => {
+    const w = INK_WIDTHS[tool === "highlighter" ? "highlighter" : "pen"][width] / s.k;
+    return toStroke(s.points, { width: s.box.width, height: s.box.height }, s.rotation, {
+      tool: tool === "highlighter" ? "highlighter" : "pen",
+      color: tool === "highlighter" ? highlighterColor : color,
+      width: w,
     });
   };
 
@@ -515,7 +548,14 @@ function useInk(o: {
    */
   const drawLive = (s: NonNullable<typeof stroke.current>) => {
     s.frame = 0;
-    if (!s.path || stroke.current !== s) return;
+    if (stroke.current !== s || !latest.current.store.editable()) return;
+    const now = performance.now();
+    if (now >= s.checkpointAt) {
+      s.checkpointAt = now + STROKE_CHECKPOINT_MS;
+      const ink = storedStroke(s);
+      if (ink) latest.current.store.checkpointInk(inkAnnotation(s.draftId, s.page, ink));
+    }
+    if (!s.path) return;
     for (let i = s.shown.length; i < s.points.length; i++) {
       const p = s.points[i]!;
       s.shown.push({ ...p, x: p.x * s.k, y: p.y * s.k });
@@ -556,7 +596,7 @@ function useInk(o: {
       capture(content.current, e.pointerId);
       return;
     }
-    if (!perms.canAnnotate || stroke.current || (e.button !== 0 && !(e.buttons & 32))) return;
+    if (!perms.canAnnotate || !latest.current.store.editable() || stroke.current || (e.button !== 0 && !(e.buttons & 32))) return;
     if (e.pointerType === "touch" && !e.isPrimary) return;
     const p = pointOnPage(content.current!, e.clientX, e.clientY, rotations);
     if (!p) return;
@@ -564,8 +604,12 @@ function useInk(o: {
     capture(content.current, e.pointerId);
     const eraser = tool === "eraser" || !!(e.buttons & 32);
     const size = sizes[p.page]!;
+    const draftId = randomId();
     const s = {
       id: e.pointerId,
+      draftId,
+      recoveryPermit: !eraser && e.nativeEvent.isTrusted ? latest.current.store.beginPdfInk(draftId) : undefined,
+      checkpointAt: 0,
       page: p.page,
       box: p.box,
       rotation: p.rotation,
@@ -611,8 +655,10 @@ function useInk(o: {
     }
     const s = stroke.current;
     if (!s || e.pointerId !== s.id) return;
+    if (!e.nativeEvent.isTrusted) s.recoveryPermit = undefined;
     const events = e.nativeEvent.getCoalescedEvents?.() ?? [e.nativeEvent];
     for (const ev of events.length ? events : [e.nativeEvent]) {
+      if (!ev.isTrusted) s.recoveryPermit = undefined;
       if (s.eraser) {
         const x = (ev.clientX - s.box.left) / s.box.width;
         const y = (ev.clientY - s.box.top) / s.box.height;
@@ -632,7 +678,7 @@ function useInk(o: {
     if (!s || e.pointerId !== s.id) return;
     // Where the pen lifted is the stroke's last sample: a flick faster than a frame still ends there.
     if (!cancelled && !s.eraser) addRelease(s.points, pointOf(e, s));
-    finish(s, !cancelled);
+    finish(s, !cancelled, e.nativeEvent.isTrusted ? s.recoveryPermit : undefined);
   };
 
   /**
@@ -656,22 +702,21 @@ function useInk(o: {
   useEffect(() => whenHidden(document, () => interruptNow.current()), []);
 
   /** Ends a stroke: its live ink goes, and a kept one is added in the same task, so no frame shows neither. */
-  const finish = (s: NonNullable<typeof stroke.current>, keep: boolean) => {
+  const finish = (s: NonNullable<typeof stroke.current>, keep: boolean, recoveryPermit?: symbol) => {
     stroke.current = null;
     if (s.frame) cancelAnimationFrame(s.frame);
     s.path?.remove();
     for (const piece of s.pieces) piece.remove();
-    if (!keep || s.eraser || !s.points.length) return;
-    const w = INK_WIDTHS[tool === "highlighter" ? "highlighter" : "pen"][width] / s.k;
-    const made = toStroke(s.points, { width: s.box.width, height: s.box.height }, s.rotation, {
-      tool: tool === "highlighter" ? "highlighter" : "pen",
-      color: tool === "highlighter" ? highlighterColor : color,
-      width: w,
-    });
-    if (made) addStroke(s.page, made);
+    if (!keep || s.eraser) {
+      latest.current.store.cancelInk(s.draftId);
+      return;
+    }
+    const ink = storedStroke(s);
+    if (ink) addStroke(s.page, ink, s.draftId, recoveryPermit);
   };
 
   const undo = () => {
+    if (!latest.current.store.editable()) return false;
     const c = undoStack.current.pop();
     if (!c) return false;
     redoStack.current.push(c);
@@ -679,6 +724,7 @@ function useInk(o: {
     return true;
   };
   const redo = () => {
+    if (!latest.current.store.editable()) return false;
     const c = redoStack.current.pop();
     if (!c) return false;
     undoStack.current.push(c);
@@ -690,8 +736,8 @@ function useInk(o: {
     for (const id of [...timers.current.keys()]) flushNow(id);
     session.current.clear();
   };
-  // Leaving the reader ends a stroke in progress (no frame request outlives it) and sends what is waiting.
-  useEffect(
+  // Finish the stroke before the reader releases its draft journal.
+  useLayoutEffect(
     () => () => {
       interruptNow.current();
       endSession();

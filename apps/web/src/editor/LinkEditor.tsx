@@ -16,8 +16,8 @@ import { hasTypedBody } from "../page-types/type";
 import { copyText } from "../lib/browser";
 import { Button, CancelButton, Modal } from "../components/ui";
 import { IconPanel, remember } from "../components/IconPicker";
-import { toast } from "../components/Toasts";
-import { pickFiles, uploadFile } from "./upload";
+import { pickFiles } from "./upload";
+import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "./UploadRecovery";
 import { LinkIcon } from "./LinkIcon";
 import {
   applyLink,
@@ -448,7 +448,11 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
   const [href, setHref] = useState(initial.href);
   const [preview, setPreview] = useState<LinkPreview | null>(null);
   const [loading, setLoading] = useState(false);
-  const [uploading, setUploading] = useState(false);
+  const [openedDoc] = useState(() => editor.state.doc);
+  const targetCurrent = useEditorState({ editor, selector: ({ editor }) => editor.isEditable && editor.state.doc === openedDoc });
+  const card = draft.style === "card";
+  const recovery = useUploadRecovery(pageId, targetCurrent && card, editor);
+  const { busy: uploading, count: refused, locked, checking } = useUploadState(recovery);
   const [brokenImage, setBrokenImage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [iconAnchor, setIconAnchor] = useState<HTMLElement | null>(null);
@@ -478,7 +482,7 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
 
   function save(e: FormEvent) {
     e.preventDefault();
-    if (uploading) return;
+    if (uploading || !targetCurrent || editor.isDestroyed || editor.state.doc !== openedDoc) return;
     const url = normalizeHref(href);
     if (!url) return setError(t("link.invalid"));
     applyLink(editor.view, target, { ...draft, href: url });
@@ -486,30 +490,17 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
     editor.commands.focus();
   }
 
-  async function upload() {
-    let file: File | undefined;
-    setUploading(true);
-    try {
-      [file] = await pickFiles("image/png,image/jpeg,image/gif,image/webp,image/avif,.webp", false);
-      if (!file) return;
-      setError(null);
-      const { url } = await uploadFile(pageId, file, "card-image");
-      const image = new Image();
-      image.referrerPolicy = "no-referrer";
-      image.src = url;
-      await image.decode();
-      set({ image: url });
-    } catch (err) {
-      toast({
-        text: t("editor.uploadFailed", { name: file?.name ?? t("link.image"), error: err instanceof Error ? err.message : String(err) }),
-        tone: "error",
-      });
-    } finally {
-      setUploading(false);
-    }
+  function upload() {
+    setError(null);
+    void recovery?.start(() => pickFiles("image/png,image/jpeg,image/gif,image/webp,image/avif,.webp", false), {
+      kind: "card-image",
+      valid: () => !editor.isDestroyed && editor.isEditable && editor.state.doc === openedDoc,
+      apply: ([file]) => {
+        if (file) set({ image: file.url });
+      },
+    });
   }
 
-  const card = draft.style === "card";
   return (
     <Modal title={existing ? t("link.edit") : t("link.add")} onClose={onClose} closeRef={closeRef} wide>
       <form onSubmit={save} className="space-y-4" data-link-dialog>
@@ -636,7 +627,7 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
                 </span>
               )}
               <div className="flex flex-col items-start gap-1">
-                <button type="button" className={small} onClick={() => void upload()} disabled={uploading}>
+                <button type="button" className={small} onClick={upload} disabled={!recovery || uploading || !!refused || locked || checking}>
                   {uploading ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />} {t("link.imageUpload")}
                 </button>
                 <button
@@ -644,6 +635,7 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
                   className={small}
                   disabled={loading || uploading || !href.trim()}
                   onClick={async () => {
+                    recovery?.reset();
                     const url = normalizeHref(href);
                     const p = preview?.url === url ? preview : url ? await fetchPreview(url) : null;
                     if (p?.image) setDraft((d) => (d.image === draft.image ? { ...d, image: p.image } : d));
@@ -653,22 +645,32 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
                   <Globe size={13} /> {t("link.imageFromPage")}
                 </button>
                 {draft.image && (
-                  <button type="button" className={small} onClick={() => set({ image: null })} disabled={uploading}>
+                  <button
+                    type="button"
+                    className={small}
+                    onClick={() => {
+                      recovery?.reset();
+                      set({ image: null });
+                    }}
+                    disabled={uploading}
+                  >
                     <X size={13} /> {t("link.imageRemove")}
                   </button>
                 )}
               </div>
             </div>
+            <UploadRecoveryActions recovery={recovery} />
           </div>
         )}
 
-        {error && <p className="text-sm text-red-600">{error}</p>}
+        {(!targetCurrent || error) && <p className="text-sm text-red-600">{targetCurrent ? error : t("mobileSidebar.syncConflicted")}</p>}
 
         <div className="flex items-center justify-between gap-2 pt-1">
           {existing ? (
             <Button
               type="button"
               variant="danger"
+              disabled={!targetCurrent}
               onClick={() => {
                 applyLink(editor.view, target, null);
                 closeRef.current?.();
@@ -682,7 +684,7 @@ function LinkDialog({ editor, pageId, target, onClose }: { editor: Editor; pageI
           )}
           <div className="flex gap-2">
             <CancelButton onClose={onClose} />
-            <Button type="submit" disabled={uploading || !href.trim()}>
+            <Button type="submit" disabled={!targetCurrent || uploading || !href.trim()}>
               {t("common.save")}
             </Button>
           </div>

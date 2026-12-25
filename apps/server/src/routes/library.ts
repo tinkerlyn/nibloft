@@ -4,8 +4,7 @@ import { documentLinkedIds, type LibraryPage, type PageGraph } from "@nibloft/sh
 import type { Db } from "../db/index.js";
 import { pages, users, workspaces } from "../db/schema.js";
 import { requireUser } from "../http.js";
-import { scopeAllows } from "../api-tokens.js";
-import { getChain, isTrashed, memberWorkspaceIds, sharedPageIdsOf } from "../permissions.js";
+import { getChain, grantedPageWorkspaceReader, isTrashed, memberWorkspaceIds, pageGrantsOf } from "../permissions.js";
 import { getPageMeta, listDescendants, listWorkspacePages, inTree, treePages, toSummary, type PageMeta } from "../pages.js";
 import { homePageOf } from "../home.js";
 import type { ProseMirrorNode } from "../collab.js";
@@ -16,17 +15,20 @@ import type { ProseMirrorNode } from "../collab.js";
  */
 export function readablePages(db: Db, userId: string): PageMeta[] {
   const byId = new Map<string, PageMeta>();
-  for (const id of memberWorkspaceIds(db, userId)) for (const p of listWorkspacePages(db, id)) byId.set(p.id, p);
-  for (const pageId of sharedPageIdsOf(db, userId)) {
+  const memberOf = new Set(memberWorkspaceIds(db, userId));
+  const { canRead } = grantedPageWorkspaceReader(db, userId, memberOf);
+  for (const id of memberOf) for (const p of listWorkspacePages(db, id)) byId.set(p.id, p);
+  // Process grants that can reach outside the source workspace first, so local grants cannot shadow them.
+  const grants = pageGrantsOf(db, userId).sort((a, b) => Number(a.localOnly) - Number(b.localOnly));
+  for (const { id: pageId, workspaceId, localOnly } of grants) {
     if (byId.has(pageId) || isTrashed(getChain(db, pageId))) continue;
     const root = getPageMeta(db, pageId);
-    if (root && inTree(root)) byId.set(root.id, root);
-    for (const d of treePages(listDescendants(db, pageId))) byId.set(d.id, d);
+    if (root && inTree(root) && canRead(workspaceId, workspaceId)) byId.set(root.id, root);
+    for (const d of treePages(listDescendants(db, pageId))) if (canRead(d.workspaceId, workspaceId, localOnly)) byId.set(d.id, d);
   }
   const home = homePageOf(db, userId);
   if (home) byId.delete(home);
-  // With a personal token: its spaces only.
-  return [...byId.values()].filter((p) => scopeAllows(p.workspaceId));
+  return [...byId.values()].filter((p) => canRead(p.workspaceId, p.workspaceId));
 }
 
 /** "All pages" and the graph of the links between them. */
@@ -56,6 +58,7 @@ export const libraryRoutes: FastifyPluginAsync = async (app) => {
     };
     const result: LibraryPage[] = list.map((p) => ({
       ...toSummary(p),
+      parentId: p.parentId && byId.has(p.parentId) ? p.parentId : null,
       workspaceName: spaces.get(p.workspaceId) ?? null,
       path: pathOf(p),
       createdByName: p.createdBy ? (authors.get(p.createdBy) ?? null) : null,

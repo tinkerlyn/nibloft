@@ -2042,7 +2042,7 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       stored.destroy();
       await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "read-row", bytes: read, origin: "remote" }));
       const before = new Set((await d.allRows()).map(({ operation_id }) => operation_id));
-      await d.replica.write((tx) => followBody(tx, "p", older, w.newId, new Set()));
+      await d.replica.write((tx) => followBody(tx, d.replica, "p", older, w.newId, new Set()));
       // What the read showed the server holds, though the body lacks it: the repair follows the browser's typing.
       const written = (await d.allRows())
         .filter(({ operation_id }) => !before.has(operation_id))

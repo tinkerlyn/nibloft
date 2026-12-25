@@ -1,6 +1,8 @@
 // Changes not sent for Notebook and Whiteboard work: the reason line, what Discard deletes, and one entry per page for
 // work set aside as a whole.
 import { describe, expect, it, vi } from "vitest";
+import { Alert } from "react-native";
+import { ConnectionError } from "../../src/connection/errors";
 import { setLocaleResolver, t as translate } from "../../src/reuse/i18n";
 
 vi.mock("react-native", () => ({ Alert: { alert: vi.fn() }, Text: () => null, View: () => null }));
@@ -71,6 +73,37 @@ describe("Changes not sent for ink", () => {
     expect(labels[1]).toBe("Discard changes");
   });
 
+  it("names the storage limit, and offers Retry only on work it refused", async () => {
+    const full = entry({ sequence: 1, error: "storage_limit:pool_limit" });
+    expect(refusedMessage(full, t)).toBe(t("policy.storage.poolLimit"));
+    expect(refusedMessage(entry({ error: "storage_limit" }), t)).toBe(t("policy.storageLimit"));
+    const pressed: [string, () => void][] = [];
+    const retry = vi.fn(async () => {});
+    vi.mocked(Alert.alert).mockClear();
+    InkRefusals({
+      entries: [{ ...full, retry }, entry({ sequence: 2, error: "dependency_failed" })],
+      pages: new Map(),
+      t,
+      button: (label, press) => {
+        pressed.push([label, press]);
+        return null;
+      },
+      style: undefined,
+      titleStyle: undefined,
+      textStyle: undefined,
+      onDiscard: async () => undefined,
+      onCopy: async () => true,
+      failed: () => undefined,
+    });
+    expect(pressed.map(([label]) => label)).toEqual([t("surfaceSync.retry"), t("mobileSidebar.discard"), t("mobileSidebar.discard")]);
+    pressed[0]![1]();
+    await vi.waitFor(() => expect(retry).toHaveBeenCalledOnce());
+    expect(Alert.alert).not.toHaveBeenCalled();
+    retry.mockRejectedValueOnce(new ConnectionError("offline"));
+    pressed[0]![1]();
+    await vi.waitFor(() => expect(Alert.alert).toHaveBeenCalledExactlyOnceWith(t("offline.unavailable")));
+  });
+
   const text = (fields: Partial<Parameters<typeof mergeRefusedInk>[1][number]>) => ({
     pageId: "p",
     itemId: "t1",
@@ -124,6 +157,28 @@ describe("Changes not sent for ink", () => {
     expect(labels).toEqual([t("ink.textAddCopy"), t("mobileSidebar.discard"), t("mobileSidebar.discard")]);
     expect(JSON.stringify(lines)).toContain("“Mine”");
     expect(JSON.stringify(lines)).toContain("“Theirs”");
+  });
+
+  it("says that a text wasn't sent for lack of storage", () => {
+    const [refused] = mergeRefusedInk([entry({ sequence: 2, ops: ["update"] })], [text({ reason: "storage_limit:member_allocation" })]);
+    const lines: unknown[] = [];
+    const tree = InkRefusals({
+      entries: [{ ...refused!, retry: async () => {} }],
+      pages: new Map(),
+      t,
+      button: (label) => {
+        lines.push(label);
+        return null;
+      },
+      style: undefined,
+      titleStyle: undefined,
+      textStyle: undefined,
+      onDiscard: async () => undefined,
+      onCopy: async () => true,
+      failed: () => undefined,
+    });
+    expect(lines).toContain(t("surfaceSync.retry"));
+    expect(JSON.stringify(tree)).toContain(t("policy.storage.memberAllocation"));
   });
 
   it("keeps work set aside with its page as one entry, counting its texts, and quotes the typed texts in it", () => {

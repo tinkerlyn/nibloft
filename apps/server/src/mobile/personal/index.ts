@@ -15,6 +15,7 @@ import type { DbLike } from "../../db/index.js";
 import { HttpError, notFound, parseBody } from "../../http.js";
 import { assertUnlocked } from "../../locks.js";
 import { requirePageRole } from "../../permissions.js";
+import { requirePlugins } from "../../plugins.js";
 import { dispatchStandardRowCreation } from "../../standard-row-creation.js";
 import { recheckMobileAccess, type MobileRouteScope } from "../access.js";
 import { catalogClockQuery, CatalogCheckpointUnavailable, observeMobileWatermark, type CatalogClock } from "../changes/generation.js";
@@ -28,7 +29,7 @@ import { personalHandlers, personalReplay, publishLiveTasks } from "./commands.j
 import { personalSequence } from "./generation.js";
 import { createPersonalStream } from "./stream.js";
 import { taskMentionDirectory } from "./task-assignees.js";
-import { readTimer, withTimerLog, type TimerLogWrite } from "./timer.js";
+import { checkTimerReplay, readTimer, withTimerLog, type TimerLogWrite } from "./timer.js";
 
 export { personalEventRecipients } from "./recipients.js";
 
@@ -88,6 +89,7 @@ export const mobileArea: MobileArea = {
           timerTracking: timer,
           timerLogRenewal: timer,
           timerLogReuseNotice: timer,
+          timerLogDestination: timer,
           reminderBadge: true,
         },
       },
@@ -96,7 +98,7 @@ export const mobileArea: MobileArea = {
   routes: async (app) => {
     const { db } = app;
     const secret = app.config.appSecret;
-    const stream = createPersonalStream(db, secret, () => app.plugins.mobileTimer());
+    const stream = createPersonalStream(db, secret, (tx, userId) => app.plugins.mobileTimer(userId, tx));
     const effects = commandEffects(app);
     const clock = db.$client.prepare<[], CatalogClock>(catalogClockQuery);
     const newBatchLimit = app.rateLimit({
@@ -113,6 +115,7 @@ export const mobileArea: MobileArea = {
         config: accountScope("POST", "/api/comments/notifications/read"),
       },
       async (req, reply) => {
+        reply.header("cache-control", "private, no-store");
         const input = parseBody(mobilePersonalSnapshot, req.body ?? {});
         if (!input.cursor) await newBatchLimit.call(app, req, reply);
         return respond(reply, () => stream("snapshot", (tx) => authorize(tx, req), input));
@@ -126,6 +129,7 @@ export const mobileArea: MobileArea = {
         config: accountScope("POST", "/api/comments/notifications/read"),
       },
       async (req, reply) => {
+        reply.header("cache-control", "private, no-store");
         const input = parseBody(mobilePersonalChanges, req.body);
         if (input.baseline !== undefined) await newBatchLimit.call(app, req, reply);
         return respond(reply, () => stream("changes", (tx) => authorize(tx, req), input));
@@ -208,30 +212,40 @@ export const mobileArea: MobileArea = {
         return pending ? [pending] : [];
       });
       if (loading.length) await Promise.allSettled(loading);
+      const first = batch.commands[0];
+      const isTimer = first?.type.startsWith("timer.");
+      const authorizeCommand = (tx: DbLike) => {
+        const principal = authorize(tx, req);
+        // Policy refusals are temporary. Stop before S06 reads or records any receipt.
+        if (isTimer) requirePlugins(tx, { kind: "account", id: principal.user.id });
+        return principal;
+      };
       const execute = (writeLog?: TimerLogWrite) => {
         const store = createScopedCommandStore(db, secret, personalHandlers(app, updates, writeLog), {
           replay: personalReplay(app),
           encode: encodeCommentReceipt,
           accountSavedSearches: true,
           retryRefusal: (command, reason) =>
-            retryLog && command.type === "timer.log" && ["no_permission", "locked", "target_deleted", "target_trashed", "validation"].includes(reason),
+            retryLog && command.type === "timer.log" && (
+              ["no_permission", "locked", "target_deleted", "target_trashed", "validation"].includes(reason) ||
+              (reason === "definition_edited" && command.payload.input.destination !== undefined)
+            ),
         });
         return store.execute(
           batch,
           (tx) => {
-            const { user, sessionId } = authorize(tx, req);
+            const { user, sessionId } = authorizeCommand(tx);
             return { userId: user.id, sessionId };
           },
           Date.now(),
           input,
         );
       };
-      const first = batch.commands[0];
       const isLog = first?.type === "timer.log";
       let recorded;
       if (isLog) {
         const { user } = db.transaction((tx) => {
-          const principal = authorize(tx, req);
+          const principal = authorizeCommand(tx);
           assertCommandGeneration(tx, batch.incarnation);
           return principal;
         });
@@ -245,6 +259,12 @@ export const mobileArea: MobileArea = {
         const tasks = [effects.wake()];
         if (isLog) tasks.push(dispatchStandardRowCreation(app, req));
         await Promise.race([Promise.all(tasks), new Promise((resolve) => setTimeout(resolve, 2000).unref())]);
+      }
+      if (isTimer) {
+        db.transaction((tx) => {
+          const { user } = authorizeCommand(tx);
+          if (isLog && result.outcomes[0]?.outcome === "applied") checkTimerReplay(app, tx, { userId: user.id }, first);
+        });
       }
       return publishCheckpoint(reply, result);
     }
@@ -268,7 +288,10 @@ export const mobileArea: MobileArea = {
         exposeHeadRoute: false,
         config: accountScope("GET", "/api/plugins/:id/*"),
       },
-      async (req) => db.transaction((tx) => readTimer(app, tx, authorize(tx, req).user.id)),
+      async (req, reply) => {
+        reply.header("cache-control", "private, no-store");
+        return db.transaction((tx) => readTimer(app, tx, authorize(tx, req).user.id));
+      },
     );
 
     for (const [method, suffix] of [
@@ -294,9 +317,11 @@ export const mobileArea: MobileArea = {
         bodyLimit: 256 * 1024,
         config: accountScope(method, "/api/plugins/:id/*", suffix),
         async handler(req, reply) {
+          reply.header("cache-control", "private, no-store");
           const recheck = () => authorize(db, req);
-          recheck();
-          if (!app.plugins.mobileTimer()) throw notFound();
+          const { user } = recheck();
+          requirePlugins(db, { kind: "account", id: user.id });
+          if (!app.plugins.mobileTimer(user.id)) throw notFound();
           const params = req.params as Record<string, string>;
           const path = suffix.replace(/:([a-zA-Z]+)/g, (_, key) => encodeURIComponent(params[key]!));
           return app.plugins.handle("timer", path, req, reply, recheck);
@@ -312,6 +337,7 @@ export const mobileArea: MobileArea = {
           config: accountScope("POST", "/api/plugins/:id/*"),
         },
         async (req, reply) => {
+          reply.header("cache-control", "private, no-store");
           const parsed = mobileTimerRequest[operation].safeParse(req.body);
           if (!parsed.success) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
           const { incarnation, command } = parsed.data;

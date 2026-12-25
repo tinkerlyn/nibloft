@@ -3,14 +3,15 @@ import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import { Film, Upload } from "lucide-react";
 import { safeHref, t, VIDEO_PROVIDER_NAMES, videoSource } from "@nibloft/shared";
 import { useBranding } from "../lib/branding";
-import { pickFiles, uploadFile } from "./upload";
+import { pickFiles } from "./upload";
+import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "./UploadRecovery";
 
 /** Players get a sandbox: their own scripts and full screen, nothing on this site. */
 const SANDBOX = "allow-scripts allow-same-origin allow-presentation allow-popups";
 const ALLOW = "accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; fullscreen";
 
 /** A video: a site's player (YouTube, Vimeo…) or a video file. Empty, it asks for a link or a file. */
-export function VideoBlockView({ node, updateAttributes, deleteNode, editor, extension, selected }: NodeViewProps) {
+export function VideoBlockView({ node, updateAttributes, deleteNode, editor, extension, selected, getPos }: NodeViewProps) {
   const pageId = (extension.options as { pageId: string | null }).pageId;
   const editable = editor.isEditable;
   const src = (node.attrs.src as string | null) ?? "";
@@ -19,7 +20,8 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
   const fallbackHref = safeHref(src);
   const [value, setValue] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [uploading, setUploading] = useState(false);
+  const recovery = useUploadRecovery(pageId, editable && !source, src);
+  const { busy: uploading, count: refused, locked, checking } = useUploadState(recovery);
 
   function submit(e: FormEvent) {
     e.preventDefault();
@@ -29,21 +31,21 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
     setValue(null);
   }
 
-  async function upload() {
-    if (!pageId) return;
-    const [file] = await pickFiles("video/mp4,video/webm,video/ogg,video/quicktime");
-    if (!file) return;
-    setUploading(true);
+  function upload() {
     setError(null);
-    try {
-      const up = await uploadFile(pageId, file);
-      updateAttributes({ src: up.url });
-      setValue(null);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setUploading(false);
-    }
+    void recovery?.start(() => pickFiles("video/mp4,video/webm,video/ogg,video/quicktime", false), {
+      valid: () => {
+        if (editor.isDestroyed || !editor.isEditable) return false;
+        const pos = getPos();
+        const current = pos === undefined ? null : editor.state.doc.nodeAt(pos);
+        return current?.type === node.type && (current.attrs.src ?? "") === src;
+      },
+      apply: ([up]) => {
+        if (!up) return;
+        updateAttributes({ src: up.url });
+        setValue(null);
+      },
+    });
   }
 
   const frame = `video-block my-2 overflow-hidden rounded-lg ${selected ? "ring-2 ring-blue-400" : ""}`;
@@ -115,7 +117,7 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
               <button
                 type="button"
                 onClick={upload}
-                disabled={uploading}
+                disabled={!recovery || uploading || !!refused || locked || checking}
                 className="flex items-center gap-1 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200 disabled:opacity-50 dark:text-neutral-300 dark:hover:bg-neutral-800"
               >
                 <Upload size={14} /> {uploading ? t("video.uploading") : t("video.upload")}
@@ -123,6 +125,7 @@ export function VideoBlockView({ node, updateAttributes, deleteNode, editor, ext
             )}
           </form>
         )}
+        {editable && <UploadRecoveryActions recovery={recovery} />}
         {(error || (src && editable)) && <p className="mt-2 text-xs text-red-600">{error ?? t("video.unsupported")}</p>}
         {editable && <p className="mt-2 text-xs text-neutral-500">{t("video.help")}</p>}
       </div>

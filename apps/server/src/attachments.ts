@@ -1,11 +1,12 @@
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { Db, DbLike } from "./db/index.js";
-import { attachments, filePageBodies } from "./db/schema.js";
+import { attachments, fileCellUploads, filePageBodies } from "./db/schema.js";
 import { t } from "@nibloft/shared";
 import { cleanFilePageStages, fileStore, isFileBusy } from "./files.js";
 import { cleanImageCache } from "./image-variants.js";
 import { cleanPdfPageCache } from "./pdf.js";
+import { retainsAttachmentObject, reconcileStorageReservations } from "./storage-quota.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
 
@@ -148,7 +149,7 @@ export function byteRange(header: string, size: number): { start: number; end: n
 const cleaning = new Map<string, { pass: Promise<number>; started: boolean }>();
 const backups = new Map<string, { count: number; deferred: boolean }>();
 
-/** Keeps the originals referenced by a local backup alive from the SQLite snapshot until ZIP completion. */
+/** Defers orphan removal while a backup reads originals from the filesystem or bucket. */
 export function holdBackupFiles(db: Db, dataDir: string, onError: (error: unknown) => void) {
   const state = backups.get(dataDir) ?? { count: 0, deferred: false };
   backups.set(dataDir, state);
@@ -166,7 +167,7 @@ export function holdBackupFiles(db: Db, dataDir: string, onError: (error: unknow
 async function removeOrphanFile(db: Db, dataDir: string, id: string): Promise<boolean> {
   if (isFileBusy(id)) return false;
   // An upload may have published its attachment while cleanup was waiting for I/O.
-  if (db.select({ id: attachments.id }).from(attachments).where(eq(attachments.id, id)).get()) return false;
+  if (retainsAttachmentObject(db, id)) return false;
   const backup = backups.get(dataDir);
   if (backup) {
     backup.deferred = true;
@@ -185,7 +186,7 @@ export async function cleanDeletedAttachments(db: Db, dataDir: string, ids: stri
  * Removes files whose attachment row is gone (deleted pages or workspaces). Runs in the background: one pass at a time,
  * per data folder. Calls during a pass share the next pass. Files being written are left alone (`isFileBusy`).
  */
-export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
+export function cleanOrphanFiles(db: Db, dataDir: string, onAbandonedReservations?: (count: number) => void): Promise<number> {
   const previous = cleaning.get(dataDir);
   // A deletion requested during a running pass may include objects that pass already checked: it waits for the next
   // one. A pass that hasn't started yet lists the store after the caller's deletion, so callers can share it.
@@ -194,6 +195,9 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
   entry.pass = (async () => {
     if (previous) await previous.pass.catch(() => undefined);
     entry.started = true;
+    db.delete(fileCellUploads).where(sql`${fileCellUploads.expiresAt} <= ${Date.now()}`).run();
+    const abandoned = reconcileStorageReservations(db);
+    if (abandoned) onAbandonedReservations?.(abandoned);
     await cleanFilePageStages(dataDir);
     const store = fileStore(dataDir);
     const ids: string[] = [];

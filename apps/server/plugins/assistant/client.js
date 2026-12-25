@@ -46,6 +46,35 @@ const TEXTS = {
     s2: "What is left to do?",
     s3: "Suggest a plan for this page",
     s4: "Write a conclusion",
+    sentMetered: "The selected text is sent to the AI service at {host}.",
+    chatSentMetered: "This page is sent to the AI service at {host} with each question.",
+    review: "Before anything is sent, you see the model, its rate and the limit of the answer.",
+    model: "Model",
+    loadingModels: "Loading the models…",
+    noModel: "No model is available to you on this page.",
+    rate: "Rate per million tokens: {input} credits for input, {cachedInput} for cached input, {output} for output.",
+    rateOwnKey: "This model uses a stored key. Its provider bills the owner of that key.",
+    rateUnknown: "The AI service states no rate for this model.",
+    answerLimit: "The answer has at most {n} tokens.",
+    payer: "The owner of this page is charged.",
+    stopCharge: "Stopping ends the text. The request may still be charged.",
+    unfinished: "Unfinished answer",
+    lost: "The connection was lost before the answer was complete.",
+    checking: "Checking whether this request was charged…",
+    check: "Check again",
+    outcomes: {
+      settled: "This request was charged.",
+      canceled: "Nothing was charged for this request.",
+      unresolved: "It isn't known yet whether this request was charged. Checking doesn't send the text again.",
+      none: "The server has no record of sending this request.",
+    },
+    states: {
+      missing: "no key stored",
+      invalid: "key refused",
+      exhausted: "key without quota",
+      removed: "key removed",
+      "key-unavailable": "key unavailable",
+    },
   },
   fr: {
     menu: "IA",
@@ -91,6 +120,35 @@ const TEXTS = {
     s2: "Qu'est-ce qui reste à faire ?",
     s3: "Propose un plan pour cette page",
     s4: "Écris une conclusion",
+    sentMetered: "Le texte sélectionné est envoyé au service d'IA sur {host}.",
+    chatSentMetered: "Cette page est envoyée au service d'IA sur {host} avec chaque question.",
+    review: "Avant tout envoi, vous voyez le modèle, son tarif et la limite de la réponse.",
+    model: "Modèle",
+    loadingModels: "Chargement des modèles…",
+    noModel: "Aucun modèle n'est disponible pour vous sur cette page.",
+    rate: "Tarif par million de tokens : {input} crédits en entrée, {cachedInput} pour l'entrée en cache, {output} en sortie.",
+    rateOwnKey: "Ce modèle utilise une clé enregistrée. Son fournisseur facture le propriétaire de cette clé.",
+    rateUnknown: "Le service d'IA n'indique aucun tarif pour ce modèle.",
+    answerLimit: "La réponse compte au plus {n} tokens.",
+    payer: "C'est le propriétaire de cette page qui est débité.",
+    stopCharge: "Arrêter met fin au texte. La demande peut tout de même être débitée.",
+    unfinished: "Réponse inachevée",
+    lost: "La connexion a été perdue avant la fin de la réponse.",
+    checking: "Vérification du débit de cette demande…",
+    check: "Vérifier à nouveau",
+    outcomes: {
+      settled: "Cette demande a été débitée.",
+      canceled: "Rien n'a été débité pour cette demande.",
+      unresolved: "On ne sait pas encore si cette demande a été débitée. Vérifier ne renvoie pas le texte.",
+      none: "Le serveur n'a aucune trace de l'envoi de cette demande.",
+    },
+    states: {
+      missing: "aucune clé enregistrée",
+      invalid: "clé refusée",
+      exhausted: "clé sans quota",
+      removed: "clé supprimée",
+      "key-unavailable": "clé indisponible",
+    },
   },
   de: {
     menu: "KI",
@@ -136,6 +194,35 @@ const TEXTS = {
     s2: "Was ist noch zu tun?",
     s3: "Schlage eine Gliederung für diese Seite vor",
     s4: "Schreibe ein Fazit",
+    sentMetered: "Der ausgewählte Text wird an den KI-Dienst unter {host} gesendet.",
+    chatSentMetered: "Diese Seite wird mit jeder Frage an den KI-Dienst unter {host} gesendet.",
+    review: "Bevor etwas gesendet wird, sehen Sie das Modell, seinen Tarif und die Grenze der Antwort.",
+    model: "Modell",
+    loadingModels: "Modelle werden geladen…",
+    noModel: "Auf dieser Seite steht Ihnen kein Modell zur Verfügung.",
+    rate: "Tarif pro Million Token: {input} Credits für Eingabe, {cachedInput} für Eingabe aus dem Cache, {output} für Ausgabe.",
+    rateOwnKey: "Dieses Modell nutzt einen gespeicherten Schlüssel. Sein Anbieter rechnet mit dem Eigentümer dieses Schlüssels ab.",
+    rateUnknown: "Der KI-Dienst nennt für dieses Modell keinen Tarif.",
+    answerLimit: "Die Antwort hat höchstens {n} Token.",
+    payer: "Belastet wird, wem diese Seite gehört.",
+    stopCharge: "Stoppen beendet den Text. Die Anfrage kann trotzdem berechnet werden.",
+    unfinished: "Unvollständige Antwort",
+    lost: "Die Verbindung ging verloren, bevor die Antwort vollständig war.",
+    checking: "Es wird geprüft, ob diese Anfrage berechnet wurde…",
+    check: "Erneut prüfen",
+    outcomes: {
+      settled: "Diese Anfrage wurde berechnet.",
+      canceled: "Für diese Anfrage wurde nichts berechnet.",
+      unresolved: "Ob diese Anfrage berechnet wurde, steht noch nicht fest. Beim Prüfen wird der Text nicht noch einmal gesendet.",
+      none: "Der Server hat keinen Eintrag darüber, dass diese Anfrage gesendet wurde.",
+    },
+    states: {
+      missing: "kein Schlüssel gespeichert",
+      invalid: "Schlüssel abgelehnt",
+      exhausted: "Schlüssel ohne Kontingent",
+      removed: "Schlüssel entfernt",
+      "key-unavailable": "Schlüssel nicht verfügbar",
+    },
   },
   es: {
     menu: "IA",
@@ -181,6 +268,35 @@ const TEXTS = {
     s2: "¿Qué queda por hacer?",
     s3: "Propón un esquema para esta página",
     s4: "Escribe una conclusión",
+    sentMetered: "El texto seleccionado se envía al servicio de IA en {host}.",
+    chatSentMetered: "Esta página se envía al servicio de IA en {host} con cada pregunta.",
+    review: "Antes de enviar nada, verá el modelo, su tarifa y el límite de la respuesta.",
+    model: "Modelo",
+    loadingModels: "Cargando los modelos…",
+    noModel: "No hay ningún modelo disponible para usted en esta página.",
+    rate: "Tarifa por millón de tokens: {input} créditos de entrada, {cachedInput} de entrada en caché, {output} de salida.",
+    rateOwnKey: "Este modelo usa una clave guardada. Su proveedor cobra al propietario de esa clave.",
+    rateUnknown: "El servicio de IA no indica ninguna tarifa para este modelo.",
+    answerLimit: "La respuesta tiene como máximo {n} tokens.",
+    payer: "Se cobra al propietario de esta página.",
+    stopCharge: "Detener termina el texto. Aun así, la solicitud puede cobrarse.",
+    unfinished: "Respuesta incompleta",
+    lost: "Se perdió la conexión antes de que la respuesta estuviera completa.",
+    checking: "Comprobando si esta solicitud se cobró…",
+    check: "Comprobar de nuevo",
+    outcomes: {
+      settled: "Esta solicitud se cobró.",
+      canceled: "No se cobró nada por esta solicitud.",
+      unresolved: "Todavía no se sabe si esta solicitud se cobró. Comprobarlo no vuelve a enviar el texto.",
+      none: "El servidor no tiene constancia de haber enviado esta solicitud.",
+    },
+    states: {
+      missing: "sin clave guardada",
+      invalid: "clave rechazada",
+      exhausted: "clave sin cuota",
+      removed: "clave eliminada",
+      "key-unavailable": "clave no disponible",
+    },
   },
   it: {
     menu: "IA",
@@ -226,6 +342,35 @@ const TEXTS = {
     s2: "Cosa resta da fare?",
     s3: "Proponi una struttura per questa pagina",
     s4: "Scrivi una conclusione",
+    sentMetered: "Il testo selezionato viene inviato al servizio di IA su {host}.",
+    chatSentMetered: "Questa pagina viene inviata al servizio di IA su {host} con ogni domanda.",
+    review: "Prima di qualsiasi invio vedi il modello, la sua tariffa e il limite della risposta.",
+    model: "Modello",
+    loadingModels: "Caricamento dei modelli…",
+    noModel: "Nessun modello è disponibile per te su questa pagina.",
+    rate: "Tariffa per milione di token: {input} crediti in ingresso, {cachedInput} per l'ingresso in cache, {output} in uscita.",
+    rateOwnKey: "Questo modello usa una chiave salvata. Il suo fornitore addebita al proprietario di quella chiave.",
+    rateUnknown: "Il servizio di IA non indica alcuna tariffa per questo modello.",
+    answerLimit: "La risposta ha al massimo {n} token.",
+    payer: "L'addebito va al proprietario di questa pagina.",
+    stopCharge: "Interrompere ferma il testo. La richiesta può comunque essere addebitata.",
+    unfinished: "Risposta incompleta",
+    lost: "La connessione si è interrotta prima che la risposta fosse completa.",
+    checking: "Verifica dell'addebito di questa richiesta…",
+    check: "Verifica di nuovo",
+    outcomes: {
+      settled: "Questa richiesta è stata addebitata.",
+      canceled: "Per questa richiesta non è stato addebitato nulla.",
+      unresolved: "Non si sa ancora se questa richiesta è stata addebitata. La verifica non invia di nuovo il testo.",
+      none: "Il server non ha traccia dell'invio di questa richiesta.",
+    },
+    states: {
+      missing: "nessuna chiave salvata",
+      invalid: "chiave rifiutata",
+      exhausted: "chiave senza quota",
+      removed: "chiave rimossa",
+      "key-unavailable": "chiave non disponibile",
+    },
   },
 };
 
@@ -237,6 +382,7 @@ const MAX_PAGE = 30000;
 /** Conversations, per page, while the app is open. */
 const chats = new Map();
 const LAST_LANGUAGE = "nibloft-assistant-language";
+const LAST_MODEL = "nibloft-assistant-model";
 
 const CSS = `
 .ai-panel { outline: none; }
@@ -263,6 +409,11 @@ const CSS = `
 .ai-btn.ai-primary { background: #7c3aed; border-color: #7c3aed; color: #fff; }
 .ai-btn.ai-primary:hover { background: #6d28d9; }
 .ai-note { margin-top: 8px; font-size: 12px; color: #737373; display: flex; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.ai-model { width: 100%; margin: 4px 0; font-size: 12px; color: #737373; }
+.ai-model select { font: inherit; color: inherit; background: transparent; border: 1px solid rgba(128,128,128,.35); border-radius: 6px; padding: 3px 6px; max-width: 100%; }
+.ai-model p { margin: 4px 0 0; }
+.ai-outcome { margin-top: 6px; font-size: 12px; color: #737373; }
+.ai-outcome .ai-btn { font-size: 12px; padding: 1px 8px; margin-left: 6px; }
 @keyframes ai-blink { 50% { opacity: 0; } }
 .ai-cursor { display: inline-block; width: 7px; height: 1em; vertical-align: text-bottom; background: #8b5cf6; animation: ai-blink 1s steps(1) infinite; margin-left: 1px; }
 @media (max-width: 640px) { .ai-btn { padding: 8px 12px; font-size: 14px; } .ai-answer { font-size: 16px; } }
@@ -334,6 +485,51 @@ function preview(h, text) {
 
 const fill = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
 
+const remembered = (key) => {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+const remember = (key, value) => {
+  try {
+    localStorage.setItem(key, value);
+  } catch {
+    // Not remembered: no matter.
+  }
+};
+
+/** A new ID for each request a person makes (crypto.randomUUID is missing on plain http addresses). */
+function newRequestId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+/** Reads an answer sent as one JSON object per line. Without an `end` line, the connection was lost on the way. */
+async function readPieces(res, onText) {
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let text = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) return null;
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop();
+    for (const line of lines) {
+      if (!line) continue;
+      const piece = JSON.parse(line);
+      if (piece.end) return piece;
+      if (piece.text) onText((text += piece.text));
+    }
+  }
+}
+
 export async function activate(nibloft) {
   const { React } = nibloft;
   const h = React.createElement;
@@ -353,9 +549,11 @@ export async function activate(nibloft) {
     document.head.appendChild(style);
   }
 
+  const usageNote = () => (info.limit ? ` ${fill(T.usage, { used: info.used, limit: info.limit })}` : "");
   /** Where the text goes, said before anything is sent. */
   const destination = () => {
     if (!info) return null;
+    if (info.metered) return `${fill(T.sentMetered, { host: info.host })} ${T.review}${usageNote()}`;
     if (!info.configured) return T.notConfigured;
     const where = fill(info.local ? T.sentToLocal : T.sentTo, { name: info.provider, host: info.host, model: info.model });
     return info.limit ? `${where} ${fill(T.usage, { used: info.used, limit: info.limit })}` : where;
@@ -396,9 +594,145 @@ export async function activate(nibloft) {
     return cut >= 0 ? { text: all.slice(0, cut), error: all.slice(cut + 1) } : { text: all, error: null };
   }
 
+  // --- The server's own AI provider (info.metered) ---
+
+  /** The models of the page's owner. Nothing is sent before one of them is on screen with its rate and limit. */
+  function useModels(pageId) {
+    const [state, setState] = React.useState({ loading: true });
+    const [chosen, setChosen] = React.useState(() => remembered(LAST_MODEL));
+    const load = () => {
+      setState({ loading: true });
+      nibloft.api("/models", { method: "POST", body: { pageId } }).then(
+        ({ models }) => setState({ models }),
+        (e) => setState({ error: e instanceof Error ? e.message : String(e) }),
+      );
+    };
+    React.useEffect(() => {
+      if (info?.metered) load();
+    }, [pageId]);
+    const usable = (state.models ?? []).filter((m) => m.availability === "available");
+    return {
+      ...state,
+      load,
+      model: usable.find((m) => m.id === chosen) ?? usable[0] ?? null,
+      choose: (id) => {
+        setChosen(id);
+        remember(LAST_MODEL, id);
+      },
+    };
+  }
+
+  /** The model that will answer, what it costs and how long the answer may get. */
+  function modelBox(models, disabled) {
+    const { model } = models;
+    const number = (n) => n.toLocaleString(nibloft.locale);
+    let body;
+    if (models.loading) body = h("span", { role: "status" }, T.loadingModels);
+    else if (models.error) {
+      body = h(
+        React.Fragment,
+        null,
+        h("div", { className: "ai-error", role: "alert" }, models.error),
+        h("button", { type: "button", className: "ai-btn", onClick: models.load }, T.retry),
+      );
+    } else {
+      const rate = model?.rate;
+      body = h(
+        React.Fragment,
+        null,
+        models.models.length > 0 &&
+          h(
+            "label",
+            null,
+            `${T.model} `,
+            h(
+              "select",
+              { value: model?.id ?? "", disabled, onChange: (e) => models.choose(e.target.value) },
+              !model && h("option", { value: "" }, "—"),
+              models.models.map((m) =>
+                h(
+                  "option",
+                  { key: m.id, value: m.id, disabled: m.availability !== "available" },
+                  m.availability === "available" ? m.id : `${m.id} (${T.states[m.availability] ?? m.availability})`,
+                ),
+              ),
+            ),
+          ),
+        !model
+          ? h("p", null, T.noModel)
+          : h(
+              "p",
+              { "data-assistant-rate": "" },
+              [
+                rate
+                  ? `${fill(T.rate, { input: number(rate.input), cachedInput: number(rate.cachedInput), output: number(rate.output) })} ${T.payer}`
+                  : model.mode === "own-key"
+                    ? T.rateOwnKey
+                    : `${T.rateUnknown} ${T.payer}`,
+                fill(T.answerLimit, { n: number(model.outputLimit) }),
+              ].join(" "),
+            ),
+      );
+    }
+    return h("div", { className: "ai-model" }, body);
+  }
+
+  /**
+   * Sends one request with the model, rate and limit on screen, under an ID of its own, and never again. The result
+   * says whether the answer is complete; `requestId` is set when it may have been charged without one.
+   */
+  async function askMetered(path, body, model, signal, onText) {
+    const requestId = newRequestId();
+    let text = "";
+    try {
+      const res = await nibloft.fetch(path, {
+        method: "POST",
+        signal,
+        body: { ...body, requestId, model: model.id, rateId: model.rate?.id ?? null, outputLimit: model.outputLimit },
+      });
+      const last = await readPieces(res, (all) => onText((text = all)));
+      if (last?.end === "complete") return { text, error: text.trim() ? null : T.empty };
+      return { text, error: last?.message ?? T.lost, unfinished: true, requestId, status: last?.status ?? null };
+    } catch (e) {
+      if (signal.aborted) return { text, error: null, stopped: true, unfinished: true, requestId, status: null };
+      const status = typeof e?.status === "number" ? e.status : null;
+      // A refusal below 500 was never sent. After anything else, only the server can tell.
+      if (status && status < 500) return { text, error: e.message };
+      return { text, error: status === null ? T.lost : e.message, unfinished: true, requestId, status: null };
+    }
+  }
+
+  /** What became of a request without a complete answer. Asking never sends the text again. */
+  function Outcome({ pageId, requestId, known }) {
+    const [status, setStatus] = React.useState(known ?? null);
+    const check = async () => {
+      setStatus(null);
+      try {
+        setStatus((await nibloft.api("/status", { method: "POST", body: { pageId, requestId } })).status);
+      } catch (e) {
+        setStatus(e?.status === 404 ? "none" : "unresolved");
+      }
+    };
+    React.useEffect(() => {
+      if (known) return;
+      // The server needs a moment to notice that the connection is gone.
+      const timer = setTimeout(check, 1500);
+      return () => clearTimeout(timer);
+    }, []);
+    return h(
+      "div",
+      { className: "ai-outcome", role: "status" },
+      status === null ? T.checking : T.outcomes[status],
+      status === "unresolved" && h("button", { type: "button", className: "ai-btn", onClick: check }, T.check),
+    );
+  }
+
   function Suggestion({ ctx, panel, action }) {
+    const metered = !!info?.metered;
     const needs = action === "translate" ? "language" : action === "ask" ? "question" : null;
-    const [phase, setPhase] = React.useState(needs ? "input" : "running");
+    const [phase, setPhase] = React.useState(needs || metered ? "input" : "running");
+    const [last, setLast] = React.useState(null);
+    const models = useModels(ctx.pageId);
     const [value, setValue] = React.useState(needs === "language" ? defaultLanguage() : "");
     const [answer, setAnswer] = React.useState("");
     const [error, setError] = React.useState(null);
@@ -415,6 +749,17 @@ export async function activate(nibloft) {
         setPhase("running");
         setAnswer("");
         setError(null);
+        if (metered) {
+          const result = await askMetered("/run", { action, text: ctx.text, pageId: ctx.pageId, ...extra }, extra.model, c.signal, setAnswer);
+          if (controller.current !== c) return;
+          controller.current = null;
+          setAnswer(result.text);
+          setError(result.stopped ? T.stopped : result.error);
+          setLast(result);
+          setPhase("done");
+          void refresh();
+          return;
+        }
         try {
           const result = await stream({ action, text: ctx.text, pageId: ctx.pageId, ...extra }, c.signal, setAnswer);
           if (c.signal.aborted) return;
@@ -434,18 +779,21 @@ export async function activate(nibloft) {
     const extra = () => (needs === "language" ? { language: value.trim() } : needs === "question" ? { question: value.trim() } : {});
 
     React.useEffect(() => {
-      if (!needs) void run({});
+      if (!needs && !metered) void run({});
       (input.current ?? root.current)?.focus({ preventScroll: true });
-      return () => controller.current?.abort();
+      return () => {
+        controller.current?.abort();
+        controller.current = null;
+      };
     }, []);
-    // Once written, the main button takes the keyboard (Enter accepts, Esc discards).
+    // Once written, the main button takes the keyboard (Enter accepts, Esc discards), but not for half an answer.
     React.useEffect(() => {
-      if (phase === "done") root.current?.querySelector(".ai-primary")?.focus({ preventScroll: true });
+      if (phase === "done" && !last?.unfinished) root.current?.querySelector(".ai-primary")?.focus({ preventScroll: true });
     }, [phase]);
 
     const submit = (e) => {
       e?.preventDefault();
-      if (!value.trim()) return;
+      if ((needs && !value.trim()) || (metered && !models.model)) return;
       if (needs === "language") {
         try {
           localStorage.setItem(LAST_LANGUAGE, value.trim());
@@ -453,10 +801,19 @@ export async function activate(nibloft) {
           // Not remembered: no matter.
         }
       }
-      void run(extra());
+      void run(metered ? { ...extra(), model: models.model } : extra());
+    };
+    /** Another answer is another charge: the model and its current rate are shown again first. */
+    const again = () => {
+      if (!metered) return void run(extra());
+      models.load();
+      setLast(null);
+      setError(null);
+      setPhase("input");
     };
     const stop = () => {
       controller.current?.abort();
+      if (metered) return;
       controller.current = null;
       setError(answer.trim() ? null : T.stopped);
       setPhase("done");
@@ -481,6 +838,7 @@ export async function activate(nibloft) {
       h("span", { "aria-hidden": true }, "✨"),
       h("span", null, title),
       phase === "running" && h("span", { className: "ai-state", role: "status" }, T.writing),
+      phase === "done" && last?.unfinished && h("span", { className: "ai-state" }, T.unfinished),
     );
 
     let bodyPart;
@@ -488,38 +846,45 @@ export async function activate(nibloft) {
       bodyPart = h(
         "form",
         { className: "ai-form", onSubmit: submit },
-        h("label", { htmlFor: "ai-input" }, needs === "language" ? T.language : T.question),
-        needs === "language"
-          ? h(
-              React.Fragment,
-              null,
-              h("input", {
+        needs && h("label", { htmlFor: "ai-input" }, needs === "language" ? T.language : T.question),
+        !needs
+          ? null
+          : needs === "language"
+            ? h(
+                React.Fragment,
+                null,
+                h("input", {
+                  id: "ai-input",
+                  ref: input,
+                  className: "ai-input",
+                  list: "ai-languages",
+                  value,
+                  placeholder: T.languageHint,
+                  onChange: (e) => setValue(e.target.value),
+                  onFocus: (e) => e.target.select(),
+                  autoComplete: "off",
+                }),
+                h(
+                  "datalist",
+                  { id: "ai-languages" },
+                  LANGUAGES.map((l) => h("option", { key: l, value: shown(l) })),
+                ),
+              )
+            : h("input", {
                 id: "ai-input",
                 ref: input,
                 className: "ai-input",
-                list: "ai-languages",
                 value,
-                placeholder: T.languageHint,
+                placeholder: T.questionHint,
                 onChange: (e) => setValue(e.target.value),
-                onFocus: (e) => e.target.select(),
                 autoComplete: "off",
               }),
-              h(
-                "datalist",
-                { id: "ai-languages" },
-                LANGUAGES.map((l) => h("option", { key: l, value: shown(l) })),
-              ),
-            )
-          : h("input", {
-              id: "ai-input",
-              ref: input,
-              className: "ai-input",
-              value,
-              placeholder: T.questionHint,
-              onChange: (e) => setValue(e.target.value),
-              autoComplete: "off",
-            }),
-        h("button", { type: "submit", className: "ai-btn ai-primary", disabled: !value.trim() }, needs === "language" ? T.sendTranslate : T.send),
+        metered && modelBox(models, false),
+        h(
+          "button",
+          { type: "submit", className: "ai-btn ai-primary", disabled: (needs && !value.trim()) || (metered && !models.model) },
+          needs === "language" ? T.sendTranslate : T.send,
+        ),
         h("button", { type: "button", className: "ai-btn", onClick: () => panel.close() }, T.close),
       );
     } else {
@@ -536,14 +901,14 @@ export async function activate(nibloft) {
           : action === "continue"
             ? [
                 h("button", { key: "insert", type: "button", className: "ai-btn ai-primary", disabled: !ok, onClick: () => put("insertAfter") }, T.insert),
-                h("button", { key: "retry", type: "button", className: "ai-btn", onClick: () => run(extra()) }, T.retry),
+                h("button", { key: "retry", type: "button", className: "ai-btn", onClick: again }, T.retry),
                 h("button", { key: "discard", type: "button", className: "ai-btn", onClick: () => panel.close() }, T.discard),
               ]
             : action === "improve" || action === "translate"
               ? [
                   h("button", { key: "replace", type: "button", className: "ai-btn ai-primary", disabled: !ok, onClick: () => put("replace") }, T.replace),
                   h("button", { key: "below", type: "button", className: "ai-btn", disabled: !ok, onClick: () => put("insertBelow") }, T.insertBelow),
-                  h("button", { key: "retry", type: "button", className: "ai-btn", onClick: () => run(extra()) }, T.retry),
+                  h("button", { key: "retry", type: "button", className: "ai-btn", onClick: again }, T.retry),
                   h("button", { key: "discard", type: "button", className: "ai-btn", onClick: () => panel.close() }, T.discard),
                 ]
               : [
@@ -553,7 +918,7 @@ export async function activate(nibloft) {
                     T.insertBelow,
                   ),
                   h("button", { key: "replace", type: "button", className: "ai-btn", disabled: !ok, onClick: () => put("replace") }, T.replace),
-                  h("button", { key: "retry", type: "button", className: "ai-btn", onClick: () => run(extra()) }, T.retry),
+                  h("button", { key: "retry", type: "button", className: "ai-btn", onClick: again }, T.retry),
                   h("button", { key: "discard", type: "button", className: "ai-btn", onClick: () => panel.close() }, T.discard),
                 ];
       bodyPart = h(
@@ -561,6 +926,8 @@ export async function activate(nibloft) {
         null,
         (answer || phase === "running") && answerBox,
         error && h("div", { className: "ai-error", role: "alert" }, error),
+        phase === "done" && last?.requestId && h(Outcome, { key: last.requestId, pageId: ctx.pageId, requestId: last.requestId, known: last.status }),
+        metered && phase === "running" && h("div", { className: "ai-outcome" }, T.stopCharge),
         h("div", { className: "ai-actions" }, buttons),
       );
     }
@@ -582,6 +949,9 @@ export async function activate(nibloft) {
     const controller = React.useRef(null);
     const list = React.useRef(null);
     const box = React.useRef(null);
+    const metered = !!info?.metered;
+    const models = useModels(ctx.pageId);
+    const ready = metered ? !!models.model : !!info?.configured;
 
     React.useEffect(() => {
       chats.set(ctx.pageId, messages);
@@ -595,7 +965,7 @@ export async function activate(nibloft) {
     const pageText = () => ctx.text();
     const ask = async (question) => {
       const q = question.trim();
-      if (!q || running) return;
+      if (!q || running || (metered && !models.model)) return;
       const history = [...messages.filter((m) => !m.error), { role: "user", content: q }];
       setMessages([...messages, { role: "user", content: q }, { role: "assistant", content: "", pending: true }]);
       setDraft("");
@@ -608,16 +978,27 @@ export async function activate(nibloft) {
           next[next.length - 1] = { ...next[next.length - 1], ...patch };
           return next;
         });
+      const body = {
+        pageId: ctx.pageId,
+        title: ctx.title(),
+        text: pageText().slice(0, MAX_PAGE),
+        messages: history.map(({ role, content }) => ({ role, content })),
+      };
+      if (metered) {
+        const { text, ...result } = await askMetered("/chat", body, models.model, c.signal, (content) => update({ content }));
+        update({ ...result, content: text, pending: false });
+        if (controller.current === c) controller.current = null;
+        setRunning(false);
+        // The rate or the choice of models may be what was refused.
+        if (result.error) models.load();
+        void refresh();
+        return;
+      }
       try {
         const res = await nibloft.fetch("/chat", {
           method: "POST",
           signal: c.signal,
-          body: {
-            pageId: ctx.pageId,
-            title: ctx.title(),
-            text: pageText().slice(0, MAX_PAGE),
-            messages: history.map(({ role, content }) => ({ role, content })),
-          },
+          body,
         });
         const reader = res.body.getReader();
         const decoder = new TextDecoder();
@@ -663,8 +1044,10 @@ export async function activate(nibloft) {
 
     const note = !info?.configured
       ? T.notConfigured
-      : fill(info.local ? T.chatSentLocal : T.chatSent, { name: info.provider, host: info.host, model: info.model }) +
-        (info.limit ? ` ${fill(T.usage, { used: info.used, limit: info.limit })}` : "") +
+      : (metered
+          ? fill(T.chatSentMetered, { host: info.host })
+          : fill(info.local ? T.chatSentLocal : T.chatSent, { name: info.provider, host: info.host, model: info.model })) +
+        usageNote() +
         (pageText().length > MAX_PAGE ? ` ${fill(T.chatCut, { max: MAX_PAGE.toLocaleString(nibloft.locale) })}` : "");
 
     return h(
@@ -681,7 +1064,9 @@ export async function activate(nibloft) {
             h(
               "div",
               { className: "ai-chips" },
-              [T.s1, T.s2, T.s3, T.s4].map((s) => h("button", { key: s, type: "button", className: "ai-chip", onClick: () => ask(s) }, s)),
+              [T.s1, T.s2, T.s3, T.s4].map((s) =>
+                h("button", { key: s, type: "button", className: "ai-chip", disabled: metered && !ready, onClick: () => ask(s) }, s),
+              ),
             ),
           ),
         messages.map((m, i) =>
@@ -691,8 +1076,10 @@ export async function activate(nibloft) {
                 "div",
                 { key: i, className: "ai-msg-bot" },
                 h("div", { className: "ai-answer" }, preview(h, m.content), m.pending && h("span", { className: "ai-cursor", "aria-hidden": true })),
+                m.unfinished && h("div", { className: "ai-state" }, T.unfinished),
                 m.stopped && h("div", { className: "ai-state" }, T.stopped),
                 m.error && h("div", { className: "ai-error", role: "alert" }, m.error),
+                m.requestId && h(Outcome, { key: m.requestId, pageId: ctx.pageId, requestId: m.requestId, known: m.status }),
                 !m.pending &&
                   m.content.trim() &&
                   h(
@@ -707,6 +1094,8 @@ export async function activate(nibloft) {
       h(
         "div",
         { className: "ai-chat-foot" },
+        metered && modelBox(models, running),
+        metered && running && h("div", { className: "ai-outcome" }, T.stopCharge),
         h(
           "form",
           {
@@ -737,7 +1126,7 @@ export async function activate(nibloft) {
           }),
           running
             ? h("button", { type: "button", className: "ai-btn", onClick: () => controller.current?.abort() }, T.stop)
-            : h("button", { type: "submit", className: "ai-btn ai-primary", disabled: !draft.trim() || !info?.configured }, T.send),
+            : h("button", { type: "submit", className: "ai-btn ai-primary", disabled: !draft.trim() || !ready }, T.send),
         ),
         h(
           "div",

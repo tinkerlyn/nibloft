@@ -33,3 +33,8 @@ export const spaceAdminCompatibility = new Map<string, RegisteredMobileScope>(
     return [`${method} ${route}`, route === memberLookupRoute ? device : { credentials: "legacy", device }];
   }),
 );
+
+spaceAdminCompatibility.set("POST /api/teams/:teamId/workspaces", {
+  credentials: "legacy",
+  device: { credentials: "device", kind: "account", target: "self", methods: ["POST"], minimum: "full", guests: false },
+});

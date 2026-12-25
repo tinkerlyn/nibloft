@@ -49,6 +49,8 @@ import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
+import { requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
+import { effectivePolicy, workspaceScope } from "./policy.js";
 import type { PageMeta } from "./pages.js";
 import { currentLocale, t } from "@nibloft/shared";
 
@@ -331,7 +333,14 @@ export function databaseVersion(db: DbLike, page: Pick<PageMeta, "id">, role: Pa
     );
     const props = listProperties(db, databaseId);
     parts.push(props);
-    formulas ||= props.some((p) => p.type === "formula");
+    if (props.some((p) => p.type === "formula")) {
+      formulas = true;
+      const owner = db.select({ workspaceId: pages.workspaceId }).from(pages).where(eq(pages.id, databaseId)).get();
+      if (owner) {
+        const { features, pluginAllowlist } = effectivePolicy(db, workspaceScope(db, owner.workspaceId));
+        parts.push(features.plugins, pluginAllowlist);
+      }
+    }
     for (const p of props) {
       if (p.type === "formula" && READS_CLOCK.test(p.config.expression ?? "")) clock = true;
       // Relations read the rows (and formulas) of another database, one level deep.
@@ -445,7 +454,9 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
       if (project) for (const row of targetRows) project(row, props);
       // Formulas of either database may read these rows' relations.
       if (properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
-      evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), properties: props, rows: targetRows });
+      withPluginFormulaScope(db, databaseId, () =>
+        evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), properties: props, rows: targetRows }),
+      );
       const byId = new Map<string, TargetRow>(targetRows.map((row) => [row.id, { row }]));
       result = {
         kind: "available",
@@ -492,9 +503,11 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     return found.kind === "available" ? { kind: "available", value: found.value.input } : found;
   };
 
-  const targets = evaluateServerDatabaseRows(
-    { ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), databaseId: "", properties, rows, relatedDatabase, readRelatedProperty: relatedEvaluation?.readProperty },
-    (id) => related[id]?.title,
+  const targets = withPluginFormulaScope(db, rows[0]?.id, () =>
+    evaluateServerDatabaseRows(
+      { ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), databaseId: "", properties, rows, relatedDatabase, readRelatedProperty: relatedEvaluation?.readProperty },
+      (id) => related[id]?.title,
+    ),
   );
   relatedEvaluation?.captureClock?.((at, columns, relatedColumns) => {
     const environment = evaluationEnvironment(db, timeZone, () => at, relatedEvaluation.personName);
@@ -506,7 +519,9 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
       if (found?.kind !== "available") continue;
       const { rows, input } = found.value;
       const clones = new Map([...rows].map(([key, { row }]) => [key, { ...row, values: { ...row.values } }]));
-      evaluateServerRelatedFormulas({ ...environment, properties: input.properties, rows: [...clones.values()], columns: selected });
+      withPluginFormulaScope(db, id, () =>
+        evaluateServerRelatedFormulas({ ...environment, properties: input.properties, rows: [...clones.values()], columns: selected }),
+      );
       anchored.set(id, {
         properties: input.properties,
         row: (key) => {
@@ -515,15 +530,17 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
         },
       });
     }
-    evaluateServerDatabaseRows(
-      {
-        ...environment, databaseId: "", properties, rows: copied, columns,
-        relatedDatabase: (id) => {
-          const value = anchored.get(id);
-          return value ? { kind: "available", value } : relatedDatabase(id);
+    withPluginFormulaScope(db, copied[0]?.id, () =>
+      evaluateServerDatabaseRows(
+        {
+          ...environment, databaseId: "", properties, rows: copied, columns,
+          relatedDatabase: (id) => {
+            const value = anchored.get(id);
+            return value ? { kind: "available", value } : relatedDatabase(id);
+          },
         },
-      },
-      (id) => related[id]?.title,
+        (id) => related[id]?.title,
+      ),
     );
     return copied;
   });
@@ -872,6 +889,7 @@ export function syncTwin(db: DbLike, prop: DatabaseProperty, rowId: string, befo
   if (!added.length && !removed.length) return;
   const chain = getChain(db, databaseId);
   if (chain[0]?.kind !== "database" || isTrashed(chain)) return;
+  requirePluginRequestPage(db, databaseId);
   for (const id of [...added, ...removed]) {
     const r = getRowPage(db, databaseId, id);
     if (!r) continue;

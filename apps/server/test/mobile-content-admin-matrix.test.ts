@@ -33,12 +33,78 @@ it("matches the route inventory to the registry and records each online policy",
     "POST /api/import/files/:id/undo",
   ]);
   for (const route of contentInventory) {
-    expect(route.online, route.browser).toBe(route.device !== null && route.browser !== "POST /api/file-pages");
+    const online = route.browser === "POST /api/import/surface" || (route.device !== null && route.browser !== "POST /api/file-pages");
+    expect(route.online, route.browser).toBe(online);
     expect(route.role, route.browser).toBeTruthy();
     expect(route.body, route.browser).toBeTruthy();
     if (route.device) expect(app.mobileScopes.has(route.device), route.device).toBe(true);
     if (route.device !== route.browser) expect(app.mobileScopes.has(route.browser), route.browser).toBe(false);
   }
+});
+
+it("imports surface JSON synchronously for a browser and through the multipart job for a device", async () => {
+  app = await makeApp();
+  const browser = await setupAdmin(app);
+  const workspaceId = await browser.personalWorkspace();
+  const settings = await browser.put("/api/admin/settings", { pageTypes: { whiteboard: true } });
+  expect(settings.statusCode, settings.body).toBe(200);
+  const anon = new Client(app);
+  const device = bearer((await signInDevice(anon, browser)).access_token);
+  const personal = await browser.post("/api/tokens", { name: "Fixture import", workspaceIds: [workspaceId], readOnly: false, expiresInDays: null });
+  expect(personal.statusCode, personal.body).toBe(200);
+
+  const pageId = randomUUID();
+  const archive = {
+    format: "nibloft-surface",
+    version: 1,
+    pageId,
+    pageType: "whiteboard",
+    title: "Imported board",
+    exportedAt: "2026-01-05T12:00:00.000Z",
+    scopes: [{ id: pageId, kind: "board", order: "a0", height: null, paper: null }],
+    items: [],
+  };
+  const json = { workspaceId, archive };
+  const jsonPath = "/api/import/surface";
+  const before = app.db.select().from(pages).all();
+  for (const { headers, status, error } of [
+    { headers: {}, status: 401, error: "unauthorized" },
+    { headers: bearer(personal.json().token), status: 403, error: "token_not_allowed" },
+    { headers: device, status: 403, error: "mobile_route_not_allowed" },
+    { headers: { ...device, cookie: browser.cookie }, status: 403, error: "mobile_route_not_allowed" },
+  ]) {
+    const denied = await anon.post(jsonPath, json, headers);
+    expect(denied.statusCode, denied.body).toBe(status);
+    expect(denied.json().error).toBe(error);
+  }
+  expect(app.db.select().from(pages).all()).toEqual(before);
+
+  const direct = await browser.post(jsonPath, json);
+  expect(direct.statusCode, direct.body).toBe(201);
+  expect(direct.json()).toEqual({ pageId: expect.any(String), pageType: "whiteboard" });
+
+  const multipart = upload(workspaceId, JSON.stringify(archive), undefined, false, "board.nibloft-surface.json");
+  const started = await anon.post("/api/import/files", multipart.body, {
+    ...device,
+    ...multipart.headers,
+    "idempotency-key": timeOrderedId(),
+    "x-nibloft-generation": mobileGeneration(app.db),
+  });
+  expect(started.statusCode, started.body).toBe(200);
+  expect(started.json().job.status).toBe("running");
+  await expect
+    .poll(async () => {
+      const res = await anon.request("GET", `/api/import/files?workspaceId=${workspaceId}`, undefined, device);
+      return res.json().job;
+    })
+    .toMatchObject({ id: started.json().job.id, status: "done", report: { pages: 1 } });
+  expect(
+    app.db
+      .select()
+      .from(pages)
+      .all()
+      .filter((page) => page.workspaceId === workspaceId && page.pageType === "whiteboard"),
+  ).toHaveLength(2);
 });
 
 it.each(roles)(

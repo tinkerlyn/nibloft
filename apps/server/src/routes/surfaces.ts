@@ -1,13 +1,14 @@
 import type { FastifyPluginAsync } from "fastify";
+import { z } from "zod";
 import { atLeast } from "@nibloft/shared";
 import { SURFACE_LIMITS } from "@nibloft/surface";
 import { currentTokenScope } from "../api-tokens.js";
-import { forbidden, requireUser } from "../http.js";
+import { forbidden, parseBody, requireUser } from "../http.js";
 import { assertUnlocked } from "../locks.js";
 import { requirePageRole } from "../permissions.js";
 import { recheckRequest } from "../request-credentials.js";
 import { secretKey } from "../secrets.js";
-import { unsupportedSurfaceImport } from "../surface-export.js";
+import { importSingleSurface, parseSurfaceArchive, surfaceImportTarget } from "../surface-import.js";
 import { applySurfaceRequest, stageSurfaceRequest } from "../surface-ops.js";
 import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimit, surfaceReadLimit } from "../surface-reads.js";
 import { surfaceActions, surfaceEpoch, surfaceHead } from "../surface-store.js";
@@ -17,9 +18,20 @@ export const surfaceRoutes: FastifyPluginAsync = async (app) => {
   const key = secretKey(app.config.appSecret, "nibloft-surface-continuation-v1");
   const writeLimit = surfaceRateLimit(240);
 
-  app.post("/import/surface", async (req) => {
-    requireUser(req);
-    throw unsupportedSurfaceImport();
+  const configuredImportLimit = Math.floor(app.config.importMaxMb * 1024 * 1024);
+  const surfaceImportBytes = Math.max(1, Math.min(SURFACE_LIMITS.requestBytes, configuredImportLimit));
+  app.post("/import/surface", { bodyLimit: surfaceImportBytes }, async (req, reply) => {
+    const user = requireUser(req);
+    writeLimit(user.id, reply);
+    const { workspaceId, parentId, archive } = parseBody(
+      z.strictObject({ workspaceId: z.uuid(), parentId: z.uuid().nullish(), archive: z.unknown() }),
+      req.body,
+    );
+    const target = { workspaceId, parentId: parentId ?? null, userId: user.id };
+    surfaceImportTarget(db, target);
+    const parsed = parseSurfaceArchive(archive);
+    const page = db.transaction((tx) => recheckRequest(tx, req, () => importSingleSurface(tx, target, parsed)), { behavior: "immediate" });
+    return reply.code(201).send({ pageId: page.id, pageType: page.pageType });
   });
 
   app.get<{ Params: { id: string } }>("/pages/:id/surface", async (req, reply) => {

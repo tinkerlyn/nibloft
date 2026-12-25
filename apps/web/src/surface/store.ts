@@ -1,4 +1,6 @@
+import type { RecoveryScope } from "../team-draft-recovery/client";
 import { useCallback, useSyncExternalStore } from "react";
+import type { StorageLimitReason } from "@nibloft/shared";
 import { applyMergePatch as mergeSurfacePatch, derivedItemId } from "@nibloft/surface";
 import { itemBounds } from "./bounds";
 import { uuidv7 } from "./ids";
@@ -53,9 +55,13 @@ export interface SurfaceStore {
    * Applies one operation over the view at once, and settles when the server has answered (the memory store: at once).
    * An operation that never left the device can wait a long time (offline): the UI never waits for it to draw.
    */
-  commit(mutations: SurfaceMutation[], intent?: SurfaceIntent): Promise<CommitResult>;
+  commit(mutations: SurfaceMutation[], intent?: SurfaceIntent, freshInk?: RecoveryScope): Promise<CommitResult>;
+  /** Captures the already established edit scope at the start of a new pen or highlighter gesture. */
+  beginInkRecovery?(): RecoveryScope | undefined;
   /** Told of each operation that did not apply, including those settled later (after a reconnection). */
   onFailure(listener: (failure: CommitFailure) => void): () => void;
+  retryStorageRefusals?(): Promise<void>;
+  discardStorageRefusals?(): Promise<void>;
 }
 
 /** Gesture geometry kept locally so a conflicting erase can be reviewed and retried. */
@@ -72,6 +78,10 @@ export interface SurfaceStatus {
   error?: "access" | "session" | "version" | "server" | "rollback" | "rate_limit";
   recovery?: number;
   recoveryVersion?: number;
+  storageRefused?: boolean;
+  /** Which limit refused them, when the server said and it is the same for all. */
+  storageReason?: StorageLimitReason;
+  canRetryStorage?: boolean;
   state: SaveState;
   /** Operations made here and not yet confirmed. */
   pending: number;
@@ -89,7 +99,7 @@ export interface SurfaceChange {
 export type CommitResult =
   | { outcome: "applied"; items: AppliedTarget[]; scopes: AppliedTarget[] }
   | { outcome: "conflict"; error: ConflictCode; conflicts: SurfaceConflict[]; limit?: CapacityLimit }
-  | { outcome: "rejected"; error: string; message?: string };
+  | { outcome: "rejected"; error: string; message?: string; reason?: StorageLimitReason };
 
 export interface CommitFailure {
   mutations: SurfaceMutation[];

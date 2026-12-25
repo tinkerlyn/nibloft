@@ -1,4 +1,5 @@
 import { useState, type ReactNode } from "react";
+import { captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import {
   ArrowUpDown,
   Copy,
@@ -103,6 +104,7 @@ export function ViewBar({
 }) {
   const [menu, setMenu] = useState<{ kind: "view" | "add" | "filter" | "sort" | "group" | "date" | "props" | "more" | "templates"; anchor: HTMLElement } | null>(null);
   const close = () => setMenu(null);
+  const exportEvents = contentLinkEvents(captureContentAccess(data.id), close);
   const [automations, setAutomations] = useState(false);
   const config = view.config;
   const save = (patch: Partial<ViewConfig>) => actions?.updateView.mutate({ viewId: view.id, config: { ...config, ...patch } });
@@ -218,13 +220,13 @@ export function ViewBar({
       {menu?.kind === "more" && actions && (
         <Popover anchor={menu.anchor} onClose={close} width={editable ? 300 : 260}>
           {editable && <StructureOptions data={data} actions={actions} />}
-          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}`} download onClick={close}>
+          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}`} download {...exportEvents}>
             <Download size={14} /> {t("view.exportCsv")}
           </a>
-          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}&sep=semicolon`} download onClick={close}>
+          <a className={menuItem} href={`/api/databases/${data.id}/export?viewId=${view.id}&sep=semicolon`} download {...exportEvents}>
             <Download size={14} /> {t("view.exportExcel")}
           </a>
-          <a className={menuItem} href={`/api/databases/${data.id}/export?format=json`} download onClick={close}>
+          <a className={menuItem} href={`/api/databases/${data.id}/export?format=json`} download {...exportEvents}>
             <Download size={14} /> {t("view.exportJson")}
           </a>
           {editable && atLeast(data.role, "editor") && (

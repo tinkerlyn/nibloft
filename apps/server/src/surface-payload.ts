@@ -85,3 +85,7 @@ const rectangle = (minX: number, minY: number, maxX: number, maxY: number): Surf
 export function itemStorageBytes(payload: Payload | null, data: Buffer | null) {
   return payload === null ? 0 : Buffer.byteLength(JSON.stringify(payload)) + (data?.length ?? 0) + 128;
 }
+
+export function isMeteredSurfaceItem(type: string) {
+  return type !== "text" && type !== "sticky";
+}

@@ -1,6 +1,7 @@
 import type { AuthoredFile } from "../connection/assets";
 import { ConnectionError, record } from "../connection/errors";
 import type { MessageKey } from "../reuse/i18n";
+import type { StorageLimitReason } from "../reuse/storage";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { ReplicaError } from "../storage/errors";
 import type { PageFrame } from "../sync/types";
@@ -8,7 +9,8 @@ import type { PageFrame } from "../sync/types";
 export type Destination =
   { workspaceId: string; parentId: string | null; databaseId?: never } | { workspaceId: string; databaseId: string; props?: string; parentId?: never };
 export type FileIntent = { destination: Destination; title: string; file: AuthoredFile; localPageId?: string };
-export type FileFailure = { message: MessageKey; limit?: number; retry?: boolean };
+/** `reason` only refines the wording of a storage refusal. `message` stays the general one, which the queue acts on. */
+export type FileFailure = { message: MessageKey; reason?: StorageLimitReason; limit?: number; retry?: boolean };
 export type PendingFile = { id: string; title: string; destination: Destination; failure?: FileFailure; pageId?: string };
 
 export function writableParent(page: PageFrame) {
@@ -45,7 +47,10 @@ export function fileFailure(error: unknown): FileFailure | undefined {
   if (error instanceof ReplicaError && error.code === "disk-full") return { message: "mobileDownloads.freeSpace", retry: true };
   if (!(error instanceof ConnectionError)) return;
   if (error.details.serverCode === "pdf_disk_full") return { message: "mobileDownloads.freeSpace", retry: true };
-  const { status, serverCode, maxBytes } = error.details;
+  const { status, serverCode, maxBytes, storageReason } = error.details;
+  if (status === 413 && serverCode === "storage_limit") {
+    return { message: "policy.storageLimit", ...(storageReason && { reason: storageReason }), retry: true };
+  }
   if (status === 413 || error.code === "request_too_large")
     return maxBytes ? { message: "typedCreate.tooLargeWithLimit", limit: maxBytes / 1048576 } : { message: "typedCreate.tooLarge" };
   if (status === 415) return { message: "typedCreate.notPdf" };
@@ -57,6 +62,7 @@ export function fileFailure(error: unknown): FileFailure | undefined {
   if (serverCode === "mobile_route_not_allowed") return { message: "mobileAccount.updateNeeded", retry: true };
   if (serverCode === "pdf_copy_changed") return { message: "mobileImport.damagedCopy" };
   if (serverCode === "pdf_stage_failed") return { message: "mobileImport.pickFailed", retry: true };
-  if (status === 403 || status === 404 || status === 423) return { message: "typedCreate.noAccess", retry: true };
+  if (status === 403 || status === 404 || status === 410 || status === 423 ||
+    (status === undefined && (error.code === "forbidden" || error.code === "gone" || error.code === "locked"))) return { message: "typedCreate.noAccess" };
   if (status === 400 || status === 409) return { message: "typedCreate.invalidInput" };
 }

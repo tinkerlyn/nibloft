@@ -1,8 +1,12 @@
+import type { RequestOptions } from "../../connection/client";
+import { fileCellPermission, holdEdit, listedSpace, visibleFileCell } from "../../policy/pending";
 import { keptCopyChanged, type AuthoredFile } from "../../connection/assets";
 import { ConnectionError } from "../../connection/errors";
 import type { FileValue } from "../../reuse/database";
-import type { MobileAssetFinalized, MobileAssetStage, MobileAssetStageInput, MobileAssetStart } from "../../reuse/contracts";
-import { confirmBlobUpload, type Replica, type Task, type WriteTransaction } from "../../storage";
+import type { StorageLimitReason } from "../../reuse/storage";
+import type { MobileAssetStage, MobileAssetStageInput, MobileFileCellFinalized, MobileFileCellStart } from "../../reuse/contracts";
+import { type Replica, type Task, type WriteTransaction } from "../../storage";
+import { guardCommit } from "../../storage/transaction";
 import { finishFilePurges, readCatalogState } from "../../sync/catalog";
 import { discardNotSent, recoveryLocked } from "../../sync/outbox";
 import { CellChanged, type DatabaseModel, type DatabaseSelection } from "../model";
@@ -45,10 +49,12 @@ export const pendingFileCellWork = {
 };
 
 export type FileCellReason =
-  "too_large" | "no_permission" | "row_unavailable" | "property_unavailable" | "locked" | "too_many_files" | "damaged_copy" | "refused";
-export type FileCellFailure = { reason: FileCellReason; maxBytes?: number };
+  "too_large" | "storage_limit" | "no_permission" | "row_unavailable" | "property_unavailable" | "locked" | "too_many_files" | "damaged_copy" | "refused";
+/** `storageReason` is which limit a `storage_limit` refusal named, if the server said. */
+export type FileCellFailure = { reason: FileCellReason; storageReason?: StorageLimitReason; maxBytes?: number };
 export type FileCellTarget = { selection: DatabaseSelection; rowId: string; propertyId: string; rowTitle: string; propertyName: string };
 export type PickedFile = AuthoredFile & { stageId: string };
+type KeptSelection = DatabaseSelection & { fileCellWorkspaceId?: string };
 
 type Row = {
   [K in (typeof columns)[number]]: K extends "size" | "attempts" | "retry_at"
@@ -83,10 +89,10 @@ export type KeptFile = {
 
 export type UploadSource = { path: string; offset: number; length: number };
 export type UploadTransport = {
-  start(input: MobileAssetStageInput, signal: AbortSignal): Promise<MobileAssetStart>;
-  status(query: { incarnation: string; stageId: string }, signal: AbortSignal): Promise<MobileAssetStage>;
-  chunk(query: { incarnation: string; stageId: string; offset: number }, source: UploadSource, signal: AbortSignal): Promise<MobileAssetStage>;
-  finalize(input: { incarnation: string; stageId: string; requestId: string }, signal: AbortSignal): Promise<MobileAssetFinalized>;
+  start(input: MobileAssetStageInput, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileFileCellStart>;
+  status(query: { incarnation: string; stageId: string }, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileAssetStage>;
+  chunk(query: { incarnation: string; stageId: string; offset: number }, source: UploadSource, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileAssetStage>;
+  finalize(input: { incarnation: string; stageId: string; requestId: string }, signal: AbortSignal, beforeSend?: RequestOptions["beforeSend"]): Promise<MobileFileCellFinalized>;
 };
 
 export type FileCellDependencies = {
@@ -102,6 +108,8 @@ export type FileCellDependencies = {
   send: () => void;
   requestId: () => string;
   now?: () => number;
+  /** Asks the server about a space again before a Retry after a storage refusal (`checkStorageRetry`). Throws to send nothing. */
+  checkStorage?: (workspaceId: string | undefined) => Promise<void>;
   /** Wakes the uploader at the earliest retry time. */
   schedule?: (at: number) => void;
 };
@@ -154,8 +162,13 @@ export function uploadFailure(error: unknown): { retry: number } | { restart: tr
   if (!(error instanceof ConnectionError)) return { retry: 0 };
   const status = statusOf(error);
   const code = codeOf(error);
-  if (code === "asset_stage_unavailable" || code === "asset_request_expired" || code === "id_reused" || code === "mobile_generation_changed") {
+  if (code === "asset_stage_unavailable" || code === "asset_request_expired" || code === "file_upload_unavailable" ||
+      code === "file_upload_expired" || code === "id_reused" || code === "mobile_generation_changed") {
     return { restart: true };
+  }
+  if (code === "storage_limit") {
+    const { storageReason } = error.details;
+    return { refuse: { reason: "storage_limit", ...(storageReason && { storageReason }) } };
   }
   if (status === 413 || code === "file_too_large" || error.code === "request_too_large") {
     return { refuse: { reason: "too_large", ...(error.details.maxBytes && { maxBytes: error.details.maxBytes }) } };
@@ -188,11 +201,29 @@ export function bindFailure(error: unknown): { retry: true } | { refuse: FileCel
  * server without resumable uploads.
  */
 export async function readHeldFiles(replica: Replica): Promise<KeptFile[]> {
-  const rows = await replica.read<Row & { command_state: string; command_reason: string | null }>(
+  const rows = await readableFiles<Row & { command_state: string; command_reason: string | null }>(replica,
     `SELECT d.*, o.state AS command_state, o.reason AS command_reason FROM database_file_uploads AS d
-     JOIN sync_outbox AS o ON o.id = d.command_id WHERE o.state = 'not_sent' ORDER BY d.rowid`,
+     JOIN sync_outbox AS o ON o.id = d.command_id WHERE o.state = 'not_sent' AND ${visibleFileCell('d')} ORDER BY d.rowid`,
   );
   return rows.map((row) => toKept(row));
+}
+
+function readableFiles<T extends { id: string }>(replica: Replica, sql: string, args: string[] = []) {
+  return replica.readSnapshot(function* (tx) {
+    const rows = yield* tx.all<T>(sql, args);
+    const readable: T[] = [];
+    for (const row of rows) if ((yield* fileCellPermission(tx, replica, row.id))()) readable.push(row);
+    return readable;
+  });
+}
+
+function* writableFile(tx: WriteTransaction, replica: Replica, id: string) {
+  const permitted = yield* fileCellPermission(tx, replica, id);
+  if (!permitted()) return false;
+  guardCommit(tx, () => {
+    if (!permitted()) throw new ConnectionError("cancelled");
+  });
+  return true;
 }
 
 /**
@@ -201,10 +232,10 @@ export async function readHeldFiles(replica: Replica): Promise<KeptFile[]> {
  */
 export async function addHeldFileAgain(replica: Replica, id: string): Promise<boolean> {
   return replica.write(function* (tx) {
-    if (yield* recoveryLocked(tx)) return false;
+    if ((yield* recoveryLocked(tx)) || !(yield* writableFile(tx, replica, id))) return false;
     const [row] = yield* tx.all<{ command_id: string }>(
       `SELECT d.command_id FROM database_file_uploads AS d JOIN sync_outbox AS o ON o.id = d.command_id
-       WHERE d.id = ? AND o.state = 'not_sent'`,
+       WHERE d.id = ? AND o.state = 'not_sent' AND ${visibleFileCell('d')}`,
       [id],
     );
     if (!row) return false;
@@ -217,10 +248,10 @@ export async function addHeldFileAgain(replica: Replica, id: string): Promise<bo
 /** Discards a held file's refused edit; the kept row and its bytes go with it. */
 export async function discardHeldFile(replica: Replica, id: string): Promise<boolean> {
   const discarded = await replica.write(function* (tx) {
-    if (yield* recoveryLocked(tx)) return false;
+    if ((yield* recoveryLocked(tx)) || !(yield* writableFile(tx, replica, id))) return false;
     const [row] = yield* tx.all<{ command_id: string }>(
       `SELECT d.command_id FROM database_file_uploads AS d JOIN sync_outbox AS o ON o.id = d.command_id
-       WHERE d.id = ? AND o.state = 'not_sent'`,
+       WHERE d.id = ? AND o.state = 'not_sent' AND ${visibleFileCell('d')}`,
       [id],
     );
     return !!row && (yield* discardNotSent(tx, row.command_id));
@@ -236,6 +267,14 @@ function* creationPending(tx: Parameters<Parameters<Replica["readSnapshot"]>[0]>
     [rowId],
   );
   return rows.length > 0;
+}
+
+function* selectionWithWorkspace(tx: WriteTransaction, selection: KeptSelection): Task<KeptSelection> {
+  if (selection.fileCellWorkspaceId) return selection;
+  const [database] = yield* tx.all<{ workspaceId: string }>(
+    "SELECT frame->>'workspaceId' AS workspaceId FROM sync_frames WHERE key = ?", ["page:" + selection.databaseId],
+  );
+  return database?.workspaceId ? { ...selection, fileCellWorkspaceId: database.workspaceId } : selection;
 }
 
 /**
@@ -275,10 +314,10 @@ export class FileCellUploads {
 
   /** Files kept for a cell that the cell should show: not refused and not yet part of the cell's confirmed value. */
   async forCell(databaseId: string, rowId: string, propertyId: string): Promise<KeptFile[]> {
-    const rows = await this.replica.read<Row & { command_state: string | null }>(
+    const rows = await readableFiles<Row & { command_state: string | null }>(this.replica,
       `SELECT d.*, o.state AS command_state FROM database_file_uploads AS d LEFT JOIN sync_outbox AS o ON o.id = d.command_id
        WHERE d.database_id = ? AND d.row_id = ? AND d.property_id = ? AND d.failure IS NULL
-         AND (d.command_id IS NULL OR o.state IN ('queued', 'sent')) ORDER BY d.rowid`,
+         AND ${visibleFileCell('d')} AND (d.command_id IS NULL OR o.state IN ('queued', 'sent')) ORDER BY d.rowid`,
       [databaseId, rowId, propertyId],
     );
     return rows.map((row) => toKept(row, this.progress.get(row.id)));
@@ -286,7 +325,7 @@ export class FileCellUploads {
 
   /** Refused files, for Changes not sent. */
   async refused(): Promise<KeptFile[]> {
-    const rows = await this.replica.read<Row>("SELECT * FROM database_file_uploads WHERE failure IS NOT NULL ORDER BY rowid");
+    const rows = await readableFiles<Row>(this.replica, `SELECT * FROM database_file_uploads WHERE failure IS NOT NULL AND ${visibleFileCell("database_file_uploads")} ORDER BY rowid`);
     return rows.map((row) => toKept(row));
   }
 
@@ -312,11 +351,13 @@ export class FileCellUploads {
 
   /** Kept bytes for a cell entry, for preview before the attachment is downloaded. */
   async localFile(databaseId: string, rowId: string, attachmentOrKeptId: string) {
-    const [row] = await this.replica.read<{ hash: string }>(
-      "SELECT hash FROM database_file_uploads WHERE database_id = ? AND row_id = ? AND (id = ? OR attachment_id = ?)",
+    const [row] = await this.replica.read<{ id: string; hash: string }>(
+      `SELECT id, hash FROM database_file_uploads WHERE database_id = ? AND row_id = ? AND (id = ? OR attachment_id = ?) AND ${visibleFileCell("database_file_uploads")}`,
       [databaseId, rowId, attachmentOrKeptId, attachmentOrKeptId],
     );
-    return row ? this.replica.originalPath(row.hash) : null;
+    if (!row || !(await this.canUse(row.id))) return null;
+    const path = await this.replica.originalPath(row.hash);
+    return path && await this.canUse(row.id) ? path : null;
   }
 
   /** Keeps chosen files for a cell. Each file's bytes and its row commit together, or the copy is discarded. */
@@ -336,13 +377,14 @@ export class FileCellUploads {
             if (!deps.available() || (yield* tx.all("SELECT 1 FROM sync_recovery")).length) throw new ConnectionError("cancelled");
             const state = yield* readCatalogState(tx);
             if (!state || state.reset) throw new ConnectionError("cancelled");
+            const selection = yield* selectionWithWorkspace(tx, target.selection);
             yield* tx.run(
               { table, key: id },
               `INSERT INTO database_file_uploads (id, selection, database_id, row_id, property_id, row_title, property_name, hash, size, filename,
                  media_type, start_request, finalize_request) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
               [
                 id,
-                JSON.stringify(target.selection),
+                JSON.stringify(selection),
                 target.selection.databaseId,
                 target.rowId,
                 target.propertyId,
@@ -350,7 +392,7 @@ export class FileCellUploads {
                 target.propertyName,
                 file.hash,
                 file.size,
-                file.filename,
+                file.filename.replace(/[\\/\u0000-\u001f\u007f]/g, "_"),
                 file.contentType || "application/octet-stream",
                 requests[0]!,
                 requests[1]!,
@@ -370,7 +412,9 @@ export class FileCellUploads {
 
   /** Removes a kept file that is not part of a queued edit yet. A file already queued is removed by editing the cell. */
   async remove(id: string): Promise<"removed" | "queued" | "missing"> {
-    const result = await this.replica.write(function* (tx) {
+    const replica = this.replica;
+    const result = await replica.write(function* (tx) {
+      if (!(yield* writableFile(tx, replica, id))) return "missing" as const;
       const [row] = yield* tx.all<{ command_id: string | null }>("SELECT command_id FROM database_file_uploads WHERE id = ?", [id]);
       if (!row) return "missing" as const;
       if (row.command_id) return "queued" as const;
@@ -388,8 +432,9 @@ export class FileCellUploads {
    */
   async removeFromCell(id: string): Promise<boolean> {
     const { model } = this.deps;
-    const [row] = await this.replica.read<Row>("SELECT * FROM database_file_uploads WHERE id = ?", [id]);
-    if (!row?.attachment_id || !row.command_id) return false;
+    const replica = this.replica;
+    const [row] = await readableFiles<Row>(replica, "SELECT * FROM database_file_uploads WHERE id = ?", [id]);
+    if (!row?.attachment_id || !row.command_id || !(await this.canUse(id))) return false;
     const attachmentId = row.attachment_id;
     const selection = JSON.parse(row.selection) as DatabaseSelection;
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -402,11 +447,17 @@ export class FileCellUploads {
           selection,
           row.row_id,
           { [row.property_id]: rest.length ? rest : null },
-          { checkAdvancedChoices: true, live: { [row.property_id]: current } },
+          {
+            checkAdvancedChoices: true, live: { [row.property_id]: current },
+            project: function* (tx) {
+              if (!(yield* writableFile(tx, replica, id))) throw new KeptFileGone();
+            },
+          },
         );
         this.deps.send();
         return true;
       } catch (error) {
+        if (error instanceof KeptFileGone) return false;
         if (!(error instanceof CellChanged)) throw error;
       }
     }
@@ -415,7 +466,9 @@ export class FileCellUploads {
 
   /** Changes not sent: forget a refused file and its kept bytes. */
   async discard(id: string) {
-    await this.replica.write(function* (tx) {
+    const replica = this.replica;
+    await replica.write(function* (tx) {
+      if (!(yield* writableFile(tx, replica, id))) return;
       yield* tx.run({ table, key: id }, "DELETE FROM database_file_uploads WHERE id = ? AND failure IS NOT NULL", [id]);
     });
     await finishFilePurges(this.replica);
@@ -423,8 +476,14 @@ export class FileCellUploads {
 
   /** Changes not sent: try a refused file again. A fresh upload uses new request IDs; the server remembers refusals. */
   async retry(id: string) {
-    const { deps } = this;
-    await this.replica.write(function* (tx) {
+    const { deps, replica } = this;
+    const [refused] = await readableFiles<Row>(replica, "SELECT * FROM database_file_uploads WHERE id = ? AND failure IS NOT NULL", [id]);
+    if (!refused) return;
+    if ((JSON.parse(refused.failure!) as FileCellFailure).reason === "storage_limit") {
+      await deps.checkStorage?.(await replica.readSnapshot((tx) => listedSpace(tx, refused.database_id)));
+    }
+    await replica.write(function* (tx) {
+      if (!(yield* writableFile(tx, replica, id))) return;
       yield* tx.run(
         { table, key: id },
         `UPDATE database_file_uploads SET failure = NULL, attempts = 0, retry_at = 0,
@@ -482,7 +541,7 @@ export class FileCellUploads {
     if (!live()) return;
     const context = await deps.context();
     if (!context || !live()) return;
-    const rows = await replica.read<Row>("SELECT * FROM database_file_uploads WHERE failure IS NULL AND command_id IS NULL ORDER BY rowid");
+    const rows = await replica.read<Row>(`SELECT * FROM database_file_uploads WHERE failure IS NULL AND command_id IS NULL AND ${visibleFileCell("database_file_uploads")} ORDER BY rowid`);
     // Check each file against the server's current rows and properties, not what this iPad saw last.
     const due = rows.filter((row) => row.retry_at <= this.now());
     for (const selection of new Set(due.map((row) => row.selection))) {
@@ -496,7 +555,7 @@ export class FileCellUploads {
         next = Math.min(next ?? Infinity, row.retry_at);
         continue;
       }
-      if (await replica.readSnapshot((tx) => creationPending(tx, row.row_id))) continue;
+      if (!(await this.canUse(row.id, true)) || await replica.readSnapshot((tx) => creationPending(tx, row.row_id))) continue;
       const delay = await this.process(row, context.generation, signal);
       if (delay !== undefined) next = Math.min(next ?? Infinity, delay);
     }
@@ -506,45 +565,46 @@ export class FileCellUploads {
 
   /** Returns the next retry time when the file must wait. */
   private async process(row: Row, incarnation: string, signal: AbortSignal): Promise<number | undefined> {
-    let current = row;
-    if (!current.attachment_id) {
-      // What this iPad already knows refuses the file before anything is sent.
-      const known = await this.precheck(current);
-      if (known) return void (await this.refuse(current.id, known));
-      try {
-        const asset = await this.upload(current, incarnation, signal);
-        if (signal.aborted) return;
-        const recorded = await this.recordAttachment(current, asset);
-        if (!recorded) return;
-        // Recording the attachment reset the attempts, which counted upload tries: the cell edit starts its own count.
-        current = { ...current, attachment_id: asset.id, filename: asset.filename || current.filename, attempts: 0, retry_at: 0 };
-      } catch (error) {
-        if (signal.aborted) return;
-        const outcome = uploadFailure(error);
-        if ("restart" in outcome) {
-          await this.restart(current.id);
-          return this.defer(current, 0);
-        }
-        if ("refuse" in outcome)
-          return void (await this.refuse(current.id, outcome.refuse.reason === "row_unavailable" ? await this.explain(current) : outcome.refuse));
-        return this.defer(current, outcome.retry);
-      } finally {
-        if (this.progress.delete(current.id)) this.notify();
-      }
-    }
+    const current = await this.upgrade(row);
+    if (!current) return;
+    const known = await this.precheck(current);
+    if (known) return void (await this.refuse(current.id, known));
+    let prepared: MobileFileCellFinalized["fileUpload"];
     try {
-      if (await this.bind(current)) this.deps.send();
+      prepared = await this.upload(current, incarnation, signal);
+      if (signal.aborted || !this.deps.online() || !(await this.recordAttachment(current, prepared))) return;
+    } catch (error) {
+      if (signal.aborted || (error instanceof ConnectionError && error.code === "cancelled")) return;
+      if (["forbidden", "not_found", "guest_forbidden"].includes(codeOf(error) ?? "")) {
+        return void (await this.refuse(current.id, { reason: "no_permission" }));
+      }
+      const outcome = uploadFailure(error);
+      if ("restart" in outcome) {
+        await this.restart(current.id);
+        return this.defer(current, 0);
+      }
+      if ("refuse" in outcome) {
+        return void (await this.refuse(current.id, outcome.refuse.reason === "row_unavailable" ? await this.explain(current) : outcome.refuse));
+      }
+      return this.defer(current, outcome.retry);
+    } finally {
+      if (this.progress.delete(current.id)) this.notify();
+    }
+    const attempts = current.attachment_id === prepared.attachmentId ? current.attempts : 0;
+    const drafted = { ...current, attachment_id: prepared.attachmentId, attempts };
+    try {
+      if (await this.bind(drafted)) this.deps.send();
     } catch (error) {
       const outcome = bindFailure(error);
       if ("refuse" in outcome) return void (await this.refuse(current.id, outcome.refuse));
-      if (current.attempts + 1 >= bindAttempts) return void (await this.refuse(current.id, { reason: "refused" }));
-      return this.defer(current, 0);
+      if (attempts + 1 >= bindAttempts) return void (await this.refuse(current.id, { reason: "refused" }));
+      return this.defer(drafted, 0);
     }
   }
 
   private async precheck(row: Row): Promise<FileCellFailure | undefined> {
     try {
-      const failure = cellFailure(await this.deps.model.readLiveRow(JSON.parse(row.selection) as DatabaseSelection, row.row_id), row.property_id);
+      const failure = cellFailure(await this.deps.model.readLiveRow(JSON.parse(row.selection) as DatabaseSelection, row.row_id), row.property_id, row.attachment_id ?? undefined);
       if (failure) return failure;
     } catch (error) {
       // A projection that is not readable now does not refuse the file: the cell edit checks again.
@@ -560,15 +620,64 @@ export class FileCellUploads {
     return (await this.precheck(row)) ?? { reason: "row_unavailable" };
   }
 
+  private async canUse(id: string, replay = false) {
+    const replica = this.replica;
+    const permitted = await replica.readSnapshot((tx) => fileCellPermission(tx, replica, id, replay));
+    return permitted();
+  }
+
+  /** Older drafts may name an open stage or a published row attachment. Resume only private stages. */
+  private async upgrade(row: Row) {
+    const selection = JSON.parse(row.selection) as KeptSelection;
+    if (selection.fileCellWorkspaceId) return row;
+    const { replica, deps } = this;
+    return replica.write(function* (tx) {
+      if (!(yield* fileCellPermission(tx, replica, row.id, true))()) return;
+      const current = yield* selectionWithWorkspace(tx, selection);
+      if (!current.fileCellWorkspaceId) return;
+      const updated = {
+        ...row,
+        selection: JSON.stringify(current),
+        filename: row.filename.replace(/[\\/\u0000-\u001f\u007f]/g, "_"),
+        start_request: deps.requestId(),
+        finalize_request: deps.requestId(),
+        attachment_id: null,
+        stage_id: null,
+      };
+      const saved = yield* tx.run(
+        { table, key: row.id },
+        `UPDATE database_file_uploads SET selection = ?, filename = ?, start_request = ?, finalize_request = ?,
+          attachment_id = NULL, stage_id = NULL WHERE id = ? AND command_id IS NULL AND selection = ?`,
+        [updated.selection, updated.filename, updated.start_request, updated.finalize_request, row.id, row.selection],
+      );
+      if (saved.changes) return updated;
+    });
+  }
+
   private async upload(row: Row, incarnation: string, signal: AbortSignal) {
+    const check = async () => {
+      if (signal.aborted || !(await this.canUse(row.id, true))) throw new ConnectionError("cancelled");
+    };
+    await check();
     const { transport } = this.deps;
-    const source = await this.replica.authoredUploadSource(row.hash);
-    if (!source) throw new FileCellRefusal({ reason: "damaged_copy" });
+    const replica = this.replica;
+    const beforeSend = () => replica.prepareDispatch(function* (tx) {
+      const permitted = yield* fileCellPermission(tx, replica, row.id, true);
+      return () => {
+        if (signal.aborted || !permitted()) throw new ConnectionError("cancelled", { delivery: "unsent" });
+      };
+    });
+    const { fileCellWorkspaceId } = JSON.parse(row.selection) as KeptSelection;
+    if (!fileCellWorkspaceId) throw new ConnectionError("cancelled");
+    const receipt = ({ pageId, fileUpload }: MobileFileCellFinalized) => {
+      if (pageId !== row.row_id || fileUpload.id !== row.start_request) throw new ConnectionError("malformed");
+      return fileUpload;
+    };
     let stage: MobileAssetStage | undefined;
     let missing: string | undefined;
     if (row.stage_id) {
       try {
-        stage = await transport.status({ incarnation, stageId: row.stage_id }, signal);
+        stage = await transport.status({ incarnation, stageId: row.stage_id }, signal, beforeSend);
       } catch (error) {
         if (statusOf(error) !== 404) throw error;
         // Finalized after its reply was lost, or expired. The start request tells which.
@@ -576,45 +685,50 @@ export class FileCellUploads {
       }
     }
     if (!stage) {
+      await check();
       const started = await transport.start(
         {
           incarnation,
           requestId: row.start_request,
-          target: { kind: "attachment", pageId: row.row_id },
+          target: { kind: "fileCell", workspaceId: fileCellWorkspaceId, databaseId: row.database_id, rowId: row.row_id, propertyId: row.property_id },
           filename: row.filename,
           mediaType: row.media_type,
           size: row.size,
           sha256: row.hash,
         },
         signal,
+        beforeSend,
       );
       // A lost reply to an earlier finalize: the server saved the result under the start request.
-      if ("status" in started) return started.result.asset;
+      if ("status" in started) return receipt(started.result);
       // The receipt repeats a stage that no longer exists: start again with new request IDs.
       if (started.stageId === missing) throw new StageGone();
       stage = started;
-      if (!(await this.saveStage(row.id, stage.stageId))) throw new ConnectionError("cancelled");
+      if (!(await this.saveStage(row, stage.stageId))) throw new ConnectionError("cancelled");
     }
     const stageId = stage.stageId;
+    const source = await replica.authoredUploadSource(row.hash);
+    if (!source) throw new FileCellRefusal({ reason: "damaged_copy" });
     const chunk = Math.max(1, Math.min(stage.maxChunkBytes, row.size));
     let offset = stage.offset;
     for (let resumed = 0; offset < row.size;) {
-      if (signal.aborted) throw new ConnectionError("cancelled");
+      await check();
       this.progress.set(row.id, offset / row.size);
       this.notify();
       try {
-        offset = (await transport.chunk({ incarnation, stageId, offset }, { path: source.path, offset, length: Math.min(chunk, row.size - offset) }, signal))
+        offset = (await transport.chunk({ incarnation, stageId, offset }, { path: source.path, offset, length: Math.min(chunk, row.size - offset) }, signal, beforeSend))
           .offset;
       } catch (error) {
         // Another attempt reached the server first. Continue at the offset it acknowledged.
         if (codeOf(error) !== "asset_upload_offset" || ++resumed > 3) throw error;
-        offset = (await transport.status({ incarnation, stageId }, signal)).offset;
+        offset = (await transport.status({ incarnation, stageId }, signal, beforeSend)).offset;
       }
     }
     this.progress.set(row.id, 1);
     this.notify();
     try {
-      return (await transport.finalize({ incarnation, stageId, requestId: row.finalize_request }, signal)).asset;
+      await check();
+      return receipt(await transport.finalize({ incarnation, stageId, requestId: row.finalize_request }, signal, beforeSend));
     } catch (error) {
       if (codeOf(error) === "asset_upload_incomplete") return this.retryLater(error);
       throw error;
@@ -625,9 +739,14 @@ export class FileCellUploads {
     throw new ConnectionError("server_error", { status: statusOf(error), serverCode: codeOf(error) });
   }
 
-  private async saveStage(id: string, stageId: string) {
+  private async saveStage(row: Row, stageId: string) {
     return this.replica.write(function* (tx) {
-      const result = yield* tx.run({ table, key: id }, "UPDATE database_file_uploads SET stage_id = ? WHERE id = ? AND attachment_id IS NULL", [stageId, id]);
+      const result = yield* tx.run(
+        { table, key: row.id },
+        `UPDATE database_file_uploads SET stage_id = ?, attachment_id = CASE WHEN stage_id = ? THEN attachment_id ELSE NULL END
+          WHERE id = ? AND start_request = ? AND command_id IS NULL`,
+        [stageId, stageId, row.id, row.start_request],
+      );
       return result.changes > 0;
     });
   }
@@ -637,28 +756,29 @@ export class FileCellUploads {
     await this.replica.write(function* (tx) {
       yield* tx.run(
         { table, key: id },
-        "UPDATE database_file_uploads SET stage_id = NULL, start_request = ?, finalize_request = ? WHERE id = ? AND attachment_id IS NULL",
+        "UPDATE database_file_uploads SET stage_id = NULL, attachment_id = NULL, start_request = ?, finalize_request = ? WHERE id = ? AND command_id IS NULL",
         [deps.requestId(), deps.requestId(), id],
       );
     });
   }
 
-  private async recordAttachment(row: Row, asset: { id: string; filename: string }) {
-    return this.replica.write(function* (tx) {
+  private async recordAttachment(row: Row, prepared: MobileFileCellFinalized["fileUpload"]) {
+    const replica = this.replica;
+    return replica.write(function* (tx) {
+      if (!(yield* fileCellPermission(tx, replica, row.id, true))()) return false;
       const result = yield* tx.run(
         { table, key: row.id },
-        "UPDATE database_file_uploads SET attachment_id = ?, filename = ?, attempts = 0, retry_at = 0 WHERE id = ? AND attachment_id IS NULL",
-        [asset.id, asset.filename || row.filename, row.id],
+        `UPDATE database_file_uploads SET attachment_id = ?, attempts = CASE WHEN attachment_id = ? THEN attempts ELSE 0 END,
+          retry_at = 0 WHERE id = ? AND command_id IS NULL AND start_request = ?`,
+        [prepared.attachmentId, prepared.attachmentId, row.id, prepared.id],
       );
-      if (!result.changes) return false;
-      // The server has the bytes now. The kept copy stays for previews until the cell edit settles.
-      yield* confirmBlobUpload(tx, row.hash, row.id, asset.id);
-      return true;
+      return result.changes > 0;
     });
   }
 
   private async refuse(id: string, failure: FileCellFailure) {
     await this.replica.write(function* (tx) {
+      if (failure.reason === "no_permission" || failure.reason === "row_unavailable") yield* holdEdit(tx, "file-cell", id);
       yield* tx.run({ table, key: id }, "UPDATE database_file_uploads SET failure = ? WHERE id = ? AND command_id IS NULL", [JSON.stringify(failure), id]);
     });
   }
@@ -677,6 +797,7 @@ export class FileCellUploads {
    * The kept file names the edit in the same transaction, and only while it names none, so it is queued once.
    */
   private async bind(row: Row): Promise<boolean> {
+    if (!(await this.canUse(row.id, true))) return false;
     const { model } = this.deps;
     const selection = JSON.parse(row.selection) as DatabaseSelection;
     const attachmentId = row.attachment_id!;
@@ -693,7 +814,12 @@ export class FileCellUploads {
           selection,
           row.row_id,
           { [row.property_id]: next },
-          { checkAdvancedChoices: true, live: { [row.property_id]: current }, project: (tx, id) => claim(tx, row.id, attachmentId, id) },
+          {
+            checkAdvancedChoices: true,
+            fileUploadId: row.start_request,
+            live: { [row.property_id]: current },
+            project: (tx, id) => claim(tx, this.replica, row, id),
+          },
         );
         return true;
       } catch (error) {
@@ -721,11 +847,18 @@ function cellFailure(
   if (current.filter(({ id }) => id !== attachmentId).length >= fileCellLimit) return { reason: "too_many_files" };
 }
 
-function* claim(tx: WriteTransaction, id: string, attachmentId: string, commandId: string): Task<void> {
+function* claim(tx: WriteTransaction, replica: Replica, row: Row, commandId: string): Task<void> {
+  const { id, attachment_id, start_request } = row;
+  const permitted = yield* fileCellPermission(tx, replica, id, true);
+  if (!permitted()) throw new KeptFileGone();
+  guardCommit(tx, () => {
+    if (!permitted()) throw new KeptFileGone();
+  });
   const result = yield* tx.run(
     { table, key: id },
-    "UPDATE database_file_uploads SET command_id = ?, attempts = 0, retry_at = 0 WHERE id = ? AND command_id IS NULL AND attachment_id = ? AND failure IS NULL",
-    [commandId, id, attachmentId],
+    `UPDATE database_file_uploads SET command_id = ?, attempts = 0, retry_at = 0
+      WHERE id = ? AND command_id IS NULL AND start_request = ? AND attachment_id = ? AND failure IS NULL`,
+    [commandId, id, start_request, attachment_id],
   );
   // Removed meanwhile, refused, or already queued: queue nothing.
   if (!result.changes) throw new KeptFileGone();

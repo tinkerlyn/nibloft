@@ -82,6 +82,7 @@ export const passwordResetRoutes: FastifyPluginAsync = async (app) => {
         .run();
       const locale = user.locale as Locale;
       // Not waited for: the answer takes as long whether or not the address has an account.
+      // The provider can echo the message including the reset link and recipient in an error.
       void mailer
         .send({
           to: user.email,
@@ -90,7 +91,7 @@ export const passwordResetRoutes: FastifyPluginAsync = async (app) => {
           action: { label: tIn(locale, "mail.resetAction"), url: `${app.config.appUrl}/reset/${token}` },
           footer: tIn(locale, "mail.resetFooter"),
         })
-        .catch((err) => req.log.warn({ err }, "Couldn't send a password reset e-mail"));
+        .catch(() => req.log.warn("Couldn't send a password reset e-mail"));
     }
     return { ok: true };
   });

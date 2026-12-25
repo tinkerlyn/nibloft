@@ -22,20 +22,21 @@ vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second o
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => { bytes.set(randomBytes(bytes.length)); return bytes; } }));
 
 const operation = () => uuid7(randomBytes(16), Date.now());
+const personal = { ...space(), kind: "account" } as const;
 const engineFor = (r: Parameters<typeof SyncEngine.open>[0]) => SyncEngine.open(r, {
   transport: { supportsSidebarCommands: () => true } as SyncTransport,
   digest: async () => new Uint8Array(32),
   randomBytes,
 });
 
-async function checkout() {
+async function checkout(scope = space()) {
   const root = makeTestTempDir("nibloft-local-creation-");
   const f = await fixture(root);
   onTestFinished(async () => {
     await f.close();
     await removeTestTempDir(root);
   });
-  await catalog(f.replica, [space()]);
+  await catalog(f.replica, [scope]);
   return { f, root };
 }
 
@@ -149,20 +150,20 @@ describe("offline creation", () => {
   });
 
   it("retries a locked draft after a newer writable catalog and preserves a missing draft until discard", async () => {
-    const { f } = await checkout();
+    const { f } = await checkout(personal);
     const id = randomUUID();
     const drafts = new DocumentDrafts(f.replica, () => true, operation);
     await new SidebarEdits(engineFor(f.replica)).create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
     await drafts.save(id, "Text from this iPad");
-    await catalog(f.replica, [space(), page(id)], "2");
+    await catalog(f.replica, [personal, page(id)], "2");
     await f.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
     const send = vi.fn().mockRejectedValueOnce(new ConnectionError("locked", { status: 423 })).mockResolvedValue(undefined);
     await drafts.flush(send, () => true);
     expect(await drafts.read(id)).toMatchObject({ text: "Text from this iPad", issue: "locked" });
-    await catalog(f.replica, [space(), { ...page(id), locked: true }], "3");
+    await catalog(f.replica, [personal, { ...page(id), locked: true }], "3");
     await drafts.flush(send, () => true);
     expect(send).toHaveBeenCalledTimes(1);
-    await catalog(f.replica, [space(), page(id)], "4");
+    await catalog(f.replica, [personal, page(id)], "4");
     await drafts.flush(send, () => true);
     expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[0]?.[2]).toEqual(send.mock.calls[1]?.[2]);
@@ -170,7 +171,7 @@ describe("offline creation", () => {
     send.mockRejectedValueOnce(new ConnectionError("api_error", { status: 404, serverCode: "not_found" }));
     await drafts.flush(send, () => true);
     expect(await drafts.read(id)).toMatchObject({ text: "Text from this iPad with an unsent addition", issue: "gone" });
-    await catalog(f.replica, [space()], "5");
+    await catalog(f.replica, [personal], "5");
     expect(await drafts.read(id)).toMatchObject({ issue: "gone" });
     const target = { type: "page", id, databaseId: "removed-parent" } as const;
     const window = updatePane(makeWindow(), "main", (pane) => followTarget(pane, target));
@@ -189,13 +190,13 @@ describe("offline creation", () => {
   });
 
   it("waits for Document update capability and clears a refusal on explicit Retry", async () => {
-    const { f } = await checkout();
+    const { f } = await checkout(personal);
     const id = randomUUID();
     let supported = false;
     const drafts = new DocumentDrafts(f.replica, () => true, operation, () => supported);
     await new SidebarEdits(engineFor(f.replica)).create({ id, workspaceId: "w", title: "Note", parentId: null, linkInParent: false });
     await drafts.save(id, "Text");
-    await catalog(f.replica, [space(), page(id)], "2");
+    await catalog(f.replica, [personal, page(id)], "2");
     await f.replica.write((tx) => tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET state = 'applied'"));
     const send = vi.fn().mockRejectedValueOnce(new ConnectionError("forbidden")).mockResolvedValue(undefined);
     await drafts.flush(send, () => true);
@@ -212,6 +213,8 @@ describe("offline creation", () => {
 
   it("merges a newer verified snapshot into both a line deletion and subsequent queued keystrokes", async () => {
     const { f } = await checkout();
+    f.queue.stop();
+    await f.queue.settled();
     const id = randomUUID();
     const web = new Doc();
     onTestFinished(() => web.destroy());
@@ -338,6 +341,33 @@ describe("offline creation", () => {
     expect(await f.replica.read("SELECT page_id, acknowledged FROM document_updates")).toEqual([{ page_id: id, acknowledged: 0 }]);
   });
 
+  it("retires the open local PDF reader when the File queue locks its workspace", async () => {
+    const { f } = await checkout();
+    const blob = Buffer.from("%PDF-1.7\nLocal");
+    const sha256 = hash(blob);
+    const queue = new FilePageQueue(f.replica, () => true, Date.now);
+    const id = randomUUID();
+    const stage = (await queue.pick({ workspaceId: "w", parentId: null }, async (path) => {
+      await f.files.append(path, blob);
+      return { filename: "Notes.pdf", hash: sha256, size: blob.length, contentType: "application/pdf" };
+    }, id))!;
+    const ink: AnnotationTransport = {
+      incarnation: async () => generation,
+      read: async () => { throw new Error("No server read for a local PDF"); },
+      write: async () => { throw new Error("No server write for a local PDF"); },
+    };
+    const reader = new FileInkSync(f.replica, id, ink);
+    await reader.load();
+    expect(reader.getSnapshot().file).toEqual({ id, sha256 });
+
+    await queue.lockAccess(["w"], "session");
+    expect(reader.access.retired).toBe(true);
+    expect(reader.getSnapshot().file).toBeNull();
+    expect(await queue.visible(stage)).toBeUndefined();
+    await queue.review(stage, "discard");
+    expect(await f.replica.originalPath(sha256)).toBeTruthy();
+  });
+
   it("keeps a picked PDF and pending annotation across restart and adopts its confirmed attachment", async () => {
     const { f, root } = await checkout();
     const parentId = randomUUID();
@@ -390,7 +420,7 @@ describe("offline creation", () => {
     expect(beforeBinding).not.toHaveBeenCalled();
     expect(reopened.getSnapshot().pending).toBe(1);
     beforeBinding.mockRestore();
-    await current.reconcile(await current.confirmed());
+    await current.reconcile(await current.confirmed(), "session");
     ink.read = async () => ({ status: "page", incarnation: generation, mode: "full", file: { id: attachmentId, sha256 },
       annotations: [], deleted: [], cursor: "1", next: null });
     ink.write = async (_id, _generation, file, commands) => {

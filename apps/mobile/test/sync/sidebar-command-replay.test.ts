@@ -238,13 +238,16 @@ describe("sidebar command replay", () => {
 
   it("removes the optimistic Favourite when the server refuses it", async () => {
     const f = await fixture();
-    const { engine } = await f.open();
+    const { engine, replica } = await f.open();
     await engine.sync();
     f.outcomes((command) => ({ id: command.id, outcome: "refused", reason: "no_permission", message: "Access changed" }));
     await PageActions.for(engine).favorite(pageId, true);
     await engine.sync();
     expect((await engine.readPageTree()).favorites).toEqual([]);
-    expect(await engine.readNotSent()).toMatchObject([{ command: { type: "favorite.add" }, reason: "no_permission" }]);
+    expect(await engine.readNotSent()).toEqual([]);
+    const [held] = await replica.read<{ id: string; reason: string }>("SELECT id, reason FROM sync_outbox");
+    expect(held?.reason).toBe("no_permission");
+    expect(await engine.discardNotSent(held!.id)).toBe(false);
   });
   it("favourite and duplicate of a page created offline are sent after its create", async () => {
     const f = await fixture();

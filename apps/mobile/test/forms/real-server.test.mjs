@@ -400,6 +400,7 @@ it("retains a conflicting draft in Changes not sent across reopening the replica
   await a.model.refresh(f.selection);
   await a.replica.close();
   await a.open();
+  await a.engine.refreshSpaceCatalog(true);
   const held = await a.engine.readNotSent();
   expect(held).toMatchObject([{ reason: "conflicted", values: { property: { intent: { config: { button: { form: { title: planned.title } } } } } } }]);
   const described = await a.describe(held[0]);

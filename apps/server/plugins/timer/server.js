@@ -72,6 +72,7 @@ const logShape = z
   .object({
     entryId: z.string().regex(/^[A-Za-z0-9:_-]{1,160}$/),
     trackerId: key,
+    destination: z.object({ accountId: key, databaseId: key, workspaceId: key }).strict().optional(),
     start: localDate,
     end: localDate,
     now: localDate.optional(),
@@ -223,6 +224,7 @@ export function activate(nibloft) {
     const properties = await listColumns(user, params.id);
     const createColumn = (input) => {
       recheck?.();
+      requireEditor(user, params.id);
       return api(user, "POST", path, input);
     };
     const selected = properties.find((p) => p.id === whenProperty && p.type === "date");
@@ -350,6 +352,7 @@ export function activate(nibloft) {
     }
     recheck?.();
     trackerFor(user, params.id);
+    requireEditor(user, target);
     const { row } = await api(user, "POST", `${dbPath(target)}/rows`, { title: input.title, values, templateId: null });
     return { option: { id: row.id, title: row.title } };
   });
@@ -428,11 +431,17 @@ export function activate(nibloft) {
   });
 
   nibloft.route("POST", "/log", ({ user, body }) => nibloft.writeTimerLog(user.id, parse(logShape, body)));
-  nibloft.route("DELETE", "/log/:rowId", async ({ user, params, query }) => {
+  nibloft.route("POST", "/log/bound", ({ user, body }) => {
+    const entry = parse(logShape, body);
+    if (!entry.destination) throw fail(400, "timer_input", "badInput");
+    return nibloft.writeTimerLog(user.id, entry);
+  });
+  nibloft.route("DELETE", "/log/:rowId", async ({ user, params, query, recheck }) => {
     const record = logged(user).find(({ rowId, trackerId }) => rowId === params.rowId && trackerId === query.trackerId);
     if (!record) throw missing();
     requireEditor(user, record.databaseId);
     if (nibloft.pages.role(user.id, params.rowId)) await api(user, "POST", `${dbPath(record.databaseId)}/rows/delete`, { ids: [params.rowId] });
+    recheck?.();
     live.send(user.id, { kind: "log", trackerId: record.trackerId });
     return { ok: true };
   });
@@ -505,19 +514,24 @@ export function activate(nibloft) {
   nibloft.route("GET", "/template-spaces", async ({ user }) => {
     if (user.role === "guest") return { workspaces: [] };
     const { workspaces } = await api(user, "GET", "/workspaces");
-    return { workspaces: workspaces.filter(({ role }) => role === "owner" || role === "editor") };
+    return { workspaces: workspaces.filter(({ id }) => nibloft.timerTracker.workspaceAllowed(user.id, id)) };
   });
   nibloft.route("POST", "/templates/:kind", async ({ user, params, body, recheck }) => {
     const kind = parse(z.enum(["study", "work"]), params.kind);
     const { workspaceId } = parse(z.object({ workspaceId: key }), body);
     if (user.role === "guest") throw fail(403, "timer_access", "noAccess");
+    const check = () => {
+      recheck?.();
+      if (!nibloft.timerTracker.workspaceAllowed(user.id, workspaceId)) throw missing();
+    };
     const call = (method, path, values) => {
-      if (method !== "DELETE") recheck?.();
+      // The template builder uses DELETE both to drop a column and to roll back a partial template.
+      if (method !== "DELETE" || !path.startsWith("/pages/")) check();
       return api(user, method, path, values);
     };
     const result = await makeTemplate(call, text, kind, workspaceId);
     try {
-      recheck?.();
+      check();
       saveTracker(user, result.tracker);
     } catch (error) {
       await api(user, "DELETE", `/pages/${result.pageId}`).catch(() => {});

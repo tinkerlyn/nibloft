@@ -1,3 +1,18 @@
+import type { FastifyInstance } from "fastify";
+import { vi } from "vitest";
+
+/** Use in a request fixture where only the next file import can wake the extractor. */
+export function nextImportCompletion(app: FastifyInstance): Promise<void> {
+  const wake = app.extractor.wake.bind(app.extractor);
+  return new Promise((resolve) => {
+    // The import route wakes the extractor after setting the final status and removing the work directory.
+    vi.spyOn(app.extractor, "wake").mockImplementationOnce(() => {
+      wake();
+      resolve();
+    });
+  });
+}
+
 export function upload(workspaceId: string, text: string | Buffer = "# Imported note\n\nBody", parentId?: string, fieldsLast = false, filename = "note.md", part = "files") {
   const boundary = "nibloft-content-admin-test";
   const field = (name: string, value: string) => `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`;

@@ -61,6 +61,7 @@ it("recovers a frozen partial cell receipt across a downgrade while the isolated
 
   f.advertiseExactBases(true);
   const reopened = await f.open(credentials);
+  await reopened.engine.refreshSpaceCatalog(true);
   expect(await reopened.engine.resubmitNotSent(first)).toBe(first);
   expect(await reopened.engine.sync()).toEqual({ phase: "idle" });
   expect(f.calls.at(-1)).toEqual(original);

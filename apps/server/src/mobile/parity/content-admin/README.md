@@ -25,13 +25,13 @@ Discovery advertises `operations.contentAdmin.history`, `templates`, `import` an
 | GET /api/databases/:id/export | Same | Database viewer and viewer of each result | Online | Database properties and rows | A linked view with an unreadable owner page returns 404 on a device. The browser exports the view. |
 | POST /api/databases/:id/import | Same | Unlocked database editor | Online | Document rows | — |
 | POST /api/file-pages | Same | Destination editor or space owner | Queued | File | Replays with the original creation key and PDF. |
-| GET /api/import/files | Same | Member or administrator, own job | Online | Document, File | — |
-| POST /api/import/files | Same | Member or administrator with an editable destination | Online | Document, File | — |
-| POST /api/import/files/:id/undo | Same | Member or administrator, own job | Online | Document, File | After the destination grant drops to viewer, the device gets 404. The browser can still undo the owned job. |
+| GET /api/import/files | Same | Member or administrator, own job | Online | Document, File, Notebook, Whiteboard | — |
+| POST /api/import/files | Same | Member or administrator with an editable destination | Online | Document, File, Notebook, Whiteboard | — |
+| POST /api/import/files/:id/undo | Same | Member or administrator, own job | Online | Document, File, Notebook, Whiteboard | After the destination grant drops to viewer, the device gets 404. The browser can still undo the owned job. |
 | GET /api/import/notion | — | Member or administrator with space editor access | — | Document | — |
 | POST /api/import/notion | — | Member or administrator with space editor access and Notion credentials | — | Document | — |
 | DELETE /api/import/notion/connection | — | Member or administrator with space editor access | — | Document | — |
-| POST /api/import/surface | — | Account; currently unsupported | — | Notebook, Whiteboard | — |
+| POST /api/import/surface | — | Browser session with an editable destination | Online | Notebook, Whiteboard | — |
 
 The PATCH template marker belongs to page metadata. The Notion routes manage an external workspace connection. Full instance backup follows the [operator approval contract](../account-admin/README.md#step-up). HEAD aliases for the legacy GET routes keep their browser behavior and are outside device scope.
 

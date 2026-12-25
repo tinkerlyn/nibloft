@@ -108,7 +108,7 @@ it.each([false, true])("exports exact journal rows once, before deletion and at 
   });
   expect(await recovery.exportBeforeDeletion(share, String)).toBe(true);
   if (!parked) expect(await replica.read("SELECT * FROM surface_ink_items")).toHaveLength(1);
-  await recovery.begin("session_revoked", parked ? undefined : replica);
+  await recovery.begin("sign_out", parked ? undefined : replica);
   expect(await recovery.finish()).toBe(false);
   expect(await recovery.export(share, String)).toBe(true);
   expect(share).toHaveBeenCalledTimes(2);
@@ -216,7 +216,7 @@ it("reports an incomplete quarantine scan even when every returned row is readab
   expect(share).toHaveBeenCalledOnce();
 });
 
-it("never purges a parked journal after sharing only a coexisting active replica", async () => {
+it("shares no empty export beside a parked journal, and never purges it", async () => {
   const { replica, manager, recovery, park, files, directory, open } = await fixture();
   await seed(replica);
   const original = await journals(replica);
@@ -225,12 +225,9 @@ it("never purges a parked journal after sharing only a coexisting active replica
   const active = await open();
   await recovery.begin("sign_out", active);
   expect(await recovery.finish()).toBe(false);
-  const share = vi.fn(async (text: string) => {
-    expect(JSON.parse(text.split("\n\n")[1]!)).toMatchObject({ unreadable: ["quarantine"] });
-    return true;
-  });
+  const share = vi.fn(async () => true);
   expect(await recovery.export(share, String)).toBe(false);
-  expect(share).toHaveBeenCalledOnce();
+  expect(share).not.toHaveBeenCalled();
   expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
   await active.close();
   const recovered = await manager.salvageQuarantined(testIdentity);
@@ -238,7 +235,7 @@ it("never purges a parked journal after sharing only a coexisting active replica
   expect(recovered.featureWork.Annotations?.file_ink_commands?.rows).toEqual(original.fileInkCommands);
 });
 
-it("keeps the journals locked through expiry and honors the existing confirmed account deletion path", async () => {
+it("keeps held journals through expiry and attempted account cleanup", async () => {
   const { replica, recovery, files, directory } = await fixture();
   await seed(replica);
   const original = await journals(replica);
@@ -250,6 +247,7 @@ it("keeps the journals locked through expiry and honors the existing confirmed a
   expect(await replica.read("SELECT * FROM file_ink_annotations")).toHaveLength(1);
   expect(await journals(replica)).toEqual(original);
   await recovery.begin("account_deleted");
-  expect(await recovery.finish()).toBe(true);
-  expect(await files.exists(directory)).toBe(false);
+  expect(await recovery.finish()).toBe(false);
+  expect(await files.exists(directory)).toBe(true);
+  expect(await journals(replica)).toEqual(original);
 });

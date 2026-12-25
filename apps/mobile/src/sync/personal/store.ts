@@ -1,3 +1,4 @@
+import { visibleCommand } from "../../policy/pending";
 import { clearTrackingCache } from "../../plugins/timer/tracking/cache";
 import { recentWindow } from "../../downloads/model";
 import { readableRows } from "../../downloads/store";
@@ -228,7 +229,8 @@ export function* removePersonalPage(tx: WriteTransaction, pageId: string): Task<
   yield* pageUnavailable(tx, pageId);
   yield* tx.run(
     outbox,
-    "DELETE FROM sync_outbox WHERE json_extract(command, '$.type') IN ('task.check', 'task.setDueDate', 'task.setAssignees') AND json_extract(effect, '$.personal.pageId') = ?",
+    `DELETE FROM sync_outbox WHERE json_extract(command, '$.type') IN ('task.check', 'task.setDueDate', 'task.setAssignees')
+      AND json_extract(effect, '$.personal.pageId') = ? AND ${visibleCommand}`,
     [pageId],
   );
   yield* tx.run(outbox, "DELETE FROM sync_outbox WHERE state = 'applied' AND json_extract(effect, '$.personal.pageId') = ?", [pageId]);

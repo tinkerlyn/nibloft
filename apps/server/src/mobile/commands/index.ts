@@ -4,6 +4,7 @@ import {
   MOBILE_COMMAND_BATCH_MAX_BYTES,
   MOBILE_COMMAND_REVISIONS_BATCH_ITEMS_PER_MINUTE,
   MOBILE_COMMAND_REVISIONS_BATCH_MAX_BYTES,
+  MOBILE_STORAGE_LIMITED_COMMANDS_HEADER,
   mobileDeviceCommandBatchSchema,
   mobileCommandRevisionQuery,
   mobileCommandRevisionsBatchInput,
@@ -162,7 +163,7 @@ export const mobileArea: MobileArea = {
           ],
         },
       },
-      async (req) => {
+      async (req, reply) => {
         const batch = parseBody(mobileDeviceCommandBatchSchema, req.body);
         const input = (req.body as { commands: unknown[] }).commands;
         const excessReorders = excessSidebarReorders(batch.commands);
@@ -197,6 +198,9 @@ export const mobileArea: MobileArea = {
             };
             if (pending instanceof PrepareCaptureCommand) await prepareCaptureCommand(app, pending, commit);
             else await prepareSidebarCommand(req, pending, commit);
+          }
+          if (step.storageLimitedCommandIds.size) {
+            reply.header(MOBILE_STORAGE_LIMITED_COMMANDS_HEADER, [...step.storageLimitedCommandIds].join(","));
           }
           return step.result;
         } finally {

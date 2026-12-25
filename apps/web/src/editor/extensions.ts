@@ -51,6 +51,8 @@ export function baseExtensions(opts: {
   publicToken?: string;
   /** The page being edited, for calendar feeds. */
   pageId?: string;
+  workspaceId?: string;
+  pluginCanWrite?: () => boolean;
   /** Opens a path of this site in the app, when a text link to it is clicked. */
   navigate?: (path: string) => void;
   /** Inside a synced block: the synced blocks it is in (see SyncedBlock). */
@@ -119,7 +121,7 @@ export function baseExtensions(opts: {
     SyncedBlock.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null), ancestors: opts.syncedAncestors ?? [] }),
     ...WIDGETS.map((w) => w.configure({ publicToken: opts.publicToken ?? null, pageId: opts.publicToken ? null : (opts.pageId ?? null) })),
     WidgetCommands,
-    ...pluginNodes(opts.plugins, opts.publicToken ? null : (opts.pageId ?? null)),
+    ...pluginNodes(opts.plugins, opts.publicToken ? null : (opts.pageId ?? null), opts.workspaceId, opts.pluginCanWrite),
     BlockAttributes,
     HandleTargets,
     ColumnResize,

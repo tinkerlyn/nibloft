@@ -23,6 +23,8 @@ vi.mock("fastify", async (importOriginal) => {
       const app = fastify.default(options);
       app.addHook("onRoute", (route) => {
         for (const method of [route.method].flat()) routes.set(`${method} ${route.url}`, { method, url: route.url });
+        // The browser directory checks the session in its handler. Keep that check in the matrix.
+        if (route.url === "/api/teams/:teamId/directory") return;
         const handler = route.handler;
         route.handler = function (req, reply) {
           if (req.headers[probe]) {
@@ -121,6 +123,15 @@ it("checks device admission alongside the legacy compatibility table", async () 
   expect(routes.size).toBeGreaterThan(400);
   const allowed = new Map([
     ["GET /api/capabilities", "device"],
+    ["GET /api/mobile/v1/account/policy", "device"],
+    ["GET /api/mobile/v1/account/teams", "device"],
+    ["GET /api/mobile/v1/account/team-invitations", "device"],
+    ["POST /api/mobile/v1/account/team-invitations/accept", "device"],
+    ["POST /api/mobile/v1/account/draft-recovery/scope", "device"],
+    ["POST /api/mobile/v1/account/draft-recovery/request", "device"],
+    ["POST /api/mobile/v1/account/draft-recovery/check", "device"],
+    ["GET /api/mobile/v1/teams/:teamId/directory", "404:not_found"],
+    ["GET /api/mobile/v1/workspaces/:workspaceId/policy", "404:not_found"],
     ["GET /api/users/:id/avatar", "404:not_found"],
     ["DELETE /api/mobile/v1/account", "403:step_up_required"],
     ["GET /api/mobile/v1/sessions", "device"],
@@ -176,7 +187,7 @@ it("checks device admission alongside the legacy compatibility table", async () 
   for (const { key, mode } of spaceAdminInventory) if (mode === "Device") allowed.set(key, "device");
   for (const [label, columns] of Object.entries(table)) {
     const expected = allowed.get(label) ?? (label.startsWith("HEAD ") ? "403" : "403:mobile_route_not_allowed");
-    for (const credential of ["device", "deviceCookie"]) expect(columns.split(" ")).toContain(`${credential}=${expected}`);
+    for (const credential of ["device", "deviceCookie"]) expect(columns.split(" "), label).toContain(`${credential}=${expected}`);
     expect(columns).not.toContain("deviceQuery=device");
     expect(columns).not.toContain("deviceCookieOnly=device");
   }

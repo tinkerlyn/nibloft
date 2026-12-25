@@ -1,3 +1,5 @@
+import { bindNewInk, type InkAdmission, type InkTarget } from "../../teams/recovery/journal";
+import { visibleInk } from "../../policy/pending";
 import type { InkReadGuard } from "../../downloads/queue";
 import type { Replica, Task, WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
@@ -414,7 +416,7 @@ export class FileInkSync {
       const commands = yield* tx.all<CommandRow>(`${select} AND state = 'queued' AND ${activeFileInk} ORDER BY sequence`, [pageId]);
       // Every command that failed before, kept for recovery or not, for the marks replica migration 1401 left (`resolveLegacy`).
       const refused = commands.some((row) => row.base_rev === 0) ? yield* tx.all<CommandRow>(`${select} AND state = 'failed' ORDER BY sequence`, [pageId]) : [];
-      const [failed] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);
+      const [failed] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND ${visibleInk("file_ink_commands.page_id")} AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);
       return { annotations, read, commands, refused, failed: failed?.n ?? 0 };
     });
     if (revision !== this.cacheRevision) return;
@@ -561,7 +563,7 @@ export class FileInkSync {
   // account and file hash as well, including when an attachment ID is reused.
   async localPath(file: FileIdentity, read: () => Promise<string | null>) {
     if (!this.access.available || file !== this.file) return null;
-    const authored = await this.replica.readSnapshot((tx) => localPdf(tx, this.pageId));
+    const authored = await this.replica.readSnapshot((tx) => localPdf(tx, this.replica, this.pageId));
     const path = authored?.hash === file.sha256
       ? (await this.replica.authoredUploadSource(file.sha256))?.path ?? null
       : await read();
@@ -617,8 +619,12 @@ export class FileInkSync {
   };
 
   /** Journal one native gesture. Resolves once its commands are durable on this iPad. */
-  commit(edits: readonly InkEdit[]): Promise<void> {
-    const next = this.commits.then(() => this.journal(edits));
+  recoveryTarget(): InkTarget | undefined {
+    if (this.file && this.readIncarnation) return { kind: "file", incarnation: this.readIncarnation, fileId: this.file.id, sha256: this.file.sha256 };
+  }
+
+  commit(edits: readonly InkEdit[], recovery?: InkAdmission): Promise<void> {
+    const next = this.commits.then(() => this.journal(edits, recovery));
     this.commits = next.catch(() => undefined);
     return next;
   }
@@ -683,7 +689,7 @@ export class FileInkSync {
     return this.serial(async () => {
       const pageId = this.pageId;
       const counted = await this.access.read(function* (tx) {
-        const [row] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);
+        const [row] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND ${visibleInk("file_ink_commands.page_id")} AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);
         return row?.n ?? 0;
       });
       if (counted === undefined || counted === null || counted === this.failed) return;
@@ -699,12 +705,12 @@ export class FileInkSync {
     return next;
   }
 
-  private async journal(gesture: readonly InkEdit[]) {
+  private async journal(gesture: readonly InkEdit[], recovery?: InkAdmission) {
     await this.load();
-    await this.serial(() => this.journalNow(gesture));
+    await this.serial(() => this.journalNow(gesture, recovery));
   }
 
-  private async journalNow(gesture: readonly InkEdit[]) {
+  private async journalNow(gesture: readonly InkEdit[], recovery?: InkAdmission) {
     let edits = gesture;
     this.access.check();
     if (!this.file || !this.readIncarnation) throw new Error("Open the file before editing.");
@@ -754,6 +760,14 @@ export class FileInkSync {
     if (!next.length) return;
     const pageId = this.pageId;
     const createdAt = this.now();
+    const target = recovery?.target;
+    const [first] = next;
+    const eligible = recovery?.pageId === pageId && target?.kind === "file" && target.incarnation === this.readIncarnation &&
+      target.fileId === this.file.id && target.sha256 === this.file.sha256 && next.length === 1 && first?.type === "create" &&
+      first.annotationId === recovery.itemId && first.value?.kind === "ink" && first.value.anchor.strokes.length === 1 &&
+      first.baseRev === null && !first.follows && !this.confirmed.has(first.annotationId) &&
+      !this.commands.some(({ annotationId }) => annotationId === first.annotationId);
+    const { replica } = this;
     const sequences = await this.access.journal({ incarnation: this.readIncarnation, fileId: this.file.id, sha256: this.file.sha256 }, function* (tx) {
       const result: number[] = [];
       for (const command of next) {
@@ -764,6 +778,7 @@ export class FileInkSync {
           'INSERT INTO file_ink_commands(id, page_id, annotation_id, type, value, base_rev, "after", created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
           [command.id, pageId, command.annotationId, command.type, command.value ? JSON.stringify(command.value) : null, command.baseRev, after, createdAt],
         );
+        if (eligible && recovery) yield* bindNewInk(tx, replica, recovery, command.id);
         result.push(Number(written.lastInsertRowId));
       }
       return result;
@@ -811,7 +826,7 @@ export class FileInkSync {
 
   async pull(guard?: InkReadGuard): Promise<void> {
     await this.load();
-    if (this.file?.id === this.pageId && (await this.replica.readSnapshot((tx) => localPdf(tx, this.pageId)))) return;
+    if (this.file?.id === this.pageId && (await this.replica.readSnapshot((tx) => localPdf(tx, this.replica, this.pageId)))) return;
     this.access.checkRequest();
     guard?.current();
     const incarnation = await this.transport.incarnation();
@@ -1036,6 +1051,7 @@ export class FileInkSync {
       try {
         outcomes = await this.transport.write(this.pageId, incarnation, file, request, this.access.beforeSend(batch.map((command) => command.id), file));
       } catch (error) {
+        await this.access.holdRefusedWrite(error);
         if (!(error instanceof SurfaceUnavailable && (error.reason === "too_large" || error.reason === "rejected" || error.reason === "proxy"))) throw error;
         // Refused as a whole, so nothing was applied. Split, to get under a lower limit or to find the command the
         // server refuses. Only the server's own refusal of a single command fails it; any other keeps the queue as
@@ -1065,6 +1081,9 @@ export class FileInkSync {
           // after the create was given a new one): it is read, as for a command the server will not answer for.
           if (command.type === "create") unanswered.push([command, "stale_base"]);
           else refused.push([command, "stale_base", outcome.current]);
+        } else if (outcome.reason === "no_permission") {
+          await this.fail(command, outcome.reason);
+          return;
         } else if (UNANSWERED.has(outcome.reason)) unanswered.push([command, outcome.reason]);
         else if (outcome.reason === "clock_skew") {
           // No receipt is stored for a command refused as made in the future, so it was not applied: it is sent again
@@ -1281,8 +1300,7 @@ export class FileInkSync {
       }
     const learned = newer(live && this.confirmed.get(live.id), live);
     const pageId = this.pageId;
-    await this.access.write(
-      function* (tx) {
+    const record = function* (tx: WriteTransaction) {
         for (const entry of all)
           yield* tx.run({ table: "file_ink_commands", key: entry.id }, "UPDATE file_ink_commands SET state = 'failed', error = ? WHERE id = ?", [
             entry === command ? reason : "dependency_failed",
@@ -1300,9 +1318,12 @@ export class FileInkSync {
             "INSERT OR REPLACE INTO file_ink_annotations(page_id, id, revision, value) VALUES (?, ?, ?, ?)",
             [pageId, learned.id, learned.rev, JSON.stringify(storedValue(learned))],
           );
-      },
-      all.map((entry) => entry.id),
-    );
+    };
+    if (reason === "no_permission") {
+      await this.access.hold(record);
+      return;
+    }
+    await this.access.write(record, all.map(({ id }) => id));
     if (learned) {
       if (this.loadedRevision !== this.cacheRevision) this.invalidate();
       if ("deleted" in learned) this.confirmed.delete(learned.id);

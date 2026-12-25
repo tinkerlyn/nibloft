@@ -1,8 +1,7 @@
 import { build } from "esbuild";
 
 await build({
-  // The server, and the command that moves attached files between the data folder and a bucket.
-  entryPoints: ["src/index.ts", "src/files-move.ts"],
+  entryPoints: ["src/index.ts", "src/files-move.ts", "src/sso-migrate.ts"],
   bundle: true,
   platform: "node",
   target: "node22",

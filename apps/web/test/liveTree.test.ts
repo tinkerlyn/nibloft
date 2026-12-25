@@ -1,8 +1,9 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { afterEach, expect, it, vi } from "vitest";
-import { refreshTree } from "../src/lib/live";
+import { refreshSharingViews, refreshTree } from "../src/lib/live";
 import { keys, PAGE_VIEW } from "../src/lib/queries";
+import { teamDirectoryKey } from "../src/team-workspaces/client";
 
 vi.mock("../src/plugins/registry", () => ({ dispatchPluginLive: () => {} }));
 
@@ -67,4 +68,25 @@ it("does not reload the pages an open page links to: one request per change, for
   expect(open.fetched).toHaveBeenCalledTimes(2);
   expect(links.reduce((n, link) => n + link.fetched.mock.calls.length, 0)).toBe(0);
   for (const page of [open, ...links]) page.unsubscribe();
+});
+
+it("clears stale sharing data and prevents an in-flight directory read from restoring it", async () => {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(qc);
+  const scope = "current-session";
+  const queryKey = [...teamDirectoryKey, scope, "team"];
+  const shares = ["shares", "page", scope];
+  const members = ["members", "workspace", scope];
+  const link = ["public-link", "page", scope];
+  const entries = { members: [{ id: "alice", name: "Alice" }], groups: [] };
+  for (const key of [queryKey, shares, members, link]) qc.setQueryData(key, entries);
+  qc.setQueryData(keys.users, [{ id: "independent" }]);
+  const old = Promise.withResolvers<typeof entries>();
+  const pending = qc.fetchQuery({ queryKey, queryFn: () => old.promise });
+  const cancelled = expect(pending).rejects.toMatchObject({ name: "Error", message: "CancelledError" });
+  await refreshSharingViews(qc);
+  old.resolve(entries);
+  await cancelled;
+  for (const key of [queryKey, shares, members, link]) expect(qc.getQueryData(key)).toBeUndefined();
+  expect(qc.getQueryData(keys.users)).toEqual([{ id: "independent" }]);
 });

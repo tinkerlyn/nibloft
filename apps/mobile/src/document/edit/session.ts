@@ -1,3 +1,4 @@
+import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument } from "../../policy/document-access";
 import * as Y from "yjs";
 import { ConnectionError } from "../../connection/errors";
 import type { EditingHold, FetchedBody } from "../../downloads/queue";
@@ -5,7 +6,7 @@ import { DownloadFenced, readableDocument, readableRows } from "../../downloads/
 import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, type DocumentEditTracking, type MoveTracker } from "../../reuse/document";
 import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit, storageTransaction } from "../../storage/transaction";
-import { readCatalogState } from "../../sync/catalog";
+import { finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import type { DocumentDrafts } from "../drafts";
 import type { Delivery, EditBatch, InputEvent, Snapshot } from "../input/protocol";
@@ -155,7 +156,7 @@ function holds(next: Uint8Array, previous: Uint8Array): boolean {
  */
 function* pageOpen(tx: ReadTransaction, pageId: string): Task<boolean> {
   const catalog = yield* readCatalogState(tx);
-  if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return false;
+  if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, pageId))) return false;
   const [page] = yield* tx.all<{ document: number }>(`SELECT ${documentFrame} AS document FROM sync_frames WHERE key = 'page:' || ?`, [pageId]);
   return !!page?.document;
 }
@@ -225,9 +226,11 @@ function* blockOf(tx: ReadTransaction, pageId: string, draft: { blocked: number;
  * Everything the session opens from, in one snapshot: the body, the rows and the head are of one commit. `refused`:
  * the catalog in which the server refused the page as no Document (`DocumentSender.unsupportedIn`).
  */
-function* readSession(tx: ReadTransaction, pageId: string, refused?: string): Task<Found> {
+function* readSession(tx: ReadTransaction, replica: Replica, pageId: string, refused?: string): Task<Found> {
   const catalog = yield* readCatalogState(tx);
-  if (!catalog || catalog.reset || (yield* recoveryLocked(tx))) return { kind: "ended" };
+  if (!catalog || catalog.reset || (yield* recoveryLocked(tx)) || (yield* documentEditsHeld(tx, pageId))) return { kind: "ended" };
+  const deadline = yield* documentDeadlineGuard(tx, replica, pageId, catalog.session, false);
+  if (!deadline()) return { kind: "ended" };
   const target = { session: catalog.session, generation: catalog.watermark.incarnation };
   const [page] = yield* tx.all<{ document: number; writable: number }>(
     `SELECT ${documentFrame} AS document, frame->>'role' IN ('full','editor') AND coalesce(frame->>'locked', 0) = 0 AS writable
@@ -512,13 +515,12 @@ export class DocumentSession {
       pageId,
       position: () =>
         this.value.status === "open" && this.edited && !this.tooLarge && !replica.restoredFromBackup && !this.holdsReads()
-          ? { generation: this.edited.generation, sequence: this.sequence }
+          ? { generation: this.edited.generation, sequence: this.sequence, epoch: this.epoch }
           : undefined,
       changed: () => this.pull(),
       // An acknowledged own send moved the server's sequence: a snapshot, not a change probe, is the next request.
       pending: () => this.verify || this.acknowledged > this.pulledAcknowledged,
-      // The poller refreshes the catalog; if access ended, `watchAccess` closes the document.
-      unavailable: () => {},
+      unavailable: () => this.fenceUnavailable(this.epoch, this.edited),
     };
     registry.poller.add(this.polled);
     // From now until close, the sender leaves the repair before a send to this session (`moveRepair`).
@@ -670,12 +672,12 @@ export class DocumentSession {
       const refused = drafts.sender.unsupportedIn(pageId);
       found = replica.restoredFromBackup
         ? await replica.readSnapshot(function* (tx) {
-            const found = yield* readSession(tx, pageId, refused);
+            const found = yield* readSession(tx, replica, pageId, refused);
             reads(found);
             return found;
           })
         : await replica.write(function* (tx) {
-            const found = yield* readSession(tx, pageId, refused);
+            const found = yield* readSession(tx, replica, pageId, refused);
             reads(found);
             if (found.kind !== "ready") return found;
             yield* holdHead(tx, pageId, found.target.generation);
@@ -896,6 +898,13 @@ export class DocumentSession {
 
   private changed(changes: readonly { table: string; key?: string }[]) {
     if (this.closed) return;
+    if (changes.some(({ table, key }) => table === documentEditHolds && (key === undefined || key === this.pageId))) {
+      this.epoch++;
+      this.teardown();
+      this.set({ status: "ended" });
+      void this.reload();
+      return;
+    }
     let body = false;
     let authority = false;
     let rows = false;
@@ -1018,6 +1027,7 @@ export class DocumentSession {
         this.tooLarge = true;
         this.publish();
       } else if (error.details.serverCode === "mobile_generation_changed" || [403, 404].includes(error.details.status ?? 0)) {
+        if ([403, 404].includes(error.details.status ?? 0)) await this.fenceUnavailable(epoch, edited);
         await refresh?.().catch(() => undefined);
       }
       return;
@@ -1030,6 +1040,21 @@ export class DocumentSession {
       this.unread = false;
       this.pulledAcknowledged = Math.max(this.pulledAcknowledged, acknowledged);
     });
+  }
+
+  private async fenceUnavailable(epoch: number, edited: Target | undefined) {
+    if (!edited) return;
+    const { replica, available } = this.registry.options;
+    const pageId = this.pageId;
+    const active = () => epoch === this.epoch && !this.closed && available();
+    const held = await replica.write(function* (tx) {
+      if (!active() || !(yield* current(tx, pageId, edited))) return false;
+      if (!(yield* fenceRefusedDocument(tx, pageId, yield* readFrames(tx), edited.generation))) return false;
+      guardCommit(tx, () => { if (!active()) throw new ConnectionError("cancelled"); });
+      yield* purgeHeldDocumentCaches(tx, [pageId], Date.now());
+      return true;
+    }).catch(() => false);
+    if (held) await finishFilePurges(replica);
   }
 
   /**
@@ -1122,11 +1147,12 @@ export class DocumentSession {
     const pageId = this.pageId;
     await replica.write(function* (tx) {
       if (!available() || !(yield* current(tx, pageId, edited))) return;
+      const deadline = yield* documentDeadlineGuard(tx, replica, pageId, edited.session);
       guardCommit(tx, () => {
-        if (!available()) throw new ConnectionError("cancelled");
+        if (!available() || !deadline()) throw new ConnectionError("cancelled");
       });
       const server = yield* storedServerState(tx, pageId, edited);
-      if (server) yield* recoverPlaceless(tx, pageId, server, newId);
+      if (server) yield* recoverPlaceless(tx, replica, pageId, server, newId);
     });
   }
 
@@ -1466,7 +1492,7 @@ export class DocumentSession {
   private storeBody = async (body: FetchedBody, write: (tx: WriteTransaction) => Task<boolean>): Promise<boolean | undefined> => {
     while (this.loading || this.storing) await (this.loading ?? this.storing)?.catch(() => undefined);
     const { chain, edited, epoch, pageId } = this;
-    const { drafts, newId } = this.registry.options;
+    const { drafts, newId, replica } = this.registry.options;
     if (!edited || !this.repairsBodies()) {
       await drafts.journal.settled();
       return undefined;
@@ -1506,7 +1532,7 @@ export class DocumentSession {
             return repair.map((update) => ({ pageId, session: edited.session, generation: edited.generation, update, typed: "" }));
           },
           after: function* (tx) {
-            yield* recoverPlaceless(tx, pageId, body.bytes, newId, undefined, previous?.body);
+            yield* recoverPlaceless(tx, replica, pageId, body.bytes, newId, undefined, previous?.body);
           },
         },
         this.admits(chain),

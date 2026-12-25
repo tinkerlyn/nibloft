@@ -58,6 +58,7 @@ vi.mock("../../src/connection/runtime", () => ({
     initialize: async () => undefined,
     subscribe: () => () => undefined,
     subscribeAuthorization: () => () => undefined,
+    subscribeBearerRenewal: () => () => undefined,
   },
   downloadNetwork: mocks.network,
   onConnectionPathChanged: mocks.networkListener.mockReturnValue({ remove() {} }),

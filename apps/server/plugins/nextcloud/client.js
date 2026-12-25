@@ -64,6 +64,22 @@ const TEXTS = {
   },
 };
 
+const CELL_COPY_MAX_BYTES = 50 * 1024 * 1024;
+const CELL_COPY_FAILED = {
+  en: "Could not copy the files from Nextcloud.",
+  fr: "Impossible de copier les fichiers depuis Nextcloud.",
+  de: "Die Dateien konnten nicht aus Nextcloud kopiert werden.",
+  es: "No se pudieron copiar los archivos desde Nextcloud.",
+  it: "Impossibile copiare i file da Nextcloud.",
+};
+const CELL_COPY_TOO_MANY = {
+  en: "Pick at most 20 files at a time.",
+  fr: "Choisissez au plus 20 fichiers à la fois.",
+  de: "Wähle höchstens 20 Dateien auf einmal aus.",
+  es: "Selecciona como máximo 20 archivos a la vez.",
+  it: "Seleziona al massimo 20 file alla volta.",
+};
+
 const CSS = `
 .nc-list { max-height: 50vh; overflow-y: auto; border: 1px solid rgba(128,128,128,.25); border-radius: 8px; }
 .nc-row { display: flex; align-items: center; gap: 10px; padding: 6px 10px; cursor: pointer; font-size: 14px; }
@@ -131,13 +147,21 @@ export function activate(nibloft) {
   }
 
   /** Connecting an account: the Nextcloud login page in a new tab, or an app password typed here. */
-  function Connect({ onConnected }) {
+  function Connect({ onConnected, signal }) {
     const [waiting, setWaiting] = useState(false);
     const [manual, setManual] = useState(false);
     const [login, setLogin] = useState("");
     const [password, setPassword] = useState("");
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
+    const mounted = useRef(false);
+    const current = () => mounted.current && !signal?.aborted;
+    useEffect(() => {
+      mounted.current = true;
+      return () => {
+        mounted.current = false;
+      };
+    }, []);
 
     useEffect(() => {
       if (!waiting) return;
@@ -145,40 +169,43 @@ export function activate(nibloft) {
       const timer = setInterval(async () => {
         try {
           const res = await nibloft.api("/login/poll", { method: "POST" });
-          if (res.connected && !stop) onConnected();
+          if (res.connected && !stop && current()) onConnected();
         } catch (e) {
-          if (!stop) (setError(message(e)), setWaiting(false));
+          if (!stop && current()) (setError(message(e)), setWaiting(false));
         }
       }, 2000);
       return () => ((stop = true), clearInterval(timer));
     }, [waiting]);
 
     async function start() {
+      if (!current()) return;
       setError(null);
       // Opened right away, during the click, so that the browser doesn't block it.
       const tab = window.open("about:blank", "_blank");
       try {
         const { url } = await nibloft.api("/login", { method: "POST" });
+        if (!current()) return tab?.close();
         if (tab) tab.location.href = url;
         else window.open(url, "_blank");
         setWaiting(true);
       } catch (e) {
         tab?.close();
-        setError(message(e));
+        if (current()) setError(message(e));
       }
     }
 
     async function submit(e) {
       e.preventDefault();
+      if (!current()) return;
       setBusy(true);
       setError(null);
       try {
         await nibloft.api("/login/password", { method: "POST", body: { login, password } });
-        onConnected();
+        if (current()) onConnected();
       } catch (err) {
-        setError(message(err));
+        if (current()) setError(message(err));
       } finally {
-        setBusy(false);
+        if (current()) setBusy(false);
       }
     }
 
@@ -261,10 +288,9 @@ export function activate(nibloft) {
   }
 
   /**
-   * The picker. "copy": files are copied into the page and given to `close`. "link": one file or folder is
-   * given to `close` as is.
+   * "copy" creates page attachments, "cell" returns raw Files and "link" returns a Nextcloud entry.
    */
-  function Picker({ mode, pageId, multiple, close }) {
+  function Picker({ mode, pageId, multiple, close, cell }) {
     const [status, setStatus] = useState(null);
     const [path, setPath] = useState("/");
     const [query, setQuery] = useState("");
@@ -275,12 +301,31 @@ export function activate(nibloft) {
     const [error, setError] = useState(null);
     const [busy, setBusy] = useState(false);
     const seq = useRef(0);
+    const copying = useRef(null);
+    const mounted = useRef(false);
+    const current = () => mounted.current && !cell?.signal.aborted;
+    useEffect(() => {
+      mounted.current = true;
+      return () => {
+        mounted.current = false;
+        copying.current?.abort();
+      };
+    }, []);
+
+    function cancel() {
+      copying.current?.abort();
+      close();
+    }
 
     const loadStatus = () =>
       nibloft
         .api("/status")
-        .then(setStatus)
-        .catch((e) => setError(message(e)));
+        .then((result) => {
+          if (current()) setStatus(result);
+        })
+        .catch((e) => {
+          if (current()) setError(message(e));
+        });
     useEffect(() => void loadStatus(), []);
 
     useEffect(() => {
@@ -292,9 +337,9 @@ export function activate(nibloft) {
         async () => {
           try {
             const res = q ? await nibloft.api(`/search?q=${encodeURIComponent(q)}`) : await nibloft.api(`/files?path=${encodeURIComponent(path)}`);
-            if (n === seq.current) (setEntries(res.entries), setFolder(res.folder ?? null));
+            if (current() && n === seq.current) (setEntries(res.entries), setFolder(res.folder ?? null));
           } catch (e) {
-            if (n !== seq.current) return;
+            if (!current() || n !== seq.current) return;
             setEntries([]);
             setError(message(e));
             // The app password was revoked in Nextcloud: back to the connection.
@@ -313,8 +358,46 @@ export function activate(nibloft) {
 
     async function confirm(chosen = selected) {
       if (mode === "link") return close(chosen[0]);
+      if (cell && (cell.signal.aborted || copying.current)) return;
       setBusy(true);
       setError(null);
+      if (cell) {
+        const controller = new AbortController();
+        copying.current = controller;
+        const signal = AbortSignal.any([cell.signal, controller.signal]);
+        const { databaseId, rowId, propertyId } = cell;
+        try {
+          // Keep the existing picker limit; send at most one download at a time.
+          if (chosen.length > 20) throw new Error(CELL_COPY_TOO_MANY[nibloft.locale] ?? CELL_COPY_TOO_MANY.en);
+          const files = [];
+          let maxBytes = CELL_COPY_MAX_BYTES;
+          for (const entry of chosen) {
+            signal.throwIfAborted();
+            const response = await nibloft.fetch("/file-cell-source", {
+              method: "POST",
+              body: { databaseId, rowId, propertyId, path: entry.path, maxBytes },
+              signal,
+            });
+            if (response.redirected || response.headers.has("x-nibloft-offline") || response.headers.get("content-type") !== "application/octet-stream") {
+              await response.body?.cancel().catch(() => {});
+              throw new Error(CELL_COPY_FAILED[nibloft.locale] ?? CELL_COPY_FAILED.en);
+            }
+            const blob = await response.blob();
+            signal.throwIfAborted();
+            maxBytes -= blob.size;
+            files.push(new File([blob], entry.name, { type: entry.mimeType ?? "application/octet-stream" }));
+          }
+          close(files);
+        } catch (error) {
+          if (!signal.aborted) {
+            setError(message(error));
+            setBusy(false);
+          }
+        } finally {
+          copying.current = null;
+        }
+        return;
+      }
       try {
         const { attachments } = await nibloft.api("/import", { method: "POST", body: { pageId, paths: chosen.map((s) => s.path) } });
         close(attachments);
@@ -326,6 +409,7 @@ export function activate(nibloft) {
 
     async function disconnect() {
       await nibloft.api("/login", { method: "DELETE" }).catch(() => null);
+      if (!current()) return;
       setSelected([]);
       setEntries(null);
       loadStatus();
@@ -334,7 +418,7 @@ export function activate(nibloft) {
     let body;
     if (!status) body = h("p", { style: { fontSize: 14, opacity: 0.6 } }, error ?? T.loading);
     else if (!status.configured) body = h("p", { style: { fontSize: 14 } }, T.notConfigured);
-    else if (!status.connected) body = h(Connect, { onConnected: loadStatus });
+    else if (!status.connected) body = h(Connect, { onConnected: loadStatus, signal: cell?.signal });
     else {
       const parts = path.split("/").filter(Boolean);
       const searching = !!query.trim();
@@ -380,7 +464,7 @@ export function activate(nibloft) {
     const label = mode === "link" ? T.insertLink : busy ? T.copying : selected.length > 1 ? fmt(T.insertN, { n: selected.length }) : T.insert;
     return h(
       Modal,
-      { title: T.title, onClose: () => close(), wide: true },
+      { title: T.title, onClose: cancel, onRequestClose: cell ? () => copying.current?.abort() : undefined, wide: true },
       body,
       h(
         "div",
@@ -391,7 +475,7 @@ export function activate(nibloft) {
           connected && [
             fmt(T.connectedAs, { name: status.account }),
             " · ",
-            h("button", { key: "d", type: "button", className: "nc-link", onClick: disconnect }, T.disconnect),
+            h("button", { key: "d", type: "button", className: "nc-link", disabled: !!cell && busy, onClick: disconnect }, T.disconnect),
           ],
         ),
         connected &&
@@ -401,19 +485,20 @@ export function activate(nibloft) {
           !query.trim() &&
           selected.length === 0 &&
           h(Button, { type: "button", variant: "ghost", onClick: () => confirm([folder]) }, T.selectFolder),
-        h(Button, { type: "button", variant: "ghost", onClick: () => close() }, connected ? T.cancel : T.close),
+        h(Button, { type: "button", variant: "ghost", onClick: cancel }, connected ? T.cancel : T.close),
         connected && h(Button, { type: "button", disabled: busy || selected.length === 0, onClick: () => confirm(), "data-nextcloud-insert": "" }, label),
       ),
     );
   }
 
-  const pick = (mode, props = {}) => showDialog((close) => h(Picker, { mode, close, multiple: false, ...props }));
+  const pick = (mode, props = {}) => showDialog((close) => h(Picker, { mode, close, multiple: false, ...props }), props.cell?.signal);
 
   nibloft.registerFileSource({
     label: "Nextcloud",
     icon: "☁️",
     keywords: "nextcloud cloud drive",
     pick: ({ pageId, multiple }) => pick("copy", { pageId, multiple }),
+    pickForCell: (cell) => pick("cell", { cell, multiple: cell.multiple }),
   });
 
   /** A file or folder that opens in Nextcloud (for people who have access to it there). */

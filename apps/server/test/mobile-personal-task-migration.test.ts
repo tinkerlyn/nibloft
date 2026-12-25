@@ -12,6 +12,9 @@ import { migrateMobile, readMobileMigrationJournal } from "../src/db/mobile-migr
 import { pages, workspaces } from "../src/db/schema.js";
 import { rebuildPageTasks, refreshPageTasks } from "../src/tasks.js";
 
+// Some tests migrate a new database in each of six orders.
+vi.setConfig({ testTimeout: 30_000 });
+
 const migrations = fileURLToPath(new URL("../migrations", import.meta.url));
 const mobileDir = path.join(migrations, "mobile");
 const taskSlot = "0033_s20_task_commands";

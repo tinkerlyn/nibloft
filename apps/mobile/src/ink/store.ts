@@ -29,7 +29,7 @@ export type InkUpdate = {
   settled?: readonly string[];
   refused?: readonly string[];
 };
-export type InkCommit = { id: string; endedAtMs: number; kind: "stroke" | "erase" | "undo"; edits: readonly InkEdit[]; scripted: boolean };
+export type InkCommit = { id: string; endedAtMs: number; kind: "stroke" | "erase" | "undo"; edits: readonly InkEdit[]; scripted: boolean; recoveryBeganAtMs?: number };
 export type InkTiming = { jsMs: number; persistenceMs: number };
 
 type LogEntry = { target: InkTarget; update: InkUpdate; origin: "gesture" | "remote" | "undo" };

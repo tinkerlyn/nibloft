@@ -46,9 +46,10 @@ export const invitationRoutes: FastifyPluginAsync = async (app) => {
       if (app.db.select({ id: users.id }).from(users).where(eq(users.email, input.email)).get()) {
         throw new HttpError(409, "email_taken", t("error.accountExists"));
       }
-      const emailVerified = inv.email === input.email && inv.emailTokenHash === hashToken(req.params.token);
+      const tokenHash = hashToken(req.params.token);
+      const emailVerified = inv.email === input.email && inv.emailTokenHash === tokenHash;
       const passwordHash = await hashPassword(password);
-      const user = redeemInvitation(app.db, inv.id, { ...input, passwordHash, emailVerified, locale: input.locale ?? requestLocale(req) });
+      const user = redeemInvitation(app.db, inv.id, { ...input, passwordHash, emailVerified, locale: input.locale ?? requestLocale(req) }, tokenHash);
       if (!user) throw invalid();
       startSession(app, reply, user.id);
       audit(app.db, req, { action: "account.created", actor: user, details: { via: "invitation", role: inv.role } });

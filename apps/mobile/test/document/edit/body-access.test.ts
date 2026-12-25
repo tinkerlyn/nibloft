@@ -5,8 +5,10 @@ import { ConnectionError } from "../../../src/connection/errors";
 import { setHeadBlock } from "../../../src/document/edit/journal";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
+import { holdDocumentEdits, releaseDocumentEdits } from "../../../src/policy/document-access";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { finishSearchPurges } from "../../../src/search/indexing";
+import { purgeHeldDocumentCaches } from "../../../src/sync/catalog";
 import { breakBodyWrite } from "./body-fault";
 import { scanReplica } from "./replica-scan";
 import { author, occurrences, paragraphs, RESTORED, world, type Launch, type World } from "./session-fixture";
@@ -140,6 +142,31 @@ describe.each(["joins", "deletes"] as const)("a browser %s the paragraph of unse
       expect(await scanReplica(d.replica, others)).toEqual([]);
       const typed = (await d.edits()).map(({ typed }) => typed).join("");
       expect([typed, (await d.recovered()) ?? ""].sort()).toEqual(["", "mineword "]);
+    });
+
+    it("the page's unsent edits are locked: its rows stay as they were stored, and released, the typing is kept once", async () => {
+      const { w, d } = await start(act);
+      const stored = () =>
+        d.replica.read("SELECT operation_id, bytes, typed FROM document_updates JOIN document_edits USING (page_id, operation_id) ORDER BY sequence");
+      let locked: Awaited<ReturnType<typeof stored>> = [];
+      await during(w, d, when, async () => {
+        await d.replica.write(function* (tx) {
+          yield* holdDocumentEdits(tx, { pageId: "p", workspaceId: "w" }, w.catalog.generation);
+          yield* purgeHeldDocumentCaches(tx, ["p"], w.time.real());
+        });
+        locked = await stored();
+      });
+      expect(d.sessions.session("p")?.state).toEqual({ status: "ended" });
+      // Nothing of the body that came, the repair it calls for or its recovery text joins them.
+      expect(await stored()).toEqual(locked);
+      expect(await d.replica.read("SELECT operation_id FROM document_updates")).toHaveLength(locked.length);
+      expect(await scanReplica(d.replica, others)).toEqual([]);
+      await d.replica.write((tx) => releaseDocumentEdits(tx, "p"));
+      await bring(w, d);
+      const { page, recovered } = await finish(w, d);
+      expect(occurrences(`${page} ${recovered}`, "mineword"), JSON.stringify({ page, recovered })).toBe(1);
+      expect(occurrences(page, "newword")).toBe(1);
+      for (const word of others) expect(occurrences(recovered, word)).toBe(0);
     });
 
     it.each([

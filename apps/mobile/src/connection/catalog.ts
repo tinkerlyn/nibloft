@@ -57,7 +57,17 @@ export function decodeCatalog(raw: string | null): Catalog {
   });
   const keys = new Set(profiles.map(({ profile }) => profileKey(profile)));
   const accounts: Catalog["accounts"] = value.accounts.map((entry: unknown) => {
-    const { identity: rawIdentity, status, displayName, recoveryPending, deletionIntent, deletionProbeAfter, deletionDiscardReviewed } = record(entry);
+    const {
+      identity: rawIdentity,
+      status,
+      displayName,
+      recoveryPending,
+      deletionIntent,
+      deletionProbeAfter,
+      deletionDiscardReviewed,
+      deletedElsewhere,
+      deletionDisproved,
+    } = record(entry);
     const identity = decodeIdentity(rawIdentity);
     if ((status !== "active" && status !== "signed_out" && status !== "needs_sign_in") || !keys.has(profileKey(identity)))
       throw new ConnectionError("catalog_corrupt");
@@ -68,7 +78,9 @@ export function decodeCatalog(raw: string | null): Catalog {
       ...(name && { displayName: name }),
       ...(isAccountRecoveryReason(recoveryPending) && { recoveryPending }),
       ...((deletionIntent === "pending" || deletionIntent === "confirmed") && { deletionIntent }),
-      ...(deletionIntent === "confirmed" && deletionDiscardReviewed === true && { deletionDiscardReviewed }),
+      ...(deletionIntent === "confirmed" && deletionDiscardReviewed === true && deletionDisproved !== true && { deletionDiscardReviewed }),
+      ...(status !== "active" && deletedElsewhere === true && { deletedElsewhere }),
+      ...((status !== "active" || deletionIntent === "confirmed") && deletionDisproved === true && { deletionDisproved }),
       ...(deletionIntent === "pending" &&
         typeof deletionProbeAfter === "number" &&
         Number.isSafeInteger(deletionProbeAfter) &&

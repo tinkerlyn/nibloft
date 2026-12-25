@@ -1,7 +1,8 @@
 import { Component, type ReactNode } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { PluginBlock } from "@nibloft/shared";
-import { blockRenderer } from "./registry";
+import { blockRenderer, capturePluginAccess, useAppPluginsVersion } from "./registry";
+import { authorizedPageWorkspace } from "../lib/offline-authorization";
 import { t } from "@nibloft/shared";
 
 export interface PluginNodeOptions {
@@ -10,6 +11,8 @@ export interface PluginNodeOptions {
   block: PluginBlock;
   /** The page being edited; null on public pages. */
   pageId: string | null;
+  workspaceId?: string;
+  pluginCanWrite?: () => boolean;
 }
 
 class Boundary extends Component<{ children: ReactNode; label: string }, { error: string | null }> {
@@ -45,13 +48,18 @@ function parse(data: unknown): Record<string, unknown> {
 
 /** A block of a plugin in a page: drawn by the plugin's component, or a placeholder when the plugin is off. */
 export function PluginBlockView({ node, extension, editor, updateAttributes }: NodeViewProps) {
-  const { pluginId, pluginName, block, pageId } = extension.options as PluginNodeOptions;
-  const Renderer = blockRenderer(pluginId, block.id);
+  useAppPluginsVersion();
+  const { pluginId, pluginName, block, pageId, workspaceId, pluginCanWrite } = extension.options as PluginNodeOptions;
+  const workspace = pageId ? workspaceId ?? authorizedPageWorkspace(pageId) ?? null : null;
+  const Renderer = blockRenderer(pluginId, block.id, workspace, pageId ?? undefined);
+  const current = capturePluginAccess(pluginId, workspace, pageId ?? undefined);
   return (
     <NodeViewWrapper className="plugin-block my-2" contentEditable={false} data-drag-handle="">
       {Renderer ? (
         <Boundary label={block.title}>
-          <Renderer data={parse(node.attrs.data)} setData={(d) => updateAttributes({ data: JSON.stringify(d) })} editable={editor.isEditable} pageId={pageId} />
+          <Renderer data={parse(node.attrs.data)} setData={(d) => {
+            if (!editor.isDestroyed && editor.isEditable && current() && pluginCanWrite?.() !== false) updateAttributes({ data: JSON.stringify(d) });
+          }} editable={editor.isEditable} pageId={pageId} />
         </Boundary>
       ) : (
         <Placeholder>

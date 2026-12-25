@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import {
   ANNOTATION_ID,
@@ -12,17 +12,16 @@ import {
 } from "@nibloft/shared";
 
 let qc: QueryClient;
-// The list query, run by hand: `useAnnotations` gives its options, the test runs its queryFn.
-vi.mock("@tanstack/react-query", async (original) => ({
-  ...(await original<typeof import("@tanstack/react-query")>()),
-  useQuery: (options: unknown) => options,
-  useQueryClient: () => qc,
-}));
 const toasts: string[] = [];
 vi.mock("../src/components/Toasts", () => ({ toast: (input: { text: string }) => void toasts.push(input.text) }));
 
-import { annotationStore, unsavedOf, useAnnotations, type AnnotationSet } from "../src/reader/annotations";
+import { annotationStore, type AnnotationSet } from "../src/reader/annotations";
 import { readerKeys } from "../src/lib/reader";
+import { endPolicySession, refreshClientPolicy, startPolicySession } from "../src/lib/client-policy";
+import { authorizationGeneration, authorizationNetwork, checkAuthorization } from "../src/lib/offline-authorization";
+import type { AnnotationDestination } from "../src/reader/annotation-journal";
+import { askAboutPdfInk, listPdfInkDrafts, recoverPdfInk } from "../src/reader/annotation-recovery";
+import { verifyAnnotationAccess } from "../src/reader/annotation-access";
 
 interface Call {
   method: string;
@@ -199,17 +198,16 @@ function setup() {
   const store = annotationStore(qc, attachmentId, me);
   const shown = (id: string) => qc.getQueryData<AnnotationSet>(readerKeys.annotations(attachmentId))?.byId.get(id);
   const all = () => [...(qc.getQueryData<AnnotationSet>(readerKeys.annotations(attachmentId))?.byId.values() ?? [])];
-  const unsaved = () => unsavedOf(attachmentId);
+  const unsaved = store.items;
   /** Lets the requests and their follow-ups finish. */
   const settled = () => new Promise((r) => setTimeout(r, 20));
   /** The list refetch a live event or the window coming back makes. */
   const refetch = async () => {
-    const options = useAnnotations(attachmentId) as unknown as { queryFn: () => Promise<AnnotationSet> };
-    qc.setQueryData(readerKeys.annotations(attachmentId), await options.queryFn());
+    qc.setQueryData(store.key, await store.fetchAnnotations());
   };
   // Ids are made unique, like the reader's: what the store remembers is by id.
   const inkId = crypto.randomUUID();
-  const inkOf = (anchor: AnnotationAnchor, id = inkId) => ({ ...server.make(id), kind: "ink", color: "red", page: 0, anchor }) as FileAnnotation;
+  const inkOf = (anchor: AnnotationAnchor, id: string = inkId) => ({ ...server.make(id), kind: "ink", color: "red", page: 0, anchor }) as FileAnnotation;
   return { store, shown, all, unsaved, settled, refetch, inkOf, inkId };
 }
 
@@ -225,6 +223,28 @@ const refuseCreates =
   };
 
 describe("reader: annotations the server refuses", () => {
+  it("locks a refused annotation and skips a queued write when the cookie session changes", async () => {
+    let stamp = "old";
+    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "nibloft-session-change" ? stamp : null) });
+    try {
+      const { store, unsaved, settled } = setup();
+      server.refuse = refuseCreates(413);
+      const rejected = store.create({ kind: "highlight", color: "yellow", anchor: highlight });
+      await settled();
+      expect(unsaved()).toMatchObject([{ id: rejected.id }]);
+      const count = server.calls.length;
+      store.create({ kind: "highlight", color: "yellow", anchor: highlight });
+      stamp = "new";
+      await settled();
+      expect(unsaved()).toEqual([]);
+      await store.retry(rejected.id);
+      await store.discard(rejected.id);
+      expect(server.calls).toHaveLength(count);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("keeps a new highlight on screen, marked as not saved, when the server refuses its id", async () => {
     const { store, shown, unsaved, settled } = setup();
     server.refuse = refuseCreates(409, "id_in_use");
@@ -1105,5 +1125,753 @@ describe("reader: what a new try says when someone else got there first", () => 
     expect(copies.map((x) => strokes(x))).toEqual([4]);
     expect(unsaved()).toMatchObject([{ id: copies[0]!.id, message: t("reader.keptBeside") }]);
     expect(server.calls.filter((c) => c.method === "PUT").map((c) => c.baseRev)).toEqual([0, 0]);
+  });
+});
+
+describe("reader: durable annotation drafts", () => {
+  const cleanups: (() => void)[] = [];
+
+  afterEach(() => {
+    cleanups
+      .splice(0)
+      .reverse()
+      .forEach((cleanup) => cleanup());
+    endPolicySession();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  });
+
+  async function durableFixture(recovery = false) {
+    const { settled, inkOf, inkId } = setup();
+    const destination = {
+      attachmentId, workspaceId: "team-workspace", pageId: "file-page", sha: recovery ? "b".repeat(64) : "pdf-one", filePage: recovery,
+    };
+    const storage = new Map<string, string>([["nibloft-session-change", "initial-cookie"]]);
+    let name = "ann";
+    let instance = "a".repeat(32);
+    let status = 200;
+    let workspaceStatus = 200;
+    let canAnnotate = true;
+    let canEditAll = true;
+    let storageFull = false;
+    let deadline: number | undefined;
+    let target: AnnotationDestination = destination;
+    let route: ((url: URL, init?: RequestInit) => Promise<Response | undefined>) | undefined;
+
+    const eventTarget = new EventTarget();
+    const doc = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    vi.stubGlobal("window", eventTarget);
+    vi.stubGlobal("document", doc);
+    vi.stubGlobal("location", new URL("https://nibloft.test"));
+    vi.stubGlobal("localStorage", {
+      get length() {
+        return storage.size;
+      },
+      key: (i: number) => [...storage.keys()][i] ?? null,
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (storageFull && key.startsWith("nibloft-annotation-drafts:")) throw new DOMException("Full", "QuotaExceededError");
+        storage.set(key, value);
+      },
+      removeItem: (key: string) => storage.delete(key),
+    });
+    const locks = new Map<string, Promise<unknown>>();
+    const heldLocks = new Set<string>();
+    const network = {
+      onLine: true,
+      locks: {
+        request: (key: string, options: { signal?: AbortSignal; ifAvailable?: boolean }, enter: (lock: object | null) => Promise<unknown>) => {
+          if (options.ifAvailable && heldLocks.has(key)) return enter(null);
+          const previous = locks.get(key);
+          const next = Promise.resolve(previous)
+            .catch(() => undefined)
+            .then(async () => {
+              options.signal?.throwIfAborted();
+              heldLocks.add(key);
+              try {
+                return await enter({ name: key });
+              } finally {
+                heldLocks.delete(key);
+              }
+            });
+          locks.set(key, next);
+          return next;
+        },
+      },
+    };
+    vi.stubGlobal("navigator", network);
+
+    const policy = { revision: 1, instanceRevision: 1, storage: null, features: {}, limits: {} };
+    vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+      const url = new URL(input, "https://nibloft.test");
+      const custom = await route?.(url, init);
+      if (custom) return custom;
+      if (url.pathname === "/api/auth/me") return Response.json({ user: { id: name } });
+      if (url.pathname === "/api/mobile/discovery") return Response.json({ instanceId: instance });
+      if (url.pathname.endsWith("/body")) return Response.json({ pageType: "file", attachmentId: target.attachmentId }, { status });
+      if (url.pathname.endsWith("/policy")) {
+        if (url.pathname.includes("workspaces") && workspaceStatus !== 200) return Response.json({}, { status: workspaceStatus });
+        const headers: Record<string, string> =
+          deadline === undefined
+            ? { "nibloft-offline-authorization": "disabled" }
+            : { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": String(deadline) };
+        return Response.json(policy, { headers });
+      }
+      if (url.pathname.endsWith("/info")) {
+        return Response.json(
+          {
+            file: { id: target.attachmentId, sha256: target.sha, mimeType: "application/pdf" },
+            page: { id: target.pageId, pageType: target.filePage ? "file" : null },
+            workspace: { id: target.workspaceId },
+            permissions: { canAnnotate, canEditAll },
+          },
+          { status },
+        );
+      }
+      return server.handle(input, init);
+    });
+
+    async function signIn(account: string, stamp: string) {
+      endPolicySession();
+      name = account;
+      storage.set("nibloft-session-change", stamp);
+      startPolicySession(account, false);
+      await refreshClientPolicy();
+    }
+
+    async function open(
+      who = name,
+      scope: AnnotationDestination = destination,
+    ): Promise<{ store: ReturnType<typeof annotationStore>; list: () => Promise<void> }> {
+      const generation = authorizationGeneration();
+      const cache = new QueryClient();
+      const store = annotationStore(cache, scope.attachmentId, { id: who, name: who }, scope);
+      cleanups.push(store.dispose);
+      await store.connect();
+      if (generation !== authorizationGeneration()) {
+        store.dispose();
+        return open(who, scope);
+      }
+      return {
+        store,
+        async list() {
+          cache.setQueryData(store.key, await store.fetchAnnotations());
+        },
+      };
+    }
+
+    await signIn(name, "initial-cookie");
+    return {
+      open,
+      signIn,
+      settled,
+      inkOf,
+      inkId,
+      destination,
+      doc,
+      network,
+      storage,
+      persisted: () =>
+        [...storage].filter(([key]) => key.startsWith("nibloft-annotation-drafts:") && !key.endsWith(":binding")).map(([, value]) => JSON.parse(value)),
+      setAccess: (code: number, write = true, editAll = true) => {
+        status = code;
+        canAnnotate = write;
+        canEditAll = editAll;
+      },
+      setWorkspaceStatus: (value: number) => {
+        workspaceStatus = value;
+      },
+      setTarget: (value: AnnotationDestination) => {
+        target = value;
+      },
+      setInstance: (value: string) => {
+        instance = value;
+      },
+      setDeadline: (value: number) => {
+        deadline = value;
+      },
+      setStorageFull: (value: boolean) => {
+        storageFull = value;
+      },
+      intercept: (value: typeof route) => {
+        route = value;
+      },
+    };
+  }
+
+  async function pdfRecoveryFixture(scopeStatus = 200) {
+    const f = await durableFixture(true);
+    const protocol: { path: string; body: Record<string, unknown> }[] = [];
+    const scope = {
+      instanceId: "a".repeat(32),
+      workspaceId: f.destination.workspaceId,
+      teamId: "synthetic-team",
+      scopeId: "ca0a0719-0514-42a4-83d2-c036a0945d20",
+    };
+    const reply = (data: object, status = 200) => Response.json(data, { status, headers: { "cache-control": "private, no-store" } });
+    const mode = {
+      scope: () => Promise.resolve(reply(scope, scopeStatus)),
+      check: () => Promise.resolve(reply({ state: "pending" })),
+    };
+    f.intercept(async (url, init) => {
+      if (url.pathname === "/api/auth/me") {
+        return reply({ user: { id: me.id, role: "member" } });
+      }
+      if (!url.pathname.startsWith("/api/auth/draft-recovery/")) return;
+      const path = url.pathname.split("/").at(-1)!;
+      protocol.push({ path, body: JSON.parse(String(init?.body)) });
+      if (path === "scope") return mode.scope();
+      if (path === "request") return reply({ requestId: "f132b190-b1e2-48c7-8fd1-9af0c1a14a52" }, 201);
+      if (path === "check") return mode.check();
+      throw new Error("Unexpected route");
+    });
+    const ready = (store: ReturnType<typeof annotationStore>, id: string) =>
+      vi.waitFor(() => {
+        const token = store.beginPdfInk(id);
+        if (!token) throw new Error("Waiting for a live PDF recovery scope");
+        return token;
+      }, { timeout: 500, interval: 5 });
+    const freshStroke = (id: string, anchor = ink) => ({
+      ...f.inkOf(anchor, id),
+      updatedBy: me.id,
+      fileSha: null,
+      createdAt: "2026-01-02T03:04:05.000Z",
+      updatedAt: "2026-01-02T03:04:05.000Z",
+    });
+    async function draw(store: ReturnType<typeof annotationStore>, id = f.inkId) {
+      const permit = await ready(store, id);
+      const a = freshStroke(id);
+      store.checkpointInk(a);
+      expect(listPdfInkDrafts(me.id)).toEqual([]);
+      expect(store.stage(id, a, null, id, permit)).toBe(true);
+      await vi.waitFor(() => expect(listPdfInkDrafts(me.id)).toHaveLength(1));
+      const [binding] = listPdfInkDrafts(me.id);
+      return binding!;
+    }
+    return { ...f, protocol, scope, reply, mode, ready, freshStroke, draw };
+  }
+
+  it("recovers only an approved new PDF stroke from the real journal after a refused write and revocation", async () => {
+    const f = await pdfRecoveryFixture();
+    const { store } = await f.open();
+    const binding = await f.draw(store);
+    server.refuse = refuseCreates(413);
+    await store.flush(f.inkId, null);
+    expect(store.items()).toMatchObject([{ id: f.inkId }]);
+    store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "private team passage" });
+    await f.settled();
+    store.dispose();
+    f.setAccess(403);
+    const { store: parked } = await f.open();
+    expect(parked.readable()).toBe(false);
+    expect(parked.items()).toEqual([]);
+    expect(listPdfInkDrafts("another-account")).toEqual([]);
+    expect(listPdfInkDrafts(me.id)).toEqual([binding]);
+    const original = f.persisted();
+    const writes = [...server.calls];
+    const signal = new AbortController().signal;
+    const save = vi.fn();
+
+    await expect(askAboutPdfInk(me.id, binding, signal, "request")).resolves.toBe("requested");
+    await expect(askAboutPdfInk(me.id, binding, signal, "check")).resolves.toBe("pending");
+    await expect(recoverPdfInk(me.id, binding, signal, save)).resolves.toBe("pending");
+    f.mode.check = async () => f.reply({ state: "denied" });
+    await expect(recoverPdfInk(me.id, binding, signal, save)).resolves.toBe("denied");
+    expect(save).not.toHaveBeenCalled();
+    f.mode.check = async () => f.reply({ state: "approved" });
+    await expect(recoverPdfInk(me.id, binding, signal, save)).resolves.toBe("saved");
+    expect(save).toHaveBeenCalledOnce();
+    const [[svg]] = save.mock.calls as [[string]];
+    expect(svg).toMatch(/^<svg xmlns="http:\/\/www.w3.org\/2000\/svg" viewBox="0 0 [\d.]+ [\d.]+"><path [^<>]+\/><\/svg>$/);
+    for (const field of ["private team passage", "hello", me.id, f.destination.attachmentId, f.destination.pageId, f.inkId, "2026-01-02"]) {
+      expect(svg).not.toContain(field);
+    }
+    expect(f.protocol[0]).toEqual({ path: "scope", body: { workspaceId: f.destination.workspaceId } });
+    expect(f.protocol.slice(1).every(({ body }) => JSON.stringify(body) === JSON.stringify(binding))).toBe(true);
+    expect(f.protocol.slice(-2).map(({ path }) => path)).toEqual(["check", "check"]);
+    expect(f.persisted()).toEqual(original);
+    expect(server.calls).toEqual(writes);
+    expect(parked.get(f.inkId)).toBeNull();
+  });
+
+  it("keeps earlier work, interrupted strokes, grouped ink, and annotations with mixed fields out of recovery", async () => {
+    const f = await pdfRecoveryFixture();
+    let releaseScope!: (response: Response) => void;
+    f.mode.scope = () => new Promise((resolve) => { releaseScope = resolve; });
+    const { store } = await f.open();
+    const earlier = f.freshStroke(f.inkId);
+    expect(store.beginPdfInk(earlier.id)).toBeUndefined();
+    store.checkpointInk(earlier);
+    await vi.waitFor(() => expect(releaseScope).toBeTypeOf("function"));
+    releaseScope(f.reply(f.scope));
+    const freshId = crypto.randomUUID();
+    const permit = await f.ready(store, freshId);
+    expect(store.beginPdfInk(earlier.id)).toBeUndefined();
+    store.stage(earlier.id, earlier, null, earlier.id);
+    store.stage(freshId, { ...f.freshStroke(freshId), comment: "pasted or other text" }, null, freshId, permit);
+    const interrupted = f.freshStroke(crypto.randomUUID());
+    await f.ready(store, interrupted.id);
+    store.checkpointInk(interrupted);
+    store.stage(interrupted.id, interrupted, null, interrupted.id);
+    const note = store.create({ kind: "note", color: "blue", anchor: { v: 1, pages: [{ page: 0, point: [0.2, 0.3] }] }, comment: "unverified note" });
+    const newId = crypto.randomUUID();
+    const newPermit = await f.ready(store, newId);
+    store.stage(newId, f.freshStroke(newId, inkAnchor(2)), null, newId, newPermit);
+    await f.settled();
+    expect(listPdfInkDrafts(me.id)).toEqual([]);
+    expect(f.persisted().flat().map(({ id, teamDraft }) => [id, teamDraft])).toEqual(
+      [earlier.id, freshId, interrupted.id, newId].map((id) => [id, undefined]),
+    );
+    expect(store.get(note.id)?.comment).toBe("unverified note");
+  });
+
+  it("never carries an old approval to a mutated or acknowledged annotation", async () => {
+    const f = await pdfRecoveryFixture();
+    const { store } = await f.open();
+    const binding = await f.draw(store);
+    const another = crypto.randomUUID();
+    const later = await f.ready(store, another);
+    store.stage(f.inkId, f.freshStroke(f.inkId, inkAnchor(2)), null, another, later);
+    expect(listPdfInkDrafts(me.id)).toEqual([]);
+    expect(f.persisted().flat()).toMatchObject([{ id: f.inkId }]);
+    f.mode.check = async () => f.reply({ state: "approved" });
+    const save = vi.fn();
+    await expect(recoverPdfInk(me.id, binding, new AbortController().signal, save)).rejects.toMatchObject({ status: 403 });
+    expect(save).not.toHaveBeenCalled();
+
+    const ownId = crypto.randomUUID();
+    await f.draw(store, ownId);
+    await store.flush(ownId, null);
+    expect(listPdfInkDrafts(me.id)).toEqual([]);
+    expect(store.get(ownId)?.rev).toBe(1);
+  });
+
+  it("keeps normal PDF journaling on an older server without the recovery endpoint", async () => {
+    const f = await pdfRecoveryFixture(404);
+    const { store } = await f.open();
+    await vi.waitFor(() => expect(f.protocol).toHaveLength(1));
+    await f.settled();
+    expect(store.beginPdfInk(f.inkId)).toBeUndefined();
+    const a = f.freshStroke(f.inkId);
+    store.checkpointInk(a);
+    store.stage(a.id, a, null, a.id);
+    expect(f.persisted().flat()).toMatchObject([{ id: a.id, mine: a }]);
+    expect(listPdfInkDrafts(me.id)).toEqual([]);
+    store.dispose();
+    const { store: reopened } = await f.open();
+    expect(reopened.get(a.id)).toEqual(a);
+  });
+
+  it("binds a stroke drawn offline only when its live scope was ready before drawing", async () => {
+    const f = await pdfRecoveryFixture();
+    const { store } = await f.open();
+    await f.ready(store, crypto.randomUUID());
+    f.network.onLine = false;
+    authorizationNetwork(false);
+    window.dispatchEvent(new Event("offline"));
+    const permit = store.beginPdfInk(f.inkId);
+    expect(permit).toBeTypeOf("symbol");
+    const a = f.freshStroke(f.inkId);
+    store.checkpointInk(a);
+    store.stage(a.id, a, null, a.id, permit);
+    server.refuse = () => "network";
+    await store.flush(a.id, null);
+    await vi.waitFor(() => expect(listPdfInkDrafts(me.id)).toHaveLength(1));
+    const [binding] = listPdfInkDrafts(me.id);
+    store.dispose();
+    const save = vi.fn();
+    f.mode.check = async () => f.reply({ state: "approved" });
+    const recover = () => recoverPdfInk(me.id, binding!, new AbortController().signal, save);
+    await expect(recover()).rejects.toMatchObject({ status: 403 });
+    expect(save).not.toHaveBeenCalled();
+    f.network.onLine = true;
+    authorizationNetwork(true);
+    await expect(recover()).resolves.toBe("saved");
+    expect(save).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    "hidden tab", "offline transition", "account switch", "owner role loss", "older check route", "changed checkpoint",
+    "changed PDF revision", "replacement attachment",
+  ])(
+    "keeps the original journal locked when approval is interrupted by %s",
+    async (interruption) => {
+      const f = await pdfRecoveryFixture();
+      const { store } = await f.open();
+      const binding = await f.draw(store);
+      f.mode.check = async () => f.reply({ state: "approved" });
+      const save = vi.fn();
+      const recover = () => recoverPdfInk(me.id, binding, new AbortController().signal, save);
+      // Even an approving response cannot read a journal still leased by a live editor.
+      await expect(recover()).rejects.toMatchObject({ status: 403 });
+      store.dispose();
+      const [journalKey] = [...f.storage.keys()].filter((key) => key.startsWith("nibloft-annotation-drafts:") && !key.endsWith(":binding"));
+      let checks = 0;
+      f.mode.check = async () => {
+        if (++checks === 2) {
+          if (interruption === "hidden tab") {
+            f.doc.visibilityState = "hidden";
+            f.doc.dispatchEvent(new Event("visibilitychange"));
+            f.doc.visibilityState = "visible";
+          } else if (interruption === "offline transition") {
+            window.dispatchEvent(new Event("offline"));
+          } else if (interruption === "account switch") {
+            f.storage.set("nibloft-session-change", "another-cookie");
+          } else if (interruption === "owner role loss" || interruption === "older check route") {
+            return f.reply({}, interruption === "owner role loss" ? 404 : 405);
+          } else if (interruption === "changed checkpoint") {
+            const entries = JSON.parse(f.storage.get(journalKey!)!);
+            entries[0].mine.anchor.strokes[0] = stroke(0.7);
+            f.storage.set(journalKey!, JSON.stringify(entries));
+          } else if (interruption === "changed PDF revision" || interruption === "replacement attachment") {
+            const replacement = {
+              ...f.destination,
+              ...(interruption === "changed PDF revision" ? { sha: "c".repeat(64) } : { attachmentId: "replacement-id" }),
+            };
+            f.setTarget(replacement);
+            await verifyAnnotationAccess(me.id, replacement, new AbortController().signal);
+            f.setTarget(f.destination);
+            await verifyAnnotationAccess(me.id, f.destination, new AbortController().signal);
+          }
+        }
+        return f.reply({ state: "approved" });
+      };
+      await expect(recover()).rejects.toBeInstanceOf(Error);
+      expect(checks).toBe(2);
+      expect(save).not.toHaveBeenCalled();
+      expect(f.storage.has(journalKey!)).toBe(true);
+      if (interruption === "changed PDF revision" || interruption === "replacement attachment") expect(listPdfInkDrafts(me.id)).toEqual([]);
+    },
+  );
+
+  it("rejects a structurally eligible stroke changed under the same stored draft reference", async () => {
+    const f = await pdfRecoveryFixture();
+    const { store } = await f.open();
+    const binding = await f.draw(store);
+    store.dispose();
+    const [journalKey] = [...f.storage.keys()].filter((key) => key.startsWith("nibloft-annotation-drafts:") && !key.endsWith(":binding"));
+    const entries = JSON.parse(f.storage.get(journalKey!)!);
+    entries[0].mine.anchor.strokes[0] = stroke(0.7);
+    f.storage.set(journalKey!, JSON.stringify(entries));
+    f.mode.check = async () => f.reply({ state: "approved" });
+    const save = vi.fn();
+    await expect(recoverPdfInk(me.id, binding, new AbortController().signal, save)).rejects.toMatchObject({ status: 403 });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("checkpoints accepted ink and an unfinished comment before any write, and restores them on reopen", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    expect(store.editable()).toBe(true);
+    const saved = store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "original" });
+    await f.settled();
+    expect(f.persisted()).toEqual([]);
+    const current = store.get(saved.id)!;
+    store.stage(saved.id, { ...current, comment: "unfinished" }, { comment: "unfinished" });
+    store.stage(f.inkId, f.inkOf(inkAnchor(2)));
+    expect(server.calls).toHaveLength(1);
+    expect(f.persisted()[0]).toMatchObject([
+      { id: saved.id, baseRev: 1, patch: { comment: "unfinished" } },
+      { id: f.inkId, baseRev: 0 },
+    ]);
+    store.dispose();
+
+    const reopened = await f.open();
+    await reopened.list();
+    expect(reopened.store.get(saved.id)?.comment).toBe("unfinished");
+    expect(strokes(reopened.store.get(f.inkId))).toBe(2);
+    expect(reopened.store.items()).toHaveLength(2);
+    expect(server.calls.filter((call) => call.method !== "GET")).toHaveLength(1);
+    await reopened.store.retry(saved.id);
+    expect(server.calls.at(-1)).toMatchObject({ method: "PATCH", baseRev: 1, body: { comment: "unfinished" } });
+    await reopened.store.retry(f.inkId);
+    expect(f.persisted()).toEqual([]);
+  });
+
+  it("remembers a lost in-flight request and rebases only when the server confirms its arrival", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "first" });
+    await f.settled();
+    let release!: () => void;
+    let arrived!: () => void;
+    const committed = new Promise<void>((resolve) => {
+      arrived = resolve;
+    });
+    const answer = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    f.intercept(async (url, init) => {
+      if (init?.method !== "PATCH") return;
+      const response = await server.handle(url.href, init);
+      arrived();
+      await answer;
+      return response;
+    });
+    const first = store.update(a.id, { color: "green" });
+    await committed;
+    void store.update(a.id, { comment: "latest" });
+    expect(f.persisted()[0]).toMatchObject([{ baseRev: 1, unanswered: [{ color: "green" }], patch: { color: "green", comment: "latest" } }]);
+    store.dispose();
+    f.intercept(undefined);
+    const reopened = await f.open();
+    release();
+    await first;
+    expect(reopened.store.get(a.id)?.comment).toBe("latest");
+    await reopened.store.retry(a.id);
+    expect(server.calls.filter((call) => call.method === "PATCH").map((call) => call.baseRev)).toEqual([1, 1, 2]);
+    expect(server.rows.get(a.id)).toMatchObject({ rev: 3, color: "green", comment: "latest" });
+    expect(f.persisted()).toEqual([]);
+  });
+
+  it("retains a restored conflict beside the server copy without overwriting it", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight });
+    await f.settled();
+    server.refuse = (call) => (call.method === "PATCH" ? "network" : null);
+    await store.update(a.id, { comment: "mine" });
+    store.dispose();
+    server.refuse = () => null;
+    server.theirs(a.id, { comment: "theirs" });
+    const reopened = await f.open();
+    await reopened.list();
+    expect(reopened.store.get(a.id)?.comment).toBe("mine");
+    await reopened.store.retry(a.id);
+    expect(reopened.store.get(a.id)?.comment).toBe("theirs");
+    const [copy] = reopened.store.items();
+    expect(copy?.id).not.toBe(a.id);
+    expect(reopened.store.get(copy!.id)?.comment).toBe("mine");
+    reopened.store.dispose();
+    expect((await f.open()).store.get(copy!.id)?.comment).toBe("mine");
+  });
+
+  it("parks a refused delete and allows it to be retried on its original revision after access returns", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight });
+    await f.settled();
+    f.setAccess(404);
+    server.refuse = (call) => (call.method === "DELETE" || call.method === "GET" ? server.error(404, "not_found", "Missing") : null);
+    await store.remove(a.id);
+    expect(store.get(a.id)).toBeNull();
+    expect(store.items()).toEqual([]);
+    const pending = f.persisted();
+    expect(pending[0]).toMatchObject([{ id: a.id, mine: null, baseRev: 1 }]);
+    await store.retry(a.id);
+    await store.discard(a.id);
+    expect(f.persisted()).toEqual(pending);
+    store.dispose();
+
+    const locked = await f.open();
+    expect(locked.store.items()).toEqual([]);
+    expect(locked.store.get(a.id)).toBeNull();
+    locked.store.dispose();
+    f.setAccess(200);
+    server.refuse = () => null;
+    const restored = await f.open();
+    expect(restored.store.items()).toMatchObject([{ id: a.id, deleting: true, baseRev: 1 }]);
+    await restored.list();
+    expect(restored.store.get(a.id)).toBeNull();
+    await restored.store.retry(a.id);
+    expect(server.rows.get(a.id)?.deletedAt).toBeTruthy();
+    expect(f.persisted()).toEqual([]);
+  });
+
+  it("restores the previous unsaved edit when discarding a retained deletion", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    const a = store.create({ kind: "highlight", color: "yellow", anchor: highlight, comment: "original" });
+    await f.settled();
+    server.refuse = (call) => (call.method === "PATCH" || call.method === "DELETE" ? "network" : null);
+    await store.update(a.id, { comment: "mine" });
+    await store.remove(a.id);
+    store.dispose();
+    server.refuse = () => null;
+    const restored = await f.open();
+    expect(restored.store.items()).toMatchObject([{ deleting: true }]);
+    await restored.store.discard(a.id);
+    expect(restored.store.get(a.id)?.comment).toBe("mine");
+    expect(restored.store.items()).toMatchObject([{ baseRev: 1, deleting: false, patch: { comment: "mine" } }]);
+    await restored.store.retry(a.id);
+    expect(server.rows.get(a.id)).toMatchObject({ comment: "mine", deletedAt: null, rev: 2 });
+  });
+
+  it("does not restore mixed drafts with read-only or downgraded annotation rights", async () => {
+    const f = await durableFixture();
+    const { store, list } = await f.open();
+    const foreign = crypto.randomUUID();
+    server.theirs(foreign, { kind: "highlight", color: "yellow", anchor: highlight, comment: "original" });
+    await list();
+    server.refuse = (call) => (call.method === "PATCH" ? "network" : null);
+    await store.update(foreign, { comment: "mixed draft" });
+    store.dispose();
+    f.setAccess(200, true, false);
+    const downgraded = await f.open();
+    await downgraded.list();
+    expect(downgraded.store.items()).toEqual([]);
+    expect(downgraded.store.get(foreign)?.comment).toBe("original");
+    await downgraded.store.discard(foreign);
+    expect(f.persisted()[0]).toMatchObject([{ id: foreign }]);
+    downgraded.store.dispose();
+    f.setAccess(200, false, false);
+    expect((await f.open()).store.items()).toEqual([]);
+  });
+
+  it("requires the same instance, account, page, attachment and file revision after sign-out", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    store.stage(f.inkId, f.inkOf(ink));
+    const pending = f.persisted();
+
+    await f.signIn("other", "other-cookie");
+    expect(store.get(f.inkId)).toBeNull();
+    expect(store.items()).toEqual([]);
+    await store.discard(f.inkId);
+    store.dispose();
+    const other = await f.open();
+    expect(other.store.items()).toEqual([]);
+    other.store.dispose();
+
+    await f.signIn("ann", "new-cookie");
+    f.setInstance("b".repeat(32));
+    const otherInstance = await f.open();
+    expect(otherInstance.store.items()).toEqual([]);
+    otherInstance.store.dispose();
+    f.setInstance("a".repeat(32));
+    for (const scope of [
+      { ...f.destination, pageId: "another-page" },
+      { ...f.destination, sha: "new-pdf-bytes" },
+      { ...f.destination, attachmentId: "another-file" },
+      { ...f.destination, workspaceId: "another-workspace" },
+    ]) {
+      f.setTarget(scope);
+      const different = await f.open("ann", scope);
+      expect(different.store.items()).toEqual([]);
+      different.store.dispose();
+    }
+    expect(f.persisted()).toEqual(pending);
+    f.setTarget(f.destination);
+    expect((await f.open()).store.get(f.inkId)).toMatchObject({ id: f.inkId });
+  });
+
+  it("locks on expiration, survives a restart and unlocks after fresh bounded authorization", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const f = await durableFixture();
+    f.setDeadline(1_100);
+    await refreshClientPolicy();
+    const { store } = await f.open();
+    expect(store.editable()).toBe(true);
+    store.stage(f.inkId, f.inkOf(ink));
+    const records = f.persisted();
+    vi.setSystemTime(Date.now() + 200);
+    checkAuthorization();
+    expect(store.get(f.inkId)).toBeNull();
+    await store.retry(f.inkId);
+    await store.discard(f.inkId);
+    store.dispose();
+    f.setDeadline(1_000);
+    const expired = await f.open();
+    expect(expired.store.items()).toEqual([]);
+    expect(f.persisted()).toEqual(records);
+    expired.store.dispose();
+    f.setDeadline(61_000);
+    await refreshClientPolicy();
+    expect((await f.open()).store.get(f.inkId)).toMatchObject({ id: f.inkId });
+  });
+
+  it("keeps a pending edit in this tab when storage fills and warns before leaving", async () => {
+    const f = await durableFixture();
+    f.setStorageFull(true);
+    const { store } = await f.open();
+    store.stage(f.inkId, f.inkOf(ink));
+    expect(f.persisted()).toEqual([]);
+    expect(store.status().temporary).toBe(true);
+    const leaving = new Event("beforeunload", { cancelable: true });
+    expect(window.dispatchEvent(leaving)).toBe(false);
+    store.dispose();
+    f.setStorageFull(false);
+    const reopened = await f.open();
+    expect(reopened.store.get(f.inkId)).toMatchObject({ id: f.inkId });
+    await reopened.store.retry(f.inkId);
+    expect(reopened.store.status().temporary).toBe(false);
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true);
+  });
+
+  it("keeps a pending draft private while another tab waits for the file journal", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    store.stage(f.inkId, f.inkOf(ink));
+    const other = annotationStore(new QueryClient(), attachmentId, me, f.destination);
+    cleanups.push(other.dispose);
+    const waiting = other.connect();
+    expect(other.get(f.inkId)).toBeNull();
+    expect(other.editable()).toBe(false);
+    expect(other.items()).toEqual([]);
+    f.setAccess(403);
+    store.dispose();
+    await waiting;
+    expect(other.get(f.inkId)).toBeNull();
+    expect(other.items()).toEqual([]);
+    expect(f.persisted()).toHaveLength(1);
+  });
+
+  it("journals an in-progress stroke without exposing a duplicate and replaces it on completion", async () => {
+    const f = await durableFixture();
+    const { store } = await f.open();
+    const partialId = crypto.randomUUID();
+    store.checkpointInk(f.inkOf(ink, partialId));
+    expect(store.get(partialId)).toBeNull();
+    expect(server.calls).toEqual([]);
+    store.stage(f.inkId, f.inkOf(inkAnchor(2)), null, partialId);
+    expect(f.persisted()[0]).toMatchObject([{ id: f.inkId }]);
+    const cancelledId = crypto.randomUUID();
+    store.checkpointInk(f.inkOf(ink, cancelledId));
+    store.cancelInk(cancelledId);
+    store.dispose();
+    const reopened = await f.open();
+    expect(reopened.store.get(partialId)).toBeNull();
+    expect(reopened.store.get(cancelledId)).toBeNull();
+    expect(strokes(reopened.store.get(f.inkId))).toBe(2);
+  });
+
+  it("allows new self-hosted edits on a previously verified file offline, then holds them until a live check", async () => {
+    const f = await durableFixture();
+    const initial = await f.open();
+    initial.store.dispose();
+    f.intercept(async () => {
+      throw new TypeError("Network unavailable");
+    });
+    const offline = await f.open();
+    expect(offline.store.editable()).toBe(true);
+    offline.store.stage(f.inkId, f.inkOf(ink));
+    offline.store.dispose();
+    const held = await f.open();
+    expect(held.store.status().heldOffline).toBe(true);
+    expect(held.store.get(f.inkId)).toBeNull();
+    expect(held.store.items()).toEqual([]);
+    await held.store.retry(f.inkId);
+    await held.store.discard(f.inkId);
+    expect(f.persisted()).toHaveLength(1);
+    expect(server.calls).toEqual([]);
+    held.store.dispose();
+    f.intercept(undefined);
+    expect((await f.open()).store.get(f.inkId)).toMatchObject({ id: f.inkId });
+  });
+
+  it("uses a separate live file grant when workspace access is unavailable", async () => {
+    const f = await durableFixture();
+    f.setWorkspaceStatus(404);
+    const { store } = await f.open();
+    expect(store.editable()).toBe(true);
+    store.stage(f.inkId, f.inkOf(ink));
+    store.dispose();
+    f.setAccess(404);
+    const refused = await f.open();
+    expect(refused.store.get(f.inkId)).toBeNull();
+    refused.store.dispose();
+    f.setAccess(200);
+    const shared = await f.open();
+    expect(shared.store.get(f.inkId)).toMatchObject({ id: f.inkId });
   });
 });

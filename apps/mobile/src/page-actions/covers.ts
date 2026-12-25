@@ -1,8 +1,10 @@
 import { COVER_GRADIENTS, COVER_SOURCES, coverCreditSchema, coverPickInput, coverSchema, type CoverPick, type CoverSource } from "../reuse/covers";
 import { coverAssetLimit, type CoverImage, type CoverUpload } from "../connection/assets";
-import type { ConnectionClient, RequestResult } from "../connection/client";
+import type { ConnectionClient, RequestOptions, RequestResult } from "../connection/client";
 import { mobileApiPrefix } from "../connection/client";
 import { ConnectionError, record } from "../connection/errors";
+import { pageDeadlineCheck, visibleCommand } from "../policy/pending";
+import { isStorageLimit, storedStorageLimit } from "../policy/storage-limit";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { classify, ReplicaError } from "../storage/errors";
 import type { CommandContext } from "../sync/types";
@@ -31,6 +33,7 @@ export type PrepareCover = (
   file?: CoverUpload,
   signal?: AbortSignal,
   operationId?: string,
+  beforeSend?: RequestOptions["beforeSend"],
 ) => Promise<CoverPick>;
 export type CoverPreparation = { id: string; pageId: string; draft: CoverDraft; readFailure?: unknown };
 export const coverDraftBudget = 2 * coverAssetLimit;
@@ -130,7 +133,7 @@ export function coverPreparation(
   gallery: boolean,
   replay = false,
 ): PrepareCover {
-  return async (pageId, { generation }, draft, file, signal, operationId) => {
+  return async (pageId, { generation }, draft, file, signal, operationId, beforeSend) => {
     // An older server refuses unknown query fields, so the ID goes only where discovery announces replay.
     const query = "?" + new URLSearchParams({ pageId, incarnation: generation, ...(replay && operationId && { operationId }) });
     if (draft.kind === "photo") {
@@ -143,13 +146,14 @@ export function coverPreparation(
             body: { source, id },
             singleAttempt: true,
             signal,
+            beforeSend,
           }),
         ),
       );
     }
     if (!upload) throw new ConnectionError("api_error", { serverCode: "cover_unavailable" });
     if (!file) throw new ConnectionError("api_error", { serverCode: "cover_local_missing" });
-    return readPick(payload(await remote.postCoverImage(query, file, signal)));
+    return readPick(payload(await remote.postCoverImage(query, file, signal, beforeSend)));
   };
 }
 
@@ -158,7 +162,7 @@ const coverRows = "json_extract(command, '$.type') = 'page.setCover' AND json_ex
 export function* latestCover(tx: ReadTransaction, pageId: string) {
   const [entry] = yield* tx.all<{ id: string; command: string; base_values: string; session: string; generation: string; replaceable: number }>(
     `SELECT id, command, base_values, session, generation, state = 'queued' AND wire_command IS NULL AS replaceable
-     FROM sync_outbox WHERE ${coverRows} AND state IN ('queued', 'sent') ORDER BY sequence DESC LIMIT 1`,
+     FROM sync_outbox WHERE ${coverRows} AND state IN ('queued', 'sent') AND ${visibleCommand} ORDER BY sequence DESC LIMIT 1`,
     [pageId],
   );
   return entry;
@@ -202,9 +206,23 @@ export async function uploadCoverDraft(
   if (!upload) throw new ConnectionError("api_error", { serverCode: "cover_unavailable" });
   const source = stored.hash ? await replica.authoredUploadSource(stored.hash) : undefined;
   if (draft.kind === "file" && !source) throw new ConnectionError("api_error", { serverCode: "cover_local_missing" });
-  if (signal.aborted) return;
+  const check = function* (tx: ReadTransaction) {
+    const [queued] = yield* tx.all(
+      `SELECT 1 FROM sync_outbox JOIN sync_catalog ON sync_catalog.session = sync_outbox.session
+       WHERE sync_outbox.id = ? AND sync_outbox.session = ? AND sync_outbox.generation = ?
+         AND sync_catalog.watermark->>'incarnation' = sync_outbox.generation AND sync_catalog.reset IS NULL
+         AND sync_outbox.state = 'queued' AND NOT EXISTS (SELECT 1 FROM sync_recovery) AND ${visibleCommand}`,
+      [id, context.session, context.generation],
+    );
+    const permitted = yield* pageDeadlineCheck(tx, replica, pageId, context.session, undefined, true);
+    return () => {
+      if (signal.aborted || !queued || !permitted()) throw new ConnectionError("cancelled", { delivery: "unsent" });
+    };
+  };
+  (await replica.readSnapshot(check))();
   // The command ID is stable for this draft: a replacement queues a new command, a retry keeps it.
-  return readPick(await upload(pageId, context, draft, draft.kind === "file" && source ? { ...draft, ...source } : undefined, signal, id));
+  const file = draft.kind === "file" && source ? { ...draft, ...source } : undefined;
+  return readPick(await upload(pageId, context, draft, file, signal, id, () => replica.prepareDispatch(check)));
 }
 
 export function coverRetryDelay(error: unknown): number | undefined {
@@ -229,19 +247,21 @@ export function* deferCover(tx: WriteTransaction, id: string, now: number, retry
 
 export async function nextCoverRetry(replica: Replica, now: number) {
   const [row] = await replica.read<{ retry_at: number | null }>(
-    `SELECT min(d.retry_at) AS retry_at FROM page_cover_drafts AS d JOIN sync_outbox AS o ON o.id = d.command_id
-     WHERE o.state IN ('queued', 'sent') AND d.retry_at > ?`,
+    `SELECT min(d.retry_at) AS retry_at FROM page_cover_drafts AS d JOIN sync_outbox ON sync_outbox.id = d.command_id
+     WHERE sync_outbox.state IN ('queued', 'sent') AND d.retry_at > ? AND ${visibleCommand}`,
     [now],
   );
   return row?.retry_at;
 }
 
 export const canRetryCoverPreparation = (reason: string | null, kind?: CoverDraft["kind"]) =>
-  reason === "cover_retry_exhausted" || reason === "cover_page_unavailable" || (reason === "cover_missing" && kind === "file");
+  isStorageLimit(reason) || reason === "cover_retry_exhausted" || reason === "cover_page_unavailable" || (reason === "cover_missing" && kind === "file");
 
 export function coverFailure(error: unknown, kind?: CoverDraft["kind"]): string | undefined {
   if (!(error instanceof ConnectionError)) return "cover_local_missing";
-  const { status, serverCode } = error.details;
+  const { status, serverCode, storageReason } = error.details;
+  // The space is full, whatever the picture's size. `cover_storage_limit` is this iPad's own room for pictures not sent yet.
+  if (serverCode === "storage_limit") return storedStorageLimit(storageReason);
   if (
     serverCode === "cover_draft_expired" ||
     serverCode === "cover_draft_limit" ||

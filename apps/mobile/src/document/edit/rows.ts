@@ -1,5 +1,6 @@
 import { readableRows } from "../../downloads/store";
-import type { MobileCatalogWatermark } from "../../reuse/contracts";
+import { confirmsPersonalDocument, documentEditsHeld, documentWorkspaceInCatalog, fenceRefusedDocument, onlyPersonalRecovery } from "../../policy/document-access";
+import type { MobileCatalogEntry, MobileCatalogWatermark } from "../../reuse/contracts";
 import { purgePageData, type ReadTransaction, type Task, type WriteTransaction } from "../../storage";
 import { storageTransaction } from "../../storage/transaction";
 import { readCatalogState, readFrames } from "../../sync/catalog";
@@ -11,17 +12,20 @@ import {
   endedAccessText,
   givesBackText,
   holdTrashedDocument,
+  readRecoveredText,
+  readTrashHolds,
   releaseTrashHold,
   serverStateRows,
   unsentEditorRows,
+  unsentWork,
 } from "./access";
 
 /**
  * A database row's Document body: a row page the catalog does not list, readable through its database's source
  * projection (`readableRows`). What ends access to it, and what a restore generation change deletes, as the catalog's
- * purge does for its own pages (`purgePage` in sync/catalog.ts), in the same write: unsent editor rows become recovery
- * text (`endDocumentAccess`), a row created on this iPad keeps only what was typed into it (`endDraftAccess`), and the
- * downloaded body, remote and acknowledged rows, snapshot, head, search entries and page files go.
+ * purge does for its own pages (`purgePage` in sync/catalog.ts), in the same write. Losing authorization for a
+ * shared row keeps the original unacknowledged edits locked. The downloaded body, remote and acknowledged rows,
+ * snapshot, head, search entries and page files go.
  *
  * Once a row's projection frame is deleted, `document_row_sources` (migration 606) says which database it belongs to.
  * What makes a row unreadable, as where ink retires a row's source (`purgeSourceInk`): a catalog write that no longer
@@ -112,21 +116,52 @@ export function* trashRequested(tx: ReadTransaction): Task<ReadonlySet<string>> 
 }
 
 /**
+ * Whether recovery text is all that is left of page `pageId`, and the catalog lists neither the page nor its database.
+ * A catalog write that drops a shared page locks such text with it (`fenceCatalogDocuments`), so text that is not
+ * locked is of a page this iPad deleted for good since, itself or with its space, which no grant check can change.
+ */
+function* deletedHere(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if ((yield* unsentWork(tx, pageId)) || (yield* readRecoveredText(tx, pageId)) === undefined) return false;
+  const database = yield* rowDatabase(tx, pageId);
+  return !(yield* tx.all("SELECT 1 FROM sync_frames WHERE key IN ('page:' || ?, 'page:' || ?)", [pageId, database])).length;
+}
+
+/**
+ * Whether the catalog awaits a grant check, which can end access to a shared space, and page `pageId` is not known to be
+ * the account's own: by its workspace, by its database's, as a held row, as another row is locked instead of held
+ * (`endAbsentRow`), or because all that is left of it is text isolated from a page of the account's own; nor deleted by
+ * this iPad (`deletedHere`). Its unsent work then counts as locked, though no lock is stored (`document_edit_holds`): it
+ * is kept as it is, and not shown, copied, sent or discarded, until the next whole catalog clears the reset, or locks
+ * it. The reset is stored, so a relaunch changes nothing. A request that fails sets no reset: offline, a page stays as
+ * it was.
+ */
+export function* accessUnknown(tx: ReadTransaction, pageId: string): Task<boolean> {
+  if (!(yield* readCatalogState(tx))?.reset) return false;
+  if ((yield* readTrashHolds(tx)).some(({ page_id, database_id }) => page_id === pageId && database_id !== null)) return false;
+  if ((yield* onlyPersonalRecovery(tx, pageId)) || (yield* deletedHere(tx, pageId))) return false;
+  return !(yield* confirmsPersonalDocument(tx, pageId)) && !(yield* confirmsPersonalDocument(tx, yield* rowDatabase(tx, pageId)));
+}
+
+/**
  * The typing in the unsent editor rows of a page the reader cannot show (`outOfView`), or that the app shows no more
  * while this iPad's own request to trash it waits (`requested`, `trashRequested`): what an end of access would leave of
  * the page (`endedAccessText`), its draft's typing included when it has both, each once. `server`: some of those rows
  * give back text the server lost, which Discard deletes too. No `text`: the rows typed nothing, and some give back text
  * the server lost (`givesBackText`). That is not the person's, so it is never read out here; an end of access deletes
  * it. Only while the page is held: until then the page may only be out of view for now. Undefined for any other page,
- * and when its rows do neither: an end of access would then offer nothing either.
+ * when its rows do neither (an end of access would then offer nothing either), and while the page's edits are locked:
+ * what was typed in a page the account may no longer read stays hidden until access to it is proven again, also while the
+ * catalog awaits a grant check (`accessUnknown`).
  */
 export function* hiddenTyping(
   tx: ReadTransaction,
   pageId: string,
   requested?: ReadonlySet<string>,
 ): Task<{ text?: string; server: boolean } | undefined> {
+  if (yield* documentEditsHeld(tx, pageId)) return;
   if (!(yield* rowSources(tx)) || !(yield* unsentEditorRows(tx, pageId))) return;
   if (!(yield* outOfView(tx, pageId)) && !(requested ?? (yield* trashRequested(tx))).has(yield* rowDatabase(tx, pageId))) return;
+  if (yield* accessUnknown(tx, pageId)) return;
   const text = yield* endedAccessText(tx, pageId);
   if (text === undefined) {
     if (!(yield* tx.all("SELECT 1 FROM document_trash WHERE page_id = ?", [pageId])).length) return;
@@ -171,8 +206,13 @@ function* purgeBody(tx: WriteTransaction, pageId: string, keepLocal: boolean, no
  * of its rows and server state go, and its source is forgotten.
  */
 function* endRowBody(tx: WriteTransaction, pageId: string, now: number, deferSearch: boolean): Task<void> {
-  yield* endDocumentAccess(tx, pageId);
-  yield* endDraftAccess(tx, pageId);
+  if (yield* documentEditsHeld(tx, pageId)) {
+    yield* purgeBody(tx, pageId, false, now, deferSearch, true);
+    return;
+  }
+  const personal = yield* confirmsPersonalDocument(tx, pageId);
+  yield* endDocumentAccess(tx, pageId, personal);
+  yield* endDraftAccess(tx, pageId, "access", personal);
   yield* purgeBody(tx, pageId, false, now, deferSearch, false);
   yield* tx.run({ table: "document_row_sources", key: pageId }, "DELETE FROM document_row_sources WHERE page_id = ?", [pageId]);
 }
@@ -188,6 +228,7 @@ function* holdRowBody(
   tx: WriteTransaction,
   pageId: string,
   databaseId: string,
+  workspaceId: string | undefined,
   watermark: MobileCatalogWatermark | undefined,
   now: number,
   deferSearch: boolean,
@@ -199,6 +240,7 @@ function* holdRowBody(
     generation: current.incarnation,
     stamp: JSON.stringify(current),
     database: databaseId,
+    workspace: workspaceId,
   });
   if (!kept) return false;
   yield* purgeBody(tx, pageId, false, now, deferSearch, kept === "local" ? kept : true);
@@ -215,15 +257,22 @@ function* endAbsentRow(
   row: RowSource & { held: number },
   now: number,
   deferSearch: boolean,
+  frames: readonly MobileCatalogEntry[],
   watermark?: MobileCatalogWatermark,
 ): Task<void> {
   const { page_id: pageId, database_id: databaseId } = row;
+  const generation = (yield* readCatalogState(tx))?.watermark.incarnation;
+  if (yield* fenceRefusedDocument(tx, pageId, frames, generation)) {
+    yield* purgeBody(tx, pageId, false, now, deferSearch, true);
+    return;
+  }
   if (!(yield* holdsDocument(tx, pageId))) {
     yield* tx.run({ table: "document_row_sources", key: pageId }, "DELETE FROM document_row_sources WHERE page_id = ?", [pageId]);
     return;
   }
   if (row.held) return;
-  if (!(yield* holdRowBody(tx, pageId, databaseId, watermark, now, deferSearch))) yield* endRowBody(tx, pageId, now, deferSearch);
+  const workspaceId = documentWorkspaceInCatalog(frames, databaseId);
+  if (!(yield* holdRowBody(tx, pageId, databaseId, workspaceId, watermark, now, deferSearch))) yield* endRowBody(tx, pageId, now, deferSearch);
 }
 
 /** Whether batch `selection` lists row `pageId` as another page type than a Document. */
@@ -252,6 +301,7 @@ export function* endRowBodies(
   now: number,
   scope: { database?: string; row?: string; selection?: string },
   watermark?: MobileCatalogWatermark,
+  previous?: readonly MobileCatalogEntry[],
 ): Task<void> {
   if (!(yield* rowSources(tx))) return;
   const filter = [scope.database ?? null, scope.database ?? null, scope.row ?? null, scope.row ?? null];
@@ -279,8 +329,10 @@ export function* endRowBodies(
   }
   // A row the batch lists and the trash does not hold has nothing to settle: the batch is all that changes for it.
   const rows = candidates.filter(({ present, held }) => !present || held);
+  if (!rows.length) return;
+  const frames = previous ?? (yield* readFrames(tx));
   for (const row of rows) {
-    if (!row.present) yield* endAbsentRow(tx, row, now, rows.length > 1, watermark);
+    if (!row.present) yield* endAbsentRow(tx, row, now, rows.length > 1, frames, watermark);
     else if (yield* readableRow(tx, row.page_id)) yield* releaseTrashHold(tx, row.page_id);
     else if (yield* listedOtherType(tx, scope.selection!, row.page_id)) yield* endRowBody(tx, row.page_id, now, rows.length > 1);
   }
@@ -363,15 +415,18 @@ export function* recordRowSource(tx: WriteTransaction, pageId: string, databaseI
  * listed itself (a favourite, one of the recents, shared directly, the home page or the capture target) that have
  * unsent work. From this write on their database decides, as for any row with unsent work: a row its database's current
  * source projection lists as a Document is read through it, and nothing happens to it; any other is held
- * (`holdRowBody`), whatever the catalog's trash shows. A row this write held already (its database left the catalog in
- * it, `endRowBodies` or `endUnlistedRowBodies`) stays as it is.
+ * (`holdRowBody`), whatever the catalog's trash shows, or locked when `previous`, the frames before this write, does
+ * not show it in a workspace of the account's own (`endAbsentRow`). A row this write held already (its database left
+ * the catalog in it, `endRowBodies` or `endUnlistedRowBodies`) stays as it is.
  */
-export function* settleDroppedRows(tx: WriteTransaction, now: number, rows: readonly DroppedRow[], watermark: MobileCatalogWatermark): Task<void> {
+export function* settleDroppedRows(
+  tx: WriteTransaction, now: number, rows: readonly DroppedRow[], watermark: MobileCatalogWatermark, previous: readonly MobileCatalogEntry[],
+): Task<void> {
   if (!rows.length || !(yield* rowSources(tx))) return;
   for (const { page, database } of rows) {
     const held = yield* tx.all("SELECT 1 FROM document_trash WHERE page_id = ?", [page]);
     if (held.length || (yield* readableRow(tx, page))) continue;
-    yield* endAbsentRow(tx, { page_id: page, database_id: database, held: 0 }, now, rows.length > 1, watermark);
+    yield* endAbsentRow(tx, { page_id: page, database_id: database, held: 0 }, now, rows.length > 1, previous, watermark);
   }
 }
 
@@ -382,7 +437,7 @@ export function* settleDroppedRows(tx: WriteTransaction, now: number, rows: read
  * `document_row_hold_*` triggers cannot end a body. A row body of a listed database is left to that database's next
  * batch or refusal.
  */
-export function* endUnlistedRowBodies(tx: WriteTransaction, now: number): Task<void> {
+export function* endUnlistedRowBodies(tx: WriteTransaction, now: number, previous: readonly MobileCatalogEntry[]): Task<void> {
   if (!(yield* rowSources(tx))) return;
   const rows = yield* tx.all<RowSource & { held: number }>(
     `SELECT s.page_id, s.database_id, 0 AS held FROM document_row_sources s
@@ -391,7 +446,7 @@ export function* endUnlistedRowBodies(tx: WriteTransaction, now: number): Task<v
        AND NOT EXISTS (SELECT 1 FROM document_trash t WHERE t.page_id = s.page_id)
      ORDER BY s.page_id`,
   );
-  for (const row of rows) yield* endAbsentRow(tx, row, now, rows.length > 1);
+  for (const row of rows) yield* endAbsentRow(tx, row, now, rows.length > 1, previous);
 }
 
 /**

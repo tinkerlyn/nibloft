@@ -216,6 +216,7 @@ const legacyAccountParams = new Set([
   "GET /api/pages/:id/public-link",
   "PUT /api/pages/:id/public-link",
   // The workspace handlers bind resource parameters after checking for an account receipt.
+  "POST /api/teams/:teamId/workspaces",
   "PATCH /api/workspaces/:id",
   "DELETE /api/workspaces/:id",
   "GET /api/workspaces/:id/member-lookup",

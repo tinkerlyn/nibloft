@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
-import { relativePeriodBounds, setAppName, setWeekStart, tIn, weekStartDay } from "@nibloft/shared";
+import { mobileDiscoverySchema, relativePeriodBounds, setAppName, setWeekStart, SIGN_IN_MESSAGE_MAX, tIn, weekStartDay } from "@nibloft/shared";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { logoExtension } from "../src/branding.js";
 
@@ -139,6 +139,69 @@ describe("branding", () => {
     await boris.put("/api/admin/settings", { appName: "" });
     expect(tIn("fr", "setup.title")).toBe("Bienvenue sur Nibloft");
     expect((await new Client(app).get("/")).body).toContain("<title>Nibloft</title>");
+  });
+
+  it("publishes optional sign-in branding and revalidates discovery without changing the instance identity", async () => {
+    const visitor = new Client(app);
+    const settingsPath = "/api/admin/settings";
+    const discoveryPath = "/api/mobile/discovery";
+    const defaults = await visitor.get(discoveryPath);
+    const original = defaults.json();
+    const message = 'Welcome <Studio> "$&" — café';
+
+    expect((await visitor.put(settingsPath, { signInMessage: message })).statusCode).toBe(401);
+    expect((await alice.put(settingsPath, { accentColor: "#2458a6" })).statusCode).toBe(403);
+    for (const body of [
+      { accentColor: "#123" },
+      { accentColor: "#12345678" },
+      { accentColor: "red; background: url(https://example.test/)" },
+      { signInMessage: 123 },
+      { signInMessage: "hello\nworld" },
+      { signInMessage: "hello\u202eworld" },
+      { signInMessage: "a".repeat(SIGN_IN_MESSAGE_MAX + 1) },
+    ]) {
+      expect((await boris.put(settingsPath, body)).statusCode, JSON.stringify(body)).toBe(400);
+    }
+    const revalidate = (etag: string) => visitor.request("GET", discoveryPath, undefined, { "if-none-match": etag });
+    expect((await revalidate(defaults.headers.etag!)).statusCode).toBe(304);
+    const saved = await boris.put(settingsPath, { accentColor: "#2458A6", signInMessage: `  ${message}  ` });
+    expect(saved.statusCode).toBe(200);
+    const fields = { accentColor: "#2458a6", signInMessage: message };
+    expect(saved.json().settings).toMatchObject(fields);
+    expect((await boris.put(settingsPath, { appName: "Studio" })).json().settings).toMatchObject(fields);
+    const publicResponse = await visitor.get("/api/branding");
+    expect(publicResponse.headers["cache-control"]).toBe("no-store");
+    expect(publicResponse.json().branding).toMatchObject(fields);
+    const page = await visitor.get("/login");
+    expect(page.body).toContain(String.raw`Welcome &lt;Studio&gt; \&quot;$&amp;\&quot; — café`);
+    expect(page.body).not.toContain("Welcome <Studio>");
+    const branded = await revalidate(defaults.headers.etag!);
+    expect(branded.statusCode).toBe(200);
+    const discovery = mobileDiscoverySchema.parse(branded.json());
+    expect(discovery.branding).toEqual({ name: "Studio", logoUrl: null, ...fields });
+    expect(discovery).toMatchObject({
+      issuer: original.issuer,
+      instanceId: original.instanceId,
+      contractVersion: original.contractVersion,
+      minContractVersion: original.minContractVersion,
+    });
+    expect((await revalidate(branded.headers.etag!)).statusCode).toBe(304);
+    expect(
+      mobileDiscoverySchema.parse({
+        ...discovery,
+        branding: { ...discovery.branding, accentColor: "invalid" },
+      }).branding,
+    ).toMatchObject({ accentColor: undefined, signInMessage: message });
+
+    expect((await boris.put(settingsPath, { accentColor: null, signInMessage: "   " })).json().settings).toMatchObject({
+      accentColor: null,
+      signInMessage: null,
+    });
+    const reset = await revalidate(branded.headers.etag!);
+    expect(reset.statusCode).toBe(200);
+    expect(reset.json().branding).toEqual({ name: "Studio", logoUrl: null });
+    expect((await visitor.get("/api/branding")).json().branding).not.toHaveProperty("accentColor");
+    expect((await visitor.get("/login")).body).not.toContain("signInMessage");
   });
 
   it("starts weeks on the day administrators choose, for everyone and for the server's date filters", async () => {

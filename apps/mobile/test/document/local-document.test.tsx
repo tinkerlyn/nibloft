@@ -3,6 +3,7 @@ import { createRequire } from "node:module";
 import { act, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement } from "yjs";
+import { ConnectionError } from "../../src/connection/errors";
 import { LocalDocument } from "../../src/document/LocalDocument";
 import { draftParagraphs, draftText, editDraft } from "../../src/document/draftText";
 import { DOCUMENT_FIELD } from "../../src/reuse/document";
@@ -21,8 +22,9 @@ const h = vi.hoisted(() => ({
   alert: vi.fn(),
   copy: vi.fn(async (_text: string) => {}),
   store: {
-    authored: vi.fn(async () => true), read: vi.fn(),
+    authored: vi.fn(async () => true), locked: vi.fn(async () => false), read: vi.fn(),
     retain: vi.fn(), subscribe: vi.fn(), save: vi.fn(), retry: vi.fn(), discard: vi.fn(),
+    typing: vi.fn(), keepOvertaken: vi.fn(),
   },
 }));
 vi.mock("expo-crypto", () => ({
@@ -72,10 +74,15 @@ const { createRoot } = createRequire(new URL("../../../web/package.json", import
   createRoot: (container: unknown) => { render(node: ReactNode): void; unmount(): void };
 };
 let root: ReturnType<typeof createRoot>;
-let change: () => void;
+let change: (accessChanged?: boolean) => void;
 const show = (pageId = "page") => <LocalDocument pageId={pageId}>{null}</LocalDocument>;
 beforeEach(() => {
   vi.clearAllMocks();
+  h.store.authored.mockImplementation(async () => true);
+  h.store.locked.mockImplementation(async () => false);
+  // As on the account's own page: a change has nothing to show for a lock.
+  h.store.typing.mockReturnValue(undefined);
+  h.store.keepOvertaken.mockResolvedValue(undefined);
   h.unmounted = 0;
   h.t = undefined;
   const document = { nodeType: 9, addEventListener() {} };
@@ -447,6 +454,273 @@ it("keeps typing while the clocks disagree, and offers Retry but neither Copy no
   expect(h.buttons.has("documentReader.copyDraft")).toBe(false);
   expect(h.buttons.has("documentReader.discardDraft")).toBe(false);
   doc.destroy();
+});
+
+/** The store while access to the page is not known: nothing is read, saved or discarded (`accessUnknown`, a lock). */
+const refused = Object.assign(new Error("forbidden"), { code: "forbidden" });
+const lockStore = () => {
+  h.store.read.mockResolvedValue(undefined);
+  h.store.locked.mockResolvedValue(true);
+  h.store.save.mockRejectedValue(refused);
+  h.store.discard.mockRejectedValue(refused);
+};
+/** The store once access is proven: the draft as it was stored, on a newer base, and saves work. */
+const proveAccess = (text: string, base: Uint8Array) => {
+  let value = { text, base };
+  h.store.read.mockImplementation(async () => value);
+  h.store.locked.mockResolvedValue(false);
+  h.store.save.mockImplementation(async (_id, next) => (value = { text: next, base }).base);
+  h.store.discard.mockResolvedValue(undefined);
+};
+const expectNothingShown = () => {
+  expect(h.input).toBeUndefined();
+  expect([...h.buttons.keys()]).toEqual([]);
+};
+
+it("takes the text off an open page as access comes into question, with what was typed and not stored, and saves it on its own base once access is proven", async () => {
+  const base = Uint8Array.of(1);
+  h.store.read.mockResolvedValue({ text: "One", base });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  const field = h.input!;
+  lockStore();
+  await act(async () => {
+    field.onChangeText("One more");
+    change(true);
+  });
+  expectNothingShown();
+  // The field's last event can arrive after it is gone: it is kept, and brings nothing back.
+  await act(async () => field.onChangeText("One more word"));
+  await act(async () => change());
+  expectNothingShown();
+
+  const newer = Uint8Array.of(9);
+  proveAccess("One", newer);
+  h.store.save.mockClear();
+  await act(async () => change());
+  expect(h.store.save.mock.calls).toEqual([["page", "One more word", base]]);
+  expect(h.input).toMatchObject({ value: "One more word", editable: true });
+  await act(async () => h.input!.onChangeText("One more word, saved"));
+  expect(h.store.save).toHaveBeenLastCalledWith("page", "One more word, saved", newer);
+});
+
+it("keeps the field's last event when all else was stored, and saves it on the text it was typed on once access is proven", async () => {
+  const base = Uint8Array.of(1);
+  h.store.read.mockResolvedValue({ text: "One", base });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  const field = h.input!;
+  lockStore();
+  await act(async () => change(true));
+  await act(async () => field.onChangeText("One more"));
+  expectNothingShown();
+  proveAccess("One, and theirs", Uint8Array.of(9));
+  h.store.save.mockClear();
+  await act(async () => change());
+  expect(h.store.save.mock.calls).toEqual([["page", "One more", base]]);
+});
+
+it("shows nothing a read brings back that began before access came into question, after a save that failed or for Copy", async () => {
+  h.store.read.mockResolvedValue({ text: "One", base: Uint8Array.of(1) });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  const late = Promise.withResolvers<unknown>();
+  h.store.save.mockRejectedValue(refused);
+  h.store.read.mockReturnValueOnce(late.promise);
+  await act(async () => h.input!.onChangeText("One more"));
+  lockStore();
+  await act(async () => change(true));
+  await act(async () => late.resolve({ text: "One", issue: "rejected" }));
+  expectNothingShown();
+  await act(async () => root.render(null));
+
+  h.store.locked.mockResolvedValue(false);
+  h.store.read.mockResolvedValue({ text: "Refused", issue: "rejected" });
+  await act(async () => root.render(show()));
+  const copied = Promise.withResolvers<unknown>();
+  h.store.read.mockReturnValueOnce(copied.promise);
+  await act(async () => h.buttons.get("documentReader.copyDraft")!());
+  lockStore();
+  await act(async () => change(true));
+  await act(async () => copied.resolve({ text: "Refused", issue: "rejected" }));
+  expectNothingShown();
+  expect(h.copy).not.toHaveBeenCalled();
+});
+
+it("keeps what was typed and not stored when Discard is refused, and offers it again once access is proven", async () => {
+  const base = Uint8Array.of(1);
+  h.store.read.mockResolvedValue({ text: "One", base });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  h.store.save.mockRejectedValue(new Error("busy"));
+  await act(async () => h.input!.onChangeText("One more"));
+  await act(async () => h.buttons.get("documentReader.discardDraft")!());
+  const { onPress } = h.alert.mock.lastCall![2].find(({ style }: { style: string }) => style === "destructive");
+  // The confirmation is still open as access comes into question.
+  lockStore();
+  await act(async () => change(true));
+  await act(async () => onPress());
+  expect(h.store.discard).toHaveBeenCalledTimes(1);
+  expectNothingShown();
+  proveAccess("One", Uint8Array.of(9));
+  h.store.save.mockClear();
+  await act(async () => change());
+  expect(h.store.save.mock.calls).toEqual([["page", "One more", base]]);
+  expect(h.input).toMatchObject({ value: "One more", editable: true });
+});
+
+/** What the store gives for a change typed while a shared page can be edited. */
+const typing = { createId: "create", session: "session", generation: "generation", workspaceId: "w" };
+/** An open shared page whose save is under way, not yet answered, as the lock comes. */
+async function savingAsLocked(released: () => void = () => undefined) {
+  const base = Uint8Array.of(1);
+  h.store.read.mockResolvedValue({ text: "One", base });
+  h.store.retain.mockReturnValue(async () => released());
+  h.store.typing.mockReturnValue(typing);
+  await act(async () => root.render(show()));
+  const field = h.input!;
+  const saving = Promise.withResolvers<Uint8Array>();
+  h.store.save.mockReturnValueOnce(saving.promise);
+  await act(async () => field.onChangeText("One more"));
+  lockStore();
+  h.store.save.mockRejectedValue(new ConnectionError("forbidden"));
+  h.store.typing.mockReturnValue(undefined);
+  return { base, field, refuse: () => saving.reject(new ConnectionError("forbidden")) };
+}
+
+it("stores a refused change under the lock before the closed page lets go of its draft", async () => {
+  const order: string[] = [];
+  const { base, refuse } = await savingAsLocked(() => order.push("released"));
+  h.store.keepOvertaken.mockImplementation(async () => {
+    order.push("kept");
+    return Uint8Array.of(2);
+  });
+  await act(async () => {
+    change(true);
+    root.render(null);
+  });
+  await act(async () => refuse());
+  expect(h.store.keepOvertaken.mock.calls).toEqual([["page", "One more", base, typing]]);
+  expect(order).toEqual(["kept", "released"]);
+});
+
+it("stores the last change typed before the lock, not one whose event came after, which waits on the stored text", async () => {
+  const { base, field, refuse } = await savingAsLocked();
+  const stored = Uint8Array.of(2);
+  h.store.keepOvertaken.mockResolvedValue(stored);
+  await act(async () => change(true));
+  await act(async () => field.onChangeText("One more word"));
+  await act(async () => refuse());
+  expect(h.store.keepOvertaken.mock.calls).toEqual([["page", "One more", base, typing]]);
+  expectNothingShown();
+  proveAccess("One more", Uint8Array.of(9));
+  h.store.save.mockClear();
+  await act(async () => change());
+  expect(h.store.save.mock.calls).toEqual([["page", "One more word", stored]]);
+});
+
+it("tries a change whose save had failed for another reason once more as the page closes, and stores it under a lock that came since", async () => {
+  const base = Uint8Array.of(1);
+  h.store.read.mockResolvedValue({ text: "One", base });
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.typing.mockReturnValue(typing);
+  await act(async () => root.render(show()));
+  h.store.save.mockRejectedValue(new Error("busy"));
+  await act(async () => h.input!.onChangeText("One more"));
+  expect(h.store.keepOvertaken).not.toHaveBeenCalled();
+  h.store.save.mockRejectedValue(new ConnectionError("forbidden"));
+  h.store.keepOvertaken.mockResolvedValue(Uint8Array.of(2));
+  await act(async () => root.render(null));
+  expect(h.store.keepOvertaken.mock.calls).toEqual([["page", "One more", base, typing]]);
+});
+
+it("asks for nothing to be stored under a lock once the change was saved or discarded, or without proof", async () => {
+  const base = Uint8Array.of(1);
+  h.store.read.mockResolvedValue({ text: "One", base });
+  h.store.retain.mockReturnValue(async () => undefined);
+  h.store.typing.mockReturnValue(typing);
+  h.store.save.mockResolvedValue(base);
+  await act(async () => root.render(show("saved")));
+  await act(async () => h.input!.onChangeText("One more"));
+  h.store.save.mockRejectedValue(new ConnectionError("forbidden"));
+  await act(async () => change(true));
+  await act(async () => root.render(null));
+
+  h.store.save.mockRejectedValue(new Error("busy"));
+  h.store.discard.mockResolvedValue(undefined);
+  await act(async () => root.render(show("discarded")));
+  await act(async () => h.input!.onChangeText("One more"));
+  await act(async () => h.buttons.get("documentReader.discardDraft")!());
+  await act(async () => h.alert.mock.lastCall![2].find(({ style }: { style: string }) => style === "destructive").onPress());
+  h.store.save.mockRejectedValue(new ConnectionError("forbidden"));
+  await act(async () => root.render(null));
+
+  h.store.typing.mockReturnValue(undefined);
+  await act(async () => root.render(show("own")));
+  await act(async () => h.input!.onChangeText("One more"));
+  await act(async () => root.render(null));
+  expect(h.store.keepOvertaken).not.toHaveBeenCalled();
+});
+
+it("shows recovered text alone, and that some may be missing, when access ended for what was typed and not stored", async () => {
+  h.store.read.mockResolvedValue({ text: "Theirs", base: Uint8Array.of(1) });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  const field = h.input!;
+  lockStore();
+  await act(async () => {
+    field.onChangeText("Theirs and mine");
+    change(true);
+  });
+  h.store.read.mockResolvedValue({ text: "mine", issue: "gone", recovered: true });
+  h.store.locked.mockResolvedValue(false);
+  await act(async () => change());
+  expect(h.input).toMatchObject({ value: "mine", editable: false });
+  expect(h.labels.has("documentReader.draft.gone documentReader.typedTextMissing")).toBe(true);
+  await act(async () => h.buttons.get("documentReader.copyDraft")!());
+  expect(h.copy.mock.calls).toEqual([["mine"]]);
+});
+
+it("takes typed text that still waits off the screen again when the store offers nothing of the page any more", async () => {
+  h.store.read.mockResolvedValue({ text: "One", base: Uint8Array.of(1) });
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  const field = h.input!;
+  lockStore();
+  await act(async () => {
+    field.onChangeText("One more");
+    change(true);
+  });
+  // Access is known, without the right to edit: what was typed shows, and waits.
+  h.store.read.mockResolvedValue({ text: "One", issue: "forbidden" });
+  await act(async () => change());
+  expect(h.input).toMatchObject({ value: "One more", editable: false });
+  h.store.read.mockResolvedValue(undefined);
+  await act(async () => change());
+  expectNothingShown();
+});
+
+it("offers the draft of a page opened while access is not known once access is proven, without opening the page again", async () => {
+  lockStore();
+  h.store.authored.mockResolvedValue(false);
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  expectNothingShown();
+  expect(h.labels.has("documentReader.continueOnWeb")).toBe(false);
+  h.store.authored.mockResolvedValue(true);
+  proveAccess("Unsent", Uint8Array.of(1));
+  await act(async () => change());
+  expect(h.input).toMatchObject({ value: "Unsent", editable: true });
+});
+
+it("offers the draft once access is proven when it came into question while the page was opening", async () => {
+  lockStore();
+  h.store.retain.mockReturnValue(async () => undefined);
+  await act(async () => root.render(show()));
+  expectNothingShown();
+  proveAccess("Unsent", Uint8Array.of(1));
+  await act(async () => change());
+  expect(h.input).toMatchObject({ value: "Unsent", editable: true });
 });
 
 it.each([

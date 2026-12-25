@@ -3,9 +3,18 @@ import { EventEmitter } from "node:events";
 import type { BrowserWindow, HandlerDetails, WindowOpenHandlerResponse } from "electron";
 import { describe, expect, it, vi } from "vitest";
 
-vi.mock("electron", () => ({ Menu: { buildFromTemplate: vi.fn() } }));
+const electron = vi.hoisted(() => ({
+  Menu: { buildFromTemplate: vi.fn() },
+  ipcMain: { on: vi.fn(), handle: vi.fn() },
+  ipcRenderer: { sendSync: vi.fn() },
+  contextBridge: { exposeInMainWorld: vi.fn() },
+}));
+vi.mock("electron", () => electron);
+vi.mock("../src/updates/index.js", () => ({ setPageListeners: vi.fn(), updateIpcHandlers: {} }));
 
 import { MAIN_STRINGS } from "../src/i18n/main.js";
+import { IPC } from "../src/ipc/channels.js";
+import { registerIpc, type IpcDeps } from "../src/ipc/register.js";
 import { externalGate } from "../src/security/navigation.js";
 import { applyWebPolicies, type PolicyContext } from "../src/window/policies.js";
 
@@ -107,6 +116,45 @@ describe("web policies", () => {
     later.win.focused = false;
     later.open("mailto:a@example.org");
     expect(later.openExternal).not.toHaveBeenCalled();
+  });
+
+  it("hands the fixed account management link to the system browser without opening an app window", () => {
+    const { open, openExternal, context } = setup(`${server}/account/profile`);
+    const destination = "https://accounts.example.org/manage";
+    expect(open(destination)).toEqual({ action: "deny" });
+    expect(openExternal).toHaveBeenCalledExactlyOnceWith(destination);
+    expect(context.children.size).toBe(0);
+  });
+
+  it.each([true, false])("advertises account management to the connected preload only for direct distribution = %s", async (directDistribution) => {
+    vi.resetModules();
+    electron.ipcMain.on.mockClear();
+    electron.contextBridge.exposeInMainWorld.mockClear();
+    const main = { id: 1, mainFrame: { url: `${server}/account/profile` } };
+    registerIpc({
+      shell: { server: { url: server } },
+      mainContents: () => main,
+      directDistribution,
+      platform: "darwin",
+      appVersion: "0.2.0",
+      signIn: { start: vi.fn(), cancel: vi.fn() },
+    } as unknown as IpcDeps);
+    const answer = electron.ipcMain.on.mock.calls.find(([channel]) => channel === IPC.bridgeInfo)?.[1];
+    expect(answer).toBeTypeOf("function");
+    const child = { sender: { id: 2 }, senderFrame: main.mainFrame, returnValue: undefined };
+    answer(child);
+    expect(child.returnValue).toBeNull();
+    const event = { sender: main, senderFrame: main.mainFrame, returnValue: undefined };
+    electron.ipcRenderer.sendSync.mockImplementation((channel: string) => {
+      expect(channel).toBe(IPC.bridgeInfo);
+      answer(event);
+      return event.returnValue;
+    });
+    await import("../src/preload.js");
+    expect(electron.contextBridge.exposeInMainWorld).toHaveBeenCalledExactlyOnceWith(
+      "nibloftDesktop",
+      expect.objectContaining({ externalAccountManagement: directDistribution ? true : undefined }),
+    );
   });
 
   it("opens the server's pages in app windows, with the same rules, up to the limit", () => {

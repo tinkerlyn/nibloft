@@ -6,10 +6,12 @@ import { defaults, initialState, MINUTE, reset, start } from "../plugins/timer/a
 
 const user = { id: "alice", name: "Alice", role: "member" };
 const tracker = { id: "study", databaseId: "sessions", name: "Study", pickers: [], presets: {}, minMinutes: 0, maxHours: 8 };
+const destination = { accountId: user.id, databaseId: tracker.databaseId, workspaceId: "personal" };
 const key = "nibloft-timer:alice:snapshot";
 
 function browser(state = initialState(), seed = {}, prefs = defaults) {
-  const values = new Map<string, string>([[key, JSON.stringify({ state, trackers: [tracker], prefs, ...seed })]]);
+  const selection = state.trackerId ? { trackerId: state.trackerId, sessionStart: state.sessionStart, destination } : null;
+  const values = new Map<string, string>([[key, JSON.stringify({ state, trackers: [tracker], prefs, selection, ...seed })]]);
   const storage = {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => void values.set(key, value),
@@ -23,8 +25,13 @@ function browser(state = initialState(), seed = {}, prefs = defaults) {
   const window = Object.assign(new EventTarget(), { BroadcastChannel: FakeChannel });
   const document = Object.assign(new EventTarget(), { hidden: false, hasFocus: () => true });
   const navigator = { onLine: true };
-  const server = { state, prefs, logFailures: 0, logStatus: 503, logCode: "error", dropReply: false, unreachable: 0 };
+  const server = { state, prefs, logFailures: 0, logStatus: 503, logCode: "error", dropReply: false, unreachable: 0, denied: false };
+  let allowed = true;
   const put = vi.fn(async (_url: string, init: RequestInit) => {
+    if (server.denied) {
+      allowed = false;
+      return Response.json({ error: "plugins_off" }, { status: 403 });
+    }
     const { state: proposal, baseRev } = JSON.parse(String(init.body));
     if (server.state.rev !== baseRev) return Response.json({ state: server.state, error: "timer_conflict" }, { status: 409 });
     server.state = { ...proposal, rev: baseRev + 1 };
@@ -47,9 +54,16 @@ function browser(state = initialState(), seed = {}, prefs = defaults) {
   });
   const sdk = {
     locale: "en",
+    timerDrafts: {
+      destination: async () => destination,
+      mayUse: () => allowed,
+      scope: async () => undefined,
+      subscribe: () => () => {},
+    },
     navigate: vi.fn(),
     onLive: vi.fn(() => () => {}),
     fetch: vi.fn(async (path: string, { method, body }: { method: string; body: unknown }) => {
+      if (path === "/state" && method === "PUT") return put(path, { body: JSON.stringify(body) });
       if (path === "/state") return Response.json({ state: server.state });
       if (path === "/prefs") {
         if (method === "PUT") {
@@ -59,7 +73,7 @@ function browser(state = initialState(), seed = {}, prefs = defaults) {
         return Response.json({ prefs: server.prefs });
       }
       if (path === "/trackers") return Response.json({ trackers: [tracker] });
-      if (path === "/log") return postLog(body as { entryId: string });
+      if (path === "/log/bound") return postLog(body as { entryId: string });
       if (path === "/databases/sessions/columns") return Response.json({ title: "Sessions", properties: [] });
       throw new Error(`Unhandled request: ${path}`);
     }),
@@ -69,8 +83,7 @@ function browser(state = initialState(), seed = {}, prefs = defaults) {
   vi.stubGlobal("navigator", navigator);
   vi.stubGlobal("localStorage", storage);
   vi.stubGlobal("BroadcastChannel", FakeChannel);
-  vi.stubGlobal("fetch", put);
-  const model = createTimer(sdk, user);
+  const model = createTimer(sdk, user, () => allowed);
   let stop = model.mount();
   return {
     model,
@@ -79,10 +92,15 @@ function browser(state = initialState(), seed = {}, prefs = defaults) {
     postLog,
     postMessage,
     navigator,
+    saved: () => JSON.parse(values.get(key)!),
+    allow: () => {
+      server.denied = false;
+      allowed = true;
+    },
     stop: () => stop(),
     reload: () => {
       stop();
-      const model = createTimer(sdk, user);
+      const model = createTimer(sdk, user, () => allowed);
       stop = model.mount();
       return model;
     },
@@ -140,7 +158,7 @@ describe("timer client model", () => {
       b.server.state = { ...reset(b.server.state, Date.now()), rev: 2, writeId: "another-device" };
       await b.model.command("stop");
       expect(b.model.current().state).toEqual(b.server.state);
-      expect(b.model.current().queue).toEqual([]);
+      expect(b.saved().queue).toEqual([expect.objectContaining({ review: true })]);
       expect(b.postLog).not.toHaveBeenCalled();
     } finally {
       b.stop();
@@ -159,9 +177,36 @@ describe("timer client model", () => {
       const restored = b.reload();
       expect(restored.current().queue).toEqual([item]);
       await b.online();
-      expect(b.postLog).toHaveBeenCalledExactlyOnceWith(item.entry);
+      expect(b.postLog).toHaveBeenCalledExactlyOnceWith({ ...item.entry, destination });
       expect(restored.current().queue).toEqual([]);
       expect(b.server.state.status).toBe("idle");
+    } finally {
+      b.stop();
+    }
+  });
+
+  it("holds an offline stop and its comment through a denied replay, then resumes after access returns", async () => {
+    const b = browser(running());
+    try {
+      b.navigator.onLine = false;
+      b.model.editComment("Keep this log");
+      await b.model.command("stop");
+      const before = b.saved();
+      expect(before.queue[0].entry.comment).toBe("Keep this log");
+      b.server.denied = true;
+      await b.online();
+      expect(b.put).toHaveBeenCalledOnce();
+      expect(b.postLog).not.toHaveBeenCalled();
+      await b.model.command("start", "countdown");
+      expect(b.saved()).toEqual(before);
+      expect(b.put).toHaveBeenCalledOnce();
+
+      b.allow();
+      const restored = b.reload();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(b.postLog).toHaveBeenCalledExactlyOnceWith({ ...before.queue[0].entry, destination });
+      expect(restored.current().queue).toEqual([]);
+      expect(restored.current().writes).toEqual([]);
     } finally {
       b.stop();
     }
@@ -216,7 +261,7 @@ describe("timer client model", () => {
     }
   });
 
-  it("removes a discarded offline stop and assigns a different entry id to the real stop", async () => {
+  it("retains a conflicting offline stop separately from the next log", async () => {
     const b = browser(running());
     try {
       b.navigator.onLine = false;
@@ -225,7 +270,7 @@ describe("timer client model", () => {
       b.server.state = { ...b.server.state, rev: 2, comment: "Continued on another device" };
       await b.online();
       expect(b.model.current().state).toEqual(b.server.state);
-      expect(b.model.current().queue).toEqual([]);
+      expect(b.saved().queue).toEqual([expect.objectContaining({ entry: stale, review: true })]);
       expect(b.postLog).not.toHaveBeenCalled();
       await b.model.command("stop");
       expect(b.postLog).toHaveBeenCalledOnce();
@@ -240,7 +285,7 @@ describe("timer client model", () => {
     const makeEntry = (entryId: string) => ({ entryId, trackerId: tracker.id, focusMs: MINUTE });
     const first = makeEntry("first");
     const second = makeEntry("second");
-    const b = browser(initialState(), { queue: [{ entry: first }, { entry: second }] });
+    const b = browser(initialState(), { queue: [{ entry: first, destination }, { entry: second, destination }] });
     try {
       b.server.logFailures = 5;
       b.server.logStatus = status;
@@ -248,7 +293,7 @@ describe("timer client model", () => {
       expect(b.postLog.mock.calls.map(([{ entryId }]) => entryId)).toEqual(["first", "first", "first", "first", "first", "second"]);
       expect(b.model.current().queue).toEqual([expect.objectContaining({ entry: first, attempts: 5, review: true })]);
       await b.model.review("first", first);
-      expect(b.postLog).toHaveBeenLastCalledWith(first);
+      expect(b.postLog).toHaveBeenLastCalledWith({ ...first, destination });
       expect(b.model.current().queue).toEqual([]);
     } finally {
       b.stop();
@@ -257,7 +302,7 @@ describe("timer client model", () => {
 
   it("waits out an unreachable server without sending entries to review", async () => {
     const entry = { entryId: "first", trackerId: tracker.id, focusMs: MINUTE };
-    const b = browser(initialState(), { queue: [{ entry }] });
+    const b = browser(initialState(), { queue: [{ entry, destination }] });
     try {
       // More failures than the limit for server errors: an entry shelved for review would stay in the queue.
       b.server.unreachable = 8;

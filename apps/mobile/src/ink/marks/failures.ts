@@ -1,3 +1,4 @@
+import { canDiscardInk, inkReviewPermission, visibleInk } from "../../policy/pending";
 import type { ReadTransaction, Replica, Task } from "../../storage";
 import type { MessageKey } from "../../reuse/i18n";
 import { TEXT_ANNOTATION_KINDS, anchorFirstPage, type AnnotationColor, type TextAnchor } from "../../reuse/content";
@@ -37,17 +38,21 @@ type Row = { page_id: string; annotation_id: string; type: MarkRefusal["type"]; 
 const SET_ASIDE = "set_aside";
 const kinds = TEXT_ANNOTATION_KINDS.map((kind) => `'${kind}'`).join(", ");
 
-export function* readMarkRefusals(tx: ReadTransaction): Task<MarkRefusal[]> {
+export function* readMarkRefusals(tx: ReadTransaction, replica?: Replica): Task<MarkRefusal[]> {
   const rows = yield* tx.all<Row>(
     // Refused by the server, or set aside with the page's ink (`SET_ASIDE`): those are never sent, also if the page
     // comes back.
     `SELECT page_id, annotation_id, type, value, CASE WHEN ${activeFileInk} THEN error ELSE coalesce(error, '${SET_ASIDE}') END AS error
      FROM file_ink_commands
-     WHERE (state = 'failed' OR NOT (${activeFileInk})) AND value IS NOT NULL AND json_extract(value, '$.kind') IN (${kinds})
+     WHERE ${visibleInk("file_ink_commands.page_id")} AND (state = 'failed' OR NOT (${activeFileInk})) AND value IS NOT NULL AND json_extract(value, '$.kind') IN (${kinds})
      ORDER BY sequence`,
   );
   const marks = new Map<string, MarkRefusal>();
+  const permissions = new Map<string, () => boolean>();
   for (const row of rows) {
+    if (replica && !permissions.has(row.page_id)) {
+      permissions.set(row.page_id, yield* inkReviewPermission(tx, replica, row.page_id));
+    }
     const key = `${row.page_id}\n${row.annotation_id}`;
     const known = marks.get(key);
     // The command refused for its own sake explains the mark; those after it failed with it.
@@ -70,11 +75,11 @@ export function* readMarkRefusals(tx: ReadTransaction): Task<MarkRefusal[]> {
       reason: row.error ?? "",
     });
   }
-  return [...marks.values()];
+  return [...marks.values()].filter(({ pageId }) => permissions.get(pageId)?.() !== false);
 }
 
 export function readRefusedMarks(replica: Replica) {
-  return replica.readSnapshot((tx) => readMarkRefusals(tx));
+  return replica.readSnapshot((tx) => readMarkRefusals(tx, replica));
 }
 
 /**
@@ -86,6 +91,7 @@ export function discardRefusedMark(replica: Replica, { pageId, annotationId }: P
   const listed = `page_id = ? AND annotation_id = ? AND (state = 'failed' OR NOT (${activeFileInk})) AND value IS NOT NULL
     AND json_extract(value, '$.kind') IN (${kinds})`;
   return replica.write(function* (tx) {
+    if (!(yield* canDiscardInk(tx, replica, pageId))) return;
     const rows = yield* tx.all<{ sequence: number }>(`SELECT sequence FROM file_ink_commands WHERE ${listed}`, [pageId, annotationId]);
     for (const { sequence } of rows) {
       yield* tx.run({ table: "file_ink_commands", key: failedKey(pageId) }, "DELETE FROM file_ink_commands WHERE sequence = ?", [sequence]);

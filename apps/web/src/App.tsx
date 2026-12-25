@@ -1,5 +1,6 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useSyncExternalStore } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
+import { signOut } from "./lib/session-actions";
 import { useSession } from "./lib/session";
 import { SetupPage } from "./pages/SetupPage";
 import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordPages";
@@ -15,6 +16,8 @@ import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { t } from "@nibloft/shared";
 import { placeRoutes } from "./routes";
 import { feedbackRoutes, FeedbackReturn } from "./feedback/routes";
+import { accountAuthorization, authorizationGeneration, authorizationVersion, subscribeAuthorization } from "./lib/offline-authorization";
+import { offlineAccessMessage } from "./lib/offline-access-message";
 import { returnAfterLogin } from "./lib/login-return";
 
 // The Notebook surface alone on a memory store, for development (src/surface/dev). The constant condition lets the
@@ -60,7 +63,9 @@ export function App() {
 }
 
 function PrivateApp() {
-  const { user, needsSetup, loading, signingOut } = useSession();
+  const { user, needsSetup, loading, signingOut, refresh } = useSession();
+  useSyncExternalStore(subscribeAuthorization, authorizationVersion);
+  const authorization = accountAuthorization();
   const location = useLocation();
   if (signingOut)
     return (
@@ -95,8 +100,24 @@ function PrivateApp() {
     );
   }
 
+  if (authorization === "unknown" || authorization === "locked") {
+    return (
+      <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-sm text-neutral-500">
+        <p role="status">{offlineAccessMessage()}</p>
+        <div className="flex gap-2">
+          <button type="button" className="rounded border px-3 py-1.5" onClick={() => void refresh()}>
+            {t("surfaceSync.retry")}
+          </button>
+          <button type="button" className="rounded border px-3 py-1.5" onClick={() => void signOut()}>
+            {t("mobileAuth.signOut")}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <Routes>
+    <Routes key={authorizationGeneration()}>
       {/* Signed in while the login page was open: go where the visitor was headed (a consent page, a shared link). */}
       <Route path="/login" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
       <Route path="/feedback/return" element={<FeedbackReturn />} />

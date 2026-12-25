@@ -14,7 +14,7 @@ import { recordSnapshot } from "../src/history.js";
 import { mobileGeneration } from "../src/mobile/commands/generation.js";
 import { commandReceipts } from "../src/mobile/commands/store.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
-import { upload } from "./mobile-content-admin-fixtures.js";
+import { nextImportCompletion, upload } from "./mobile-content-admin-fixtures.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 
 const content = "/api/mobile/v1/content";
@@ -55,6 +55,9 @@ function headers(token = auth) {
 }
 function get(url: string, token = auth) {
   return anon.request("GET", url, undefined, token);
+}
+function deviceAttachment(id: string) {
+  return `/api/mobile/v1/assets/download?id=${id}&incarnation=${mobileGeneration(app.db)}`;
 }
 async function member() {
   const browser = await inviteUser(app, admin, { name: "Reader", email: "reader@example.test", password: "example-reader-password" });
@@ -210,15 +213,6 @@ async function zip(entries: Record<string, string>) {
   for await (const chunk of archive.outputStream) buffers.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
   return Buffer.concat(buffers);
 }
-async function waitForImport(workspaceId = space, token = auth) {
-  const status = () =>
-    get(`/api/import/files?workspaceId=${workspaceId}`, token)
-      .then(json)
-      .then(({ job }) => job);
-  await expect.poll(async () => (await status())?.status, { timeout: 5000 }).toBe("done");
-  return status();
-}
-
 it.each(["synced block", "page title"] as const)("rechecks an exported %s outside the archive after the PDF is staged", async (kind) => {
   const { browser, userId, token } = await member();
   const source = await admin.createPage(space, "Source for block");
@@ -300,8 +294,8 @@ it("keeps titles of mention targets outside the iPad export page budget", async 
   expect(Buffer.concat(markdown).toString()).toContain("Linked 5001");
 });
 
-it("rechecks edit access on the imported page immediately before writing its body", async () => {
-  const { userId, token } = await member();
+it("rejects publication when the imported page loses edit access during attachment staging", async () => {
+  const { browser, userId, token } = await member();
   const original = await admin.createPage(space, "Import destination");
   const movedTo = await admin.createPage(space, "Viewer-only destination");
   await share(original, userId, "editor");
@@ -309,26 +303,86 @@ it("rechecks edit access on the imported page immediately before writing its bod
 
   const store = fileStore(app.config.dataDir);
   const put = store.putFile.bind(store);
-  const move = vi.spyOn(store, "putFile").mockImplementation(async (...args) => {
-    const result = await put(...args);
+  let stagedId: string | undefined;
+  let moveStatus: number | undefined;
+  const move = vi.spyOn(store, "putFile").mockImplementationOnce(async (id, ...args) => {
+    const size = await put(id, ...args);
+    stagedId = id;
     const imported = app.db.select({ id: pages.id }).from(pages).where(eq(pages.title, "Imported")).get()!;
-    ok(await admin.post(`/api/pages/${imported.id}/move`, { parentId: movedTo }));
-    return result;
+    moveStatus = (await admin.post(`/api/pages/${imported.id}/move`, { parentId: movedTo })).statusCode;
+    return size;
   });
   const source = upload(
     space,
-    await zip({ "Imported.md": "# Imported\n\nBody to guard ![alt](asset.png)", "asset.png": "sample PNG bytes" }),
+    await zip({ "Imported.md": "# Imported\n\nBody to guard ![alt](Imported/asset.png)", "Imported/asset.png": "sample PNG bytes" }),
     original,
     false,
     "source.zip",
   );
-  ok(await anon.post("/api/import/files", source.body, { ...headers(token), ...source.headers }));
-  const job = await waitForImport(space, token);
+  const completion = nextImportCompletion(app);
+  const { job } = json(await anon.post("/api/import/files", source.body, { ...headers(token), ...source.headers }));
+  expect(job.status).toBe("running");
+  await completion;
   expect(move).toHaveBeenCalledOnce();
-  expect(job.report.notes.unreadable).toBe(1);
+  expect(moveStatus).toBe(200);
+  expect(json(await get(`/api/import/files?workspaceId=${space}`, token)).job).toMatchObject({
+    id: job.id,
+    status: "failed",
+    errorCode: "not_found",
+    report: { pages: 1, files: 0 },
+  });
   const imported = app.db.select().from(pages).where(eq(pages.title, "Imported")).get()!;
   expect(imported.parentId).toBe(movedTo);
   expect(imported.contentJson).toBeNull();
+  expect(json(await browser.get(`/api/pages/${imported.id}/content`)).markdown).not.toContain("Body to guard");
+  expect(app.db.select().from(attachments).where(eq(attachments.pageId, imported.id)).all()).toEqual([]);
+  expect(await store.size(stagedId!)).toBeNull();
+  error(await get(deviceAttachment(stagedId!), token), 404, "not_found");
+  expect(json(await browser.post(`/api/import/files/${job.id}/undo`)).trashed).toBe(0);
+  expect(page(imported.id).deletedAt).toBeNull();
+});
+
+it.each(["browser", "device"] as const)("withholds a completed %s import after its destination share is removed", async (client) => {
+  const { browser, userId, token } = await member();
+  const destination = await admin.createPage(space, "Shared import destination");
+  await share(destination, userId, "editor");
+
+  const body = "Body from the completed import";
+  const archive = await zip({ "Complete.md": `# Complete\n\n${body} ![alt](Complete/asset.png)`, "Complete/asset.png": "sample PNG bytes" });
+  const source = upload(space, archive, destination, false, "complete.zip");
+  const key = headers(token);
+  const submit = () =>
+    client === "browser"
+      ? browser.post("/api/import/files", source.body, source.headers)
+      : anon.post("/api/import/files", source.body, { ...key, ...source.headers });
+  const completion = nextImportCompletion(app);
+  const { job } = json(await submit());
+  await completion;
+
+  const status = `/api/import/files?workspaceId=${space}`;
+  expect(json(await browser.get(status)).job).toMatchObject({ id: job.id, status: "done", errorCode: null, report: { pages: 1, files: 1 } });
+  expect(json(await get(status, token)).job.id).toBe(job.id);
+  const imported = app.db.select().from(pages).where(eq(pages.parentId, destination)).get()!;
+  const asset = app.db.select().from(attachments).where(eq(attachments.pageId, imported.id)).get()!;
+  expect(json(await browser.get(`/api/pages/${imported.id}/content`)).markdown).toContain(body);
+  ok(await browser.get(`/api/attachments/${asset.id}`));
+  ok(await get(deviceAttachment(asset.id), token));
+
+  await share(destination, userId, "viewer");
+  expect(json(await get(status, token)).job.status).toBe("done");
+  ok(await admin.delete(`/api/pages/${destination}/shares/${userId}`));
+
+  const undo = `/api/import/files/${job.id}/undo`;
+  error(await browser.get(status), 404, "not_found");
+  error(await get(status, token), 404, "not_found");
+  error(await submit(), 404, "not_found");
+  error(await browser.post(undo), 404, "not_found");
+  error(await anon.post(undo, {}, headers(token)), 404, "not_found");
+  error(await browser.get(`/api/pages/${imported.id}/content`), 404, "not_found");
+  error(await browser.get(`/api/attachments/${asset.id}`), 404, "not_found");
+  error(await get(deviceAttachment(asset.id), token), 404, "not_found");
+  expect(page(imported.id).deletedAt).toBeNull();
+  expect(json(await admin.get(`/api/pages/${imported.id}/content`)).markdown).toContain(body);
 });
 
 it("counts the pages in a workspace archive and rejects a 5,001-page visible tree", async () => {
@@ -364,8 +418,11 @@ it("counts the pages in a workspace archive and rejects a 5,001-page visible tre
 
 it("keeps the import job and its pages intact if saving the undo receipt fails", async () => {
   const source = upload(space);
+  const completion = nextImportCompletion(app);
   const first = json(await anon.post("/api/import/files", source.body, { ...headers(), ...source.headers })).job;
-  await waitForImport();
+  await completion;
+  const status = async () => json(await get(`/api/import/files?workspaceId=${space}`)).job;
+  expect((await status()).status).toBe("done");
   const key = headers();
   const route = `/api/import/files/${first.id}/undo`;
   app.db.$client.exec(`
@@ -374,14 +431,14 @@ it("keeps the import job and its pages intact if saving the undo receipt fails",
   `);
   try {
     expect((await anon.post(route, {}, key)).statusCode).toBe(500);
-    expect((await waitForImport()).undone).toBe(false);
+    expect((await status()).undone).toBe(false);
     expect(app.db.select().from(pages).where(eq(pages.title, "Imported note")).get()!.deletedAt).toBeNull();
   } finally {
     app.db.$client.exec("DROP TRIGGER fail_undo_receipt");
   }
   const result = json(await anon.post(route, {}, key));
   expect(result).toMatchObject({ job: { undone: true }, trashed: 1 });
-  expect((await waitForImport()).undone).toBe(true);
+  expect((await status()).undone).toBe(true);
   expect(json(await anon.post(route, {}, key))).toEqual(result);
 });
 
@@ -424,10 +481,27 @@ it("requires the import destination edit grant when undoing on a device", async 
   const destination = await admin.createPage(space, "Undo destination");
   await share(destination, userId, "editor");
   const source = upload(space, "# Imported", destination);
+  const completion = nextImportCompletion(app);
   const { job } = json(await anon.post("/api/import/files", source.body, { ...headers(token), ...source.headers }));
-  await waitForImport(space, token);
+  await completion;
+  expect(json(await get(`/api/import/files?workspaceId=${space}`, token)).job.status).toBe("done");
   await share(destination, userId, "viewer");
   const route = `/api/import/files/${job.id}/undo`;
   error(await anon.post(route, {}, headers(token)), 404, "not_found");
   expect(json(await browser.post(route)).trashed).toBe(1);
+});
+
+it("rechecks the destination before replaying a completed device import undo", async () => {
+  const { userId, token } = await member();
+  const destination = await admin.createPage(space, "Undo destination");
+  await share(destination, userId, "editor");
+  const source = upload(space, "# Imported", destination);
+  const completion = nextImportCompletion(app);
+  const { job } = json(await anon.post("/api/import/files", source.body, { ...headers(token), ...source.headers }));
+  await completion;
+  const route = `/api/import/files/${job.id}/undo`;
+  const key = headers(token);
+  expect(json(await anon.post(route, {}, key))).toMatchObject({ job: { id: job.id, status: "done", undone: true }, trashed: 1 });
+  await share(destination, userId, "viewer");
+  error(await anon.post(route, {}, key), 404, "not_found");
 });

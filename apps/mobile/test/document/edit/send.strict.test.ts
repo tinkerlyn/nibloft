@@ -405,6 +405,61 @@ describe("faults around the round", () => {
     expect(await d.rows()).toEqual([]);
   });
 
+  /** The page's unsent rows as stored, whatever may read them. */
+  const raw = (d: Launch) =>
+    d.replica.read(
+      `SELECT u.operation_id, hex(u.bytes) AS bytes, e.typed FROM document_updates u JOIN document_edits e USING (page_id, operation_id)
+       WHERE u.page_id = 'p' AND u.origin = 'local' AND u.acknowledged = 0 ORDER BY u.sequence`,
+    );
+
+  it.each(["open", "closed"] as const)("access to a team page ends at the round's read, the editor %s: its rows are locked with all their typing", async (editor) => {
+    const w = await world(cleanup, undefined, { strict: true, team: true });
+    const { d } = await listDeleted(w, { close: editor === "closed" });
+    // The sender merges the unsent rows before it sends them, so what must stay is what they are at the round's read.
+    let before: unknown;
+    const read = d.sendContext.wire.snapshot!;
+    d.sendContext.wire.snapshot = async (...args) => {
+      before = await raw(d);
+      return read(...args);
+    };
+    w.fault.senderSnapshot = () => apiError(404, { error: "not_found" });
+    await d.send();
+    expect(before).toEqual([expect.objectContaining({ typed: "\nthree" })]);
+    await d.settle();
+    expect(await d.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: "p" }]);
+    expect(await raw(d)).toEqual(before);
+    expect(await d.replica.read("SELECT 1 FROM sync_detached_updates")).toEqual([]);
+    expect(await d.recovered()).toBeUndefined();
+    expect(d.strictCounts()).toMatchObject({ refusals: 1, rounds: 1, named: 0, recovered: 0 });
+    // Nothing of it goes again, strict or plain.
+    const requests = sends(w);
+    w.fault.senderSnapshot = undefined;
+    await w.time.advance(120_000);
+    await d.send();
+    expect(sends(w)).toBe(requests);
+    expect(await raw(d)).toEqual(before);
+  });
+
+  it("access to a team page ends while the round's answer is on its way: the answer is dropped and nothing is moved", async () => {
+    const w = await world(cleanup, undefined, { strict: true, team: true });
+    const { d } = await listDeleted(w, { close: true });
+    let before: unknown;
+    const read = d.sendContext.wire.snapshot!;
+    d.sendContext.wire.snapshot = async (...args) => {
+      before = await raw(d);
+      const answer = await read(...args);
+      await d.publish({ frames: [] });
+      return answer;
+    };
+    await d.send();
+    await d.settle();
+    expect(await d.replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: "p" }]);
+    expect(before).toEqual([expect.objectContaining({ typed: "\nthree" })]);
+    expect(await raw(d)).toEqual(before);
+    expect(await d.replica.read("SELECT 1 FROM sync_detached_updates")).toEqual([]);
+    expect(d.strictCounts()).toMatchObject({ rounds: 1, named: 0, recovered: 0 });
+  });
+
   it("access ends after the naming row was written: the recovery text holds the typing once", async () => {
     const w = await world(cleanup, undefined, { strict: true });
     const { d, a } = await listDeleted(w);

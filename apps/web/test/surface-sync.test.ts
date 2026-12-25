@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   applyMergePatch,
   canonicalJson,
+  bytesToBase64,
+  encodeStroke,
   derivedItemId,
   SURFACE_LIMITS,
   type SurfaceItem,
@@ -630,7 +632,7 @@ describe("surface sync", () => {
     expect(server.queries.filter((q) => !q.size)).toHaveLength(2);
   });
 
-  it("keeps locked operations, recovers pending work on role loss, and clears cached content on access loss", async () => {
+  it("keeps locked operations, recovers pending work on role loss, and hides recovery until edit access returns", async () => {
     const server = new FakeSurface();
     const storage = memoryStorage();
     const remote = addText(server.sheet);
@@ -645,14 +647,29 @@ describe("surface sync", () => {
     await client.refresh();
     await expect(pending).resolves.toMatchObject({ outcome: "applied" });
     server.head.actions = { edit: false, reason: "role" };
-    const refused = client.commit([addText(server.sheet)]);
+    const draft = addText(server.sheet);
+    const refused = client.commit([draft]);
     await expect(refused).resolves.toMatchObject({ error: "role" });
+    const id = client.getRecovery()[0]!.operation.opId;
     expect(client.getItem(remote.item.id)).toBeDefined();
     server.reachable = false;
     await client.refresh();
     await eventually(() => expect(client.getStatus().error).toBe("access"));
     expect(client.getItems(server.sheet)).toEqual([]);
-    expect((await storage.transact((s) => s)).manifest).toBeUndefined();
+    const held = await inspect(storage);
+    expect(held.manifest).toBeUndefined();
+    expect(held.journal.get(id)).toMatchObject({ heldForAccess: true, operation: { mutations: [draft] } });
+    expect(client.getRecovery()).toEqual([]);
+    expect(client.recoveryExport(true).gestures).toEqual([]);
+    expect(client.canCopyRecovery(id)).toBe(false);
+    await client.discardRecovery();
+    expect((await inspect(storage)).journal.has(id)).toBe(true);
+
+    server.reachable = true;
+    await client.refresh();
+    expect(client.getRecovery()).toEqual([]);
+    server.head.actions = { edit: true };
+    await client.refresh();
     expect(client.getRecovery()).toHaveLength(1);
   });
 
@@ -976,3 +993,156 @@ describe("surface sync", () => {
     expect(client.getStatus().error).toBe("rate_limit");
   });
 });
+
+it("recovers only an immutable, freshly scoped hand-drawn stroke using the real browser recovery routes", async () => {
+  const { teamMembers, teams, workspaceOwnership, workspaceMembers } = await import("../../server/src/db/schema");
+  const { revokeTeamAccess } = await import("../../server/src/machine/team-access");
+  const { inviteUser, makeApp, setupAdmin } = await import("../../server/test/helpers");
+  const { removeTestTempDir } = await import("../../../scripts/test-temp.mjs");
+  const { askAboutInk, listInkDrafts, recoverInk } = await import("../src/team-draft-recovery/ink-journal");
+  const { withRecoverySession } = await import("../src/team-draft-recovery/client");
+  const { inkRecoveryScope } = await import("../src/team-draft-recovery/ink-scope");
+  const { acceptAuthorization, recordPageAuthorization } = await import("../src/lib/offline-authorization");
+  const { startPolicySession, endPolicySession, waitForClientPolicy } = await import("../src/lib/client-policy");
+  const app = await makeApp();
+  endPolicySession();
+  try {
+    const owner = await setupAdmin(app);
+    const email = "recovery-author@example.test";
+    const member = await inviteUser(app, owner, { name: "Author", email, password: "fixture-password" });
+    const ownerId = await owner.id();
+    const accountId = await member.id();
+    const workspaceId = await owner.personalWorkspace();
+    const teamId = "fixture-team";
+    const server = new FakeSurface();
+    server.account = accountId;
+    server.pageId = await owner.createPage(workspaceId, "Team test page");
+    server.head.pageId = server.pageId;
+    app.db.insert(teams).values({ id: teamId, name: "Team" }).run();
+    app.db.insert(teamMembers).values([{ teamId, userId: ownerId, role: "owner" }, { teamId, userId: accountId, role: "member" }]).run();
+    app.db.insert(workspaceOwnership).values({ workspaceId, teamId }).run();
+    app.db.insert(workspaceMembers).values({ workspaceId, userId: accountId, role: "editor" }).run();
+    const browser = new Map<string, string>();
+    const location = { origin: "http://localhost:3000" };
+    const network = { onLine: true };
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("location", location);
+    vi.stubGlobal("navigator", network);
+    vi.stubGlobal("document", Object.assign(new EventTarget(), { visibilityState: "visible" }));
+    vi.stubGlobal("indexedDB", {});
+    vi.stubGlobal("localStorage", {
+      getItem: (key: string) => browser.get(key) ?? null,
+      setItem: (key: string, value: string) => browser.set(key, value),
+    });
+    let signedIn = member;
+    const calls: { path: string; body: Record<string, unknown> }[] = [];
+    let checksBeforeOwnerLosesAccess = Infinity;
+    vi.stubGlobal("fetch", async (path: string, init?: RequestInit) => {
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      if (body) calls.push({ path, body });
+      if (path.endsWith("/check") && --checksBeforeOwnerLosesAccess === 0) {
+        app.db.$client.prepare("UPDATE team_members SET role = ? WHERE team_id = ? AND user_id = ?").run("admin", teamId, ownerId);
+      }
+      const response = await signedIn.request(init?.method ?? "GET", path, body);
+      const headers = new Headers();
+      for (const [name, value] of Object.entries(response.headers)) if (typeof value === "string") headers.set(name, value);
+      return new Response(response.body || null, { status: response.statusCode, headers });
+    });
+
+    startPolicySession(accountId, false);
+    await waitForClientPolicy();
+    acceptAuthorization(undefined, "unsupported");
+    acceptAuthorization(workspaceId, "unsupported");
+    expect(recordPageAuthorization(server.pageId, workspaceId, true)).toBe(true);
+    const signal = new AbortController().signal;
+    const scope = inkRecoveryScope(accountId, server.pageId, workspaceId, signal);
+    const key = JSON.stringify([location.origin, accountId, server.pageId]);
+    const storage = browserStorage(key);
+    const client = await open(server, storage, accountId, { inkRecovery: scope });
+    const early = client.beginInkRecovery();
+    expect(early).toBeUndefined();
+    await eventually(() => expect(client.beginInkRecovery()).toMatchObject({ teamId, workspaceId }));
+    const binding = client.beginInkRecovery();
+    const makeStroke = (): Extract<SurfaceMutation, { op: "create" }> => ({
+      op: "create",
+      item: {
+        id: uuidv7(), scopeId: server.sheet, type: "stroke", order: "a0",
+        payload: { data: bytesToBase64(encodeStroke({
+          ink: "pen", color: "default", width: 3, blend: "normal", t0: 12345,
+          points: [{ x: 200, y: 501, w: 3, dt: 0 }, { x: 218, y: 520, w: 7, dt: 10 }],
+        })) },
+      },
+    });
+
+    network.onLine = false;
+    server.online = false;
+    client.setNetwork(false);
+    const eligible = makeStroke();
+    const pending = [
+      { mutations: [makeStroke()], scope: early },
+      { mutations: [makeStroke()] }, // E.g. a copied stroke whose shape alone cannot prove authorship.
+      { mutations: [makeStroke(), addText(server.sheet, uuidv7(), "never release this content")], scope: binding },
+      { mutations: [eligible], scope: binding },
+    ];
+    for (const [index, edit] of pending.entries()) {
+      void client.commit(edit.mutations, undefined, edit.scope);
+      await eventually(() => {
+        expect(client.getStatus().durable).toBe(true);
+        expect([...idb.data.values()].filter(({ key: row }) => Array.isArray(row) && row[0] === key && row[1] === "gesture")).toHaveLength(index + 1);
+      });
+    }
+    const [draft] = await listInkDrafts(accountId);
+    expect(await listInkDrafts(accountId)).toEqual([expect.objectContaining({ draftRef: expect.any(String) })]);
+    expect(await listInkDrafts(ownerId)).toEqual([]);
+    client.stop();
+    const restartedStorage = browserStorage(key);
+    expect([...((await inspect(restartedStorage)).journal.values())].find((g) => g.teamDraft)?.teamDraft).toEqual(draft);
+    network.onLine = true;
+    const run = <T>(id: string, work: Parameters<typeof withRecoverySession<T>>[2]) => withRecoverySession(id, signal, work);
+    const save = vi.fn();
+    await expect(askAboutInk(accountId, draft, signal, "request")).rejects.toMatchObject({ status: 404 });
+
+    app.db.transaction((tx) => {
+      revokeTeamAccess(tx, teamId, accountId, email);
+      app.db.$client.prepare("DELETE FROM team_members WHERE team_id = ? AND user_id = ?").run(teamId, accountId);
+    });
+    await askAboutInk(accountId, draft, signal, "request");
+    await askAboutInk(accountId, draft, signal, "request");
+    await expect(recoverInk(accountId, draft, signal, save)).resolves.toBe("pending");
+    await expect(run(accountId, (api) => api.review(teamId))).rejects.toMatchObject({ status: 404 });
+    expect(save).not.toHaveBeenCalled();
+
+    signedIn = owner;
+    await expect(askAboutInk(accountId, draft, signal, "check")).rejects.toMatchObject({ status: 403 });
+    const { rows } = await run(ownerId, (api) => api.review(teamId));
+    expect(rows).toEqual([expect.objectContaining({ accountName: "Author" })]);
+    await run(ownerId, (api) => api.decide(teamId, rows[0]!.requestId, "approved"));
+    signedIn = member;
+    await expect(askAboutInk(accountId, draft, signal, "check")).resolves.toBe("approved");
+    expect(save).not.toHaveBeenCalled();
+    await expect(recoverInk(accountId, draft, signal, save)).resolves.toBe("saved");
+    expect(save).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/<svg .*<path .*<\/svg>/));
+    expect(save.mock.calls[0]![0]).toContain('viewBox="0 0 23 24"');
+    expect(save.mock.calls[0]![0]).not.toMatch(/12345|never release|scopeId|pageId/);
+
+    checksBeforeOwnerLosesAccess = 2; // The owner loses their role after the initial check but before release.
+    await expect(recoverInk(accountId, draft, signal, save)).rejects.toMatchObject({ status: 404 });
+    expect(save).toHaveBeenCalledTimes(1);
+    expect([...((await inspect(restartedStorage)).journal.values())]).toHaveLength(4);
+    expect(await listInkDrafts(accountId)).toEqual([draft]);
+    for (const { path, body } of calls.filter(({ path }) => /\/(request|check)$/.test(path))) {
+      expect(path).not.toContain("?");
+      expect(body).toEqual(draft);
+    }
+    expect(server.history).toEqual([]);
+  } finally {
+    for (const store of stores.splice(0)) store.stop();
+    endPolicySession();
+    idb.data.clear();
+    vi.unstubAllGlobals();
+    vi.stubGlobal("IDBKeyRange", { bound: (lower: unknown, upper: unknown) => ({ lower, upper }) });
+    await app.close();
+    app.db.$client.close();
+    await removeTestTempDir(app.config.dataDir);
+  }
+}, 15_000);

@@ -3,7 +3,6 @@ import {
   AccessibilityInfo,
   ActivityIndicator,
   findNodeHandle,
-  Image,
   Keyboard,
   Pressable,
   ScrollView,
@@ -21,7 +20,7 @@ import { accountKey, HOSTED_ISSUER, type AccountIdentity, type ConnectionErrorCo
 import type { AuthorizationFlow, AuthState, CodeState, CredentialsState, SignInSource } from "./authorization";
 import { SetupEntry } from "../setup/SetupEntry";
 import { firstSignInTour } from "../setup/browser";
-import { nibloftLogo } from "./logo";
+import { SignInLogo, signInLogoUrl } from "./SignInLogo";
 import { authErrorMessage, authProgressMessage } from "./messages";
 
 type Reauthentication = { profile: ServerProfile; account: AccountIdentity };
@@ -209,7 +208,9 @@ export function SignInScreen({
     : form?.kind === "code"
       ? t("twoFactor.title")
       : title;
-  const subtitle = !account && form ? displayHost(form.profile.issuer) : undefined;
+  const profile = !account ? form?.profile : undefined;
+  const branding = profile?.descriptor?.branding;
+  const logoUrl = profile && signInLogoUrl(profile.issuer, branding?.logoUrl);
   const welcome = !account && !form && !custom && !target && !expiredAccount && state.kind === "idle" && !(startup && !startup.ready);
   const fieldStyle = [
     styles.field,
@@ -240,7 +241,7 @@ export function SignInScreen({
           style={[styles.form, styles.card, { backgroundColor: themed(colors.background, scheme), borderColor: themed(colors.separator, scheme) }]}
         >
           <View style={styles.header}>
-            <Image accessibilityIgnoresInvertColors source={nibloftLogo} style={styles.logo} />
+            <SignInLogo key={JSON.stringify([profile?.issuer, profile?.instanceId, logoUrl])} url={logoUrl} style={styles.logo} />
             <Text
               accessibilityRole="header"
               dynamicTypeRamp={typography.stateTitle.textStyle}
@@ -248,9 +249,17 @@ export function SignInScreen({
             >
               {heading}
             </Text>
-            {subtitle && (
+            {profile && (
               <Text dynamicTypeRamp={typography.stateMessage.textStyle} style={[styles.subtitle, { color: themed(colors.labelSecondary, scheme) }]}>
-                {subtitle}
+                {profile.issuer}
+              </Text>
+            )}
+            {branding?.accentColor && (
+              <View accessible={false} importantForAccessibility="no" style={[styles.accent, { backgroundColor: branding.accentColor }]} />
+            )}
+            {branding?.signInMessage && (
+              <Text dynamicTypeRamp={typography.stateMessage.textStyle} style={[styles.subtitle, { color: themed(colors.labelSecondary, scheme) }]}>
+                {branding.signInMessage}
               </Text>
             )}
             {welcome && (
@@ -501,15 +510,6 @@ export function SignInScreen({
   );
 }
 
-/** The server's host, as the web sign-in shows its address: "app.nibloft.com". */
-function displayHost(issuer: string) {
-  try {
-    return new URL(issuer).host;
-  } catch {
-    return issuer;
-  }
-}
-
 function Field({ label, scheme, children }: { label: string; scheme: Scheme; children: ReactNode }) {
   return (
     <View style={styles.fieldGroup}>
@@ -612,6 +612,7 @@ const styles = StyleSheet.create({
   closeRow: { width: "100%", maxWidth: 420, alignItems: "flex-start", marginBottom: space[2] },
   header: { alignItems: "center", gap: space[1], marginBottom: space[3] },
   logo: { width: 48, height: 48, borderRadius: radius.card, marginBottom: space[2] },
+  accent: { width: space[8], height: space[1], borderRadius: radius.capsule, marginVertical: space[1] },
   title: { fontSize: typography.stateTitle.size, fontWeight: typography.stateTitle.weight, textAlign: "center" },
   subtitle: { fontSize: typography.stateMessage.size, textAlign: "center" },
   fieldGroup: { gap: space[1.5] },

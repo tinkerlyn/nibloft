@@ -32,4 +32,5 @@ export interface BridgeInfo {
   kind: "launcher" | "server";
   platform: "darwin" | "win32" | "linux";
   appVersion: string;
+  externalAccountManagement?: true;
 }

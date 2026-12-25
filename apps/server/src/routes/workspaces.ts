@@ -14,9 +14,10 @@ import {
   type WorkspaceMember,
   type WorkspaceSummary,
 } from "@nibloft/shared";
-import { and, count, desc, eq, isNotNull, ne } from "drizzle-orm";
-import { effectiveWorkspaceMembers, groups, pages, users, workspaceGroupMembers, workspaceMembers, workspaces } from "../db/schema.js";
+import { and, count, desc, eq, inArray, isNotNull, ne } from "drizzle-orm";
+import { effectiveWorkspaceMembers, groups, pages, users, workspaceGroupMembers, workspaceMembers, workspaceOwnership, workspaces } from "../db/schema.js";
 import { scopeAllows } from "../api-tokens.js";
+import { requireTeamSession } from "../auth/team-session.js";
 import type { DbLike } from "../db/index.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { getPageRole, getWorkspaceRole, requireWorkspaceRole } from "../permissions.js";
@@ -24,11 +25,13 @@ import { resolvePageType } from "@nibloft/shared";
 import { listWorkspacePages, toSummary } from "../pages.js";
 import { t } from "@nibloft/shared";
 import { homePageOf } from "../home.js";
-import { findGroup, memberCounts, requireGroup } from "../groups.js";
+import { findGrantGroup, groupFitsWorkspace, memberCounts, requireGrantGroup } from "../groups.js";
 import { audit, personTarget } from "../audit.js";
 import { reorderSpaces } from "../sidebar-actions.js";
 import { avatarUrl, findUserByEmail, knownUserIds, userLookupInput } from "../users.js";
 import { expectSpaceRole, spaceAdminWrite } from "../mobile/parity/space-admin/write.js";
+import { historyRetentionRoutes } from "./history-retention.js";
+import { activeTeamRole, grantRestrictedTeam, groupScopeForWorkspace } from "../team-workspaces.js";
 
 const spaceTarget = (w: { id: string; name: string }) => ({ type: "workspace" as const, id: w.id, label: w.name });
 
@@ -53,8 +56,8 @@ function requireOwner(db: DbLike, userId: string, workspaceId: string) {
 const ownerCount = (db: DbLike, workspaceId: string, exceptUserId: string) =>
   db
     .select({ n: count() })
-    .from(workspaceMembers)
-    .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.role, "owner"), ne(workspaceMembers.userId, exceptUserId)))
+    .from(effectiveWorkspaceMembers)
+    .where(and(eq(effectiveWorkspaceMembers.workspaceId, workspaceId), eq(effectiveWorkspaceMembers.role, "owner"), ne(effectiveWorkspaceMembers.userId, exceptUserId)))
     .get()?.n ?? 0;
 
 function directSpaceRole(db: DbLike, workspaceId: string, userId: string): WorkspaceRole | undefined {
@@ -73,8 +76,47 @@ function spaceGroupRole(db: DbLike, workspaceId: string, groupId: string) {
     .get()?.role;
 }
 
+function createSharedWorkspace(db: DbLike, req: FastifyRequest, userId: string, name: string, teamId?: string): WorkspaceSummary {
+  const id = randomUUID();
+  db.insert(workspaces).values({ id, name, kind: "shared", createdBy: userId }).run();
+  if (teamId) db.insert(workspaceOwnership).values({ workspaceId: id, teamId, teamGrantsOnly: true }).run();
+  db.insert(workspaceMembers).values({ workspaceId: id, userId, role: "owner" }).run();
+  const target = { type: "workspace" as const, id, label: name };
+  if (teamId) audit(db, req, { action: "workspace.created", target, details: { teamId } }, { atomic: true });
+  else auditWorkspaceWrite(db, req, { action: "workspace.created", target });
+  return { id, name, kind: "shared", role: "owner", icon: null };
+}
+
+export const teamWorkspaceRoutes: FastifyPluginAsync = async (app) => {
+  app.addHook("onSend", async (_req, reply, payload) => {
+    reply.header("cache-control", "private, no-store");
+    return payload;
+  });
+  app.post<{ Params: { teamId: string } }>("/:teamId/workspaces", async (req, reply) => {
+    const { teamId } = req.params;
+    return spaceAdminWrite(
+      req,
+      reply,
+      (db) => {
+        const user = requireTeamSession(db, req);
+        const role = activeTeamRole(db, teamId, user.id);
+        if (role !== "owner" && role !== "admin") throw notFound();
+        const { name } = parseBody(createWorkspaceInput.strict(), req.body);
+        return { teamId, workspace: createSharedWorkspace(db, req, user.id, name, teamId) };
+      },
+      (db, result) => {
+        const workspaceId = result.workspace.id;
+        const { id } = requireUser(req);
+        if (grantRestrictedTeam(db, workspaceId) !== teamId || !getWorkspaceRole(db, id, workspaceId)) throw notFound();
+        return result;
+      },
+    );
+  });
+};
+
 export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
+  historyRetentionRoutes(app);
 
   // Only workspaces the user is a member of (by themselves or through a group) are ever listed.
   app.get("/", async (req) => {
@@ -117,12 +159,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       (db) => {
         const user = requireUser(req);
         const input = parseBody(createWorkspaceInput, req.body);
-        const id = randomUUID();
-        db.insert(workspaces).values({ id, name: input.name, kind: "shared", createdBy: user.id }).run();
-        db.insert(workspaceMembers).values({ workspaceId: id, userId: user.id, role: "owner" }).run();
-        auditWorkspaceWrite(db, req, { action: "workspace.created", target: { type: "workspace", id, label: input.name } });
-        const workspace: WorkspaceSummary = { id, name: input.name, kind: "shared", role: "owner", icon: null };
-        return { workspace };
+        return { workspace: createSharedWorkspace(db, req, user.id, input.name) };
       },
       (db, result) => {
         const { id } = result.workspace;
@@ -168,28 +205,36 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{ Params: { id: string } }>("/:id/members", async (req) => {
     const user = requireUser(req);
-    requireWorkspaceRole(db, user.id, req.params.id, ANY_ROLE);
+    const role = requireWorkspaceRole(db, user.id, req.params.id, ANY_ROLE);
+    const teamId = grantRestrictedTeam(db, req.params.id);
+    const activeMembers = db.select({ id: effectiveWorkspaceMembers.userId })
+      .from(effectiveWorkspaceMembers).where(eq(effectiveWorkspaceMembers.workspaceId, req.params.id));
     const members: WorkspaceMember[] = db
       .select({ userId: users.id, name: users.name, email: users.email, role: workspaceMembers.role })
       .from(workspaceMembers)
       .innerJoin(users, eq(users.id, workspaceMembers.userId))
-      .where(eq(workspaceMembers.workspaceId, req.params.id))
+      .where(and(eq(workspaceMembers.workspaceId, req.params.id), teamId ? inArray(workspaceMembers.userId, activeMembers) : undefined))
       .orderBy(users.name)
       .all();
     // Groups the space is opened to: everyone in them has that role.
+    const groupScope = groupScopeForWorkspace(db, req.params.id);
     const rows = db
-      .select({ groupId: groups.id, name: groups.name, role: workspaceGroupMembers.role })
+      .select({ groupId: groups.id, name: groups.name, teamId: groups.teamId, role: workspaceGroupMembers.role })
       .from(workspaceGroupMembers)
       .innerJoin(groups, eq(groups.id, workspaceGroupMembers.groupId))
       .where(eq(workspaceGroupMembers.workspaceId, req.params.id))
       .orderBy(groups.name)
-      .all();
+      .all()
+      .filter((group) => groupFitsWorkspace(group, groupScope));
     const counts = memberCounts(
       db,
       rows.map((r) => r.groupId),
     );
-    const groupMembers: WorkspaceGroupMember[] = rows.map((r) => ({ ...r, memberCount: counts.get(r.groupId) ?? 0 }));
-    return { members, groups: groupMembers };
+    const groupMembers: WorkspaceGroupMember[] = rows.map(({ groupId, name, role }) => ({ groupId, name, role, memberCount: counts.get(groupId) ?? 0 }));
+    const team = role === "owner" && groupScope.teamId && activeTeamRole(db, groupScope.teamId, user.id)
+      ? { id: groupScope.teamId, grantsOnly: groupScope.restricted }
+      : undefined;
+    return { members, groups: groupMembers, ...(team && { team }) };
   });
 
   // The space picker can find a directory entry or a verified exact match, as in the browser's person chooser.
@@ -197,9 +242,11 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
     const actor = requireUser(req);
     requireOwner(db, actor.id, req.params.id);
     const { email } = parseBody(userLookupInput, req.query);
-    const known = knownUserIds(db, actor);
+    const teamId = grantRestrictedTeam(db, req.params.id);
+    const known = teamId ? undefined : knownUserIds(db, actor);
     const found = findUserByEmail(db, email, { includeUnverified: true });
-    if (!found || found.disabled || found.role === "guest" || (!found.emailVerified && known && !known.has(found.id))) {
+    const eligible = teamId ? activeTeamRole(db, teamId, found?.id ?? "") : found && (found.emailVerified || !known || known.has(found.id));
+    if (!found || found.disabled || found.role === "guest" || !eligible) {
       throw new HttpError(404, "unknown_person", t("error.unknownEmail"));
     }
     const user: UserDirectoryEntry = { id: found.id, name: found.name, email: found.email, avatarUrl: avatarUrl(found) };
@@ -212,7 +259,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       const user = requireUser(req);
       const input = parseBody(setWorkspaceGroupInput, req.body);
       const ws = requireOwner(db, user.id, req.params.id);
-      const group = requireGroup(db, input.groupId);
+      const group = requireGrantGroup(db, ws.id, input.groupId);
       const was = spaceGroupRole(db, req.params.id, input.groupId);
       expectSpaceRole(req, was, "group");
       if (was !== input.role) {
@@ -234,7 +281,9 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
     spaceAdminWrite(req, reply, (db) => {
       const user = requireUser(req);
       const ws = requireOwner(db, user.id, req.params.id);
-      expectSpaceRole(req, spaceGroupRole(db, req.params.id, req.params.groupId), "group");
+      const group = findGrantGroup(db, ws.id, req.params.groupId);
+      expectSpaceRole(req, group ? spaceGroupRole(db, req.params.id, req.params.groupId) : undefined, "group");
+      if (!group) return { ok: true };
       const removed = db
         .delete(workspaceGroupMembers)
         .where(and(eq(workspaceGroupMembers.workspaceId, req.params.id), eq(workspaceGroupMembers.groupId, req.params.groupId)))
@@ -243,7 +292,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
         auditWorkspaceWrite(db, req, {
           action: "workspace.member_removed",
           target: spaceTarget(ws),
-          details: { group: findGroup(db, req.params.groupId)?.name ?? req.params.groupId },
+          details: { group: group.name },
         });
       }
       return { ok: true };
@@ -256,6 +305,8 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       const user = requireUser(req);
       const input = parseBody(setMemberInput, req.body);
       const ws = requireOwner(db, user.id, req.params.id);
+      const teamId = grantRestrictedTeam(db, ws.id);
+      if (teamId && !activeTeamRole(db, teamId, input.userId)) throw notFound();
       const target = db.select().from(users).where(eq(users.id, input.userId)).get();
       if (!target || target.disabled) throw new HttpError(404, "user_not_found", t("error.userNotFound"));
       // A guest is never in a space: pages are shared with them one by one.
@@ -328,6 +379,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string } }>("/:id/trash", async (req) => {
     const user = requireUser(req);
     if (!getWorkspace(db, req.params.id)) throw notFound();
+    if (grantRestrictedTeam(db, req.params.id)) requireWorkspaceRole(db, user.id, req.params.id, ANY_ROLE);
     const rows = db
       .select()
       .from(pages)

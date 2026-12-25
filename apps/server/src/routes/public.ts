@@ -13,11 +13,12 @@ import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter
 import { getChain, isTrashed } from "../permissions.js";
 import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
+import { featureSetting, noStoreWhileManaged, publicUnavailable } from "../sharing-policy.js";
 import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimit } from "../surface-reads.js";
 import { surfaceHead } from "../surface-store.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
 import { listProperties } from "../databases.js";
-import { publicationOf, type PublicLink } from "../public-views.js";
+import { publicationOf, spaceAllows, type PublicLink } from "../public-views.js";
 import {
   calendarDateProp,
   calendarSources,
@@ -35,17 +36,38 @@ import {
 export const publicRoutes: FastifyPluginAsync = async (app) => {
   const db = app.db;
 
-  const find = (token: string) => {
+  const markManaged = noStoreWhileManaged(app);
+
+  /** What each link publishes, worked out once per request (`find` reads the link anew for each). */
+  const publications = new WeakMap<PublicLink, ReturnType<typeof publicationOf>>();
+  const publication = (link: PublicLink) => publications.get(link)!;
+
+  const find = (req: FastifyRequest, reply: FastifyReply, token: string) => {
     const link = db.select().from(publicLinks).where(eq(publicLinks.token, token)).get();
-    if (!link) throw notFound();
+    if (!link) throw publicUnavailable(req, markManaged);
     const chain = getChain(db, link.pageId);
-    if (!chain.length || isTrashed(chain) || chain.some((entry) => entry.template)) throw notFound();
+    if (!chain.length || isTrashed(chain) || chain.some((entry) => entry.template)) throw publicUnavailable(req, markManaged);
+    // Turned off by the owner of the page's space (also for links made before): the same answer as for a link taken down,
+    // for the page, its files, its databases and its surfaces alike. Once a policy speaks of public links at all, what
+    // was shown before is not kept by browsers either, so that a later "off" takes effect at once.
+    const workspaceId = chain[0]!.workspaceId;
+    const setting = featureSetting(db, workspaceId, "publicLinks");
+    if (setting !== undefined) {
+      reply.header("cache-control", "private, no-store");
+      markManaged(req);
+    }
+    if (setting === false) throw publicUnavailable(req, markManaged);
+    // Synced blocks can come from a space with a policy of its own: see syncedPublished in public-views.ts.
+    publications.set(
+      link,
+      publicationOf(db, link, publicRow, () => markManaged(req)),
+    );
     return link;
   };
 
   /** The link, once it is known to be open to this visitor: not expired, and its password typed if it has one. */
   const resolve = (req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply) => {
-    const link = find(req.params.token);
+    const link = find(req, reply, req.params.token);
     requireOpen(app, req, reply, "page", link);
     return link;
   };
@@ -54,7 +76,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   // The visitor types the link's password; the right one is remembered by a cookie for this link only.
   app.post<{ Params: { token: string } }>("/:token/unlock", { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } }, async (req, reply) => {
-    const link = find(req.params.token);
+    const link = find(req, reply, req.params.token);
     const { password } = parseBody(publicLinkUnlockInput, req.body);
     if (isExpired(link)) return requireOpen(app, req, reply, "page", link);
     if (!link.passwordHash) return { ok: true };
@@ -64,13 +86,6 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return { ok: true };
   });
 
-  /** What each link publishes, worked out once per request (`find` reads the link anew for each). */
-  const publications = new WeakMap<PublicLink, ReturnType<typeof publicationOf>>();
-  const publication = (link: PublicLink) => {
-    let known = publications.get(link);
-    if (!known) publications.set(link, (known = publicationOf(db, link, publicRow)));
-    return known;
-  };
   const inScope = (link: PublicLink, pageId: string) => publication(link).inScope(pageId);
 
   const surfaceRate = surfaceRateLimit(120);
@@ -358,7 +373,11 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { token: string } }>("/:token", async (req, reply) => {
     const link = resolve(req, reply);
     const root = getPageMeta(db, link.pageId)!;
-    const subpages = link.includeSubpages ? treePages(listDescendants(db, root.id)).map(toSummary) : [];
+    const subpages = link.includeSubpages
+      ? treePages(listDescendants(db, root.id))
+          .filter((page) => spaceAllows(db, root, page))
+          .map(toSummary)
+      : [];
     return { root: { ...toSummary(root), parentId: null, position: 0 }, pages: subpages };
   });
 

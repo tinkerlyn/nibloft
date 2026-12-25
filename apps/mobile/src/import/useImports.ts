@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { AppState } from "react-native";
-import type { AccountConnection, ServerProfile } from "../connection/types";
+import { accountKey, type AccountConnection, type ServerProfile } from "../connection/types";
 import type { PageTree, SyncEngine } from "../sync";
 import { importOptions, sameDestination, type Destination } from "./destinations";
 import { openImports } from "./native";
@@ -23,20 +23,22 @@ export function useImports(
   const options = useMemo(() => importOptions(tree, role, capability), [tree, role, capability]);
   const enabled = options.files.length > 0;
   const online = !offline && account.state === "online";
-  const [runtime, setRuntime] = useState<Awaited<ReturnType<typeof openImports>>>();
+  const key = accountKey(account.identity);
+  const [opened, setOpened] = useState<{ key: string; engine: SyncEngine; runtime: Awaited<ReturnType<typeof openImports>> }>();
+  const runtime = opened?.key === key && opened.engine === engine ? opened.runtime : undefined;
   useEffect(() => {
     let current = true;
     if (capability && engine) {
       void openImports(account.identity, engine)
-        .then((opened) => {
-          if (current) setRuntime(opened);
+        .then((runtime) => {
+          if (current) setOpened({ key, engine, runtime });
         })
         .catch(() => undefined);
     }
     return () => {
       current = false;
     };
-  }, [account.identity, engine, capability]);
+  }, [account.identity, engine, capability, key]);
   useEffect(() => {
     if (!runtime || !capability) return;
     const update = () => {

@@ -89,7 +89,7 @@ export function auditDetails(e: AuditEvent): string[] {
   } else if (d.from && d.to) out.push(t("audit.detail.roleChange", { from: roleLabel(d.from), to: roleLabel(d.to) }));
   else if (d.role && e.action !== "account.created") out.push(t("audit.detail.role", { value: roleLabel(d.role) }));
   else if (d.from && d.role) out.push(t("audit.detail.roleChange", { from: roleLabel(d.from), to: roleLabel(d.role) }));
-  if (e.action === "page.guest_invited" && d.email) out.push(t("audit.detail.email", { value: String(d.email) }));
+  if ((e.action === "page.guest_invited" || e.action === "account.email_confirmed") && d.email) out.push(t("audit.detail.email", { value: String(d.email) }));
   if (Array.isArray(d.keys) && d.keys.length) out.push(t("audit.detail.keys", { value: d.keys.join(", ") }));
   if (d.removed) out.push(t("audit.detail.removed"));
   if (typeof d.pages === "number" && d.pages > 1) out.push(t("audit.detail.pages", { count: d.pages }));
@@ -106,9 +106,9 @@ function Target({ e }: { e: AuditEvent }) {
   const target = e.target;
   if (!target) return null;
   if (target.type === "settings") {
-    const [section, id] = (target.label ?? "").split(":");
+    const [section, ...id] = (target.label ?? "").split(":");
     const key = `audit.section.${section}` as MessageKey;
-    const text = t(key, { id: id ?? "" });
+    const text = t(key, { id: id.join(":") });
     return <span>{text === key ? target.label : text}</span>;
   }
   const label = target.label || (target.type === "page" || target.type === "form" ? t("common.untitled") : "—");

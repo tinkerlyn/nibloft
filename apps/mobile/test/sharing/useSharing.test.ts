@@ -20,23 +20,34 @@ const hook = vi.hoisted(() => ({
 }));
 vi.mock("../../src/sharing/operation", async (original) => ({
   ...(await original<typeof import("../../src/sharing/operation")>()),
-  createSharingOperation: () => ({ refresh: hook.refresh, prepare: hook.prepare, send: hook.send, pendingAttempt: hook.pendingAttempt, discard: hook.discard }),
+  createSharingOperation: () => ({
+    refresh: hook.refresh,
+    prepare: hook.prepare,
+    send: hook.send,
+    pendingAttempt: hook.pendingAttempt,
+    discard: hook.discard,
+    picker: async () => ({ groups: [] }),
+  }),
 }));
-vi.mock("react", () => ({
-  useMemo: (make: () => unknown) => make(),
-  useCallback: (callback: unknown) => callback,
-  useRef: (current: unknown) => ({ current }),
-  useState: (initial: unknown) => {
-    const index = hook.state++;
-    if (index === 0) return [hook.initialRead, vi.fn()];
-    if (index === 1) return [hook.initialWrite ?? initial, hook.setWrite];
-    return [initial, vi.fn()];
-  },
-  useEffect: (effect: () => void | (() => void)) => {
-    const cleanup = effect();
+vi.mock("react", () => {
+  const effect = (run: () => void | (() => void)) => {
+    const cleanup = run();
     if (cleanup) hook.cleanups.push(cleanup);
-  },
-}));
+  };
+  return {
+    useMemo: (make: () => unknown) => make(),
+    useCallback: (callback: unknown) => callback,
+    useRef: (current: unknown) => ({ current }),
+    useState: (initial: unknown) => {
+      const index = hook.state++;
+      if (index === 0) return [hook.initialRead, vi.fn()];
+      if (index === 1) return [hook.initialWrite ?? initial, hook.setWrite];
+      return [initial, vi.fn()];
+    },
+    useEffect: effect,
+    useLayoutEffect: effect,
+  };
+});
 
 afterEach(() => {
   for (const cleanup of hook.cleanups.splice(0)) cleanup();
@@ -57,7 +68,7 @@ it("blocks a second sheet write and aborts the active request on unmount", async
       complete = resolve;
     }),
   );
-  const cache = { subscribe: () => () => {} } as unknown as SharingCache;
+  const cache = { context: async () => undefined, subscribe: () => () => {} } as unknown as SharingCache;
   const client = { groups: async () => [] } as unknown as SharingClient;
   const sync = vi.fn();
   const sheet = useSharing(client, cache, pageId, { role: "full", guest: false, online: true }, sync);
@@ -137,7 +148,7 @@ it("refreshes the grants after a role conflict", async () => {
   hook.refresh.mockResolvedValue(snapshot);
   hook.prepare.mockResolvedValue({});
   hook.send.mockRejectedValue(apiError(409, { error: "sharing_role_conflict", message: "Role changed", currentRole: "viewer" }));
-  const cache = { subscribe: () => () => {} } as unknown as SharingCache;
+  const cache = { context: async () => undefined, subscribe: () => () => {} } as unknown as SharingCache;
   const client = { groups: async () => [] } as unknown as SharingClient;
   const sheet = useSharing(client, cache, pageId, { role: "full", guest: false, online: true }, vi.fn());
   await expect(sheet.send({ kind: "person", id: "editor", role: "full" })).resolves.toBe(false);

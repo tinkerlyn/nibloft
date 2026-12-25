@@ -17,6 +17,13 @@ export type Credentials = {
   pendingRefresh?: RefreshAttempt;
   authorizationId?: string;
   rotatedAt?: ClockReading;
+  /**
+   * The session has ended, and this credential never signs a request for the account again. It is kept only until it is
+   * settled whether the whole account was permanently deleted (`ConnectionClient.settleAccountDeletion`): `reported` by
+   * a route that isn't taken at its word, or `confirmed` by the server and not yet recorded in the catalog. `disproved`
+   * is the opposite: a later sign-in found the account, and the catalog could not drop an older confirmation yet.
+   */
+  deletion?: "reported" | "confirmed" | "disproved";
 };
 
 export type Catalog = {
@@ -30,6 +37,18 @@ export type Catalog = {
     deletionIntent?: DeletionIntent;
     deletionProbeAfter?: number;
     deletionDiscardReviewed?: true;
+    /**
+     * The server told this account's own credential that the whole account was permanently deleted, without a deletion
+     * requested here. Only the session endpoint and the token endpoint can say so. An active account never has it.
+     */
+    deletedElsewhere?: true;
+    /**
+     * A later sign-in found the account on the server, so what an ended session's credential still says about a deletion
+     * no longer counts. It lasts until a sign-in is complete, whose own session can then report a new deletion. With
+     * `deletionIntent: "confirmed"` it ends only the confirmation and the reviewed discard: the cleanup stays journaled,
+     * and sign-in stays locked until recovery has settled.
+     */
+    deletionDisproved?: true;
   }[];
   pendingAuthorization?: { id: string; identity: AccountIdentity; displayName?: string };
 };

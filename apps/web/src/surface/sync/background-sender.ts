@@ -1,3 +1,5 @@
+import { verifyDraftAccess } from "../../lib/draft-access";
+import { hasAuthorizationSession } from "../../lib/offline-authorization";
 import { browserSyncOptions, surfaceKey } from "./browser-sync";
 import { SyncedSurfaceStore } from "./engine";
 import { withClosedSurface } from "./page-presence";
@@ -7,6 +9,13 @@ export async function sendPendingSurface(accountId: string, pageId: string, sign
   const key = surfaceKey(accountId, pageId);
   return withClosedSurface(key, async () => {
     if (signal.aborted) return;
+    if (hasAuthorizationSession()) {
+      try {
+        await verifyDraftAccess(accountId, pageId, true, signal);
+      } catch {
+        return;
+      }
+    }
     const browser = browserSyncOptions(accountId, pageId, true);
     const store = new SyncedSurfaceStore({
       ...browser,

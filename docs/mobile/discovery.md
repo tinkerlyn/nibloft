@@ -15,7 +15,11 @@ authorization-server metadata keeps its standard `/.well-known/` location.
   "version": "0.1.0-dev",
   "sourceCodeUrl": "https://github.com/tinkerlyn/nibloft",
   "branding": { "name": "Nibloft", "logoUrl": null },
-  "operations": { "sessions": { "signIn": true, "refresh": true, "revoke": true, "password": true } },
+  "operations": {
+    "sessions": { "signIn": true, "refresh": true, "revoke": true, "password": true },
+    "assets": { "manifest": true, "resumableUpload": true, "fileCellUpload": true },
+    "commands": { "rows": true }
+  },
   "pageTypes": {
     "supported": ["document", "file", "notebook", "whiteboard"],
     "creatable": ["document"]
@@ -33,7 +37,7 @@ authorization-server metadata keeps its standard `/.well-known/` location.
 | `instanceId` | Stable, opaque 32-character lowercase hexadecimal database identity. |
 | `version` | Running server version, identical to `/api/health`. |
 | `sourceCodeUrl` | Public link to the server's source code, identical to `/api/health`. |
-| `branding` | The sign-in page's display `name` and origin-relative `logoUrl`, or `null` for the default logo. |
+| `branding` | The sign-in page's display `name` and origin-relative `logoUrl`, or `null` for the default logo. When set, `accentColor` is a lowercase six-digit sRGB hex colour (including `#`), and `signInMessage` is a single line of public plain text up to 240 UTF-16 code units after trimming. Both are optional in contract 2. |
 | `operations` | The [per-area operation flags](README.md#areas-and-migration-allocations). Only a known flag set to `true` enables an operation. |
 | `pageTypes.supported` | Body type identifiers implemented by this instance. This says which formats the server understands. Mobile access to a format also requires its operation flags. |
 | `pageTypes.creatable` | The subset enabled for creation at this instance. Destination permissions, locks, lifecycle and storage or sync restrictions still apply. The authenticated `GET /api/capabilities` carries the same instance-wide lists. |
@@ -46,12 +50,24 @@ always `/api/mobile/v1`, independent of the negotiated contract.
 Check it independently of `operations.personal.timer`, which also appears on servers that offer the
 original Timer state, start, stop, and log routes.
 
+`operations.personal.timerLogDestination: true` enables workspace-bound [Timer logs](../../apps/server/src/mobile/personal/README.md#timer)
+on iPad and future native phone clients. It is optional within contract 2. Capture `input.destination` when
+authorizing the draft and preserve the original account, database and workspace on every retry. When the flag
+is absent or false, keep existing bound drafts locked. An older server may accept the field without enforcing it.
+The flag describes protocol support. Each log still requires live authorization for its original destination.
+
 `operations.sessions.password` means the server takes [password sign-in](sessions.md#password-sign-in) in the
 app's own form. Without it, which is the case on older servers, where an operator turned it off, and where SSO is
 required for members, the app goes straight to the browser.
 
 Quick capture uses `operations.commands.inboxCapture`. Show the offline capture queue only when this flag
 is true. The flag is optional within contract 2.
+
+`operations.assets.fileCellUpload: true` enables [private Files cell preparation and publication](../../apps/server/src/mobile/assets/README.md#files-cells).
+It is optional within contract 2 and is checked separately from `resumableUpload`. An absent or false flag
+leaves existing Files cells readable with the manifest and download operations. Clients should disable adding
+through the mobile API in that case and direct people to the web app. Never substitute a plain row attachment
+upload for private preparation. Older contract 2 decoders ignore the new flag and optional branding fields.
 
 `operations.assets.coverReplay` means the cover preparation routes take an `operationId` and return the saved result
 for an exact replay, as described in [assets](../../apps/server/src/mobile/assets/README.md#cover-images). Send the ID
@@ -87,8 +103,20 @@ is public and grants no access. Requests are independent of cookies and bearer c
 
 `Cache-Control: private, no-cache` lets the client keep the JSON and its weak `ETag`. Revalidate with
 `If-None-Match` before using it for a connection decision. A matching representation returns `304`.
-Revalidation catches instance replacements, configuration changes and upgrades. Private caching prevents a
-shared intermediary from holding an installation's descriptor.
+Revalidation catches instance replacements, configuration changes, branding edits and resets, and upgrades.
+Private caching prevents a shared intermediary from holding an installation's descriptor.
+
+### Show branding before sign-in
+
+Use the branding only after checking the selected origin and validating discovery. Clear the previous
+instance's presentation while connecting to another instance. Revalidate on account or instance changes
+and on reconnect, and use cached branding only for its validated origin and instance ID. A missing or
+invalid optional accent or message falls back independently to the default. Keep the validated issuer visible,
+keep the accent decorative, and show any message as literal text with the app's normal accessibility styles.
+
+Resolve the versioned `/api/branding/logo?v=…` path against the validated issuer. Reject other paths, foreign
+origins and foreign redirects. The existing logo endpoint accepts `format=png` alongside `v` for clients
+that need a raster image of an SVG. Use the default logo if the path is missing or the image fails to load.
 
 ## Instance identity, backups and clones
 

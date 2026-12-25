@@ -407,6 +407,11 @@ describe("actions", () => {
     ]);
     await press("mobileDocumentEditor.copyTyped");
     expect(ui.copy).toHaveBeenCalledWith(" typed");
+    // Locked since the banner showed the typing: nothing is copied.
+    ui.copy.mockClear();
+    fake.editing.drafts.editorTyped.mockResolvedValueOnce(undefined as never);
+    await press("mobileDocumentEditor.copyTyped");
+    expect(ui.copy).not.toHaveBeenCalled();
     await press("mobileDiscussion.retry");
     expect(fake.editing.drafts.sender.retry).toHaveBeenCalledWith("p");
     expect(flush).toHaveBeenCalled();

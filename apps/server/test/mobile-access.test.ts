@@ -66,16 +66,17 @@ function proofRoutes(app: FastifyInstance) {
     operation: "annotation.update",
     guests: { method: "PATCH", route: "/api/attachments/:id/annotations/:annotationId" },
   });
-  for (const kind of ["page", "database", "row", "file", "annotation", "surface", "space"] as const) {
+  for (const kind of ["page", "database", "row", "file", "annotation", "surface"] as const) {
     register(`/restricted/${kind}/:id`, {
       ...scope,
       methods: [guestRestricted[kind].method],
       minimum: "editor",
       kind,
       param: "id",
-      guests: kind === "space" ? false : guestRestricted[kind],
-    });
+      guests: guestRestricted[kind],
+    } as MobileRouteScope);
   }
+  register("/restricted/space/:id", { ...scope, methods: ["POST"], minimum: "editor", kind: "space", param: "id", guests: false });
   register("/restricted/instance", { ...scope, kind: "instance", guests: false });
   register("/restricted/account/:id", { ...scope, kind: "account", target: { userParam: "id" }, guests: guestRestricted.account });
   app.get<{ Params: { id: string } }>(

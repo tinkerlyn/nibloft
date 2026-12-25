@@ -16,7 +16,10 @@ import { catalog, fixture, page, space } from "./fixtures";
  * in chunks), a notebook, a whiteboard, a database, a database row's Document body, two more Documents stored in the
  * same write as others, and a page of a type the iPad does not support. Two statements are added, each a look for editor
  * rows that finds none: one before a Document body is asked for, one in its write. Without editor rows nothing else runs.
- * `NIBLOFT_RECORD_BODY_WRITES=1` writes the file again from the queue it runs on; record it only from `main`'s sources.
+ * The recording was made again when the queue began to look for locks on unsent edits (`document_edit_holds`): it is the
+ * first one and those looks, without the two for editor rows.
+ * `NIBLOFT_RECORD_BODY_WRITES=1` writes the file again from the queue it runs on; record it only from sources without the
+ * change it is to judge.
  */
 
 const RECORDED = new URL("./body-writes.main.json", import.meta.url);

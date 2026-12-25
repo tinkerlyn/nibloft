@@ -17,15 +17,18 @@ import {
   type SurfaceOperation,
   type SurfaceOpResult,
 } from "@nibloft/surface";
-import { t } from "@nibloft/shared";
+import { t, type StorageLimitReason } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
 import { surfaceHeads, surfaceItems, surfaceReceipts, surfaceRetiredItems, surfaceRetiredScopes, surfaceScopes } from "./db/schema.js";
-import { notFound } from "./http.js";
-import { inspectStroke, itemStorageBytes, packedStroke, validatedPayload, type PayloadProblem } from "./surface-payload.js";
+import { HttpError, notFound } from "./http.js";
+import type { StorageChange } from "./storage-allocations.js";
+import { checkSurfaceStorageGrowth, storageLimitReason } from "./storage-quota.js";
+import { inspectStroke, isMeteredSurfaceItem, itemStorageBytes, packedStroke, validatedPayload, type PayloadProblem } from "./surface-payload.js";
 import { idBytes, invalidSurfaceInput, nextSurfaceNumber, readItem, readScope, RETENTION_MS, type Head, type Scope } from "./surface-store.js";
 
 type Applied = Extract<SurfaceOpResult, { outcome: "applied" }>;
 type Rejected = Extract<SurfaceOpResult, { outcome: "rejected" }>;
+type StorageRejected = { opId: string; outcome: "rejected"; status: 413; error: "storage_limit"; message: string; reason?: StorageLimitReason };
 type PreparedPayload = Extract<ReturnType<typeof validatedPayload>, { ok: true }>["value"];
 type Candidate = ReturnType<typeof packedStroke>;
 type Prepared = { operation: SurfaceOperation; hash: Buffer; payloads: Map<number, PreparedPayload>; strokes: Map<number, Candidate> };
@@ -230,6 +233,7 @@ function mutate(tx: DbLike, previous: Head, actor: string, staged: Prepared, now
     throw new MutationFailure({ limit: field });
   };
   let lastDelete = -1;
+  const storageChanges: StorageChange[] = [];
 
   function scopeOf(pk: number) {
     return tx.select().from(surfaceScopes).where(eq(surfaceScopes.pk, pk)).get() ?? missing();
@@ -334,7 +338,11 @@ function mutate(tx: DbLike, previous: Head, actor: string, staged: Prepared, now
         const oldBytes = itemStorageBytes(row?.payload ?? null, row?.data ?? null);
         const bytes = prepared ? itemStorageBytes(prepared.payload, prepared.data) - oldBytes : deleteItem ? -oldBytes : 0;
         const type = row?.type ?? (mutation.op === "create" ? mutation.item.type : "");
-        if (type === "text" || type === "sticky") head.textDirty = true;
+        if (isMeteredSurfaceItem(type)) {
+          // Dated no earlier than its sheet, as the member counters are.
+          const at = row && row.createdAt > scope.createdAt ? row.createdAt : row ? scope.createdAt : now;
+          storageChanges.push({ accountId: row ? row.createdBy : actor, at, bytes });
+        } else head.textDirty = true;
         head.liveItems += count;
         head.retainedBytes += bytes;
         tx.update(surfaceScopes)
@@ -427,6 +435,7 @@ function mutate(tx: DbLike, previous: Head, actor: string, staged: Prepared, now
     if (scope.liveItems > SURFACE_LIMITS[itemLimit]) limit(itemLimit);
     if (scope.liveBytes > SURFACE_LIMITS[byteLimit]) limit(byteLimit);
   }
+  checkSurfaceStorageGrowth(tx, head.pageId, actor, storageChanges);
   head.receiptCount++;
   tx.update(surfaceHeads).set(head).where(eq(surfaceHeads.pk, pk)).run();
   tx.insert(surfaceReceipts)
@@ -445,10 +454,10 @@ export function applySurfaceRequest(tx: DbLike, head: Head, epoch: SurfaceEpoch,
   let committed = false;
   let stopped = false;
   const now = new Date();
-  const results: SurfaceOpResult[] = [];
+  const results: (SurfaceOpResult | StorageRejected)[] = [];
   for (const entry of staged) {
     const opId = "operation" in entry ? entry.operation.opId : entry.opId;
-    let result: SurfaceOpResult;
+    let result: SurfaceOpResult | StorageRejected;
     if (stopped) result = { opId, outcome: "skipped", status: 424 };
     else if (!("operation" in entry)) result = entry;
     else {
@@ -487,21 +496,25 @@ export function applySurfaceRequest(tx: DbLike, head: Head, epoch: SurfaceEpoch,
             result = applied(operation, false);
             committed = true;
           } catch (error) {
-            if (!(error instanceof MutationFailure)) throw error;
-            const problem = error.problem;
-            result =
-              "outcome" in problem
-                ? problem
-                : "limit" in problem
-                  ? capacity(opId, problem.limit)
-                  : {
-                      opId,
-                      outcome: "conflict",
-                      status: 409,
-                      error: problem.code,
-                      conflicts: [describeConflict(tx, head.pk, problem.target)],
-                      message: t("error.surfaceConflict"),
-                    };
+            if (error instanceof HttpError && error.code === "storage_limit") {
+              const reason = storageLimitReason(error);
+              result = { opId, outcome: "rejected", status: 413, error: "storage_limit", message: error.message, ...(reason && { reason }) };
+            } else if (error instanceof MutationFailure) {
+              const problem = error.problem;
+              result =
+                "outcome" in problem
+                  ? problem
+                  : "limit" in problem
+                    ? capacity(opId, problem.limit)
+                    : {
+                        opId,
+                        outcome: "conflict",
+                        status: 409,
+                        error: problem.code,
+                        conflicts: [describeConflict(tx, head.pk, problem.target)],
+                        message: t("error.surfaceConflict"),
+                      };
+            } else throw error;
           }
         }
       }

@@ -194,8 +194,10 @@ export class S3Client {
     throw new S3Error(res.status, code, `${what}: ${code}${message ? ` (${unescapeXml(message)})` : ""}`);
   }
 
-  async put(key: string, body: Buffer | { file: string; size: number }, contentType = "application/octet-stream") {
-    const res = await this.send("PUT", key, { body, headers: { "content-type": contentType } });
+  async put(key: string, body: Buffer | { file: string; size: number }, contentType = "application/octet-stream", createOnly = false) {
+    const headers: Record<string, string> = { "content-type": contentType };
+    if (createOnly) headers["if-none-match"] = "*";
+    const res = await this.send("PUT", key, { body, headers });
     if (!res.ok) await this.fail(res, "Upload");
     await res.body?.cancel();
   }
@@ -203,6 +205,19 @@ export class S3Client {
   /** The object, or part of it (`range` inclusive); null when it doesn't exist. */
   async get(key: string, range?: { start: number; end: number }): Promise<Response | null> {
     const res = await this.send("GET", key, range ? { headers: { range: `bytes=${range.start}-${range.end}` } } : {});
+    return this.objectResponse(res);
+  }
+
+  /** Read the object observed by HEAD, pinning its S3 version and ETag when supplied. */
+  async getObserved(key: string, versionId: string | null, etag: string | null): Promise<Response | null> {
+    const res = await this.send("GET", key, {
+      query: versionId === null ? {} : { versionId },
+      headers: etag === null ? {} : { "if-match": etag },
+    });
+    return this.objectResponse(res);
+  }
+
+  private async objectResponse(res: Response): Promise<Response | null> {
     if (res.status === 404) {
       await res.body?.cancel();
       return null;
@@ -213,10 +228,15 @@ export class S3Client {
 
   /** The object's size, or null when it doesn't exist. */
   async head(key: string): Promise<number | null> {
+    const headers = await this.headObject(key);
+    return headers === null ? null : Number(headers.get("content-length") ?? 0);
+  }
+
+  async headObject(key: string): Promise<Headers | null> {
     const res = await this.send("HEAD", key);
     if (res.status === 404) return null;
     if (!res.ok) throw new S3Error(res.status, `HTTP ${res.status}`, `Reading a file's size: HTTP ${res.status}`);
-    return Number(res.headers.get("content-length") ?? 0);
+    return res.headers;
   }
 
   async delete(key: string) {

@@ -9,7 +9,7 @@ import { SqlitePreferences } from "../../src/account/preferences/queue";
 import { PreferenceSync } from "../../src/account/preferences/sync";
 import { AccountRecovery, type RecoveryIntent } from "../../src/account/recovery/flow";
 import { apiError, ConnectionError } from "../../src/connection/errors";
-import { readRecoveredText, recoveryUpdate } from "../../src/document/edit/access";
+import { recoveryUpdate } from "../../src/document/edit/access";
 import { pendingFileWork } from "../../src/file/queue";
 import { personalTransport } from "../../src/sync/personal/wire";
 import { accountKey } from "../../src/connection/types";
@@ -341,9 +341,9 @@ describe("File page journal", () => {
     ]);
     expect((await engine.readPageTree()).fileCreates).toMatchObject([
       { id: uncertain, failure: { message: "mobilePageActions.unconfirmed" } },
-      { id: denied, failure: { message: "typedCreate.noAccess", retry: true } },
       { id: fresh },
     ]);
+    expect(await engine.filePages.visible(denied!)).toBeUndefined();
   });
 
   it.each([false, true])("exports both File intents and one verified PDF, quarantined=%s", async (quarantine) => {
@@ -524,7 +524,7 @@ describe("File page journal", () => {
     expect(await replica.read("SELECT id, attempts, failure FROM file_page_outbox")).toEqual([{ id, attempts: 1, failure: null }]);
   });
 
-  it("keeps the original when a reset happens during the upload and the page is not in the new catalog", async () => {
+  it.each([false, true])("keeps the original when a reset happens during the upload, restored page present=%s", async (restoredPage) => {
     const f = await fixture();
     const { engine, replica } = await f.open();
     await engine.sync();
@@ -539,6 +539,7 @@ describe("File page journal", () => {
     await engine.sync();
     await started.promise;
     f.restore();
+    if (restoredPage) f.setFrames([page, { ...page, id: "created", pageType: "file" }, { ...sidebar, hidden: [] }, space]);
     f.advance(60_000);
     await engine.sync();
     release.resolve();
@@ -550,16 +551,224 @@ describe("File page journal", () => {
 
   it("does not upload bytes after losing write access", async () => {
     const f = await fixture();
-    const { engine } = await f.open();
+    const { engine, replica } = await f.open();
     await settle(engine);
-    await engine.filePages.pick({ workspaceId, parentId: pageId }, pick);
+    const id = (await engine.filePages.pick({ workspaceId, parentId: pageId }, pick))!;
     f.setFrames([{ ...page, role: "viewer" }, { ...sidebar, hidden: [] }, space]);
     f.changes(async () => f.reply([{ type: "upsert", entry: { ...page, role: "viewer" } }]));
     let sends = 0;
     f.transport.sendFilePage = async () => { sends++; throw new Error("Unexpected upload"); };
     await settle(engine);
     expect(sends).toBe(0);
-    expect((await engine.readPageTree()).fileCreates?.[0]?.failure?.message).toBe("typedCreate.noAccess");
+    expect((await engine.readPageTree()).fileCreates).toBeUndefined();
+    await engine.filePages.review(id, "discard");
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+  });
+
+  it("withdraws quota-refused work from review when the destination loses access", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await settle(engine);
+    const id = (await engine.filePages.pick({ workspaceId, parentId: pageId }, pick))!;
+    const send = vi.fn(async () => { throw apiError(413, { error: "storage_limit" }); });
+    f.transport.sendFilePage = send;
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates?.[0]?.failure).toEqual({ message: "policy.storageLimit", retry: true });
+
+    f.setFrames([{ ...page, role: "viewer" }, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () => f.reply([{ type: "upsert", entry: { ...page, role: "viewer" } }]));
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates).toBeUndefined();
+    await engine.filePages.review(id, "retry");
+    await engine.filePages.review(id, "discard");
+    await settle(engine);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await replica.read("SELECT id, failure->>'$.previous.message' AS rejection FROM file_page_outbox"))
+      .toEqual([{ id, rejection: "policy.storageLimit" }]);
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+    f.setFrames([page, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () => f.reply([{ type: "upsert", entry: page }]));
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates?.[0]?.failure).toEqual({ message: "policy.storageLimit", retry: true });
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a held PDF out of account recovery exports and preserves it through discard", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await settle(engine);
+    const id = await engine.filePages.pick({ workspaceId, parentId: pageId }, pick);
+    f.transport.sendFilePage = async () => { throw apiError(403, {}); };
+    await settle(engine);
+    expect(await engine.filePages.visible(id!)).toBeUndefined();
+    const journal = journalForRecovery();
+    const recovery = new AccountRecovery(f.manager, testIdentity, journal);
+    await recovery.begin("sign_out", replica);
+    expect(await recovery.finish()).toBe(false);
+    const share = vi.fn<Parameters<AccountRecovery["export"]>[0]>(async () => true);
+    await recovery.export(share, String);
+    expect(share).not.toHaveBeenCalled();
+    await recovery.confirmation(true);
+    expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+    await journal.save({ reason: "sign_out", phase: "discard" });
+    expect(await recovery.finish()).toBe(false);
+    expect(await readFile(await replica.originalPath(file.hash) ?? "")).toEqual(bytes);
+    expect(await replica.read("SELECT id FROM file_page_outbox")).toEqual([{ id }]);
+  });
+
+  it.each([403, 404, 423])("locks an upload after HTTP %i across restart and requires a newer writable catalog to replay it", async (status) => {
+    const f = await fixture();
+    let { engine, replica } = await f.open();
+    await settle(engine);
+    const id = (await engine.filePages.pick({ workspaceId, parentId: pageId }, pick))!;
+    const send = vi.fn<NonNullable<SyncTransport["sendFilePage"]>>(async () => ({ status: 201, notModified: false, data }));
+    send.mockRejectedValueOnce(apiError(status, {}));
+    f.transport.sendFilePage = send;
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates).toBeUndefined();
+    await replica.close();
+    ({ engine, replica } = await f.open());
+    await engine.filePages.review(id, "retry");
+    await engine.filePages.review(id, "discard");
+    await settle(engine);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+
+    const viewer = { ...page, role: "viewer" } as const;
+    f.setFrames([viewer, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () => f.reply([{ type: "upsert", entry: viewer }]));
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates).toBeUndefined();
+    expect(send).toHaveBeenCalledTimes(1);
+
+    f.setFrames([page, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () => f.reply([{ type: "upsert", entry: page }]));
+    await settle(engine);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1]?.slice(0, 3)).toEqual(["session-a", id, { workspaceId, parentId: pageId, title: "Chapter 1" }]);
+    expect(await replica.read("SELECT id FROM file_page_outbox")).toEqual([]);
+  });
+
+  it("holds Files on known session expiry and checks the new session before replay", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await settle(engine);
+    const id = (await engine.filePages.pick({ workspaceId, parentId: pageId }, pick))!;
+    const session = f.transport.session;
+    f.transport.session = async () => { throw apiError(401, { error: "session_expired" }); };
+    const send = vi.fn<NonNullable<SyncTransport["sendFilePage"]>>(async () => ({ status: 201, notModified: false, data }));
+    f.transport.sendFilePage = send;
+    expect(await settle(engine)).toEqual({ phase: "paused", reason: "session_expired" });
+    expect((await engine.readPageTree()).fileCreates).toBeUndefined();
+    await engine.filePages.review(id, "discard");
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+    expect(send).not.toHaveBeenCalled();
+
+    f.transport.session = session;
+    await engine.signedIn();
+    await engine.filePages.drain();
+    expect(send).not.toHaveBeenCalled();
+    f.setSession("session-b");
+    await engine.signedIn();
+    await engine.filePages.drain();
+    expect(send).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a late receipt and PDF when a destination loses edit access during upload", async () => {
+    const f = await fixture();
+    const { engine, replica } = await f.open();
+    await settle(engine);
+    const id = (await engine.filePages.pick({ workspaceId, parentId: pageId }, pick))!;
+    const started = Promise.withResolvers<AbortSignal>();
+    const release = Promise.withResolvers<void>();
+    f.transport.sendFilePage = async (_session, _id, _fields, _file, signal) => {
+      started.resolve(signal);
+      await release.promise;
+      return { status: 201, notModified: false, data };
+    };
+    const opened = vi.fn();
+    engine.filePages.subscribe(opened);
+    await engine.sync();
+    const signal = await started.promise;
+    try {
+      const viewer = { ...page, role: "viewer" } as const;
+      f.setFrames([viewer, { ...sidebar, hidden: [] }, space]);
+      f.changes(async () => f.reply([{ type: "upsert", entry: viewer }]));
+      await engine.sync();
+      expect(signal.aborted).toBe(true);
+    } finally {
+      release.resolve();
+      await engine.filePages.drain();
+    }
+    await settle(engine);
+    expect(await engine.filePages.visible(id)).toBeUndefined();
+    expect(await replica.read("SELECT id FROM file_page_outbox WHERE receipt IS NOT NULL")).toEqual([{ id }]);
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+    expect(opened).not.toHaveBeenCalled();
+
+    f.setFrames([page, { ...sidebar, hidden: [] }, space]);
+    f.changes(async () => f.reply([{ type: "upsert", entry: page }]));
+    await settle(engine);
+    expect(opened).toHaveBeenCalledExactlyOnceWith(id, "created");
+  });
+
+  it("keeps a share-only File destination writable without probing its workspace policy", async () => {
+    const f = await fixture();
+    const shared: PageFrame = { ...page, tree: { section: "shared", parentId: null, createdAt: 0, spaceRow: null, sharedGrant: "0" } };
+    f.setFrames([shared, { ...sidebar, hidden: [] }]);
+    const read = vi.fn<NonNullable<SyncTransport["clientPolicy"]>>(async (_session, id) => {
+      if (id) throw apiError(404, { error: "not_found" });
+      return { revision: 1, instanceRevision: 0, limits: {}, features: {}, storage: null };
+    });
+    f.transport.clientPolicy = read;
+    const { engine } = await f.open();
+    await settle(engine);
+    const id = (await engine.filePages.pick({ workspaceId, parentId: pageId }, pick))!;
+    const send = vi.fn<NonNullable<SyncTransport["sendFilePage"]>>(async () => ({ status: 201, notModified: false, data }));
+    f.transport.sendFilePage = send;
+    await settle(engine);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls.every(([, workspace]) => workspace === undefined)).toBe(true);
+    expect(f.calls.filter((call) => call === "snapshot")).toHaveLength(1);
+    expect(await engine.filePages.visible(id)).toBeUndefined();
+  });
+
+  it("locks a workspace's Files if a policy denial is followed by a failed catalog read", async () => {
+    const f = await fixture();
+    const otherSpace = { ...space, id: "other", order: 1 };
+    f.setFrames([page, { ...sidebar, hidden: [] }, space, otherSpace]);
+    const policy = { revision: 1, instanceRevision: 0, limits: {}, features: {}, storage: null };
+    let response: "ok" | "outage" | "denied" = "ok";
+    f.transport.clientPolicy = async (_, id) => {
+      if (id === workspaceId && response === "outage") throw apiError(503, {});
+      if (id === workspaceId && response === "denied") {
+        f.changes(async () => { throw new ConnectionError("offline"); });
+        throw apiError(404, { error: "not_found" });
+      }
+      return policy;
+    };
+    const { engine, replica } = await f.open();
+    await settle(engine);
+    const id = (await engine.filePages.pick({ workspaceId, parentId: pageId }, pick))!;
+    const other = (await engine.filePages.pick({ workspaceId: otherSpace.id, parentId: null }, pick))!;
+    response = "outage";
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates?.map((row) => row.id)).toEqual([id, other]);
+    response = "denied";
+    f.advance(30_000);
+    expect(await settle(engine)).toMatchObject({ phase: "retry", reason: "offline" });
+    expect((await engine.readPageTree()).fileCreates?.map((row) => row.id)).toEqual([other]);
+    expect(await replica.read("SELECT reset FROM sync_catalog")).toEqual([{ reset: null }]);
+    await engine.filePages.review(id, "discard");
+    await expect(engine.filePages.pick({ workspaceId, parentId: pageId }, pick)).rejects.toMatchObject({ code: "forbidden" });
+    expect(await readFile((await replica.originalPath(file.hash))!)).toEqual(bytes);
+
+    f.changes();
+    response = "ok";
+    f.advance(30_000);
+    engine.invalidatePolicy();
+    await settle(engine);
+    expect((await engine.readPageTree()).fileCreates?.map((row) => row.id)).toEqual([id, other]);
   });
 
   it("keeps a refused root upload for review and releases only the discarded copy", async () => {
@@ -707,6 +916,8 @@ describe("sync journal", () => {
 
   it("splits stable FIFO batches by count and UTF-8 bytes", async () => {
     const f = await fixture();
+    const row: PageFrame = { ...page, id: "batch-row", kind: "row", parentId: pageId, tree: null };
+    f.setFrames([{ ...page, kind: "database" }, row, { ...sidebar, hidden: [] }, space]);
     const { engine } = await f.open();
     await engine.sync();
     const ids = [];
@@ -717,7 +928,7 @@ describe("sync journal", () => {
     for (let i = 0; i < 3; i++)
       await engine.enqueue({
         type: "row.setCells",
-        payload: { id: pageId, databaseId: pageId, values: { x: "😀".repeat(36_000) } },
+        payload: { id: row.id, databaseId: pageId, values: { x: "😀".repeat(36_000) } },
         base: {},
         dependsOn: [],
       });
@@ -1354,7 +1565,11 @@ describe("sync journal", () => {
     f.setFrames([{ ...sidebar, hidden: [] }, space]);
     f.changes(async (input) => ("cursor" in input ? f.reply([{ type: "remove", mask: "AQ" }]) : f.reply()));
     await engine.sync();
-    expect(await engine.readNotSent()).toMatchObject([{ command: { id: conflicted, payload: { title: "Authored title" } }, outcome: null }]);
+    expect(await engine.readNotSent()).toEqual([]);
+    expect(await engine.discardNotSent(conflicted)).toBe(false);
+    expect(await replica.read("SELECT id, command->>'$.payload.title' AS title, receipt FROM sync_outbox")).toEqual([
+      { id: conflicted, title: "Authored title", receipt: null },
+    ]);
     expect(await replica.read("SELECT id FROM sync_command_proofs")).toEqual([]);
   });
 
@@ -1439,12 +1654,12 @@ describe("sync journal", () => {
     };
     expect(await engine.sync()).toEqual({ phase: "idle" });
     expect(f.submissions).toHaveLength(0);
-    expect((await engine.readNotSent())[0]?.reason).toBe("access_changed");
+    expect(await engine.readNotSent()).toEqual([]);
+    expect(await replica.read("SELECT substr(scope, length('sync-pending-access:command:') + 1) AS id FROM replica_cursors WHERE stream = 'sync-pending-access' AND scope GLOB 'sync-pending-access:command:*'")).toHaveLength(1);
     expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
-    expect(await replica.read("SELECT * FROM document_updates")).toEqual([]);
-    // The unsent row becomes recovery text, the text it typed; its bytes are kept nowhere.
-    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([{ operation_id: "recovered-text" }]);
-    expect(await replica.readSnapshot((tx) => readRecoveredText(tx, pageId))).toBe("Words typed offline");
+    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "pending-doc" }]);
+    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([]);
+    expect(await replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: pageId }]);
     expect(await replica.originalPath(hash)).toBeNull();
     await expect(replica.stagingSize(extraStage)).rejects.toThrow();
   });
@@ -1513,7 +1728,7 @@ describe("account recovery", () => {
     expect(await recovery.finish()).toBe(false);
     await expectLockedViews();
     f.setSession("session-b");
-    let active = engine;
+    const active = engine;
     if (reason === "session_expired") {
       expect(await recovery.getIntent()).toMatchObject({ phase: "reauth" });
       const snapshot = f.transport.snapshot;
@@ -1524,12 +1739,10 @@ describe("account recovery", () => {
       expect(await recovery.resumeAfterSignIn(testIdentity, engine)).toBe(true);
     } else {
       expect(await recovery.getIntent()).toMatchObject({ phase: "choice", scrubbed: true });
-      expect(await recovery.resumeAfterSignIn(testIdentity, engine)).toBe(false);
       await expectLockedViews();
       await recovery.confirmation(true);
-      expect(await recovery.discard()).toBe(true);
-      ({ engine: active } = await f.open());
-      expect(await active.signedIn()).toEqual({ phase: "idle" });
+      await expect(recovery.discard()).rejects.toThrow("Confirm");
+      expect(await recovery.resumeAfterSignIn(testIdentity, engine)).toBe(true);
     }
 
     expect(await recovery.getIntent()).toBeNull();
@@ -1698,7 +1911,7 @@ describe("account recovery", () => {
     expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
     expect(await replica.read("SELECT title FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([]);
     expect(await replica.read("SELECT * FROM document_snapshots")).toEqual([]);
-    expect(await replica.read("SELECT * FROM replica_cursors")).toEqual([]);
+    expect(await replica.read("SELECT DISTINCT stream FROM replica_cursors")).toEqual([{ stream: "sync-pending-access" }]);
     expect(await replica.read("SELECT id FROM sync_outbox ORDER BY sequence")).toEqual([{ id: pending }, { id: reply }]);
     const exports: string[] = [];
     expect(
@@ -1707,18 +1920,17 @@ describe("account recovery", () => {
         return false;
       }, String),
     ).toBe(false);
-    expect(exports[0]).toContain("My unsent reply");
-    expect(exports[0]).not.toContain("Private comment text");
-    // The unsent row is kept as the text it typed, in the scrub's write.
-    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([]);
-    expect(await replica.readSnapshot((tx) => readRecoveredText(tx, pageId))).toBe("My unsent words");
+    expect(exports).toEqual([]);
+    expect(await replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "local" }]);
+    expect(await replica.read("SELECT operation_id FROM sync_detached_updates")).toEqual([]);
+    expect(await replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: pageId }]);
     expect(await replica.originalPath(downloaded)).toBeNull();
     expect(await replica.originalPath(authored)).toBeTruthy();
     await expect(replica.stagingSize(downloadedStage)).rejects.toThrow();
     await expect(replica.stagingSize(authoredStage)).resolves.toBe(3);
     await recovery.confirmation(true);
-    expect(await recovery.discard()).toBe(true);
-    await expect(replica.read("SELECT * FROM sync_frames")).rejects.toThrow();
+    await expect(recovery.discard()).rejects.toThrow("Confirm");
+    expect(await replica.read("SELECT id FROM sync_outbox ORDER BY sequence")).toEqual([{ id: pending }, { id: reply }]);
   });
 
   it("finishes scrubbing for an account that previously deferred the recovery choice", async () => {
@@ -1781,12 +1993,12 @@ describe("account recovery", () => {
         async (text) => {
           const [summary, json] = text.split("\n\n");
           expect(summary).toBe("Unsynced commands: 1");
-          expect(JSON.parse(json!).commands).toMatchObject([{ command: { id, payload: { title: "Saved copy" } } }]);
+          expect(JSON.parse(json!)).toMatchObject({ commands: [{ command: { id, payload: { title: "Saved copy" } } }], unreadable: ["other-work"] });
           return true;
         },
         (count) => "Unsynced commands: " + count,
       ),
-    ).toBe(true);
+    ).toBe(false);
     expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
     expect(await replica.read("SELECT id FROM preference_commands")).toEqual([{ id: "preference-id" }]);
   });
@@ -2022,7 +2234,10 @@ describe("gallery.create", () => {
           yield* tx.run({ table: "sync_outbox" }, "UPDATE sync_outbox SET wire_command = json_set(wire_command, '$.payload.locale', 'fr')");
         });
       expect(await f.engine.sync()).toEqual({ phase: "idle" });
-      expect(await f.status()).toMatchObject({ state: "not_sent", command: original });
+      if (fault === "viewer") {
+        expect(await f.status()).toBeUndefined();
+        expect(await f.replica.read("SELECT substr(scope, length('sync-pending-access:command:') + 1) AS id FROM replica_cursors WHERE stream = 'sync-pending-access' AND scope GLOB 'sync-pending-access:command:*'")).toEqual([{ id }]);
+      } else expect(await f.status()).toMatchObject({ state: "not_sent", command: original });
       expect(f.submissions).toHaveLength(1);
       expect(await f.engine.discardNotSent(id)).toBe(false);
       await expect(f.engine.resubmitNotSent(id, { overwrite: true })).rejects.toThrow();
@@ -2054,13 +2269,19 @@ describe("gallery.create", () => {
         return { id, outcome: "refused", reason: fault, message: "refused" };
       });
       await f.engine.sync();
-      expect(await f.status()).toMatchObject({ state: "not_sent" });
+      if (fault === "no_permission") expect(await f.status()).toBeUndefined();
+      else expect(await f.status()).toMatchObject({ state: "not_sent" });
       expect((await f.status())?.openId).toBeUndefined();
       expect(await f.replica.read("SELECT * FROM sync_command_proofs")).toEqual([]);
       await expect(f.queue()).rejects.toThrow();
       await expect(f.engine.reviewGallery(id, root.id, active)).rejects.toThrow();
+      if (fault === "no_permission") {
+        expect(await f.engine.discardNotSent(id)).toBe(false);
+        expect(await f.replica.read("SELECT id FROM sync_outbox WHERE id = ?", [id])).toEqual([{ id }]);
+      }
       await f.engine.dismissGallery(id, active);
       expect(await f.status()).toBeUndefined();
+      expect(await f.replica.read("SELECT id FROM sync_outbox WHERE id = ?", [id])).toEqual([]);
       expect(f.submissions).toHaveLength(1);
     },
   );

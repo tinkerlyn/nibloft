@@ -140,10 +140,24 @@ describe("email verification", () => {
     const copyable = res.json().url.split("/invite/")[1] as string;
     expect(mailed).toBeDefined();
     expect(copyable).not.toBe(mailed);
+    const recipient = new Client(app);
     const accept = (token: string | undefined, address: string) =>
-      new Client(app).post(`/api/invitations/${token}/accept`, { name: "Jen", email: address, password: "jen-password" });
+      recipient.post(`/api/invitations/${token}/accept`, { name: "Jen", email: address, password: "jen-password" });
     expect((await accept(mailed, "wrong@example.com")).json().error).toBe("email_mismatch");
     expect((await accept(mailed, email)).json().user).toMatchObject({ email, emailVerified: true });
+    expect((await recipient.get("/api/auth/team-invitations")).json()).toEqual({ mailboxVerified: true, invitations: [] });
     expect((await accept(copyable, email)).statusCode).toBe(404);
+  });
+
+  it("can independently confirm a current address with a legacy verification flag", async () => {
+    await admin.put("/api/admin/mail", SMTP);
+    const inbox = () => admin.get("/api/auth/team-invitations");
+    expect((await inbox()).json().mailboxVerified).toBe(false);
+    expect((await admin.patch("/api/auth/me", { email: ADMIN.email, name: "New name" })).statusCode).toBe(200);
+    expect(mails).toHaveLength(0);
+    const request = await admin.patch("/api/auth/me", { email: ADMIN.email, currentPassword: ADMIN.password });
+    expect(request.json().emailConfirmationPending).toBe(true);
+    expect((await confirmation(confirmToken())).statusCode).toBe(200);
+    expect((await inbox()).json().mailboxVerified).toBe(true);
   });
 });

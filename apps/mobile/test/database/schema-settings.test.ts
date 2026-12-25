@@ -1,4 +1,4 @@
-import { expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { ConnectionError } from "../../src/connection/errors";
 import type { PageFrame } from "../../src/sync/types";
 import { canWriteProperties } from "../../src/database/schema/choices";
@@ -46,7 +46,7 @@ it("allows only readable relation and rollup targets, editable twins, and valid 
   expect(propertyChoicesPermit(rollup, { ...choices, relations: [{ property: relation, targets: [property(price.id, "text")] }] })).toBe(false);
 });
 
-it("removes a fenced target from the schema pickers before a fresh catalog arrives", async () => {
+describe("with an open database", () => {
   const page = (id: string): PageFrame => ({
     type: "page",
     id,
@@ -61,13 +61,19 @@ it("removes a fenced target from the schema pickers before a fresh catalog arriv
     tree: null,
     locked: false,
   });
-  const server = fakeProjection([
-    { type: "schema", ...selection, properties: [relation], role: "full" },
-    { type: "relatedSchema", databaseId: target.databaseId, properties: [price] },
-  ]);
-  const local = await device(server.transport, undefined, { catalog: [page(selection.databaseId), page(target.databaseId)], propertyCommands: true });
-  const { model } = local;
-  try {
+  let server: ReturnType<typeof fakeProjection>;
+  let model: Awaited<ReturnType<typeof device>>["model"];
+  beforeEach(async () => {
+    server = fakeProjection([
+      { type: "schema", ...selection, properties: [relation], role: "full" },
+      { type: "relatedSchema", databaseId: target.databaseId, properties: [price] },
+    ]);
+    const local = await device(server.transport, undefined, { catalog: [page(selection.databaseId), page(target.databaseId)], propertyCommands: true });
+    model = local.model;
+    return local.close;
+  });
+
+  it("removes a fenced target from the schema pickers before a fresh catalog arrives", async () => {
     await follow(model);
     server.snapshot(target.databaseId, [{ type: "schema", ...target, properties: [price], role: "full" }]);
     expect(await follow(model, target)).toBe("current");
@@ -80,7 +86,5 @@ it("removes a fenced target from the schema pickers before a fresh catalog arriv
       databases: [{ id: selection.databaseId, title: selection.databaseId, twoWay: true }],
       relations: [],
     });
-  } finally {
-    await local.close();
-  }
+  });
 });

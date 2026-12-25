@@ -1,10 +1,11 @@
 import { createRequire } from "node:module";
 import { act as reactAct, useId, useLayoutEffect, type ReactNode } from "react";
-import { expect, it, onTestFinished, vi } from "vitest";
+import { beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { makeTestTempDir, removeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import type { ShellEvent } from "../../modules/shell";
 import { observeProfile } from "../../src/account/profile/current";
 import { accountKey, type ServerProfile } from "../../src/connection/types";
+import { ConnectionError } from "../../src/connection/errors";
 import { DatabaseReplica } from "../../src/database/model/replica";
 import { DocumentDrafts } from "../../src/document/drafts";
 import { endDraftAccess, recordDraftText, recoveryUpdate } from "../../src/document/edit/access";
@@ -16,6 +17,7 @@ import { AppShell } from "../../src/shell/AppShell";
 import type { Translate } from "../../src/sidebar/model";
 import { appendDocumentUpdate, type Replica } from "../../src/storage";
 import type { PageFrame } from "../../src/sync/types";
+import type { NotSent } from "../../src/sync";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import { readSidebarSnapshot } from "../../src/sync/view";
 import { makeWindow, openBeside, openTab } from "../../src/tabs/model";
@@ -39,7 +41,9 @@ const native = vi.hoisted(() => ({
   drawn: undefined as Map<string, { kind: "text" | "field" | "button"; text: string; press?: () => void }> | undefined,
   identity: undefined as object | undefined,
   drafts: undefined as DocumentDrafts | undefined,
+  wake: vi.fn(),
 }));
+const inferenceChecks = vi.hoisted(() => [] as { development: boolean; optIn: string | undefined; enabled: boolean }[]);
 type Drawable = { children?: ReactNode; value?: string; onPress?: () => void };
 /** The one text in a button. */
 const labelOf = (node: ReactNode): string =>
@@ -73,6 +77,18 @@ vi.mock("react-native", () => ({
   TextInput: (props: Drawable) => useDrawn("field", props),
 }));
 vi.mock("react-native-safe-area-context", () => ({ SafeAreaView: () => null }));
+vi.mock(import("../../src/ai/entry"), async (actual) => {
+  vi.stubEnv("EXPO_PUBLIC_NIBLOFT_TEST_TEXT_INFERENCE", "1");
+  const entry = await actual();
+  return {
+    ...entry,
+    inferenceTestEnabled(development: boolean, optIn: string | undefined) {
+      const enabled = entry.inferenceTestEnabled(development, optIn);
+      inferenceChecks.push({ development, optIn, enabled });
+      return enabled;
+    },
+  };
+});
 vi.mock("@react-navigation/native", () => ({ useIsFocused: () => true }));
 vi.mock("../../modules/shell", () => ({ NativeShell: native.shell, NativeTabControl: () => null, smokeShellWidth: () => 0, collapsedSpaces: () => [] }));
 vi.mock("../../modules/controls", () => ({ SearchField: () => null }));
@@ -114,7 +130,7 @@ vi.mock("../../src/sync/native", () => ({
   openAccountDatabaseModel: async () => ({ observeRowTitle: () => () => {} }),
   openDocumentDrafts: async () => native.drafts,
   flushDocumentDrafts: () => undefined,
-  wakeAccountSync: () => undefined,
+  wakeAccountSync: native.wake,
   retainCoverPreparation: () => () => {},
 }));
 vi.mock("../../src/account/preferences/AccountProvider", () => ({
@@ -187,6 +203,22 @@ const member = { ...shared(), tree: { ...shared().tree!, section: "space" as con
 const sidebar = { type: "sidebar" as const, hidden: [], homePageId: "home-id", inboxPageId: "inbox-id", captureTargetPageId: null };
 const shortcuts = [sidebar, page("home-id", "personal"), page("inbox-id", "personal")];
 
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+let prepared: { f: Fixture; accountId: string };
+// Creating a database runs every migration with full syncs. Each case gets its own before its time starts.
+beforeEach(async (context) => {
+  const dir = makeTestTempDir("shell-toolbar-");
+  const accountId = "shell-" + ++nextAccount;
+  const opened: Fixture[] = [];
+  context.onTestFinished(async () => {
+    await Promise.all(opened.map((f) => f.close()));
+    await removeTestTempDir(dir);
+  });
+  const f = await fixture(dir, { accountId });
+  opened.push(f);
+  prepared = { f, accountId };
+});
+
 /** The sidebar's reads of the replica that have not come back. */
 const reads = new Set<Promise<unknown>>();
 /**
@@ -202,6 +234,7 @@ async function act(run: () => unknown) {
 }
 
 async function mount(frames: Parameters<typeof catalog>[1], offline = false, galleryStatus?: GalleryStatus) {
+  const { f, accountId } = prepared;
   const document = { nodeType: 9, addEventListener() {} };
   vi.stubGlobal("document", document);
   vi.stubGlobal("window", { document, HTMLIFrameElement: class {} });
@@ -211,9 +244,6 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     createRoot: (container: unknown) => { render: (node: ReactNode) => void; unmount: () => void };
   };
   const root = createRoot({ nodeType: 1, tagName: "DIV", ownerDocument: document, addEventListener() {} });
-  const dir = makeTestTempDir("shell-toolbar-");
-  const accountId = "shell-" + ++nextAccount;
-  const f = await fixture(dir, { accountId });
   const account = { identity: { issuer: identity.canonicalOrigin, instanceId: identity.instanceId, userId: accountId }, state: "offline" as const };
   const server = galleryStatus
     ? ({
@@ -226,11 +256,10 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     : undefined;
   if (offline) f.network("offline");
   const release = Promise.withResolvers<void>();
+  // Keep this before the first await: Vitest gives a late registration to whichever case is running by then.
   onTestFinished(async () => {
     release.resolve();
     await act(async () => root.unmount());
-    await f.close();
-    await removeTestTempDir(dir);
     native.queue = undefined;
     native.drawn = undefined;
     native.identity = undefined;
@@ -293,6 +322,14 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
   await render();
   return { f, account, event, props, config, restore, pins, role, manage, release, render, reviewGallery };
 }
+
+it("loads the shell with inference disabled when the runtime omits __DEV__, even with the test opt-in", () => {
+  onTestFinished(() => {
+    vi.unstubAllEnvs();
+  });
+  expect(typeof __DEV__).toBe("undefined");
+  expect(inferenceChecks).toEqual([{ development: false, optIn: "1", enabled: false }]);
+});
 
 it("lists the typing of a held row once under what was not sent, opens it, and lists nothing once it is discarded", async () => {
   const { f, account, event, props } = await mount([space("a"), member]);
@@ -374,6 +411,37 @@ it.each(["the recovery list", "its database"])("shows recovered text of a row th
   expect(texts).toContain(`${t("documentReader.draft.dependencies")} ${t("mobileDocumentEditor.recoveredNote")}`);
   expect(texts).not.toContain(t("mobileSidebar.accessLost"));
   expect(texts).not.toContain(t("documentReader.draft.gone"));
+});
+
+it.each([
+  ["the server can't be asked", new ConnectionError("offline", { delivery: "unsent" }), "offline.unavailable", 0],
+  ["the person has left the space", new ConnectionError("forbidden", { delivery: "unsent" }), "error.forbidden", 1],
+  ["the cover is no longer there", new Error("The edit is no longer available for review."), "mobileSidebar.editFailed", 0],
+] as const)("says why Retry of a cover the space had no room for sent nothing when %s", async (_why, failure, message, syncs) => {
+  const { f, account, event } = await mount([space("a"), member]);
+  native.drawn = new Map();
+  const held = {
+    command: { id: "cover", type: "page.setCover", payload: { id: member.id }, base: {} },
+    reason: "storage_limit:instance_limit",
+    values: {},
+    coverDraft: { kind: "file", filename: "cover.png" },
+    coverCanRetry: true,
+  } as unknown as NotSent;
+  const resubmitNotSent = vi.fn(async (_id: string) => {
+    throw failure;
+  });
+  Object.assign(await native.engine(), { readNotSent: async () => [held], resubmitNotSent });
+  const nav = makeWindow();
+  const navigation = { ...nav, main: openTab(nav.main, { type: "destination" as const, id: "status" }) };
+  await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  // The catalog's own refresh, which the sidebar follows.
+  await act(async () => void (await f.replica.write((tx) => tx.run({ table: "sync_catalog", key: "seq" }, "UPDATE sync_catalog SET session = session"))));
+  native.wake.mockClear();
+  await act(async () => [...native.drawn!.values()].find(({ kind, text }) => kind === "button" && text === t("surfaceSync.retry"))!.press!());
+  expect(resubmitNotSent).toHaveBeenCalledExactlyOnceWith("cover");
+  expect(native.alert.mock.calls).toEqual([[t(message)]]);
+  // Only a sync can lock what the person may no longer change.
+  expect(native.wake).toHaveBeenCalledTimes(syncs);
 });
 
 it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {
@@ -543,52 +611,60 @@ it("requires a fresh copy before checking the toolbar after a page is regranted"
   expect(config().pageDownload?.checked).toBe(true);
 }, 20_000);
 
-it("clears the toolbar check for a linked attachment until its manifest is reauthorized", async () => {
+describe("with a linked attachment and an independent copy downloaded", () => {
   const owner = page("owner", "a");
   const remaining = [space("a"), space("b"), page("file", "b"), space("c"), page("linked", "c"), page("independent", "c")];
   const frames = [owner, ...remaining];
-  const { f, restore, config, release } = await mount(frames);
-  linkedAttachment(f);
-  await restore("linked");
-  await act(async () => {
-    for (const id of ["owner", "linked", "independent"]) await f.queue.pin({ kind: "page", id }, true);
-    await f.queue.settled();
-  });
-  expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
-  const independent = await f.queue.readAsset("independent", independentAsset.id);
-  expect(independent).toBeTruthy();
-
-  const started = Promise.withResolvers<AbortSignal>();
-  const chunk = f.wire.chunk;
-  f.wire.chunk = async (...args) => {
-    started.resolve(args[0].signal);
-    await release.promise;
-    return chunk(...args);
-  };
-  try {
-    await act(async () => {
-      await f.queue.pin({ kind: "space", id: "b" }, true);
-      await started.promise;
-    });
-    await act(async () => catalog(f.replica, remaining, "2"));
-    expect.soft(config().pageDownload?.checked).toBe(false);
-    await act(async () => catalog(f.replica, frames, "3"));
-    await restore("independent");
-    expect(config().pageDownload?.checked).toBe(true);
+  let shell: Awaited<ReturnType<typeof mount>>;
+  beforeEach(async () => {
+    shell = await mount(frames);
+    const { f, restore } = shell;
+    linkedAttachment(f);
     await restore("linked");
-    expect((await started.promise).aborted).toBe(false);
-    expect(await f.queue.readAsset("linked", linkedAsset.id)).toBeNull();
-    expect(await f.queue.readAsset("independent", independentAsset.id)).toBe(independent);
-    expect(config().pageDownload).toMatchObject({ checked: false });
-  } finally {
     await act(async () => {
-      release.resolve();
+      for (const id of ["owner", "linked", "independent"]) await f.queue.pin({ kind: "page", id }, true);
       await f.queue.settled();
     });
-  }
-  expect(f.calls.chunks).toHaveLength(6);
-  expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
-}, 20_000);
+  });
+
+  it("clears the toolbar check for a linked attachment until its manifest is reauthorized", async () => {
+    const { f, restore, config, release } = shell;
+    expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
+    const independent = await f.queue.readAsset("independent", independentAsset.id);
+    expect(independent).toBeTruthy();
+
+    const started = Promise.withResolvers<AbortSignal>();
+    const chunk = f.wire.chunk;
+    f.wire.chunk = async (...args) => {
+      started.resolve(args[0].signal);
+      await release.promise;
+      return chunk(...args);
+    };
+    try {
+      await act(async () => {
+        await f.queue.pin({ kind: "space", id: "b" }, true);
+        await started.promise;
+      });
+      await act(async () => catalog(f.replica, remaining, "2"));
+      expect.soft(config().pageDownload?.checked).toBe(false);
+      await act(async () => catalog(f.replica, frames, "3"));
+      await restore("independent");
+      expect(config().pageDownload?.checked).toBe(true);
+      await restore("linked");
+      expect((await started.promise).aborted).toBe(false);
+      expect(await f.queue.readAsset("linked", linkedAsset.id)).toBeNull();
+      expect(await f.queue.readAsset("independent", independentAsset.id)).toBe(independent);
+      expect(config().pageDownload).toMatchObject({ checked: false });
+    } finally {
+      await act(async () => {
+        release.resolve();
+        await f.queue.settled();
+      });
+    }
+    expect(f.calls.chunks).toHaveLength(6);
+    expect(config().pageDownload).toMatchObject({ checked: true, symbol: "checkmark.circle.fill" });
+  }, 20_000);
+});
 
 it.each(["member to guest", "full to viewer", "move"])("discards stale taps and Manage after %s while retaining a fresh share action", async (change) => {
   const { f, restore, config, event, role, props, pins, manage } = await mount([shared()]);
@@ -600,6 +676,7 @@ it.each(["member to guest", "full to viewer", "move"])("discards stale taps and 
   else
     await act(async () => {
       await catalog(f.replica, [change === "move" ? { ...shared(), workspaceId: "b" } : shared("viewer")], "2");
+      // The queue reads a move apart from the sidebar, and there is no action until both agree (the next test).
       await f.queue.settled();
     });
   expect.soft(config().pageDownload.token).not.toBe(token);
@@ -615,6 +692,60 @@ it.each(["member to guest", "full to viewer", "move"])("discards stale taps and 
   await act(async () => {
     event("pageDownload", config().pageDownload.token);
     event("pageDownload", config().pageDownload.token);
+    await pins.mock.results[0]!.value;
+    await f.queue.settled();
+  });
+  expect(pins.mock.calls).toEqual([[{ kind: "page", id: "note" }, true]]);
+});
+
+it("offers no action between the sidebar's read of a move and the queue's, then one with fresh authority", async () => {
+  const { f, restore, config, event, role, props, pins, manage } = await mount([shared()]);
+  await role("member");
+  await restore("note");
+  const old = props();
+  const token = config().pageDownload.token;
+  const queue = f.queue as unknown as { readData(now: number): Promise<unknown> };
+  const read = queue.readData.bind(f.queue);
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const late = vi.spyOn(queue, "readData").mockImplementation(async (now) => {
+    reading.resolve();
+    await release.promise;
+    return read(now);
+  });
+  const pressOld = () => {
+    for (const action of ["manageDownload", "pageDownload"]) {
+      event(action, token, old);
+      event(action, token);
+    }
+  };
+  try {
+    await act(async () => {
+      await catalog(f.replica, [{ ...shared(), workspaceId: "b" }], "2");
+      await reading.promise;
+    });
+    // The sidebar's read lands on its own; React renders it as each act ends.
+    await vi.waitFor(async () => {
+      await act(async () => undefined);
+      expect(props()).not.toBe(old);
+    });
+    expect(config().title).toBe("note");
+    expect(config().pageDownload).toBeUndefined();
+    await act(async () => pressOld());
+  } finally {
+    await act(async () => {
+      release.resolve();
+      await f.queue.settled();
+    });
+    late.mockRestore();
+  }
+  const fresh = config().pageDownload.token;
+  expect(fresh).not.toBe(token);
+  await act(async () => pressOld());
+  expect(manage).not.toHaveBeenCalled();
+  expect(pins).not.toHaveBeenCalled();
+  await act(async () => {
+    event("pageDownload", fresh);
     await pins.mock.results[0]!.value;
     await f.queue.settled();
   });

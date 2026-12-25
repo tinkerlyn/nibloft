@@ -1,15 +1,17 @@
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, canRetry } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
+import { storageChanged } from "../../policy/member-storage";
 import type { SurfaceItemsPage, SurfaceManifest, SurfaceOpResult, SurfaceOpsResponse } from "../../reuse/surface";
 import type { AnnotationOutcome, AnnotationReadPage, AnnotationTransport } from "./annotations";
-import { ResyncRequired, SurfaceUnavailable, type SurfaceTransport } from "./surface";
+import { ResyncRequired, SurfaceUnavailable, type SurfaceStorageRefusal, type SurfaceTransport } from "./surface";
 
 type Pinned = Awaited<ReturnType<ConnectionClient["pinAccount"]>>;
 
 function surfaceError(error: unknown): never {
   if (error instanceof ConnectionError) {
     if (error.code === "gone" && error.details.serverCode === "resync_required") throw new ResyncRequired("resync_required");
+    if (["forbidden", "not_found", "guest_forbidden"].includes(error.details.serverCode ?? "")) throw error;
     if (error.code === "forbidden" || error.code === "locked") throw new SurfaceUnavailable("read_only");
     // The body is stored in a newer version than this app speaks (archive issue 96): never written to.
     if (error.details.status === 409 && error.details.serverCode === "unsupported_surface_version") throw new SurfaceUnavailable("unsupported");
@@ -64,7 +66,7 @@ export function inkTransports(connection: ConnectionClient, identity: AccountIde
       if (response.notModified || !response.data) throw new ConnectionError("malformed");
       return response.data;
     },
-    async ops(pageId, operations, beforeSend): Promise<SurfaceOpResult[]> {
+    async ops(pageId, operations, beforeSend): Promise<(SurfaceOpResult | SurfaceStorageRefusal)[]> {
       const response = await request<SurfaceOpsResponse>(`${page(pageId)}/ops`, {
         method: "POST",
         body: { operations },
@@ -73,7 +75,10 @@ export function inkTransports(connection: ConnectionClient, identity: AccountIde
         beforeSend,
       });
       if (response.notModified || !response.data) throw new ConnectionError("malformed");
-      return response.data.results;
+      const results: (SurfaceOpResult | SurfaceStorageRefusal)[] = response.data.results;
+      // Figures on screen no longer hold. Strokes that were saved don't ask for them again.
+      if (results.some((result) => result.outcome === "rejected" && result.error === "storage_limit")) storageChanged(identity);
+      return results;
     },
   };
 

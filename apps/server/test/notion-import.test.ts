@@ -1,12 +1,36 @@
+import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
+import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
-import type { DatabaseData, DatabaseProperty } from "@nibloft/shared";
-import { eq } from "drizzle-orm";
-import { databaseProperties, pages } from "../src/db/schema.js";
-import { LINK_DEFAULTS, type ProseMirrorNode } from "../src/collab.js";
+import { tIn, type DatabaseData, type DatabaseProperty } from "@nibloft/shared";
+import { and, eq, isNull, ne } from "drizzle-orm";
+import {
+  attachments,
+  customIcons,
+  databaseProperties,
+  databaseViews,
+  notionLinks,
+  notionPropertyLinks,
+  pages,
+  storageAllocations,
+  storageCounters,
+  storageMemberCounters,
+  teamMembers,
+  teams,
+  workspaceMembers,
+  workspaceOwnership,
+} from "../src/db/schema.js";
+import { storageReservations } from "../src/db/storage-schema.js";
+import { LINK_DEFAULTS, writeContent, type ProseMirrorNode } from "../src/collab.js";
+import { fileStore, uploadsDir } from "../src/files.js";
 import { NotionClient } from "../src/notion/api.js";
+import { patchPolicy, type PolicyScope } from "../src/policy.js";
+import { iconsDir } from "../src/routes/icons.js";
+import { readMemberStorage } from "../src/storage-allocations.js";
+import { recountStorage, storageUsage } from "../src/storage-quota.js";
+import { makeTestTempDir, removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { fakeNotion, IDS, NOTION_FILE_ORIGIN } from "./notion-fake.js";
 
@@ -15,7 +39,7 @@ let boris: Client;
 let notion: ReturnType<typeof fakeNotion>;
 let ws = "";
 
-beforeEach(async () => {
+async function start() {
   notion = fakeNotion();
   const base = await notion.start();
   // Keep the real download and redirect policy while serving the allowlisted host locally.
@@ -27,18 +51,40 @@ beforeEach(async () => {
   app = await makeApp(undefined, { NOTION_API_URL: base, NOTION_REQUEST_INTERVAL: "0" });
   boris = await setupAdmin(app);
   ws = await boris.personalWorkspace();
-});
-afterEach(async () => {
+  // The app looks for files to read once it knows its tools, which takes a while on a busy machine. The files these tests
+  // add have no bytes, so finding them then would mark them as failed in the middle of a test.
+  await app.extractor.drain();
+}
+async function stop() {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   await app.close();
   await notion.stop();
+}
+beforeEach(start);
+afterEach(stop);
+
+it("leaves files without bytes alone, however long the app takes to know its tools", async () => {
+  await stop();
+  const tools = makeTestTempDir("slow-document-tools-");
+  try {
+    for (const tool of ["pdftotext", "pdfinfo", "pdftoppm", "tesseract"]) fs.writeFileSync(path.join(tools, tool), "#!/bin/sh\nsleep 0.2\nexit 1\n", { mode: 0o755 });
+    vi.stubEnv("PATH", `${tools}${path.delimiter}${process.env.PATH}`);
+    await start();
+    const pageId = await boris.createPage(ws, "Page");
+    app.db.insert(attachments).values({ id: "no-bytes", pageId, filename: "f.txt", mimeType: "text/plain", size: 1, createdBy: await boris.id() }).run();
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(app.db.select().from(attachments).where(eq(attachments.id, "no-bytes")).get()?.textStatus).toBe("pending");
+  } finally {
+    removeTestTempDirSync(tools);
+  }
 });
 
-async function runImport(body: Record<string, unknown> = { token: "secret_good_token" }, expected = "done", who = boris) {
+async function runImport(body: Record<string, unknown> = { token: "secret_good_token" }, expected = "done", who = boris, watcher = who) {
   const res = await who.post("/api/import/notion", { workspaceId: ws, ...body });
   expect(res.statusCode, res.body).toBe(200);
   for (let i = 0; i < 200; i++) {
-    const status = (await who.get(`/api/import/notion?workspaceId=${ws}`)).json();
+    const status = (await watcher.get(`/api/import/notion?workspaceId=${ws}`)).json();
     if (status.job.status !== "running") {
       if (expected === "done") expect(status.job.error).toBeNull();
       expect(status.job.status).toBe(expected);
@@ -55,8 +101,121 @@ const content = (id: string) => app.db.select({ c: pages.contentJson }).from(pag
 const types = (n: ProseMirrorNode): string[] => [n.type, ...(n.content ?? []).flatMap(types)];
 const getDb = async (id: string): Promise<DatabaseData> => (await boris.get(`/api/databases/${id}`)).json().database;
 const prop = (d: DatabaseData, name: string) => d.properties.find((p) => p.name === name) as DatabaseProperty;
+const instance = { kind: "instance" } as const;
+const fixtureImageBytes = 12;
+const storageError = { errorCode: "storage_limit", error: tIn("fr", "policy.storageLimit") };
+const expectUsed = (scope: PolicyScope, usedBytes: number) => expect(storageUsage(app.db, scope)).toEqual({ usedBytes, reservedBytes: 0 });
+const getPage = (title: string) => app.db.select().from(pages).where(eq(pages.title, title)).get()!;
 
 describe("Notion import", () => {
+  it("charges imported icons to their uploader and the instance, and reuses published assets after rejection", async () => {
+    ws = (await boris.post("/api/workspaces", { name: "Shared import" })).json().workspace.id;
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.test", password: "fixture-password" });
+    const uploader = { kind: "account", id: await alice.id() } as const;
+    const owner = { kind: "account", id: await boris.id() } as const;
+    expect((await boris.put(`/api/workspaces/${ws}/members`, { userId: uploader.id, role: "editor" })).statusCode).toBe(200);
+    const boundary = "import-icon-fixture";
+    const upload = await alice.post(
+      "/api/icons",
+      Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="existing.gif"\r\nContent-Type: image/gif\r\n\r\n`),
+        Buffer.from("GIF89a000000"),
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+      { "content-type": `multipart/form-data; boundary=${boundary}` },
+    );
+    expect(upload.statusCode, upload.body).toBe(200);
+    const existing = app.db.select().from(customIcons).get()!;
+    const bytes = fixtureImageBytes;
+    patchPolicy(app.db, uploader, 0, { limits: { storageBytes: bytes } });
+    patchPolicy(app.db, owner, 0, { limits: { storageBytes: bytes * 2 } });
+    patchPolicy(app.db, instance, 0, { limits: { storageBytes: bytes * 3 } });
+    notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/pic.png?notes=1`);
+
+    const rejected = await runImport(undefined, "failed", alice);
+    expect(rejected).toMatchObject({ lastImportAt: null, job: storageError });
+    expect(getPage("Notes").icon).toBeNull();
+    expect(getPage("Projects").icon).toBeNull();
+    expect(app.db.select().from(customIcons).all()).toEqual([existing]);
+    expect(fs.readdirSync(iconsDir(app.config.dataDir))).toEqual([existing.file]);
+    const cover = getPage("Home").cover!;
+    expect((await alice.get(cover)).rawPayload).toHaveLength(bytes);
+    expectUsed(uploader, bytes);
+    expectUsed(owner, bytes);
+    expectUsed(instance, bytes * 2);
+
+    patchPolicy(app.db, uploader, 1, { limits: { storageBytes: bytes * 2 } });
+    const ceiling = await runImport({}, "failed", alice);
+    expect(ceiling.job).toMatchObject(storageError);
+    expect(ceiling.job.report.files).toBe(0);
+    const icon = app.db.select().from(customIcons).where(eq(customIcons.name, "Notes")).get()!;
+    expect(icon).toMatchObject({ createdBy: uploader.id, bytes });
+    expect(getPage("Notes").icon).toBe(`icon:${icon.id}`);
+    expect(getPage("Projects").icon).toBe(`icon:${icon.id}`);
+    expect((await alice.get(`/api/icons/${icon.id}/image`)).rawPayload).toHaveLength(bytes);
+    expect(app.db.select().from(attachments).all()).toHaveLength(1);
+    expectUsed(uploader, bytes * 2);
+    expectUsed(owner, bytes);
+    expectUsed(instance, bytes * 3);
+
+    patchPolicy(app.db, instance, 1, { limits: { storageBytes: bytes * 4 } });
+    expect((await runImport({}, "done", alice)).job.report.files).toBe(1);
+    expect(getPage("Home").cover).toBe(cover);
+    expect((await runImport({ refresh: true }, "done", alice)).job.report.files).toBe(0);
+    expect(getPage("Home").cover).toBe(cover);
+    expect(getPage("Projects").icon).toBe(`icon:${icon.id}`);
+    expect(app.db.select().from(attachments).all()).toHaveLength(2);
+    expect(app.db.select().from(customIcons).all()).toHaveLength(2);
+    expectUsed(uploader, bytes * 2);
+    expectUsed(owner, bytes * 2);
+    expectUsed(instance, bytes * 4);
+  });
+
+  it("reserves files against an imported page's current space when the page moved after a rejection", async () => {
+    const personal = ws;
+    ws = (await boris.post("/api/workspaces", { name: "Team import" })).json().workspace.id;
+    const team = { kind: "team", id: "import-team" } as const;
+    const account = { kind: "account", id: await boris.id() } as const;
+    app.db.insert(teams).values({ id: team.id, name: "Import team" }).run();
+    app.db
+      .insert(workspaceOwnership)
+      .values({ workspaceId: ws, teamId: team.id })
+      .onConflictDoUpdate({ target: workspaceOwnership.workspaceId, set: { teamId: team.id, accountId: null } })
+      .run();
+    patchPolicy(app.db, team, 0, { limits: { storageBytes: 0 } });
+    expect((await runImport(undefined, "failed")).job).toMatchObject(storageError);
+    const home = getPage("Home");
+    const moved = await boris.post(`/api/pages/${home.id}/move`, { workspaceId: personal, parentId: null });
+    expect(moved.statusCode, moved.body).toBe(200);
+    const repaired = await runImport({});
+    expect(repaired.job.report.files).toBe(2);
+    expect(getPage("Home")).toMatchObject({ id: home.id, workspaceId: personal, cover: expect.stringMatching(/^\/api\/attachments\//) });
+    expectUsed(team, 0);
+    expectUsed(account, fixtureImageBytes * 3);
+    expectUsed(instance, fixtureImageBytes * 3);
+  });
+
+  it("keeps a published icon if a refresh exceeds quota and resumes the refresh on an ordinary retry", async () => {
+    notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/pic.png`);
+    const initial = await runImport();
+    const oldIcon = getPage("Notes").icon;
+    expect(oldIcon).toMatch(/^icon:/);
+    patchPolicy(app.db, instance, 0, { limits: { storageBytes: fixtureImageBytes * 3 } });
+    notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/pic.png?replacement=1`);
+
+    expect(await runImport({ refresh: true }, "failed")).toMatchObject({ lastImportAt: initial.lastImportAt, job: storageError });
+    expect(getPage("Notes").icon).toBe(oldIcon);
+    expect(fs.readdirSync(iconsDir(app.config.dataDir))).toHaveLength(1);
+    expectUsed(instance, fixtureImageBytes * 3);
+
+    patchPolicy(app.db, instance, 1, { limits: { storageBytes: fixtureImageBytes * 4 } });
+    await runImport({});
+    expect(getPage("Notes").icon).toMatch(/^icon:/);
+    expect(getPage("Notes").icon).not.toBe(oldIcon);
+    expect(getPage("Projects").icon).toBe(oldIcon);
+    expectUsed(instance, fixtureImageBytes * 4);
+  });
+
   it("skips an icon when the file host redirects to a local address", async () => {
     notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/redirect.png`);
     const { job } = await runImport();
@@ -403,6 +562,604 @@ describe("Notion import", () => {
     expect(JSON.stringify(content(notes.id))).toContain("Second notes.");
     expect((await tree()).length).toBe(count - 1);
     expect((await boris.get(`/api/pages/${notes.id}`)).json().page.workspaceId).toBe(personal);
+  });
+
+  it("moves a synced block's files into another space only when they fit there", async () => {
+    await runImport();
+    const personal = ws;
+    const home = getPage("Home");
+    const blockId = content(home.id).content!.find((node) => node.type === "syncedBlock")!.attrs!.sourceId as string;
+    const userId = await boris.id();
+    app.db.insert(attachments).values({ id: "synced-file", pageId: blockId, filename: "f", mimeType: "text/plain", size: 500, createdBy: userId }).run();
+    const block = () => app.db.select().from(pages).where(eq(pages.id, blockId)).get()!;
+
+    // The page now lives in a team's space, while its synced block is still where it was.
+    const teamSpace = (await boris.post("/api/workspaces", { name: "Team space" })).json().workspace.id as string;
+    const team = { kind: "team", id: "synced-team" } as const;
+    app.db.insert(teams).values({ id: team.id, name: "Synced team" }).run();
+    app.db.insert(teamMembers).values({ teamId: team.id, userId, role: "owner" }).run();
+    app.db.insert(workspaceOwnership).values({ workspaceId: teamSpace, teamId: team.id }).run();
+    expect((await boris.post(`/api/pages/${home.id}/move`, { workspaceId: teamSpace, parentId: null })).statusCode).toBe(200);
+    app.db.update(pages).set({ workspaceId: personal }).where(eq(pages.id, blockId)).run();
+    const { usedBytes } = storageUsage(app.db, team);
+    patchPolicy(app.db, team, 0, { limits: { storageBytes: usedBytes + 499 } });
+
+    const { job } = await runImport({ refresh: true }, "failed");
+    expect(job).toMatchObject({ ...storageError, errorReason: "pool_limit" });
+    expect(block().workspaceId).toBe(personal);
+    expectUsed(team, usedBytes);
+    // Others who can import into the space see that it failed, not which limit the importer reached.
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+    app.db
+      .insert(workspaceMembers)
+      .values({ workspaceId: personal, userId: await alice.id(), role: "editor" })
+      .run();
+    const theirs = (await alice.get(`/api/import/notion?workspaceId=${personal}`)).json();
+    expect(theirs.job).toMatchObject(storageError);
+    expect(theirs.job).not.toHaveProperty("errorReason");
+
+    patchPolicy(app.db, team, 1, { limits: { storageBytes: usedBytes + 500 } });
+    await runImport({ refresh: true });
+    expect(block()).toMatchObject({ workspaceId: teamSpace, parentId: home.id });
+    expectUsed(team, usedBytes + 500);
+  });
+
+  describe("a synced block that lives in another space by now", () => {
+    let alice: Client;
+    let elsewhere = "";
+    let home = "";
+    let notes = "";
+    let blockId = "";
+    const syncedNote = { where: "Notes", url: "https://www.notion.so/22222222222222222222222222222222#s1" };
+
+    /** Everything a refused move has to leave as it was: the block, its files, its link, and the storage of every space. */
+    const kept = () => ({
+      block: app.db.select().from(pages).where(eq(pages.id, blockId)).get(),
+      files: app.db.select().from(attachments).where(eq(attachments.pageId, blockId)).all(),
+      link: app.db.select().from(notionLinks).where(eq(notionLinks.pageId, blockId)).all(),
+      counters: app.db.select().from(storageCounters).orderBy(storageCounters.kind, storageCounters.ownerId).all(),
+      members: app.db.select().from(storageMemberCounters).orderBy(storageMemberCounters.accountId).all(),
+    });
+    const expectCounted = () => expect(recountStorage(app.db)).toEqual({ rows: 0, bytes: 0, netBytes: 0 });
+    const addFile = (id: string, size: number, createdBy: string) =>
+      app.db.insert(attachments).values({ id, pageId: blockId, filename: "secret-plan.txt", mimeType: "text/plain", size, createdBy }).run();
+    const setRole = async (workspaceId: string, role: string) =>
+      expect((await boris.put(`/api/workspaces/${workspaceId}/members`, { userId: await alice.id(), role })).statusCode).toBe(200);
+    const share = async (pageId: string, role: string) =>
+      expect((await boris.put(`/api/pages/${pageId}/shares`, { userId: await alice.id(), role })).statusCode).toBe(200);
+    const move = async (pageId: string, workspaceId: string) =>
+      expect((await boris.post(`/api/pages/${pageId}/move`, { workspaceId, parentId: null })).statusCode).toBe(200);
+
+    beforeEach(async () => {
+      ws = (await boris.post("/api/workspaces", { name: "Startup" })).json().workspace.id;
+      elsewhere = (await boris.post("/api/workspaces", { name: "Board matters" })).json().workspace.id;
+      alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
+      await setRole(ws, "editor");
+      await runImport();
+      home = getPage("Home").id;
+      notes = getPage("Notes").id;
+      blockId = content(home).content!.find((node) => node.type === "syncedBlock")!.attrs!.sourceId as string;
+      // Home goes to the other space with its synced block. Notes, which shows a copy, and the tasks stay.
+      for (const id of [notes, getPage("Tasks").id]) await move(id, ws);
+      await move(home, elsewhere);
+      expect((await boris.patch(`/api/pages/${home}`, { title: "Salary review" })).statusCode).toBe(200);
+      const text = { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Added privately" }] }] };
+      await writeContent(app.collab, app.db, blockId, text);
+      addFile("private-file", 500, await boris.id());
+      notion.editNotes("Third notes.");
+    });
+
+    /** Notes shows what Notion says, as ordinary content, and neither it nor the report tells what is kept elsewhere. */
+    const expectKeptAsContent = (job: { report: { notes: Record<string, number>; details: Record<string, unknown[]> } }) => {
+      expect(job.report.notes.syncedBlock).toBe(1);
+      expect(job.report.details.syncedBlock).toEqual([syncedNote]);
+      const doc = JSON.stringify(content(notes));
+      expect(doc).toContain("Third notes.");
+      expect(doc).toContain("Shared notice");
+      for (const shown of [doc, JSON.stringify(job)])
+        for (const secret of [blockId, home, elsewhere, "Salary review", "Board matters", "Added privately", "secret-plan", "private-file"])
+          expect(shown).not.toContain(secret);
+    };
+
+    it.each<[string, () => Promise<unknown>]>([
+      ["can't open", async () => {}],
+      ["can only read", () => setRole(elsewhere, "viewer")],
+      ["can only comment in", () => setRole(elsewhere, "commenter")],
+      ["was only given a page of", () => share(home, "full")],
+      [
+        "may edit but whose team keeps its pages",
+        async () => {
+          await setRole(elsewhere, "editor");
+          app.db.insert(teams).values({ id: "closed-team", name: "Closed team" }).run();
+          for (const client of [boris, alice])
+            app.db
+              .insert(teamMembers)
+              .values({ teamId: "closed-team", userId: await client.id(), role: "member" })
+              .run();
+          app.db.insert(workspaceOwnership).values({ workspaceId: elsewhere, teamId: "closed-team", teamGrantsOnly: true }).run();
+        },
+      ],
+    ])("stays there with its content and files when it is a space the person importing %s", async (_space, prepare) => {
+      await prepare();
+      const close = vi.spyOn(app.collab, "closePages");
+      const before = kept();
+      const { job } = await runImport({}, "done", alice);
+      expect(job.report).toMatchObject({ updated: 1, files: 0 });
+      expect(kept()).toEqual(before);
+      expect(close).not.toHaveBeenCalled();
+      expectKeptAsContent(job);
+      expectCounted();
+      // Nor does asking for every page again get it.
+      const refreshed = await runImport({ refresh: true }, "done", alice);
+      expect(refreshed.job.status).toBe("done");
+      expect(app.db.select().from(pages).where(eq(pages.id, blockId)).get()).toMatchObject({ workspaceId: elsewhere, parentId: home });
+      expect(kept().files).toEqual(before.files);
+      expectCounted();
+    });
+
+    it("stays there out of the trash too, and is synced again by someone who can edit both spaces", async () => {
+      expect((await boris.delete(`/api/pages/${home}`)).statusCode).toBe(200);
+      const before = kept();
+      const { job } = await runImport({}, "done", alice);
+      // The page in the trash is imported again as a new one, whose synced block can't be the old one either.
+      expect(job.report.notes.syncedBlock).toBe(2);
+      expect(kept()).toEqual({ ...before, counters: expect.anything() });
+      expect(JSON.stringify(content(notes))).not.toContain(blockId);
+      expectCounted();
+
+      expect((await boris.post(`/api/pages/${home}/restore`)).statusCode).toBe(200);
+      const again = await runImport({ refresh: true });
+      expect(again.job.report.notes.syncedBlock).toBeUndefined();
+      expect(content(notes).content!.map((node) => node.attrs?.sourceId)).toContain(blockId);
+    });
+
+    it.each(["source", "destination"])("stays there when the %s closes to the person importing before it is written", async (closed) => {
+      await setRole(elsewhere, "editor");
+      // A task read after Notes: by then its copy was going to take the block along.
+      const task = getPage("Buy paint").id;
+      app.db.update(notionLinks).set({ notionEditedAt: null }).where(eq(notionLinks.pageId, task)).run();
+      const before = kept();
+      const shown = content(notes);
+      const aliceId = await alice.id();
+      const read: string[] = [];
+      const blockChildren = NotionClient.prototype.blockChildren;
+      vi.spyOn(NotionClient.prototype, "blockChildren").mockImplementation(async function (this: NotionClient, id) {
+        if (id === IDS.task1) {
+          expect(read).toContain(IDS.notes);
+          // Notes waits for its synced blocks, rather than showing one that may never come.
+          expect(content(notes)).toEqual(shown);
+          expect((await boris.delete(`/api/workspaces/${closed === "source" ? elsewhere : ws}/members/${aliceId}`)).statusCode).toBe(200);
+        }
+        read.push(id);
+        return blockChildren.call(this, id);
+      });
+      const { job } = await runImport({}, closed === "source" ? "done" : "failed", alice, boris);
+      expect(read).toContain(IDS.task1);
+      expect(kept()).toEqual(before);
+      if (closed === "source") expectKeptAsContent(job);
+      else {
+        // Without the destination, nothing more is written at all.
+        expect(job.error).toBe(tIn("fr", "error.notFound"));
+        expect(content(notes)).toEqual(shown);
+      }
+      expect(JSON.stringify(job)).not.toContain("Salary review");
+      expectCounted();
+    });
+
+    it("isn't written over when access ends as soon as it has moved", async () => {
+      await setRole(elsewhere, "editor");
+      const { files } = kept();
+      const shown = content(notes);
+      const member = and(eq(workspaceMembers.workspaceId, ws), eq(workspaceMembers.userId, await alice.id()));
+      const close = vi.spyOn(app.collab, "closePages").mockImplementation(() => void app.db.delete(workspaceMembers).where(member).run());
+      const { job } = await runImport({}, "failed", alice, boris);
+      expect(close).toHaveBeenCalledOnce();
+      expect(job.error).toBe(tIn("fr", "error.notFound"));
+      expect(JSON.stringify(content(blockId))).toContain("Added privately");
+      expect(content(notes)).toEqual(shown);
+      expect(kept().files).toEqual(files);
+      expectCounted();
+    });
+
+    it("gives way to ordinary content when it is deleted as soon as it has moved", async () => {
+      await setRole(elsewhere, "editor");
+      vi.spyOn(app.collab, "closePages").mockImplementation(() => void app.db.delete(pages).where(eq(pages.id, blockId)).run());
+      const { job } = await runImport({}, "done", alice);
+      expectKeptAsContent(job);
+      expect(app.db.select().from(notionLinks).where(eq(notionLinks.pageId, blockId)).all()).toEqual([]);
+      expectCounted();
+    });
+
+    it("isn't taken into a space that only shared a page with the person importing", async () => {
+      // Boris imports: the copy in Notes brings the block back to the shared space.
+      await runImport({});
+      expect(kept().block).toMatchObject({ workspaceId: ws, parentId: notes });
+      await share(home, "editor");
+      const before = kept();
+      const { job } = await runImport({ refresh: true }, "done", alice);
+      expect(job.report.details.syncedBlock).toEqual([{ where: "Home", url: "https://www.notion.so/11111111111111111111111111111111#s1" }]);
+      expect(kept().block).toMatchObject({ workspaceId: ws, parentId: notes });
+      expect(kept().files).toEqual(before.files);
+      expect(JSON.stringify(content(home))).toContain("Shared notice");
+      expect(JSON.stringify(content(home))).not.toContain(blockId);
+      expect(JSON.stringify(content(notes))).toContain(blockId);
+      expectCounted();
+    });
+
+    it("moves with its files for someone who may move pages between both, who gets them counted once", async () => {
+      await setRole(elsewhere, "editor");
+      const [aliceId, borisId] = [await alice.id(), await boris.id()];
+      const team = { kind: "team", id: "synced-team" } as const;
+      app.db.insert(teams).values({ id: team.id, name: "Synced team" }).run();
+      for (const userId of [aliceId, borisId]) app.db.insert(teamMembers).values({ teamId: team.id, userId, role: "member" }).run();
+      app.db.insert(workspaceOwnership).values({ workspaceId: ws, teamId: team.id }).run();
+      addFile("from-alice", 60, aliceId);
+      addFile("from-boris", 40, borisId);
+      const used = (accountId: string) => readMemberStorage(app.db, team.id).find((member) => member.accountId === accountId)!.usedBytes;
+      app.db.insert(storageAllocations).values({ teamId: team.id, accountId: borisId, bytes: 39 }).run();
+      const total = storageUsage(app.db, team).usedBytes;
+      const instanceTotal = storageUsage(app.db, instance).usedBytes;
+      const start = { alice: used(aliceId), boris: used(borisId) };
+
+      // Boris's part is too small for his file, whoever moves it: nothing changes, and Alice isn't told why.
+      app.db
+        .update(storageAllocations)
+        .set({ bytes: start.boris + 39 })
+        .run();
+      const before = kept();
+      const refused = await runImport({}, "failed", alice);
+      expect(refused.job).toMatchObject(storageError);
+      expect(refused.job).not.toHaveProperty("errorReason");
+      expect(kept()).toEqual(before);
+      expectCounted();
+
+      app.db
+        .update(storageAllocations)
+        .set({ bytes: start.boris + 40 })
+        .run();
+      const close = vi.spyOn(app.collab, "closePages");
+      // Someone has the block open meanwhile.
+      const open = await app.collab.openDirectConnection(blockId);
+      const { job } = await runImport({}, "done", alice);
+      await open.disconnect();
+      expect(JSON.stringify(content(blockId))).toContain("Shared notice");
+      expect(JSON.stringify(content(blockId))).not.toContain("Added privately");
+      expect(job.report.notes.syncedBlock).toBeUndefined();
+      expect(kept().block).toMatchObject({ workspaceId: ws, parentId: notes });
+      expect(kept().files).toEqual(before.files);
+      expect(content(notes).content!.map((node) => node.attrs?.sourceId)).toContain(blockId);
+      // People of the space it left can't go on editing it.
+      expect(close.mock.calls).toEqual([[[blockId]]]);
+      // The first file is older than the team's membership: it counts for the team alone.
+      expect({ alice: used(aliceId), boris: used(borisId) }).toEqual({ alice: start.alice + 60, boris: start.boris + 40 });
+      expectUsed(team, total + 600);
+      expectUsed(instance, instanceTotal);
+      expectCounted();
+
+      // Notes imported again on its own: the block is where it belongs, and nothing counts twice.
+      close.mockClear();
+      app.db.update(notionLinks).set({ notionEditedAt: null }).where(eq(notionLinks.pageId, notes)).run();
+      await runImport({}, "done", alice);
+      expect(kept().block).toMatchObject({ workspaceId: ws, parentId: notes });
+      expect(close).not.toHaveBeenCalled();
+      expectUsed(team, total + 600);
+      // With its original's page, it goes back there and out of the team's storage.
+      await runImport({ refresh: true }, "done", alice);
+      expect(kept().block).toMatchObject({ workspaceId: elsewhere, parentId: home });
+      expect(kept().files).toEqual(before.files);
+      expect({ alice: used(aliceId), boris: used(borisId) }).toEqual(start);
+      expectUsed(team, total);
+      expectUsed(instance, instanceTotal);
+      expectCounted();
+    });
+
+    it("links to a page out of reach by its name in Notion, not the one it has there", async () => {
+      await move(notes, elsewhere);
+      expect((await boris.patch(`/api/pages/${notes}`, { title: "Layoff list" })).statusCode).toBe(200);
+      await move(home, ws);
+      await runImport({ refresh: true }, "done", alice);
+      const doc = JSON.stringify(content(home));
+      expect(doc).toContain(notes);
+      expect(doc).toContain('"title":"Notes"');
+      expect(doc).not.toContain("Layoff list");
+      expect(getPage("Layoff list")).toMatchObject({ id: notes, workspaceId: elsewhere });
+    });
+  });
+
+  describe("when access changes while it runs", () => {
+    let alice: Client;
+    let aliceId = "";
+    let personal = "";
+
+    /** Everything an import writes. */
+    const written = () => ({
+      pages: app.db.select().from(pages).orderBy(pages.id).all(),
+      columns: app.db.select().from(databaseProperties).orderBy(databaseProperties.id).all(),
+      views: app.db.select().from(databaseViews).orderBy(databaseViews.id).all(),
+      links: app.db.select().from(notionLinks).orderBy(notionLinks.notionId).all(),
+      columnLinks: app.db.select().from(notionPropertyLinks).orderBy(notionPropertyLinks.propertyId).all(),
+      files: app.db.select().from(attachments).orderBy(attachments.id).all(),
+      icons: app.db.select().from(customIcons).orderBy(customIcons.id).all(),
+      counters: app.db.select().from(storageCounters).orderBy(storageCounters.kind, storageCounters.ownerId).all(),
+      reservations: app.db.select().from(storageReservations).all(),
+    });
+    /** No file without its row, nor the other way round; and the counters say what the rows do. */
+    const expectNothingLeftBehind = () => {
+      const { files, icons } = written();
+      const onDisk = (dir: string) => (fs.existsSync(dir) ? fs.readdirSync(dir).sort() : []);
+      expect(onDisk(uploadsDir(app.config.dataDir))).toEqual(files.map(({ id }) => id));
+      expect(onDisk(iconsDir(app.config.dataDir))).toEqual(icons.map(({ file }) => file).sort());
+      expect(written().reservations).toEqual([]);
+      expect(recountStorage(app.db)).toEqual({ rows: 0, bytes: 0, netBytes: 0 });
+    };
+    const sources = (node: ProseMirrorNode): string[] => [
+      ...(node.type === "syncedBlock" ? [node.attrs!.sourceId as string] : []),
+      ...(node.content ?? []).flatMap(sources),
+    ];
+    /** Synced blocks shown by a page and that aren't there. */
+    const missingBlocks = () => {
+      const all = app.db.select({ id: pages.id, kind: pages.kind, c: pages.contentJson }).from(pages).all();
+      const blocks = new Set(all.filter(({ kind }) => kind === "block").map(({ id }) => id));
+      return all.flatMap(({ c }) => (c ? sources(c as ProseMirrorNode) : [])).filter((id) => !blocks.has(id));
+    };
+
+    type Once = (run: () => Promise<void>) => () => boolean;
+    type Read = "me" | "users" | "propertyItems" | "blockChildren" | "download";
+    /** Runs something once, as an answer of Notion comes in. Tells whether it did. */
+    const onAnswer =
+      (method: Read, which: (arg: string) => boolean = () => true): Once =>
+      (run) => {
+        let done = false;
+        const answer = NotionClient.prototype[method] as (...args: unknown[]) => Promise<unknown>;
+        vi.spyOn(NotionClient.prototype, method as "users").mockImplementation(async function (this: NotionClient, ...args: unknown[]) {
+          const result = await answer.apply(this, args);
+          if (!done && which(String(args[0]))) {
+            done = true;
+            await run();
+          }
+          return result as never;
+        });
+        return () => done;
+      };
+    /** The same, once a file is stored and before it is published. */
+    const onStoredFile: Once = (run) => {
+      let done = false;
+      const store = fileStore(app.config.dataDir);
+      const put = store.putBuffer.bind(store);
+      vi.spyOn(store, "putBuffer").mockImplementationOnce(async (...args) => {
+        await put(...args);
+        done = true;
+        await run();
+      });
+      return () => done;
+    };
+
+    const setRole = async (role: string) => expect((await boris.put(`/api/workspaces/${ws}/members`, { userId: aliceId, role })).statusCode).toBe(200);
+    const leave = async () => expect((await boris.delete(`/api/workspaces/${ws}/members/${aliceId}`)).statusCode).toBe(200);
+    const takeAway = async (title: string) =>
+      expect((await boris.post(`/api/pages/${getPage(title).id}/move`, { workspaceId: personal, parentId: null })).statusCode).toBe(200);
+    const unfinished = () =>
+      app.db
+        .select({ title: pages.title })
+        .from(notionLinks)
+        .innerJoin(pages, eq(pages.id, notionLinks.pageId))
+        .where(and(isNull(notionLinks.notionEditedAt), ne(pages.kind, "block")))
+        .all()
+        .map(({ title }) => title)
+        .sort();
+    const outOfReach = { status: "failed", error: tIn("fr", "error.notFound") };
+
+    beforeEach(async () => {
+      personal = ws;
+      ws = (await boris.post("/api/workspaces", { name: "Shared import" })).json().workspace.id;
+      alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.test", password: "fixture-password" });
+      aliceId = await alice.id();
+      await setRole("editor");
+      notion.setNotesIcon(`${NOTION_FILE_ORIGIN}/files/pic.png?notes=1&replacement=1`);
+      // The second task also has an option its column doesn't list, met after its relation was asked from Notion.
+      const queryDatabase = NotionClient.prototype.queryDatabase;
+      vi.spyOn(NotionClient.prototype, "queryDatabase").mockImplementation(async function (this: NotionClient, id) {
+        const rows = await queryDatabase.call(this, id);
+        const plumber = rows.find((row) => row.id === IDS.task2);
+        if (plumber) plumber.properties.Tags = { id: "tg", type: "multi_select", multi_select: [{ id: "t9", name: "late", color: "red" }] };
+        return rows;
+      });
+    });
+
+    it.each<[string, Once]>([
+      ["any page is made", onAnswer("users")],
+      ["a row gets its values and a new option", onAnswer("propertyItems")],
+      ["an icon is saved", onAnswer("download", (url) => url.includes("notes=1"))],
+      ["a cover is stored", onAnswer("download", (url) => url.includes("cover.png"))],
+      ["a stored file is published", onStoredFile],
+      ["a page gets its content", onAnswer("blockChildren", (id) => id === IDS.home)],
+      ["waiting pages get their synced blocks", onAnswer("blockChildren", (id) => id === IDS.house)],
+    ])("writes nothing more once the importer has left the space before %s, and finishes later", async (_moment, once) => {
+      let before: ReturnType<typeof written> | undefined;
+      const reached = once(async () => {
+        await leave();
+        before = written();
+      });
+      const { lastImportAt, job } = await runImport(undefined, "failed", alice, boris);
+      expect(reached()).toBe(true);
+      expect(job).toMatchObject(outOfReach);
+      expect(job).not.toHaveProperty("errorCode");
+      expect(lastImportAt).toBeNull();
+      // Reserved while the file was on its way.
+      expect({ ...written(), counters: null, reservations: null }).toEqual({ ...before!, counters: null, reservations: null });
+      expectNothingLeftBehind();
+      expect(missingBlocks()).toEqual([]);
+      expect((await alice.get(`/api/import/notion?workspaceId=${ws}`)).statusCode).toBe(404);
+
+      // Back in the space, the import goes on from there without duplicates.
+      await setRole("editor");
+      await runImport({}, "done", alice);
+      const titles = (await tree()).map(({ title }) => title).sort();
+      expect(titles).toEqual(["Glossary", "Home", "Notes", "Projects", "Tasks"]);
+      const tasks = await getDb(getPage("Tasks").id);
+      expect(tasks.rows.map(({ title }) => title).sort()).toEqual(["Buy paint", "Call plumber"]);
+      const late = prop(tasks, "Tags").config.options!.filter(({ name }) => name === "late");
+      expect(late).toHaveLength(1);
+      expect(tasks.rows.find(({ title }) => title === "Call plumber")!.values[prop(tasks, "Tags").id]).toEqual([late[0]!.id]);
+      expect(JSON.stringify(content(getPage("Home").id))).toContain("Welcome");
+      expect(sources(content(getPage("Notes").id))).toHaveLength(2);
+      expect(getPage("Notes").icon).toMatch(/^icon:/);
+      expect(unfinished()).toEqual([]);
+      expect(missingBlocks()).toEqual([]);
+      expectNothingLeftBehind();
+    });
+
+    it("doesn't mark pages as finished when the importer leaves after the last of them is written", async () => {
+      const stored = app.collab.storeHooks.onStored;
+      let left = false;
+      app.collab.storeHooks.onStored = (pageId, json) => {
+        stored?.(pageId, json);
+        // Notes waits for its synced blocks: it comes last.
+        if (left || pageId !== getPage("Notes").id) return;
+        left = true;
+        app.db
+          .delete(workspaceMembers)
+          .where(and(eq(workspaceMembers.workspaceId, ws), eq(workspaceMembers.userId, aliceId)))
+          .run();
+      };
+      const { lastImportAt, job } = await runImport(undefined, "failed", alice, boris);
+      expect(left).toBe(true);
+      expect(job).toMatchObject(outOfReach);
+      expect(lastImportAt).toBeNull();
+      expect(JSON.stringify(content(getPage("Notes").id))).toContain("First notes.");
+      expect(unfinished()).toHaveLength(8);
+    });
+
+    it.each<[string, () => Promise<unknown>]>([
+      ["may only read the space", () => setRole("viewer")],
+      ["may only comment in the space", () => setRole("commenter")],
+      ["has a disabled account", async () => expect((await boris.patch(`/api/admin/users/${aliceId}`, { disabled: true })).statusCode).toBe(200)],
+      ["finds the page it goes under in the trash", async () => expect((await boris.delete(`/api/pages/${getPage("Imports").id}`)).statusCode).toBe(200)],
+      ["finds the page it goes under in another space", () => takeAway("Imports")],
+    ])("stops when the importer now %s", async (_change, change) => {
+      const parentId = await alice.createPage(ws, "Imports");
+      let before: ReturnType<typeof written> | undefined;
+      const reached = onAnswer(
+        "blockChildren",
+        (id) => id === IDS.notes,
+      )(async () => {
+        await change();
+        before = written();
+      });
+      const { job } = await runImport({ token: "secret_good_token", parentId }, "failed", alice, boris);
+      expect(reached()).toBe(true);
+      expect(job).toMatchObject(outOfReach);
+      expect(written()).toEqual(before);
+      expect(JSON.stringify(content(getPage("Home").id))).toContain("Welcome");
+      expect(getPage("Notes").contentJson).toBeNull();
+      expect(missingBlocks()).toEqual([]);
+      expectNothingLeftBehind();
+    });
+
+    it.each<[title: string, left: string[], when: string, once: Once]>([
+      ["Notes", ["Notes"], "its content is read", onAnswer("blockChildren", (id) => id === IDS.notes)],
+      ["Notes", ["Notes"], "its icon is copied", onAnswer("download", (url) => url.includes("notes=1"))],
+      // Everything in it goes along.
+      ["Home", ["Buy paint", "Call plumber", "Home", "Notes"], "its cover is stored", onStoredFile],
+      ["Tasks", ["Call plumber", "Tasks"], "its rows get their values", onAnswer("propertyItems")],
+    ])("leaves %s alone, with %j to finish, when it goes to a private space as %s", async (title, left, _when, once) => {
+      let before: ReturnType<typeof written> | undefined;
+      const moved = () => new Set(before!.pages.filter(({ workspaceId }) => workspaceId === personal).map(({ id }) => id));
+      const reached = once(async () => {
+        await takeAway(title);
+        before = written();
+      });
+      const { job } = await runImport(undefined, "done", alice);
+      expect(reached()).toBe(true);
+      const there = ({ pages, files }: ReturnType<typeof written>) => ({
+        pages: pages.filter(({ workspaceId }) => workspaceId === personal),
+        files: files.filter(({ pageId }) => moved().has(pageId)),
+      });
+      expect(there(written())).toEqual(there(before!));
+      expect(unfinished()).toEqual(expect.arrayContaining(left));
+      // The rest of the import went on.
+      expect(getPage("Projects").icon).toMatch(/^icon:/);
+      expect(unfinished()).not.toContain("Projects");
+      expect(JSON.stringify(job)).not.toContain(personal);
+      expect(missingBlocks()).toEqual([]);
+      expectNothingLeftBehind();
+
+      // Someone who can edit it there finishes it.
+      await runImport({});
+      expect(unfinished()).toEqual([]);
+      expect(getPage(title).workspaceId).toBe(personal);
+      expect(JSON.stringify(content(getPage("Notes").id))).toContain("First notes.");
+      expect((await getDb(getPage("Tasks").id)).rows).toHaveLength(2);
+      expect(missingBlocks()).toEqual([]);
+      expectNothingLeftBehind();
+    });
+
+    it("counts a page it had to leave alone as unchanged", async () => {
+      await runImport(undefined, "done", alice);
+      notion.editNotes("Second notes.");
+      onAnswer("blockChildren", (id) => id === IDS.notes)(() => takeAway("Notes"));
+      const { job } = await runImport({}, "done", alice);
+      expect(job.report).toMatchObject({ updated: 0, unchanged: 8 });
+      expect(JSON.stringify(content(getPage("Notes").id))).toContain("First notes.");
+      expect(unfinished()).toEqual(["Notes"]);
+    });
+
+    it("still fills in a page put in the trash meanwhile, files included, so it can be restored", async () => {
+      onStoredFile(async () => expect((await boris.delete(`/api/pages/${getPage("Home").id}`)).statusCode).toBe(200));
+      const { job } = await runImport(undefined, "done", alice);
+      expect(job.report.files).toBe(2);
+      const home = getPage("Home");
+      expect(home.deletedAt).not.toBeNull();
+      expect((await boris.post(`/api/pages/${home.id}/restore`)).statusCode).toBe(200);
+      expect((await boris.get(home.cover!)).rawPayload).toHaveLength(fixtureImageBytes);
+      expect(JSON.stringify(content(home.id))).toContain("Welcome");
+      expectNothingLeftBehind();
+    });
+
+    it("shows no missing synced block in the pages of an import that stops halfway", async () => {
+      onAnswer(
+        "blockChildren",
+        (id) => id === IDS.task1,
+      )(async () => {
+        throw new Error("Stopped on purpose");
+      });
+      const { job } = await runImport(undefined, "failed", alice);
+      expect(job.error).toBe("Stopped on purpose");
+      expect(sources(content(getPage("Home").id))).toHaveLength(1);
+      expect(missingBlocks()).toEqual([]);
+      await runImport({}, "done", alice);
+      expect(sources(content(getPage("Notes").id))).toHaveLength(2);
+      expect(missingBlocks()).toEqual([]);
+    });
+
+    it("keeps a synced block inside another one", async () => {
+      const blockChildren = NotionClient.prototype.blockChildren;
+      vi.spyOn(NotionClient.prototype, "blockChildren").mockImplementation(async function (this: NotionClient, id) {
+        const blocks = await blockChildren.call(this, id);
+        const inner = { object: "block", id: "s3", type: "synced_block", has_children: true, synced_block: { synced_from: { block_id: "s9" } } } as const;
+        return id === "s1" ? [...blocks, inner] : blocks;
+      });
+      const { job } = await runImport(undefined, "done", alice);
+      expect(job.report.notes.syncedBlock).toBeUndefined();
+      const [outer] = sources(content(getPage("Home").id));
+      const [inner] = sources(content(outer!));
+      expect(JSON.stringify(content(outer!))).toContain("Shared notice");
+      expect(JSON.stringify(content(inner!))).toContain("From elsewhere");
+      expect(sources(content(getPage("Notes").id))).toEqual([outer, inner]);
+      expect(missingBlocks()).toEqual([]);
+    });
+
+    it.each<[string, number, () => Promise<unknown>]>([
+      ["left the space", 404, () => leave()],
+      ["signed out", 401, () => alice.post("/api/auth/logout")],
+    ])("isn't started, nor its token saved, for someone who %s while Notion checked it", async (_change, status, change) => {
+      const reached = onAnswer("me")(async () => void (await change()));
+      const res = await alice.post("/api/import/notion", { workspaceId: ws, token: "secret_good_token" });
+      expect(reached()).toBe(true);
+      expect(res.statusCode, res.body).toBe(status);
+      expect((await boris.get(`/api/import/notion?workspaceId=${ws}`)).json()).toEqual({ connected: false, lastImportAt: null, job: null });
+      expect(await tree()).toEqual([]);
+    });
   });
 
   it("refuses bad tokens and people outside the space", async () => {

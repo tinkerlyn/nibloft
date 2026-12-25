@@ -16,6 +16,8 @@ import type { DbLike } from "./db/index.js";
 import { pages, surfaceHeads, surfaceItems, surfaceScopes, syncInstance } from "./db/schema.js";
 import { HttpError } from "./http.js";
 import { registerJsonBodyCreator, unsupportedPageType } from "./page-types.js";
+import { checkSurfaceStorageGrowth } from "./storage-quota.js";
+import { isMeteredSurfaceItem, itemStorageBytes } from "./surface-payload.js";
 
 export type Head = typeof surfaceHeads.$inferSelect;
 export type Scope = typeof surfaceScopes.$inferSelect;
@@ -208,6 +210,7 @@ export function copySurface(db: DbLike, source: Pick<Page, "id" | "kind" | "page
   let seq = 0;
   let liveItems = 0;
   let retainedBytes = 0;
+  let drawingBytes = 0;
   for (const scope of scopes) {
     const created = db
       .insert(surfaceScopes)
@@ -248,11 +251,13 @@ export function copySurface(db: DbLike, source: Pick<Page, "id" | "kind" | "page
           updatedAt: now,
         })
         .run();
+      if (isMeteredSurfaceItem(row.type)) drawingBytes += itemStorageBytes(row.payload, row.data);
     }
     if (rows.length) db.update(surfaceScopes).set({ itemSeq: seq }).where(eq(surfaceScopes.pk, created.pk)).run();
     liveItems += rows.length;
     retainedBytes += scope.liveBytes;
   }
+  checkSurfaceStorageGrowth(db, pageId, actor, [{ accountId: actor, at: now, bytes: drawingBytes }]);
   if (!scopes.length || (original.pageType === "whiteboard" && scopes.length !== 1)) throw new Error("Cannot copy an invalid surface");
   db.update(surfaceHeads)
     .set({

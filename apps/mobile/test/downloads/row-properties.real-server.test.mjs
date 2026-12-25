@@ -91,6 +91,9 @@ it("downloads a never-opened favorite's properties, keeps them offline, and repl
   const id = await first.model.setCells(selected, row.id, { [amount.id]: 17 });
   const pending = await first.replica.read("SELECT * FROM sync_outbox");
   expect(pending).toMatchObject([{ id, state: "queued" }]);
+  const kept = (replica) => replica.read("SELECT body FROM download_pages WHERE page_id = ?", [row.id]);
+  const cachedBody = await kept(first.replica);
+  expect(cachedBody).toHaveLength(1);
   queue.stop();
   await queue.settled();
   await first.replica.close();
@@ -101,7 +104,8 @@ it("downloads a never-opened favorite's properties, keeps them offline, and repl
   const offline = makeQueue(reopened.replica, reopenedWire, () => network);
   offline.wake();
   await offline.settled();
-  expect(await offline.readDocument(row.id)).toBeTruthy();
+  expect(await offline.readDocument(row.id)).toBeNull();
+  expect(await kept(reopened.replica)).toEqual(cachedBody);
   expect(offline.getSnapshot().pages.get(row.id).readiness).toEqual({ status: "ready" });
   expect(await reopened.replica.read("SELECT * FROM sync_outbox")).toEqual(pending);
   const view = window(reopened);
@@ -120,6 +124,7 @@ it("downloads a never-opened favorite's properties, keeps them offline, and repl
     });
     expect(await reopened.replica.read("SELECT * FROM sync_outbox")).toEqual(pending);
     expect(await reopened.engine.sync()).toEqual({ phase: "idle" });
+    expect(await offline.readDocument(row.id)).toBeTruthy();
     expect(f.calls.flatMap(({ request }) => request.commands)).toMatchObject([{ id, payload: { values: { [amount.id]: 17 } } }]);
     expect((await view.readRowWindow(row.id)).rows[0].row.values[amount.id]).toBe(17);
     expect(ok(await f.browser.get(db + "/rows/" + row.id)).row.values).toMatchObject({
@@ -217,7 +222,8 @@ it.each([303, 304])("upgrades from R04/%i with a pinned row, a verified original
     protectedWork: true,
     copy: { updatedAt: last === 304 ? completed : null, readiness: { status: "ready" } },
   });
-  expect(await readFile(await queue.readAsset(row.id, attachment.id))).toEqual(bytes);
+  expect(await queue.readAsset(row.id, attachment.id)).toBeNull();
+  expect(await readFile(await current.replica.originalPath(original.hash))).toEqual(bytes);
 
   const view = current.model.openView({ databaseId: database.id }, { rowPageId: row.id });
   try {

@@ -1,7 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { FastifyInstance } from "fastify";
+import { randomUUID } from "node:crypto";
+import { buffer } from "node:stream/consumers";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { FastifyInstance, LightMyRequestResponse } from "fastify";
+import yauzl from "yauzl";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
-import { startFakeNextcloud, type FakeNextcloud } from "./nextcloud-fake.js";
+import { fakeNextcloud, type FakeNextcloud } from "./nextcloud-fake.js";
 
 let app: FastifyInstance;
 let nc: FakeNextcloud;
@@ -10,7 +13,8 @@ let alice: Client;
 let page: string;
 
 beforeEach(async () => {
-  nc = await startFakeNextcloud();
+  nc = fakeNextcloud();
+  vi.stubGlobal("fetch", nc.fetch);
   app = await makeApp();
   boris = await setupAdmin(app);
   alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
@@ -19,13 +23,111 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
-  await app.close();
-  await nc.close();
+  try {
+    await app.close();
+    app.db.$client.close();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 const enable = (values: Record<string, unknown>) => boris.patch("/api/admin/plugins/nextcloud", { enabled: true, values });
 
+function ok(res: LightMyRequestResponse) {
+  expect(res.statusCode, res.body).toBe(200);
+  return res.json();
+}
+
+async function fileCell() {
+  ok(await enable({ url: nc.url }));
+  const userId = await alice.id();
+  ok(await alice.post("/api/plugins/nextcloud/login/password", { login: "boris@example.com", password: "app-pw-manual" }));
+  const { database } = ok(await boris.post("/api/databases", { workspaceId: await boris.personalWorkspace(), title: "Files" }));
+  const databaseId = database.id as string;
+  const dbPath = `/api/databases/${databaseId}`;
+  const propertyId = ok(await boris.post(`${dbPath}/properties`, { name: "Files", type: "file" })).property.id as string;
+  const rowId = ok(await boris.post(`${dbPath}/rows`, {})).row.id as string;
+  const pagePath = `/api/pages/${rowId}`;
+  const grant = async (role: "editor" | "viewer") => ok(await boris.put(`${pagePath}/shares`, { userId, role }));
+  const dest = { databaseId, rowId, propertyId, path: "/Notes.md", maxBytes: 40 };
+  const copy = (changes?: Partial<typeof dest>, client = alice) => client.post("/api/plugins/nextcloud/file-cell-source", { ...dest, ...changes });
+  await grant("editor");
+  return { copy, databaseId, rowId, propertyId, grant, pagePath, rowPath: `${dbPath}/rows/${rowId}` };
+}
+
+async function exportHasFile(pagePath: string, bytes: Buffer) {
+  const res = await alice.get(`${pagePath}/export`);
+  expect(res.statusCode).toBe(200);
+  const zip = await yauzl.fromBufferPromise(res.rawPayload, { lazyEntries: true });
+  let containsFile = false;
+  for await (const entry of zip.eachEntry()) {
+    const contents = await buffer(await zip.openReadStreamPromise(entry));
+    containsFile ||= entry.fileName.includes("Notes.md") || contents.includes(bytes);
+  }
+  return containsFile;
+}
+
 describe("nextcloud plugin", () => {
+  it("returns uncached source bytes, then publishes them only on an idempotent Files-cell commit", async () => {
+    const cell = await fileCell();
+    const copied = await cell.copy();
+    expect(copied.statusCode).toBe(200);
+    expect(copied.headers).toMatchObject({ "cache-control": "no-store", "content-type": "application/octet-stream", "x-content-type-options": "nosniff" });
+    expect(copied.body).toBe("# Notes");
+    expect(await exportHasFile(cell.pagePath, copied.rawPayload)).toBe(false);
+
+    const time = Date.now().toString(16).padStart(12, "0");
+    const uploadId = `${time.slice(0, 8)}-${time.slice(8)}-7${randomUUID().slice(15)}`;
+    const preparePath = `${cell.rowPath}?${new URLSearchParams({ propertyId: cell.propertyId, uploadId })}`;
+    const boundary = "nextcloud-cell-fixture";
+    const payload = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="Notes.md"\r\nContent-Type: text/markdown\r\n\r\n`),
+      copied.rawPayload,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const prepare = () => alice.request("PATCH", preparePath, payload, { "content-type": `multipart/form-data; boundary=${boundary}` });
+    const commit = () => alice.patch(cell.rowPath, { fileUploads: { propertyId: cell.propertyId, ids: [uploadId] } });
+    expect(ok(await prepare())).toEqual({ fileUpload: { id: uploadId } });
+    await cell.grant("viewer");
+    expect(await exportHasFile(cell.pagePath, copied.rawPayload)).toBe(false);
+    expect((await commit()).statusCode).toBe(404);
+
+    await cell.grant("editor");
+    expect(ok(await prepare())).toEqual({ fileUpload: { id: uploadId } });
+    expect(ok(await commit()).fileUploadsCommitted).toBe(true);
+    const { row } = ok(await commit());
+    expect(row.values[cell.propertyId]).toEqual([{ id: expect.any(String), name: "Notes.md" }]);
+    await cell.grant("viewer");
+    expect(await exportHasFile(cell.pagePath, copied.rawPayload)).toBe(true);
+  });
+
+  it("requires a live editable destination before reading upstream and before returning source bytes", async () => {
+    const cell = await fileCell();
+    nc.calls.length = 0;
+    expect((await cell.copy({}, new Client(app))).statusCode).toBe(401);
+    expect((await cell.copy({ databaseId: cell.rowId })).statusCode).toBe(404);
+    expect((await cell.copy({ propertyId: cell.rowId })).statusCode).toBe(404);
+    ok(await boris.patch(cell.pagePath, { locked: true }));
+    expect((await cell.copy()).statusCode).toBe(404);
+    ok(await boris.patch(cell.pagePath, { locked: false }));
+    await cell.grant("viewer");
+    expect((await cell.copy()).statusCode).toBe(404);
+    expect(nc.calls).toEqual([]);
+
+    await cell.grant("editor");
+    expect((await cell.copy({ maxBytes: 4 })).statusCode).toBe(413);
+    nc.onDownload = async () => new Response("synthetic bytes without a size header");
+    expect((await cell.copy({ maxBytes: 4 })).statusCode).toBe(413);
+    nc.onDownload = async () => {
+      await cell.grant("viewer");
+      return undefined;
+    };
+    const revoked = await cell.copy();
+    expect(revoked.statusCode).toBe(404);
+    expect(revoked.body).not.toContain("# Notes");
+    expect(await exportHasFile(cell.pagePath, Buffer.from("# Notes"))).toBe(false);
+  });
+
   it("is off until the admin turns it on, and asks for its address", async () => {
     expect((await boris.get("/api/plugins/nextcloud/status")).statusCode).toBe(404);
     expect((await enable({})).statusCode).toBe(200);

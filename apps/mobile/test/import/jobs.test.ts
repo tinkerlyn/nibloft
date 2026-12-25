@@ -471,6 +471,18 @@ it("shows the configured 413 limit", async () => {
   expect(f.current()).toMatchObject({ state: "failed", reason: "tooLarge", limitMessage: expect.stringContaining("12 MB") });
 });
 
+it("keeps which storage limit refused an upload, and doesn't send it again", async () => {
+  const f = await fixture();
+  f.api.submit.mockRejectedValueOnce(apiError(413, { error: "storage_limit", message: "Full.", reason: "member_allocation" }));
+  await f.start();
+  f.turn();
+  await f.jobs.tick();
+  expect(f.api.submit).toHaveBeenCalledOnce();
+  const reopened = f.open();
+  await reopened.load();
+  expect(f.current(reopened)).toMatchObject({ state: "failed", errorCode: "storage_limit", errorReason: "member_allocation" });
+});
+
 it.each(["server_error", "malformed"] as const)("limits automatic retries for %s and offers manual retry", async (code) => {
   const f = await fixture();
   f.api.submit.mockRejectedValue(new ConnectionError(code));

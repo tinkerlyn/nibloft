@@ -42,6 +42,7 @@ const deviceScope = z.discriminatedUnion("kind", [
       z.strictObject({ browserSessionParam: name }),
     ]),
   }),
+  z.strictObject({ ...shared, kind: z.literal("team"), minimum: z.literal("viewer"), param: name, guests: z.literal(false) }),
   z.strictObject({ ...shared, kind: z.literal("space"), minimum: z.enum([...PAGE_ROLES, "owner"]), param: name }),
   z.strictObject({ ...shared, ...pageState, kind: z.enum(["page", "database"]) }),
   z.strictObject({ ...shared, ...pageState, kind: z.literal("surface"), scopeParam: name.optional() }),

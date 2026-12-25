@@ -140,8 +140,10 @@ it("preserves the reply on a viewer demotion between catalog pull and dispatch",
   expect(await d.engine.sync()).toEqual({ phase: "idle" });
   expect((await d.view(s.page)).threads[0].comments.map(({ body }) => body)).toEqual(["Root"]);
   expect(await d.engine.readDiscussion(s.page)).toMatchObject({ canComment: false });
-  expect(await d.engine.readNotSent()).toMatchObject([
-    { reason: "no_permission", personal: { pageId: s.page }, command: { id, payload: { body: "will be refused" } } },
+  expect(await d.engine.readNotSent()).toEqual([]);
+  expect(await d.engine.discardNotSent(id)).toBe(false);
+  expect(await d.replica.read("SELECT reason, command->>'$.payload.body' AS body FROM sync_outbox WHERE id = ?", [id])).toEqual([
+    { reason: "no_permission", body: "will be refused" },
   ]);
 }, 120_000);
 
@@ -191,9 +193,10 @@ it("holds an orphan reply after its browser thread is deleted", async () => {
   json(await s.browser.delete("/api/comments/" + root));
   expect(await d.engine.sync()).toEqual({ phase: "idle" });
   expect((await d.view(s.page)).threads).toEqual([]);
-  // The live route uses no_permission when it can no longer disclose the thread.
-  expect(await d.engine.readNotSent()).toMatchObject([{ reason: "no_permission", command: { id } }]);
-  await expect(d.engine.resubmitNotSent(id)).rejects.toThrow("unavailable");
+  // The refusal cannot prove whether the thread was removed or the person lost access.
+  expect(await d.engine.readNotSent()).toEqual([]);
+  expect(await d.replica.read("SELECT reason FROM sync_outbox WHERE id = ?", [id])).toEqual([{ reason: "no_permission" }]);
+  await expect(d.engine.resubmitNotSent(id)).rejects.toThrow("no longer available");
 }, 120_000);
 
 it("holds an offline resolve after a browser resolve and reopen and retries against the reviewed state", async () => {

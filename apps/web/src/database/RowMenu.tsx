@@ -8,6 +8,7 @@ import { api } from "../lib/api";
 import { useCapabilities } from "../lib/capabilities";
 import { canDuplicateTypes } from "../page-types/type";
 import { copyText } from "../lib/browser";
+import { captureContentAccess } from "../lib/content-access";
 import { keys, useFavorites } from "../lib/queries";
 import { Popover } from "./Popover";
 import { toElement, type MenuAnchor } from "../components/PageMenu";
@@ -63,6 +64,7 @@ export function RowMenu({
   const element = useMemo(() => toElement(anchor), [anchor]);
   const search = useRef<HTMLInputElement>(null);
   const row = rows.length === 1 ? rows[0] : null;
+  const allowed = captureContentAccess(row?.id ?? data.id);
   const starred = !!row && !!favorites.data?.some((p) => p.id === row.id);
 
   const close = (action: () => unknown) => () => {
@@ -77,7 +79,10 @@ export function RowMenu({
   }
 
   async function duplicate() {
-    for (const r of rows) await actions.duplicateRow.mutateAsync(r.id);
+    for (const r of rows) {
+      if (!allowed()) return;
+      await actions.duplicateRow.mutateAsync(r.id);
+    }
     onDone?.();
   }
 
@@ -100,7 +105,7 @@ export function RowMenu({
     entries.push(
       { key: "open", section: "", icon: <Maximize2 size={15} />, label: t("common.open"), run: close(() => navigate(rowHref(row))) },
       { key: "tab", icon: <ExternalLink size={15} />, label: t("page.openNewTab"), run: close(() => void window.open(rowHref(row), "_blank", "noopener")) },
-      { key: "link", section: "", icon: <Link2 size={15} />, label: t("page.copyLink"), run: close(() => copyText(`${location.origin}${rowHref(row)}`)) },
+      { key: "link", section: "", icon: <Link2 size={15} />, label: t("page.copyLink"), run: close(() => copyText(`${location.origin}${rowHref(row)}`, allowed)) },
     );
   }
   if (editable && row && subItemProps(data.properties)) {

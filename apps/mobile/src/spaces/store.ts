@@ -63,7 +63,10 @@ export class SpaceAdminStore {
 
   async put(attempt: SpaceAttempt, previous?: string) {
     const { available } = this;
-    const scope = spaceWriteScope(attempt.change);
+    const { change } = attempt;
+    const scope = spaceWriteScope(change);
+    // The receipt keeps the wire intent. The directory scope is only needed before a new write is reserved.
+    const wire = change.kind === "member" || change.kind === "group" ? { kind: change.kind, space: change.space, grant: change.grant } : change;
     await this.replica.write(function* (tx) {
       if (!available() || (yield* tx.all("SELECT 1 FROM sync_recovery")).length) throw new ConnectionError("cancelled");
       if (previous) {
@@ -73,7 +76,11 @@ export class SpaceAdminStore {
       }
       const [occupied] = yield* tx.all("SELECT 1 FROM space_admin_attempt WHERE scope = ?", [scope]);
       if (occupied) throw new ConnectionError("locked");
-      yield* tx.run({ table: "space_admin_attempt" }, "INSERT INTO space_admin_attempt VALUES (?, ?, ?)", [scope, attempt.key, JSON.stringify(attempt)]);
+      yield* tx.run({ table: "space_admin_attempt" }, "INSERT INTO space_admin_attempt VALUES (?, ?, ?)", [
+        scope,
+        attempt.key,
+        JSON.stringify({ ...attempt, change: wire }),
+      ]);
     });
   }
 
@@ -94,8 +101,38 @@ export class SpaceAdminStore {
     return row && { ...parseMembership(JSON.parse(row.membership)), readAt: row.read_at };
   }
 
+  watchMembership(scope: SpaceScope, invalidate: () => void) {
+    const projection = () =>
+      this.replica
+        .read<{ seq: number; reset: string | null; session: string; generation: string; role: string | null }>(
+          `SELECT json_extract(watermark, '$.seq') AS seq, reset, session, json_extract(watermark, '$.incarnation') AS generation,
+                (SELECT json_extract(frame, '$.role') FROM sync_frames WHERE key = ?) AS role
+           FROM sync_catalog WHERE NOT EXISTS (SELECT 1 FROM sync_recovery)`,
+          ["space:" + scope.space],
+        )
+        .then(([row]) => row);
+    let active = true;
+    let current = projection().catch(() => undefined);
+    const stop = this.replica.subscribe(({ changes }) => {
+      if (
+        !changes.some(({ table, key }) => table === "sync_catalog" || table === "sync_recovery" || (table === "sync_frames" && key === "space:" + scope.space))
+      )
+        return;
+      const before = current;
+      current = projection().catch(() => undefined);
+      void Promise.all([before, current]).then(([a, b]) => {
+        if (active && (JSON.stringify(a) !== JSON.stringify(b) || !b)) invalidate();
+      });
+    });
+    return () => {
+      active = false;
+      stop();
+    };
+  }
+
   save(scope: SpaceScope, snapshot: MembershipSnapshot, signal: AbortSignal) {
     const { available } = this;
+    const { team: _team, ...grants } = snapshot;
     return this.replica.write(function* (tx) {
       if (signal.aborted || !available()) return;
       const [valid] = yield* tx.all(
@@ -111,7 +148,7 @@ export class SpaceAdminStore {
         scope.generation,
         scope.role,
         snapshot.readAt,
-        JSON.stringify(snapshot),
+        JSON.stringify(grants),
       ]);
       return true;
     });

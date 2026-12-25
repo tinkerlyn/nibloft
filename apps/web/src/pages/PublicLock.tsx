@@ -9,10 +9,54 @@ export function lockOf(error: unknown): "password_required" | "link_expired" | n
 }
 
 /**
- * What a visitor sees before a protected link opens: a small password page, or "This link has expired". `unlockPath`
- * is the API address that takes the password (`/public/<token>/unlock` or `/forms/<token>/unlock`).
+ * The one answer for a public link or form that is missing, was removed or is turned off: which of these it is stays
+ * unsaid. Older servers gave the policy's own code with the same 404. Any other error is not about the link's existence.
  */
-export function PublicLock({ lock, unlockPath, onUnlocked }: { lock: "password_required" | "link_expired"; unlockPath: string; onUnlocked: () => void }) {
+export function isUnavailable(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 404 && ["not_found", "public_links_off", "public_forms_off"].includes(error.code);
+}
+
+/** The server couldn't answer for now (offline, too many requests, a failure), so nothing is known about the link. */
+export function isTemporary(error: unknown): error is ApiError {
+  return error instanceof ApiError && (error.status === 0 || error.status === 429 || error.status >= 500);
+}
+
+/** What the server last said for certain about a public link, page or form: its content, or why there is none. */
+export interface Answer<T> {
+  content?: T;
+  refusal?: ApiError;
+}
+
+/**
+ * The answer to keep as a query's data. A refusal takes the place of the content there, so a passing failure, which only
+ * sets the query's error, can't bring back what was refused: only the next successful answer does.
+ */
+export async function answerOf<T>(request: Promise<T>): Promise<Answer<T>> {
+  try {
+    return { content: await request };
+  } catch (error) {
+    if (isTemporary(error) || !(error instanceof ApiError)) throw error;
+    return { refusal: error };
+  }
+}
+
+/**
+ * What a visitor sees before a protected link opens: a small password page, or "This link has expired". `unlockPath`
+ * is the API address that takes the password (`/public/<token>/unlock` or `/forms/<token>/unlock`), `unavailable` what
+ * to say when the link or form was taken down in the meantime. `onUnlocked` asks for the content again: when that fails,
+ * the password can be sent again.
+ */
+export function PublicLock({
+  lock,
+  unlockPath,
+  unavailable,
+  onUnlocked,
+}: {
+  lock: "password_required" | "link_expired";
+  unlockPath: string;
+  unavailable: string;
+  onUnlocked: () => Promise<void>;
+}) {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -38,9 +82,10 @@ export function PublicLock({ lock, unlockPath, onUnlocked }: { lock: "password_r
           setError(null);
           try {
             await api(unlockPath, { method: "POST", body: { password } });
-            onUnlocked();
+            await onUnlocked();
           } catch (err) {
             setError(err);
+          } finally {
             setBusy(false);
           }
         }}
@@ -54,7 +99,7 @@ export function PublicLock({ lock, unlockPath, onUnlocked }: { lock: "password_r
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
-        <ErrorText error={error} />
+        <ErrorText error={isUnavailable(error) ? unavailable : error} />
         <Button type="submit" className="w-full" disabled={busy || !password}>
           {t("public.unlock")}
         </Button>

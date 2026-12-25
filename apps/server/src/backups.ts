@@ -7,21 +7,30 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import Database from "better-sqlite3";
 import yazl from "yazl";
-import { backupScheduleInput, nextOccurrence, t, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
+import {
+  backupPasswordFate,
+  backupScheduleInput,
+  nextOccurrence,
+  t,
+  webdavFolderUrl,
+  type BackupDestination,
+  type BackupSchedule,
+  type BackupScheduleInput,
+} from "@nibloft/shared";
 import { HttpError } from "./http.js";
 import { backupSchedules } from "./db/schema.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
-import { fileStore } from "./files.js";
+import { fileStore, isFileId } from "./files.js";
 import { holdBackupFiles } from "./attachments.js";
-import { markMobileBackupForRestore } from "./mobile/changes/generation.js";
+import { prepareBackupDatabase } from "./backup-database.js";
 
 const ROW = "default";
 /** The copies this feature makes, and deletes when there are too many: nothing else in the folder is touched. */
 const COPY = /^nibloft-backup-\d{4}-\d{2}-\d{2}-\d{4}\.zip$/;
 
 /**
- * A full backup as a zip stream: a consistent copy of the database and every file of the data folder. Restoring =
- * unzipping into the data folder. `cleanup` removes the database copy once the zip is written.
+ * A full backup as a zip stream: a consistent database copy, its published originals, and the other data directories.
+ * Restoring = unzipping into the data folder. `cleanup` removes the database copy once the zip is written.
  */
 export async function fullBackupZip(app: FastifyInstance) {
   await app.collab.flushPendingStores();
@@ -37,15 +46,10 @@ export async function fullBackupZip(app: FastifyInstance) {
   try {
     await app.db.$client.backup(snapshot);
     const copy = new Database(snapshot);
+    let originals: string[];
     try {
-      copy.pragma("synchronous = FULL");
-      markMobileBackupForRestore(copy);
-      // A database restore requires fresh push consent. Erase leases, grants and handles from the copied pages.
-      copy.pragma("secure_delete = ON");
-      copy.exec("DELETE FROM mobile_push_events; DELETE FROM mobile_push_installations; DELETE FROM mobile_push_sender;");
-      // Restoring an older snapshot must not make an already spent operator approval usable.
-      copy.exec("DELETE FROM mobile_step_up_flows WHERE request_route IS NOT NULL; DELETE FROM mobile_step_up_grants WHERE request_route IS NOT NULL;");
-      copy.pragma("wal_checkpoint(TRUNCATE)");
+      prepareBackupDatabase(copy);
+      originals = copy.prepare<[], { id: string }>("SELECT id FROM attachments ORDER BY id").all().map(({ id }) => id).filter(isFileId);
     } finally {
       copy.close();
     }
@@ -61,9 +65,14 @@ export async function fullBackupZip(app: FastifyInstance) {
     };
     // Attached files kept in a bucket aren't copied: the bucket has its own copies (versioning, replication). A note says
     // where they are, so that a restore points the server at the same bucket.
-    const dirs =
-      files.kind === "s3" ? ["avatars", "icons", "branding", "plugins", "plugin-data"] : ["uploads", "avatars", "icons", "branding", "plugins", "plugin-data"];
-    for (const dir of dirs) addDir(path.join(dataDir, dir), dir);
+    for (const dir of ["avatars", "icons", "branding", "plugins", "plugin-data"]) addDir(path.join(dataDir, dir), dir);
+    if (files.kind === "folder") {
+      // Private stages and uploads that completed after the database snapshot have no entry in this copy.
+      for (const id of originals) {
+        const file = path.join(dataDir, "uploads", id);
+        if (fs.existsSync(file)) zip.addFile(file, `uploads/${id}`);
+      }
+    }
     if (files.kind === "s3") zip.addBuffer(Buffer.from(`${t("backup.s3MatchedRestore", { bucket: files.describe() })}\n`), "ATTACHED-FILES.txt");
     // The keys devices receive reminders with: without them, each device would have to turn notifications on again.
     if (fs.existsSync(path.join(dataDir, "vapid.json"))) zip.addFile(path.join(dataDir, "vapid.json"), "vapid.json");
@@ -115,8 +124,6 @@ interface Webdav {
   password: string;
 }
 
-const folderUrl = (url: string) => (url.endsWith("/") ? url : `${url}/`);
-
 async function davFetch(dav: Webdav, url: string, init: RequestInit & { duplex?: "half" } = {}) {
   const headers = { ...(init.headers as Record<string, string>), authorization: `Basic ${Buffer.from(`${dav.username}:${dav.password}`).toString("base64")}` };
   try {
@@ -135,7 +142,7 @@ async function davCheck(res: Response, what: string) {
 
 /** Puts a copy in a WebDAV folder (made if missing), and deletes the oldest copies beyond `keep`. */
 async function toWebdav(dav: Webdav, file: string, name: string, keep: number) {
-  const base = folderUrl(dav.url);
+  const base = webdavFolderUrl(dav.url);
   // Made if missing; an existing folder answers 405.
   await davFetch(dav, base, { method: "MKCOL" }).catch(() => undefined);
   const size = fs.statSync(file).size;
@@ -174,6 +181,14 @@ async function toFolder(dir: string, file: string, name: string, keep: number) {
   for (const old of names.slice(0, Math.max(0, names.length - keep))) await fs.promises.rm(path.join(dir, old), { force: true });
 }
 
+/** What a save does with the WebDAV password; refuses one that needs a password it doesn't give. */
+export function backupPassword(saved: BackupSchedule["destination"] | undefined, next: BackupDestination) {
+  const fate = backupPasswordFate(saved, next);
+  if (fate === "changed") throw new HttpError(400, "password_required", t("backup.passwordAgain"));
+  if (fate === "missing") throw new HttpError(400, "password_required", t("backup.passwordRequired"));
+  return fate;
+}
+
 /** The automatic backups: their schedule, kept in the database, and the runs it sets off. */
 export function createBackups(app: FastifyInstance) {
   const { db } = app;
@@ -198,14 +213,11 @@ export function createBackups(app: FastifyInstance) {
     };
   }
 
-  /** Saves the schedule; a WebDAV password left out keeps the saved one. */
+  /** Saves the schedule; a WebDAV password left out keeps the saved one where `backupPasswordFate` allows it. */
   function save(input: BackupScheduleInput) {
-    const old = row();
-    let secret: string | null = null;
-    if (input.destination.type === "webdav") {
-      secret = input.destination.password ? encryptSecret(key, input.destination.password) : (old?.secret ?? null);
-      if (!secret) throw new HttpError(400, "password_required", t("backup.passwordRequired"));
-    }
+    const fate = backupPassword(get()?.destination, input.destination);
+    const given = input.destination.type === "webdav" ? input.destination.password : undefined;
+    const secret = given ? encryptSecret(key, given) : fate === "kept" ? row()!.secret : null;
     const config = input.destination.type === "webdav" ? { ...input, destination: { ...input.destination, password: undefined } } : input;
     const values = { config, secret, nextRunAt: nextBackup(input), updatedAt: new Date() };
     db.insert(backupSchedules)

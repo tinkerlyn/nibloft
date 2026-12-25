@@ -1,7 +1,8 @@
 import * as Y from "yjs";
 import { readableDocument } from "../../downloads/store";
 import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN } from "../../reuse/document";
-import type { ReadTransaction, Task, WriteTransaction } from "../../storage";
+import { confirmsPersonalOrigin } from "../../policy/document-access";
+import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import { knownServerState, moveTypedToRecovery } from "./access";
@@ -93,7 +94,9 @@ function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint
  * without unsent editor rows is only read: its body is stored as it would be without this. `left` are the rows that had
  * left when the body was asked for (`dispatchedRows`).
  */
-export function* followBody(tx: WriteTransaction, pageId: string, body: Uint8Array, newId: () => string, left: ReadonlySet<string>): Task<void> {
+export function* followBody(
+  tx: WriteTransaction, replica: Replica, pageId: string, body: Uint8Array, newId: () => string, left: ReadonlySet<string>,
+): Task<void> {
   if (!(yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? LIMIT 1", [pageId])).length) return;
   const rows = yield* readPendingRows(tx, pageId);
   if (!rows.some((row) => row.edit && !row.server)) return;
@@ -105,7 +108,7 @@ export function* followBody(tx: WriteTransaction, pageId: string, body: Uint8Arr
     const repair = bodyRepair(previous.body, yield* readStoredRows(tx, pageId), body, meanwhile);
     if (repair) yield* appendDocumentEdit(tx, { pageId, ...target, update: repair, typed: "", operationId: newId() });
   }
-  yield* recoverPlaceless(tx, pageId, body, newId, target, previous?.body);
+  yield* recoverPlaceless(tx, replica, pageId, body, newId, target, previous?.body);
 }
 
 /**
@@ -215,10 +218,12 @@ function placeless(body: Uint8Array, stored: readonly StoredRow[], rows: readonl
  * the text shows once and a strict send of the rows is taken. A piece whose text is not in its row's typed text stays as
  * it is. The naming row passes the strict round's guard (`namingGuard`) or nothing is written: it names only units the
  * page's own unsent rows inserted, each deleted in `server` with the rows applied. Run again, it finds nothing more.
- * Returns whether it wrote.
+ * The text counts as the account's own only as the rows it came from do (`confirmsPersonalOrigin`). Locked rows are not
+ * read here, so nothing of a locked page changes. Returns whether it wrote.
  */
 export function* recoverPlaceless(
   tx: WriteTransaction,
+  replica: Replica,
   pageId: string,
   server: Uint8Array,
   newId: () => string,
@@ -252,7 +257,8 @@ export function* recoverPlaceless(
   if (!named.length) return false;
   const ranges = rangesOf(named);
   if (namingGuard({ server, rows: rows.map(({ bytes, edit, server: carries }) => ({ bytes, own: edit && !carries })), named: ranges })) return false;
-  yield* moveTypedToRecovery(tx, pageId, typed, recovered);
+  const personal = yield* confirmsPersonalOrigin(tx, replica, pageId, target);
+  yield* moveTypedToRecovery(tx, pageId, typed, recovered, { personal });
   yield* appendDocumentEdit(tx, { pageId, ...target, update: namingUpdate(ranges), typed: "", operationId: newId() });
   return true;
 }

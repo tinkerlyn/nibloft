@@ -1,3 +1,4 @@
+import { visibleCommand } from "../../policy/pending";
 import type { MobileCommandTarget } from "../../reuse/contracts";
 import type { DatabaseViewInfo } from "../../reuse/database";
 import type { ReadTransaction, Task } from "../../storage";
@@ -31,7 +32,7 @@ export function* viewLocks(tx: ReadTransaction, selection: DatabaseSelection): T
 export function* viewEntries(tx: ReadTransaction, state: ProjectionState): Task<Entry[]> {
   return decodeOutbox(
     yield* tx.all<Parameters<typeof decodeOutbox>[0][number]>(
-      `SELECT * FROM sync_outbox WHERE ${viewCommandSql} AND ${viewScopeSql} = ? AND generation = ?
+      `SELECT * FROM sync_outbox WHERE ${visibleCommand} AND ${viewCommandSql} AND ${viewScopeSql} = ? AND generation = ?
      AND (state IN ('queued', 'sent') OR (state = 'applied' AND session = ?))
      AND id NOT IN (SELECT receipt FROM database_receipt_coverage WHERE selection = ?) ORDER BY sequence`,
       [state.key, state.generation, state.session, state.key],

@@ -1,25 +1,52 @@
 import { t, type SidebarItem } from "@nibloft/shared";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router-dom";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SidebarToolbar } from "../src/components/SidebarToolbar";
 import { SidebarLayout } from "../src/components/SidebarLayout";
+import { endPolicySession, personalPluginRefusal, refreshClientPolicy, startPolicySession, waitForAccountPolicy } from "../src/lib/client-policy";
+import { activateClient, setEnabledPlugins } from "../src/plugins/registry";
 
 vi.mock("../src/components/QuickCapture", () => ({ isMac: () => true, captureShortcutLabel: () => "⌘⌥N" }));
+vi.mock("../src/components/ui", () => ({ Button: () => null, Modal: () => null }));
 vi.mock("../src/lib/mobile", () => ({ useIsMobile: () => false }));
-vi.mock("../src/lib/panes", () => ({ usePane: () => "main" }));
-vi.mock("../src/plugins/registry", () => ({
-  useAppPluginsVersion: () => {},
-  pluginSidebarItems: () => [["timer", { label: "Timer", icon: "⏱️", onClick: () => {}, Badge: () => <span>12:34</span> }]],
+vi.mock("../src/lib/session", () => ({
+  getSessionUser: () => ({ id: "a", name: "Fixture user", role: "member" }),
+  useSession: vi.fn(),
+}));
+vi.mock(import("../src/plugins/registry"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  // Static renders read the current registry without subscribing to client updates.
+  useAppPluginsVersion: () => 0,
 }));
 
 const saved = new Map<string, string>();
-vi.stubGlobal("localStorage", {
-  getItem: (key: string) => saved.get(key) ?? null,
-  setItem: (key: string, value: string) => saved.set(key, value),
-  removeItem: (key: string) => saved.delete(key),
+beforeEach(async () => {
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => saved.set(key, value),
+    removeItem: (key: string) => saved.delete(key),
+  });
+  vi.stubGlobal("navigator", { onLine: true });
+  vi.stubGlobal("fetch", async (url: string) =>
+    url === "/api/auth/me/policy"
+      ? Response.json({ revision: 1, instanceRevision: 1, features: { plugins: true }, limits: {}, storage: null })
+      : new Response(null, { status: 404 }),
+  );
+  startPolicySession("a", false);
+  await waitForAccountPolicy();
+  setEnabledPlugins(["timer"]);
+  await activateClient({ id: "timer" }, (client) => {
+    client.registerSidebarItem({ label: "Timer", icon: "⏱️", onClick: () => {}, Badge: () => <span>12:34</span> });
+  });
 });
-afterEach(() => saved.clear());
+
+afterEach(() => {
+  endPolicySession();
+  setEnabledPlugins([]);
+  saved.clear();
+  vi.unstubAllGlobals();
+});
 
 function sidebar(hidden: SidebarItem[], guest = false, due = 0, userId = "a") {
   return renderToStaticMarkup(
@@ -75,6 +102,22 @@ it("limits guest shortcuts to Shared, Notifications and Search", () => {
   expect(html).toContain('href="/reminders"');
   expect(html).toContain(t("search.button"));
   expect(html).not.toMatch(/data-plugin-sidebar-item|data-quick-capture-button|data-reminders-due|href="\/(inbox|tasks|pages|graph)"/);
+});
+
+it("removes the Timer shortcut and badge when plugin access is withdrawn and restores them after policy refresh", async () => {
+  expect(sidebar([])).toContain('data-plugin-sidebar-item="timer"');
+
+  const refuse = personalPluginRefusal();
+  refuse();
+  const denied = sidebar([]);
+  expect(denied).not.toContain('data-shortcut="plugin:timer"');
+  expect(denied).not.toContain("12:34");
+  expect(denied).toContain('href="/tasks"');
+
+  await refreshClientPolicy();
+  const restored = sidebar([]);
+  expect(restored).toContain('data-plugin-sidebar-item="timer"');
+  expect(restored).toContain("12:34");
 });
 
 const names = (html: string) => [...html.matchAll(/<(?:a|button) [^>]*data-shortcut="([^"]+)"/g)].map((match) => match[1]);

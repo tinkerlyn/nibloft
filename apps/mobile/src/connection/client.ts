@@ -57,11 +57,18 @@ import {
 import { containsUrl, pinnedUrl, requestAddress } from "./urls";
 import { gateForVault, type WithLock } from "./gate";
 import { SessionRevocations } from "./revocations";
+import type { DeadlineHeaders } from "../policy/deadline";
 
 export const mobileApiPrefix = "/api/mobile/v1";
+const currentSessionPath = `${mobileApiPrefix}/sessions/current`;
 const profileLifetime = 60_000;
 const profileRevalidateAfter = 45_000;
 const rotationCooldown = 30_000;
+const settleDelay = 5_000;
+const longestSettleDelay = 10 * 60_000;
+
+/** The explicit answer for a deleted account. Any other ended session, revoked ones included, says nothing about it. */
+const reportsDeletedAccount = (error: ConnectionError) => error.code === "session_revoked" && error.details.endedBecause === "account_deleted";
 
 function terminalReason(error: ConnectionError): AccountRecoveryReason {
   return error.code === "session_expired" || error.code === "session_revoked" ? error.code : "needs_sign_in";
@@ -91,7 +98,10 @@ export type RequestOptions = {
   /** An async check can guard the last step from its snapshot to transport dispatch. */
   beforeSend?: (() => void | Promise<void | DispatchGuard>) & { checkAtDispatch?: () => void };
   retryRead?: boolean;
+  /** Read headers from the final successful response. */
+  observeResponseHeaders?: (headers: Readonly<Record<string, string>>) => void;
   observeServerClock?: (date: number, reading: ClockReading) => void;
+  observeOfflineDeadline?: (headers: DeadlineHeaders) => void;
 };
 
 type InternalRequestOptions = RequestOptions & { pushWire?: { body?: string; signature?: string } };
@@ -124,6 +134,11 @@ function passwordDevice(appVersion?: string) {
   return { deviceName: "iPad", platform: "iPadOS", ...(version && { appVersion: version }) };
 }
 type BeforeAccountEnds = (identity: AccountIdentity, reason: AccountRecoveryReason) => Promise<void>;
+/**
+ * Whether the cleanup of a deletion requested here has stopped at work it must keep locked, with nothing left to remove.
+ * It runs inside the connection's queue, so it must not wait for work that uses the connection.
+ */
+type DeletionSettled = (identity: AccountIdentity) => Promise<boolean>;
 
 export type ConnectionDependencies = {
   vault: CredentialVault;
@@ -153,7 +168,15 @@ export class ConnectionClient {
   private readonly revocations: SessionRevocations;
   private readonly refreshes = new Map<string, Promise<Credentials>>();
   private readonly accessExpiry = new Map<string, { token: string; elapsed: number }>();
+  private readonly bearerRevisions = new Map<string, number>();
+  private readonly bearerListeners = new Set<(identity: AccountIdentity) => void>();
   private readonly revisions = new Map<string, number>();
+  /** Ended accounts whose kept credential still has to settle whether the server deleted them. */
+  private readonly unsettled = new Map<string, { failures: number; notBefore: number }>();
+  private readonly settlements = new Map<string, Promise<number | undefined>>();
+  /** When this run last heard that an account was deleted, counted across accounts (`noteDeletion`). */
+  private readonly deletionsHeard = new Map<string, number>();
+  private deletionCount = 0;
   private readonly discovery: Discovery;
   private readonly authorization: Authorization;
   private readonly allowLoopbackHttp: boolean;
@@ -161,6 +184,7 @@ export class ConnectionClient {
   private readonly jitter: () => number;
   private initialization?: Promise<void>;
   private beforeAccountEnds?: BeforeAccountEnds;
+  private deletionSettled?: DeletionSettled;
   private mutations = Promise.resolve();
 
   constructor(private readonly deps: ConnectionDependencies) {
@@ -195,8 +219,18 @@ export class ConnectionClient {
     return () => this.authorizationListeners.delete(listener);
   };
 
-  configureAccountRecovery(beforeAccountEnds: BeforeAccountEnds) {
+  policyClock = () => this.deps.clock();
+  bearerRevision = (identity: AccountIdentity) => this.bearerRevisions.get(accountKey(identity)) ?? 0;
+
+  subscribeBearerRenewal(listener: (identity: AccountIdentity) => void) {
+    this.bearerListeners.add(listener);
+    return () => this.bearerListeners.delete(listener);
+  }
+
+  /** Without `deletionSettled`, an account deleted from here can't sign in again before its cleanup removed it. */
+  configureAccountRecovery(beforeAccountEnds: BeforeAccountEnds, deletionSettled?: DeletionSettled) {
     this.beforeAccountEnds = beforeAccountEnds;
+    this.deletionSettled = deletionSettled;
   }
 
   initialize(): Promise<void> {
@@ -204,6 +238,7 @@ export class ConnectionClient {
       .then(() => {
         for (const { identity, status } of this.catalog.accounts) {
           if (status === "active" && this.accountStates.get(accountKey(identity)) === "offline") this.revalidateInBackground(identity);
+          if (this.unsettled.has(accountKey(identity))) void this.settleAccountDeletion(identity).catch(() => undefined);
         }
         void this.retryPendingRevocations().catch(() => undefined);
       })
@@ -240,6 +275,25 @@ export class ConnectionClient {
       const { identity, status } = entry;
       const key = accountKey(identity);
       const credentials = await this.deps.vault.read(key);
+      const disproved = entry.deletionDisproved || credentials?.deletion === "disproved";
+      if (entry.deletionIntent === "confirmed" && credentials?.deletion === "disproved") {
+        // The cleanup goes on as journaled, but its confirmation no longer counts, even if the catalog could not say so.
+        this.catalog = this.catalogWithoutDeletion(key);
+        needsRecoverySave = true;
+        this.unsettled.set(key, { failures: 0, notBefore: 0 });
+      }
+      if (credentials?.deletion && !entry.deletionIntent && (disproved || credentials.deletion === "confirmed" || status !== "signed_out")) {
+        // The credential says that the session ended, even if the catalog could not be written then.
+        const deleted = !disproved && credentials.deletion === "confirmed";
+        if (disproved) this.catalog = this.catalogWithoutDeletion(key);
+        const ended = status === "active" ? "needs_sign_in" : status;
+        const pending = status === "active" && this.beforeAccountEnds ? (entry.recoveryPending ?? "session_revoked") : undefined;
+        this.catalog = this.catalogWithStatus(identity, ended, undefined, pending, false, deleted);
+        needsRecoverySave ||= status === "active" || deleted || disproved;
+        this.unsettled.set(key, { failures: 0, notBefore: 0 });
+        this.accountStates.set(key, ended);
+        continue;
+      }
       if (status !== "active" && credentials && entry.deletionIntent !== "confirmed") await this.queueRevocationAndRemove(identity, key, credentials);
       const hasCredentials = status === "active" && credentials !== null;
       if (status === "active" && !hasCredentials && this.beforeAccountEnds && !entry.deletionIntent) {
@@ -458,6 +512,7 @@ export class ConnectionClient {
   ): Promise<AccountIdentity> {
     const issuedSession = this.revocations.entry(profile, tokens.refreshToken, metadata.revokeUrl);
     let uncertainCommit = false;
+    const deletionsBefore = this.deletionCount;
     try {
       const setupUser = record(setupOwner?.user);
       if (setupOwner && (!validUserId(setupUser.id) || setupUser.role !== "admin" || emailSchema.safeParse(setupUser.email).data !== setupOwner.email)) {
@@ -479,6 +534,7 @@ export class ConnectionClient {
         (expectedAccount && accountKey(expectedAccount) !== key) ||
         (setupOwner && (userId !== setupUser.id || emailSchema.safeParse(email).data !== setupOwner.email || record(user).role !== "admin"))
       ) {
+        await this.withLock(key, () => this.mutate(() => this.disproveDeletion(profile, identity, tokens, metadata, deletionsBefore))).catch(() => undefined);
         const displayEmail = boundedText(email, 254);
         throw new ConnectionError("identity_mismatch", {
           account: { ...(displayName && { name: displayName }), ...(displayEmail && { email: displayEmail }) },
@@ -486,9 +542,18 @@ export class ConnectionClient {
       }
       const previous = await this.withLock(key, () =>
         this.mutate(async () => {
+          // The server has answered, so this holds even if the sign-in goes no further, and no rollback can undo it.
+          await this.disproveDeletion(profile, identity, tokens, metadata, deletionsBefore);
+          // Asked only now that the confirmation has ended: from here on storage refuses an erase, and one it already
+          // allowed shows as unsettled.
+          const deleted = this.deletionEntry(key);
+          if (
+            deleted?.deletionIntent === "confirmed" &&
+            (deleted.status !== "signed_out" || !(await this.deletionSettled?.(identity).catch(() => false)))
+          )
+            throw new ConnectionError("locked");
           assertActive(signal);
           this.assertUsable(profile);
-          if (this.deletionEntry(key)?.deletionIntent === "confirmed") throw new ConnectionError("locked");
           const existing = await this.deps.vault.read(key);
           const authorizationId = this.deps.crypto.randomToken();
           const next = this.catalogWithStatus(identity, "active", displayName, undefined, true);
@@ -514,6 +579,7 @@ export class ConnectionClient {
           }
           this.catalog = next;
           this.bump(key);
+          this.unsettled.delete(key);
           this.accessExpiry.set(key, { token: tokens.accessToken, elapsed: issued + tokens.expiresIn * 1000 });
           this.accountStates.set(key, "online");
           if (this.profileStates.get(profileKey(profile)) === "offline") this.profileStates.set(profileKey(profile), "online");
@@ -533,6 +599,68 @@ export class ConnectionClient {
       if (!uncertainCommit && !retrySetup) await this.revocations.retire(issuedSession);
       throw error;
     }
+  }
+
+  /**
+   * The session endpoint just named this account, so an older answer that it was deleted no longer counts, for example
+   * after the server was restored from a backup. The catalog drops it here, before anything of the sign-in is stored.
+   * If the catalog can't be written, the Keychain keeps that until it can (`settleDeletion`).
+   *
+   * A deletion requested here stays journaled as `confirmed`, because its cleanup may still be running, and the sign-in
+   * stays locked until that is done or has stopped at locked work (`deletionSettled`). Its confirmation and the discard
+   * reviewed for it end at once, so neither ever allows removing work again.
+   *
+   * `deletionsBefore` is the count from before the session endpoint was asked. A deletion heard since is newer than its
+   * answer, so it stands, and the sign-in goes no further.
+   */
+  private async disproveDeletion(
+    profile: ServerProfile,
+    identity: AccountIdentity,
+    tokens: TokenPair,
+    metadata: AuthorizationMetadata,
+    deletionsBefore: number,
+  ) {
+    this.assertUsable(profile);
+    const key = accountKey(identity);
+    const entry = this.deletionEntry(key);
+    const requestedHere = entry?.deletionIntent === "confirmed";
+    if ((this.deletionsHeard.get(key) ?? 0) > deletionsBefore) throw new ConnectionError(requestedHere ? "locked" : "session_revoked");
+    if (!entry) return;
+    const kept = await this.deps.vault.read(key).catch(() => undefined);
+    if (!requestedHere && !entry.deletedElsewhere && !kept?.deletion) return;
+    this.catalog = this.catalogWithoutDeletion(key);
+    // Also ends a check that is still waiting for its answer about the old session. A cleanup is not such a check.
+    if (!requestedHere) this.bump(key);
+    this.unsettled.delete(key);
+    try {
+      await this.deps.vault.saveCatalog(this.catalog);
+    } catch {
+      this.unsettled.set(key, { failures: 0, notBefore: 0 });
+      const { accessToken, refreshToken } = tokens;
+      const credentials = kept ?? { accessToken, refreshToken, tokenUrl: metadata.tokenUrl, revokeUrl: metadata.revokeUrl };
+      await this.deps.vault
+        .write(key, { ...credentials, deletion: "disproved" })
+        .catch(() => kept && this.queueRevocationAndRemove(identity, key, kept))
+        .catch(() => undefined);
+    }
+    this.publish();
+  }
+
+  /**
+   * The server just confirmed that this account was deleted, which is newer than every request sent before. Saving an
+   * earlier confirmation again is not, and neither is a report that isn't taken at its word yet.
+   */
+  private noteDeletion(key: string) {
+    this.deletionsHeard.set(key, ++this.deletionCount);
+  }
+
+  private catalogWithoutDeletion(key: string): Catalog {
+    const accounts = this.catalog.accounts.map((entry) =>
+      accountKey(entry.identity) === key
+        ? { ...entry, deletionDiscardReviewed: undefined, deletedElsewhere: undefined, deletionDisproved: true as const }
+        : entry,
+    );
+    return { ...this.catalog, accounts };
   }
 
   private async retireSession(profile: Pick<AccountIdentity, "issuer" | "instanceId">, credentials: Credentials) {
@@ -575,19 +703,19 @@ export class ConnectionClient {
     const revision = this.revisions.get(accountKey(account)) ?? 0;
     return {
       request: <T>(path: string, options?: RequestOptions) => this.request<T>(account, path, options, undefined, revision),
-      postFilePage: (idempotencyKey: string, fields: Record<string, string>, file: StagedUpload, signal: AbortSignal) =>
+      postFilePage: (idempotencyKey: string, fields: Record<string, string>, file: StagedUpload, signal: AbortSignal, check?: () => void) =>
         this.request<unknown>(
           account,
           "/api/file-pages",
-          { method: "POST", idempotencyKey, timeoutMs: coverUploadTimeoutMs(file.size), signal },
+          { method: "POST", idempotencyKey, timeoutMs: coverUploadTimeoutMs(file.size), signal, beforeSend: check },
           { kind: "filePage", upload: file, fields },
           revision,
         ),
-      postCoverImage: (query: string, file: CoverUpload, signal?: AbortSignal) =>
+      postCoverImage: (query: string, file: CoverUpload, signal?: AbortSignal, beforeSend?: RequestOptions["beforeSend"]) =>
         this.request<unknown>(
           account,
           mobileApiPrefix + "/covers/upload" + query,
-          { method: "POST", timeoutMs: coverUploadTimeoutMs(file.size), singleAttempt: true, signal },
+          { method: "POST", timeoutMs: coverUploadTimeoutMs(file.size), singleAttempt: true, signal, beforeSend },
           { kind: "cover", upload: file },
           revision,
         ),
@@ -631,11 +759,11 @@ export class ConnectionClient {
         return result.data;
       },
       /** Appends one slice of a kept file to a resumable upload stage. Resending the same slice is harmless. */
-      sendUploadChunk: (query: string, upload: { path: string; offset: number; length: number }, signal?: AbortSignal) =>
+      sendUploadChunk: (query: string, upload: { path: string; offset: number; length: number }, signal?: AbortSignal, beforeSend?: RequestOptions["beforeSend"]) =>
         this.request<unknown>(
           account,
           `${mobileApiPrefix}/assets/uploads?${query}`,
-          { method: "PATCH", timeoutMs: 120_000, signal },
+          { method: "PATCH", timeoutMs: 120_000, signal, beforeSend },
           { kind: "chunk", upload },
           revision,
         ),
@@ -719,6 +847,7 @@ export class ConnectionClient {
             const recoveryReason: DeletedAccountRecoveryReason = discardReviewed ? "account_deleted" : "account_deleted_recovered";
             // Record how the deletion was confirmed before retiring credentials or starting recovery.
             if (entry.deletionIntent !== "confirmed") {
+              this.noteDeletion(key);
               await this.saveDeletionEntry(key, {
                 ...entry,
                 deletionIntent: "confirmed",
@@ -732,21 +861,62 @@ export class ConnectionClient {
           }
           this.bump(key);
           this.setAccountState(key, confirmed ? "signed_out" : "needs_sign_in");
-          await this.deps.vault.remove(key);
+          // The Keychain may hold the only record that a sign-in disproved this deletion. The catalog takes it over first.
+          const onlyDisproof =
+            entry.deletionDisproved &&
+            (await this.deps.vault.read(key))?.deletion === "disproved" &&
+            !(await this.save(this.catalog).then(
+              () => true,
+              () => false,
+            ));
+          if (!onlyDisproof) await this.deps.vault.remove(key);
           return discardReviewed;
         }),
     };
   }
 
-  /** Called after recovery has removed the partition and its own journal. */
-  async finishAccountDeletion(identity: AccountIdentity) {
+  /**
+   * Whether the server confirmed that this whole account was permanently deleted, as `end("confirmed")` recorded it
+   * for a deletion requested here or `invalidate` for any other, with no credential left that could still sign in, and
+   * no later sign-in found the account again. It takes no lock, so storage can ask while it holds its own.
+   */
+  async confirmsAccountDeletion(identity: AccountIdentity): Promise<boolean> {
     await this.initialize();
     const key = accountKey(identity);
-    await this.mutate(async () => {
-      if (this.deletionEntry(key)?.deletionIntent !== "confirmed") return;
-      if (await this.deps.vault.read(key)) throw new ConnectionError("storage");
+    const recorded = () => {
+      const entry = this.deletionEntry(key);
+      if (entry?.deletionDisproved) return false;
+      if (entry?.deletedElsewhere) return entry.status !== "active";
+      return entry?.deletionIntent === "confirmed" && entry.status === "signed_out";
+    };
+    if (!recorded()) return false;
+    const credentials = await this.deps.vault.read(key);
+    return (credentials === null || credentials.deletion === "confirmed") && recorded();
+  }
+
+  /**
+   * Called after recovery has removed the partition and its own journal. Resolves with whether the account is gone from
+   * this iPad: one that isn't deleted, for example because it signed in again since, stays.
+   */
+  async finishAccountDeletion(identity: AccountIdentity): Promise<boolean> {
+    await this.initialize();
+    const key = accountKey(identity);
+    return this.mutate(async () => {
+      const entry = this.deletionEntry(key);
+      if (!entry) return true;
+      if (entry.deletionIntent !== "confirmed" && !entry.deletedElsewhere) return false;
+      const credentials = await this.deps.vault.read(key);
+      if (credentials) {
+        const proof = entry.deletionDisproved ? "disproved" : entry.deletedElsewhere ? "confirmed" : undefined;
+        if (!proof || credentials.deletion !== proof) throw new ConnectionError("storage");
+        // Until now only this credential held the answer. The catalog takes it over before the credential goes.
+        await this.save(this.catalog);
+        await this.deps.vault.remove(key);
+      }
+      this.unsettled.delete(key);
       await this.saveDeletionEntry(key);
       this.accountStates.delete(key);
+      return true;
     });
   }
 
@@ -765,7 +935,7 @@ export class ConnectionClient {
     const key = accountKey(identity);
     const revision = this.revisions.get(key) ?? 0;
     this.assertRegistered(identity);
-    const result = await this.request<unknown>(identity, `${mobileApiPrefix}/sessions/current`, {
+    const result = await this.request<unknown>(identity, currentSessionPath, {
       maxResponseBytes: controlResponseLimit,
     });
     if (result.notModified) return;
@@ -811,10 +981,13 @@ export class ConnectionClient {
       const entry = this.deletionEntry(key);
       if (!entry || entry.deletionIntent === "confirmed") return false;
       const credentials = await this.deps.vault.read(key);
-      await this.endAccountStatus(identity, "signed_out", "sign_out");
+      const recorded = await this.endAccountStatus(identity, "signed_out", "sign_out");
+      // What the catalog could not record stays with the credential: the server's confirmation, or that it was disproved.
+      const onlyProof = !recorded && (credentials?.deletion === "disproved" || (credentials?.deletion === "confirmed" && !entry.deletionDisproved));
       this.bump(key);
+      if (!onlyProof) this.unsettled.delete(key);
       this.setAccountState(key, "signed_out");
-      if (!credentials) return false;
+      if (!credentials || onlyProof) return false;
       await this.queueRevocationAndRemove(identity, key, credentials);
       return true;
     });
@@ -864,11 +1037,18 @@ export class ConnectionClient {
       }
       if (response.status !== 304 && !successful(response.status) && (!options.pushWire || response.status === 401)) {
         const error = responseError(response);
-        if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken, terminalReason(error));
+        if (isTerminal(error)) {
+          // Only the session endpoint is taken at its word about a deleted account. The same answer from another route
+          // ends the access just as fast, and is checked there afterwards. A deletion requested here has its own check
+          // (`AccountDeletion`).
+          const deletion = !reportsDeletedAccount(error) ? undefined : path === currentSessionPath ? "confirmed" : "reported";
+          await this.invalidate(identity, key, revision, credentials.accessToken, terminalReason(error), { deletion });
+          if (deletion === "reported") void this.settleAccountDeletion(identity).catch(() => undefined);
+        }
         if (error.code === "credential_rejected" && (refreshed || this.recentRotation(credentials))) {
           const rejections = (this.freshRejections.get(key) ?? 0) + 1;
           this.freshRejections.set(key, rejections);
-          if (rejections >= 3) await this.invalidate(identity, key, revision, credentials.accessToken, "needs_sign_in", true);
+          if (rejections >= 3) await this.invalidate(identity, key, revision, credentials.accessToken, "needs_sign_in", { revoke: true });
         }
         throw error;
       }
@@ -895,8 +1075,103 @@ export class ConnectionClient {
     if (response.status === 304) return { status: 304, etag, notModified: true };
     const data =
       asset?.kind === "binary" ? (response.asset as T) : method === "HEAD" || response.status === 204 || !response.body ? undefined : (json(response) as T);
+    options.observeResponseHeaders?.(response.headers);
     if (options.observeServerClock) options.observeServerClock(Date.parse(response.headers.date ?? ""), this.deps.clock());
+    if (options.observeOfflineDeadline) {
+      assertActive(options.signal);
+      this.assertRevision(key, revision);
+      const current = this.accessExpiry.get(key);
+      if (current && current.token !== credentials.accessToken) throw new ConnectionError("cancelled");
+      options.observeOfflineDeadline({
+        serverTime: response.headers["nibloft-server-time"],
+        authorizedUntil: response.headers["nibloft-offline-authorized-until"],
+      });
+    }
     return { status: response.status, etag, data, notModified: false };
+  }
+
+  /**
+   * Settles whether the server deleted an ended account, with the credential `invalidate` kept for that, and then
+   * removes the credential. Until it is settled the account stays ended and nothing counts as deleted. Resolves with
+   * how long to wait before another try, or with nothing once nothing is left to settle.
+   */
+  settleAccountDeletion(identity: AccountIdentity): Promise<number | undefined> {
+    const key = accountKey(identity);
+    const running = this.settlements.get(key);
+    if (running) return running;
+    const operation = this.initialize()
+      .then(() => this.settleDeletion(identity, key))
+      .finally(() => this.settlements.delete(key));
+    this.settlements.set(key, operation);
+    return operation;
+  }
+
+  private async settleDeletion(identity: AccountIdentity, key: string) {
+    const open = this.unsettled.get(key);
+    if (!open) return undefined;
+    const wait = open.notBefore - this.deps.clock().elapsedMs;
+    if (wait > 0) return wait;
+    const revision = this.revisions.get(key) ?? 0;
+    try {
+      const credentials = await this.deps.vault.read(key);
+      const disproved = this.deletionEntry(key)?.deletionDisproved === true;
+      const deleted =
+        !disproved &&
+        (credentials?.deletion === "confirmed" ||
+          (!!credentials?.deletion && (await this.sessionSaysDeleted(identity, key, revision, credentials.accessToken))));
+      await this.mutate(async () => {
+        this.assertRevision(key, revision);
+        const entry = this.deletionEntry(key);
+        const current = await this.deps.vault.read(key);
+        if (current?.accessToken !== credentials?.accessToken) throw new ConnectionError("cancelled");
+        if (disproved) await this.save(this.catalog);
+        if (current && entry && deleted) await this.recordDeletion(identity, key, entry.status, current);
+        else if (current) await this.queueRevocationAndRemove(identity, key, current);
+        this.unsettled.delete(key);
+        this.publish();
+      });
+      if (!deleted) void this.retryPendingRevocations().catch(() => undefined);
+      return undefined;
+    } catch (error) {
+      // A new sign-in, a sign-out or the end of recovery settled it in the meantime.
+      if (this.unsettled.get(key) !== open) return undefined;
+      const retryAfter = (error instanceof ConnectionError && error.details.retryAfterMs) || 0;
+      open.notBefore = this.deps.clock().elapsedMs + retryAfter;
+      return Math.max(retryAfter, Math.min(longestSettleDelay, settleDelay * 2 ** open.failures++));
+    }
+  }
+
+  /**
+   * Asks the session endpoint, with the ended access token only. It never refreshes. An answer that says nothing about
+   * this session either way is thrown, so that it can be asked again.
+   */
+  private async sessionSaysDeleted(identity: AccountIdentity, key: string, revision: number, access: string) {
+    const profile = await this.profileForRequest(identity);
+    const response = await this.sendWithRetry(profile, key, revision, currentSessionPath, "GET", access, { maxResponseBytes: controlResponseLimit });
+    if (successful(response.status)) {
+      if (record(record(json(response)).user).id !== identity.userId) throw new ConnectionError("malformed");
+      return false;
+    }
+    const error = responseError(response);
+    if (!isTerminal(error) && error.code !== "credential_rejected") throw error;
+    return reportsDeletedAccount(error);
+  }
+
+  /** The credential goes only once the catalog holds the confirmation. Until then the confirmation stays with it. */
+  private async recordDeletion(identity: AccountIdentity, key: string, status: Catalog["accounts"][number]["status"], credentials: Credentials) {
+    if (credentials.deletion !== "confirmed") {
+      this.noteDeletion(key);
+      await this.deps.vault.write(key, { ...credentials, deletion: "confirmed" }).catch(() => undefined);
+    }
+    const next = this.catalogWithStatus(identity, status, undefined, undefined, false, true);
+    try {
+      await this.save(next);
+    } catch (error) {
+      this.catalog = next;
+      this.publish();
+      throw error;
+    }
+    await this.deps.vault.remove(key);
   }
 
   private async sendWithRetry(
@@ -1072,11 +1347,18 @@ export class ConnectionClient {
           if (stored.pendingRefresh?.requestId !== requestId || stored.refreshToken !== credentials.refreshToken) throw new ConnectionError("cancelled");
           await this.deps.vault.write(key, successor);
           this.accessExpiry.set(key, { token: successor.accessToken, elapsed: issued + tokens.expiresIn * 1000 });
+          this.bearerRevisions.set(key, this.bearerRevision(identity) + 1);
+          for (const listener of this.bearerListeners) listener(identity);
           return successor;
         });
       } catch (error) {
         if (!(error instanceof ConnectionError)) throw error;
-        if (isTerminal(error)) await this.invalidate(identity, key, revision, credentials.accessToken, terminalReason(error));
+        if (isTerminal(error)) {
+          // The token endpoint answers for this exact refresh token, so its own word is enough.
+          await this.invalidate(identity, key, revision, credentials.accessToken, terminalReason(error), {
+            deletion: reportsDeletedAccount(error) ? "confirmed" : undefined,
+          });
+        }
         const wait = this.retryDelay(error, attempt);
         const definitelyRejected = definitelyUnspent && (error.details.rejectedBeforeGrant === true || error.details.delivery === "unsent");
         definitelyUnspent = false;
@@ -1197,18 +1479,36 @@ export class ConnectionClient {
     if (entry.status === "needs_sign_in") throw new ConnectionError("needs_sign_in");
     const credentials = await this.deps.vault.read(key);
     this.assertRevision(key, revision);
-    if (!credentials) throw new ConnectionError("needs_sign_in");
+    if (!credentials || credentials.deletion) throw new ConnectionError("needs_sign_in");
     return credentials;
   }
 
-  private async invalidate(identity: AccountIdentity, key: string, revision: number, rejectedAccess: string, reason: AccountRecoveryReason, revoke = false) {
+  private async invalidate(
+    identity: AccountIdentity,
+    key: string,
+    revision: number,
+    rejectedAccess: string,
+    reason: AccountRecoveryReason,
+    { revoke = false, deletion }: { revoke?: boolean; deletion?: Credentials["deletion"] } = {},
+  ) {
     await this.mutate(async () => {
       if (!this.revisionIs(key, revision) || this.deletionEntry(key)?.deletionIntent) return;
       const credentials = await this.deps.vault.read(key);
       if (credentials?.accessToken !== rejectedAccess) return;
-      await this.endAccountStatus(identity, "needs_sign_in", reason);
+      if (deletion === "confirmed") this.noteDeletion(key);
+      // Bar the credential first. The Keychain can still take this when the catalog can't be written.
+      const kept =
+        deletion !== undefined &&
+        (await this.deps.vault.write(key, { ...credentials, deletion }).then(
+          () => true,
+          () => false,
+        ));
+      const recorded = await this.endAccountStatus(identity, "needs_sign_in", reason, deletion === "confirmed");
       this.bump(key);
+      if (kept && !(deletion === "confirmed" && recorded)) this.unsettled.set(key, { failures: 0, notBefore: 0 });
       this.setAccountState(key, "needs_sign_in");
+      // A credential that could not be barred goes, even with the question open: a restart must not bring it back to use.
+      if (this.unsettled.has(key)) return;
       if (revoke) await this.queueRevocationAndRemove(identity, key, credentials);
       else await this.deps.vault.remove(key);
     }).catch(() => undefined);
@@ -1217,6 +1517,7 @@ export class ConnectionClient {
   private bump(key: string) {
     this.revisions.set(key, (this.revisions.get(key) ?? 0) + 1);
     this.accessExpiry.delete(key);
+    this.bearerRevisions.set(key, (this.bearerRevisions.get(key) ?? 0) + 1);
     this.freshRejections.delete(key);
   }
 
@@ -1257,22 +1558,33 @@ export class ConnectionClient {
     });
   }
 
-  private async endAccountStatus(identity: AccountIdentity, status: "signed_out" | "needs_sign_in", reason: AccountRecoveryReason) {
+  /** Resolves with whether the stored catalog has the account's end, and the server's deletion with it. */
+  private async endAccountStatus(identity: AccountIdentity, status: "signed_out" | "needs_sign_in", reason: AccountRecoveryReason, deletedElsewhere = false) {
+    // Store the server's answer first, with the recovery it still needs, so a crash in between keeps both. The app
+    // carries on from the save below.
+    let recorded =
+      deletedElsewhere &&
+      (await this.deps.vault.saveCatalog(this.catalogWithStatus(identity, status, undefined, reason, false, true)).then(
+        () => true,
+        () => false,
+      ));
     let pending: AccountRecoveryReason | undefined;
     try {
       await this.beforeAccountEnds?.(identity, reason);
     } catch {
       pending = reason;
     }
-    const next = this.catalogWithStatus(identity, status, undefined, pending);
+    const next = this.catalogWithStatus(identity, status, undefined, pending, false, deletedElsewhere);
     try {
       await this.save(next);
+      recorded = true;
     } catch (error) {
       // Consumers without replica recovery retain connection's original sign-out contract.
       if (status === "signed_out" && !this.beforeAccountEnds) throw error;
       // Retire the credential even when the catalog volume cannot accept a write.
       this.catalog = next;
     }
+    return recorded;
   }
 
   private catalogWithStatus(
@@ -1281,23 +1593,32 @@ export class ConnectionClient {
     name?: string,
     recoveryPending?: AccountRecoveryReason,
     replacedAuthorization = false,
+    deletedElsewhere = false,
   ): Catalog {
     const key = accountKey(identity);
     const accounts = [...this.catalog.accounts];
     const index = accounts.findIndex((entry) => accountKey(entry.identity) === key);
     const displayName = name ?? accounts[index]?.displayName;
-    const recovery = recoveryPending ?? accounts[index]?.recoveryPending;
     const previousIntent = accounts[index]?.deletionIntent;
+    // A sign-in after a deletion requested here is let through only once that deletion's recovery has settled. Starting
+    // it again would bring back the discard that was reviewed for the deletion.
+    const recovery = recoveryPending ?? (replacedAuthorization && previousIntent === "confirmed" ? undefined : accounts[index]?.recoveryPending);
     const deletionIntent =
       status === "active" && !replacedAuthorization ? previousIntent : status === "signed_out" && previousIntent === "confirmed" ? previousIntent : undefined;
     const deletionProbeAfter = deletionIntent === "pending" ? accounts[index]?.deletionProbeAfter : undefined;
     const deletionDiscardReviewed = deletionIntent === "confirmed" ? accounts[index]?.deletionDiscardReviewed : undefined;
+    // A new sign-in proves that the account exists, for example after the server was restored from a backup.
+    const deleted = status !== "active" && (deletedElsewhere || accounts[index]?.deletedElsewhere === true);
+    // A confirmed deletion can still be listed as active, when the app stopped before its cleanup signed the account out.
+    const disproved = (status !== "active" || deletionIntent === "confirmed") && !deleted && accounts[index]?.deletionDisproved === true;
     const entry = {
       identity,
       status,
       ...(deletionIntent && { deletionIntent }),
       ...(deletionProbeAfter !== undefined && { deletionProbeAfter }),
       ...(deletionDiscardReviewed && { deletionDiscardReviewed }),
+      ...(deleted && { deletedElsewhere: true as const }),
+      ...(disproved && { deletionDisproved: true as const }),
       ...(displayName && { displayName }),
       ...(recovery && { recoveryPending: recovery }),
     };
@@ -1323,7 +1644,8 @@ export class ConnectionClient {
       state: retired ? ("server_identity_changed" as const) : (this.profileStates.get(profileKey(profile)) ?? ("signed_out" as const)),
     }));
     const accountProfileStates = new Map(profiles.map(({ profile, state }) => [profileKey(profile), state]));
-    const accounts = this.catalog.accounts.map(({ identity, status, displayName, recoveryPending, deletionIntent, deletionProbeAfter }) => {
+    const accounts = this.catalog.accounts.map((entry) => {
+      const { identity, status, displayName, recoveryPending, deletionIntent, deletionProbeAfter, deletedElsewhere, deletionDisproved } = entry;
       const profile = accountProfileStates.get(profileKey(identity));
       const state =
         status === "signed_out"
@@ -1336,6 +1658,9 @@ export class ConnectionClient {
         state,
         ...(deletionIntent && { deletionIntent }),
         ...(deletionProbeAfter !== undefined && { deletionProbeAfter }),
+        ...(deletedElsewhere && { deletedElsewhere }),
+        ...(deletionDisproved && { deletionDisproved }),
+        ...(this.unsettled.has(accountKey(identity)) && { deletionUnsettled: true as const }),
         ...(displayName && { displayName }),
         ...(recoveryPending && { recoveryPending }),
       };

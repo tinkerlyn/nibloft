@@ -10,7 +10,7 @@ const apiCache = "nibloft-api";
 
 function worker() {
   const stores = new Map<string, Map<string, Response>>();
-  const fetch = vi.fn<(request: Request) => Promise<Response>>();
+  const fetch = vi.fn<(request: Request, init?: RequestInit) => Promise<Response>>();
   const key = (request: string | Request) => new URL(typeof request === "string" ? request : request.url, origin).href;
   const caches = {
     has: async (name: string) => stores.has(name),
@@ -38,10 +38,12 @@ function worker() {
   };
   type WorkerEvent = {
     request?: Pick<Request, "url" | "method" | "mode" | "destination">;
+    clientId?: string;
     data?: { type: string };
     waitUntil: (work: Promise<unknown>) => void;
     respondWith?: (response: Promise<Response>) => void;
   };
+  const assetAccess = new Map<string, (accountId: string, path: string) => boolean>();
   let listeners: Map<string, (event: WorkerEvent) => void>;
   function start() {
     listeners = new Map();
@@ -49,11 +51,26 @@ function worker() {
       URL,
       Response,
       Headers,
+      MessageChannel,
+      setTimeout,
+      clearTimeout,
       caches,
       fetch,
       self: {
         location: { origin },
-        clients: { claim: async () => {} },
+        clients: {
+          claim: async () => {},
+          async get(id: string) {
+            const allowed = assetAccess.get(id);
+            return allowed && {
+              postMessage(message: { type: string; accountId: string; path: string }, [port]: MessagePort[]) {
+                if (message.type !== "nibloft:offline-asset") throw new Error("Unexpected worker message");
+                port!.postMessage(allowed(message.accountId, message.path));
+                port!.close();
+              },
+            };
+          },
+        },
         addEventListener: (type: string, listener: (event: WorkerEvent) => void) => listeners.set(type, listener),
       },
     });
@@ -63,13 +80,16 @@ function worker() {
     fetch,
     start,
     caches,
+    assetAccess,
     /** A request as the browser makes it: `Request` cannot be given a destination, so a plain object stands for it. */
-    async request(path: string, init: { mode?: RequestMode; destination?: RequestDestination } = {}) {
+    async request(path: string, init: { mode?: RequestMode; destination?: RequestDestination; guarded?: boolean; clientId?: string } = {}) {
       const work: Promise<unknown>[] = [];
       let result: Promise<Response> | undefined;
-      const request = { url: origin + path, method: "GET", mode: init.mode ?? "cors", destination: init.destination ?? "" } as Request;
+      const headers = new Headers(init.guarded === false ? {} : { "x-nibloft-app-read": "1" });
+      const request = { url: origin + path, method: "GET", mode: init.mode ?? "cors", destination: init.destination ?? "", headers } as Request;
       listeners.get("fetch")!({
         request,
+        clientId: init.clientId,
         waitUntil: (promise) => work.push(promise),
         respondWith: (response) => (result = response),
       });
@@ -94,7 +114,80 @@ function worker() {
 }
 
 describe("the service worker's offline copies", () => {
-  it("deletes the API cache on a live session 401, including attachments", async () => {
+  const liveReads = [
+    "/api/admin/machine-keys",
+    "/api/admin/machine-keys/audit?keyId=example&before=second",
+    "/api/%61dmin/machine-keys/audit",
+    "/api/machine/v1/instance/policy",
+    "/api/auth/me/policy",
+    "/api/auth/team-invitations",
+    "/api/auth/workspaces/space/policy",
+    "/api/mobile/v1/account/policy",
+    "/api/pages/page/public-link",
+    "/api/public/token",
+    "/api/public/token/pages/page/file",
+    "/api/public/token/attachments/attachment?w=600",
+    "/api/forms/token",
+  ];
+
+  it.each(liveReads)("uses only a fresh network response for %s", async (path) => {
+    const sw = worker();
+    const cache = await sw.caches.open(apiCache);
+    await cache.put(me, Response.json({ user: { id: "alice" } }));
+    await cache.put(path, new Response("Old copy"));
+
+    sw.fetch.mockRejectedValueOnce(new TypeError("Offline"));
+    await expect(sw.request(path)).rejects.toThrow("Offline");
+
+    sw.fetch.mockResolvedValueOnce(new Response("Live response"));
+    expect(await (await sw.request(path)).text()).toBe("Live response");
+    expect(sw.fetch).toHaveBeenLastCalledWith(expect.objectContaining({ url: origin + path }), { cache: "no-store" });
+    expect(await (await cache.match(path))?.text()).toBe("Old copy");
+  });
+
+  it("removes old live-only copies on activation and retains other offline data", async () => {
+    const sw = worker();
+    const cache = await sw.caches.open(apiCache);
+    const shellCache = await sw.caches.open("nibloft-shell-v1");
+    const session = await sw.caches.open("nibloft-session");
+    await session.put("/.nibloft/sign-out-pending", new Response());
+    await cache.put(me, Response.json({ user: { id: "alice" } }));
+    await cache.put(attachment, new Response("Offline file"));
+    for (const path of liveReads) {
+      await cache.put(path, new Response("Old copy"));
+      await shellCache.put(path, new Response("Old copy"));
+    }
+
+    await sw.activate();
+    for (const path of liveReads) {
+      expect(await cache.match(path), path).toBeUndefined();
+      expect(await shellCache.match(path), path).toBeUndefined();
+    }
+    expect(await cache.match(me)).toBeDefined();
+    expect(await (await cache.match(attachment))?.text()).toBe("Offline file");
+    expect(await session.match("/.nibloft/sign-out-pending")).toBeDefined();
+
+    sw.fetch.mockResolvedValueOnce(new Response("Fresh metadata"));
+    await sw.request(liveReads[0]!);
+    expect(await cache.match(liveReads[0]!)).toBeUndefined();
+    expect(await shellCache.match(liveReads[0]!)).toBeUndefined();
+  });
+
+  it("evicts an API copy when a fresh response says no-store and never serves a cached no-store response", async () => {
+    const sw = worker();
+    const cache = await sw.caches.open(apiCache);
+    const response = () => new Response("Fresh only", { headers: { "cache-control": "Private, NO-STORE" } });
+    await cache.put(attachment, new Response("Old file"));
+    sw.fetch.mockResolvedValueOnce(response());
+    expect(await (await sw.request(attachment)).text()).toBe("Fresh only");
+    expect(await cache.match(attachment)).toBeUndefined();
+
+    await cache.put(attachment, response());
+    sw.fetch.mockRejectedValueOnce(new TypeError("Offline"));
+    expect((await sw.request(attachment)).type).toBe("error");
+  });
+
+  it("holds cached data on a live session 401, including attachments", async () => {
     const sw = worker();
     sw.fetch.mockResolvedValueOnce(Response.json({ user: { id: "alice" } })).mockResolvedValueOnce(new Response("Private file"));
     await sw.request(me);
@@ -104,9 +197,47 @@ describe("the service worker's offline copies", () => {
 
     sw.fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
     expect((await sw.request(me)).status).toBe(401);
-    expect(await sw.caches.has(apiCache)).toBe(false);
+    expect(await sw.caches.has(apiCache)).toBe(true);
+    sw.start();
     sw.fetch.mockRejectedValueOnce(new TypeError("Offline"));
     expect((await sw.request(attachment)).type).toBe("error");
+  });
+
+  it("blocks offline attachment navigation and unguarded subresource requests", async () => {
+    const sw = worker();
+    const cache = await sw.caches.open(apiCache);
+    await cache.put(attachment, new Response("Private file"));
+    sw.fetch.mockRejectedValue(new TypeError("Offline"));
+    expect((await sw.request(attachment, { mode: "navigate" })).type).toBe("error");
+    expect((await sw.request(attachment, { guarded: false, destination: "image" })).type).toBe("error");
+    expect(await cache.match(attachment)).toBeDefined();
+  });
+
+  it("uses a matching tab's current permission for cached PDF bytes after a worker restart or upgrade", async () => {
+    const sw = worker();
+    const cache = await sw.caches.open(apiCache);
+    await cache.put(me, Response.json({ user: { id: "alice" } }));
+    await cache.put(attachment, new Response("%PDF-1.7", { headers: { "content-type": "application/pdf" } }));
+    await sw.activate();
+    sw.start();
+    sw.fetch.mockRejectedValue(new TypeError("Offline"));
+    let permitted = true;
+    const revoked = "/api/files/revoked";
+    await cache.put(revoked, new Response("Revoked bytes"));
+    sw.assetAccess.set("alice-tab", (accountId, path) => permitted && accountId === "alice" && path === "/files/attachment");
+    const request = { guarded: false, clientId: "alice-tab" };
+    const cached = await sw.request(attachment, request);
+    expect(await cached.text()).toBe("%PDF-1.7");
+    expect(cached.headers.get("x-nibloft-offline")).toBe("1");
+    expect((await sw.request(revoked, request)).type).toBe("error");
+    expect(await (await sw.request(attachment, { ...request, mode: "navigate" })).text()).toBe("%PDF-1.7");
+    expect((await sw.request(attachment, { mode: "navigate" })).type).toBe("error");
+
+    permitted = false;
+    expect((await sw.request(attachment, request)).type).toBe("error");
+    permitted = true;
+    await cache.put(me, Response.json({ user: { id: "bob" } }));
+    expect((await sw.request(attachment, request)).type).toBe("error");
   });
 
   it("drops delayed responses after sign-out and stays closed across worker restarts", async () => {

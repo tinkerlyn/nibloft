@@ -3,16 +3,20 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { pipeline } from "node:stream/promises";
 import type { FastifyPluginAsync } from "fastify";
-import { t, type FileImportJob, type FileImportStatus } from "@nibloft/shared";
+import { t, WORKSPACE_ROLES, type FileImportJob, type FileImportStatus } from "@nibloft/shared";
 import { scopeAllows } from "../api-tokens.js";
 import { assertDocumentCreation, assertMayHaveChildren } from "../page-types.js";
 import { HttpError, notFound, requireUser } from "../http.js";
 import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
+import { recheckRequest } from "../request-credentials.js";
 import { requestLocale, withLocale } from "../i18n.js";
 import { ImportLimitError, runFileImport, undoFileImport, type FileImportServerJob } from "../import-files.js";
+import { readContent } from "../collab.js";
+import { storageLimitReason } from "../storage-quota.js";
 
 import type { DbLike } from "../db/index.js";
 import { acceptMobileImport, importUploadDigest } from "../mobile/parity/content-admin/interchange.js";
+import { replaceDocument } from "../mobile/parity/content-admin/history.js";
 import { contentBudget, contentHeaders, contentWrite } from "../mobile/parity/content-admin/requests.js";
 
 const MAX_UPLOADS = 1000;
@@ -31,14 +35,16 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
     return rest;
   };
 
-  const checkTarget = (db: DbLike, userId: string, workspaceId: string, parentId: string | null) => {
-    if (!parentId) requireWorkspaceRole(db, userId, workspaceId, CAN_CREATE_ROOT_PAGES);
-    else {
-      const { page } = requirePageRole(db, userId, parentId, "editor");
-      if (page.workspaceId !== workspaceId) throw notFound();
-      assertMayHaveChildren(page);
-      if (page.kind !== "page" && page.kind !== "database") throw notFound();
+  const checkTarget = (db: DbLike, userId: string, workspaceId: string, parentId: string | null, access: "read" | "edit" = "edit") => {
+    if (!parentId) {
+      requireWorkspaceRole(db, userId, workspaceId, access === "edit" ? CAN_CREATE_ROOT_PAGES : WORKSPACE_ROLES);
+      return;
     }
+    const { page } = requirePageRole(db, userId, parentId, access === "edit" ? "editor" : "viewer");
+    if (page.workspaceId !== workspaceId) throw notFound();
+    if (access === "read") return;
+    assertMayHaveChildren(page);
+    if (page.kind !== "page" && page.kind !== "database") throw notFound();
   };
 
   app.get<{ Querystring: { workspaceId?: string } }>("/", async (req, reply): Promise<FileImportStatus> => {
@@ -46,8 +52,9 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     const workspaceId = req.query.workspaceId ?? "";
     if (!scopeAllows(workspaceId)) throw notFound();
-    // Only the person's own import is shown.
-    return { job: publicJob(jobs.get(jobKey(workspaceId, user.id))) };
+    const job = jobs.get(jobKey(workspaceId, user.id));
+    if (job) checkTarget(db, user.id, job.workspaceId, job.parentId, "read");
+    return { job: publicJob(job) };
   });
 
   // The files come as a form: "workspaceId" and "parentId" first, then the files.
@@ -155,8 +162,12 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
           parentId,
           userId: user.id,
           job,
-          authorize: accepted?.authorize,
-          writeDocument: accepted?.writeDocument,
+          authorize: accepted?.authorize ?? ((tx) => recheckRequest(tx, req, () => checkDestination(tx))),
+          writeDocument(pageId, doc, append, tx) {
+            const current = append ? readContent(app.collab, tx, pageId) : null;
+            const content = current ? { ...current, content: [...(current.content ?? []), ...(doc.content ?? [])] } : doc;
+            return replaceDocument(app, tx, pageId, content);
+          },
           log: (message, data) => req.log.info({ workspaceId, ...data }, message),
         }),
       )
@@ -168,7 +179,11 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
           if (!(e instanceof ImportLimitError)) req.log.error(e, "File import failed");
           job.status = "failed";
           job.error = e instanceof Error ? e.message : String(e);
-          if (e instanceof HttpError) job.errorCode = e.code;
+          if (e instanceof HttpError) {
+            job.errorCode = e.code;
+            const reason = storageLimitReason(e);
+            if (reason) job.errorReason = reason;
+          }
         })
         .finally(() => {
           fs.rmSync(workDir, { recursive: true, force: true });
@@ -184,19 +199,28 @@ export const fileImportRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/undo", async (req, reply) => {
     const user = requireUser(req);
     const mobile = !!req.mobilePrincipal;
-    let committedJob: FileImportServerJob | undefined;
-    const result = contentWrite(req, reply, (tx) => {
+    const checkJob = (tx: DbLike) => {
       const job = [...jobs.values()].find((j) => j.id === req.params.id && j.userId === user.id);
       if (!job) throw notFound();
-      if (job.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
-      if (mobile) checkTarget(tx, user.id, job.workspaceId, job.parentId);
-      const trashed = undoFileImport(tx, job, user.id, mobile);
-      committedJob = job;
-      return { job: publicJob({ ...job, undone: true }), trashed };
-    });
-    if (committedJob) {
-      committedJob.undone = true;
-      app.collab.closePages(committedJob.created);
+      checkTarget(tx, user.id, job.workspaceId, job.parentId, mobile ? "edit" : "read");
+      return job;
+    };
+    let committed: { job: FileImportServerJob; trashed: string[] } | undefined;
+    const result = contentWrite(
+      req,
+      reply,
+      (tx) => {
+        const job = checkJob(tx);
+        if (job.status === "running") throw new HttpError(409, "import_running", t("error.importRunning"));
+        const trashed = undoFileImport(tx, job, user.id, mobile);
+        committed = { job, trashed };
+        return { job: publicJob({ ...job, undone: true }), trashed: trashed.length };
+      },
+      checkJob,
+    );
+    if (committed) {
+      committed.job.undone = true;
+      app.collab.closePages(committed.trashed);
     }
     return result;
   });

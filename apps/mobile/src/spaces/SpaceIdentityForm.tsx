@@ -31,6 +31,7 @@ export function SpaceIdentityForm({
   disabled,
   submit,
   cancel,
+  nameOnly,
 }: {
   /** The account key, for its recently used icons. */
   account: string;
@@ -39,6 +40,7 @@ export function SpaceIdentityForm({
   disabled: boolean;
   submit: () => void;
   cancel?: () => void;
+  nameOnly?: boolean;
 }) {
   const { t } = useAccountPresentation();
   const [choosing, setChoosing] = useState(false);
@@ -57,7 +59,7 @@ export function SpaceIdentityForm({
         onSubmitEditing={submit}
         returnKeyType="done"
       />
-      {kind === "create" && (
+      {kind === "create" && !nameOnly && (
         <View style={styles.actions}>
           <IconPickerAnchor
             open={choosing}

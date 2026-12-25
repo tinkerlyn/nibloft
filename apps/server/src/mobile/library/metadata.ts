@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
 import type { MobileCatalogSidebarVersion } from "@nibloft/shared";
 import type { Db } from "../../db/index.js";
+import { guestPolicyJournalScope, guestWorkspaceAllowedSql } from "../../guest-policy-sql.js";
 import { readablePages } from "../../routes/library.js";
 import { knownUserIds } from "../../users.js";
 import { catalogBindings, catalogEntriesFor, stageCatalogPages } from "../catalog/projection.js";
@@ -65,11 +66,12 @@ export function libraryMetadataCheckpoints(db: Db) {
   const stage = sql.prepare(stageCatalogPages());
   const clear = sql.prepare("DELETE FROM mobile_catalog_projection");
   const spaces = sql
-    .prepare<[string, string], string>(
+    .prepare<{ userId: string; guest: number }, string>(
       `
-    SELECT m.workspace_id FROM effective_workspace_members m WHERE m.user_id = ?
+    SELECT m.workspace_id FROM effective_workspace_members m WHERE m.user_id = @userId AND NOT @guest
     UNION
-    SELECT p.workspace_id FROM effective_page_permissions g JOIN pages p ON p.id = g.page_id WHERE g.user_id = ?
+    SELECT p.workspace_id FROM effective_page_permissions g JOIN pages p ON p.id = g.page_id
+    WHERE g.user_id = @userId AND ${guestWorkspaceAllowedSql("p.workspace_id")}
   `,
     )
     .pluck();
@@ -79,12 +81,14 @@ export function libraryMetadataCheckpoints(db: Db) {
     WITH actors(id) AS MATERIALIZED (SELECT value FROM json_each(@actors) UNION SELECT @userId),
       spaces(id) AS MATERIALIZED (SELECT value FROM json_each(@spaces)),
     guest_ancestors(id) AS (
-      SELECT page_id FROM page_permissions WHERE user_id = @userId AND @guest
+      SELECT g.page_id FROM page_permissions g JOIN pages p ON p.id = g.page_id
+      WHERE g.user_id = @userId AND @guest AND ${guestWorkspaceAllowedSql("p.workspace_id")}
       UNION SELECT p.parent_id FROM guest_ancestors a JOIN pages p ON p.id = a.id WHERE p.parent_id IS NOT NULL
     )
     SELECT EXISTS (SELECT 1 FROM mobile_catalog_changes c WHERE c.seq > @since AND (
       -- Cascaded grant deletion is also covered by the page delete below.
-      (c.entity IN ('user_grants', 'user_page_grant_delete') AND c.entity_id IN (SELECT id FROM actors))
+      (c.entity IN ('user_grants', 'user_page_grant_delete') AND c.entity_id IN (SELECT id FROM actors)
+        AND (c.scope_id IS NOT '${guestPolicyJournalScope}' OR c.entity_id = @userId))
       OR (c.entity IN ('group_grants', 'group_page_grant_delete') AND EXISTS (
         SELECT 1 FROM group_members gm WHERE gm.group_id = c.entity_id AND gm.user_id IN (SELECT id FROM actors)
       ))
@@ -114,7 +118,7 @@ export function libraryMetadataCheckpoints(db: Db) {
     return {
       digest: hash.digest("base64url"),
       actors: JSON.stringify([...actors]),
-      spaces: JSON.stringify(spaces.all(user.id, user.id)),
+      spaces: JSON.stringify(spaces.all({ userId: user.id, guest: Number(user.role === "guest") })),
       metadataRevision: revision.digest("base64url"),
       metadataSeq: sequence.get()!,
     };

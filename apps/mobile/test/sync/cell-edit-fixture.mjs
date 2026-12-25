@@ -21,7 +21,7 @@ export function ok(response) {
   return response.json();
 }
 
-export async function fixture(cleanup, { legacy = false, migrations: replicaMigrations } = {}) {
+export async function fixture(cleanup, { legacy = false, devicePolicy = true, migrations: replicaMigrations, uploadFilePage } = {}) {
   const local = await startConnectionServers();
   cleanup.push(local.close);
   const instance = local.instances[0];
@@ -70,6 +70,7 @@ export async function fixture(cleanup, { legacy = false, migrations: replicaMigr
       },
       // The native PATCH of one kept-file slice, read here from the replica's file store.
       assetTransport: async (request) => {
+        if (request.asset.kind === "filePage" && uploadFilePage) return uploadFilePage(request, local.transport);
         if (request.asset.kind !== "chunk") throw new ConnectionError("invalid_request");
         const { path, offset, length } = request.asset.upload;
         const handle = await openFile(path, "r");
@@ -88,6 +89,9 @@ export async function fixture(cleanup, { legacy = false, migrations: replicaMigr
       },
       transport: async (request) => {
         if (new URL(request.url).pathname.includes("/assets/uploads")) return viaUploads(request, local.transport);
+        if (!devicePolicy && request.url.endsWith(mobileApiPrefix + "/account/policy")) {
+          return { status: 403, headers: {}, body: '{"error":"mobile_route_not_allowed"}' };
+        }
         const commands = request.url.endsWith(mobileApiPrefix + "/commands");
         if (commands && beforeSend) {
           const hook = beforeSend;

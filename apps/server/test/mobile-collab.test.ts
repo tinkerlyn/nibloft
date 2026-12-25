@@ -13,10 +13,11 @@ import * as Y from "yjs";
 import { createSession } from "../src/auth/sessions.js";
 import { hashToken } from "../src/auth/tokens.js";
 import { CONTENT_FIELD, encodeContent } from "../src/collab.js";
-import { groupMembers, groups, pageGroupPermissions, pagePermissions } from "../src/db/schema.js";
+import { groupMembers, groups, pageGroupPermissions, pagePermissions, teamMembers, teams, workspaceOwnership } from "../src/db/schema.js";
 import { createMobileCollabAccess, DEVICE_COLLAB_LIMITS } from "../src/mobile/collab-access.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
 import { s256 } from "../src/oauth.js";
+import { patchPolicy, readPolicy, workspaceScope } from "../src/policy.js";
 import { createUser } from "../src/users.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, ORIGIN, PATH, REDIRECT, signInDevice, VERIFIER, type TokenPair } from "./mobile-session-helpers.js";
@@ -76,11 +77,11 @@ function newMember() {
   return inviteUser(app, owner, { name: "Member", email: `${randomUUID()}@example.test`, password: "example-password" });
 }
 
-function grantGroup(userId: string, pageId = page) {
+function grantGroup(userId: string, pageId = page, role: PageRole = "viewer") {
   const groupId = randomUUID();
   app.db.insert(groups).values({ id: groupId, name: "Live readers" }).run();
   app.db.insert(groupMembers).values({ groupId, userId }).run();
-  app.db.insert(pageGroupPermissions).values({ pageId, groupId, role: "viewer" }).run();
+  app.db.insert(pageGroupPermissions).values({ pageId, groupId, role }).run();
   return groupId;
 }
 
@@ -355,6 +356,12 @@ it("matches browser admission for roles, groups, guests, row-only shares, locks,
   grantGroup(memberId);
   await parity("group member", member, memberToken, true);
   await parity("page guest", guest, guestToken, true);
+  // The owner of the space can switch guests off (policy.ts) and on again: the phone and the browser agree both times.
+  const owners = workspaceScope(app.db, space);
+  patchPolicy(app.db, owners, readPolicy(app.db, owners).revision, { features: { guests: false }, reason: "test" });
+  await parity("page guest where guests are off", guest, guestToken, false);
+  patchPolicy(app.db, owners, readPolicy(app.db, owners).revision, { features: { guests: null }, reason: "test" });
+  await parity("page guest where guests are on again", guest, guestToken, true);
   await parity("row-only guest", rowGuest, rowToken, true, row);
   await parity("row-only guest on database", rowGuest, rowToken, false, database);
   await parity("owner on trashed page", owner, initial.access_token, false, trashed);
@@ -366,6 +373,101 @@ it("matches browser admission for roles, groups, guests, row-only shares, locks,
   ok(await owner.put("/api/admin/settings", { allowGuests: false }));
   expect(await guestLive.close()).toEqual({ code: 4000, reason: "session_revoked" });
   await parity("guest disabled", guest, guestToken, false);
+});
+
+it("closes a live guest room when its owner's guest policy PATCH takes effect", async () => {
+  const guest = await newGuest(page);
+  const pair = await signInDevice(anon, guest);
+  const reader = device(pair.access_token);
+  const member = device();
+  expect(await reader.outcome()).toBe("synced");
+  expect(await member.outcome()).toBe("synced");
+
+  const accountId = await owner.id();
+  const key = ok(await owner.post("/api/admin/machine-keys", {
+    name: "Policy",
+    scope: { kind: "instance" },
+    actions: ["policy:write"],
+  }));
+  const patch = (body: object, version: number) => anon.request("PATCH", `/api/machine/v1/accounts/${accountId}/policy`, body, {
+    ...bearer(key.secret), "if-match": `"${version}"`,
+  });
+  ok(await patch({ limits: { historyDays: 30 } }, 0));
+  expect(reader.isOpen()).toBe(true);
+
+  ok(await patch({ features: { guests: false } }, 1));
+  expect(await reader.close()).toEqual({ code: 4000, reason: "document_unavailable" });
+  expect(member.isOpen()).toBe(true);
+
+  ok(await patch({ features: { guests: null } }, 2));
+  expect(await device(pair.access_token).outcome()).toBe("synced");
+});
+
+it("closes revoked team document rooms and keeps the same user's independent rooms online", async () => {
+  const browser = await newMember();
+  const userId = await browser.id();
+  const personal = await browser.createPage(await browser.personalWorkspace(), "Independent document");
+  const otherSpace = ok(await owner.post("/api/workspaces", { name: "Other space" })).workspace.id;
+  const shared = await owner.createPage(otherSpace, "Independent shared document");
+  setGrant(userId, "viewer", shared);
+  app.db.$client.prepare("UPDATE pages SET parent_id = ? WHERE id = ?").run(page, shared);
+  app.db.insert(teams).values({ id: "team", name: "Example team" }).run();
+  app.db.insert(teamMembers).values({ teamId: "team", userId, role: "member" }).run();
+  app.db.insert(workspaceOwnership).values({ workspaceId: space, teamId: "team" }).run();
+  grantGroup(userId, page, "editor");
+  const { access_token } = await signInDevice(anon, browser);
+  const webTeam = connect({ browser });
+  const nativeTeam = device(access_token);
+  const webPersonal = connect({ browser, id: personal });
+  const nativePersonal = device(access_token, { id: personal });
+  const webShared = connect({ browser, id: shared });
+  const otherReader = connect({ browser: owner });
+  for (const room of [webTeam, nativeTeam, webPersonal, nativePersonal, webShared, otherReader]) expect(await room.outcome()).toBe("synced");
+  expect(webShared.scope()).toBe("read-write");
+
+  const key = ok(await owner.post("/api/admin/machine-keys", {
+    name: "Team admin", scope: { kind: "team", id: "team" }, actions: ["members:write"],
+  }));
+  let admitWrite!: () => void;
+  let resumeWrite!: () => void;
+  const admitted = new Promise<void>((resolve) => (admitWrite = resolve));
+  const paused = new Promise<void>((resolve) => (resumeWrite = resolve));
+  const open = app.collab.openDirectConnection.bind(app.collab);
+  const delayed = vi.spyOn(app.collab, "openDirectConnection").mockImplementationOnce(async (...args) => {
+    const connection = await open(...args);
+    admitWrite();
+    await paused;
+    return connection;
+  });
+  const pendingWrite = browser.put(`/api/pages/${page}/content`, { markdown: "Pending edit" });
+  try {
+    await admitted;
+    const removed = await anon.request("DELETE", `/api/machine/v1/teams/team/members/${userId}`, undefined, bearer(key.secret));
+    expect(removed.statusCode).toBe(204);
+  } finally {
+    resumeWrite();
+    delayed.mockRestore();
+  }
+  expect((await pendingWrite).statusCode).toBe(404);
+  expect(await webTeam.close()).toEqual({ code: 4000, reason: "revalidate" });
+  expect(await nativeTeam.close()).toEqual({ code: 4000, reason: "document_unavailable" });
+  expect(await webShared.close()).toEqual({ code: 4000, reason: "revalidate" });
+  const reopened = connect({ browser, id: shared });
+  expect(await reopened.outcome()).toBe("synced");
+  expect(reopened.scope()).toBe("readonly");
+  for (const room of [webPersonal, nativePersonal, otherReader]) expect(room.isOpen()).toBe(true);
+  expect(await device(access_token).outcome()).toBe("document_unavailable");
+  expect(await connect({ browser }).outcome()).toBe("permission-denied");
+
+  const draft = new Y.Doc();
+  append(draft, "Offline edit");
+  const updates = [{ id: updateId(), update: encode(draft).toString("base64url") }];
+  draft.destroy();
+  const send = (id: string) => anon.post(`${DOCS}/updates`, { id, incarnation, updates }, bearer(access_token));
+  const refused = await send(page);
+  expect(refused.statusCode).toBe(404);
+  expect(refused.body).toBe((await send("missing")).body);
+  expect(ok(await owner.get(`/api/pages/${page}/content`)).markdown).not.toMatch(/Pending edit|Offline edit/);
 });
 
 it("refuses stale generations, unknown and ended credentials, mixed credentials and foreign origins", async () => {

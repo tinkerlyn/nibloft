@@ -19,14 +19,17 @@ import {
   type PublicLinkProtectionInput,
   type SearchResult,
 } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { Button, ErrorText, Select, useClosing } from "../components/ui";
 import { PropertyIcon } from "../database/icons";
 import { BUTTON_STYLES } from "./ButtonAction";
 import { copyText, randomId } from "../lib/browser";
 import { pageIcon } from "../lib/icons";
 import { LinkProtection } from "../components/LinkProtection";
+import { useWorkspacePolicy } from "../lib/client-policy";
 import { useSession } from "../lib/session";
+
+type PublicFormSource = { pageId: string; blockId: string; workspaceId?: string };
 
 const inputClass =
   "w-full rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
@@ -120,7 +123,7 @@ export function ButtonEditor({
   onClose: () => void;
   defaultLabel: string;
   /** For a button in a page: its form may get a public link. */
-  publicSource?: { pageId: string; blockId: string };
+  publicSource?: PublicFormSource;
   /** Editing an automation's steps: its own settings replace the label and the form. */
   automation?: { title: string; head: ReactNode };
 }) {
@@ -669,12 +672,13 @@ interface PublicFormLink {
 }
 
 /** The public link of a button's form: made, copied, protected and removed here, never by a guest (the server refuses). */
-function PublicLink(props: { source: { pageId: string; blockId: string }; config: ButtonConfig; saved: boolean }) {
+function PublicLink(props: { source: PublicFormSource; config: ButtonConfig; saved: boolean }) {
   const { user } = useSession();
   return user?.role === "guest" ? null : <PublicLinkPanel {...props} />;
 }
 
-function PublicLinkPanel({ source, config, saved }: { source: { pageId: string; blockId: string }; config: ButtonConfig; saved: boolean }) {
+function PublicLinkPanel({ source: { workspaceId, ...source }, config, saved }: { source: PublicFormSource; config: ButtonConfig; saved: boolean }) {
+  const formsOff = useWorkspacePolicy(workspaceId)?.features.publicForms === false;
   const key = ["button-public-link", source.pageId, source.blockId];
   const qc = useQueryClient();
   const link = useQuery({
@@ -697,13 +701,19 @@ function PublicLinkPanel({ source, config, saved }: { source: { pageId: string; 
       setError(err);
     }
   };
+  if (link.error instanceof ApiError && [401, 403, 404].includes(link.error.status)) return <ErrorText error={link.error} />;
   if (!config.form && !link.data) return null;
   return (
     <TemplateFree>
       <div className="mt-2 space-y-1.5 rounded-lg bg-neutral-50 p-2 text-sm dark:bg-neutral-800/50" data-public-form>
         <div className="font-medium">{t("button.publicLink")}</div>
         <p className="text-xs text-neutral-500">{t("button.publicLinkHint")}</p>
-        {link.data ? (
+        {formsOff && <ErrorText error={t("policy.publicFormsOff")} />}
+        {formsOff && link.data ? (
+          <Button type="button" variant="danger" onClick={() => void change("DELETE")}>
+            {t("button.publicRemove")}
+          </Button>
+        ) : !formsOff && link.data ? (
           <>
             <div className={`flex flex-wrap items-center gap-2 ${link.data.expired ? "opacity-50" : ""}`}>
               <input
@@ -733,6 +743,7 @@ function PublicLinkPanel({ source, config, saved }: { source: { pageId: string; 
             <LinkProtection value={link.data} onChange={protect} />
           </>
         ) : (
+          !formsOff &&
           saved &&
           link.isSuccess && (
             <Button type="button" variant="ghost" className="border border-neutral-200 dark:border-neutral-700" onClick={() => void change("PUT")}>
@@ -741,7 +752,8 @@ function PublicLinkPanel({ source, config, saved }: { source: { pageId: string; 
           )
         )}
         {!saved && config.form && <p className="text-xs text-amber-700 dark:text-amber-400">{t("button.publicSaveFirst")}</p>}
-        <ErrorText error={error} />
+        {/* The policy read after such a refusal already says it above. */}
+        <ErrorText error={formsOff && error instanceof ApiError && error.code === "public_forms_off" ? null : error} />
       </div>
     </TemplateFree>
   );

@@ -16,7 +16,7 @@ export const mailSettingsInput = z.object({
       /** "tls": encrypted from the start (port 465). "starttls": upgraded (587). "none": plain (tests, local relays). */
       security: z.enum(["tls", "starttls", "none"]).default("starttls"),
       user: z.string().max(200).default(""),
-      /** Left out: the saved one is kept. */
+      /** Left out: the saved one is kept for the same host, port, security and user, see `mailSecretFate`. */
       password: z.string().max(500).optional(),
     })
     .optional(),
@@ -31,6 +31,21 @@ export interface MailSettings {
   from: string;
   smtp: { host: string; port: number; security: "tls" | "starttls" | "none"; user: string } | null;
   hasSecret: boolean;
+}
+
+/**
+ * What saving `input` over `saved` does with the password or key. A saved SMTP password is kept only for the exact
+ * connection it was given for, so that it is never sent to another server or as another user, or less protected.
+ * "required": the save is refused until the secret is given. "none": the settings end up without one.
+ */
+export function mailSecretFate(saved: MailSettings | null, input: MailSettingsInput): "given" | "kept" | "required" | "none" {
+  const old = saved?.hasSecret && saved.provider === input.provider ? saved : null;
+  if (input.provider === "resend") return input.resendKey ? "given" : old ? "kept" : "required";
+  const smtp = input.smtp;
+  if (!smtp?.user) return "none";
+  if (smtp.password) return "given";
+  if (!old) return "none";
+  return (["host", "port", "security", "user"] as const).every((k) => old.smtp?.[k] === smtp[k]) ? "kept" : "required";
 }
 
 /** Kinds of e-mail each user can turn off. */

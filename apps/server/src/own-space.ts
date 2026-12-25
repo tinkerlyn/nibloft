@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, ne, sql } from "drizzle-orm";
+import { and, asc, eq, isNull, ne, sql } from "drizzle-orm";
 import { isLocale, tIn } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
-import { pages, users, workspaceMembers, workspaces } from "./db/schema.js";
+import { pages, users, workspaceMembers, workspaceOwnership, workspaces } from "./db/schema.js";
 import { moveSubtreeToSpace, subtreeIds } from "./spaces-move.js";
 
 /**
@@ -23,13 +23,14 @@ export function createStarterSpace(db: DbLike, userId: string, locale: string): 
   return id;
 }
 
-/** The oldest space the user owns by themselves, if any. */
+/** The oldest personal space the user owns directly, if any. */
 export function oldestOwnedSpace(db: DbLike, userId: string): string | undefined {
   return db
     .select({ id: workspaces.id })
     .from(workspaceMembers)
     .innerJoin(workspaces, eq(workspaces.id, workspaceMembers.workspaceId))
-    .where(and(eq(workspaceMembers.userId, userId), eq(workspaceMembers.role, "owner"), ne(workspaces.kind, "account")))
+    .leftJoin(workspaceOwnership, eq(workspaceOwnership.workspaceId, workspaces.id))
+    .where(and(eq(workspaceMembers.userId, userId), eq(workspaceMembers.role, "owner"), ne(workspaces.kind, "account"), isNull(workspaceOwnership.teamId)))
     .orderBy(asc(workspaces.createdAt), asc(workspaces.id))
     .get()?.id;
 }
