@@ -1,0 +1,186 @@
+{
+  "update": "AaoBRwAHAQdkZWZhdWx0Aw90YWJsZU9mQ29udGVudHOHRwADCXBhcmFncmFwaAcARwEGBABHAg1vcGVuaW5nIGFzcGVuh0cBAwdoZWFkaW5nBwBHEAYEAEcRDUNoYXB0ZXIgYmlyY2goAEcQB2Jsb2NrSWQBdwdjaGFwdGVyKABHEAVsZXZlbAF9AodHEAMJcGFyYWdyYXBoBwBHIQYEAEciC25hbWVkIGNlZGFyKABHIQdibG9ja0lkAXcPbmFtZWQtcGFyYWdyYXBoh0chAwpidWxsZXRMaXN0BwBHLwMIbGlzdEl0ZW0HAEcwAwlwYXJhZ3JhcGgHAEcxBgQARzIOYnVsbGV0IGRvZ3dvb2SHRzADCGxpc3RJdGVtBwBHQQMJcGFyYWdyYXBoBwBHQgYEAEdDCmJ1bGxldCBlbG2HR0IDC29yZGVyZWRMaXN0BwBHTgMIbGlzdEl0ZW0HAEdPAwlwYXJhZ3JhcGgHAEdQBgQAR1EKbmVzdGVkIGZpcigAR04Fc3RhcnQBfQEoAEdBB2Jsb2NrSWQBdwpuYW1lZC1pdGVth0cvAwh0YXNrTGlzdAcAR14DCHRhc2tJdGVtBwBHXwMJcGFyYWdyYXBoBwBHYAYEAEdhEWZpcnN0IHRhc2sgZ2lua2dvh0dgAwh0YXNrTGlzdAcAR3MDCHRhc2tJdGVtBwBHdAMJcGFyYWdyYXBoBwBHdQYEAEd2EW5lc3RlZCB0YXNrIGhhemVsKABHdAdjaGVja2VkAXkoAEdfB2NoZWNrZWQBeYdHXwMIdGFza0l0ZW0HAEeKAQMJcGFyYWdyYXBoBwBHiwEGBABHjAENbGFzdCB0YXNrIGl2eSgAR4oBB2NoZWNrZWQBeIdHXgMKYmxvY2txdW90ZQcAR5sBAwlwYXJhZ3JhcGgHAEecAQYEAEedAQ5xdW90ZWQganVuaXBlcodHnAEDCXBhcmFncmFwaAcAR6wBBgQAR60BDHF1b3RlZCBrYXVyaYdHmwEDB2NhbGxvdXQHAEe6AQMJcGFyYWdyYXBoBwBHuwEGBABHvAENY2FsbG91dCBsYXJjaIdHuwEDB2hlYWRpbmcHAEfKAQYEAEfLAQxJbiBhIGNhbGxvdXQoAEfKAQVsZXZlbAF9AygAR7oBBWVtb2ppAXcE8J+SoYdHugEDCWNvZGVCbG9jawcAR9oBBgQAR9sBEGNvbnN0IG1hcGxlID0gMTsoAEfaAQhsYW5ndWFnZQF3CnR5cGVzY3JpcHQoAEfaAQR3cmFwAXmHR9oBAw5ob3Jpem9udGFsUnVsZYdH7gEDB2RldGFpbHMHAEfvAQMOZGV0YWlsc1N1bW1hcnkHAEfwAQYEAEfxAQ1Ub2dnbGUgbnV0bWVnh0fwAQMOZGV0YWlsc0NvbnRlbnQHAEf/AQMJcGFyYWdyYXBoBwBHgAIGBABHgQIKaW5zaWRlIG9ha4dHgAIDB2hlYWRpbmcHAEeMAgYEAEeNAgtJbiBhIHRvZ2dsZSgAR4wCBWxldmVsAX0Dh0fvAQMHZGV0YWlscwcAR5oCAw5kZXRhaWxzU3VtbWFyeQcAR5sCBgQAR5wCE1RvZ2dsZSBoZWFkaW5nIHBpbmWHR5sCAw5kZXRhaWxzQ29udGVudAcAR7ACAwlwYXJhZ3JhcGgHAEexAgYEAEeyAg1pbnNpZGUgcXVpbmNlh0exAgMHZGV0YWlscwcAR8ACAw5kZXRhaWxzU3VtbWFyeQcAR8ECBgQAR8ICFU5lc3RlZCB0b2dnbGUgaGVhZGluZ4dHwQIDDmRldGFpbHNDb250ZW50BwBH2AIDCXBhcmFncmFwaAcAR9kCBgQAR9oCCmRlZXAgcm93YW4oAEfAAgVsZXZlbAF9AygAR5oCB2Jsb2NrSWQBdw50b2dnbGUtaGVhZGluZygAR5oCBWxldmVsAX0Ch0eaAgMFdGFibGUHAEfoAgMIdGFibGVSb3cHAEfpAgMLdGFibGVIZWFkZXIHAEfqAgMJcGFyYWdyYXBoBwBH6wIGBABH7AINaGVhZGVyIHNwcnVjZSgAR+oCB2NvbHNwYW4BfQEoAEfqAgdyb3dzcGFuAX0Bh0fqAgMLdGFibGVIZWFkZXIHAEf8AgMHaGVhZGluZwcAR/0CBgQAR/4CCUluIGEgY2VsbCgAR/0CBWxldmVsAX0DKABH/AIHY29sc3BhbgF9ASgAR/wCB3Jvd3NwYW4BfQGHR+kCAwh0YWJsZVJvdwcAR4sDAwl0YWJsZUNlbGwHAEeMAwMJcGFyYWdyYXBoBwBHjQMGBABHjgMJY2VsbCB0ZWFrKABHjAMHY29sc3BhbgF9ASgAR4wDB3Jvd3NwYW4BfQGHR4wDAwl0YWJsZUNlbGwHAEeaAwMJcGFyYWdyYXBoBwBHmwMGBABHnAMJY2VsbCB1cGFzKABHmgMHY29sc3BhbgF9ASgAR5oDB3Jvd3NwYW4BfQGHR+gCAwdjb2x1bW5zBwBHqAMDBmNvbHVtbgcAR6kDAwlwYXJhZ3JhcGgHAEeqAwYEAEerAw1sZWZ0IHZpYnVybnVth0epAwMGY29sdW1uBwBHuQMDB2hlYWRpbmcHAEe6AwYEAEe7AwtJbiBhIGNvbHVtbigAR7oDBWxldmVsAX0Bh0e6AwMJcGFyYWdyYXBoBwBHyAMGBABHyQMMcmlnaHQgd2lsbG93h0eoAwMJdGFic0Jsb2NrBwBH1gMDCXRhYnNQYW5lbAcAR9cDAwlwYXJhZ3JhcGgHAEfYAwYEAEfZAw1maXJzdCB0YWIgeWV3KABH1wMFdGl0bGUBdwdUYWIgb25lh0fXAwMJdGFic1BhbmVsBwBH6AMDB2hlYWRpbmcHAEfpAwYEAEfqAwhJbiBhIHRhYigAR+kDBWxldmVsAX0Ch0fpAwMJcGFyYWdyYXBoBwBH9AMGBABH9QMSc2Vjb25kIHRhYiB6ZWxrb3ZhKABH6AMFdGl0bGUBdxFUYWIgdGl0bGVkIGFjYWNpYYdH1gMDB2hlYWRpbmcoAEeJBAVsZXZlbAF9AYdHiQQDB2RldGFpbHMHAEeLBAMOZGV0YWlsc1N1bW1hcnkHAEeMBAYEAEeNBAMgICCHR4wEAw5kZXRhaWxzQ29udGVudAcAR5EEAwlwYXJhZ3JhcGgHAEeSBAYEAEeTBBRibGFuayB0b2dnbGUgaGVhZGluZygAR4sEBWxldmVsAX0Bh0eLBAMHaGVhZGluZwcAR6kEBgQAR6oEDUNhZsOpIGNsb3NpbmcoAEepBAVsZXZlbAF9AQA=",
+  "headings": [
+    {
+      "level": 2,
+      "text": "Chapter birch"
+    },
+    {
+      "level": 3,
+      "text": "In a callout"
+    },
+    {
+      "level": 3,
+      "text": "In a toggle"
+    },
+    {
+      "level": 2,
+      "text": "Toggle heading pine"
+    },
+    {
+      "level": 3,
+      "text": "Nested toggle heading"
+    },
+    {
+      "level": 3,
+      "text": "In a cell"
+    },
+    {
+      "level": 1,
+      "text": "In a column"
+    },
+    {
+      "level": 2,
+      "text": "In a tab"
+    },
+    {
+      "level": 1,
+      "text": "Café closing"
+    }
+  ],
+  "words": {
+    "aspen": {
+      "type": "paragraph",
+      "text": "opening aspen"
+    },
+    "birch": {
+      "type": "heading",
+      "text": "Chapter birch"
+    },
+    "cedar": {
+      "type": "paragraph",
+      "text": "named cedar"
+    },
+    "dogwood": {
+      "type": "paragraph",
+      "text": "bullet dogwood"
+    },
+    "elm": {
+      "type": "paragraph",
+      "text": "bullet elm"
+    },
+    "fir": {
+      "type": "paragraph",
+      "text": "nested fir"
+    },
+    "ginkgo": {
+      "type": "paragraph",
+      "text": "first task ginkgo"
+    },
+    "hazel": {
+      "type": "paragraph",
+      "text": "nested task hazel"
+    },
+    "ivy": {
+      "type": "paragraph",
+      "text": "last task ivy"
+    },
+    "juniper": {
+      "type": "paragraph",
+      "text": "quoted juniper"
+    },
+    "kauri": {
+      "type": "paragraph",
+      "text": "quoted kauri"
+    },
+    "larch": {
+      "type": "paragraph",
+      "text": "callout larch"
+    },
+    "maple": {
+      "type": "codeBlock",
+      "text": "const maple = 1;"
+    },
+    "nutmeg": {
+      "type": "detailsSummary",
+      "text": "Toggle nutmeg"
+    },
+    "oak": {
+      "type": "paragraph",
+      "text": "inside oak"
+    },
+    "pine": {
+      "type": "detailsSummary",
+      "text": "Toggle heading pine"
+    },
+    "quince": {
+      "type": "paragraph",
+      "text": "inside quince"
+    },
+    "rowan": {
+      "type": "paragraph",
+      "text": "deep rowan"
+    },
+    "spruce": {
+      "type": "paragraph",
+      "text": "header spruce"
+    },
+    "teak": {
+      "type": "paragraph",
+      "text": "cell teak"
+    },
+    "upas": {
+      "type": "paragraph",
+      "text": "cell upas"
+    },
+    "viburnum": {
+      "type": "paragraph",
+      "text": "left viburnum"
+    },
+    "willow": {
+      "type": "paragraph",
+      "text": "right willow"
+    },
+    "yew": {
+      "type": "paragraph",
+      "text": "first tab yew"
+    },
+    "acacia": {
+      "type": "tabsPanel",
+      "text": "In a tabsecond tab zelkova"
+    },
+    "zelkova": {
+      "type": "paragraph",
+      "text": "second tab zelkova"
+    },
+    "CAFE": {
+      "type": "heading",
+      "text": "Café closing"
+    },
+    "absent": null
+  },
+  "blocks": {
+    "chapter": {
+      "type": "heading",
+      "text": "Chapter birch"
+    },
+    "named-paragraph": {
+      "type": "paragraph",
+      "text": "named cedar"
+    },
+    "named-item": {
+      "type": "listItem",
+      "text": "bullet elmnested fir"
+    },
+    "toggle-heading": {
+      "type": "details",
+      "text": "Toggle heading pineinside quinceNested toggle headingdeep rowan"
+    },
+    "gone": null
+  },
+  "tasks": [
+    {
+      "type": "taskItem",
+      "text": "first task ginkgonested task hazel"
+    },
+    {
+      "type": "taskItem",
+      "text": "nested task hazel"
+    },
+    {
+      "type": "taskItem",
+      "text": "last task ivy"
+    },
+    null
+  ]
+}

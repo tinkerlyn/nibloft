@@ -3,7 +3,7 @@ import { useColorScheme, type StyleProp, type ViewStyle } from "react-native";
 import { NativeDocumentInput, type NativeDocumentInputHandle } from "../../../modules/document-input";
 import { blockColor, colors, radius, space, tw, typography, layout } from "../../design/tokens";
 import { t, type MessageKey } from "../../reuse/i18n";
-import type { Delivery, InputEvent, Selection, Snapshot } from "./protocol";
+import type { BlockRef, Delivery, InputEvent, Selection, Snapshot } from "./protocol";
 
 /** Every string Swift shows, by the name Swift asks for. */
 const labelKeys = [
@@ -56,6 +56,8 @@ export function inputLabels(): Record<string, string> {
 export interface DocumentInputHandle {
   deliver(message: Delivery): Promise<void>;
   command(command: string): Promise<void>;
+  /** Scrolls to a block and colours it for a moment: the first of the refs that is on display. */
+  show(refs: readonly BlockRef[]): Promise<void>;
   checkStep(command: object): Promise<CheckState>;
 }
 
@@ -142,6 +144,9 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
       },
       async command(command) {
         await view.current?.command(command);
+      },
+      async show(refs) {
+        await view.current?.show(refs);
       },
       async checkStep(command) {
         if (!view.current) throw new Error("Document input view is not mounted");

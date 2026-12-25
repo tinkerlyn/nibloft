@@ -210,6 +210,18 @@ and redo are available. The history is the editing document's `Y.UndoManager`
 ([undo](../edit/README.md#undo)). UIKit's own formatting actions (`toggleBoldface` and others)
 are turned off so every format goes through JavaScript.
 
+## Showing a block
+
+`show(refs)` scrolls to the first of `refs` that is on display, to a fifth of
+the visible height, and colours it for 2.5 seconds (`InputReveal.swift`). It is
+a command of the view, not a delivery: it changes no text, revision or undo,
+and opens no keyboard. TextKit 2 estimates the height of text it has not laid
+out, so the block is measured again after each scroll until it stays, and a few
+times more in the next 1.5 seconds unless the person scrolls. With Reduce
+Motion the colour goes at once instead of fading. With VoiceOver on, the focus
+moves to a card or a to-do's checkbox. Any other block is part of the one text
+element, so the insertion point moves to its start and its words are announced.
+
 ## Paste, copy, drop and find
 
 Paste sends the pasteboard's plain text as one `paste` edit; JavaScript turns

@@ -178,16 +178,13 @@ function contentsEntries() {
   return block.headings.map(({ level, text: value }) => `${level} ${value}`);
 }
 
-describe("what the read view leaves out", () => {
-  it("the contents list the page's headings, one without text included, and no toggle heading", () => {
-    expect(contentsEntries()).toEqual(["1 Field notes", "2 Morning", "3 Lunch", "2 ", "3 Late evening"]);
-  });
-  // The web's list (`headingsOf` in apps/web/src/editor/TableOfContentsView.tsx), read from a real browser in
-  // `families.web.mixed.mjs`.
-  it.fails("FAULT: the contents list what the web's do: toggle headings too, and no heading without text", () => {
-    expect(contentsEntries()).toEqual(["1 Field notes", "2 Morning", "2 Afternoon", "3 Lunch", "3 Late evening"]);
-  });
+// The web's list (`headingsOf` in apps/web/src/editor/TableOfContentsView.tsx), read from a real browser in
+// `families.web.mixed.mjs`.
+it("the contents list what the web's do: toggle headings too, and no heading without text", () => {
+  expect(contentsEntries()).toEqual(["1 Field notes", "2 Morning", "2 Afternoon", "3 Lunch", "3 Late evening"]);
+});
 
+describe("what the read view leaves out", () => {
   const lake = () => {
     const block = read("linkCards")[3]!;
     if (block.kind !== "linkCards") throw new Error("The page has no link cards");

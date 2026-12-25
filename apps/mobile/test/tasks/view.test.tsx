@@ -67,6 +67,9 @@ it("announces state, due date and page for each task, and distinguishes opening 
   expect(toggle).toHaveBeenCalledOnce();
   expect(open).toHaveBeenCalledOnce();
   expect(taskLocator(task)).toEqual({ pageId: task.pageId, block: "1", find: "Réviser plants" });
+  // A to-do without an ID of its own is found by its rank in the page.
+  expect(taskLocator({ ...task, value: { ...task.value, key: "i:12" } })).toEqual({ pageId: task.pageId, task: 12 });
+  expect(taskLocator({ ...task, value: { ...task.value, key: "i:x" } })).toBeUndefined();
 });
 
 it.each(["locked", "access"] as const)("exposes the read-only reason for %s and disables the checkbox", (readOnly) => {

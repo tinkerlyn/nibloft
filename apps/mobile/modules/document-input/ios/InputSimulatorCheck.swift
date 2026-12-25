@@ -186,37 +186,8 @@ extension DocumentInputView {
     case "undoGesture": input.undoManager?.undo()
     case "redoGesture": input.undoManager?.redo()
     case "reveal":
-      // TextKit 2 places text it has not laid out by estimate, so scrolling to a range lands near it. Lay out only the
-      // caret's paragraph and scroll it to a third of the height. The estimate can disagree with where the viewport then
-      // lays the text out; if it does, search the scroll offset by the range the viewport laid out.
-      if let layout = input.textLayoutManager, let content = layout.textContentManager,
-         let start = content.location(content.documentRange.location, offsetBy: input.selectedRange.location),
-         let range = NSTextRange(location: start, end: start) {
-        let controller = layout.textViewportLayoutController
-        func place(_ y: CGFloat) -> ComparisonResult {
-          input.setContentOffset(CGPoint(x: 0, y: min(max(0, y), max(0, input.contentSize.height - input.bounds.height))), animated: false)
-          input.layoutIfNeeded()
-          controller.layoutViewport()
-          guard let viewport = controller.viewportRange else { return .orderedSame }
-          if start.compare(viewport.location) == .orderedAscending { return .orderedAscending }
-          return start.compare(viewport.endLocation) == .orderedAscending ? .orderedSame : .orderedDescending
-        }
-        layout.ensureLayout(for: range)
-        let estimate = layout.textLayoutFragment(for: start).map { input.textContainerInset.top + $0.layoutFragmentFrame.minY - input.bounds.height / 3 } ?? 0
-        if place(estimate) != .orderedSame {
-          var low: CGFloat = 0
-          var high = input.contentSize.height
-          for _ in 0..<40 {
-            let middle = (low + high) / 2
-            switch place(middle) {
-            case .orderedSame: high = low
-            case .orderedAscending: high = middle
-            case .orderedDescending: low = middle
-            }
-            if high - low < 1 { break }
-          }
-        }
-      }
+      guard let ref = step.block else { throw CheckError(message: "reveal names a block") }
+      scroll(to: ref)
       input.layoutIfNeeded()
       refreshDecorations()
     case "scrollTo":

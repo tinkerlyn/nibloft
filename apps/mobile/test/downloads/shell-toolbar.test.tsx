@@ -10,9 +10,11 @@ import { DatabaseReplica } from "../../src/database/model/replica";
 import { DocumentDrafts } from "../../src/document/drafts";
 import { endDraftAccess, recordDraftText, recoveryUpdate } from "../../src/document/edit/access";
 import { appendDocumentEdit } from "../../src/document/edit/journal";
+import type { Place } from "../../src/document/places";
 import type { DownloadQueue } from "../../src/downloads/queue";
 import type { GalleryStatus } from "../../src/gallery/creation";
 import { tIn } from "../../src/reuse/i18n";
+import type { SearchLocator } from "../../src/search/query";
 import { AppShell } from "../../src/shell/AppShell";
 import type { Translate } from "../../src/sidebar/model";
 import { appendDocumentUpdate, type Replica } from "../../src/storage";
@@ -43,8 +45,12 @@ const native = vi.hoisted(() => ({
   identity: undefined as object | undefined,
   drafts: undefined as DocumentDrafts | undefined,
   wake: vi.fn(),
+  /** What the shell last gave each of these screens; the reader and the row page while a pane's content is drawn. */
+  screens: {} as { reader?: { pageId: string; place?: Place }; row?: { rowId: string; place?: Place }; search?: SearchProps; tasks?: TasksProps },
 }));
 const inferenceChecks = vi.hoisted(() => [] as { development: boolean; optIn: string | undefined; enabled: boolean }[]);
+type SearchProps = { open(hit: { id: string; locator: SearchLocator }): void };
+type TasksProps = { open(id: string, locator?: SearchLocator): void };
 type Drawable = { children?: ReactNode; value?: string; onPress?: () => void };
 /** The one text in a button. */
 const labelOf = (node: ReactNode): string =>
@@ -167,12 +173,18 @@ vi.mock("../../src/plugins/timer/core/TimerProvider", () => ({ useTimer: () => (
 vi.mock("../../src/plugins/timer/core/TimerPanel", () => ({ TimerSheet: () => null, SidebarTimer: () => null, TimerFeedback: () => null }));
 vi.mock("../../src/ink/sync/runtime", () => ({}));
 vi.mock("../../src/tabs/TabBar", () => ({ TabBar: () => null, tabActions: () => [] }));
-vi.mock("../../src/tabs/PaneScroll", () => ({ PaneScroll: (props: Drawable) => Box(props) }));
+vi.mock("../../src/tabs/PaneScroll", () => ({ PaneScroll: (props: Drawable) => Box(props), paneContentStyle: {} }));
 vi.mock("../../src/design/feedback", () => ({ Toast: () => null }));
 vi.mock("../../src/design/InspectorSection", () => ({ UnavailableInspector: () => null }));
 vi.mock("../../src/shell/InspectorPane", () => ({ InspectorPane: () => null }));
 vi.mock("../../src/home/HomeView", () => ({ HomeView: () => null }));
-vi.mock("../../src/document/read/DocumentReader", () => ({ DocumentReader: () => null, useDocumentEditable: () => false }));
+vi.mock("../../src/document/read/DocumentReader", () => ({
+  DocumentReader: (props: { pageId: string; place?: Place }) => {
+    native.screens.reader = props;
+    return null;
+  },
+  useDocumentEditable: () => false,
+}));
 vi.mock("../../src/library/BacklinksPanel", () => ({ BacklinksPanel: () => null }));
 vi.mock("../../src/library/LibraryScreen", () => ({}));
 vi.mock("../../src/graph/GraphScreen", () => ({}));
@@ -180,15 +192,29 @@ vi.mock("../../src/page-actions/CoverPreview", () => ({}));
 vi.mock("../../src/page-actions/CoverSheet", () => ({}));
 vi.mock("../../src/page-actions/TrashView", () => ({}));
 vi.mock("../../src/capture/CaptureSheet", () => ({}));
-vi.mock("../../src/search/SearchSheet", () => ({}));
-vi.mock("../../src/search/SearchPassage", () => ({}));
+vi.mock("../../src/search/SearchSheet", () => ({
+  SearchSheet: (props: SearchProps) => {
+    native.screens.search = props;
+    return null;
+  },
+}));
 vi.mock("../../src/sharing/SharingSheet", () => ({}));
 vi.mock("../../src/spaces/SpaceSettingsSheet", () => ({}));
 vi.mock("../../src/import/ImportSheet", () => ({}));
-vi.mock("../../src/tasks/TasksView", () => ({}));
+vi.mock("../../src/tasks/TasksView", () => ({
+  TasksView: (props: TasksProps) => {
+    native.screens.tasks = props;
+    return null;
+  },
+}));
 vi.mock("../../src/reminders/ReminderInbox", () => ({}));
 vi.mock("../../src/database/DatabasePage", () => ({ DatabasePage: () => null }));
-vi.mock("../../src/database/DatabaseRowPage", () => ({ DatabaseRowPage: () => null }));
+vi.mock("../../src/database/DatabaseRowPage", () => ({
+  DatabaseRowPage: (props: { rowId: string; place?: Place }) => {
+    native.screens.row = props;
+    return null;
+  },
+}));
 vi.mock("../../src/ink/pages", () => ({}));
 vi.mock("../../src/plugins/fallback/PluginPage", () => ({}));
 
@@ -263,6 +289,7 @@ async function mount(frames: Parameters<typeof catalog>[1], offline = false, gal
     await act(async () => root.unmount());
     native.queue = undefined;
     native.drawn = undefined;
+    native.screens = {};
     native.identity = undefined;
     native.drafts = undefined;
     vi.unstubAllGlobals();
@@ -443,6 +470,52 @@ it.each([
   expect(native.alert.mock.calls).toEqual([[t(message)]]);
   // Only a sync can lock what the person may no longer change.
   expect(native.wake).toHaveBeenCalledTimes(syncs);
+});
+
+it("opens a search result's page itself at its block, one without a block at its top, and the same result again", async () => {
+  const { restore, event, config } = await mount([space("a"), member, page("other", "a")], true);
+  native.drawn = new Map();
+  await restore("other");
+  expect(native.screens.reader).toMatchObject({ pageId: "other", place: undefined });
+  const search = async (locator: SearchLocator) => {
+    await act(async () => event("search"));
+    await act(async () => native.screens.search!.open({ id: locator.pageId, locator }));
+  };
+  await search({ pageId: "note", block: "passage", find: "word" });
+  expect(config().title).toBe(member.title);
+  const first = native.screens.reader!;
+  expect(first).toMatchObject({ pageId: "note", place: { block: "passage", find: "word" } });
+  // The same result chosen again is another visit, which shows the block again.
+  await search({ pageId: "note", block: "passage", find: "word" });
+  expect(native.screens.reader!.place).toMatchObject({ block: "passage", find: "word" });
+  expect(native.screens.reader!.place!.visit).not.toBe(first.place!.visit);
+  await search({ pageId: "other" });
+  expect(native.screens.reader).toMatchObject({ pageId: "other", place: undefined });
+});
+
+it("opens a task's page at its block, or at its rank when the block has no ID", async () => {
+  const { account, event } = await mount([space("a"), member], true);
+  native.drawn = new Map();
+  const tasks = async () => {
+    const nav = makeWindow();
+    const navigation = { ...nav, main: openTab(nav.main, { type: "destination" as const, id: "tasks" }) };
+    await act(async () => event("restoreWorkspace", JSON.stringify({ version: 1, account: accountKey(account.identity), navigation })));
+  };
+  await tasks();
+  await act(async () => native.screens.tasks!.open("note", { pageId: "note", block: "b1", find: "Water the plants" }));
+  expect(native.screens.reader).toMatchObject({ pageId: "note", place: { block: "b1", find: "Water the plants" } });
+  await tasks();
+  await act(async () => native.screens.tasks!.open("note", { pageId: "note", task: 4 }));
+  expect(native.screens.reader).toMatchObject({ pageId: "note", place: { task: 4 } });
+});
+
+it("opens a database row's page at the block of a search result", async () => {
+  const row = { ...page("row", "a"), kind: "row" as const, parentId: "db" };
+  const { event } = await mount([space("a"), member, { ...page("db", "a"), kind: "database" as const }, row], true);
+  native.drawn = new Map();
+  await act(async () => event("search"));
+  await act(async () => native.screens.search!.open({ id: "row", locator: { pageId: "row", block: "passage" } }));
+  expect(native.screens.row).toMatchObject({ rowId: "row", place: { block: "passage" } });
 });
 
 it("opens a confirmed gallery page only in the focused pane and waits for an explicit pin", async () => {

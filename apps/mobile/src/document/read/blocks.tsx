@@ -6,7 +6,8 @@ import { BrowserHandoff } from "../../plugins/fallback/BrowserHandoff";
 import { documentPlugin } from "../../plugins/fallback/document";
 import { ExternalImage } from "./ExternalImage";
 import { InheritedContext, openLink, ProseText, prosePlugins, typeStyle, useReader, type Reader, type TypeToken } from "./Prose";
-import { codeLanguageLabel, linkTarget, listMarker, proseText, type ListItem, type ReadBlock } from "./model";
+import { codeLanguageLabel, linkTarget, listMarker, pathOf, proseText, type ListItem, type ReadBlock } from "./model";
+import { Spot, useJumpInto } from "./reveal";
 
 const headingTokens: Record<1 | 2 | 3, TypeToken> = { 1: typography.heading1, 2: typography.heading2, 3: typography.heading3 };
 /** Space above a heading, after the web's `.nibloft-content h1 { mt-8 }`, `h2 { mt-6 }`, `h3 { mt-4 }`. */
@@ -26,9 +27,9 @@ export function BlockList({ blocks }: { blocks: readonly ReadBlock[] }) {
   return (
     <>
       {blocks.map((block, index) => (
-        <View key={block.key} style={index ? { marginTop: blockGap(block) } : undefined}>
+        <Spot key={block.key} path={pathOf(block.key)} style={index ? { marginTop: blockGap(block) } : undefined}>
           <DocumentBlock block={block} />
-        </View>
+        </Spot>
       ))}
     </>
   );
@@ -104,9 +105,9 @@ function ListBlock({ block }: { block: Extract<ReadBlock, { kind: "list" }> }) {
   return (
     <View>
       {block.items.map((item, index) => (
-        <View key={item.key} style={index ? styles.itemGap : undefined}>
+        <Spot key={item.key} path={pathOf(item.key)} style={index ? styles.itemGap : undefined}>
           <ListRow item={item} style={block.style} marker={block.style === "ordered" ? listMarker(block.numbering, block.start + index) : "•"} />
-        </View>
+        </Spot>
       ))}
     </View>
   );
@@ -408,9 +409,9 @@ function TableCellContent({ header, blocks }: { header: boolean; blocks: readonl
   return (
     <>
       {blocks.map((block, index) => (
-        <View key={block.key} style={index ? { marginTop: blockGap(block) } : undefined}>
+        <Spot key={block.key} path={pathOf(block.key)} style={index ? { marginTop: blockGap(block) } : undefined}>
           {block.kind === "paragraph" ? <ProseText prose={block.prose} token={body} style={{ fontWeight: "600" }} /> : <DocumentBlock block={block} />}
-        </View>
+        </Spot>
       ))}
     </>
   );
@@ -419,8 +420,12 @@ function TableCellContent({ header, blocks }: { header: boolean; blocks: readonl
 function ToggleBlock({ block }: { block: Extract<ReadBlock, { kind: "toggle" }> }) {
   const { scheme } = useReader();
   const inherited = useContext(InheritedContext);
-  // Each reader keeps their own open state: closed when the page opens, as on the web.
-  const [open, setOpen] = useState(false);
+  // Each reader keeps their own open state: closed when the page opens, as on the web, until a jump leads inside.
+  const path = pathOf(block.key);
+  const jump = useJumpInto()(`${path}.c`);
+  const [state, setState] = useState({ open: false, jump: 0 });
+  const open = state.open || jump > state.jump;
+  const toggle = () => setState({ open: !open, jump });
   const token = block.level ? headingTokens[block.level] : body;
   const color = block.color ? blockColorTokens[block.color].text[scheme] : undefined;
   const summary = proseText(block.summary);
@@ -430,16 +435,18 @@ function ToggleBlock({ block }: { block: Extract<ReadBlock, { kind: "toggle" }> 
         accessibilityRole="button"
         accessibilityLabel={summary}
         accessibilityState={{ expanded: open }}
-        onPress={() => setOpen((value) => !value)}
+        onPress={toggle}
         hitSlop={(hitTarget.min - 24) / 2}
         style={({ pressed }) => [styles.toggleButton, { height: token.lineHeight }, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
       >
         <Text style={[styles.toggleChevron, { color: colors.labelTertiary[scheme], transform: [{ rotate: open ? "90deg" : "0deg" }] }]}>▶</Text>
       </Pressable>
       <View style={styles.toggleBody}>
-        <Pressable accessible={false} onPress={() => setOpen((value) => !value)}>
-          <ProseText prose={block.summary} token={token} header={!!block.level} />
-        </Pressable>
+        <Spot path={`${path}.s`}>
+          <Pressable accessible={false} onPress={toggle}>
+            <ProseText prose={block.summary} token={token} header={!!block.level} />
+          </Pressable>
+        </Spot>
         {open && block.children.length > 0 && (
           <View style={{ marginTop: space[2] }}>
             <BlockList blocks={block.children} />
@@ -474,7 +481,12 @@ function ColumnsBlock({ block }: { block: Extract<ReadBlock, { kind: "columns" }
 function TabsBlock({ block }: { block: Extract<ReadBlock, { kind: "tabs" }> }) {
   const { scheme, t } = useReader();
   const [selected, setSelected] = useState(0);
-  const index = Math.min(selected, block.tabs.length - 1);
+  // A jump into a tab selects it, until the person picks another.
+  const jumpInto = useJumpInto();
+  const jumps = block.tabs.map((item) => jumpInto(pathOf(item.key)));
+  const latest = Math.max(0, ...jumps);
+  const [left, setLeft] = useState<{ jump: number }>();
+  const index = latest > (left?.jump ?? 0) ? jumps.indexOf(latest) : Math.min(selected, block.tabs.length - 1);
   const tab = block.tabs[index];
   return (
     <View>
@@ -484,7 +496,10 @@ function TabsBlock({ block }: { block: Extract<ReadBlock, { kind: "tabs" }> }) {
             key={item.key}
             accessibilityRole="tab"
             accessibilityState={{ selected: i === index }}
-            onPress={() => setSelected(i)}
+            onPress={() => {
+              setSelected(i);
+              setLeft({ jump: latest });
+            }}
             style={[styles.tab, { borderBottomColor: i === index ? colors.labelPrimary[scheme] : "transparent" }]}
           >
             <Text
@@ -498,9 +513,9 @@ function TabsBlock({ block }: { block: Extract<ReadBlock, { kind: "tabs" }> }) {
       </ScrollView>
       <View style={[styles.tabRule, { backgroundColor: colors.separator[scheme] }]} />
       {tab && (
-        <View style={{ marginTop: space[3] }}>
+        <Spot path={pathOf(tab.key)} style={{ marginTop: space[3] }}>
           <BlockList blocks={tab.children} />
-        </View>
+        </Spot>
       )}
     </View>
   );
@@ -524,19 +539,35 @@ function FileQuoteBlock({ block }: { block: Extract<ReadBlock, { kind: "fileQuot
 }
 
 function ContentsBlock({ block }: { block: Extract<ReadBlock, { kind: "contents" }> }) {
-  const { scheme, t } = useReader();
+  const { scheme, t, showBlock } = useReader();
+  // Indented from the page's highest heading, as on the web.
+  const top = Math.min(...block.headings.map(({ level }) => level));
   return (
-    <View accessibilityRole="summary" accessibilityLabel={t("toc.title")} style={styles.contents}>
+    <View accessibilityRole="summary" accessibilityLabel={t("toc.title")} style={showBlock ? undefined : styles.contents}>
       {block.headings.length ? (
-        block.headings.map((heading) => (
-          <Text
-            key={heading.key}
-            dynamicTypeRamp="body"
-            style={[typeStyle(body), { color: colors.labelSecondary[scheme], paddingLeft: (heading.level - 1) * space[4] }]}
-          >
-            {heading.text || t("common.untitled")}
-          </Text>
-        ))
+        block.headings.map(({ key, level, text }) => {
+          const style = [typeStyle(body), { color: colors.labelSecondary[scheme], paddingLeft: (level - top) * space[4] }];
+          if (!showBlock) {
+            return (
+              <Text key={key} dynamicTypeRamp="body" style={style}>
+                {text}
+              </Text>
+            );
+          }
+          return (
+            <Pressable
+              key={key}
+              accessibilityRole="link"
+              accessibilityLabel={text}
+              onPress={() => showBlock(key)}
+              style={({ pressed }) => [styles.contentsEntry, pressed && { backgroundColor: colors.fillPressed[scheme] }]}
+            >
+              <Text dynamicTypeRamp="body" style={[style, styles.contentsLink, { textDecorationColor: colors.linkUnderline[scheme] }]}>
+                {text}
+              </Text>
+            </Pressable>
+          );
+        })
       ) : (
         <Text style={[typeStyle(body), { color: colors.labelTertiary[scheme] }]}>{t("toc.empty")}</Text>
       )}
@@ -734,6 +765,8 @@ const styles = StyleSheet.create({
   mathBlock: { flexGrow: 1, justifyContent: "center", paddingVertical: space[2] },
   mathText: { fontFamily: mono, fontSize: typography.contentBody.size },
   contents: { gap: space[0.5] },
+  contentsEntry: { minHeight: hitTarget.min, justifyContent: "center", borderRadius: radius.control },
+  contentsLink: { textDecorationLine: "underline" },
   cards: { flexDirection: "row", flexWrap: "wrap", gap: space[3] },
   card: { width: 240, maxWidth: "100%", borderWidth: 1, borderRadius: radius.card, overflow: "hidden" },
   cardLink: { flexGrow: 1, minHeight: hitTarget.min },

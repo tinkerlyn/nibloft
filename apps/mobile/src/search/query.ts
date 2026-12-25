@@ -18,7 +18,8 @@ import { fold, markedText, type MatchRange } from "./text";
 
 export const maxResults = 50;
 
-export type SearchLocator = { pageId: string; block?: string; find?: string; file?: string; annotation?: string };
+/** `task`: a to-do without a block ID of its own, by its rank in the page (`Tasks` keys, packages/shared/src/tasks.ts). */
+export type SearchLocator = { pageId: string; block?: string; find?: string; task?: number; file?: string; annotation?: string };
 export type SearchHit = SearchResult & { locator: SearchLocator; titleMatches: MatchRange[]; excerpt: string; excerptMatches: MatchRange[] };
 
 type Found = { page_id: string; rowid: number; frame: string; title_snippet?: string; title_marked?: string; body: string; cells: string };

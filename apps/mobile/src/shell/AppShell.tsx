@@ -64,7 +64,6 @@ import { TemplateGallery } from "../gallery/TemplateGallery";
 import { supportsGallery } from "../gallery/creation";
 import { useTemplateGallery } from "../gallery/useTemplateGallery";
 import { SearchSheet } from "../search/SearchSheet";
-import { SearchPassage } from "../search/SearchPassage";
 import { confirmDismissTimerNotice, SidebarTimer, TimerFeedback, TimerSheet } from "../plugins/timer/core/TimerPanel";
 import { canToggleTimer, trackedTimer } from "../plugins/timer/core/controller";
 import { hasTimerTracking } from "../plugins/timer/tracking/remote";
@@ -142,6 +141,7 @@ import { useWeekStart } from "../database/useWeekStart";
 import { DatabaseRowPage } from "../database/DatabaseRowPage";
 import { collectDatabaseFailures, describeDatabaseFailure, isRowFailure, relatedRowDiscardMessage, reviewCellReplacement, type DatabaseFailure } from "../database/notSent";
 import { canEditCatalogRow } from "../database/writes";
+import { placeOf } from "../document/places";
 import { DocumentReader } from "../document/read/DocumentReader";
 import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
@@ -1958,8 +1958,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
     if (target.type === "page") {
       const frame = catalog.pages.get(target.id);
       const readiness = paneId === "main" ? mainStatus : sideStatus;
-      // A block locator was produced from a cached body, even if its attachments are still incomplete.
-      const needsDownload = replica.offline && !target.locator?.block && readiness !== "ready" && readiness !== "stale";
+      const needsDownload = replica.offline && readiness !== "ready" && readiness !== "stale";
       const pluginType = frame && fallbackPageType(frame);
       const gallery = replica.gallerySnapshot?.status;
       const starter = gallery?.pendingId === target.id && builtins[gallery.command.payload.locale].find(
@@ -1998,10 +1997,14 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           )}
           {frame && pluginType ? (
             <PluginPage type={pluginType} pageId={frame.id} />
-          ) : frame && target.locator?.block && hasDocumentBody(frame) ? (
-            <SearchPassage key={JSON.stringify(target.locator)} engine={replica.engine} locator={target.locator} />
           ) : frame && hasDocumentBody(frame) ? (
-            <DocumentReader key={`body:${frame.id}`} pageId={frame.id} pages={catalog.pages} otherwise={unavailable} />
+            <DocumentReader
+              key={`body:${frame.id}`}
+              pageId={frame.id}
+              pages={catalog.pages}
+              otherwise={unavailable}
+              place={placeOf(target.locator, scrollVersion[paneId])}
+            />
           ) : !frame ? (
             // The recovery list can have a database row this iPad can still open: say nothing about access under its text.
             <LocalDocument key={target.id} pageId={target.id}>{documentRecovery.has(target.id) ? null : unavailable}</LocalDocument>
@@ -2081,6 +2084,7 @@ export function AppShell({ account, server, hidden, openAccount, openOffline }: 
           pendingFileTitle={pendingFile?.title}
           pages={catalog.pages}
           offline={replica.offline}
+          place={placeOf(target.locator, scrollVersion[paneId])}
           renderSurface={(pageId, type) => renderSurface(pageId, type, paneId)}
           send={replica.send}
         />

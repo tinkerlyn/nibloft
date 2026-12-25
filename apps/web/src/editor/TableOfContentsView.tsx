@@ -10,7 +10,7 @@ interface Heading {
 }
 
 /** The page's headings (toggle headings included), at their depth. */
-function headingsOf(editor: NodeViewProps["editor"]): Heading[] {
+export function headingsOf(editor: { state: Pick<NodeViewProps["editor"]["state"], "doc"> }): Heading[] {
   const out: Heading[] = [];
   editor.state.doc.descendants((node, pos, parent) => {
     if (node.type.name === "heading") out.push({ pos, level: node.attrs.level as number, text: node.textContent });

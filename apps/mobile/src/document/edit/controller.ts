@@ -29,7 +29,7 @@ import {
   type Snapshot,
   type TextBlockType,
 } from "../input/protocol";
-import { DisplayAdapter, PLACEHOLDER_REF, type Describe, type Entry } from "./adapter";
+import { DisplayAdapter, PLACEHOLDER_REF, type CardScope, type Describe, type Entry } from "./adapter";
 import { UPDATE_LIMIT, type EditingContext, type UndoHistory } from "./context";
 import { documentDescriber } from "./describe";
 
@@ -89,7 +89,7 @@ export const COPY_LIMIT = 24_000;
 export const COPY_ALLOWANCE = { block: 64, run: 32, atom: 64 } as const;
 /** The most bytes one edit's updates may add up to: a paste stops and is refused past it, as an undo step is. */
 export { UPDATE_LIMIT };
-/** Card previews follow remote changes at most this often. */
+/** Card previews follow remote changes at most this often, and a contents card the headings this pane edits. */
 export const CARD_REFRESH_MS = 1_000;
 
 const refusals: Record<RefusalReason, Refusal> = {
@@ -147,6 +147,8 @@ export class DocumentController {
   private destroyed = false;
   private published = { canUndo: false, canRedo: false };
   private cardTimer: (() => void) | undefined;
+  /** What the refresh the timer stands for describes again. */
+  private cardScope: CardScope = "contents";
   /** While a batch runs: remote patches that must follow its acknowledgments (see `applyBatch`). */
   private deferred: Delivery[] | undefined;
   private readonly weights = new WeakMap<ModelBlock, number>();
@@ -250,7 +252,7 @@ export class DocumentController {
     if (this.local || this.destroyed || this.context.stepping) return;
     const patch = this.adapter.update(projection);
     if (patch) this.options.send({ type: "remote", patch });
-    this.scheduleCards();
+    this.scheduleCards("all");
     this.publishState();
   }
 
@@ -265,8 +267,10 @@ export class DocumentController {
     if (patch) this.options.send({ type: "remote", patch });
   }
 
-  private scheduleCards() {
-    if (this.cardTimer || !this.adapter.hasCards()) return;
+  private scheduleCards(scope: CardScope) {
+    if (!this.adapter.hasCards(scope)) return;
+    if (scope === "all") this.cardScope = scope;
+    if (this.cardTimer) return;
     const schedule =
       this.options.schedule ??
       ((run: () => void, ms: number) => {
@@ -276,8 +280,10 @@ export class DocumentController {
     this.cardTimer = schedule(() => {
       this.cardTimer = undefined;
       if (this.destroyed) return;
-      if (this.local || this.context.doc._transaction) return this.scheduleCards();
-      const patch = this.adapter.refreshCards(this.context.binding.project());
+      const scope = this.cardScope;
+      if (this.local || this.context.doc._transaction) return this.scheduleCards(scope);
+      this.cardScope = "contents";
+      const patch = this.adapter.refreshCards(this.context.binding.project(), scope);
       if (patch) this.options.send({ type: "remote", patch });
     }, CARD_REFRESH_MS);
   }
@@ -298,6 +304,8 @@ export class DocumentController {
     }
     this.options.send({ type: "acks", acks });
     for (const delivery of deferred) if (!this.destroyed) this.options.send(delivery);
+    // The person's own edits leave every card as it is but the contents, which list the headings they may have changed.
+    if (!this.destroyed) this.scheduleCards("contents");
     this.publishState();
     return acks;
   }

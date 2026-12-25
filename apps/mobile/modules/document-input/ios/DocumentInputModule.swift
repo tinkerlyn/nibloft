@@ -13,6 +13,7 @@ public final class DocumentInputModule: Module {
       Prop("initialScrollOffset") { (view: DocumentInputView, offset: Double) in view.setInitialScrollOffset(offset) }
       AsyncFunction("deliver") { (view: DocumentInputView, json: String) in view.deliver(json) }
       AsyncFunction("command") { (view: DocumentInputView, command: String) in view.command(command) }
+      AsyncFunction("show") { (view: DocumentInputView, refs: [String]) in view.show(refs) }
       #if DEBUG || NIBLOFT_DOCUMENT_INPUT_PROTOTYPE
       AsyncFunction("checkStep") { (view: DocumentInputView, step: String) in try view.checkStep(step) }
       #endif

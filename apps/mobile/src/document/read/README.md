@@ -36,15 +36,28 @@ Routine checks for open pages and pins bring a newer version. The reader reads a
 - Drawn natively: paragraphs and headings (alignment, block colour), bold, italic, underline, strike, inline code, text colour, highlight, links (pages open in the app, other links in the system), page links, user and date mentions, hard breaks, link chips, inline equations (as source), bulleted, numbered (`start` and `a`/`A`/`i`/`I`) and to-do lists with nesting, quotes, callouts, code blocks (language label, horizontal scroll or wrap), dividers, images (attachment or HTTPS, width, alignment, crop, caption), tables (header cells, column widths, column spans), toggles and toggle headings (closed on open, local state), columns, tabs, File quotes, equations (as source), link cards and a table of contents.
 - Fallback row (`PlaceholderBlock` of `docs/design/components.md`): databases and linked databases, synced blocks, files and videos open their target; calendars, buttons, drawings, widgets and unknown blocks offer the page on the web. Plugin blocks keep the plugin placeholder.
 
+## Opening at a place
+
+A search result, a task, a contents entry and a link with `#block-…` lead to a block. `src/document/places.ts` holds what the editor and this view share:
+
+- `Place` is a block (its `blockId`, or the Yjs ID of its element, as the search index writes it), the word found in it, or the rank of a to-do without an ID. `placeOf` reads it from a target's locator; `pageAt` makes a target for a block. `visit` counts the times the pane was sent there, so the same result opened again shows its line again.
+- `locate` finds the element in the page's document. A passage of the search index can be a whole list, table or toggle: the block of text in it with the word is the place then, as on the web. A block that has gone gives nothing, and the page opens at its top.
+- `readPath` is the start of that block's `key` here, `displayRefs` its ref in the editor.
+
+`useJump` (`jump.tsx`) looks the place up in the snapshot the reader shows, once per place and visit. The body mounts every batch up to the block, and each closed toggle or hidden tab on the way opens (`Reveal`, `useJumpInto`). `Spot` registers the view of each block, line, tab and cell by its path; the nearest one found is scrolled to a fifth of the visible height. The place is measured again for two seconds, because images, equations and the page's properties can still take room above it, and a drag ends that. The colour fades in 2.5 seconds, or goes at once with Reduce Motion, and VoiceOver's focus moves to the block. Whoever owns the `ScrollView` hands it down as a `Scroller` (`src/tabs/scroller.ts`): the pane, a database row's page, or the editor while it shows this view.
+
+The contents block lists the headings and toggle headings of the whole page, without blank ones, indented from the smallest level on the page. `apps/web/test/documentPlacesFixture.test.ts` writes the list the web's editor makes of one page to `test/document/fixtures/page-places.json`, and `test/document/places.test.ts` compares both views with it. An entry is a link to VoiceOver, named by its heading.
+
 ## Known gaps
 
 - Code blocks are not syntax highlighted. Equations show their LaTeX source.
-- Table cells ignore `rowspan`. Table of contents entries do not scroll to their heading.
+- Table cells ignore `rowspan`.
+- A contents entry keeps the title of a page or person mentioned in its heading; the web's list leaves it out.
 - Database cards show the current catalog title when available and open the database as a full page. They do not embed an interactive table or reproduce a linked view’s filters.
 
 ## For the editor
 
-- `ReadBlock.key` is `path` or `path:blockId`. It is stable for one version, and blocks keep identity per version (`React.memo`).
+- `ReadBlock.key` is `path` or `path:blockId` (`pathOf` gives the path back). It is stable for one version, and blocks keep identity per version (`React.memo`).
 - The mapping reads TipTap JSON, not the guarded projection of `@nibloft/document-model`. That projection only types the core prose subset and reports everything else as an opaque block without attributes. The editor can swap one block kind at a time: render an editable block where the projection supports it and fall back to `DocumentBlock` for the rest.
 - `ProseText` renders one block's inline content as one selectable `Text`, so a long press copies the block. Range selection across blocks needs the TextKit host (`modules/document-input`).
 - Long pages mount the first 40 top-level blocks with the first frame and 80 more each frame after that. The pane's `ScrollView` stays the scroller, so scroll restoration and the cover and title above the body work unchanged.

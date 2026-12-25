@@ -3,6 +3,7 @@ import { t as translate } from "../../reuse/i18n";
 import type { DocumentDrafts } from "../drafts";
 import type { Delivery } from "../input/protocol";
 import { cardName, documentDescriber, readCard, type DescribeOptions } from "./describe";
+import { displayRefs, locate, type Place } from "../places";
 import { DocumentSessions, type DocumentPane, type SessionOptions } from "./session";
 
 /** What the editor screen's labels follow: the account's language, date order, catalog titles and plugins. */
@@ -92,6 +93,16 @@ export class DocumentEditing {
     if (!block) return;
     const t = this.labels.t ?? translate;
     return { block, ...cardName(block, (key) => t(key), this.labels.pluginName) };
+  }
+
+  /**
+   * The refs a place in an open page can show under, the best first, for the view's `show`; undefined when the page
+   * does not hold the place, or has no document open.
+   */
+  place(pageId: string, place: Place): string[] | undefined {
+    const doc = this.documents.get(pageId)?.();
+    const element = doc && !doc.isDestroyed ? locate(doc, place) : undefined;
+    return element && displayRefs(element);
   }
 
   /** New labels describe the next update's inline content and cards with them. */
