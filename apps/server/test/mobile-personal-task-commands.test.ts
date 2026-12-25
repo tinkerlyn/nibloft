@@ -1,5 +1,12 @@
 import { removeTestTempDirSync } from "../../../scripts/test-temp.mjs";
-import { mobileCommandResultsSchema, mobilePersonalPageSchema, type MobilePersonalCommand, type MobilePersonalFrame } from "@nibloft/shared";
+import {
+  dayString,
+  mobileCommandResultsSchema,
+  mobilePersonalPageSchema,
+  shiftDate,
+  type MobilePersonalCommand,
+  type MobilePersonalFrame,
+} from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
@@ -663,4 +670,23 @@ it("keeps the task stream consumable by the pre-edit iPad parser", async () => {
   expect(legacy).toEqual({ kind: updated.kind, id: updated.id, pageId, value: updated.value, fingerprint: updated.fingerprint, target: updated.target });
   const check = edit("task.check", { ...address(updated), text: legacy.value.text, checked: true }, { checked: legacy.target!.fields.checked!.revision });
   expect(await submit(device, generation, check)).toMatchObject([{ outcome: "applied" }]);
+});
+
+it("takes a tick from a device whose clock is far ahead as one of the server's day, with the rest of its batch", async () => {
+  const pageId = await seed(body(item([text("Water")], "water", { repeat: "1d" }), item([text("Do the work")])));
+  const device = await signIn();
+  const { frame, generation } = await task(device, pageId, "b:water");
+  const { frame: other } = await task(device, pageId, "b:task");
+  const ahead = edit(
+    "task.check",
+    { ...address(frame), text: frame.value.text, checked: true, today: "2036-01-01" },
+    { checked: frame.target!.fields.checked!.revision },
+  );
+  const days = [dayString(new Date())];
+  expect(await submit(device, generation, ahead, setDate(other, "2031-02-22"))).toMatchObject([{ outcome: "applied" }, { outcome: "applied" }]);
+  days.push(dayString(new Date()));
+  const attrs = stored(pageId).content![0]!.content![0]!.attrs!;
+  expect(attrs).toMatchObject({ repeat: "1d", checked: true });
+  // The day after today's, whichever side of midnight the tick was on.
+  expect(days.map((day) => shiftDate(day, 1))).toContain(attrs.repeatAt);
 });

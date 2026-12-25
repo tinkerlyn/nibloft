@@ -3,8 +3,8 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { taskDateGroup, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import { pages, pageTasks } from "../src/db/schema.js";
-import { readContent, writeContent, type ProseMirrorNode } from "../src/collab.js";
-import { findTasks } from "../src/tasks.js";
+import { editContent, readContent, writeContent, type ProseMirrorNode } from "../src/collab.js";
+import { findTasks, setTaskChecked } from "../src/tasks.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -159,6 +159,55 @@ describe("tasks", () => {
     await check(boris, task!);
     const item = readContent(app.collab, app.db, page).content![0]!.content![0]!;
     expect(item.attrs).toMatchObject({ checked: true, repeat: "1w", repeatAt: "2026-11-22" });
+  });
+
+  /** Checks the page's first to-do on `now`, by the server's clock, with the day the person sent. */
+  const checkedOn = async (page: string, now: string, sent?: string) => {
+    const [task] = findTasks(readContent(app.collab, app.db, page));
+    await editContent(app.collab, app.db, page, (doc) => {
+      expect(setTaskChecked(doc, task!, true, sent, new Date(now))).toBe(true);
+    });
+    return readContent(app.collab, app.db, page).content![0]!.content![0]!.attrs;
+  };
+
+  it("counts from the person's day, also a day long past, and from the server's own when theirs is too far ahead", async () => {
+    const page = await boris.createPage(ws, "Routine");
+    await writeContent(app.collab, app.db, page, doc(list(todo(false, [text("Arroser")], { repeat: "1d" }))));
+    for (const [sent, repeatAt] of [
+      [undefined, "2026-11-16"],
+      ["2026-11-14", "2026-11-15"],
+      ["2026-11-17", "2026-11-18"],
+      // Checked offline, and sent much later.
+      ["2025-02-28", "2025-03-01"],
+      ["2026-11-18", "2026-11-16"],
+      ["2036-01-01", "2026-11-16"],
+    ] as const) {
+      expect(await checkedOn(page, "2026-11-15T12:00", sent), `${sent}`).toMatchObject({ checked: true, repeatAt });
+    }
+  });
+
+  it("goes by today when the to-do's date is no day, and gives no day when there is no next one", async () => {
+    const page = await boris.createPage(ws, "Routine");
+    const seed = (day: string) =>
+      writeContent(app.collab, app.db, page, doc(list(todo(false, [text("Arroser "), date(day)], { repeat: "1w", repeatAt: "2026-11-01" }))));
+    await seed("2026-13-45");
+    expect(await checkedOn(page, "2026-11-15T12:00")).toMatchObject({ checked: true, repeatAt: "2026-11-22" });
+    await seed("9999-12-31");
+    const attrs = await checkedOn(page, "2026-11-15T12:00");
+    expect(attrs).toMatchObject({ checked: true, repeat: "1w" });
+    expect(attrs!.repeatAt ?? null).toBeNull();
+  });
+
+  it("refuses a day the calendar does not have", async () => {
+    const page = await boris.createPage(ws, "Routine");
+    await writeContent(app.collab, app.db, page, doc(list(todo(false, [text("Arroser")], { repeat: "1d" }))));
+    const [task] = (await tasksOf(boris)).tasks;
+    for (const today of ["2026-02-31", "2026-13-01", "0000-01-01"]) {
+      const res = await boris.post("/api/tasks/check", { pageId: page, key: task!.key, text: task!.text, checked: true, today });
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ error: "invalid_input" });
+    }
+    expect(findTasks(readContent(app.collab, app.db, page)).map((t) => t.checked)).toEqual([false]);
   });
 
   it("filters by space, mentions and dates", async () => {

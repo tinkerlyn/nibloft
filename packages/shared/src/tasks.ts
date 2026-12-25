@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { dateFromString } from "./dates.js";
 import { currentDateOrder, currentLocale, intlLocale, tIn } from "./i18n/index.js";
+import { storedDay } from "./taskRepeat.js";
 import { shiftDate } from "./views.js";
 
 /**
@@ -47,10 +48,15 @@ export const checkTaskInput = z.object({
   /** The to-do's text as the list showed it: if the page changed meanwhile, nothing is checked. */
   text: z.string().max(2000),
   checked: z.boolean(),
-  /** The day it is for the person ("YYYY-MM-DD"), for a repeating to-do's next day. */
+  /**
+   * The day it is for the person ("YYYY-MM-DD"), for a repeating to-do's next day. A day the calendar doesn't have is
+   * refused. For a to-do checked offline it is the day it was checked, however long ago. One too far ahead is not refused
+   * here, as that would refuse the other commands sent along with it: the server's own day counts then (`setTaskChecked`).
+   */
   today: z
     .string()
     .regex(/^\d{4}-\d{2}-\d{2}$/)
+    .refine((day) => storedDay(day) !== null)
     .optional(),
 });
 export type CheckTaskInput = z.infer<typeof checkTaskInput>;

@@ -1,5 +1,4 @@
 import { currentLocale, intlLocale, tIn } from "./i18n/index.js";
-import { dayString } from "./dates.js";
 
 /**
  * Repeating to-dos. A repeating to-do is checked like any other and stays checked until the next time it is due,
@@ -49,53 +48,62 @@ export function taskRepeatString(r: TaskRepeat): string {
   return `${every}${r.unit}`;
 }
 
-const pad = (n: number) => String(n).padStart(2, "0");
-const daysIn = (y: number, m: number) => new Date(y, m, 0).getDate();
-const parts = (day: string) => day.split("-").map(Number) as [number, number, number];
-const addDays = (day: string, n: number) => {
-  const [y, m, d] = parts(day);
-  return dayString(new Date(y, m - 1, d + n));
-};
-/** `n` months after a day, on `dayOfMonth` (or the last day of a shorter month). */
-const addMonths = (day: string, n: number, dayOfMonth: number) => {
-  const [y, m] = parts(day);
-  const months = m - 1 + n;
-  const ny = y + Math.floor(months / 12);
-  const nm = (months % 12) + 1;
-  return `${ny}-${pad(nm)}-${pad(Math.min(dayOfMonth, daysIn(ny, nm)))}`;
-};
+const DAY_MS = 86_400_000;
+/** Days as numbers, counted from 1970-01-01. In UTC, where every day is as long as any other. */
+const dayNumber = (year: number, month: number, day: number) => new Date(0).setUTCFullYear(year, month - 1, day) / DAY_MS;
+/** To-dos know the days of the years 1 to 9999: "0001-01-01" to "9999-12-31". */
+const FIRST_DAY = dayNumber(1, 1, 1);
+const LAST_DAY = dayNumber(9999, 12, 31);
+const dayText = (day: number) => (day >= FIRST_DAY && day <= LAST_DAY ? new Date(day * DAY_MS).toISOString().slice(0, 10) : null);
+
+const STORED_DATE = /^(\d{4})-(\d{2})-(\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d)?$/;
+
+/**
+ * The day of a date as a page stores it, "2026-11-20" or "2026-11-20T09:00"; null for anything else, and for a day the
+ * calendar doesn't have. Two such days compare as text as they do in the calendar.
+ */
+export function storedDay(date: unknown): string | null {
+  const [, year, month, day] = (typeof date === "string" && STORED_DATE.exec(date)) || [];
+  const text = `${year}-${month}-${day}`;
+  return dayText(dayNumber(Number(year), Number(month), Number(day))) === text ? text : null;
+}
 
 /**
  * The day a to-do checked on `from` unchecks: the next day it is due, strictly after `from` (a day, "2026-11-11").
  * `from` is the day it was checked, or its date when that is later (checked early, it waits for the time after).
+ * Null when there is none: `from` is no day of the calendar, or the next day would be after the year 9999.
  */
-export function nextTaskDay(repeat: TaskRepeat, from: string): string {
-  const [y, m, d] = parts(from);
+export function nextTaskDay(repeat: TaskRepeat, from: string): string | null {
+  const day = storedDay(from);
+  if (!day) return null;
+  const [y, m, d] = day.split("-").map(Number) as [number, number, number];
+  const start = dayNumber(y, m, d);
   const n = repeat.every;
+  /** A day some months on: on `dayOfMonth`, or the last day of a shorter month. */
+  const monthsOn = (months: number, dayOfMonth: number) => Math.min(dayNumber(y, m + months, dayOfMonth), dayNumber(y, m + months + 1, 0));
   switch (repeat.unit) {
     case "d":
-      return addDays(from, n);
+      return dayText(start + n);
     case "w": {
-      if (!repeat.weekdays.length) return addDays(from, 7 * n);
-      // Weeks start on Monday; the week of `from`, then every n weeks after it.
-      const weekday = new Date(y, m - 1, d).getDay();
-      const monday = addDays(from, -((weekday + 6) % 7));
-      for (let week = 0; ; week += n) {
+      if (!repeat.weekdays.length) return dayText(start + 7 * n);
+      // Weeks start on Monday. What is left of the week of `from`, then the week n weeks on, which has every weekday.
+      const monday = start - ((new Date(start * DAY_MS).getUTCDay() + 6) % 7);
+      for (const week of [0, n]) {
         for (let i = 0; i < 7; i++) {
-          const day = addDays(monday, week * 7 + i);
-          if (day > from && repeat.weekdays.includes((i + 1) % 7)) return day;
+          const next = monday + week * 7 + i;
+          if (next > start && repeat.weekdays.includes((i + 1) % 7)) return dayText(next);
         }
       }
+      return null;
     }
     case "m": {
-      if (!repeat.monthDay) return addMonths(from, n, d);
-      for (let k = 0; ; k += n) {
-        const day = addMonths(from, k, repeat.monthDay);
-        if (day > from) return day;
-      }
+      if (!repeat.monthDay) return dayText(monthsOn(n, d));
+      // Later in the month of `from`, or else n months on.
+      const inMonth = monthsOn(0, repeat.monthDay);
+      return dayText(inMonth > start ? inMonth : monthsOn(n, repeat.monthDay));
     }
     case "y":
-      return addMonths(from, 12 * n, d);
+      return dayText(monthsOn(12 * n, d));
   }
 }
 

@@ -104,7 +104,7 @@ Use the S06 envelope for every command, including a lowercase UUIDv7, `base` and
 
 | Type | Payload | Base field | Live right |
 | --- | --- | --- | --- |
-| `task.check` | `{ id, pageId, key, text, checked, today? }`. Use `true` to complete and `false` to reopen. | `checked` | Editor on an unlocked document. |
+| `task.check` | `{ id, pageId, key, text, checked, today? }`. Use `true` to complete and `false` to reopen. `today` is the device's day of the tap, `YYYY-MM-DD`: a repeating task's next day counts from it, however late the command arrives. One more than two days ahead of the server's day counts as the server's. | `checked` | Editor on an unlocked document. |
 | `task.setDueDate` | `{ id, pageId, key, date, timeZone? }` | `dueDate` | Editor on an unlocked, readable document outside Trash. |
 | `task.setAssignees` | `{ id, pageId, key, userIds, groupIds }` | `assignees` | Editor on an unlocked, readable document outside Trash. |
 | `comment.create` | `{ id: threadId, pageId, commentId, body }`. Supply lowercase UUIDs for the new thread and first comment. | Empty. The outcome includes `commentId`. | Commenter on a page that accepts browser comments. |
