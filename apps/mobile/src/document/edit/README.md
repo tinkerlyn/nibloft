@@ -1,7 +1,7 @@
 # Native Document editor
 
-> **Work in progress.** This document describes the editor while it is being built. Real Documents stay read-only on
-> the iPad until the [acceptance harness](#acceptance-harness) passes and the [release switch](#the-gate) is turned on.
+> **Switched on.** The editor opens Documents on every server that advertises the Document routes ([The
+> gate](#the-gate)). What it cannot do yet and its known faults are under [Not yet supported](#not-yet-supported).
 
 The editor edits a Document page or row body with the native text input of [the input bridge](../input/README.md),
 bound to the Yjs body through the guarded model of
@@ -1947,7 +1947,7 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   - The model can delete a paragraph's text nodes and write their text into a new one, for example when concurrent
     typing on two devices left a paragraph with two text nodes. Text that another device types into one of the old
     nodes, on a copy that does not have that change yet, stays inside the deleted node: it shows nowhere and is not
-    recovery text. This must be fixed in the model before real Documents become editable (see
+    recovery text. A known fault of the model, not yet cured (see
     [Not yet supported](#not-yet-supported)).
   - Enter, or a paste with a line break, moves a paragraph's tail by deleting it and inserting a copy into the new
     paragraph. A mark or paragraph attribute that another editor adds to that text at the same time stays on the
@@ -2351,11 +2351,12 @@ Yjs updates of the same body, so they carry over unchanged. The editor's sender 
 sends every page in sequence order and a draft's rows and later editor rows stay in order. Where its rules differ
 from the old draft sender's is listed under [As built](#as-built).
 
-While the gate is off, `LocalDocument` keeps editing drafts as plain text. Once it is on, drafts open in the native
-editor like any Document: the editing document starts from the downloaded body, if any, and the draft's rows. An empty
-Document shows one placeholder block that exists only in the display; the first text typed into it inserts a
-paragraph. Drafts with recovery text keep showing it with Copy and Discard. `LocalDocument` and the plain-text editing
-in `draftText.ts` are removed with the release switch; `draftParagraphs` and `draftText` remain for reading recovery.
+`LocalDocument` still edits a draft as plain text until it retires ([The screen](#the-screen)). The next time the page
+is opened after that, it opens in the native editor like any Document. An empty Document shows one placeholder block
+that exists only in the display; the first text typed into it inserts a paragraph. Drafts with recovery text keep
+showing it with Copy and Discard. Opening unretired drafts in the native editor as well (the editing document would
+start from the downloaded body, if any, and the draft's rows) is not built; `LocalDocument` and the plain-text editing
+in `draftText.ts` can go once it is, and `draftParagraphs` and `draftText` remain for reading recovery.
 
 ### Typed text, access and sessions
 
@@ -2395,8 +2396,8 @@ by character. So a draft keeps what each save typed, as editor rows do, and noth
 - **Granted again.** A draft that retired when access ended stays retired and takes no more typing. The earlier text
   stays in the recovery list, and the reader shows it above the server's body with `documentReader.draft.ended` ("Access
   to this page ended while these edits were unsent, so they weren't sent. Copy them or discard them."). After Discard,
-  today's build shows the page read-only with "Continue editing on the web"; only with the editor switch on (see
-  [The gate](#the-gate)) does the page open in the editor, where new typing goes against the server's body.
+  the page opens in the editor, where new typing goes against the server's body. Where the gate keeps the page in the
+  read view, the reader says "This page can’t be edited on this iPad right now." (`documentReader.notEditable`).
 - **Signing in again.** A draft of the previous catalog session in the same restore generation that holds unsent rows
   is reconciled by the sender like editor rows ([Restore reconciliation](#as-built)), against the downloaded body and
   the draft's acknowledged rows, or a snapshot: rows the server holds are acknowledged, the others get new IDs, and the
@@ -2543,20 +2544,27 @@ What the reader shows of such drafts:
 
 ```text
 editable(page) = discovery advertises documents.snapshot, .changes and .updates
-             and the catalog grants edit rights without a lock
+             and the catalog lists the page as a Document and grants edit rights without a lock
              and (DOCUMENT_EDITOR_RELEASED
                   or (an editor check build and the account's issuer is a loopback address))
 ```
 
-`DOCUMENT_EDITOR_RELEASED` is a constant, `false` until the acceptance harness passes and the owner approves the
-release. Editor check builds are Debug builds and builds made with `NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK=true`;
-`app.config.ts` refuses that variable for the App Store bundle identifier. No build can therefore edit a Document on a
-real server before the release switch. When `editable` is false, `DocumentReader` draws the page as before; the body
-it reads differs only for a page with editor rows of the current catalog (see [Body refresh](#the-session-as-built)),
-which only a build that can edit writes.
-Unit tests inject the gate. The Node harness opens sessions through `DocumentEditing` with the account slot's gates
-(below) but never consults `gate.ts`; `editor-screen.real.test.tsx` mounts `DocumentReader` with an editor check
-build's gate over a real session. `DocumentReader` makes the choice, so the shell mounts it unchanged. Full rows pass their properties as the editor's header; the row
+`DOCUMENT_EDITOR_RELEASED` is a constant, and `true`: every build edits Documents on every server that advertises the
+three routes. Releases do since 0.2.0; one that also advertises `documents.strictUpdates` (newer than 0.2.0) refuses
+edits it could not show, and against the others some known faults are more likely ([Strict updates](#strict-updates)).
+A server without the routes, a page the person can only read or comment on and a locked page keep the read view: when
+`editable` is false, `DocumentReader` draws the page as before; the body it reads differs only for a page with editor
+rows of the current catalog (see [Body refresh](#the-session-as-built)).
+
+Were the constant `false`, only editor check builds signed in to a loopback server would edit: Debug builds and builds
+made with `NIBLOFT_IOS_DOCUMENT_EDITOR_CHECK=true`, which `app.config.ts` refuses for the App Store bundle identifier.
+With it `true`, that half of the rule decides nothing. The variable still makes the build of the simulator check
+([The screen](#the-screen)), which records the input's timing samples with it, and `release:check` still refuses an app
+that carries it.
+
+Unit tests of the reader's choice use the app's gate or inject one. The Node harness opens sessions through `DocumentEditing` with the account slot's gates
+(below) but never consults `gate.ts`; `editor-screen.real.test.tsx` mounts `DocumentReader` with the app's gate
+over a real session. `DocumentReader` makes the choice, so the shell mounts it unchanged. Full rows pass their properties as the editor's header; the row
 inspector's preview keeps the read view.
 
 The gate needs the page's catalog frame (role and lock), so a row the catalog does not list (one reached only through
@@ -3859,7 +3867,7 @@ was 64 of 192 runs, and is none with this.
    in, faults of that case included, where `main`, dropping the read and making no repair, can end otherwise: in the
    second review's catalog walk (`catalog.random.test.ts`), seed 301 (strict) shows a browser's text twice after a
    rescue as `main` does without the sign-in, and `main` with it does not. Both are worse than `main` in that order,
-   and must be fixed before the editor is switched on ([Not yet supported](#not-yet-supported), the first item).
+   and known faults, not yet cured ([Not yet supported](#not-yet-supported), the first item).
 
    **A write that fails.** The journal writes the group once more, with every row queued behind it, under the same IDs
    and in the same order; the editing document shows the read, its repair and the typing meanwhile, and none of it is
@@ -4154,7 +4162,7 @@ unsent edits (Access lost, edits locked, under [As built](#as-built)) is a write
 repair and the recovery text are left out; after, the stored body goes and the rows stay locked as they are, the
 repair's among them.
 
-A page without the editor, and every page while the Document editor is switched off, has no hold: the queue stores its
+A page without the editor has no hold: the queue stores its
 body in the same statements as before, in the same order (`test/downloads/body-writes.test.ts`).
 
 `read-write-body.test.ts` and `read-write-placeless.test.ts` break the write at its steps, with a disk that fails and
@@ -4179,8 +4187,8 @@ stored; now it shows one that may not be:
   words are lost in each of 216 made-up cases, in none before. And while the page is `failed` it repairs nothing, so the
   third refusal of a strict server sends its rows plain ([Strict updates](#strict-updates)): typing stored earlier, in a
   paragraph a browser deleted, is lost with them, in 6 of 6 cases with strict updates; without them it was lost before
-  too. Words typed right after are also lost when SQLite stores the body and yet answers with an error. To fix before
-  the editor is switched on ([Not yet supported](#not-yet-supported)).
+  too. Words typed right after are also lost when SQLite stores the body and yet answers with an error. Known
+  faults, not yet cured ([Not yet supported](#not-yet-supported)).
 - **Typed between the two tries, and the queue refuses the second**, because the page's access, the catalog or the
   choice of downloads changed in that moment. The typing builds on the repair, which went with the body: the page takes
   no edits (`incomplete`) until the next read, and the typing then becomes recovery text instead of staying on the page.
@@ -4484,8 +4492,8 @@ sample by default and all of it with `NIBLOFT_BODY_DISK=1`.
   text away in some where the other device's copy landed in something already deleted (seed 1882 loses a whole line). A
   read says that something arrived already deleted and a page's body does not, so this needs a check of its own first. Not
   done.
-- **Reading records has no work budget: what is left has to be measured on an iPad before the Document editor is switched
-  on.** Comparing text stops at 4,000,000 units (`MAX_WORK`); reading what a row's record tells stops nowhere, and its time
+- **Reading records has no work budget, and what is left was not measured on an iPad.** Comparing text stops at 4,000,000
+  units (`MAX_WORK`); reading what a row's record tells stops nowhere, and its time
   grows with the square of the pieces the rows move. What bounds it is the size of a record (64 KiB, about 13,000 pieces)
   and of a row; nothing bounds the number of rows. The worst cases the first review found, in Node: a line of 1,500 pieces
   by two devices, split, joined, deleted and brought back 10 times, opens in 552 ms by records and in 87 ms by text. A line
@@ -4511,7 +4519,7 @@ sample by default and all of it with `NIBLOFT_BODY_DISK=1`.
   characters deleted, then undone and redone 500 times, open in 0.8 s and in 5 ms by text, and a line of 2,000 characters
   joined to the one before it, and that undone and redone as often, in 1.4 s and 0.5 s (a less busy Mac, the least of up to 15
   runs, as in "The bound"). Ordinary writing on formatted pages and in pasted logs copies 1 to 2.5 pieces a row, and 2,000 such
-  rows open in 0.29 s, by text in 0.12 to 0.15 s. **To do before the editor is switched on:** bound what the rows copy, in the
+  rows open in 0.29 s, by text in 0.12 to 0.15 s. **Not done yet:** bound what the rows copy, in the
   same place and shape as the letters (past 20,000 pieces or 250,000 letters the page would open by text, which ordinary
   writing reaches after some 8,000 rows), and measure on an iPad: the page of 600 pieces with 50 and 200 repeats, the 2,000
   characters deleted and brought back 500 times, two dashes with 3,000 rows of Enter, Backspace, undo and redo, and 5,000 rows
@@ -4675,7 +4683,7 @@ What it makes worse, seldom, is text that a wrong match had kept: [What remains]
 has the cases and the numbers. And in one case a right match: the iPad cuts a line and pastes it elsewhere, and a send
 that fails has merged the two rows into one. Pasted text counts as typed, so what someone else typed in the line
 meanwhile goes with the line, as it does with rows of their own and in a page that stays open. Comparing the text of the
-merged row took it for a move, and that typing followed. It is on the list of what to fix first ([Not yet
+merged row took it for a move, and that typing followed. It is a known fault, not yet cured ([Not yet
 supported](#not-yet-supported)). Pinned in `cut-and-paste.app.test.ts`.
 
 **Which rows have one.** An attempt (one edit, a paste, a run of keys the controller makes one insertion of, an undo
@@ -4791,8 +4799,23 @@ its rows alone decide and for all of them, and what opening takes, with limits a
 
 ## Not yet supported
 
-- **A read stored after a sign-in can lose a paragraph `main` keeps, or show text twice: to fix before the Document
-  editor is switched on** (accepted in review as a known exception; worse than `main`). Signed in again as a read is
+The editor was switched on with the faults of this list open. The bar for that was the acceptance list which the
+[mixed-client tests](../../../test/document/mixed/COVERAGE.md) hold; rare compounded cases are written down here as known
+faults and were not cured first. **Known fault, not yet cured** marks what this list had asked to cure before the switch.
+
+Most of them need rare things at once, such as a server that loses state or a full disk, together with someone else's
+edit of the same lines. These a person can meet in ordinary use:
+
+- formatting, a link or a checked to-do made on the iPad goes when a browser that has not seen it moves its line;
+- a comment loses its passage when its line is moved, also with nobody else there;
+- what someone else types in a line goes when the person cuts that line and pastes it elsewhere at the same time;
+- a mention or a hard break goes, or changes place, when the person and a browser join the same line;
+- on a server without [strict updates](#strict-updates), which is every release up to 0.2.0, typing goes with a paragraph
+  someone deletes or joins to another in a browser at the same moment, and sends are slower while typing;
+- a page with a very long history of unsent edits can open slowly: how slowly was not measured on an iPad.
+
+- **A read stored after a sign-in can lose a paragraph `main` keeps, or show text twice: known fault, not yet
+  cured** (accepted in review as a known exception; worse than `main`). Signed in again as a read is
   written, in the same restore generation, the read is stored with its repair ([Storing a read](#storing-a-read), step
   5), where `main` drops it and repairs nothing. Two cases end worse than `main` in the same order. A join the browser
   made too, the server then restored to before the browser's change: "Beta line" is on no device, in both modes
@@ -4815,7 +4838,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   ([Storing a read](#storing-a-read), the catalog walk), and so are seeds 413 and 419. That was found before a line could
   be put back and before rows waited for a repair. With both, and a build that takes no copy away, 371 and 419 still show
   the text twice in both modes; 301, 354 and 413 end right, and 351 keeps the browser's words, two of which `main` loses.
-- **Repair rows across a restore lose text: to fix before the Document editor is switched on.** A naming row and a
+- **Repair rows across a restore lose text: known fault, not yet cured.** A naming row and a
   settle row are worked out against the server's state of one restore generation. When a restore to a new generation
   brings back the source of a copy one of them names, the iPad's move deletes the source again and the row deletes the
   copy, so the text is nowhere: the iPad joins "Beta" into "Alpha" while the browser deletes both, the backup the
@@ -4828,7 +4851,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   join the browser made too ...", with the rows unsent and no sign-in, as on `main`). Since this change it happens
   after a sign-in as the read is written too (the item above).
 - **Typing that followed a join is lost when the browser then deletes the block it followed into, without strict updates:
-  to fix before the Document editor is switched on.** Closed-page walk seed 143, reduced in `bodies.followed.test.ts`: where
+  known fault, not yet cured.** Closed-page walk seed 143, reduced in `bodies.followed.test.ts`: where
   the iPad hears of the deletion in a read, whether it heard of the join in a body or in a read, the typing is on no
   device and not in the recovery text ([A body stored under unsent rows](#a-body-stored-under-unsent-rows), the walk's
   classes). In the other orders, and in every order with strict updates, the rows' [records](#records-of-edits) keep it.
@@ -4874,7 +4897,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
 - Search of unsent edits: offline search follows the acknowledged body.
-- **The iPad's formatting is lost when a browser moves its line: to fix before the Document editor is switched on.** The
+- **The iPad's formatting is lost when a browser moves its line: known fault, not yet cured.** The
   person makes a word bold, links it or checks a to-do on the iPad. A browser that has not seen it joins that line to
   the one above, gives it another type, indents it, or presses Enter in front of the word. The text is there once, and
   the bold, the link or the check is gone on every side: a to-do that was ticked shows as open. Nothing says so, and
@@ -4886,7 +4909,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   iPad's unsent marks and attributes again on the other device's copy, since it knows which character stands for which;
   the other half is "The window" there. Pinned in `together.inline.mixed.mjs`, "FAULT: the iPad makes a word bold, links
   one and checks a to-do ...", in both orders.
-- **A comment loses its passage when its line is moved: to fix before the Document editor is switched on, as far as the
+- **A comment loses its passage when its line is moved: known fault, not yet cured, as far as the
   iPad does it.** A comment is anchored to the characters of its passage. When the line is joined to the one above, gets
   another block type, is indented or outdented, or loses an inline atom in front of the passage, its text is copied and
   those characters are deleted. The comment stays in the list with the words it quotes, and nothing on the page is
@@ -4943,7 +4966,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   view, and offered as such. So does a draft of a row the
   catalog lists itself when a catalog lists it as another page type, as on `main`: the draft is neither held nor
   retired and its unsent row stays, while editor rows become recovery text.
-- **Why typing was recovered, to fix before the Document editor is switched on.** Editor typing that became recovery text
+- **Why typing was recovered: known fault, not yet cured.** Editor typing that became recovery text
   because access to its page ended is explained, once access is back, as typing whose place in the page is gone
   (`documentReader.draft.dependencies` with the note, or the editor's own), which is not why. A draft records it
   (`document_drafts.access_ended`); a page without a draft has nowhere to: `sync_detached_updates` holds the text alone.
@@ -4951,7 +4974,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   `recovered-text` row, set when `endDocumentAccess` writes it and not when a placement does, read where the reader now
   reads `access_ended`. Pinned in `recovered-reason.test.ts`,
   "FAULT: is explained by the access that ended, for editor typing".
-- **What was typed on a body refused on its second try, to fix before the Document editor is switched on.** It becomes
+- **What was typed on a body refused on its second try: known fault, not yet cured.** It becomes
   recovery text with the note that its place in the page is gone, also when its line is still there ([A body stored
   under an open page](#a-body-stored-under-an-open-page)). The better cure is that the words go back into the line. They
   cannot only because the page's repair and its typing share one Yjs client: without the repair, the typing that follows
@@ -4959,41 +4982,41 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   in all 324 cases when tried, and the page never stopped taking edits; three tests that expect the pause would change.
   A true note instead needs the reason stored with the recovery text, the migration of the item above. Pinned in
   `body-queue.test.ts`, "FAULT: typing on a body that was refused on its second try goes back into its line ...".
-- **What was typed on a body that does not fit on the disk, to fix before the Document editor is switched on.** The
+- **What was typed on a body that does not fit on the disk: known fault, not yet cured.** The
   words typed between the two tries are lost, and with strict updates typing stored earlier in a deleted paragraph too
   ([A body stored under an open page](#a-body-stored-under-an-open-page)). With the repair under a client ID of its own,
   as above, the typing no longer needs the body in most places, and the journal could write it alone when the body fails
   for good, as it does for other pages; the page need not become `failed` then. Not built. Pinned in
   `body-disk.typing.test.ts`, "FAULT: is kept" and "FAULT: takes no typing with it that was stored before ...".
-- **What was typed right after a body was stored with an error for an answer, to fix before the Document editor is
-  switched on.** The page takes the write for failed and tries it once more. The second try writes the repair's row
+- **What was typed right after a body was stored with an error for an answer: known fault, not yet
+  cured.** The page takes the write for failed and tries it once more. The second try writes the repair's row
   again, which is there already (`document_edits.operation_id` is unique), so it fails, and the typing behind it is lost
   as in the item above: in 288 of 324 cases, all but the 36 in which the iPad's own words become recovery text. The body
   itself is stored. The cure is a second try that recognises its own rows. Not built. Pinned in
   `body-disk.typing.test.ts`, "typing on the page right after its newer body was stored with an error for an answer".
-- **Recovery text that cannot be stored behind a read before a send, to fix before the Document editor is switched on.**
+- **Recovery text that cannot be stored behind a read before a send: known fault, not yet cured.**
   On a server without strict updates, with a newer body waiting and the page open, the sender's read is stored in one
   write and the recovery text it calls for in the next (`moveRepair`). When only the second fails, the read counts as
   fresh for ten seconds (`movesRead`), and the next send lets the typing go into the paragraph a browser deleted: lost,
   in 4 of 54 cases with three failed writes, as before the sender read there at all. The cure, tried in those 54: count
   the read as fresh only once the recovery text is stored. Pinned in `body-disk.typing.test.ts`, "FAULT: the typing is
   there once".
-- **A draft on a sent repair row, to fix before the Document editor is switched on.** A draft out of view is read on its
+- **A draft on a sent repair row: known fault, not yet cured.** A draft out of view is read on its
   acknowledged rows when they are the person's own (As built). A row that gives back text the server lost keeps no mark
   once it is acknowledged, and one that holds a single other person's insertions looks like the person's. A row whose
   draft is still unsent on top of it, then held, would show that person's text. Only an editing session writes such
-  rows, so no installed build has one. It needs the mark kept until the draft retires, in the sender's
+  rows, so no build up to 11 has one. It needs the mark kept until the draft retires, in the sender's
   acknowledgement. Pinned in `hidden-draft.test.ts`, "FAULT: shows only the typing of a draft on a sent row ...".
-- **How the sidebar shows a page out of view whose only unsent rows give back text the server lost: to settle before the
-  Document editor is switched on** (Text the server lost, out of view, under [As built](#as-built)). Two things to do:
+- **How the sidebar shows a page out of view whose only unsent rows give back text the server lost: known fault, not yet
+  cured** (Text the server lost, out of view, under [As built](#as-built)). Two things to do:
   - its button is the drafts', "Recover document draft", though there is no draft, nothing to recover, and only Discard
     to choose: it needs a label of its own;
   - the button does not name the page.
 
   The sidebar's status also counts each such page as "1 change couldn't be saved" until Discard or the page's return,
   though the change is not the person's and nothing failed.
-- **The reader takes an emptied page for one whose text the server lost: to fix before the Document editor is switched
-  on.** On a page created on this iPad whose draft has not retired, the person deletes the only words, and someone else
+- **The reader takes an emptied page for one whose text the server lost: known fault, not yet
+  cured.** On a page created on this iPad whose draft has not retired, the person deletes the only words, and someone else
   makes the same deletion. The server lost nothing. But Discard would take the stored copy (`server`), and there is no
   text, and the reader takes the two together for a page with only text the server lost (`onlyServerText` in
   `LocalDocument.tsx`). While nothing is refused, it then shows no text field and no message; once the server refused the
@@ -5027,8 +5050,8 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   - no test pins down which catalog's watermark a hold records. A catalog write that holds a row passes its own
     (`endRowBodies` in `replaceCatalog` and `applyChanges`); two mutants that leave it out, so that the hold takes the
     stored catalog's, the one before it, pass every test. With that, an editor row's `gone` block could lift one
-    catalog early on a readable row, and a second `404` would block it again until Retry. Harmless while the editor is
-    switched off, because a held row is never writable and row bodies then have no editor rows. A row the catalog
+    catalog early on a readable row, and a second `404` would block it again until Retry. Harmless for a row reached
+    only through its database, whose body has no editor rows. A row the catalog
     listed itself, open in the editor, can have them once it is held: the hold `endUnlistedRowBodies` gives it when the
     catalog that drops it does not list its database takes the stored catalog's watermark (`settleDroppedRows` passes
     the write's own);
@@ -5041,7 +5064,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Ten things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
+- Ten known faults of [edits that move text](#edits-that-move-text), not yet cured, none of the cures
   built: the first found in the second review, the second with the rule for copies the server may show nowhere, the
   third in the review of the two characters that no text holds, the fourth with the rule for a line put back, the
   next four in the review of that rule, the last two in that of the sender's read on a page that waits. The three before
@@ -5225,7 +5248,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   content through the full reconciler (`reconcileInline`) can still delete a text node; the repair treats that like
   any other move.
 
-- **Typing that is recovery text shows on the page too: to fix before the Document editor is switched on.** Offline, a
+- **Typing that is recovery text shows on the page too: known fault, not yet cured.** Offline, a
   person types " X" into a page, closes it, opens it again and types " Y" into text a browser added; the browser then
   deletes both places. It takes two openings of the page, not two versions of the app. A strict round moves both to the
   recovery text and journals a naming row that deletes them. If the server then loses the browser's changes and the
@@ -5240,8 +5263,8 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   first item of this list does: the sender can then journal a new naming row, under a new ID, for the typing that is
   recovery text and not for the copies, and delete the old one once a snapshot shows that the server never took it.
   Pinned in `rounds.test.ts`, "FAULT: typing that is recovery text shows on the page too after ...".
-- **Typing in a line put back is recovery text too, when a newer body brings the deletion: to fix before the Document
-  editor is switched on.** The person types into a line and joins it into the one before, unsent, and a browser deletes
+- **Typing in a line put back is recovery text too, when a newer body brings the deletion: known fault, not yet
+  cured.** The person types into a line and joins it into the one before, unsent, and a browser deletes
   that one. The iPad puts its line back with the typing in it ("A line put back", under [As built](#as-built)), and the
   write that stores the body also offers the typing with the note that its place is gone: `recoverPlaceless` finds it
   collected in the join's copy and does not look for the later copy, as the naming plan does not ("Shown and
@@ -5251,7 +5274,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   brings the deletion adds no recovery text without strict updates. The cure is to leave out typing of which a later own
   copy is still on the page. Pinned in `read-write-placeless.test.ts`, "FAULT: alone: the typing is on the page only,
   not recovery text too".
-- **A deletion and the text it goes with can part: to fix before the Document editor is switched on** (found by the loss
+- **A deletion and the text it goes with can part: known fault, not yet cured** (found by the loss
   walk; `main` does the same). Deleting a word and pressing undo makes two rows, the deletion and a copy of the word.
   When the server and the iPad lose the browser's text the copy was written behind, the deletion can be placed and the
   copy cannot, and a row without typed text goes without recovery text: the word, the server's or the person's own, is
@@ -5266,7 +5289,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   only copy of what an earlier row deleted, which the copies stored with their sources (the first item of this list)
   would show, and keep it as recovery text. Pinned in `rounds.test.ts`, "FAULT: keeps a word deleted and brought back
   with undo ...".
-- **Moved text sent as already deleted: must be fixed before the Document editor is switched on.** A browser cuts a
+- **Moved text sent as already deleted: known fault, not yet cured.** A browser cuts a
   word, which is saved, and pastes it behind text the server then loses, with the paste. On the iPad the cut applies and
   the paste is set aside; the server has the cut too, so the page takes edits, and what the server lost besides waits in
   a row of lost state. Before that row leaves, the server goes back further, to before the word was written. The row is
@@ -5282,7 +5305,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   insertion waits from any other, for example from copies stored with their sources (the first item of this list), and
   send neither the word nor its deletion. Pinned in `known-losses.test.ts`, "FAULT: the text shows again when the tab
   that wrote it comes back".
-- **Typing in a line that the iPad cuts and pastes is lost: to fix before the Document editor is switched on** (`main`
+- **Typing in a line that the iPad cuts and pastes is lost: known fault, not yet cured** (`main`
   does the same). The iPad cuts a line and pastes it elsewhere, and before it reads that, someone else typed in the line.
   Pasted text counts as typed and not as the cut line's copy, so the deletion wins and that typing goes with the line, with
   no recovery text. It is so in a page that stays open and in one opened again with a row for each edit. When a failed send
@@ -5290,7 +5313,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   [records](#records-of-edits) it goes there too. Taking typed text for a move again is no cure: it brings back the equal
   words that records tell apart. The paste itself would have to say what it was cut from. Pinned in
   `cut-and-paste.app.test.ts`, and in `moves.records.test.ts` of the model, "not with a line the iPad cut and pasted ...".
-- **Equal words in one line can still end worse by records than by text: to fix before the Document editor is switched on.**
+- **Equal words in one line can still end worse by records than by text: known fault, not yet cured.**
   The first eight need a line that holds the same word or letters more than once, most of them with a line break in the
   paragraph, and an edit that leaves one of them in another's place ([Records of edits](#records-of-edits), "An equal letter can
   stay"). The others were found in one random page each, of 25,000 to 100,000. `main` compares text and keeps the letters in each
@@ -5357,8 +5380,8 @@ its rows alone decide and for all of them, and what opening takes, with limits a
     joined lines on, when that change then comes back and another browser had moved a word meanwhile. Opened on what its edits
     were made on, as every other page is, it ends right. (Page 79293 of the same 100,000.)
   - The other two such pages (33105 and 24197 of 59,677) are the first and the third kind.
-- **What a browser typed behind text the iPad moved can stay hidden: must be fixed before the Document editor is
-  switched on.** The person joins a paragraph into the one above, unsent, and types behind text a browser wrote. The
+- **What a browser typed behind text the iPad moved can stay hidden: known fault, not yet
+  cured.** The person joins a paragraph into the one above, unsent, and types behind text a browser wrote. The
   server loses that text; the browser then types a word behind the joined paragraph's old text, and the iPad reads it.
   The server loses that as well, and the browser that wrote the word does not come back. The repair brings the word
   back, but in the paragraph the join deletes, and nothing copies it behind the moved text: no page shows it. `main`
@@ -5388,8 +5411,8 @@ its rows alone decide and for all of them, and what opening takes, with limits a
 - What a page over 4 MiB still does not say. Without unsent edits, one that has to be read first says that a part of it
   has not arrived (`incomplete`), and not that the page has to be smaller for that. After the page has become smaller and
   its edits have left, an open one says so too until it is opened again.
-- **Typing a strict server refuses is lost when its page has lost its text and is closed: to fix before the Document
-  editor is switched on** (`main` does the same). The trash deletes the page's text from the iPad and keeps the unsent
+- **Typing a strict server refuses is lost when its page has lost its text and is closed: known fault, not yet
+  cured** (`main` does the same). The trash deletes the page's text from the iPad and keeps the unsent
   rows. While the server does not answer the page whole, the rows wait, with the page closed or open. Once it does, an
   open page keeps the typing as recovery text. With the page closed it is lost: nothing on the iPad names the paragraph
   the typing was in, as on a page downloaded again, so the round sends the row plain. The banner, which only an open page
@@ -5402,8 +5425,8 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   for no read, 2 more pinned losses in `known-losses.test.ts` would become recovery text, those of a failed journal
   write. Only that file and `large-page.test.ts` have been run with it, not the walks. It would concern pages of any
   size, so it belongs in the sender itself (`strictRound`).
-- **Typing a strict server refuses after a journal write failed is lost: to fix before the Document editor is switched
-  on** (`main` does the same). When the page cannot write to its journal (the disk is full), it is read-only (`failed`)
+- **Typing a strict server refuses after a journal write failed is lost: known fault, not yet
+  cured** (`main` does the same). When the page cannot write to its journal (the disk is full), it is read-only (`failed`)
   until the person taps Retry or opens it again. Rows written before that still leave. The session takes no read for the
   round after a refusal, and the third refusal sends the row plain. Letting that read through for `failed` as well
   (`moveRepair`) cures both pinned cases; nothing else has been run with it. Pinned in `known-losses.test.ts`, "typing a
@@ -5432,7 +5455,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   become recovery text at the send. But the server that went back has the line, takes the word, and shows it. The iPad
   then gives back what the server lost, the browser's deletion of the line with it, and the word goes with the line,
   with no recovery text. Pinned in `known-losses.test.ts`, "FAULT: the word the person typed becomes recovery text".
-- **A row of lost state that deletes moved text without its copy: to fix before the Document editor is switched on**
+- **A row of lost state that deletes moved text without its copy: known fault, not yet cured**
   (`main` does the same). A row of lost state holds what the server lost and, as Yjs writes it, every deletion of the
   stored copy. Only a row written while rows are set aside leaves out deletions of text the server holds. Any other can
   be sent after a further loss that took a move's insertion and left its source: the row then deletes the source, and no
@@ -5441,7 +5464,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   is the one that takes the word; `main` loses words in the first eight too, and took other steps in the last. Giving
   every such row only the deletions the server lacks was tried: it mended two of the five known then (1375 and 1398) and
   brought deleted text back in more seeds of the closed walk, 8 of 480 against 4.
-- **A deletion is stored without the move it belongs to: to fix before the Document editor is switched on** (`main`
+- **A deletion is stored without the move it belongs to: known fault, not yet cured** (`main`
   does the same). The iPad gets a line another device moved in a downloaded body, and then reads a later change. The row
   it stores for that read holds only the text the page lacks, but every deletion of the server's, so that of the line's
   old place too, while the copy is in the body alone. When the server then loses the move and the iPad downloads that
@@ -5487,7 +5510,7 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   the lost text back later, for example a second iPad that had it while the server lost it, the typing is recovery
   text already: offered once, but no longer in its place. A blocked page could instead ask the person (Retry, or keep
   the typing as recovery text), which belongs to the editor screen.
-- **Keeping what only replaced bodies hold past the end of a build: to fix before the Document editor is switched on.**
+- **Keeping what only replaced bodies hold past the end of a build: known fault, not yet cured.**
   A build keeps the bodies it replaced in memory only, so signing in again, closing the editor, a relaunch, or the
   reload after a failed journal write drops them. When that happens after a newer body replaced one that held text the
   server lost and before the next pull compares (one probe interval, longer while the session's requests fail), the iPad
@@ -5507,8 +5530,8 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   unsent typing counted as covered and went, though the server did not have it. So such a row needs a mark of its own,
   which the covered-row check, the comparison with the server and the `incomplete` state know, and which ends when a
   read confirms or outdates it.
-- **A repair written just after Discard brings back text the server lost: to fix before the Document editor is switched
-  on.** The sender works a repair out from the page's rows and stored copy (`dependencies` in `send.ts`) and then writes
+- **A repair written just after Discard brings back text the server lost: known fault, not yet
+  cured.** The sender works a repair out from the page's rows and stored copy (`dependencies` in `send.ts`) and then writes
   it as a row, checking only the catalog session and the restore generation (`amend` without rows). When Discard commits
   between the two, the repair still holds the lost text and is sent. It never holds the person's typing. It takes a
   server that lost text twice, refuses a row for it, and a Discard within one local read and write. The cure is a rule

@@ -257,7 +257,7 @@ describe("typing merged with typing nothing can place", () => {
     expect(await refused()).toEqual({ page: ["alpha bravo", "keep mine"], recovered: undefined });
   });
 
-  // Known fault (the README, "Not yet supported"), to fix before the editor is switched on: the deletion and the copy that
+  // Known fault (the README, "Not yet supported"), not yet cured: the deletion and the copy that
   // undo makes stay two rows when the merge cannot tell whose the deletion is, a row of deletions only that is the first
   // unsent one or the first of its opening, when a request comes between the two, and when a restore comes before the send
   // that would merge them. The deletion is placed, and the copy, a row without typed text that builds on the browser's
@@ -1808,7 +1808,7 @@ describe("a naming row next to typing nothing can place", () => {
     expect(await named(typing, { builds: 1, again })).toEqual({ text: ["alpha", "keep"], recovered: "XY" });
   });
 
-  // Known fault (the README, "Not yet supported"), to fix before the editor is switched on: nothing can place the naming
+  // Known fault (the README, "Not yet supported"), not yet cured: nothing can place the naming
   // row, as it names " Y" too, and it goes; " X", which another build typed, stays without it and shows twice.
   it.fails.each([
     ["the refusal rounds", false],

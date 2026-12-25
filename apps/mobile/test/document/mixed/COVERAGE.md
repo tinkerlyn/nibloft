@@ -1,6 +1,6 @@
 # What the acceptance tests of the Document editor hold
 
-The bar for switching the editor on: a real web client (a headless browser against a throwaway local server) and the
+The bar the editor was switched on by: a real web client (a headless browser against a throwaway local server) and the
 iPad's model edit the same Document at the same time, including a block type the iPad does not know and a comment
 anchor; also offline edits, a kill and relaunch, a lost reply, revoked access and a restore. The result must show:
 

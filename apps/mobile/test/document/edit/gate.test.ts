@@ -20,14 +20,24 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-it("keeps the release switch off", () => {
-  expect(DOCUMENT_EDITOR_RELEASED).toBe(false);
+it("gives an installed build the editor on every server that advertises the Document routes", () => {
+  // Fails if DOCUMENT_EDITOR_RELEASED were turned off: this is no editor check build.
+  expect(DOCUMENT_EDITOR_RELEASED).toBe(true);
+  expect(documentEditorCheckBuild()).toBe(false);
+  expect(editorGate(editable({ issuer: remote }))).toBe(true);
+  expect(editorGate(editable({}))).toBe(true);
 });
 
-it("gives an installed build no editor on a real server", () => {
-  // Fails if DOCUMENT_EDITOR_RELEASED were turned on: everything else allows editing on this server.
-  expect(editorGate(editable({ issuer: remote }))).toBe(false);
-  expect(editorGate(editable({}))).toBe(false);
+it("gives an installed build no editor on an older server, nor on a page the person may not edit now", () => {
+  const installed = (input: Partial<Input>) => editorGate(editable({ issuer: remote, ...input }));
+  expect(installed({ documents: undefined })).toBe(false);
+  expect(installed({ documents: { snapshot: true, changes: true } })).toBe(false);
+  expect(installed({ page: undefined })).toBe(false);
+  expect(installed({ page: { ...page, role: "viewer" } })).toBe(false);
+  expect(installed({ page: { ...page, role: "commenter" } })).toBe(false);
+  expect(installed({ page: { ...page, locked: true } })).toBe(false);
+  expect(installed({ page: { ...page, kind: "database" } })).toBe(false);
+  expect(installed({ page: { ...page, pageType: "notebook" } })).toBe(false);
 });
 
 describe("documentEditable", () => {
@@ -164,8 +174,6 @@ it("counts Debug builds and builds made with the editor check switch as editor c
   expect(documentEditorCheckBuild()).toBe(false);
   config.extra = { documentEditorCheck: true };
   expect(documentEditorCheckBuild()).toBe(true);
-  expect(editorGate(editable({}))).toBe(true);
-  expect(editorGate(editable({ issuer: remote }))).toBe(false);
   config.extra = {};
   vi.stubGlobal("__DEV__", true);
   expect(documentEditorCheckBuild()).toBe(true);

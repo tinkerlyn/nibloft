@@ -101,7 +101,7 @@ it.each([
 );
 
 /**
- * A known fault of records, to cure before the editor is switched on (the README, "Not yet supported"): the repair of the open
+ * A known fault of records, not yet cured (the README, "Not yet supported"): the repair of the open
  * page let one "the " go for the first deletion, and by its record that one was the copy of the word that goes next. So the
  * second deletion takes nothing, and a word someone deleted is there again. By text, as on main, both are gone.
  */

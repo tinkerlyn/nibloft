@@ -411,8 +411,8 @@ it("the same while the row is locked, and also when the sent row carries their l
   expect(await carrying(true, (_mine, theirs) => theirs, lock)).toEqual({ text: "not sent", issue: "forbidden" });
 });
 
-// Only the editor's repairs of what the server lost write such a row, and an acknowledged row keeps no mark. Before
-// the editor is switched on (README, Not yet supported).
+// Only the editor's repairs of what the server lost write such a row, and an acknowledged row keeps no mark. Known
+// fault (README, Not yet supported).
 it.fails("FAULT: shows only the typing of a draft on a sent row that carries one other person's line alone", async () => {
   expect(await carrying(true, (_mine, theirs) => theirs)).toEqual({ text: "not sent", issue: "forbidden" });
 });

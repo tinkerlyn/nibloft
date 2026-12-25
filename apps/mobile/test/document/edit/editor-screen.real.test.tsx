@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { DocumentDrafts } from "../../../src/document/drafts";
 import type { DocumentEditing as Editing } from "../../../src/document/edit/editing";
-import { documentEditable, EditorGateContext, type EditorGate } from "../../../src/document/edit/gate";
+import { EditorGateContext, editorGate, type EditorGate } from "../../../src/document/edit/gate";
 import type { RemoteWire } from "../../../src/document/edit/remote";
 import type { InputEvent, Snapshot } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
@@ -219,7 +219,6 @@ function slotEditing(w: World, d: Launch) {
 }
 
 const frames = new Map([["p", { title: "Page", kind: "page" as const, pageType: null, role: "full" as const, locked: false }]]);
-const checkBuild: EditorGate = (input) => documentEditable(input, { released: false, editorCheck: true });
 async function show(gate: EditorGate) {
   await act(async () =>
     root.render(
@@ -266,7 +265,7 @@ async function openWithSheet({ team = false, unsent = false } = {}) {
   expect(shownTokens(FOREIGN)).toEqual(FOREIGN);
 
   ui.editing = slotEditing(w, d);
-  await show(checkBuild);
+  await show(editorGate);
   await settle(w, d);
   const opened = input();
   expect(opened, "the native input").toBeDefined();
@@ -320,7 +319,7 @@ it("says that typing has not been sent when the page is too large to read whole,
   ui.drafts = d.drafts;
   ui.editing = slotEditing(w, d);
   vi.mocked(AccessibilityInfo.announceForAccessibility).mockClear();
-  await show(checkBuild);
+  await show(editorGate);
   await settle(w, d);
   for (let minute = 0; minute < 10; minute++) {
     await act(async () => w.time.advance(60_000));

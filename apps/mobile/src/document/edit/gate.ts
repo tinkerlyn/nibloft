@@ -3,10 +3,11 @@ import { createContext, useContext } from "react";
 import type { PageRole } from "../../reuse/sharing";
 
 /**
- * Turns the native Document editor on for every server. It stays `false` until the acceptance harness passes and the
- * owner approves the release; until then only editor check builds signed in to a loopback server edit a Document.
+ * The native Document editor is on for every server: a pane opens it wherever the server advertises the three Document
+ * routes and the person may edit an unlocked Document (`documentEditable`). With `false`, only editor check builds signed
+ * in to a loopback server would.
  */
-export const DOCUMENT_EDITOR_RELEASED = false;
+export const DOCUMENT_EDITOR_RELEASED = true;
 
 /** What the gate reads for one page: the server's advertised Document routes, the page's catalog frame and the issuer. */
 export type EditorGateInput = {
@@ -39,8 +40,8 @@ export function loopbackIssuer(issuer: string | undefined): boolean {
 
 /**
  * Whether a pane opens the page in the native editor: the server advertises the three Document routes, the catalog
- * grants edit rights on a Document without a lock, and the editor is released or this is an editor check build signed
- * in to a loopback server (the README, "The gate").
+ * grants edit rights on a Document without a lock, and the editor is released, as it is, or this is an editor check
+ * build signed in to a loopback server (the README, "The gate").
  */
 export function documentEditable(input: EditorGateInput, switches: EditorGateSwitches): boolean {
   const { documents, page } = input;
