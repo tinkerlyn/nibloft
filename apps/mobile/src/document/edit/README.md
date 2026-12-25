@@ -1029,8 +1029,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   access can no longer be confirmed is locked before anything else looks at it: in the catalog write that drops the
   page's grant or its workspace, when the server refuses the page, at the policy deadline and at sign-out. This comes
   before the trash rules and the end of access below, which then leave the page alone. A locked page keeps its unsent
-  rows, their typed text and its draft as they are stored; only the cached copy goes (body, remote and acknowledged
-  rows, head, snapshot, search entries). `readPlan`, `readPendingRows` and `readRecoveredText` give nothing for it, and
+  rows, their typed text and its draft as they are stored. The cached copy (body, remote and acknowledged rows, head,
+  snapshot, search entries) goes when the server refuses the page or the catalog no longer shows it. A page that can
+  still be read keeps it, and the reader shows it without the unsent rows (`readShownDocument`). `readPlan`, `readPendingRows` and `readRecoveredText` give nothing for it, and
   `queue`, Discard, a strict round and Copy refuse or give nothing, so it is not shown, copied, exported, discarded or
   sent. Nor do the recovery list and the reader offer its typing as that of a page out of view (below): `hiddenTyping`
   and the draft reads beside it give nothing. A read or a send that was under way when the lock came drops its result.

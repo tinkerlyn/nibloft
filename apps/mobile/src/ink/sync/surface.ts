@@ -336,7 +336,7 @@ export class SurfaceInkSync {
       );
       if (!loadJournal) return { items, head, cursors };
       const ops = yield* tx.all<OpRow>(
-        `SELECT sequence, op_id, mutations, frozen FROM surface_ink_ops WHERE page_id = ? AND state = 'queued' AND ${activeSurfaceInk} ORDER BY sequence`,
+        `SELECT sequence, op_id, mutations, frozen FROM surface_ink_ops WHERE page_id = ? AND ${visibleInk("surface_ink_ops.page_id")} AND state = 'queued' AND ${activeSurfaceInk} ORDER BY sequence`,
         [pageId],
       );
       const [failed] = yield* tx.all<{ n: number }>(
@@ -365,7 +365,7 @@ export class SurfaceInkSync {
       )
         return this.access.replaced();
       this.manifest = manifest;
-      this.readOnly = !this.manifest.actions.edit;
+      this.readOnly = this.access.locked || !this.manifest.actions.edit;
       this.etag = state.head.etag;
     } else {
       this.manifest = null;
@@ -873,7 +873,7 @@ export class SurfaceInkSync {
     for (const id of retired) this.cursors.delete(id);
     this.manifest = manifest;
     this.etag = answer.etag;
-    this.readOnly = !manifest.actions.edit;
+    this.readOnly = this.access.locked || !manifest.actions.edit;
     this.publish();
     await this.readScopes(manifest, guard);
     // A complete read under this manifest covers every change this iPad made before it.

@@ -77,7 +77,8 @@ async function bring(w: World, d: Launch) {
 /** Brings the body, and makes `change` once, at `when`. */
 async function during(w: World, d: Launch, when: When, change: () => Promise<unknown>) {
   const changes: Promise<unknown>[] = [];
-  const now = () => void changes.push(change());
+  let over = false;
+  const now = () => void (over || changes.push(change()));
   if (when === "before the write") {
     // Fetched already: the queue's checks inside the write are what is left.
     const { journal } = d.drafts;
@@ -100,6 +101,7 @@ async function during(w: World, d: Launch, when: When, change: () => Promise<unk
   await Promise.all(changes);
   await d.settle();
   expect(changes.length).toBe(1);
+  over = true;
   expect(seen.applied).toBe(when !== "before the write");
   await finishSearchPurges(d.replica);
 }
@@ -160,7 +162,10 @@ describe.each(["joins", "deletes"] as const)("a browser %s the paragraph of unse
       // Nothing of the body that came, the repair it calls for or its recovery text joins them.
       expect(await stored()).toEqual(locked);
       expect(await d.replica.read("SELECT operation_id FROM document_updates")).toHaveLength(locked.length);
-      expect(await scanReplica(d.replica, others)).toEqual([]);
+      // The page can still be read: what the server has is on the iPad, and the locked typing isn't in it.
+      const shown = /^(download_pages|replica_search_entries)\./;
+      expect((await scanReplica(d.replica, others)).filter((place) => !shown.test(place))).toEqual([]);
+      expect((await scanReplica(d.replica, ["mineword"])).filter((place) => shown.test(place))).toEqual([]);
       await d.replica.write((tx) => releaseDocumentEdits(tx, "p"));
       await bring(w, d);
       const { page, recovered } = await finish(w, d);

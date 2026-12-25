@@ -13,6 +13,7 @@ import { DatabaseReplica } from "../../src/database/model/replica";
 import { device, fakeProjection, follow, generation as sourceGeneration, row, selection } from "../database/fixture";
 import { applyChanges, markReset, readFrames, replaceCatalog, withCatalogRead } from "../../src/sync/catalog";
 import { fenceReferencedInk, purgeInk, purgeSourceInk } from "../../src/ink/sync/cache";
+import { reconcilePendingEdits } from "../../src/policy/pending";
 import { pendingFileInk, pendingSurfaceInk } from "../../src/ink/sync/migration";
 import { inkTransports } from "../../src/ink/sync/transport";
 import { replicaMigrations } from "../../src/storage/migrations";
@@ -356,6 +357,57 @@ it("keeps authored commands, dependencies, frozen proofs and failures on revocat
   expect(fresh.surfaces.ops).not.toHaveBeenCalled();
   expect(await journals(next)).toEqual(before);
   expect(await manager.hasOtherUnsentWork(next)).toBe(true);
+});
+
+it.each(["catalog", "database"])("shows a page listed by the %s without the ink locked there, read-only, and sends that ink once when it may be edited again", async (source) => {
+  const { replica, open } = await setup();
+  const listed = (role: "editor" | "viewer") =>
+    source === "catalog"
+      ? pages.map((p) => ({ ...p, role }))
+      : [{ ...db, role }, ...pages.map((p) => ({ ...p, role, kind: "row" as const, parentId: db.id }))];
+  await catalog(replica, listed("editor"));
+  const old = await pending(replica);
+  const before = await journals(replica);
+  await catalog(replica, listed("viewer"), "2");
+  for (const engine of old.all) expect(engine.access.retired).toBe(true);
+  const expectReadable = (e: ReturnType<typeof engines>) => {
+    expect(e.pdf.getSnapshot()).toMatchObject({ file: old.file, pending: 0, failed: 0 });
+    for (const engine of e.all) expect(engine.view().map(({ id }) => id)).toEqual(["remote"]);
+    for (const engine of [e.book, e.board]) expect(engine.getSnapshot()).toMatchObject({ editable: false, pending: 0, failed: 0 });
+  };
+  const online = engines(replica);
+  await online.load();
+  expectReadable(online);
+  await online.sync();
+  expectReadable(online);
+  // Nothing joins the locked ink, and nothing of it is sent.
+  await expect(online.pdf.commit([{ items: [{ ...online.pdf.view()[0]!, id: "more" }] }])).rejects.toThrow("unavailable");
+  await expect(online.book.commit("scope", [{ items: [{ id: "more", payload: { data: "TkkBQAABKAABAAAA" } }] }])).rejects.toThrow();
+  expect(online.annotations.write).not.toHaveBeenCalled();
+  expect(online.surfaces.ops).not.toHaveBeenCalled();
+  expect(await journals(replica)).toEqual(before);
+
+  await replica.close();
+  const reopened = await open();
+  const offline = engines(reopened);
+  await offline.load();
+  expectReadable(offline);
+
+  await catalog(reopened, listed("editor"), "3");
+  await reopened.write((tx) => reconcilePendingEdits(tx, reopened, "session", true));
+  expect(offline.pdf.access.retired).toBe(true);
+  const again = engines(reopened);
+  await again.load();
+  expect(again.pdf.getSnapshot()).toMatchObject({ pending: 2, failed: 1 });
+  expect(again.book.view().map(({ id }) => id)).toEqual(["remote", "local"]);
+  await again.book.sync().catch(() => undefined);
+  expect(again.surfaces.ops).toHaveBeenCalledTimes(1);
+
+  await catalog(reopened, [], "4");
+  expectHidden(again);
+  const lost = engines(reopened);
+  await lost.load();
+  expectHidden(lost);
 });
 
 it.each(["catalog", "projection"])("detaches a changed PDF hash or surface epoch before sending queued edits through a %s grant", async (mode) => {

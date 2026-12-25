@@ -388,6 +388,11 @@ status counts. Take that answer from the session endpoint or the token endpoint.
 access at once, and the client then asks the session endpoint with the same token. If that check, or saving its
 result, fails, the client may keep the credential in its secure store for this one question only.
 
+Locked edits hide nothing but themselves. While the server still lets the person read a resource, for example after an
+editor became a viewer, show what the server has, read-only, and keep it up to date, without the locked edits and without
+taking new ones. Once the person may edit again, send them once. After the deadline, or once the resource can't be read
+any more, show nothing of it.
+
 A confirmation of another device's deletion ends as soon as a new sign-in's session endpoint names the same account, for
 example after the server was restored from a backup. Drop it, and any copy in the secure store, in the first write,
 before the new credential is stored. A failed or cancelled sign-in, a rollback, a later sign-out or a restart must not

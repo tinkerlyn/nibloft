@@ -413,7 +413,7 @@ export class FileInkSync {
       // settling while the new confirmed snapshot crosses the native bridge.
       if (!initial) return { annotations, read };
       const select = `SELECT sequence, id, annotation_id, type, value, base_rev, "after" FROM file_ink_commands WHERE page_id = ?`;
-      const commands = yield* tx.all<CommandRow>(`${select} AND state = 'queued' AND ${activeFileInk} ORDER BY sequence`, [pageId]);
+      const commands = yield* tx.all<CommandRow>(`${select} AND ${visibleInk("file_ink_commands.page_id")} AND state = 'queued' AND ${activeFileInk} ORDER BY sequence`, [pageId]);
       // Every command that failed before, kept for recovery or not, for the marks replica migration 1401 left (`resolveLegacy`).
       const refused = commands.some((row) => row.base_rev === 0) ? yield* tx.all<CommandRow>(`${select} AND state = 'failed' ORDER BY sequence`, [pageId]) : [];
       const [failed] = yield* tx.all<{ n: number }>(`SELECT count(*) AS n FROM file_ink_commands WHERE page_id = ? AND ${visibleInk("file_ink_commands.page_id")} AND (state = 'failed' OR NOT (${activeFileInk}))`, [pageId]);

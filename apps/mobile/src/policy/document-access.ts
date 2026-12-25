@@ -440,7 +440,11 @@ function remainsInTrash(target: Target, old: Authority, current: Authority) {
   return false;
 }
 
-/** Snapshot omission can mean a revoked grant, a deletion, or an uncatalogued row. */
+/**
+ * Snapshot omission can mean a revoked grant, a deletion, or an uncatalogued row. Returns the pages it locked that the
+ * new catalog shows nowhere, whose stored body goes. One that can still be read keeps it, for the reader and for the
+ * edits made on it.
+ */
 export function* fenceCatalogDocuments(
   tx: WriteTransaction, before: readonly MobileCatalogEntry[], after: readonly MobileCatalogEntry[], generation?: string,
 ) {
@@ -469,7 +473,7 @@ export function* fenceCatalogDocuments(
       (liveSpace.role === "owner" || liveSpace.role === "editor");
     if (!workspaceLost && (pageGranted || rowMayRemain || stillInTrash || draftMayRemain)) continue;
     yield* holdDocumentEdits(tx, target, generation);
-    fenced.push(target.pageId);
+    if (!page && !database) fenced.push(target.pageId);
   }
   return fenced;
 }

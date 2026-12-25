@@ -65,6 +65,8 @@ export class InkAccess {
   private grant?: InkGrant & { permitted?: () => boolean };
   private detach?: () => void;
   private ended = false;
+  /** This page's unsent ink is locked. The page shows what the server has, read-only, until the lock ends and an engine opens it again. */
+  locked = false;
 
   get retired() {
     return this.ended;
@@ -146,18 +148,21 @@ export class InkAccess {
          UNION ALL SELECT 1 FROM file_ink_commands WHERE page_id = ? AND ${activeFileInk} LIMIT 1`,
         [pageId, pageId],
       )).length > 0;
-      if (active && (yield* editHeld(tx, "ink", pageId))) return;
+      const locked = yield* editHeld(tx, "ink", pageId);
       const local = kind === "file" && (yield* pendingPdfCreation(tx, pageId));
+      // A page only this iPad has is unsent work itself.
+      if (locked && local) return;
       const grant = local ? yield* localPdf(tx, replica, pageId) :
-        (yield* inkGrant(tx, pageId)) ?? (kind === "surface" ? yield* localSurfaceGrant(tx, pageId) : undefined);
+        (yield* inkGrant(tx, pageId)) ?? (kind === "surface" && !locked ? yield* localSurfaceGrant(tx, pageId) : undefined);
       if (!grant || !(kind === "file" ? grant.type === "file" : grant.type === "notebook" || grant.type === "whiteboard")) return;
       const permitted = yield* pageDeadlineCheck(tx, replica, pageId, grant.session, grant.source ?? undefined);
       if (active && !permitted()) return;
       const filePermitted = "permitted" in grant ? grant.permitted as () => boolean : undefined;
-      return { grant: { ...grant, permitted: () => (!active || permitted()) && filePermitted?.() !== false }, value: yield* work(tx) };
+      return { locked, grant: { ...grant, permitted: () => (!active || permitted()) && filePermitted?.() !== false }, value: yield* work(tx) };
     });
     if (this.retired || this.replica.isCommitting(authority)) throw new Error("Ink access changed. Reopen this page.");
     this.grant = state?.grant;
+    this.locked = !!state?.locked;
     if (this.available) return state?.value;
   }
 
@@ -170,6 +175,8 @@ export class InkAccess {
     work: (tx: WriteTransaction) => Task<number[]>,
   ) {
     this.check();
+    // Nothing joins the locked ink. A page locked only since this engine read it keeps the gesture, locked (below).
+    if (this.locked) throw new Error("Ink is unavailable. Reopen this page.");
     const { pageId, kind, grant, replica } = this;
     const permitted = await replica.readSnapshot((tx) => pageDeadlineCheck(tx, replica, pageId, grant?.session, grant?.source ?? undefined));
     if (!permitted()) throw new Error("Ink is unavailable. Reopen this page.");

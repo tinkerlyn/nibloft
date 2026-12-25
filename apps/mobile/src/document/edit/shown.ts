@@ -1,6 +1,6 @@
 import * as Y from "yjs";
-import { documentBodySelection, readableDocument } from "../../downloads/store";
-import { supportsDocumentHolds } from "../../policy/document-access";
+import { documentBodySelection } from "../../downloads/store";
+import { documentEditsHeld } from "../../policy/document-access";
 import type { ReadTransaction, Task } from "../../storage";
 import { readCatalogState } from "../../sync/catalog";
 import { accessUnknown } from "./rows";
@@ -135,13 +135,12 @@ function* hasTable(tx: ReadTransaction, name: string): Task<boolean> {
  * are unsent (offline, or before the body catches up). A page with a `document_edits` row of another session or
  * generation is shown as its body: the session reconciles it first, and its rows wait for that. Rows that do not
  * integrate are left out, and so are all of a page whose access is being checked again (`accessUnknown`), where unsent
- * typing counts as locked. A page without editor rows reads as its body alone, as before the editor; a database row's
- * body has none (the session refuses it). `condition` narrows the body's query; `cache` keeps the layered result of a
- * few pages (`ShownCache.reader`).
+ * typing counts as locked. While the page's edits are locked (`document_edit_holds`), its unsent rows alone are left out:
+ * the rest is the server's. A page without editor rows reads as its body alone, as before the editor; a database row's
+ * body has none (the session refuses it). `condition` narrows the body's query; `cache` keeps the layered result of a few pages (`ShownCache.reader`).
  */
 export function* readShownDocument(tx: ReadTransaction, pageId: string, condition = "", cache?: ShownRead): Task<ShownDocument | undefined> {
-  const selection = (yield* supportsDocumentHolds(tx)) ? readableDocument : documentBodySelection;
-  const [stored] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${selection} ${condition}`, [pageId]);
+  const [stored] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${documentBodySelection} ${condition}`, [pageId]);
   if (!stored) return;
   const plain = { body: stored.body, version: stored.version, shown: stored.version };
   const unsent = yield* tx.all("SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 LIMIT 1", [pageId]);
@@ -159,14 +158,14 @@ export function* readShownDocument(tx: ReadTransaction, pageId: string, conditio
   const stale = yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? AND (session <> ? OR generation <> ?) LIMIT 1", [pageId, ...target]);
   if (stale.length) return plain;
   if (yield* accessUnknown(tx, pageId)) return { ...plain, withheld: true };
-  const ids = (yield* tx.all<{ operation_id: string }>("SELECT operation_id FROM document_updates WHERE page_id = ? ORDER BY sequence", [pageId])).map(
-    ({ operation_id }) => operation_id,
-  );
+  const layered = `FROM document_updates WHERE page_id = ? ${(yield* documentEditsHeld(tx, pageId)) ? "AND (origin <> 'local' OR acknowledged = 1)" : ""} ORDER BY sequence`;
+  const ids = (yield* tx.all<{ operation_id: string }>(`SELECT operation_id ${layered}`, [pageId])).map(({ operation_id }) => operation_id);
+  if (!ids.length) return plain;
   const key = `${stored.version}\n${ids.join(",")}`;
   const cached = cache?.get(pageId, key);
   if (cached) return { body: cached.body, version: stored.version, shown: cached.shown };
   const shown = `${stored.version}+${rowsDigest(ids)}`;
-  const rows = yield* tx.all<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates WHERE page_id = ? ORDER BY sequence", [pageId]);
+  const rows = yield* tx.all<{ bytes: Uint8Array }>(`SELECT bytes ${layered}`, [pageId]);
   let body: Uint8Array;
   try {
     body = layer(

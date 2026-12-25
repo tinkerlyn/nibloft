@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { expect, it } from "vitest";
+import * as Y from "yjs";
 import { mixedWorld, paragraph, PROBE_INTERVAL } from "./harness.mjs";
 import { count } from "./model.mjs";
 import { fileTokens, replicaTokens, walTokens } from "./scan.mjs";
@@ -173,34 +174,54 @@ for (const ending of endings) {
   it(`when ${ending.what}, keeps nothing of the page but the iPad's own typing, shows nothing and answers nothing from memory`, () => endAndLook(ending));
 }
 
-it("when the iPad's member is made a viewer, keeps showing the page read-only, sends nothing, and sends the typing once when made an editor again", async () => {
-  const { w, ipad, pageId, pane, tab, card } = await openWithUnsent();
-  const role = async (value) => {
+it("when the iPad's member is made a viewer, shows what the server has without the unsent typing, also offline and after a relaunch, and sends the typing once when made an editor again", async () => {
+  const { w, ipad, pageId, tab } = await openWithUnsent();
+  const role = async (device, value) => {
     expect((await w.owner.put(`/api/workspaces/${w.workspaceId}/members`, { userId: w.writerId, role: value })).statusCode).toBe(200);
-    expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
-    await ipad.settle();
+    expect(await device.syncCatalog()).toEqual({ phase: "idle" });
+    await device.settle();
     await w.advance(PROBE_INTERVAL);
-    await ipad.settle();
+    await device.settle();
+  };
+  /** What the reader shows of the page, which the editor no longer has open, and the typing that waits unseen. */
+  const expectReadable = async (device, tokens) => {
+    expect(device.state(pageId)).toEqual({ status: "ended" });
+    const document = await device.queue.readDocument(pageId);
+    const doc = new Y.Doc();
+    Y.applyUpdate(doc, document.body);
+    const shown = doc.getXmlFragment("default").toString();
+    doc.destroy();
+    expect(tokens.filter((token) => count(shown, token) === 1)).toEqual(tokens);
+    expect(shown).not.toContain("iunsentone");
+    expect((await device.rows(pageId)).filter((row) => row.origin === "local" && row.acknowledged === 0).map((row) => row.typed)).toEqual([" iunsentone"]);
+    expect(await device.recovered(pageId)).toBeUndefined();
+    await expect(device.drafts.discard(pageId)).rejects.toMatchObject({ code: "forbidden" });
   };
   const requests = w.requests.length;
-  await role("viewer");
-  // Reading stays: the page, its card and the iPad's unsent typing, read-only.
-  expect(ipad.state(pageId)).toEqual({ status: "open", readOnly: "not-writable" });
-  expect(tokensIn(pane.text())).toEqual(["qzxownertoken", "wbrowsertoken", "iackedtoken", "iunsentone"]);
-  expect(tokensIn(ipad.editing.card(pageId, card.ref)?.block)).toEqual(["qzxcardtoken"]);
-  expect(pane.typeAt("Owner", "x")).toEqual([expect.objectContaining({ status: "refused", reason: "read-only" })]);
-  // Nothing is sent, and the typing waits unsent rather than becoming recovery text.
-  await w.advance(PROBE_INTERVAL * 3);
+  const sent = (status) => w.requests.slice(requests).filter((entry) => entry.kind === "updates" && (!status || entry.status === status));
+  await role(ipad, "viewer");
+  await expectReadable(ipad, FOREIGN);
+  // Newer text of the server's arrives as on any page.
+  await tab.typeAt("here", " wlatertoken");
+  await w.waitStored(pageId, ["wlatertoken"]);
+  await w.advance(6 * 60_000);
+  ipad.queue.wake();
   await ipad.settle();
-  expect(w.requests.slice(requests).filter((entry) => entry.kind === "updates")).toEqual([]);
-  const rows = await ipad.rows(pageId);
-  expect(rows.filter((row) => row.origin === "local" && row.acknowledged === 0).map((row) => row.typed)).toEqual([" iunsentone"]);
-  expect(await ipad.recovered(pageId)).toBeUndefined();
+  await expectReadable(ipad, [...FOREIGN, "wlatertoken"]);
 
-  await role("editor");
-  expect(ipad.state(pageId)).toEqual({ status: "open", readOnly: null });
-  await ipad.flush();
-  expect(w.requests.slice(requests).filter((entry) => entry.kind === "updates" && entry.status === 200)).toHaveLength(1);
+  w.network.online = false;
+  ipad.kill();
+  const again = await w.device();
+  again.open(pageId);
+  await again.settle();
+  await expectReadable(again, [...FOREIGN, "wlatertoken"]);
+  w.network.online = true;
+  expect(sent()).toEqual([]);
+
+  await role(again, "editor");
+  expect(again.state(pageId)).toEqual({ status: "open", readOnly: null });
+  await again.flush();
+  expect(sent(200)).toHaveLength(1);
   await w.waitStored(pageId, ["iunsentone"]);
   await tab.waitFor("iunsentone");
   await tab.ready();
