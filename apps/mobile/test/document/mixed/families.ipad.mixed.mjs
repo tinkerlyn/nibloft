@@ -123,16 +123,15 @@ const CALLOUTS = [
   (p) => [{ type: "toggleCallout", at: at(p, "Map", 0) }],
 ];
 
-it("quotes written on the iPad: a new quote, Enter inside it and a list in it, opened by the web", async () => {
+it("quotes written on the iPad: a line put in a quote, Enter inside it and a list in it, opened by the web", async () => {
   const world = await ipadAuthored("ipad-quotes", [
-    paste("Before quote\nAfter quote"),
-    (p) => [{ type: "insertBlock", at: at(p, "Before quote", 0), blockType: "quote" }],
-    (p) => [{ type: "insert", at: { block: blockAfter(p, "Before quote"), offset: 0 }, text: "iquoted" }],
+    paste("Before quote\niquoted\nAfter quote"),
+    (p) => [{ type: "insertBlock", at: at(p, "iquoted", 0), blockType: "quote" }],
     (p) => [{ type: "split", at: at(p, "iquoted") }],
     (p) => [{ type: "insert", at: { block: blockAfter(p, "iquoted"), offset: 0 }, text: "isecond" }],
     (p) => [{ type: "setBlockType", at: at(p, "isecond", 0), blockType: "bullet" }],
   ]);
-  expect(world.acks).toEqual([["applied"], ["applied"], ["applied"], ["applied"], ["applied"], ["applied"]]);
+  expect(world.acks).toEqual([["applied"], ["applied"], ["applied"], ["applied"], ["applied"]]);
   expect(shown(world.pane.blocks())).toEqual(["paragraph: Before quote", "paragraph >1: iquoted", "bullet @0 >1 •: isecond", "paragraph: After quote"]);
   await webOpensFirst(world, [
     "paragraph: Before quote",

@@ -124,33 +124,41 @@ for (const [title, block, presses, lines] of [
     });
   });
 
-// Quote on the empty line that Enter made takes that line in. On a line with text, and for Divider on an empty line, the
-// two differ in what becomes of the line itself.
+// Quote takes the caret's line in, one with text or the empty one that Enter made, and takes a quoted line out. For
+// Divider on an empty line, the two differ in what becomes of the line itself.
 const insertAt = (blockType, needle) => (p, caret) => ({ type: "insertBlock", at: caret ?? at(p, needle), blockType });
-const MENU = 'known difference (README, Known differences from the web: "Quote and Divider in the block type menu")';
-for (const [title, texts, emptyLine, blockType, ipad, web = ipad] of [
-  ["Quote on an empty line", ["Above", "Below"], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"]],
-  ["Quote on the empty last line", ["Above"], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph"]],
+const MENU = 'known difference (README, Known differences from the web: "Divider in the block type menu")';
+const inQuote = ["blockquote", "  paragraph: Abovetyped", "paragraph: Below"];
+for (const [title, content, emptyLine, blockType, ipad, web = ipad] of [
+  [
+    "Quote on an empty line",
+    [paragraph("Above"), paragraph("Below")],
+    true,
+    "quote",
+    ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"],
+  ],
+  ["Quote on the empty last line", [paragraph("Above")], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph"]],
+  ["Quote on a line with text", [paragraph("Above"), paragraph("Below")], false, "quote", inQuote],
+  ["Quote on a quoted line", [quoted("Above"), paragraph("Below")], false, "quote", ["paragraph: Abovetyped", "paragraph: Below"]],
+  [
+    "Quote on the first of two quoted lines",
+    [quoted("Above", "Below")],
+    false,
+    "quote",
+    ["paragraph: Abovetyped", "blockquote", "  paragraph: Below", "paragraph"],
+  ],
   [
     `${MENU}: Divider on an empty line`,
-    ["Above", "Below"],
+    [paragraph("Above"), paragraph("Below")],
     true,
     "divider",
     ["paragraph: Above", "paragraph", "horizontalRule", "paragraph: typedBelow"],
     ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"],
   ],
-  [
-    `${MENU}: Quote on a line with text`,
-    ["Above", "Below"],
-    false,
-    "quote",
-    ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"],
-    ["blockquote", "  paragraph: Abovetyped", "paragraph: Below"],
-  ],
 ])
   it(`${web === ipad ? "parity with the web: " : ""}${title}, then typing`, () =>
     parity({
-      content: { type: "doc", content: texts.map(paragraph) },
+      content: { type: "doc", content },
       needle: "Above",
       atStart: false,
       edit: thenType(...(emptyLine ? [enterAt("Above")] : []), insertAt(blockType, "Above")),

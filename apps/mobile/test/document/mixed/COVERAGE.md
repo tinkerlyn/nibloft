@@ -104,8 +104,8 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   nothing is deleted: R "a deletion over three lines waits in the iPad's view", one order, with the view's own queue
   (Swift, on a Mac alone) between the person and the TypeScript. The rule itself is held by `test/document/input`: unit
   tests in Swift, and a random run of that queue against the controller.
-- **What the iPad cannot do at all**, so no row has it as the iPad's edit: format several blocks at once; move a block past another; put lines into a quote
-  or a list line into another kind of list; make a nested item plain text in one step, or the first line of an item a heading; paste
+- **What the iPad cannot do at all**, so no row has it as the iPad's edit: format several blocks at once; move a block past another; put
+  a list line into another kind of list; make a nested item plain text in one step, or the first line of an item a heading; paste
   rich text. It refuses the middle ones as `unsupported` and changes nothing.
 - `online` "both clients type in the same and in neighbouring paragraphs" adds a seeded random order of typing, online.
 - `parity` compares the result of single edits with what the browser's own keys do: 13 cases, one side at a time, two of

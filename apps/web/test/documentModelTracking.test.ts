@@ -199,25 +199,42 @@ for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const
 const quoteEdits = {
   "Enter on an empty quoted line": {
     documents: { only: [""], last: ["one", ""], middle: ["one", "", "two"], first: ["", "two"] },
+    chosen: "",
     holder: "blockquote",
     intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
     web: enter,
   },
   "Enter on an empty line of a callout": {
     documents: { only: [""], last: ["one", ""], middle: ["one", "", "two"], first: ["", "two"] },
+    chosen: "",
     holder: "callout",
     intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
     web: enter,
   },
   "an empty line made a quote": {
     documents: { only: [""], between: ["one", "", "two"] },
+    chosen: "",
     holder: null,
     intent: (block: string): EditIntent => ({ type: "wrapInQuote", block }),
     web: (state: EditorState, pos: number) => run(wrapIn(schema.nodes.blockquote), state, pos),
   },
+  "a line with text made a quote": {
+    documents: { only: ["chosen line"], between: ["one", "chosen line", "two"] },
+    chosen: "chosen line",
+    holder: null,
+    intent: (block: string): EditIntent => ({ type: "wrapInQuote", block }),
+    web: (state: EditorState, pos: number) => run(wrapIn(schema.nodes.blockquote), state, pos),
+  },
+  "a line taken out of its quote": {
+    documents: { only: ["chosen line"], last: ["one", "chosen line"], middle: ["one", "chosen line", "two"], first: ["chosen line", "two"] },
+    chosen: "chosen line",
+    holder: "blockquote",
+    intent: (block: string): EditIntent => ({ type: "liftFromQuote", block }),
+    web: (state: EditorState, pos: number) => run(lift, state, pos),
+  },
 };
 
-for (const [title, { documents, holder, intent, web: webEdit }] of Object.entries(quoteEdits)) {
+for (const [title, { documents, chosen, holder, intent, web: webEdit }] of Object.entries(quoteEdits)) {
   test.each(["none", "same-recent", "other-recent", "same-old"] as const)(`${title} writes the same edit stamps as the web, existing: %s`, (stamp) => {
     const line = (text = "") => schema.node("paragraph", stampAttrs(stamp), text ? schema.text(text) : undefined);
     vi.useFakeTimers();
@@ -232,7 +249,7 @@ for (const [title, { documents, holder, intent, web: webEdit }] of Object.entrie
         const web = clone(base, 21);
         const model = bindDocument(frag(native), { user, now: Date.now });
         const view = webPeer(web, getExtensionField(tracked, "addProseMirrorPlugins", { options: tracked.options })!());
-        const { ref, start } = blocksOf(model, webDoc(base)).find((block) => block.length === 0)!;
+        const { ref, start } = blocksOf(model, webDoc(base)).find((block) => block.length === chosen.length)!;
         expect(apply(model, intent(ref)).ok).toBe(true);
         view.dispatch(webEdit(view.state, start)!);
         vi.runOnlyPendingTimers();

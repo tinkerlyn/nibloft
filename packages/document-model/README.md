@@ -178,7 +178,8 @@ subscriptions. The caller owns the Y.Doc.
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
   item, convert a text block to a list, put a text block in a quote of its
-  own (`wrapInQuote`), indent or outdent a list item,
+  own (`wrapInQuote`) or take it out of the nearest quote around it
+  (`liftFromQuote`), indent or outdent a list item,
   delete a known block, or perform Backspace at a text block's start.
   Deleting the sole paragraph of a quote through its handle clears the
   paragraph and keeps the quote. Backspace at the start can lift the line
@@ -337,6 +338,8 @@ to retained XML nodes even when some of their original characters move.
 | `splitBlock` on an empty line of a quote or callout | Recreates the empty line outside it. In the middle, recreates the line and those on one side of it in a second quote or callout. | Same with a first, following or nested quote and inside a list item. |
 | `wrapInCallout` | Recreates the block inside a new callout. | Same with `wrapIn`. |
 | `liftFromCallout` | Recreates the lifted block. From the middle, the callout keeps the side with more content, and the other side is recreated in a second callout with the same emoji and colour, without the block ID. A side holding protected content is never recreated: with one on both sides the edit refuses. | The same document with `lift`. |
+| `wrapInQuote` | Recreates the text block and its contents in a new quote. | Same as `toggleBlockquote`. |
+| `liftFromQuote` | Recreates the line outside the quote. From the middle of a quote, also recreates the lines on one side of it in a second quote. A line of a list in the quote leaves its list first and stays in the quote. | Same as `toggleBlockquote` on every line of the compared documents. |
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |

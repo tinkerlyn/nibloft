@@ -532,7 +532,7 @@ function scaledFixture(pick: (limit: number) => number) {
 }
 
 /** The edits the seeds below were made with. The edits added since have a run of their own. */
-const seededTypes = editTypes.filter((type) => !["wrapInQuote", "wrapInCallout", "liftFromCallout"].includes(type));
+const seededTypes = editTypes.filter((type) => !["wrapInQuote", "liftFromQuote", "wrapInCallout", "liftFromCallout"].includes(type));
 
 /**
  * The state as a Document opened from it holds it. Two replicas in the same state can keep neighbouring deleted ranges
@@ -548,7 +548,7 @@ function settled(state: Uint8Array) {
   }
 }
 
-/** With `holders`, the edits also put quotes and callouts around lines and take lines out of callouts, and the replicas' states are compared settled. */
+/** With `holders`, the edits also put quotes and callouts around lines and take lines out of them, and the replicas' states are compared settled. */
 function scaledLossless(firstSeed: number, holders = false) {
   const types = holders ? editTypes : seededTypes;
   let digest = 0x811c9dc5;

@@ -376,12 +376,12 @@ describe("structure", () => {
     expect(session.replica.blocks[1]).toMatchObject({ kind: "paragraph" });
   });
 
-  test("a divider or quote goes after the root block holding the caret, and the page never ends with it", () => {
+  test("a divider goes after the root block holding the caret, a quote around its line, and the page never ends with either", () => {
     const session = open([node("bulletList", {}, item(p("in list"))), p("last")], { trailingParagraph: true });
     applies(session, { type: "insertBlock", at: point(session.ref(0), 1), blockType: "divider" });
     expect(session.texts()).toEqual(["in list", "---", "last"]);
     applies(session, { type: "insertBlock", at: point(session.ref(2), 1), blockType: "quote" });
-    expect(session.replica.blocks.slice(3).map((block) => [block.kind, block.quote])).toEqual([
+    expect(session.replica.blocks.slice(2).map((block) => [block.kind, block.quote])).toEqual([
       ["paragraph", 1],
       ["paragraph", undefined],
     ]);
@@ -444,14 +444,61 @@ describe("structure", () => {
     expect(session.block(0)).toMatchObject({ kind: "heading2", quote: 1 });
   });
 
-  test("a quote chosen on a line with text, an empty list item or an empty quoted line goes below it", () => {
-    for (const body of [p("text"), node("bulletList", {}, item(p(""))), node("blockquote", {}, p(""))]) {
-      const session = open([body, p("below")]);
-      const line = session.replica.blocks[0];
-      applies(session, { type: "insertBlock", at: point(session.ref(0), 0), blockType: "quote" });
-      expect(session.replica.blocks[0]).toEqual(line);
-      expect(session.replica.blocks.slice(1).map((block) => block.quote ?? 0)).toEqual([1, 0]);
+  test("Quote puts a line with text in a quote, and chosen again takes it out, each in one step, with the caret where it was", () => {
+    const quoted = (session: ReturnType<typeof open>) => session.replica.blocks.map((block, i) => (block.quote ? "> " : "") + session.text(i));
+    const quote = node("blockquote", {}, p("one"), p("two"), p("three"));
+    const list = node("bulletList", {}, item(p("first")), item(p("second")));
+    for (const [body, at, after] of [
+      [[p("above"), p("bold ", text("words", "bold")), p("below")], 1, ["above", "> bold words", "below"]],
+      [[p("above"), p("last")], 1, ["above", "> last", ""]],
+      [[quote, p("below")], 0, ["one", "> two", "> three", "below"]],
+      [[quote, p("below")], 1, ["> one", "two", "> three", "below"]],
+      [[quote, p("below")], 2, ["> one", "> two", "three", "below"]],
+      [[node("blockquote", {}, p("only")), p("below")], 0, ["only", "below"]],
+      [[node("callout", { emoji: "🧭", color: "blue-bg" }, p("one"), p("two")), p("below")], 1, ["one", "> two", "below"]],
+      // A second paragraph of an item goes into a quote inside the item.
+      [[node("bulletList", {}, item(p("item"), p("more"))), p("below")], 1, ["item", "> more", "below"]],
+      // As on the web, a line of a list in a quote leaves its list first.
+      [[node("blockquote", {}, list), p("below")], 0, ["> first", "> second", "below"]],
+    ] as const) {
+      const session = open(body, { trailingParagraph: true });
+      const before = session.replica.blocks.map(({ ref: _, ...block }) => block);
+      const { selection } = applies(session, { type: "insertBlock", at: point(session.ref(at), 2), blockType: "quote" });
+      expect(quoted(session)).toEqual(after);
+      expect(selection).toEqual(range(session.ref(at), 2));
+      applies(session, { type: "undo" });
+      expect(session.replica.blocks.map(({ ref: _, ...block }) => block)).toEqual(before);
     }
+    // Marks and mentions stay.
+    const session = open([p("above"), p("see ", text("words", "bold"), mention), p("below")]);
+    const { runs } = session.block(1);
+    for (const count of [1, undefined, 1]) {
+      applies(session, { type: "insertBlock", at: point(session.ref(1), 4), blockType: "quote" });
+      expect(session.block(1).quote).toBe(count);
+      expect(session.block(1).runs).toEqual(runs);
+      applies(session, { type: "undo" });
+      expect(session.block(1).quote).toBe(count === 1 ? undefined : 1);
+      expect(session.block(1).runs).toEqual(runs);
+      applies(session, { type: "redo" });
+    }
+  });
+
+  test("Quote is refused where the web's does nothing, on a line this version does not know whole, and where it would copy too much", () => {
+    const session = open([
+      node("bulletList", {}, item(p("item"))),
+      p("known ", text("unknown", { type: "futureMark", attrs: {} })),
+      node("blockquote", {}, p("one"), ...["a", "b", "c"].map((name) => p(name.repeat(9_000)))),
+      p("w".repeat(24_000)),
+    ]);
+    refuses(session, { type: "insertBlock", at: point(session.ref(0), 1), blockType: "quote" }, "unsupported");
+    refuses(session, { type: "insertBlock", at: point(session.ref(1), 1), blockType: "quote" }, "protected");
+    refuses(session, { type: "insertBlock", at: point(session.ref(2), 1), blockType: "quote" }, "too-large");
+    refuses(session, { type: "insertBlock", at: point(session.ref(6), 1), blockType: "quote" }, "too-large");
+    // The last line leaves the others where they are.
+    applies(session, { type: "insertBlock", at: point(session.ref(5), 1), blockType: "quote" });
+    // An empty first line: Enter takes it out as well.
+    const enter = open([p("above"), node("blockquote", {}, p(""), ...["a", "b", "c"].map((name) => p(name.repeat(9_000)))), p("below")]);
+    refuses(enter, { type: "split", at: point(enter.ref(1), 0) }, "too-large");
   });
 
   /** Each line of the display as its text and the emoji of the callouts around it, `^` and `_` at their first and last line. */

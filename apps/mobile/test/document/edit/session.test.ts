@@ -284,6 +284,31 @@ describe("recording", () => {
     expect(quoted()).toEqual(["> alpha", "> ", "end"]);
   });
 
+  it("journals and sends a line with text put in a quote and taken out of it, and undo takes each back", async () => {
+    const { w, d, a } = await opened([p("alpha"), p("beta"), p("end")]);
+    const quoted = () => freshFlattening(w.server.doc("p")).map((block) => (block.quote ? "> " : "") + blockText(block));
+    const quote = async () => {
+      expect(a.edit({ type: "insertBlock", at: { block: a.view!.blocks[1]!.ref, offset: 2 }, blockType: "quote" }).status).toBe("applied");
+      await expectSound(d, a);
+      await d.send();
+      expect(await d.rows()).toEqual([]);
+    };
+    const [out, inside] = [
+      ["alpha", "beta", "end"],
+      ["alpha", "> beta", "end"],
+    ];
+    await quote();
+    expect(quoted()).toEqual(inside);
+    await quote();
+    expect(quoted()).toEqual(out);
+    for (const lines of [inside, out]) {
+      expect(a.undo().status).toBe("applied");
+      await expectSound(d, a);
+      await d.send();
+      expect(quoted()).toEqual(lines);
+    }
+  });
+
   it("journals and sends an empty line made a quote, and undo takes it back", async () => {
     const { w, d, a } = await opened([p("alpha"), p(""), p("end")]);
     const quoted = () => freshFlattening(w.server.doc("p")).map((block) => (block.quote ? "> " : "") + blockText(block));

@@ -31,7 +31,7 @@ The adapter turns every editable text block into one display block and every oth
 | --- | --- | --- |
 | Paragraphs and headings 1–3, at the root, in list items, in quotes and in callouts | Text block with alignment and text colour | Full text editing and marks |
 | Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check |
-| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out |
+| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out; Quote in the block type menu puts a line in and takes it out |
 | Callouts, also in a list item, in a quote and in each other | Their blocks in the box the read view draws: the emoji on the first line, the background of the callout's colour | As the blocks in it. **Highlighted block** in the Block type menu, the web's name for a callout, puts a line in one and takes it out again; Backspace lifts the first line out, and Enter on an empty line ends the callout. The emoji and the colour stay as they are stored: only the web changes them. |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
@@ -81,7 +81,8 @@ of a list item), `align`, `color`, and for cards `icon` and `preview`. Checked t
 the read view.
 
 **Edits.** `deleteBlock { block }` deletes a divider. `setBlockType { at, blockType }` takes `paragraph`, `heading1`
-to `heading3`, `bullet`, `ordered` or `task`. `insertBlock { at, blockType }` takes `divider` or `quote`.
+to `heading3`, `bullet`, `ordered` or `task`. `insertBlock { at, blockType }` takes `divider` or `quote`; with `quote`
+the line at `at` goes into a quote, or comes out of the one it is in.
 `setLink { range, href }` adds, replaces or (with `null`) removes a link. `paste { range, text }` keeps line breaks.
 `insertInline { range, expected, inline }` puts what was chosen in [the "@" list](#the--list) in place of the word it was
 chosen for, and `showLinkAs { at, style }` shows the link at a point as a chip or the chip there as a link.
@@ -156,7 +157,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
-| `insertBlock` | `insertBlock` before the next root block; for a quote on an empty line of the page, `wrapInQuote`, which takes that line in; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
+| `insertBlock` | For a quote on a line of text, `wrapInQuote`, or `liftFromQuote` on a line that is in a quote; the caret stays where it was in the line. A quote whose rest would be copied beyond the limit of one edit is refused as `too-large`, and a list item's first line as `unsupported`: the web's command does nothing there. For a divider, and for a quote beside a card or a divider, `insertBlock` before the next root block; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
 | `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
 | `insertInline` | `insertInline` with a space after the item, as an undo step of its own; refused as `conflict` when other characters than `expected` stand in the range |
 | `showLinkAs` a chip | `insertInline` of a link chip over the whole link around the point, named after the link's text, with a space after it unless one follows |
@@ -2986,7 +2987,7 @@ create them. All pass.
 | Paragraphs | Typing, replace, split, join, alignment and colour kept | Paste, replace, split, join |
 | Headings 1–3 | Type changes both ways, Enter at start and end | The same |
 | Bulleted, numbered, to-do lists | Check, indent, outdent, Enter on an empty item, Backspace at the start | Items made with Enter, indent, check, Enter on an empty item |
-| Quotes | Enter, Backspace lift, a new quote, typing in a quoted list | A new quote, Enter inside it, a list in it |
+| Quotes | Enter, Backspace lift, a new quote, typing in a quoted list | A line put in a quote, Enter inside it, a list in it |
 | Callouts, in all their forms (colour, no emoji, holding a list, nested, in a list item) | Typing, Enter, Backspace, a type change and a list inside; a line put in one and taken out; every emoji and colour kept | A line put in one, two more taken in with Backspace, a to-do in it, a line taken out of its middle |
 | Dividers | Insertion, deletion, Enter on a divider | Insertion, Enter on one |
 | Hard breaks and marks | Toggles, overlapping marks, links, colour, a hard break, typing in a mark | Overlapping marks and a hard break |
@@ -4935,10 +4936,9 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   the model does what ProseMirror's own join does, which is what the comparison tests in `apps/web` call, so they see no
   difference. Pinned in `parity.mixed.mjs`, "known difference ... Backspace beside a quote". Beside a callout the two do
   the same, which is what the iPad does beside a quote.
-- **Quote and Divider in the block type menu.** On an empty line of the page, Quote takes the line in, as on the web. On
-  a line with text the web puts the quote around that line; the iPad leaves the line and adds an empty quote below it.
-  Divider on an empty line takes the line's place on the web; on the iPad the empty line stays above the divider. Both go
-  below the whole list or quote the caret is in. Pinned in `parity.mixed.mjs`, "known difference ... Quote and Divider".
+- **Divider in the block type menu.** On an empty line it takes the line's place on the web; on the iPad the empty line
+  stays above the divider. It goes below the whole list or quote the caret is in. Pinned in `parity.mixed.mjs`, "known
+  difference ... Divider".
 - **Typing in a list item the browser moves** is shown once, in another place. When a browser swaps two list items,
   y-tiptap writes each item's new text into the item that was there. What the iPad typed meanwhile stays with the item
   it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.
@@ -5082,7 +5082,7 @@ edit of the same lines. These a person can meet in ordinary use:
   with the emoji and colour the iPad knew. A browser that changes them at the same moment changes the other one alone.
   Held in `together.callouts.mixed.mjs`, "the iPad takes a line out of the middle of a callout ...". A line cannot be
   taken out from between two blocks the model does not know: one of them would have to be copied.
-- Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
+- Changing a list's type. The model has no intent for it.
 - **The iPad's formatting is lost when a browser moves its line: known fault, not yet cured.** The
   person makes a word bold, links it or checks a to-do on the iPad. A browser that has not seen it joins that line to
   the one above, gives it another type, indents it, or presses Enter in front of the word. The text is there once, and

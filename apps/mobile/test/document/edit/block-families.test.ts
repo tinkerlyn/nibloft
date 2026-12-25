@@ -162,7 +162,7 @@ const EDITS: Record<string, Beside> = {
   "above: indent": above((block) => ({ type: "indent", at: start(block) })),
   "above: outdent": above((block) => ({ type: "outdent", at: start(block) })),
   "above: three lines pasted": above((block) => ({ type: "paste", range: { from: end(block), to: end(block) }, text: "\none\ntwo" })),
-  "above: a new quote": above((block) => ({ type: "insertBlock", at: start(block), blockType: "quote" })),
+  "above: a quote": above((block) => ({ type: "insertBlock", at: start(block), blockType: "quote" })),
   "above: forward delete at the end": above((block) => ({ type: "joinForward", at: end(block) })),
   "on it: Enter": (blocks, index) => ({ type: "split", at: start(blocks[index]!) }),
   "on it: typing": (blocks, index) => ({ type: "insert", at: start(blocks[index]!), text: "x" }),
@@ -252,6 +252,8 @@ const IN_AN_ITEM: Record<string, string> = {
   "above: outdent": "protected",
   "above: heading 2": "unsupported",
   "above: to-do": "unsupported",
+  // As on the web: an item starts with a line of its own.
+  "above: a quote": "unsupported",
   "on it: Enter": "unsupported",
   // The next item's line goes to the end of this item, after the card.
   "below: Backspace at the start": "applied",

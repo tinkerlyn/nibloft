@@ -138,7 +138,10 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   cases.push("Changing a list's type is refused and leaves the Document as it was");
 
   await step("select", { selection: selection("intro", 3) });
-  await run("bar", "quote", () => after("intro")?.quote === 1 && after("intro")?.kind === "paragraph");
+  const intro = text("intro");
+  await run("bar", "quote", (find) => find("intro")?.quote === 1 && text("intro") === intro);
+  await step("select", { selection: selection("intro", 3) });
+  await run("bar", "quote", (find) => !find("intro")?.quote && text("intro") === intro);
   await step("select", { selection: selection("intro", 3) });
   await run("bar", "divider", () => after("intro")?.kind === "divider");
   const inserted = after("intro")!.ref;
@@ -149,7 +152,7 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   // Forward delete at the end of the line before the fixture's divider deletes the divider.
   await step("select", { selection: selection("quote", text("quote")!.length) });
   await run("key", "forward", () => !block("divider"));
-  cases.push("The shortcut bar inserts a quote and a divider; a selected divider and forward delete before one remove it");
+  cases.push("The shortcut bar puts a line in a quote, takes it out and inserts a divider; a selected divider and forward delete before one remove it");
 
   // To-dos: the shortcut bar's check and the checkbox.
   await step("select", { selection: selection("task-open", 2) });

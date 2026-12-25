@@ -897,18 +897,17 @@ export class DocumentController {
   }
 
   /**
-   * A divider or quote after the root block holding the caret; a page body never ends with it. The caret goes on in the
-   * new quote, and below the divider: at the start of the text block after it, or in an empty paragraph made there.
+   * A divider after the root block holding the caret; a page body never ends with it. The caret goes on below it: at the
+   * start of the text block after it, or in an empty paragraph made there. For a quote, see `toggleQuote`; beside a card
+   * or a divider, and in an empty Document, it is a new one.
    */
   private insertBlock(at: Point, blockType: "divider" | "quote"): Outcome {
     let before: string | undefined;
-    let emptyLine = false;
     if (at.block !== PLACEHOLDER_REF) {
       const located = this.locate(at);
       if (typeof located === "string") return refused(located);
-      const { entry } = located;
-      before = this.nextRoot(entry.root);
-      emptyLine = entry.parent === null && entry.model?.kind === "text-block" && entry.model.length === 0;
+      if (blockType === "quote" && !isAtom(located.entry.block)) return this.toggleQuote(at, located.entry);
+      before = this.nextRoot(located.entry.root);
     }
     if (blockType === "divider") {
       const below = before === undefined ? undefined : this.tree().get(before)?.block;
@@ -921,14 +920,32 @@ export class DocumentController {
         }),
       );
     }
-    const trailing = before === undefined && this.context.trailingParagraph;
-    let inserted: EditResult | undefined;
+    return this.outcome(this.quoted({ type: "insertBlock", blockType: "blockquote", before }, before === undefined));
+  }
+
+  /** Puts the caret's line in a quote of its own, or takes it out of the quote it is in, as the web's command does. */
+  private toggleQuote(at: Point, entry: Entry): Outcome {
+    const tree = this.tree();
+    const leaf = tree.get(at.block);
+    let quote = leaf?.parent;
+    while (quote && quote.name !== "blockquote") quote = tree.get(quote.ref)?.parent;
+    // Taking out the last line leaves the others where they are; any other line can move the rest of its quote.
+    const last = quote && leaf?.parent === quote && quote.kind === "block" && leaf.index === quote.children.length - 1;
+    if (this.weight(quote && !last ? quote : entry.model) > COPY_LIMIT) return refused("too-large");
+    const keep = this.keepCaret(at, at.block);
+    if (quote) return this.outcome(this.runner().apply({ type: "liftFromQuote", block: at.block }), keep);
+    return this.outcome(this.quoted({ type: "wrapInQuote", block: at.block }, this.nextRoot(entry.root) === undefined), keep);
+  }
+
+  /** Runs an intent that makes a quote, and leaves a paragraph after one that ends the page body. */
+  private quoted(intent: EditIntent, last: boolean): EditResult {
+    let made: EditResult | undefined;
     const result = this.program((runner) => {
-      inserted = runner.apply(emptyLine ? { type: "wrapInQuote", block: at.block } : { type: "insertBlock", blockType: "blockquote", before });
-      if (!inserted.ok || !trailing) return inserted;
+      made = runner.apply(intent);
+      if (!made.ok || !last || !this.context.trailingParagraph) return made;
       return runner.apply({ type: "insertBlock", blockType: "paragraph" });
     });
-    return this.outcome(result.ok && inserted?.ok ? inserted : result);
+    return result.ok && made ? made : result;
   }
 
   private deleteBlock(ref: string): Outcome {
@@ -1045,15 +1062,14 @@ export class DocumentController {
 
   /**
    * What Enter copies: the block, or in a list item the item, and the rest of the list when it lifts an empty item. On
-   * an empty line between others of a quote or callout, the lines that go into the second one.
+   * an empty line of a quote or callout with others after it, the rest of it.
    */
   private splitWeight(entry: Entry): number {
     const tree = this.tree();
     const leaf = tree.get(entry.block.ref);
     const holder = leaf?.parent;
     if (leaf && holder?.kind === "block" && isQuote(holder) && entry.model?.kind === "text-block" && entry.model.length === 0) {
-      const between = leaf.index > 0 && leaf.index < holder.children.length - 1;
-      return between ? this.weight(holder) : this.weight(entry.model);
+      return this.weight(leaf.index < holder.children.length - 1 ? holder : entry.model);
     }
     if (!leaf || holder?.kind !== "block" || (holder.name !== "listItem" && holder.name !== "taskItem")) return this.weight(entry.model);
     const empty = entry.model?.kind === "text-block" && entry.model.length === 0 && leaf.index === holder.children.length - 1;
