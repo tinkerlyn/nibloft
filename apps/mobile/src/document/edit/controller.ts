@@ -46,6 +46,7 @@ import { UPDATE_LIMIT, type EditingContext, type UndoHistory } from "./context";
 import { copyRules, typedAddress } from "./copying";
 import { documentDescriber } from "./describe";
 import type { InlineNode } from "./mentions";
+import { uncheckDay } from "./repeating";
 
 /** The most UTF-16 units one edit may insert, and the most lines one paste may hold. */
 export const INSERT_LIMIT = 24_000;
@@ -957,12 +958,16 @@ export class DocumentController {
     return outcome.ok ? { ...outcome, typed: " ".repeat(Math.max(0, length() - before)) } : outcome;
   }
 
+  /** As on the web: a repeating to-do that is checked gets the day it unchecks by itself, and one that is unchecked loses it. */
   private toggleTask(at: Point): Outcome {
     const located = this.locate(at);
     if (typeof located === "string") return refused(located);
     const { item } = located.entry;
     if (item?.kind !== "task") return refused("unsupported");
-    return this.outcome(this.runner().apply({ type: "setBlockAttribute", block: item.ref, key: "checked", value: !item.checked }));
+    const checked = !item.checked;
+    const day = uncheckDay(item.model);
+    const also = day === undefined ? undefined : { repeatAt: checked ? day : null };
+    return this.outcome(this.runner().apply({ type: "setBlockAttribute", block: item.ref, key: "checked", value: checked, also }));
   }
 
   /** The caret's line into a callout of its own, or out of the callout that holds it. */

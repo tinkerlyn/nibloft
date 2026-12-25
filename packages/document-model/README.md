@@ -377,7 +377,7 @@ to retained XML nodes even when some of their original characters move.
 
 | Intent and fixture | Original items deleted or recreated by the model | Web comparison |
 | --- | --- | --- |
-| `replaceText` within a run, `toggleMark`, `setMark`, `setBlockAttribute` | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. In text that repeats, `replaceText` on the web can delete other, equal characters ([below](#which-of-two-equal-characters-a-deletion-takes)). |
+| `replaceText` within a run, `toggleMark`, `setMark`, `setBlockAttribute` (with `also`, several attributes at once) | Retains the shared type. Explicit character deletions and same-key edits use normal Yjs conflict rules. | Same shared types. In text that repeats, `replaceText` on the web can delete other, equal characters ([below](#which-of-two-equal-characters-a-deletion-takes)). |
 | `replaceText` on a range in clean prose with inline atoms | Reconciles mapped atoms and matches remaining children by content and type. For example, deleting the first of two same-name atoms can keep its XML node and rewrite its attributes. Retained text shares the common prefix and suffix chosen by the web's text diff. | Same original Yjs item deletion set and peer-edit survival in the differential fixtures. |
 | `replaceText` removing a hard break between text runs | Deletes the break and recreates the following run in the preceding run. | Same. |
 | `insertBlock` or `insertListItem` before an existing neighbor | Keeps all original items. | Same. |

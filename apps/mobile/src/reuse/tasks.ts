@@ -1,8 +1,10 @@
 export {
   dayString,
   formatMentionDate,
+  nextTaskDay,
   parseNaturalDate,
   reminderTime,
+  storedDay,
   taskRepeatLabel,
   parseTaskRepeat,
   taskDateGroup,

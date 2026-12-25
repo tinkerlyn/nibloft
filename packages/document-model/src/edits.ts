@@ -43,7 +43,8 @@ export type EditIntent =
       before?: BlockRef;
       attrs?: Attributes;
     }
-  | { type: "setBlockAttribute"; block: BlockRef; key: string; value: Attribute }
+  /** `also`: other attributes of the block, written in the same transaction, or not at all. */
+  | { type: "setBlockAttribute"; block: BlockRef; key: string; value: Attribute; also?: Attributes }
   | { type: "setBlockType"; block: BlockRef; blockType: TextBlockName; level?: 1 | 2 | 3 }
   /**
    * Enter. With `stay`, as for a blank line of a pasted text, an empty line in a quote or callout is split and not taken
@@ -293,6 +294,17 @@ function setAttribute(entry: Entry, key: string, value: Attribute): Plan {
   if (attributesReason(entry.view.name, { [key]: value }, spec)) return "invalid-attribute";
   if (value === null) return y.getAttribute(key) === undefined ? noChange : () => y.removeAttribute(key);
   return y.getAttribute(key) === value ? noChange : () => y.setAttribute(key, value as string);
+}
+
+/** All of them, or none if one is refused. */
+function setAttributes(entry: Entry, attrs: Attributes): Plan {
+  const changes: (() => void)[] = [];
+  for (const [key, value] of Object.entries(attrs)) {
+    const plan = setAttribute(entry, key, value);
+    if (typeof plan === "string") return plan;
+    if (plan !== noChange) changes.push(plan);
+  }
+  return changes.length ? () => changes.forEach((change) => change()) : noChange;
 }
 
 function setBlockType(snapshot: Inspection, entry: Entry, type: TextBlockName, level?: number): Plan {
@@ -1390,7 +1402,7 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
   if (atToggle || intent.type === "wrapInToggle" || intent.type === "unwrapToggle") return atToggle ?? "unsupported-structure";
   switch (intent.type) {
     case "setBlockAttribute":
-      return setAttribute(entry, intent.key, intent.value);
+      return setAttributes(entry, { ...intent.also, [intent.key]: intent.value });
     case "setBlockType":
       return setBlockType(inspection, entry, intent.blockType, intent.level);
     case "exitCode":
