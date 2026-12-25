@@ -40,8 +40,9 @@ The adapter turns every editable text block into one display block and every oth
 | Text with an unknown mark or attribute, opaque inline content | Visible text or a labelled inline atom, marked protected | Edits that touch it are refused |
 | Every other block: tables, images, toggles, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
-Cards are `NSTextAttachmentViewProvider` views inside the one text view. Each occupies one character, so a selection
-across several blocks can include them; the model refuses edits that cross them. Card previews come from the read model
+Cards are plain views laid over the text: UIKit never put `NSTextAttachmentViewProvider` views on screen here. Each holds
+its place with one character, so a selection across several blocks can include them; the model refuses edits that cross
+them. Card previews come from the read model
 (`readBlocks` over the editing document), located by the block's ref, and refresh at most once a second after remote
 changes. A contents card reads the headings of the whole page instead: it shows the first three, and **View** lists all
 of them. It also refreshes after the person's own edits, at most once a second. A list item the model protects is read
@@ -93,9 +94,8 @@ chosen for, and `showLinkAs { at, style }` shows the link at a point as a chip o
 **Events and props.** `open { block }` asks for a card's sheet and `openLink { href }` follows a link (pages open in
 the app, other links in the system). A `state` delivery carries `canUndo` and `canRedo`. The view takes `readOnly`
 (selection and copy still work), `labels` (localized strings; Swift holds no user-visible text of its own), an
-initial scroll offset, and reports its scroll offset. It hosts the page header (cover, title, actions) as a React
-Native child at the top of the text view's scroll content and keeps the top inset equal to its height, so the text
-view is the pane's only scroller and TextKit 2 lays out only what is visible.
+initial scroll offset, and reports its scroll offset. The page's cover and title stay above it ("Header" under [The
+screen](#the-screen)), and it alone scrolls the text, so TextKit 2 lays out only what is visible.
 
 **Other Swift changes.** Backspace, forward delete or a selection next to or over a divider sends `deleteBlock`.
 `paste(_:)` sends `paste` with the pasteboard's plain text; a text drop is a paste, text dragging is off, and Writing
@@ -5171,7 +5171,9 @@ edit of the same lines. These a person can meet in ordinary use:
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
   repairing them, as on `main` (walk seed 346, [What remains](#what-remains)).
-- Formatting over several blocks, and pasting formatting; moving blocks; live reads, presence and remote carets.
+- Formatting over several blocks, and pasting formatting; moving blocks (the model has the edit, no command uses it yet);
+  carets of others in the text, and their typing letter by letter. Their names and their changes within seconds are there
+  ([Live rooms](../live/README.md)).
 - **What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it: known
   fault, not yet cured** (decided: the deletion may win, as between two browsers). A person selects from the middle of
   one paragraph to the middle of a later one and deletes that or types over it; someone else is typing in a paragraph in
