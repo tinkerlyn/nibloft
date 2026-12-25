@@ -395,7 +395,8 @@ function run(seed: number, moves = false) {
   const unknown = unknownTypes(device().getXmlFragment(DOCUMENT_FIELD)).map((type) => rememberBoth(type, device, peer));
   expect(unknown.length).toBeGreaterThan(5);
   const panes = [pane(context, totals), pane(context, totals)];
-  const peerBinding: DocumentBinding = bindDocument(peer.getXmlFragment(DOCUMENT_FIELD));
+  // The peer leaves toggles alone, as this editor does: here they stand for content that must stay as it was stored.
+  const peerBinding: DocumentBinding = bindDocument(peer.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
 
   // Released updates only: what the journal and the server get. A stream replica takes them one by one at once.
   const toPeer: Uint8Array[] = [];
