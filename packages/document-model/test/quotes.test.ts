@@ -6,8 +6,8 @@ import { bindDocument, DOCUMENT_EDIT_ORIGIN, type Block, type DocumentBinding } 
 import { documentSchema as schema } from "../src/schema";
 import { body, element, encodeSubtree, textType } from "./fixtures";
 
-// Enter on an empty line of a quote. That a browser writes the same is checked in
-// apps/web/test/documentModelBlockquote.test.ts, against the web editor's own command.
+// Enter on an empty line of a quote, and a line made a quote. That a browser writes the same is checked in
+// apps/web/test/documentModelBlockquote.test.ts and documentModelStructure.test.ts, against the web editor's own commands.
 
 const p = (text = "") => schema.node("paragraph", null, text ? schema.text(text) : undefined);
 const quote = (...blocks: ProseMirrorNode[]) => schema.node("blockquote", null, blocks);
@@ -86,4 +86,37 @@ test("with `stay` the empty line is split and its quote goes on", () => {
   const { model } = open(quote(p("one"), p()), p("end"));
   expect(enter(model, children(model.project().blocks[0])[1], true).ok).toBe(true);
   expect(shape(model.project().blocks)).toEqual([["one", "", ""], "end"]);
+});
+
+test("a line is put in a quote of its own, with its type and attributes, beside another quote", () => {
+  const heading = schema.node("heading", { level: 2, color: "red", blockId: "line" }, schema.text("title"));
+  const { doc, model } = open(quote(p("one")), heading, p(), p("end"));
+  const undo = new Y.UndoManager(body(doc), { trackedOrigins: new Set([DOCUMENT_EDIT_ORIGIN]), captureTimeout: 0 });
+  const [, title, empty] = model.project().blocks;
+  for (const [block, after] of [
+    [empty, [["one"], "title", [""], "end"]],
+    [title, [["one"], ["title"], [""], "end"]],
+  ] as const) {
+    const result = model.apply({ type: "wrapInQuote", block: block.ref }, model.project().revision);
+    expect(shape(model.project().blocks)).toEqual(after);
+    const index = after.length - 2 - Number(block === title);
+    const target = children(model.project().blocks[index])[0];
+    expect(result.ok && model.resolveSelection(result.selection!)?.from).toEqual({ block: target.ref, offset: 0 });
+  }
+  expect(children(model.project().blocks[1])[0]).toMatchObject({ name: "heading", attrs: { level: 2, color: "red", blockId: "line" } });
+  undo.undo();
+  undo.undo();
+  expect(shape(model.project().blocks)).toEqual([["one"], "title", "", "end"]);
+});
+
+test("a list, the first line of a list item and a line this version does not know whole are not put in a quote", () => {
+  const { doc, model } = open(schema.node("bulletList", null, schema.node("listItem", null, p("item"))), p("text"), p("end"));
+  textType(element(body(doc), 1)).format(0, 2, { futureMark: {} });
+  const [list, unknown] = model.project().blocks;
+  const before = Y.encodeStateAsUpdate(doc);
+  const wrap = (block: Block) => model.apply({ type: "wrapInQuote", block: block.ref }, model.project().revision);
+  expect(wrap(list)).toEqual({ ok: false, reason: "unsupported-structure" });
+  expect(wrap(children(children(list)[0])[0])).toEqual({ ok: false, reason: "unsupported-structure" });
+  expect(wrap(unknown)).toEqual({ ok: false, reason: "protected-content" });
+  expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
 });

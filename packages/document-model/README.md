@@ -177,7 +177,8 @@ subscriptions. The caller owns the Y.Doc.
   atoms. The web binding persists the mark on the text runs. Other intents
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
-  item, convert a text block to a list, indent or outdent a list item,
+  item, convert a text block to a list, put a text block in a quote of its
+  own (`wrapInQuote`), indent or outdent a list item,
   delete a known block, or perform Backspace at a text block's start.
   Deleting the sole paragraph of a quote through its handle clears the
   paragraph and keeps the quote. Backspace at the start can lift the line

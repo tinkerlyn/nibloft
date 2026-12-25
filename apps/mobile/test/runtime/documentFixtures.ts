@@ -157,6 +157,7 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
   outdentListItem: ({ item }) => ({ type: "outdentListItem", block: item }),
   insertListItem: ({ list, item }) => ({ type: "insertListItem", list, before: item }),
   convertToList: ({ first }) => ({ type: "convertToList", block: first, listType: "taskList" }),
+  wrapInQuote: ({ first }) => ({ type: "wrapInQuote", block: first }),
   deleteBlock: ({ first }) => ({ type: "deleteBlock", block: first }),
   backspaceAtBlockStart: ({ first }) => ({ type: "backspaceAtBlockStart", block: first }),
 };

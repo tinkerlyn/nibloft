@@ -99,6 +99,44 @@ for (const [title, block, presses, lines] of [
     });
   });
 
+// Quote on the empty line that Enter made takes that line in. On a line with text, and for Divider on an empty line, the
+// two differ in what becomes of the line itself.
+const insertAt = (blockType, needle) => (p, caret) => ({ type: "insertBlock", at: caret ?? at(p, needle), blockType });
+const MENU = 'known difference (README, Known differences from the web: "Quote and Divider in the block type menu")';
+for (const [title, texts, emptyLine, blockType, ipad, web = ipad] of [
+  ["Quote on an empty line", ["Above", "Below"], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"]],
+  ["Quote on the empty last line", ["Above"], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph"]],
+  [
+    `${MENU}: Divider on an empty line`,
+    ["Above", "Below"],
+    true,
+    "divider",
+    ["paragraph: Above", "paragraph", "horizontalRule", "paragraph: typedBelow"],
+    ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"],
+  ],
+  [
+    `${MENU}: Quote on a line with text`,
+    ["Above", "Below"],
+    false,
+    "quote",
+    ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"],
+    ["blockquote", "  paragraph: Abovetyped", "paragraph: Below"],
+  ],
+])
+  it(`${web === ipad ? "parity with the web: " : ""}${title}, then typing`, () =>
+    parity({
+      content: { type: "doc", content: texts.map(paragraph) },
+      needle: "Above",
+      atStart: false,
+      edit: thenType(...(emptyLine ? [enterAt("Above")] : []), insertAt(blockType, "Above")),
+      web: async (tab) => {
+        if (emptyLine) await tab.page.keyboard.press("Enter");
+        expect(await tab.command(blockType === "quote" ? "toggleBlockquote" : "setHorizontalRule")).toBe(true);
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad, web }),
+    }));
+
 const nextToList = (list) => ({
   type: "doc",
   content: [

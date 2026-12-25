@@ -148,7 +148,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
-| `insertBlock` | `insertBlock` before the next root block; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
+| `insertBlock` | `insertBlock` before the next root block; for a quote on an empty line of the page, `wrapInQuote`, which takes that line in; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
 | `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
 | `undo`, `redo` | The session's undo manager |
 
@@ -4788,6 +4788,10 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   the web joins its text to the quote's last line. No text is lost either way. TipTap's quote handles the key itself;
   the model does what ProseMirror's own join does, which is what the comparison tests in `apps/web` call, so they see no
   difference. Pinned in `parity.mixed.mjs`, "known difference ... Backspace beside a quote".
+- **Quote and Divider in the block type menu.** On an empty line of the page, Quote takes the line in, as on the web. On
+  a line with text the web puts the quote around that line; the iPad leaves the line and adds an empty quote below it.
+  Divider on an empty line takes the line's place on the web; on the iPad the empty line stays above the divider. Both go
+  below the whole list or quote the caret is in. Pinned in `parity.mixed.mjs`, "known difference ... Quote and Divider".
 - **Typing in a list item the browser moves** is shown once, in another place. When a browser swaps two list items,
   y-tiptap writes each item's new text into the item that was there. What the iPad typed meanwhile stays with the item
   it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.

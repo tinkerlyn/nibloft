@@ -27,6 +27,7 @@ export type EditIntent =
   | { type: "indentListItem" | "outdentListItem"; block: BlockRef }
   | { type: "insertListItem"; list: BlockRef; before?: BlockRef; attrs?: Attributes }
   | { type: "convertToList"; block: BlockRef; listType: ListName }
+  | { type: "wrapInQuote"; block: BlockRef }
   | { type: "deleteBlock" | "backspaceAtBlockStart"; block: BlockRef };
 
 export type RefusalReason =
@@ -920,6 +921,20 @@ function convertToList(inspection: Inspection, entry: Entry, name: ListName, rea
   };
 }
 
+/** Puts a quote of its own around a text block, as TipTap's `setBlockquote` does: the block keeps its type and attributes. */
+function wrapInQuote(inspection: Inspection, entry: Entry): Plan {
+  if (!entry.clean) return "protected-content";
+  if (entry.view.kind !== "text-block") return "unsupported-structure";
+  const quote = schema.nodes.blockquote.createChecked(null, entry.clean);
+  if (!allows(inspection, entry, 1, quote)) return "unsupported-structure";
+  const y = newElement(quote);
+  return () => {
+    entry.parent.delete(entry.index, 1);
+    entry.parent.insert(entry.index, [y]);
+    return firstCaret(y);
+  };
+}
+
 function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Entry, read: ReadBlock): Plan {
   if (!entry.clean) return "protected-content";
   if (entry.view.name === "paragraph" && entry.parent === fragment && fragment.length === 1) {
@@ -1331,6 +1346,8 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
     }
     case "convertToList":
       return convertToList(inspection, entry, intent.listType, read);
+    case "wrapInQuote":
+      return wrapInQuote(inspection, entry);
     case "indentListItem":
       return changeIndent(inspection, entry, true, read);
     case "outdentListItem":

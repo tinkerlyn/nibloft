@@ -1,4 +1,4 @@
-import { joinBackward, joinForward } from "@tiptap/pm/commands";
+import { joinBackward, joinForward, wrapIn } from "@tiptap/pm/commands";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { liftListItem, sinkListItem, wrapInList } from "@tiptap/pm/schema-list";
 import { TextSelection } from "@tiptap/pm/state";
@@ -68,6 +68,10 @@ function webEdit(view: FakeView, scenario: (typeof structureScenarios)[number]) 
     case "convertToList":
       select(pos + 1);
       expect(wrapInList(schema.nodes[command.listType])(view.state, dispatch)).toBe(true);
+      break;
+    case "wrapInQuote":
+      select(pos + 1);
+      expect(wrapIn(schema.nodes.blockquote)(view.state, dispatch)).toBe(true);
       break;
     case "setBlockType":
       dispatch(tr.setBlockType(pos + 1, pos + 1, schema.nodes[command.blockType], { ...node.attrs, level: command.level }));

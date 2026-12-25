@@ -34,7 +34,7 @@ function fixture(type: Edit) {
   const quote = xml("blockquote", list);
   body(doc).insert(0, [quote, paragraph("outside")]);
   // The first child of a list item must stay a paragraph.
-  const prose = type === "setBlockType" || type === "deleteBlock" || type === "convertToList" ? next : target;
+  const prose = ["setBlockType", "deleteBlock", "convertToList", "wrapInQuote"].includes(type) ? next : target;
   const intent = editCases[type]({ first: ref(prose), next: ref(next), item: ref(item), list: ref(list), root: ref(quote), offset: 2 });
   return { doc, intent, quote, list, item, prose, neighbor: prose === target ? next : target };
 }

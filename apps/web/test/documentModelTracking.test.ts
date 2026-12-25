@@ -1,4 +1,5 @@
 import { findParentNode, getExtensionField } from "@tiptap/core";
+import { wrapIn } from "@tiptap/pm/commands";
 import { type Node as PMNode } from "@tiptap/pm/model";
 import { liftListItem, sinkListItem, wrapInList } from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -190,6 +191,12 @@ const quoteEdits = {
     quoted: true,
     intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
     web: enter,
+  },
+  "an empty line made a quote": {
+    documents: { only: [""], between: ["one", "", "two"] },
+    quoted: false,
+    intent: (block: string): EditIntent => ({ type: "wrapInQuote", block }),
+    web: (state: EditorState, pos: number) => run(wrapIn(schema.nodes.blockquote), state, pos),
   },
 };
 

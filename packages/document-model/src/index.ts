@@ -168,7 +168,7 @@ function stamp(fragment: Y.XmlFragment, doc: Y.Doc, entries: readonly Entry[], u
 }
 
 function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): boolean {
-  if (intent.type === "indentListItem" || intent.type === "outdentListItem") return false;
+  if (intent.type === "indentListItem" || intent.type === "outdentListItem" || intent.type === "wrapInQuote") return false;
   if (intent.type === "setBlockAttribute") return !["blockId", "editedBy", "editedByName", "editedAt"].includes(intent.key);
   if (intent.type === "convertToList") return before.entries.get(intent.block)?.view.name === "heading";
   if (intent.type !== "splitBlock" && intent.type !== "backspaceAtBlockStart") return true;

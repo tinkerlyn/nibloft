@@ -730,10 +730,13 @@ export class DocumentController {
    */
   private insertBlock(at: Point, blockType: "divider" | "quote"): Outcome {
     let before: string | undefined;
+    let emptyLine = false;
     if (at.block !== PLACEHOLDER_REF) {
       const located = this.locate(at);
       if (typeof located === "string") return refused(located);
-      before = this.nextRoot(located.entry.root);
+      const { entry } = located;
+      before = this.nextRoot(entry.root);
+      emptyLine = entry.parent === null && entry.model?.kind === "text-block" && entry.model.length === 0;
     }
     if (blockType === "divider") {
       const below = before === undefined ? undefined : this.tree().get(before)?.block;
@@ -749,7 +752,7 @@ export class DocumentController {
     const trailing = before === undefined && this.context.trailingParagraph;
     let inserted: EditResult | undefined;
     const result = this.program((runner) => {
-      inserted = runner.apply({ type: "insertBlock", blockType: "blockquote", before });
+      inserted = runner.apply(emptyLine ? { type: "wrapInQuote", block: at.block } : { type: "insertBlock", blockType: "blockquote", before });
       if (!inserted.ok || !trailing) return inserted;
       return runner.apply({ type: "insertBlock", blockType: "paragraph" });
     });

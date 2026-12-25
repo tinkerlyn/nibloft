@@ -416,6 +416,44 @@ describe("structure", () => {
     }
   });
 
+  test("a quote chosen on an empty line takes that line in, with the caret in it", () => {
+    const quoted = (session: ReturnType<typeof open>) => session.replica.blocks.map((block, i) => (block.quote ? "> " : "") + session.text(i));
+    for (const [body, at, after] of [
+      [[p("above"), p(""), p("below")], 1, ["above", "> ", "below"]],
+      [[p(""), p("below")], 0, ["> ", "below"]],
+      // The page never ends with a quote: the last line stays free below it, as in the web editor.
+      [[p("above"), p("")], 1, ["above", "> ", ""]],
+      [[p("")], 0, ["> ", ""]],
+      [[], 0, ["> ", ""]],
+    ] as const) {
+      const session = open(body, { trailingParagraph: true });
+      const before = quoted(session);
+      const { selection } = applies(session, { type: "insertBlock", at: point(session.ref(at), 0), blockType: "quote" });
+      expect(quoted(session)).toEqual(after);
+      expect(selection).toEqual(range(session.ref(at), 0));
+      applies(session, { type: "insert", at: selection!.from, text: "typed" });
+      expect(quoted(session)[at]).toBe("> typed");
+      applies(session, { type: "undo" });
+      expect(quoted(session)).toEqual(after);
+      applies(session, { type: "undo" });
+      expect(quoted(session)).toEqual(before);
+    }
+    // The line keeps what it is: an empty heading becomes a heading in the quote.
+    const session = open([heading("h", 2, ""), p("below")]);
+    applies(session, { type: "insertBlock", at: point(session.ref(0), 0), blockType: "quote" });
+    expect(session.block(0)).toMatchObject({ kind: "heading2", quote: 1 });
+  });
+
+  test("a quote chosen on a line with text, an empty list item or an empty quoted line goes below it", () => {
+    for (const body of [p("text"), node("bulletList", {}, item(p(""))), node("blockquote", {}, p(""))]) {
+      const session = open([body, p("below")]);
+      const line = session.replica.blocks[0];
+      applies(session, { type: "insertBlock", at: point(session.ref(0), 0), blockType: "quote" });
+      expect(session.replica.blocks[0]).toEqual(line);
+      expect(session.replica.blocks.slice(1).map((block) => block.quote ?? 0)).toEqual([1, 0]);
+    }
+  });
+
   test("deleteBlock removes a divider; a card is protected and other blocks are unsupported", () => {
     const session = open([p("a"), node("horizontalRule"), node("futureBlock", {}, p("x")), p("b")]);
     refuses(session, { type: "deleteBlock", block: session.ref(2) }, "protected");

@@ -531,7 +531,26 @@ function scaledFixture(pick: (limit: number) => number) {
   return { doc, sample, verify, layout: layoutOf(body(doc)) };
 }
 
-function scaledLossless(firstSeed: number) {
+/** The edits the seeds below were made with. The edits added since have a run of their own. */
+const seededTypes = editTypes.filter((type) => type !== "wrapInQuote");
+
+/**
+ * The state as a Document opened from it holds it. Two replicas in the same state can keep neighbouring deleted ranges
+ * as one record or as two, because Yjs does not join every range it cleans up: a block whose colour was set twice and
+ * that is then deleted is enough. Loading a state joins them.
+ */
+function settled(state: Uint8Array) {
+  const doc = load(state, 1);
+  try {
+    return Y.encodeStateAsUpdate(doc);
+  } finally {
+    close(doc);
+  }
+}
+
+/** With `quotes`, the edits also put quotes around lines, and the replicas' states are compared settled. */
+function scaledLossless(firstSeed: number, quotes = false) {
+  const types = quotes ? editTypes : seededTypes;
   let digest = 0x811c9dc5;
   let protectedItems = 0;
   let protectedTargets = 0;
@@ -560,7 +579,7 @@ function scaledLossless(firstSeed: number) {
         const list = blocks.find((block) => block.kind === "block" && block.name === "bulletList");
         const item = blocks.filter((block) => block.kind === "block" && block.name === "listItem").at(-1);
         const next = prose[prose.indexOf(target as (typeof prose)[number]) + 1]?.ref ?? target.ref;
-        const picked = editTypes[pick(editTypes.length)];
+        const picked = types[pick(types.length)];
         const type = blocks.length < 12 ? picked : picked === "insertBlock" || picked === "insertListItem" || picked === "splitBlock" ? "replaceText" : picked;
         const intent = editCases[type]({ first: target.ref, next, list: list?.ref ?? "", item: item?.ref ?? "", root: projection.blocks[0].ref, offset });
         const result = model.apply(intent, projection.revision);
@@ -569,14 +588,16 @@ function scaledLossless(firstSeed: number) {
         if (step % 10 === 9) {
           const delta = Y.encodeStateAsUpdate(local, vector);
           Y.applyUpdate(remote, delta);
-          equalBytes(Y.encodeStateAsUpdate(remote, vector), delta, `Seed ${seed}, step ${step}: replicas diverged`);
+          if (quotes)
+            equalBytes(settled(Y.encodeStateAsUpdate(remote)), settled(Y.encodeStateAsUpdate(local)), `Seed ${seed}, step ${step}: replicas diverged`);
+          else equalBytes(Y.encodeStateAsUpdate(remote, vector), delta, `Seed ${seed}, step ${step}: replicas diverged`);
           digest = mix(digest, delta);
           for (const checkItem of verify) protectedItems += checkItem(remote);
           vector = Y.encodeStateVector(local);
         }
       }
       const merged = Y.encodeStateAsUpdate(local);
-      equalBytes(merged, Y.encodeStateAsUpdate(remote), `Seed ${seed}: full state diverged`);
+      if (!quotes) equalBytes(merged, Y.encodeStateAsUpdate(remote), `Seed ${seed}: full state diverged`);
       digest = mix(digest, merged);
     } finally {
       model.destroy();
@@ -610,5 +631,9 @@ export const documentProtectionCases = defineCorpus("Document model", (test) => 
   for (let firstSeed = 0; firstSeed < 300; firstSeed += seedsPerSample) {
     const seed = firstSeed;
     test(`scaled losslessness, seeds ${seed + 1}–${seed + seedsPerSample}`, () => scaledLossless(seed));
+  }
+  for (let firstSeed = 0; firstSeed < 100; firstSeed += seedsPerSample) {
+    const seed = firstSeed;
+    test(`scaled losslessness with quotes put around lines, seeds ${seed + 1}–${seed + seedsPerSample}`, () => scaledLossless(seed, true));
   }
 });
