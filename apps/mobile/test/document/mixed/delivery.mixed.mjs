@@ -161,10 +161,10 @@ async function killedTwice(relaunch, see = seesOpen) {
   expect(w.web.errors).toEqual([]);
 }
 
-const KILLED = "relaunches with every committed edit and sends each once; a row killed after dispatch is replayed with its saved outcome";
-it(`after a kill, ${KILLED}`, () => killedTwice("online"));
+const KILLED = "with every committed edit and sends each once; a row killed after dispatch is replayed with its saved outcome";
+it(`after a kill, relaunches ${KILLED}`, () => killedTwice("online"));
 it.fails(
-  `FAULT: after a kill, relaunched without a connection, ${KILLED}: the page is closed at the relaunch (waits for the fix of issue 124)`,
+  `FAULT: after a kill, relaunches without a connection ${KILLED}: the page is closed at the relaunch (waits for the fix of issue 124)`,
   waitsFor124((see) => killedTwice("offline", see)),
 );
 
