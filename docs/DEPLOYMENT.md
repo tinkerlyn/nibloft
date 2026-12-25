@@ -152,7 +152,8 @@ collection, fingerprint and credentials inside the operator configuration.
   verification evidence from the original capture.
 
 Keep trusted verification evidence in the job database. Change the generation when credentials or pins rotate,
-or the target mapping, grants configuration or verification setup changes. Restart with the updated configuration,
+or the target mapping, grants configuration or verification setup changes. Restart with the updated configuration
+(a changed [destinations file](#changing-the-file-while-the-server-runs) needs no restart),
 revoke the old storage credentials externally and distribute the new name and generation only to authorized callers.
 Previous copies remain under their original generation. For ongoing recovery, retain their mapping and the
 verification record separately with the appropriate private recovery access.
@@ -217,6 +218,8 @@ holds credentials: keep it out of the data folder and out of version control, re
 | Setting | Description |
 |---|---|
 | `scratchDir` | Absolute path of a working folder outside `DATA_DIR`, for all destinations. It must belong to the user running Nibloft with mode `700`, and is created that way when missing. Leave room for a few times the largest backup. |
+| `publicAddressesOnly` | Optional, `true` or `false` (default). See [Storage that other people choose](#storage-that-other-people-choose). |
+| `destinations` | Up to 1,000 destinations. The list may be empty while there are none yet. |
 | `name` | 1–64 letters, digits, `_` or `-`. Different for each destination of the same account or team. |
 | `generation` | A UUID of your own (`uuidgen`, in lowercase). Make a new one whenever the storage, its credentials or its certificate change: copies made under the old one stay where they are. |
 | `scope` | `{ "kind": "account" or "team", "id": "…" }`, one account or team for each destination: the same ID as the machine key that will use it. |
@@ -236,27 +239,64 @@ services:
     environment:
       BACKUP_DESTINATIONS_FILE: /run/nibloft/backup-destinations.json
     volumes:
-      - ./backup-destinations.json:/run/nibloft/backup-destinations.json:ro
+      - ./backup-destinations:/run/nibloft:ro
       - /srv/nibloft-scratch:/backup-scratch
 ```
 
 ```bash
 sudo install -d -m 700 -o 1000 -g 1000 /srv/nibloft-scratch
-sudo chown 1000 backup-destinations.json && sudo chmod 400 backup-destinations.json
+sudo install -d -m 700 -o 1000 -g 1000 backup-destinations
+sudo install -m 400 -o 1000 -g 1000 backup-destinations.json backup-destinations/
 ```
+
+Mount the folder, as here, rather than the file alone: Docker keeps showing the container the old file when a mounted
+file is replaced by another one.
 
 If the storage's certificate comes from an authority of your own, mount that authority's certificate too and name it in
 `NODE_EXTRA_CA_CERTS`.
 
-The file is read and checked at startup only. A mistake stops the server with a message naming the setting, never its
-value. The storage itself isn't contacted then, so try each destination once: make a machine key for that exact account
-or team with the actions `backup:run` and `backup:read`, ask for a `capture`, then for a `verify_restore` of it (see
-[Machine backups](API.md#machine-backups)). Any such key may use all the destinations of its account or team: revoke the
-key or remove the destination to end that. Nibloft makes these backups when asked and has no schedule for them: run the
-request from cron or a similar tool. It never deletes a copy either.
+At startup, a mistake in the file stops the server with a message naming the setting, never its value. The storage
+itself isn't contacted then, so try each destination once: make a machine key for that exact account or team with the
+actions `backup:run` and `backup:read`, ask for a `capture`, then for a `verify_restore` of it (see [Machine
+backups](API.md#machine-backups)). Any such key may use all the destinations of its account or team: revoke the key or
+remove the destination to end that. One instance key with `scoped-backups:run` can do the same for every account and
+team listed. Nibloft makes these backups when asked and has no schedule for them: run the request from cron or a
+similar tool. It never deletes a copy either.
 
 `verify_restore` reads the copy back and imports it into a disposable server, with the `MAX_UPLOAD_MB` and
 `IMPORT_MAX_MB` of this one. It fails for a file larger than today's limits, as importing that copy here would.
+
+#### Changing the file while the server runs
+
+The server reads the file again when it changes, without a restart. That goes for every release after 0.2.0, the first
+with this file; only development builds from before this was added read it at startup alone, and refuse an empty list
+and `publicAddressesOnly`. Write the new version next to it and rename it over the old one, so that the server never
+sees half a file.
+
+- The whole new file counts from the next request on, `scratchDir` and `publicAddressesOnly` included.
+- A destination that is gone, or has a new `generation`, refuses new jobs. Queued jobs for it end as `blocked` with
+  `destination_changed`, and so does a running one if it hasn't begun to publish its copy. Copies already made stay in
+  the storage.
+- Always change the `generation` together with the storage or its credentials: a job that is already running otherwise
+  finishes with the old ones.
+- A file with a mistake, or that can't be read or is missing, changes nothing: the last good list stays in use, and the
+  log says why in one line starting with `BACKUP_DESTINATIONS_FILE: the last good list stays in use`. To end all backups,
+  write an empty list instead of deleting the file. A restart needs a file without mistakes.
+- The log also has a line each time a new list counts, with the number of destinations.
+
+A program can tell that a server does this by the action `scoped-backups:run`, which came with it: if the server lets an
+administrator select it, or a key has it in `key.actions` of `GET /api/machine/v1/instance`, the file is read again. A
+job accepted for a destination that was just added shows that the new list counts.
+
+#### Storage that other people choose
+
+If the owners of the accounts and teams give you the address of their storage, set `"publicAddressesOnly": true` next to
+`scratchDir`. The server then connects to a destination only at a public address, never at one of its own network, itself
+or a cloud's metadata service. This is checked for every connection, on the address it really uses, so a name that changes
+its address doesn't help, and redirections aren't followed. A job for such a destination ends as `failed` with
+`execution_failed`. A `webdav` destination is a mistake in the file then, because its address is always private.
+
+Jobs run one at a time for the whole server: storage that answers slowly delays the backups behind it.
 
 ### Enabling page types
 

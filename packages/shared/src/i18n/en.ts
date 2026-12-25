@@ -781,6 +781,7 @@ export const en = {
   "machineKeys.action.auditRead": "Read the machine activity log.",
   "machineKeys.action.backupRead": "Read only backup job status and verification results for the selected resource.",
   "machineKeys.action.backupRun": "Copy data from the selected resource to a preconfigured backup destination or test a restore in isolation.",
+  "machineKeys.action.scopedBackupsRun": "Back up any account or team to its preconfigured destination, test a restore in isolation, and read the status of these jobs. The key can't choose the destination or read the content.",
   "machineKeys.action.membersRead": "List a team's members and pending invitations.",
   "machineKeys.action.membersMatch": "Tell which waiting requests in this team belong to the same account. This can reveal who accepted an invitation. Only works together with members:read.",
   "machineKeys.action.groupsRead": "List group names and assignments in this team.",

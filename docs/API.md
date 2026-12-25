@@ -1225,17 +1225,17 @@ Issue a separate key per integration with the scopes and actions it needs.
 | `usage:read` | instance, team, account | Read storage, people and usage counters. |
 | `backup:read` | instance, team, account | Read a backup job's status and evidence in the key's exact scope. |
 | `backup:run` | instance, team, account | Submit a capture or isolated restore verification for a preconfigured destination in the key's exact scope. |
+| `scoped-backups:run` | instance | [Back up any account or team](#one-key-for-all-accounts-and-teams) to its preconfigured destination, verify a restore in isolation, and read the status of those jobs. Nothing else, and not the backup of the instance. |
 | `audit:read` | instance, team, account | Read machine activity for that resource. |
 | `ai:verify-actor` | instance | Verify an active, page-bound assertion from the configured text inference adapter. |
 
-An instance key reaches resources enabled for its actions. Group actions, approvals of new members and reading
-[who waits twice](#someone-who-waits-twice) require an exact team key. Backup actions require the exact scope,
-including for instance keys. A team
-or account key reaches only the exact team or account it was
-issued for, including when it holds `policy:write`. Select `policy:write` explicitly when issuing a key, and
-`accounts:identity-confirm`, `members:match` and `team-keys:write` too: no other action includes them.
-Already-issued keys keep their actions, including on rotation. Team and account roles do not grant these actions
-or the ability to issue machine keys.
+An instance key reaches resources enabled for its actions. Group actions, approvals of new members and reading [who
+waits twice](#someone-who-waits-twice) require an exact team key. `backup:read` and `backup:run` require the exact
+scope, including for instance keys; `scoped-backups:run` is the only way for an instance key to back up accounts and
+teams. A team or account key reaches only the exact team or account it was issued for, including when it holds
+`policy:write`. Select `policy:write` explicitly when issuing a key, and `accounts:identity-confirm`, `members:match`,
+`team-keys:write` and `scoped-backups:run` too: no other action includes them. Already-issued keys keep their actions,
+including on rotation. Team and account roles do not grant these actions or the ability to issue machine keys.
 
 `404 not_found` deliberately covers both missing and out-of-scope resources. A key missing an action receives
 `403 machine_action_not_allowed` when authorization reaches an eligible resource. Keep the instance's returned
@@ -2284,10 +2284,11 @@ Backup jobs are off by default. An operator can register independently authorize
 Obtain the destination name and generation UUID from the operator. The machine API accepts these identifiers
 only. Destination endpoints, paths, credentials and configuration stay with the operator.
 
-Use the collection for the key's exact scope. The three collections are `/instance/backups`,
-`/teams/:teamId/backups` and `/accounts/:accountId/backups`. An instance key can only use the first. A team
-or account key must match both the resource type and ID. `backup:run` submits jobs and `backup:read` reads
-status. An integration can use separate keys for these actions. Existing keys retain their original grants.
+Use the collection for the key's exact scope. The three collections are `/instance/backups`, `/teams/:teamId/backups`
+and `/accounts/:accountId/backups`. An instance key can only use the first, unless it has
+[`scoped-backups:run`](#one-key-for-all-accounts-and-teams). A team or account key must match both the resource type
+and ID. `backup:run` submits jobs and `backup:read` reads status. An integration can use separate keys for these
+actions. Existing keys retain their original grants.
 
 | Request | Input and success response |
 | --- | --- |
@@ -2348,6 +2349,26 @@ for missing or out-of-scope destinations and captures, `409 backup_destination_c
 `428 idempotency_key_required` for a missing reference, and `503 backup_unavailable` when the feature, scoped
 data plane or isolated drill is unconfigured. Parser and unexpected server errors can return the error code
 alone to avoid exposing request values or implementation details.
+
+#### One key for all accounts and teams
+
+An instance key with `scoped-backups:run` uses `POST` and `GET` of `/accounts/:accountId/backups` and
+`/teams/:teamId/backups` for any account or team, with the same input, answers and checks as a key of that exact scope.
+It gives nothing else: `/instance/backups` answers `403 machine_action_not_allowed`, for example. An instance key
+without it gets `404 not_found` for the backups of accounts and teams, whatever other actions it has.
+
+- Only an administrator can give it, by selecting it. Rotating a key doesn't add it, and a key can't give it to another.
+- The destination must be listed for that account or team. The account must be active: a disabled one answers `404`, and
+  jobs waiting for it end as `blocked` with `authority_changed`. The same goes for a team that was deleted.
+- `personalBackups` switched off by the instance, the account or one of its teams answers `403 backup_not_allowed`.
+- The key reads the jobs of every account and team, whichever key asked for them. The jobs it asked for can be read with
+  this action, or with `backup:read` and a key of the exact scope.
+- `Idempotency-Key` belongs to the account or team, not to the key: the same reference gives the same job.
+
+`key.actions` of `GET /instance` says whether a key has it. A server that has this action also
+[reads its destinations file again](DEPLOYMENT.md#changing-the-file-while-the-server-runs) when it changes, so a
+destination can be added and used without a restart. With such a file, a destination that isn't listed answers
+`404 not_found`, also when the list is empty.
 
 ### Writes, retries and errors
 

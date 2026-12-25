@@ -135,14 +135,14 @@ describe("issuing a key", () => {
     const form = must(tree, (el) => el.tag === "form", "form").children;
     expect(field(form, t("machineKeys.form.name")).props.value).toBe("");
     expect(findAll(form, (el) => el.props.type === "checkbox").every((el) => el.props.checked === false)).toBe(true);
-    expect(findAll(form, (el) => el.props.type === "checkbox")).toHaveLength(15);
+    expect(findAll(form, (el) => el.props.type === "checkbox")).toHaveLength(16);
     expect(text(form)).toContain(t("machineKeys.action.policyWrite"));
     expect(text(form)).toContain(t("machineKeys.action.accountsIdentityCheck"));
     expect(text(form)).toContain(t("machineKeys.action.aiVerifyActor"));
     expect(text(form)).not.toContain("groups:read");
     expect(text(form)).not.toContain("groups:write");
     expect(text(form)).not.toContain("members:match");
-    expect(findAll(form, (el) => el.tag === "span" && text(el) === t("machineKeys.form.changesData"))).toHaveLength(7);
+    expect(findAll(form, (el) => el.tag === "span" && text(el) === t("machineKeys.form.changesData"))).toHaveLength(8);
     const scopes = findAll(form, (el) => el.props.type === "radio");
     expect(scopes.map((el) => [el.props.value, el.props.checked])).toEqual([
       ["instance", true],
@@ -277,6 +277,7 @@ describe("issuing a key", () => {
 
   it.each([
     { scope: { kind: "instance" }, action: "backup:read" },
+    { scope: { kind: "instance" }, action: "scoped-backups:run" },
     { scope: { kind: "team", id: "team_a" }, action: "backup:run" },
     { scope: { kind: "account", id: "ada" }, action: "backup:read" },
   ] as const)("issues only the selected backup grant for $scope.kind and revokes it without exposing the secret", async ({ scope, action }) => {
@@ -296,6 +297,9 @@ describe("issuing a key", () => {
     expect(text(backupOption("backup:run"))).toBe(`backup:run${t("machineKeys.form.changesData")}${t("machineKeys.action.backupRun")}`);
     expect(field(m.ui(), "backup:read").props.checked).toBe(false);
     expect(field(m.ui(), "backup:run").props.checked).toBe(false);
+    // For every account and team at once: only an instance key is offered it.
+    const wide = `scoped-backups:run${t("machineKeys.form.changesData")}${t("machineKeys.action.scopedBackupsRun")}`;
+    expect(text(must(m.ui(), byAttr("data-machine-key-form"), "issue form")).includes(wide)).toBe(scope.kind === "instance");
     change(field(m.ui(), action), true);
     expect(findAll(m.ui(), (el) => el.props.type === "checkbox" && el.props.checked)).toHaveLength(1);
     submit(must(m.ui(), byAttr("data-machine-key-form"), "issue form"));
@@ -309,7 +313,7 @@ describe("issuing a key", () => {
     click(must(m.ui(), byAttr("data-close-anyway"), "close anyway"));
 
     await m.press(t("machineKeys.revokeKey", { name }));
-    expect(text(dialog(m.ui())!).includes(t("machineKeys.revoke.backupRun"))).toBe(action === "backup:run");
+    expect(text(dialog(m.ui())!).includes(t("machineKeys.revoke.backupRun"))).toBe(action !== "backup:read");
     expect(m.server.count("DELETE /api/admin/machine-keys/new1")).toBe(0);
     await m.press(t("machineKeys.revoke.confirm"));
     expect(m.server.count("DELETE /api/admin/machine-keys/new1")).toBe(1);

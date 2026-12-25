@@ -35,9 +35,24 @@ const destination = z.union([
   // A WebDAV collection only takes a team's backups, as in backupDestinationBindings.
   z.strictObject({ ...common, scope: z.strictObject({ kind: z.literal("team"), id: scopeId }), webdav }),
 ]);
-const file = z.strictObject({ scratchDir: text.refine(path.isAbsolute), destinations: z.array(destination).min(1).max(1000) });
+const file = z.strictObject({
+  scratchDir: text.refine(path.isAbsolute),
+  /** For destinations whose address the operator didn't choose: the server's own network is out of reach. */
+  publicAddressesOnly: z.boolean().optional(),
+  // Empty while there is none yet: the file is read again when it changes.
+  destinations: z.array(destination).max(1000),
+});
 
 export type BackupDestinationsConfig = z.infer<typeof file>;
+
+export interface BackupDestinationsFile {
+  name: string;
+  /** As read, to tell when the file changed. */
+  contents: string;
+  config: BackupDestinationsConfig;
+}
+
+export const wrongFile = (reason: string) => new Error(`${BACKUP_DESTINATIONS_SETTING}: ${reason}. See docs/DEPLOYMENT.md.`);
 
 /** The first setting that is wrong, by its place in the file. Never a value: the file holds credentials. */
 function wrongSetting(input: unknown, error: z.ZodError): string {
@@ -60,32 +75,41 @@ function wrongSetting(input: unknown, error: z.ZodError): string {
  * Where scoped backups may go: a JSON file, kept out of the environment because it holds one set of credentials per
  * destination. Off without the setting. Everything that can be checked without the network is checked here.
  */
-export function backupDestinationsFromEnv(env: NodeJS.ProcessEnv): BackupDestinationsConfig | undefined {
+export function backupDestinationsFromEnv(env: NodeJS.ProcessEnv): BackupDestinationsFile | undefined {
   const name = env[BACKUP_DESTINATIONS_SETTING]?.trim();
   if (!name) return undefined;
-  const fail = (reason: string) => new Error(`${BACKUP_DESTINATIONS_SETTING}: ${reason}. See docs/DEPLOYMENT.md.`);
-  let contents: string;
+  const contents = readBackupDestinations(name);
+  return { name, contents, config: parseBackupDestinations(contents) };
+}
+
+export function readBackupDestinations(name: string): string {
   try {
-    contents = readFileSync(name, "utf8");
+    return readFileSync(name, "utf8");
   } catch (error) {
-    throw fail(`the file can't be read (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
+    throw wrongFile(`the file can't be read (${(error as NodeJS.ErrnoException).code ?? "unknown error"})`);
   }
+}
+
+export function parseBackupDestinations(contents: string): BackupDestinationsConfig {
   let input: unknown;
   try {
     input = JSON.parse(contents);
   } catch (error) {
     // The parser's own message quotes the file.
     const position = /\(line \d+ column \d+\)/.exec((error as Error).message)?.[0];
-    throw fail(`the file isn't valid JSON${position ? ` ${position}` : ""}`);
+    throw wrongFile(`the file isn't valid JSON${position ? ` ${position}` : ""}`);
   }
   const parsed = file.safeParse(input);
-  if (!parsed.success) throw fail(wrongSetting(input, parsed.error));
+  if (!parsed.success) throw wrongFile(wrongSetting(input, parsed.error));
   for (const [index, target] of parsed.data.destinations.entries()) {
+    if (parsed.data.publicAddressesOnly && "webdav" in target) {
+      throw wrongFile(`destinations[${index}]: webdav has a private address, which publicAddressesOnly doesn't allow`);
+    }
     try {
       if ("webdav" in target) validateBackupDestinationWebDav(target.webdav);
       else validateBackupDestinationS3(target.s3);
     } catch (error) {
-      throw fail(`destinations[${index}]: ${(error as Error).message}`);
+      throw wrongFile(`destinations[${index}]: ${(error as Error).message}`);
     }
   }
   return parsed.data;

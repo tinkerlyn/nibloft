@@ -111,7 +111,7 @@ import { desktopSignInRoutes } from "./routes/desktop-sign-in.js";
 import { filePageRoutes } from "./routes/file-pages.js";
 import { MACHINE_API_PREFIX, isMachineBackupRoute, machineKeyAdminRoutes, machineRoutes } from "./routes/machine.js";
 import { createMachineBackupJobs } from "./machine/backup-jobs.js";
-import type { MachineBackupDestination } from "./machine/backup-destinations.js";
+import type { MachineBackupSource } from "./machine/backup-destinations.js";
 import { createPluginUsage, createUsageGate, isViaMcp } from "./usage-limits.js";
 import { AI_ASSERTION_PATH, AI_BROWSER_PREFIX, AI_DEVICE_PREFIX, aiRoutes } from "./ai/routes.js";
 import type { AiTransport } from "./ai/provider.js";
@@ -260,7 +260,7 @@ export async function buildApp(opts: {
   coverEndpoints?: Partial<CoverEndpoints>;
   aiTransport?: AiTransport;
   aiClock?: () => number;
-  machineBackups?: (app: FastifyInstance) => readonly MachineBackupDestination[];
+  machineBackups?: (app: FastifyInstance) => MachineBackupSource;
 }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: opts.logger ?? false,

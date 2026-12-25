@@ -1,7 +1,10 @@
 import http from "node:http";
-import type { AddressInfo } from "node:net";
-import { describe, expect, it } from "vitest";
+import https from "node:https";
+import net, { type AddressInfo } from "node:net";
+import { Readable } from "node:stream";
+import { describe, expect, it, vi } from "vitest";
 import { isPrivateAddress, outboundRequest, PrivateAddressError } from "../src/net.js";
+import { selfSignedLocalhost } from "./self-signed.js";
 
 describe("outbound requests", () => {
   it("tell local addresses from the internet, however they are written", () => {
@@ -58,6 +61,52 @@ describe("outbound requests", () => {
       expect((await outboundRequest(`http://127.0.0.1:${port}/go`, { allowPrivate: true })).status).toBe(302);
     } finally {
       server.close();
+    }
+  });
+
+  it("send a stream, and give up when connecting takes too long or nothing moves", async () => {
+    // Accepts the certificate below, for this test's own server.
+    vi.stubEnv("NODE_TLS_REJECT_UNAUTHORIZED", "0");
+    const secure = https.createServer(selfSignedLocalhost(), (req, res) => {
+      if (req.url === "/silent") return;
+      const chunks: Buffer[] = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => setTimeout(() => res.end(`${req.method} ${req.headers["content-length"]} ${Buffer.concat(chunks)}`), 400));
+    });
+    // Takes the connection and never speaks TLS.
+    const mute = net.createServer((socket) => socket.on("error", () => {}));
+    const port = async (server: net.Server) => {
+      await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+      return (server.address() as AddressInfo).port;
+    };
+    const [good, bad] = [await port(secure), await port(mute)];
+    const limits = { allowPrivate: true, connectMs: 300, idleMs: 2_000 };
+    try {
+      const res = await outboundRequest(`https://localhost:${good}/`, {
+        ...limits,
+        method: "PUT",
+        headers: { "content-length": "11" },
+        body: Readable.from([Buffer.from("hello "), Buffer.from("world")]),
+        maxBytes: 100,
+      });
+      expect(res.body.toString()).toBe("PUT 11 hello world");
+      await expect(outboundRequest(`https://localhost:${bad}/`, limits)).rejects.toThrow("timeout");
+      await expect(outboundRequest(`https://localhost:${good}/silent`, { ...limits, idleMs: 200 })).rejects.toThrow("timeout");
+      await expect(outboundRequest(`https://localhost:${good}/silent`, { ...limits, signal: AbortSignal.timeout(100) })).rejects.toThrow("aborted");
+      const broken = Readable.from(
+        (async function* () {
+          yield Buffer.from("hello ");
+          throw new Error("unreadable");
+        })(),
+      );
+      await expect(
+        outboundRequest(`https://localhost:${good}/`, { ...limits, method: "PUT", headers: { "content-length": "11" }, body: broken }),
+      ).rejects.toThrow("unreadable");
+    } finally {
+      vi.unstubAllEnvs();
+      secure.closeAllConnections();
+      secure.close();
+      mute.close();
     }
   });
 });

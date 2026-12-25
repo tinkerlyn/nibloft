@@ -15,7 +15,7 @@ import { loadConfig } from "../src/config.js";
 import { openDb, type Db } from "../src/db/index.js";
 import { pages, teams, users, workspaceMembers, workspaceOwnership, workspaces } from "../src/db/schema.js";
 import { s3BackupDestinationStore } from "../src/machine/backup-destination-s3.js";
-import { backupDestinations, type BackupScope } from "../src/machine/backup-destinations.js";
+import type { BackupScope } from "../src/machine/backup-destinations.js";
 import { configuredBackupDestinations } from "../src/machine/configured-backup-destinations.js";
 import { issueMachineKey } from "../src/machine/keys.js";
 import { accountSpace, createStarterSpace } from "../src/own-space.js";
@@ -128,9 +128,11 @@ it("refuses a file with a mistake, naming the setting and none of the values", a
   const s3 = fakeBackupDestinationS3().target("personal", generation).settings;
   const webdav = fakeBackupDestinationWebDav().target("team", generation).settings;
   const good = { scratchDir, destinations: [accountTarget(s3), teamTarget(webdav)] };
-  expect(loadConfig(await configure(good)).backupDestinations).toEqual(good);
+  expect(loadConfig(await configure(good)).backupDestinations?.config).toEqual(good);
+  // None yet: the file is read again when it changes.
+  expect(loadConfig(await configure({ ...good, destinations: [] })).backupDestinations?.config.destinations).toEqual([]);
   const { pathStyle: _pathStyle, ...withoutStyle } = s3;
-  expect(loadConfig(await configure({ ...good, destinations: [accountTarget(withoutStyle)] })).backupDestinations).toEqual({
+  expect(loadConfig(await configure({ ...good, destinations: [accountTarget(withoutStyle)] })).backupDestinations?.config).toEqual({
     ...good,
     destinations: [accountTarget({ ...s3, pathStyle: true })],
   });
@@ -140,7 +142,8 @@ it("refuses a file with a mistake, naming the setting and none of the values", a
     ["", "isn't valid JSON"],
     [[], "the file is missing or not valid"],
     [{ ...good, scratchDir: "relative/folder" }, "scratchDir is missing or not valid"],
-    [{ ...good, destinations: [] }, "destinations is missing or not valid"],
+    [{ ...good, destinations: undefined }, "destinations is missing or not valid"],
+    [{ ...good, publicAddressesOnly: "yes" }, "publicAddressesOnly is missing or not valid"],
     [{ ...good, [s3.secretAccessKey]: 1 }, "the file has a setting that isn't known"],
     [{ ...good, destinations: [{ ...accountTarget(s3), name: "not a name" }] }, "destinations[0].name is missing or not valid"],
     [{ ...good, destinations: [{ ...accountTarget(s3), generation: "1" }] }, "destinations[0].generation is missing or not valid"],
@@ -206,8 +209,7 @@ it("refuses scratch space others can read and storage that two destinations shar
   const { app } = await start(config);
   // Made when missing, for the server's user alone.
   expect((await fs.stat(scratchDir)).mode & 0o777).toBe(0o700);
-  const bind = async (changes: object) =>
-    backupDestinations(configuredBackupDestinations(loadConfig(await configure({ ...config, ...changes })).backupDestinations)!(app));
+  const bind = async (changes: object) => configuredBackupDestinations(loadConfig(await configure({ ...config, ...changes })).backupDestinations)!(app);
   await expect(bind({})).resolves.toBeDefined();
 
   await expect(bind({ scratchDir: path.join(dataDir, "scratch") })).rejects.toThrow("scratchDir must be outside the data folder");

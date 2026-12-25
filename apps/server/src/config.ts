@@ -4,7 +4,7 @@ import { mobileRedirectsFromEnv } from "./mobile/sessions/client.js";
 import path from "node:path";
 import { s3SettingsFromEnv, type S3Settings } from "./s3.js";
 import { aiProviderFromEnv, type AiProviderConfig } from "./ai/config.js";
-import { backupDestinationsFromEnv, type BackupDestinationsConfig } from "./machine/backup-destination-config.js";
+import { backupDestinationsFromEnv, type BackupDestinationsFile } from "./machine/backup-destination-config.js";
 
 export interface Config {
   port: number;
@@ -67,7 +67,7 @@ export interface Config {
   feedback?: FeedbackConfig;
   aiProvider?: AiProviderConfig;
   /** Where account and team backups may go (BACKUP_DESTINATIONS_FILE). Off by default. */
-  backupDestinations?: BackupDestinationsConfig;
+  backupDestinations?: BackupDestinationsFile;
 }
 
 /** The source code linked from the interface when SOURCE_CODE_URL isn't set. */

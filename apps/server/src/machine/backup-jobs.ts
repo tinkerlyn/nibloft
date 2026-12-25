@@ -8,8 +8,17 @@ import { machineBackupJobs as jobs } from "../db/backup-job-schema.js";
 import { syncInstance, teamMembers } from "../db/schema.js";
 import { HttpError } from "../http.js";
 import { effectivePolicy } from "../policy.js";
-import { backupDestinations, backupId, backupScopeId, destinationName, type BackupScope, type MachineBackupDestination } from "./backup-destinations.js";
-import { activeMachineKey, type MachineKeyRow } from "./keys.js";
+import {
+  backupDestinations,
+  backupId,
+  backupScopeId,
+  destinationName,
+  type BackupDestinationLookup,
+  type BackupScope,
+  type MachineBackupSource,
+} from "./backup-destinations.js";
+import type { MachineAction } from "./actions.js";
+import { activeMachineKey, scopeTargetLive, type MachineKeyRow } from "./keys.js";
 import { notFound } from "./request.js";
 
 const targetInput = { destination: destinationName, generation: backupId };
@@ -28,8 +37,17 @@ const digest = (value: string) => createHash("sha256").update(value).digest("hex
 const currentIncarnation = (db: DbLike) => db.select({ value: syncInstance.incarnation }).from(syncInstance).get()!.value;
 
 const backupUnavailable = () => new HttpError(503, "backup_unavailable", t("error.notFound"));
-export const exactBackupScope = (key: MachineKeyRow, scope: BackupScope) =>
+const exactBackupScope = (key: MachineKeyRow, scope: BackupScope) =>
   key.scopeKind === scope.kind && key.scopeId === (scope.kind === "instance" ? null : scope.id);
+
+/**
+ * The action that lets this key do this to the backups of this scope: `action` itself with a key of the exact scope, and
+ * "scoped-backups:run" with an instance key that was given it, for an account or a team. Null when none does.
+ */
+export function backupActionFor(key: MachineKeyRow, scope: BackupScope, action: "backup:read" | "backup:run"): MachineAction | null {
+  if (exactBackupScope(key, scope)) return action;
+  return key.scopeKind === "instance" && scope.kind !== "instance" && key.actions.includes("scoped-backups:run") ? "scoped-backups:run" : null;
+}
 
 class BackupBlocked extends Error {
   constructor(readonly reason: Failure) {
@@ -60,8 +78,16 @@ function status(job: StatusFields) {
   };
 }
 
-export function createMachineBackupJobs(db: Db, log: FastifyBaseLogger, configured: readonly MachineBackupDestination[]) {
-  const findDestination = backupDestinations(configured);
+export function createMachineBackupJobs(db: Db, log: FastifyBaseLogger, configured: MachineBackupSource) {
+  const enabled = typeof configured === "function" || configured.length > 0;
+  const current =
+    typeof configured === "function"
+      ? configured
+      : (
+          (lookup) => () =>
+            lookup
+        )(backupDestinations(configured));
+  const findDestination = (scope: BackupScope, name: string) => current()(scope, name);
   let timer: ReturnType<typeof setInterval> | undefined;
   let inFlight: Promise<void> | undefined;
   let stopped = true;
@@ -77,14 +103,18 @@ export function createMachineBackupJobs(db: Db, log: FastifyBaseLogger, configur
 
   function permission(tx: DbLike, scope: BackupScope, keyId: string, action: "backup:read" | "backup:run") {
     const key = activeMachineKey(tx, keyId);
-    return key && exactBackupScope(key, scope) && key.actions.includes(action) ? key : null;
+    const needed = key && backupActionFor(key, scope, action);
+    if (!needed || !key.actions.includes(needed)) return null;
+    // A key of the exact scope ends with its account or team (activeMachineKey). An instance key doesn't, so ask here.
+    const target = { kind: scope.kind, id: scope.kind === "instance" ? null : scope.id };
+    return scopeTargetLive(tx, target, [action]) ? key : null;
   }
 
   function targetAccess(
     tx: DbLike,
     scope: BackupScope,
     key: MachineKeyRow,
-    target: NonNullable<ReturnType<typeof findDestination>>,
+    target: NonNullable<ReturnType<BackupDestinationLookup>>,
     operation: BackupInput["operation"],
   ) {
     return personalBackupAllowed(tx, scope) && target.canAccess(tx, { keyId: key.id, issuedBy: key.createdBy, operation }) === true;
@@ -124,7 +154,7 @@ export function createMachineBackupJobs(db: Db, log: FastifyBaseLogger, configur
           return { id: prior.id, replayed: true };
         }
 
-        if (!configured.length) throw backupUnavailable();
+        if (!enabled) throw backupUnavailable();
         const target = findDestination(scope, input.destination);
         if (!target) throw notFound();
         if (!targetAccess(tx, scope, key, target, input.operation)) throw new HttpError(403, "backup_not_allowed", t("error.forbidden"));
@@ -267,7 +297,7 @@ export function createMachineBackupJobs(db: Db, log: FastifyBaseLogger, configur
       });
     },
     start() {
-      if (!configured.length) return;
+      if (!enabled) return;
       stopped = false;
       timer = setInterval(tick, 500);
       timer.unref();

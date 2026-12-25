@@ -44,7 +44,8 @@ The account, instance and current team membership policies can each disable `per
 blocks the whole personal backup of its members, whatever their other teams allow, until they leave it or it allows them
 again. The policies are checked when a backup is requested, when it runs and before it is published. The account must
 also be active and have a private workspace. Team backup authority is independent of page grants. The machine’s
-exact scope and destination grant determine whether it can run a job. Its caller receives job status and has no
+scope and the destination grant determine whether it can run a job: a key of that exact account or team, or an instance
+key that was given `scoped-backups:run`. Its caller receives job status and has no
 page or archive read capability through the job routes. See [Machine backups](API.md#machine-backups).
 
 ## Configuring destinations
@@ -54,11 +55,17 @@ accounts and teams, WebDAV for teams, each with its own credentials. See
 [Backup destinations for accounts and teams](DEPLOYMENT.md#backup-destinations-for-accounts-and-teams) for the format.
 Every destination listed there can also run the [restore drill](SCOPED-RESTORE.md). Off by default.
 
+The file can [change while the server runs](DEPLOYMENT.md#changing-the-file-while-the-server-runs), and can limit S3
+storage to [public addresses](DEPLOYMENT.md#storage-that-other-people-choose). A program that looks after the
+destinations of many accounts and teams needs one machine key: an instance key with
+[`scoped-backups:run`](API.md#one-key-for-all-accounts-and-teams).
+
 ## Worker integration
 
 The rest of this page is for integrations that build the server themselves, and for people working on this code.
 [`configuredBackupDestinations`](../apps/server/src/machine/configured-backup-destinations.ts) turns the file above into
-these same bindings. For S3-compatible storage, pass
+these same bindings, and again each time the file changes: `machineBackups` may return a list that stays, or a function
+that gives the destinations that count now. For S3-compatible storage, pass
 [`backupDestinationBindings(bindings)`](../apps/server/src/machine/backup-destination-binding.ts)
 as `buildApp`'s `machineBackups` factory. Bind each target to an exact account or team and supply its live grant
 check and private storage settings. The factory connects [`scopedBackupDataPlane`](../apps/server/src/scoped-backup.ts)

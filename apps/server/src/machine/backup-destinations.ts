@@ -27,7 +27,7 @@ interface BackupWork {
 type CaptureWork = BackupWork & { beforePublish(): void };
 type RestoreWork = BackupWork & { verification: unknown };
 
-/** A data plane may operate only on its typed scope and the destination it was bound to at startup. */
+/** A data plane may operate only on its typed scope and the destination it was bound to. */
 export interface MachineBackupDataPlane<K extends BackupKind> {
   /** Call beforePublish immediately before create-only publication and return evidence after verifying the stored copy. */
   capture(work: CaptureWork & { scope: BackupScopes[K] }): Promise<unknown>;
@@ -81,3 +81,8 @@ export function backupDestinations(configured: readonly MachineBackupDestination
   }
   return (scope: BackupScope, name: string) => entries.get(key(scope, name));
 }
+
+export type BackupDestinationLookup = ReturnType<typeof backupDestinations>;
+
+/** The destinations for the life of the server, or a function that gives the ones that count now, asked at every use. */
+export type MachineBackupSource = readonly MachineBackupDestination[] | (() => BackupDestinationLookup);

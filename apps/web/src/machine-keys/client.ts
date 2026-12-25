@@ -27,6 +27,7 @@ export const MACHINE_ACTIONS = [
   "ai:verify-actor",
   "backup:read",
   "backup:run",
+  "scoped-backups:run",
   "audit:read",
 ] as const;
 export type MachineAction = (typeof MACHINE_ACTIONS)[number];
@@ -63,6 +64,7 @@ export const WRITE_ACTIONS: readonly MachineAction[] = [
   "groups:write",
   "policy:write",
   "backup:run",
+  "scoped-backups:run",
 ];
 
 /** Lifetimes offered when issuing or rotating (days); `null` is no expiry, never the default. */

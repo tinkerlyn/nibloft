@@ -2,10 +2,11 @@ import dns from "node:dns";
 import http from "node:http";
 import https from "node:https";
 import net from "node:net";
+import { pipeline, Readable } from "node:stream";
 
 /**
- * Requests the server makes to addresses people type (link previews, webhooks). Unless allowed, they only reach
- * the internet: never the server itself, its local network or the cloud's metadata addresses (SSRF).
+ * Requests the server makes to addresses people type (link previews, webhooks, backup storage). Unless allowed, they
+ * only reach the internet: never the server itself, its local network or the cloud's metadata addresses (SSRF).
  */
 
 function isPrivateV4(ip: string): boolean {
@@ -78,10 +79,15 @@ export class PrivateAddressError extends Error {
 }
 
 export interface OutboundOptions {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "PUT" | "DELETE";
   headers?: Record<string, string>;
-  body?: string;
+  /** A stream is sent as it is read: its length goes in the `content-length` header, and it can't follow a redirection. */
+  body?: string | Readable;
   timeoutMs?: number;
+  /** How long connecting may take. From then on, `idleMs` of silence ends the request, before the headers too. */
+  connectMs?: number;
+  /** Ends the request, also while the answer is read with `stream`. */
+  signal?: AbortSignal;
   /** Lets the request reach the server's own network. */
   allowPrivate?: boolean;
   /** Redirections followed (each checked like the first address). Default: none. */
@@ -130,7 +136,8 @@ function requestOnce(url: URL, opts: OutboundOptions, deadline: number): Promise
       url,
       {
         method: opts.method ?? "GET",
-        headers: { ...opts.headers, ...(opts.body === undefined ? {} : { "content-length": String(Buffer.byteLength(opts.body)) }) },
+        headers: { ...opts.headers, ...(opts.body === undefined || opts.body instanceof Readable ? {} : { "content-length": String(Buffer.byteLength(opts.body)) }) },
+        signal: opts.signal,
         lookup,
         agent: false,
       },
@@ -171,7 +178,18 @@ function requestOnce(url: URL, opts: OutboundOptions, deadline: number): Promise
     };
     const timer = setTimeout(() => fail(new Error("timeout")), Math.max(1, deadline - Date.now()));
     req.on("error", fail);
-    req.end(opts.body);
+    if (opts.connectMs) {
+      const connecting = setTimeout(() => fail(new Error("timeout")), opts.connectMs);
+      req.on("close", () => clearTimeout(connecting));
+      req.on("socket", (socket) =>
+        socket.once(url.protocol === "https:" ? "secureConnect" : "connect", () => {
+          clearTimeout(connecting);
+          req.setTimeout(opts.idleMs ?? 60_000, () => fail(new Error("timeout")));
+        }),
+      );
+    }
+    if (opts.body instanceof Readable) pipeline(opts.body, req, (err) => err && fail(err));
+    else req.end(opts.body);
   });
 }
 

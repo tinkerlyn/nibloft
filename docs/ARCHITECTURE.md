@@ -185,12 +185,12 @@ Each uses that account's rights at the time of the run.
 
 ## Requests the server makes
 
-Webhooks and link previews fetch addresses that people type. They all go through `net.ts` (`outboundRequest`),
-which refuses the server itself, its local network and cloud metadata addresses, checks the address at the moment
-the connection is made (so a name can't change its answer in between) and every redirection. The administrator
-can allow webhooks to the local network (Administration › Security). Plugins get the same function as
-`nibloft.net.request`. Requests to services the administrator set up (SMTP, WebDAV backups, the single sign-on
-provider) aren't restricted.
+Webhooks and link previews fetch addresses that people type. They all go through `net.ts` (`outboundRequest`), which
+refuses the server itself, its local network and cloud metadata addresses, checks the address at the moment the
+connection is made (so a name can't change its answer in between) and every redirection. The administrator can allow
+webhooks to the local network (Administration › Security). Plugins get the same function as `nibloft.net.request`.
+Backup destinations go through it when their file says `publicAddressesOnly`. Requests to services the administrator
+set up (SMTP, WebDAV backups, the single sign-on provider) aren't restricted.
 
 ## Plugins
 

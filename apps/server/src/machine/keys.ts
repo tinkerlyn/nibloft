@@ -86,8 +86,8 @@ export const rotateMachineKeyInput = z.strictObject({
 });
 export type RotateMachineKeyInput = z.infer<typeof rotateMachineKeyInput>;
 
-/** A pending staged account can have policy-only keys and dedicated identity-only keys. */
-function scopeTargetLive(db: DbLike, scope: MachineKeyScope, actions: readonly string[]): boolean {
+/** Whether a key of this scope with these actions has a live target. A pending staged account can have policy-only keys and dedicated identity-only keys. */
+export function scopeTargetLive(db: DbLike, scope: MachineKeyScope, actions: readonly string[]): boolean {
   if (scope.kind === "instance") return true;
   if (!scope.id) return false;
   if (scope.kind === "team") return !!db.select({ id: teams.id }).from(teams).where(eq(teams.id, scope.id)).get();
