@@ -39,10 +39,13 @@ extension InputScreen {
   }
   /// JavaScript's answer to the last batch: every member applied, the patch on the last.
   mutating func applied(_ operations: [InputOperation] = [], landing: InputPoint? = nil) {
+    applied(operations, selecting: landing.map { InputSelection($0) })
+  }
+  mutating func applied(_ operations: [InputOperation], selecting selection: InputSelection?) {
     guard let members = sent.last?.edits else { return check(false, "nothing was sent") }
     var acks = members.map { InputAcknowledgment(sequence: $0.sequence, status: .applied) }
     if !operations.isEmpty { acks[acks.count - 1].patch = patch(operations) }
-    acks[acks.count - 1].selection = landing.map { InputSelection($0) }
+    acks[acks.count - 1].selection = selection
     do { try deliver(InputDelivery(type: .acks, acks: acks)) } catch { check(false, "acknowledgment: \(error)") }
   }
   mutating func refused(_ reasons: InputRefusal..., name: String? = nil) {
@@ -422,6 +425,92 @@ do { // Formatting over several blocks is still refused.
     screen.submit(action)
     check(screen.sent.isEmpty && screen.refusals.map(\.reason) == [.unsupported], "\(action) over blocks is refused")
   }
+}
+
+do { // Move up and Move down name what is selected, whatever is in it: JavaScript knows what can move.
+  for (action, direction) in [(InputAction.moveUp, "up"), (.moveDown, "down")] {
+    for (page, target) in [(five, InputSelection(at("c", 6))), (five, from(at("c", 0), to: at("c", 6))), (five, three),
+                           ([block("a", "above"), card("c", "Table"), block("d", "", .divider)], from(at("c", 0), to: at("d", 1)))] {
+      var screen = InputScreen(page)
+      screen.select(target)
+      screen.submit(action)
+      check(screen.last?.type == .moveBlock && screen.last?.range == target && screen.last?.direction == direction, "\(action) of \(target)")
+      check(screen.refusals.isEmpty, "\(action) of \(target) is not refused")
+    }
+  }
+}
+do { // A key pressed while a move waits goes to the line that moved, which can have another ref by then.
+  let up = [blocks(1, 2, [block("m", "second line"), five[1]])]
+  var screen = InputScreen(five)
+  screen.select(InputSelection(at("c", 6)))
+  screen.submit(.moveUp)
+  for key in ["x", "y"] { screen.submit(.text(key)) }
+  screen.submit(.moveUp)
+  check(screen.sent.count == 1, "the keys wait")
+  screen.applied(up, landing: at("m", 6))
+  check(screen.sent.last?.edits.map(\.edit.type) == [.insert, .insert, .moveBlock], "then they go, and the next move after them")
+  check(screen.sent.last?.edits.prefix(2).map(\.edit.at) == [at("m", 6), at("m", 7)], "into the moved line")
+  check(screen.last?.range == InputSelection(at("m", 8)) && screen.refusals.isEmpty, "which moves on")
+
+  // Someone else types above first: the move goes again, then the key.
+  screen = InputScreen(five)
+  screen.select(InputSelection(at("c", 6)))
+  screen.submit(.moveUp)
+  screen.submit(.text("x"))
+  screen.remote(splice("a", 0, 0, "new "))
+  screen.refused(.stale)
+  check(screen.sent.count == 2 && screen.last?.type == .moveBlock && screen.refusals.isEmpty, "the move goes again")
+  screen.applied(up, landing: at("m", 6))
+  check(screen.last?.type == .insert && screen.last?.at == at("m", 6), "and the key after it")
+
+  // Refused: the line stands where it stood, and so does the caret.
+  screen = InputScreen(five)
+  screen.select(InputSelection(at("c", 6)))
+  screen.submit(.moveUp)
+  screen.submit(.text("x"))
+  screen.refused(.protected)
+  check(screen.refusals.map(\.reason) == [.protected] && screen.last?.at == at("c", 6), "a refused move leaves the key where the caret is")
+}
+do { // Several selected blocks stay selected, and the keys pressed over them are for them.
+  let moved = from(at("m", 6), to: at("o", 5))
+  // Written anew below the block they passed, or passed by a copy of it.
+  let ways = [([blocks(1, 4, [five[4], block("m", "first line"), block("n", "second line"), block("o", "third line")])], moved),
+              ([blocks(1, 0, [block("p", "below")]), blocks(5, 1, [])], three)]
+  for (operations, landing) in ways {
+    for (name, action, kind, _) in overSelection {
+      var screen = InputScreen(five)
+      screen.select(three)
+      screen.submit(.moveDown)
+      screen.submit(action)
+      screen.applied(operations, selecting: landing)
+      check(screen.last?.type == kind && screen.last?.range == landing && screen.refusals.isEmpty, "\(name) after a move: \(screen.refusals)")
+      // Handed over while the answer to the move is applied.
+      screen = InputScreen(five)
+      screen.select(three)
+      screen.submit(.moveDown)
+      screen.handedOver = [(action, three)]
+      screen.applied(operations, selecting: landing)
+      check(screen.last?.type == kind && screen.last?.range == landing && screen.refusals.isEmpty, "\(name) during the answer to a move: \(screen.refusals)")
+    }
+    // Pressed twice, then typed over: one after the other.
+    var screen = InputScreen(five)
+    screen.select(three)
+    for action in [InputAction.moveDown, .moveUp, .text("x"), .text("y")] { screen.submit(action) }
+    screen.applied(operations, selecting: landing)
+    check(screen.last?.type == .moveBlock && screen.last?.range == landing && screen.last?.direction == "up", "the second move is of the same blocks")
+    screen.applied()
+    check(screen.last?.type == .replace && screen.last?.range == landing && screen.last?.text == "x", "the letter takes their place")
+    check(screen.refusals.isEmpty, "nothing is refused: \(screen.refusals)")
+  }
+
+  // Someone else types in them after the move: what was pressed over them is refused, as without a move.
+  var screen = InputScreen(five)
+  screen.select(three)
+  for action in [InputAction.moveDown, .moveUp, .backward] { screen.submit(action) }
+  screen.applied(ways[0].0, selecting: moved)
+  screen.remote(splice("n", 0, 0, "their words, "))
+  screen.refused(.stale)
+  check(screen.sent.count == 2 && screen.refusals.map(\.reason) == [.changed, .changed], "neither the second move nor the deletion")
 }
 
 do { // Callouts, in one line of theirs and over several.

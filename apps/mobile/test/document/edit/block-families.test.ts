@@ -169,11 +169,14 @@ const EDITS: Record<string, Beside> = {
   "above: three lines pasted": above((block) => ({ type: "paste", range: { from: end(block), to: end(block) }, text: "\none\ntwo" })),
   "above: a quote": above((block) => ({ type: "insertBlock", at: start(block), blockType: "quote" })),
   "above: forward delete at the end": above((block) => ({ type: "joinForward", at: end(block) })),
+  "above: moved down": above((block) => ({ type: "moveBlock", range: { from: end(block), to: end(block) }, direction: "down" })),
   "on it: Enter": (blocks, index) => ({ type: "split", at: start(blocks[index]!) }),
   "on it: typing": (blocks, index) => ({ type: "insert", at: start(blocks[index]!), text: "x" }),
   "on it: heading 2": (blocks, index) => ({ type: "setBlockType", at: start(blocks[index]!), blockType: "heading2" }),
   "on it: a new divider": (blocks, index) => ({ type: "insertBlock", at: start(blocks[index]!), blockType: "divider" }),
   "on it: deleted": (blocks, index) => ({ type: "deleteBlock", block: blocks[index]!.ref }),
+  "on it: moved up": (blocks, index) => ({ type: "moveBlock", range: all(blocks[index]!), direction: "up" }),
+  "on it: moved down": (blocks, index) => ({ type: "moveBlock", range: all(blocks[index]!), direction: "down" }),
   "over it: deleted with text on both sides": (blocks, index) => {
     const next = after(blocks, index);
     return next && !isAtom(before(blocks, index))
@@ -186,6 +189,7 @@ const EDITS: Record<string, Beside> = {
   "below: heading 2": below((block) => ({ type: "setBlockType", at: start(block), blockType: "heading2" })),
   "below: numbers": below((block) => ({ type: "setBlockType", at: start(block), blockType: "ordered" })),
   "below: indent": below((block) => ({ type: "indent", at: start(block) })),
+  "below: moved up": below((block) => ({ type: "moveBlock", range: all(block), direction: "up" })),
 };
 
 /** What each edit beside the card at `index` answers; every one of them, and its undo, must leave every card's bytes. */
@@ -278,8 +282,12 @@ describe("an edit beside a block the model does not know leaves its bytes", () =
       14: { ...IN_AN_ITEM, "below: numbers": "applied" },
     },
     linkCards: { 1: ON_THE_PAGE, 3: ON_THE_PAGE, 5: ON_THE_PAGE },
-    // The two toggles stand right below each other.
-    contents: { 1: ON_THE_PAGE, 4: without(ON_THE_PAGE, "below"), 5: without(ON_THE_PAGE, "above", "over it") },
+    // The two toggles stand right below each other, and neither can be written anew to pass the other.
+    contents: {
+      1: ON_THE_PAGE,
+      4: { ...without(ON_THE_PAGE, "below"), "on it: moved down": "protected" },
+      5: { ...without(ON_THE_PAGE, "above", "over it"), "on it: moved up": "protected" },
+    },
   };
   test.each(CARDS)("%s", (name) => {
     const { session } = open(name);
@@ -398,6 +406,8 @@ const LINE: Record<string, (block: Block) => Edit> = {
   "three lines pasted": (block) => ({ type: "paste", range: { from: end(block), to: end(block) }, text: "\none\ntwo" }),
   "a new divider": (block) => ({ type: "insertBlock", at: start(block), blockType: "divider" }),
   "the callout command": (block) => ({ type: "toggleCallout", at: start(block) }),
+  "moved up": (block) => ({ type: "moveBlock", range: { from: end(block), to: end(block) }, direction: "up" }),
+  "moved down": (block) => ({ type: "moveBlock", range: { from: end(block), to: end(block) }, direction: "down" }),
   "a code block": (block) => ({ type: "setBlockType", at: start(block), blockType: "codeBlock" }),
   "a line break": (block) => ({ type: "insert", at: end(block), text: "\u2028" }),
   "Tab in code": (block) => ({ type: "indentCode", range: all(block) }),

@@ -55,6 +55,8 @@ export function inputLabels(): Record<string, string> {
     callout: t("command.callout"),
     codeBlock: t("command.code"),
     plainText: t("documentReader.plainText"),
+    moveUp: t("block.moveUp"),
+    moveDown: t("block.moveDown"),
     cancel: t("common.cancel"),
     save: t("common.save"),
   };

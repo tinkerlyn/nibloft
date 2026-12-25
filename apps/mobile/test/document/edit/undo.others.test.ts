@@ -437,6 +437,8 @@ describe("a step that made or removed blocks or things in the text goes once som
       (w) => ({ type: "toggleCallout", at: point(w.ref("two"), 0) }),
       { after: "three" },
     ],
+    ["a line moved up", [p("one"), p("two")], (w) => ({ type: "moveBlock", range: range(w.ref("two"), 1), direction: "up" }), { after: "two" }],
+    ["a list item moved down", [list("one", "two")], (w) => ({ type: "moveBlock", range: range(w.ref("one"), 1), direction: "down" }), { after: "one" }],
     ["pasted lines", [p("one two")], (w) => ({ type: "paste", range: range(w.ref("one two"), 3), text: "A\nB" }), { after: "two" }],
     ["a deletion over three lines, in what was left of the last one", lines, (w) => ({ type: "delete", range: over(w) }), { after: "last" }],
     ["a deletion over three lines, in what was left of the first one", lines, (w) => ({ type: "delete", range: over(w) }), { before: "top" }],
@@ -505,6 +507,20 @@ describe("a step that made or removed blocks or things in the text goes once som
     expect(shown.join("|")).toContain("abc");
     expect(w.redo()).toBe("undo-unavailable");
     expect(w.texts()).toEqual(shown);
+    w.meet();
+  });
+
+  test("a line moved past another stays while someone types in that one, and undo puts the line back", () => {
+    const w = open([p("one"), p("two"), p("end")]);
+    w.ipad({ type: "moveBlock", range: range(w.ref("two"), 1), direction: "up" });
+    w.send();
+    w.types("abc", { after: "one" });
+    w.read();
+    expect(w.undo()).toBe("applied");
+    expect(w.texts()).toEqual(["oneabc", "two", "end"]);
+    w.meet();
+    expect(w.redo()).toBe("applied");
+    expect(w.texts()).toEqual(["two", "oneabc", "end"]);
     w.meet();
   });
 

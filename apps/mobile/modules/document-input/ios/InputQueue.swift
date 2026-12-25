@@ -1,7 +1,7 @@
 import Foundation
 
 enum InputAction: Equatable {
-  case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, callout, undo, redo
+  case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, callout, moveUp, moveDown, undo, redo
   /// A paste of plain text; a link to set (nil removes it); a text block type; a divider or quote after the block.
   case paste(String), link(String?), blockType(String), insertBlock(String)
   /// What was chosen for an "@" and the word after it, as JSON; the link at a point as a chip, or the chip there as a link.
@@ -9,6 +9,8 @@ enum InputAction: Equatable {
 
   /// Undo and redo are made nowhere in particular: no change is in their way.
   var history: Bool { self == .undo || self == .redo }
+  /// The selected blocks change places with the one above or below them.
+  var move: Bool { self == .moveUp || self == .moveDown }
 }
 
 struct InputRequest {
@@ -118,9 +120,10 @@ struct InputQueue {
   func awaits(_ acks: [InputAcknowledgment]) -> Bool { pending.map { $0.map(\.sequence) == acks.map(\.sequence) } ?? false }
 
   /// The member at `index` was applied and left the caret at `landing`. Edits over several blocks that were asked for over
-  /// the same selection since go there: that edit took the place of their range, or an undo changed what is in it.
+  /// the same selection since go there: that edit took the place of their range, or an undo changed what is in it. A move
+  /// leaves the blocks selected where they are now, and changed nothing in them.
   mutating func applied(_ index: Int, landing: InputSelection) {
-    guard let member = pending?[index].request, !landing.acrossBlocks else { return }
+    guard let member = pending?[index].request, !landing.acrossBlocks || member.action.move else { return }
     let tookPlace = !member.action.history && member.target.acrossBlocks
     func landed(_ request: InputRequest) -> InputRequest {
       guard request.followsCaret, request.generation == member.generation, request.target.acrossBlocks, !request.action.history,
@@ -255,6 +258,8 @@ struct InputQueue {
     let coordinates = BlockRefusals(coordinates: coordinates, blocks: blocks)
     guard let index = coordinates.index(of: point.block) else { throw InputRefusal.invalidRange }
     let block = blocks[index]
+    // Whole blocks move, dividers and cards too. Whether they can is for JavaScript to say, which knows what is in them.
+    if request.action.move { return InputEdit(type: .moveBlock, range: target, direction: request.action == .moveUp ? "up" : "down") }
     if let edit = try blockEdit(request, block: block, index: index, in: blocks) { return edit }
     if target.acrossBlocks {
       switch request.action {
@@ -329,7 +334,7 @@ struct InputQueue {
       return InputEdit(type: .toggleTask, at: point)
     case .callout:
       return InputEdit(type: .toggleCallout, at: point)
-    case .undo, .redo:
+    case .moveUp, .moveDown, .undo, .redo:
       return nil
     }
   }

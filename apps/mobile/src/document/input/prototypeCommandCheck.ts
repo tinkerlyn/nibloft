@@ -36,7 +36,7 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   const since = (count: number) => events.slice(count);
   const refusedSince = (count: number, reason: string) => since(count).some((event) => event.type === "refused" && event.reason === reason);
   const after = (name: string) => model.after(name);
-  const run = async (kind: "key" | "menu" | "bar", name: string, until: (block: (ref: string) => Block | undefined) => boolean) => {
+  const run = async (kind: "key" | "menu" | "bar" | "voiceAction", name: string, until: (block: (ref: string) => Block | undefined) => boolean) => {
     await step(kind, { name });
     await drain(() => until(block));
   };
@@ -47,7 +47,7 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   await step("select", { selection: selection("intro", 0, 5) });
   const state = await step("controls");
   const shortcuts = ["bold", "italic", "underline", "strike", "code", "highlight", "link", "paragraph", "heading1", "heading2", "heading3"];
-  for (const name of [...shortcuts, "bullet", "ordered", "task", "undo", "redo", "softBreak", "forward"]) {
+  for (const name of [...shortcuts, "bullet", "ordered", "task", "undo", "redo", "softBreak", "forward", "moveUp", "moveDown"]) {
     check(state.shortcuts.includes(name), `No ${name} shortcut`);
   }
   for (const name of ["bold", "italic", "underline", "strike", "code", "link"]) check(state.menu.includes(name), `No ${name} menu item`);
@@ -71,6 +71,8 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
     "callout",
     "codeBlock",
     "divider",
+    "moveUp",
+    "moveDown",
   ]) {
     check(state.bar.includes(name), `No ${name} in the shortcut bar`);
   }
@@ -159,6 +161,15 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   cases.push("The block menu's Code block makes the line code, where Enter, Tab and a paste write plain text, and Text makes it a line again");
   cases.push("⌘⌥0–3, ⌘⇧7–9, Tab and ⇧Tab, and the shortcut bar's block menu, indent and outdent change the block");
   cases.push("The block menu's Callout puts the line in a callout and takes it out again");
+  const below = after("intro")!.ref;
+  for (const kind of ["key", "bar", "voiceAction"] as const) {
+    await step("select", { selection: selection("intro", 3) });
+    await run(kind, "moveDown", () => after(below)?.ref === model.ref("intro"));
+    const moved = (await step("inspect")).selection?.from;
+    check(moved?.block === model.ref("intro") && moved?.offset === 3, "The caret did not stay in the moved line");
+    await run(kind, "moveUp", () => after("intro")?.ref === below);
+  }
+  cases.push("⌘⇧↓ and ⌘⇧↑, the block menu and VoiceOver's actions move the line past the next one and back, with the caret in it");
   cases.push("The shortcut bar's block menu makes a list one of another kind, with its text; a heading in a list is refused");
 
   await step("select", { selection: selection("intro", 3) });

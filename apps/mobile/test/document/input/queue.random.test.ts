@@ -42,14 +42,18 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
   }, 120_000);
   afterAll(() => input.stop());
 
-  it("no edit over several blocks takes away a word the person had not seen", { timeout: 120_000 }, async () => {
-    const seen = { made: 0, refused: 0, taken: 0 };
-    for (let seed = 1; seed <= RUNS; seed++) await run(seed, seen);
+  it.each([
+    ["", false],
+    [", with Move up and Move down among the edits", true],
+  ])("no edit over several blocks takes away a word the person had not seen%s", { timeout: 120_000 }, async (_name, moves) => {
+    const seen = { made: 0, refused: 0, taken: 0, moved: 0 };
+    for (let seed = 1; seed <= RUNS; seed++) await run(seed, seen, moves);
     if (process.env.QUEUE_RUNS) process.stdout.write(`${JSON.stringify(seen)}\n`);
     // The runs do meet both ends: edits made that take seen words away, and edits refused for a change.
     expect(seen.made).toBeGreaterThan(RUNS * 3);
     expect(seen.refused).toBeGreaterThan(RUNS);
     expect(seen.taken).toBeGreaterThan(RUNS);
+    expect(seen.moved > RUNS).toBe(moves);
   });
 
   it("a word typed quickly over several blocks is whole, whatever someone else types beside them meanwhile", async () => {
@@ -183,7 +187,7 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     context.destroy();
   });
 
-  async function run(seed: number, seen: Record<"made" | "refused" | "taken", number>) {
+  async function run(seed: number, seen: Record<"made" | "refused" | "taken" | "moved", number>, moves: boolean) {
     const random = randomOf(seed);
     const items = ["four", "five"].map((line) => node("listItem", {}, p(line)));
     const doc = contentDocument([p("one"), p("two two"), node("horizontalRule"), p("three"), node("bulletList", {}, ...items), p("six"), p("seven")]);
@@ -229,7 +233,8 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
         const [from, to] = random.chance(0.15) ? [ends[0], ends[0]] : ends.sort((a, b) => order(a) - order(b));
         last = heard(await ask({ select: { from, to }, time }), `select ${JSON.stringify([from.offset, to.offset])}`);
       }
-      const action = [{ action: "backward" }, { action: "text", text: "k" }, { action: "paste", text: "a\nb" }, { action: "undo" }][random.below(10) % 4];
+      const actions = [{ action: "backward" }, { action: "text", text: "k" }, { action: "paste", text: "a\nb" }, { action: "undo" }];
+      const action = moves && random.chance(0.3) ? { action: random.chance(0.5) ? "moveUp" : "moveDown" } : actions[random.below(10) % 4];
       for (let key = random.chance(0.3) ? 3 : 1; key > 0; key--) {
         shown.set(time, screen());
         last = heard(await ask({ ...action, time }), `${action.action} at ${time}`);
@@ -271,6 +276,7 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       const own = attempts.findIndex(({ sequences }) => sequences.includes(member.sequence));
       if (!across || !attempts[own]?.accepted) return;
       seen.made++;
+      if (edit.type === "moveBlock") seen.moved++;
       // The edit over several blocks alone: an edit in one block before it in the batch follows its own rule.
       const before = attempts[own - 1]?.after ?? start;
       const { after } = attempts[own];
