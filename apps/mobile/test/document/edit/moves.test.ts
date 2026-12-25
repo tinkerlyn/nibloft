@@ -59,8 +59,9 @@ describe("the caret's line", () => {
     expect(session.texts()).toEqual(["one", "two two", "three"]);
     expect(places(session, undone.status === "applied" ? undone.selection : undefined)).toEqual([1, 4, 1, 4]);
     expect(session.controller.state()).toEqual({ canUndo: false, canRedo: true });
-    session.edit({ type: "redo" });
+    const redone = session.edit({ type: "redo" });
     expect(session.texts()).toEqual(["two two", "one", "three"]);
+    expect(places(session, redone.status === "applied" ? redone.selection : undefined)).toEqual([0, 4, 0, 4]);
     expect(moved(session, "down", lines(session, [0, 7]))).toEqual([1, 7, 1, 7]);
     expect(moved(session, "down", lines(session, [1, 7]))).toEqual([2, 7, 2, 7]);
     expect(session.texts()).toEqual(["one", "three", "two two"]);
@@ -258,6 +259,7 @@ test("any selection on random pages: every line keeps its text and style, the se
       const ends = [place(), place()].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
       const selected = below(2) ? lines(session, ends[0]) : lines(session, ends[0], ends[1]);
       const before = session.texts();
+      const start = places(session, selected);
       const ack = move(session, below(2) ? "up" : "down", selected);
       if (ack.status === "refused") {
         expect(ack.reason).toBe("protected");
@@ -286,10 +288,21 @@ test("any selection on random pages: every line keeps its text and style, the se
       if (ack.patch) {
         // Each move an undo step of its own.
         session.context.history.group(() => undefined);
-        session.edit({ type: "undo" });
+        // A place beside a card or a divider cannot be remembered.
+        const known = ([at]: readonly number[]) => !["card", "divider"].includes(session.replica.blocks[at].kind);
+        const [a, b, c, d] = places(session, selection)!;
+        const caret = [[c, d], [a, b]].find(known);
+        const undone = session.edit({ type: "undo" });
         expect(session.texts()).toEqual(before);
-        session.edit({ type: "redo" });
+        expect(places(session, undone.status === "applied" ? undone.selection : undefined)).toEqual(
+          known(start!) && known(start!.slice(2)) ? start : undefined,
+        );
+        // Redo leaves a caret at the end of the lines that were selected, or at their start.
+        const redone = session.edit({ type: "redo" });
         expect(session.texts()).toEqual(after);
+        const redo = places(session, redone.status === "applied" ? redone.selection : undefined);
+        if (caret) expect(redo).toEqual([...caret, ...caret]);
+        else expect(redo?.slice(0, 2)).toEqual(redo?.slice(2));
         session.verify();
         session.context.history.group(() => undefined);
       }

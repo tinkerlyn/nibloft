@@ -185,9 +185,12 @@ still exceeds the server's limit blocks the page as `too-large`.
 
 **Selection.** The landing selection is the model's relative selection resolved with `resolveSelection`; a null
 selection keeps the displayed one. Retyping, converting to a list, indenting and outdenting recreate the block and the
-model puts the caret at its start: the controller keeps the caret at the offset the person had, in the block holding
-the same text at the same place in the moved unit. Each undo step stores the relative selection from before the edit
-and restores it.
+model puts the caret at its start: the controller keeps the caret at the offset the person had, in the block holding the
+same text at the same place in the moved unit. Each undo step stores two relative selections: what was selected before
+its first edit, which an undo gives back, and the caret its last edit left, which a redo gives back. A redo never gives
+back a range: after an edit over several blocks the range's two ends lie around what is left of them, and the next key
+would delete that. A place beside a card or a divider has no relative position: an undo then keeps the displayed
+selection, and a redo takes the nearest place of the edit that has one.
 
 **Batches and safety.** A coalesced group holds no hard break, since a hard break is its own model intent. A paste of
 several lines, soft breaks and the first text typed into an empty Document run as one attempt of the editing context:

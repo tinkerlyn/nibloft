@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { content, type ContentNode } from "../../../src/document/input/prototypeDocument";
-import type { Edit } from "../../../src/document/input/protocol";
+import type { Edit, Point, Selection } from "../../../src/document/input/protocol";
 import { contentDocument, editing, point } from "./helpers";
 
 /**
@@ -8,9 +8,11 @@ import { contentDocument, editing, point } from "./helpers";
  * over several blocks, undoes and redoes, in steps of one edit or of several. Every character is unique. Each undo has to
  * bring back exactly the page from before its step, and each redo the one from after it: every line with its type, its
  * text once and in its order. A step that changed nothing in the end (Enter and Backspace) is passed over, as Yjs does.
+ * An undo selects what was selected before the step, and a redo leaves the caret where the step had left it: a letter
+ * typed right after some of the redos has to be all that changes.
  *
  * Text may never be missing or stand twice. In the wrong order it can still come back in a rare case, which
- * `undo.order.test.ts` pins ("FAULT: lines pasted into a word that an undo had brought back ..."): 20 of the 127,000
+ * `undo.order.test.ts` pins ("FAULT: lines pasted into a word that an undo had brought back ..."): 23 of the 132,000
  * steps of 5,000 walks.
  *
  * NIBLOFT_UNDO_SEED runs one seed and prints its steps, NIBLOFT_UNDO_SEED_FROM and NIBLOFT_UNDO_SEEDS a range;
@@ -36,7 +38,15 @@ function random(seed: number) {
 const FIRST = 0x4e00;
 const charactersOf = (page: string) => [...page].filter((character) => character.charCodeAt(0) >= FIRST).sort();
 type Fault = "missing" | "twice" | "misplaced";
-const totals = { steps: 0, applied: 0, refused: 0 };
+/** A place by the number of its line, as refs change. */
+type Place = readonly [line: number, offset: number];
+interface Step {
+  readonly before: string;
+  after: string;
+  readonly selected: readonly [Place, Place];
+  caret: Place;
+}
+const totals = { steps: 0, applied: 0, refused: 0, letters: 0 };
 
 /** What a step brought back wrongly first, if any. */
 function walk(seed: number): { fault: Fault; log: string } | undefined {
@@ -50,8 +60,10 @@ function walk(seed: number): { fault: Fault; log: string } | undefined {
   });
   const { controller, context } = session;
   const page = () => session.replica.blocks.map(({ kind }, index) => `${kind}:${session.text(index)}`).join(" | ");
-  /** The pages before and after each step of the two stacks. */
-  const pages: Record<"undo" | "redo", { before: string; after: string }[]> = { undo: [], redo: [] };
+  const place = ({ block, offset }: Point): Place => [session.replica.blocks.findIndex(({ ref }) => ref === block), offset];
+  const places = ({ from, to }: Selection) => [place(from), place(to)] as const;
+  /** The pages before and after each step of the two stacks, what was selected before it and where it left the caret. */
+  const pages: Record<"undo" | "redo", Step[]> = { undo: [], redo: [] };
   const depth = (stack: "undo" | "redo") => context.undoManager[`${stack}Stack`].length;
 
   const edit = (): Edit => {
@@ -81,12 +93,30 @@ function walk(seed: number): { fault: Fault; log: string } | undefined {
     }
   };
 
-  /** Undoes or redoes, and says what came back wrongly. */
-  const step = (direction: "undo" | "redo"): Fault | undefined => {
+  /** Types a letter where a redo left the caret: nothing else may change. */
+  const letter = (at: Point, [line, offset]: Place) => {
+    const [before, kinds] = [session.texts(), session.replica.blocks.map(({ kind }) => kind)];
+    const typed = characters()[0];
+    const own = page();
+    context.undoManager.stopCapturing();
+    const ack = session.edit({ type: "insert", at, text: typed });
+    context.undoManager.stopCapturing();
+    session.verify();
+    log.push(`${typed} at ${line}:${offset}: ${ack.status} > ${page()}`);
+    expect(session.texts()).toEqual(before.with(line, `${before[line].slice(0, offset)}${typed}${before[line].slice(offset)}`));
+    expect(session.replica.blocks.map(({ kind }) => kind)).toEqual(kinds);
+    pages.undo.push({ before: own, after: page(), selected: [[line, offset], [line, offset]], caret: [line, offset + 1] });
+    pages.redo = [];
+    totals.letters++;
+  };
+
+  /** Undoes or redoes, and says what came back wrongly. `types`: a letter may follow a redo. */
+  const step = (direction: "undo" | "redo", types = false): Fault | undefined => {
     const [from, to] = direction === "undo" ? [pages.undo, pages.redo] : [pages.redo, pages.undo];
     if (!from.length) return undefined;
     const before = page();
-    const { status } = session.edit({ type: direction });
+    const ack = session.edit({ type: direction });
+    const { status } = ack;
     session.verify();
     totals.steps++;
     log.push(`${direction}: ${status} > ${page()}`);
@@ -111,7 +141,11 @@ function walk(seed: number): { fault: Fault; log: string } | undefined {
     const done = from.pop()!;
     to.push(done);
     const wanted = direction === "undo" ? done.before : done.after;
-    if (page() === wanted) return undefined;
+    if (page() === wanted) {
+      expect(ack.selection && places(ack.selection)).toEqual(direction === "undo" ? done.selected : [done.caret, done.caret]);
+      if (direction === "redo" && types && r(2)) letter(ack.selection!.from, done.caret);
+      return undefined;
+    }
     log.push(`wanted: ${wanted}`);
     const [is, was] = [charactersOf(page()), charactersOf(wanted)];
     return was.some((character) => !is.includes(character)) ? "missing" : is.length > was.length ? "twice" : "misplaced";
@@ -121,17 +155,21 @@ function walk(seed: number): { fault: Fault; log: string } | undefined {
     for (let index = 0; index < EDITS; index++) {
       const kind = r(7);
       if (kind < 2) {
-        const fault = step(kind ? "redo" : "undo") ?? (kind ? undefined : r(2) ? step("undo") : undefined);
+        const fault = step(kind ? "redo" : "undo", true) ?? (kind ? undefined : r(2) ? step("undo") : undefined);
         if (fault) return { fault, log: log.join("\n") };
         continue;
       }
       const [before, steps, asked] = [page(), depth("undo"), edit()];
-      const { status } = session.edit(asked);
+      const over = "range" in asked ? asked.range : { from: (asked as { at: Point }).at, to: (asked as { at: Point }).at };
+      const selected = places(over);
+      const ack = session.edit(asked);
+      const { status } = ack;
       session.verify();
       log.push(`${JSON.stringify(asked)}: ${status} > ${page()}`);
       if (status !== "applied" || (page() === before && depth("undo") === steps)) continue;
-      if (depth("undo") > steps) pages.undo.push({ before, after: page() });
-      else pages.undo.at(-1)!.after = page();
+      const caret = ack.selection ? place(ack.selection.to) : selected[1];
+      if (depth("undo") > steps) pages.undo.push({ before, after: page(), selected, caret });
+      else Object.assign(pages.undo.at(-1)!, { after: page(), caret });
       pages.redo = [];
       expect(depth("undo")).toBe(pages.undo.length);
       if (r(3) === 0) context.undoManager.stopCapturing();

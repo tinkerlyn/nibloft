@@ -658,3 +658,73 @@ describe("refusals", () => {
     expect(session.texts()).toEqual([`o${"x".repeat(10)}`, "end"]);
   });
 });
+
+describe("redo leaves a caret, so the next key takes nothing away", () => {
+  const code = (value: string) => node("codeBlock", { language: "python" }, text(value));
+  /** Pages by what the selection goes over: from "Alpha |paragraph", the second line, into the line before the last. */
+  const PAGES: Record<string, ContentNode[]> = {
+    "two paragraphs": [p("Alpha paragraph"), p("Bravo paragraph")],
+    "a list": [p("Alpha paragraph"), bullets([p("Charlie item")], [p("Delta item")])],
+    "a quote": [p("Alpha paragraph"), node("blockquote", {}, p("Echo quote"), p("Second quote"))],
+    "a callout": [p("Alpha paragraph"), callout(p("Foxtrot callout"), p("Second callout"))],
+    code: [p("Alpha paragraph"), code("golf = 1\nhotel = 2")],
+    "a list, a quote, a callout and code": [
+      p("Alpha paragraph"),
+      bullets([p("Charlie item")]),
+      node("blockquote", {}, p("Echo quote")),
+      callout(p("Foxtrot callout")),
+      code("golf = 1\nhotel = 2"),
+    ],
+    "code to a paragraph": [code("alpha = 1\nbravo = 2"), p("Charlie paragraph")],
+    "inside one callout": [callout(p("Foxtrot callout"), p("Second callout"))],
+  };
+  const EDITS: Record<string, (over: Selection) => Edit> = {
+    Delete: (over) => ({ type: "delete", range: over }),
+    "type over": (over) => ({ type: "replace", range: over, text: "typed" }),
+    "paste over": (over) => ({ type: "paste", range: over, text: "A\nB" }),
+    "Return over": (over) => ({ type: "paste", range: over, text: "\n" }),
+    bold: (over) => ({ type: "toggleMark", range: over, mark: { type: "bold" } }),
+    "a link": (over) => ({ type: "setLink", range: over, href: "https://example.com" }),
+  };
+  const lines = (session: Session) => session.replica.blocks.map(({ kind }, index) => `${kind}:${session.text(index)}`);
+
+  describe.each(Object.entries(PAGES))("over %s", (_page, body) => {
+    // A cut is a Delete by the time it leaves the view.
+    test.each(Object.entries(EDITS))("%s, undo, redo, then a letter: the letter is all that changes", (name, edit) => {
+      const session = open(p("above"), ...body, p("below"));
+      const [page, last] = [lines(session), session.replica.blocks.length - 2];
+      const over = range(session, 1, 6, last, 6);
+      const places = (selection: Selection | undefined) =>
+        [selection!.from, selection!.to].map(({ block, offset }) => [session.replica.blocks.findIndex(({ ref }) => ref === block), offset]);
+      const [, left] = places(applies(session, edit(over)).selection);
+      const edited = lines(session);
+
+      expect(places(applies(session, { type: "undo" }).selection)).toEqual([
+        [1, 6],
+        [last, 6],
+      ]);
+      expect(lines(session)).toEqual(page);
+
+      const { selection } = applies(session, { type: "redo" });
+      expect(lines(session)).toEqual(edited);
+      // Where the edit left it; a mark left its range selected, and redone leaves the caret at the end of it.
+      expect(places(selection)).toEqual([left, left]);
+      if (name === "bold" || name === "a link") expect(left).toEqual([last, 6]);
+
+      applies(session, { type: "insert", at: selection!.from, text: "X" });
+      const [index, offset] = left;
+      const at = edited[index].indexOf(":") + 1 + offset;
+      expect(lines(session)).toEqual(edited.with(index, `${edited[index].slice(0, at)}X${edited[index].slice(at)}`));
+    });
+  });
+
+  test("twice over: undo selects the range each time, redo never does", () => {
+    const session = open(p("Alpha paragraph"), p("Bravo paragraph"), bullets([p("Charlie item")]));
+    applies(session, { type: "delete", range: range(session, 0, 6, 1, 6) });
+    for (let round = 0; round < 3; round++) {
+      expect(applies(session, { type: "undo" }).selection).toEqual(range(session, 0, 6, 1, 6));
+      expect(applies(session, { type: "redo" }).selection).toEqual(range(session, 0, 6, 0, 6));
+      expect(session.texts().slice(0, 2)).toEqual(["Alpha paragraph", "Charlie item"]);
+    }
+  });
+});
