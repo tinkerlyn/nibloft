@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { DOCUMENT_FIELD, type Block, type EditIntent } from "../../src/reuse/document";
+import { DOCUMENT_FIELD, readFragment, type Block, type EditIntent } from "../../src/reuse/document";
 import { base64ToBytes, bytesToBase64 } from "../../src/reuse/surface";
 import fixtures from "../../../../packages/document-model/test/fixtures/web-updates.json";
 import { toHex } from "./suite";
@@ -172,6 +172,14 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
     name: "pageLink",
     attrs: { pageId: "p1", title: "Plans" },
     text: " ",
+  }),
+  insertFragment: ({ first, offset }) => ({
+    type: "insertFragment",
+    range: range(first, offset),
+    fragment: readFragment(
+      { version: 1, openStart: 1, openEnd: 1, content: ["🖋", "b"].map((text) => ({ type: "paragraph", content: [{ type: "text", text }] })) },
+      { address: String, repeat: String, page: () => null },
+    )!,
   }),
   joinBlocks: ({ first, next }) => ({ type: "joinBlocks", block: first, next }),
   indentListItem: ({ item }) => ({ type: "indentListItem", block: item }),

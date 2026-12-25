@@ -389,4 +389,128 @@ do {
   Keyboard.type("\t", in: view.input)
   expect(sent == ["indentCode"], "Tab in code sent \(sent)")
 }
+
+// Copy, cut and paste, on a pasteboard of their own: never the Mac's.
+do {
+  let board = UIPasteboard.withUniqueName()
+  defer { UIPasteboard.remove(withName: board.name) }
+  var sent: [NativeEvent] = []
+  func open(readOnly: Bool = false) -> DocumentInputView {
+    let view = DocumentInputView()
+    view.pasteboard = board
+    view.onInputEvent.handler = { payload in
+      let event = try! JSONDecoder().decode(NativeEvent.self, from: Data((payload["json"] as! String).utf8))
+      if ["edits", "copy", "refused"].contains(event.type) { sent.append(event) }
+    }
+    view.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+    view.layoutIfNeeded()
+    view.setReadOnly(readOnly)
+    view.install(#"{"revision":0,"blocks":[{"ref":"a","kind":"paragraph","runs":[{"text":"één"}]},{"ref":"b","kind":"bullet","runs":[{"text":"two"}]}]}"#)
+    view.input.selectedRange = NSRange(location: 1, length: 4)
+    sent = []
+    return view
+  }
+  func answer(_ view: DocumentInputView, _ rest: String, id: Int) { view.deliver(#"{"type":"copied","id":\#(id)\#(rest)}"#) }
+  func data(_ type: String) -> String? { board.data(forPasteboardType: type).map { String(decoding: $0, as: UTF8.self) } }
+  let (fragment, html) = (DocumentInputView.fragmentType, DocumentInputView.htmlType)
+  // What Safari reads: with HTML alone it takes the rich text that iOS makes of it.
+  func archived() -> String? {
+    let archive = board.data(forPasteboardType: DocumentInputView.archiveType).flatMap { try? PropertyListSerialization.propertyList(from: $0, format: nil) }
+    let page = (archive as? [String: Any])?["WebMainResource"] as? [String: Any]
+    guard page?["WebResourceMIMEType"] as? String == "text/html", page?["WebResourceTextEncodingName"] as? String == "UTF-8" else { return nil }
+    return (page?["WebResourceData"] as? Data).map { String(decoding: $0, as: UTF8.self) }
+  }
+  let selected = InputSelection(from: InputPoint(block: "a", offset: 1), to: InputPoint(block: "b", offset: 1))
+  let forms = #","fragment":"{\"é\":1}","html":"<p data-pm-slice=\"1 1 []\">é</p>""#
+
+  // The text is there at once, and its structure beside it once JavaScript has answered. A page nobody can edit can be copied.
+  for readOnly in [false, true] {
+    let view = open(readOnly: readOnly)
+    view.input.copy(nil)
+    let id = sent.first?.id ?? 0
+    expect(board.string == "én\nt" && data(fragment) == nil && data(html) == nil, "A copy put \(board.items) on the pasteboard")
+    expect(sent.map(\.type) == ["copy"] && id > 0 && sent[0].revision == 0 && sent[0].range == selected, "A copy asked for \(sent)")
+    // iOS raises the count by itself a moment after a copy, with the same on the pasteboard.
+    let count = board.changeCount
+    board.items = board.items
+    expect(board.changeCount != count, "The count did not rise")
+    answer(view, forms, id: id)
+    expect(board.string == "én\nt" && board.items.count == 1, "With its structure, the text is \(board.string ?? "none")")
+    expect(data(fragment) == #"{"é":1}"# && data(html) == #"<meta charset="utf-8"><p data-pm-slice="1 1 []">é</p>"#, "The structure is \(board.items)")
+    expect(archived() == data(html), "The web archive has \(archived() ?? "nothing")")
+  }
+
+  // An answer that comes after something else was copied, or that has nothing to add, changes nothing.
+  do {
+    let view = open()
+    view.input.copy(nil)
+    let id = sent[0].id!
+    board.string = "other"
+    let count = board.changeCount
+    answer(view, forms, id: id)
+    expect(board.string == "other" && board.changeCount == count, "An old answer replaced what was copied since")
+    // Nor does one to a copy that another view has replaced by the same text.
+    view.input.copy(nil)
+    let replaced = sent[1].id!
+    let other = open()
+    other.input.copy(nil)
+    answer(view, forms, id: replaced)
+    expect(sent.count == 1 && board.string == "én\nt" && data(html) == nil, "An answer to a replaced copy put \(board.items) on the pasteboard")
+    sent = []
+    view.input.copy(nil)
+    answer(view, "", id: sent[0].id!)
+    expect(board.string == "én\nt" && data(html) == nil && archived() == nil, "An answer without structure put \(board.items) on the pasteboard")
+  }
+
+  // The page had changed: it is asked again for what is selected now, if that is the same text, and not without end.
+  do {
+    let view = open()
+    view.input.copy(nil)
+    let id = sent[0].id!
+    view.deliver(#"{"type":"remote","patch":{"base":0,"revision":1,"operations":[{"type":"replaceRuns","block":"a","range":{"from":0,"to":0},"runs":[{"text":"xy"}]}]}}"#)
+    answer(view, #","stale":true"#, id: id)
+    expect(sent.count == 2 && sent[1].id == id && sent[1].revision == 1 && sent[1].range?.from == InputPoint(block: "a", offset: 3), "It asked again for \(sent)")
+    for _ in 0..<3 { answer(view, #","stale":true"#, id: id) }
+    expect(sent.count == 3, "It asked \(sent.count) times")
+    view.input.copy(nil)
+    view.input.selectedRange = NSRange(location: 0, length: 1)
+    answer(view, #","stale":true"#, id: sent[3].id!)
+    expect(sent.count == 4 && board.string == "én\nt", "It asked for another selection: \(sent)")
+  }
+
+  // Cut: the copy first, then the deletion; none on a page that is read only.
+  do {
+    let view = open()
+    view.input.cut(nil)
+    expect(board.string == "én\nt" && sent.map(\.type) == ["copy", "edits"], "A cut sent \(sent)")
+    expect(sent[1].edits?.map(\.edit.type) == [.delete] && sent[1].edits?[0].edit.range == selected, "A cut deletes \(sent[1])")
+  }
+
+  // Paste: with the structure that one of our editors put there, and as text whatever else is there, or if that is asked for.
+  func pasted(_ item: [String: Any], plain: Bool = false) -> InputEdit? {
+    let view = open()
+    board.setItems([item])
+    if plain { view.input.pasteAndMatchStyle(nil) } else { view.input.paste(nil) }
+    expect(sent.count == 1 && sent[0].edits?.count == 1, "A paste sent \(sent)")
+    return sent[0].edits?[0].edit
+  }
+  let text = ["public.utf8-plain-text": "é\r\n\u{fffc}" as Any]
+  let web = "<meta charset='utf-8'><p data-pm-slice=\"1 1 []\">é</p>"
+  let both = text.merging([fragment: Data("{}".utf8), html: Data(web.utf8)]) { $1 }
+  let edit = pasted(both)
+  expect(edit?.type == .paste && edit?.range == selected && edit?.text == "é\n\u{fffc}" && edit?.fragment == "{}" && edit?.html == web, "Pasted \(String(describing: edit))")
+  let words = ["public.utf8-plain-text": "é\nx" as Any]
+  let long = String(repeating: "x", count: DocumentInputView.formLimit)
+  for (item, plain) in [
+    (both.merging(words) { $1 }, true),
+    (words.merging([html: Data("<p>é</p>".utf8)]) { $1 }, false),
+    (words.merging([html: Data((web + long).utf8), fragment: Data((long + "x").utf8)]) { $1 }, false),
+    (words.merging([fragment: Data([0xff, 0xfe])]) { $1 }, false),
+  ] {
+    let edit = pasted(item, plain: plain)
+    expect(edit?.text == "é\nx" && edit?.fragment == nil && edit?.html == nil, "Pasted \(String(describing: edit).prefix(200))")
+  }
+  // Text beside a structure may be longer than text alone may.
+  expect(pasted(both.merging(["public.utf8-plain-text": String(long.prefix(30_000)) as Any]) { $1 })?.fragment == "{}", "A long copy of an editor's was not sent")
+}
 print("ok")

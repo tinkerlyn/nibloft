@@ -119,10 +119,11 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     }
   });
 
-  it("lines cut with their last line break and pasted in the same place are the page again", async () => {
+  it("lines cut with their last line break and pasted in the same place are the page again, as text and with their structure", async () => {
     const lines = ["one", "", "three", "four"];
     const list = node("bulletList", {}, ...lines.map((line) => node("listItem", {}, p(line))));
-    for (const body of [lines.map(p), [list], [node("blockquote", {}, ...lines.map(p))]]) {
+    const bodies = [lines.map(p), [list], [node("blockquote", {}, ...lines.map(p))]];
+    for (const [form, body] of [undefined, "fragment", "html"].flatMap((form) => bodies.map((body) => [form, body] as const))) {
       const context = createEditingContext(contentDocument([...body, p("below")]).getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: true });
       const toView: Delivery[] = [];
       const controller = new DocumentController(context, {
@@ -142,12 +143,22 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       const at = (index: number) => ({ block: snapshot.blocks[index].ref, offset: 0 });
       await ask({ snapshot });
       // Down with Shift held: from the start of one line to the start of a later one.
-      const { copied } = await ask({ select: { from: at(0), to: at(3) } });
+      const range = { from: at(0), to: at(3) };
+      const { copied } = await ask({ select: range });
       expect(copied).toBe("one\n\nthree\n");
+      const stored = () =>
+        context.doc
+          .getXmlFragment(DOCUMENT_FIELD)
+          .toString()
+          .replace(/ (blockId|edited\w*)="[^"]*"/g, "");
+      const before = stored();
+      controller.receive({ type: "copy", id: 1, revision: snapshot.revision, range });
+      const { fragment, html } = toView.pop() as Extract<Delivery, { type: "copied" }>;
       await act({ action: "backward" });
       expect(texts()).toEqual(["four", "below"]);
-      await act({ action: "paste", text: copied });
+      await act({ action: "paste", text: copied, ...(form === "fragment" ? { fragment } : form && { html }) });
       expect(texts()).toEqual([...lines, "below"]);
+      if (form) expect(stored()).toBe(before);
       controller.destroy();
       context.destroy();
     }
@@ -214,6 +225,9 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     let view: Snapshot = controller.snapshot();
     const shown = new Map<number, string>();
     const screen = () => view.blocks.map(blockText).join("\n");
+    /** Every word there was on the screen until then, by the same times. */
+    const known = new Map<number, string>();
+    let ever = "";
     const log: string[] = [];
     const heard = (answer: InputAnswer, what: string) => {
       log.push(`${what}${answer.refusals.length ? `: refused ${answer.refusals}` : ""}`);
@@ -221,6 +235,10 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       if (answer.edits.length) toModel.push({ answer });
       return answer;
     };
+    /** An item of a list and a line. */
+    const [item, line] = ["a", "b"].map((text) => ({ type: "paragraph", content: [{ type: "text", text }] }));
+    const copied = [{ type: "bulletList", content: [{ type: "listItem", content: [item] }] }, line];
+    const fragment = JSON.stringify({ version: 1, openStart: 0, openEnd: 1, content: copied });
     let last = heard(await ask({ snapshot: view, time: 0 }), "open");
     let words = 0;
 
@@ -235,12 +253,19 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
         const [from, to] = random.chance(0.15) ? [ends[0], ends[0]] : ends.sort((a, b) => order(a) - order(b));
         last = heard(await ask({ select: { from, to }, time }), `select ${JSON.stringify([from.offset, to.offset])}`);
       }
-      const actions = [{ action: "backward" }, { action: "text", text: "k" }, { action: "paste", text: "a\nb" }, { action: "undo" }, { action: "bold" }];
+      const actions = [
+        { action: "backward" },
+        { action: "text", text: "k" },
+        { action: "paste", text: "a\nb", ...(random.chance(0.5) && { fragment }) },
+        { action: "undo" },
+        { action: "bold" },
+      ];
       const formats = ["bullet", "heading1", "quote"].map((action) => ({ action }));
       const other = random.chance(0.25) ? formats[random.below(3)] : actions[random.below(12) % 5];
       const action = moves && random.chance(0.3) ? { action: random.chance(0.5) ? "moveUp" : "moveDown" } : other;
       for (let key = random.chance(0.3) ? 3 : 1; key > 0; key--) {
         shown.set(time, screen());
+        known.set(time, (ever += screen()));
         last = heard(await ask({ ...action, time }), `${action.action} at ${time}`);
       }
     };
@@ -250,7 +275,8 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       const word = String.fromCharCode(0x4e00 + words++);
       const lines: Y.XmlElement[] = [];
       const collect = (parent: Y.XmlFragment | Y.XmlElement) => {
-        for (const child of parent.toArray()) if (child instanceof Y.XmlElement) child.nodeName === "paragraph" ? lines.push(child) : collect(child);
+        for (const child of parent.toArray())
+          if (child instanceof Y.XmlElement) /^(paragraph|heading)$/.test(child.nodeName) ? lines.push(child) : collect(child);
       };
       collect(fragment);
       const line = lines[random.below(lines.length)];
@@ -294,14 +320,17 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       seen.marked += marked.length;
       const formatted = covered.flatMap((block) => blockText(block).match(/[\u4e00-\u9fff]/gu) ?? []);
       seen.formatted += formatted.length;
-      const saw = shown.get(answer.asked.at(-1)!)!;
-      for (const word of [...gone, ...marked, ...formatted])
-        if (!saw.includes(word)) throw new Error(`Seed ${seed}: ${word} went unseen\n${log.slice(-25).join("\n")}\nshown: ${saw}`);
+      const [saw, knew] = [shown, known].map((screens) => screens.get(answer.asked.at(-1)!)!);
+      // A line that an undo brings back between two selected ones takes the format asked for after that undo. Its words are not
+      // new to the person, who had deleted it.
+      const unseen = [...[...gone, ...marked].filter((word) => !saw.includes(word)), ...formatted.filter((word) => !knew.includes(word))];
+      for (const word of unseen) throw new Error(`Seed ${seed}: ${word} went unseen\n${log.slice(-25).join("\n")}\nshown: ${saw}`);
     };
     const arrive = async (time: number) => {
       const delivery = toView.shift()!;
       if (delivery.type === "remote") view = applyPatch(view, delivery.patch);
       if (delivery.type === "acks") for (const ack of delivery.acks) if (ack.status === "applied" && ack.patch) view = applyPatch(view, ack.patch);
+      ever += screen();
       last = heard(await ask({ deliver: delivery, time }), `arrives: ${delivery.type}`);
     };
 

@@ -18,7 +18,7 @@ import { pendingDocumentEdits, readRecoveredText } from "../../../src/document/e
 import { DocumentEditing } from "../../../src/document/edit/editing";
 import { documentRemoteWire, PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { documentUpdateWire } from "../../../src/document/edit/send";
-import { blockText } from "../../../src/document/input/protocol";
+import { blockText, plainText as copiedText, sliceRuns } from "../../../src/document/input/protocol";
 import { personColor } from "../../../src/document/live/presence";
 import { liveRoutes } from "../../../src/document/live/protocol";
 import { DownloadQueue } from "../../../src/downloads/queue";
@@ -272,10 +272,7 @@ export async function mixedWorld() {
    * the app's do. It is left out by default, for the scenarios that count reads or decide when the iPad reads;
    * MIXED_LIVE=1 makes it the default.
    */
-  async function device(
-    directory = join(root, "ipad"),
-    { describer, strict = process.env.MIXED_STRICT !== "0", live = process.env.MIXED_LIVE === "1" } = {},
-  ) {
+  async function device(directory = join(root, "ipad"), { describer, strict = process.env.MIXED_STRICT !== "0", live = process.env.MIXED_LIVE === "1" } = {}) {
     const files = nodeFiles(directory);
     const manager = new ReplicaManager(nodeSql, files);
     // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.
@@ -406,7 +403,7 @@ export async function mixedWorld() {
         const timer = manual.setTimeout(run, ms);
         return () => manual.clearTimeout(timer);
       };
-      return { describe: describer ? describer(doc) : made.describe, schedule };
+      return { ...made, ...(describer && { describe: describer(doc) }), schedule };
     };
     cleanup(async () => editing.destroy(), "the iPad's editing");
     const detachSender = drafts.sender.attach(context, manual);
@@ -580,6 +577,21 @@ export async function mixedWorld() {
         text: () => blocks().map(blockText),
         find,
         batch,
+        /** What a copy of the range puts on the pasteboard: the view the text, and beside it the forms it gets for its `copy`. */
+        copy(range) {
+          const [first, last] = [range.from, range.to].map(({ block }) => blocks().findIndex(({ ref }) => ref === block));
+          const covered = blocks().slice(first, last + 1);
+          const text = copiedText(
+            covered.map((block, index) => {
+              const [from, to] = [index ? 0 : range.from.offset, index === last - first ? range.to.offset : blockText(block).length];
+              return "runs" in block ? { ...block, runs: sliceRuns(block.runs, from, to) } : block;
+            }),
+          );
+          const id = ++sequence;
+          pane.receive({ type: "copy", id, revision: view.revision, range });
+          const { fragment, html } = deliveries.find((delivery) => delivery.type === "copied" && delivery.id === id && !delivery.stale);
+          return { text, fragment, html: `<meta charset="utf-8">${html}` };
+        },
         /** Who the names above the page say is there. */
         people: () => room?.peers().map(({ name }) => name) ?? [],
         /** The caret right after `needle` with the keyboard's focus, or without it, as the native view reports it. */

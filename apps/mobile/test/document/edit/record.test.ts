@@ -81,6 +81,38 @@ describe("what an attempt's record tells", () => {
     expect(page.shown(record.typed)).toBe(text.replace(/[\r\n]/g, "."));
   });
 
+  it("a paste with its structure, each unit at its place in the text, wherever it goes", () => {
+    const line = (...inline: ContentNode[]) => ({ type: "paragraph", content: inline });
+    const mention = content.node("userMention", { userId: "u", name: "Ada" });
+    const copied = [
+      line(content.text("ab", "bold"), content.node("hardBreak"), mention, content.text("c")),
+      content.node("horizontalRule"),
+      line(),
+      content.node("bulletList", {}, content.node("listItem", {}, line(content.text("d")), content.node("codeBlock", {}, content.text("e\n\nf")))),
+      line(content.text("gh")),
+    ];
+    const text = `ab${hardBreak}\ufffcc\n\nd\ne${hardBreak}${hardBreak}f\ngh`;
+    const paste = { type: "paste", text: "in plain text", fragment: JSON.stringify({ version: 1, openStart: 1, openEnd: 1, content: copied }) } as const;
+    for (const [from, to] of [
+      [0, 0],
+      [2, 2],
+      [2, 9],
+      [5, 9],
+    ] as const) {
+      const page = editor("hello", "world");
+      const at = (offset: number) => (offset < 6 ? point(page.ref(0), offset) : point(page.ref(1), offset - 6));
+      const { typed, record } = page.edit({ ...paste, range: { from: at(from), to: at(to) } });
+      expect([typed, record.complete]).toEqual([text, true]);
+      // A divider and the breaks between lines have no unit; one of code is a newline character.
+      expect(page.shown(record.typed)).toBe(text.replaceAll("\n", ".").replace("\ufffc", "<userMention>").replace(`e${hardBreak}${hardBreak}f`, "e\n\nf"));
+      expect(page.edit({ type: "undo" }).record.complete).toBe(true);
+      expect(page.texts()).toEqual(["hello", "world"]);
+    }
+    // Where its structure cannot go, its text is what was typed.
+    const code = editor(content.node("codeBlock", {}, content.text("ab")));
+    expect(code.edit({ ...paste, range: range(code.ref(0), 1) }).typed).toBe("in plain text");
+  });
+
   it("in code every character has a unit, its line breaks and the spaces of Tab too", () => {
     const page = editor("above", content.node("codeBlock", {}, content.text("ab\ncd")));
     const over = { from: point(page.ref(0), 5), to: point(page.ref(1), 1) };

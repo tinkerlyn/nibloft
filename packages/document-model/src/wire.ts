@@ -103,7 +103,8 @@ export function newElement(node: ProseMirrorNode): Y.XmlElement {
   return result;
 }
 
-export function newChildren(node: ProseMirrorNode): (Y.XmlElement | Y.XmlText)[] {
+/** `format`: how the marks of its text are written. */
+export function newChildren(node: Pick<ProseMirrorNode, "forEach">, format = markAttrs): (Y.XmlElement | Y.XmlText)[] {
   const children: (Y.XmlElement | Y.XmlText)[] = [];
   let text: Y.XmlText | undefined;
   let offset = 0;
@@ -114,7 +115,7 @@ export function newChildren(node: ProseMirrorNode): (Y.XmlElement | Y.XmlText)[]
         children.push(text);
         offset = 0;
       }
-      text.insert(offset, child.text!, markAttrs(child.marks));
+      text.insert(offset, child.text!, format(child.marks));
       offset += child.text!.length;
     } else {
       text = undefined;

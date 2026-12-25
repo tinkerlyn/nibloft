@@ -236,7 +236,7 @@ subscriptions. The caller owns the Y.Doc.
   quote in two, with the caret in the second quote's empty first line,
   where Enter takes it out. `splitBlock` with `stay: true` keeps an empty
   line in its quote, for the blank lines of a pasted text. A known block
-  with opaque descendants cannot be deleted. Multi-block paste is outside this API.
+  with opaque descendants cannot be deleted.
 - `replaceAcrossBlocks` deletes, or replaces with text, everything from a point
   in one text block (`from`) to a point in a later one (`to`). The page ends as
   the web's editor leaves it for the same selection and key: the first block is
@@ -291,6 +291,9 @@ subscriptions. The caller owns the Y.Doc.
   Edit tracking marks the lines the web marks: ProseMirror moves a block down by
   writing the one below above it, so then it is that one. Lines inside a card are
   not marked.
+- `copy(range, rules)` gives what the range covers with its structure, as JSON and as
+  the HTML of the web's editor, and `insertFragment` puts such content in place of a
+  range: [Copied content](#copied-content).
 - `insertInline` puts a mention, a date, a page link, a link chip or an equation in
   place of a range of one text block, which can be empty, and `text` without marks
   behind it: the web's commands write a space there. The caller gives the attributes
@@ -417,6 +420,7 @@ to retained XML nodes even when some of their original characters move.
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |
 | `replaceAcrossBlocks` that deletes from the start of the first block | Deletes the first block and those in between. Keeps the last one, whose text nodes only lose the characters in the range. | Same document. Where the range ends inside the last block, the web keeps the first block's items and copies the text of the last one: typing in the last block stays with the model and goes on the web, typing in the first one the other way round. |
+| `insertFragment` | Keeps the blocks the range starts and ends in where the web keeps them, with every unit outside the range, and writes what is new. Of a line cut in two, the longer part stays and the other one is copied. | Same document, but for lines pasted into a quote, a callout or a list of their own kind ([below](#copied-content)). |
 | `moveBlock` | Recreates what moves, or what it passes where only that can be copied, and keeps the other one's items. | Same document. The web keeps the one that ends above, whichever was moved, and recreates the other. Of two list items it keeps both and writes the text of each into the other. |
 | `deleteBlock` clearing the only required paragraph in the document | Keeps the paragraph and its sole text type. Deletes the paragraph's existing characters. | Same. |
 
@@ -605,6 +609,67 @@ the tracker; its tests use the model with it. The iPad's editor README, "Edits
 that move text", gives the rules, what they cost, what they cover and what
 remains.
 
+## Copied content
+
+`binding.copy(range, rules)` gives two forms of what a range covers, or `undefined` for a
+range without content. They hold the blocks from the first to the last one with the
+lists, quotes and callouts around them, cut open where the range starts and ends:
+
+- `fragment`, for this package: `{ version: 1, openStart, openEnd, content }` as JSON,
+  with ProseMirror's JSON of the nodes.
+- `html`, for the web's editor and other apps: what the web's editor puts on the
+  clipboard, marked with `data-pm-slice`. The package writes it without a DOM.
+
+`readFragment(value, rules)` reads the first form and `readFragment(readHtml(html), rules)`
+the second. Only what they return can be inserted: `apply({ type: "insertFragment", range,
+fragment })`.
+
+**Any app can write to a pasteboard**, so both forms are read as if a stranger had written
+them, also when they carry our own mark. A fragment is built anew from the model's schema.
+
+| In the fragment | What becomes of it |
+| --- | --- |
+| Another version or shape, over 24,000 units of copy weight (`COPY_LIMIT`), over 64 blocks inside each other (`FRAGMENT_DEPTH`), HTML over 1 MiB or without a valid `data-pm-slice` | `undefined`, for the whole of it. The caller pastes the plain text then |
+| An unknown block, a table, a card | The lines in it, as paragraphs |
+| A toggle of one title and one box with blocks; cut open at an end, it can lack the one beyond it | The toggle. A line break in its title is a space |
+| Any other toggle, as one with two titles, the box first, or a mention in its title | The lines in it. The web's editor deletes such a toggle for everyone |
+| An unknown inline node or mark | Its text |
+| An unknown attribute, or a value the schema does not allow, as a colour or an alignment that is none of the palette's | Left out |
+| The address of a link, a chip or an icon | Kept if `rules.address` takes it, as for a typed link. Otherwise the text stays, without the link |
+| How a link opens (`target`, `rel`, `class`) | Left out: this package's own values |
+| A page link | A page link if `rules.page` says that its address is a page of this server, otherwise a link to that address |
+| A block ID, who edited a block and when, the ID of a mention or a date and who made it, a reminder | Left out, as on the web. The server tells a person of a mention by its ID, so a pasted one tells nobody |
+| A mark, a mention or a chip in code | Its text. The web's editor deletes a code block that holds one, for everyone |
+
+A copy passes the same reading before it is written, with eight times the limit: the web
+takes more than one paste does here. In place of a card it has the text of `rules.card`.
+
+**Where it goes** is the web's decision: its paste runs on a read-only copy of the page, as
+for `replaceAcrossBlocks`, and the result is written as the smallest change. The checks
+are that edit's too: a block that is not fully known, anywhere in the range, is
+`protected-content`, and an edit that one undo could not bring back is refused. A range
+that starts in code takes no fragment (`unsupported-structure`), as the web pastes plain
+text there. So is a result that lacks some of the content, or that nests deeper than 127
+blocks. Nothing is written then.
+
+**A binding with `toggles: false` writes no toggle.** It pastes the lines of each one: the title
+as a paragraph with the toggle's colour, as `unwrapToggle` leaves it, and the blocks after it.
+In a page with toggles, a paste over a title goes the web's way too: a title takes one line, and
+with several the rest of it goes on behind the last one, and its toggle keeps an empty title.
+
+**One difference from the web.** Lines copied inside a quote, a callout or a list are cut
+open together with it. Pasted at the start of a line of another one, the web puts the
+whole quote in the quote. Here they go on in the one they are pasted into, if it is of
+the same kind (for a callout, of the same emoji and background): otherwise lines that
+are cut and pasted back in the same place would come back one quote deeper. The tests
+in `apps/web/test/documentModelPaste.test.ts` give the web's editor the content without
+the shared containers, and hold everything else against it.
+
+Two things follow from the web's rules, and are the same there. The first pasted line joins the
+line it is pasted into, which keeps its type, its level and its tick. And a list that is
+cut from its first letter to its last one is gone, so its last item joins the line below
+when it is pasted back.
+
 ## What an edit wrote
 
 `writtenBy(fragment, transaction)` tells what an own transaction wrote, unit by
@@ -643,6 +708,9 @@ after it. The word it was chosen for is gone, and the text written again behind 
 
 **A space in the title of a toggle** can be the copy of a line break, which a title does not take. It is the only copy
 that does not show what its source shows.
+
+**Copied content** (`insertFragment`) counts as typed, unit for unit: text, inline nodes
+and hard breaks, in the order of the lines. What the edit moved to make room is `copies`.
 
 **An edit across blocks** types, removes and moves at once: the typed text is in
 `typed`, what is left of the last block and what joins the first one with it are

@@ -69,6 +69,7 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
     if (edits[0]!.type === "undo" || edits[0]!.type === "redo") add("undone");
     if (edits[0]!.type === "paste" && /[\r\n]/.test(typed)) add("pastes of lines");
     const undone = edits[0]!.type === "undo" || edits[0]!.type === "redo";
+    const broken = edits.some((edit) => "fragment" in edit) ? asBreak : (character: string | undefined) => character;
     const live = unitsOf(editor.context.doc);
     const inserted = new Set<string>();
     for (const item of updates.flatMap((update) => Y.decodeUpdate(update).structs)) {
@@ -99,7 +100,8 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
         }
       } else {
         for (const [offset, id] of idsOf(range).entries()) {
-          holds("the unit shows what was typed", shows.get(id), typed[at + offset]);
+          // What was pasted with its structure has the line breaks of code as the display writes them.
+          holds("the unit shows what was typed", broken(shows.get(id)), broken(typed[at + offset]));
           holds("a typed unit is new and told once", inserted.has(id) && !says.has(id), true);
           says.set(id, "typed");
         }
@@ -156,6 +158,31 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
   const lines = () => {
     const line = () => (r.chance(0.2) ? "" : r.chance(0.3) ? Array.from({ length: 1 + r.int(4) }, () => token(r.int(3))).join(hardBreak) : token(1 + r.int(3)));
     return Array.from({ length: 1 + r.int(5) }, line).join(r.pick(["\n", "\r\n"]));
+  };
+  /** Lines with their structure, cut open at both ends or not at all. */
+  const copied = () => {
+    const inline = () =>
+      Array.from({ length: r.int(4) }, () =>
+        r.chance(0.2) ? { type: "hardBreak" } : { type: "text", text: token(1 + r.int(3)), marks: r.chance(0.3) ? [{ type: "bold" }] : [] },
+      );
+    const line = () => ({ type: "paragraph", content: inline() });
+    const block = () =>
+      r.pick([
+        line,
+        () => ({ ...line(), type: "heading", attrs: { level: 1 + r.int(3) } }),
+        () => ({ type: "bulletList", content: Array.from({ length: 1 + r.int(2) }, () => ({ type: "listItem", content: [line()] })) }),
+        () => ({ type: "blockquote", content: [line()] }),
+        () => ({ type: "codeBlock", content: [{ type: "text", text: [token(1), token(1 + r.int(2))].join("\n") }] }),
+        () => ({ type: "horizontalRule" }),
+      ])();
+    const open = r.int(2);
+    add("pastes with structure");
+    return JSON.stringify({
+      version: 1,
+      openStart: open,
+      openEnd: open,
+      content: open ? [line(), ...Array.from({ length: r.int(3) }, block), line()] : [block()],
+    });
   };
   for (let step = 0; step < STEPS; step++) {
     if (r.chance(0.6)) editor.pause();
@@ -214,7 +241,7 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
                             },
                           ]
                         : kind < 68
-                          ? [{ type: "paste", range: span(), text: lines() }]
+                          ? [{ type: "paste", range: span(), text: lines(), ...(r.chance(0.4) && { fragment: copied() }) }]
                           : kind < 71
                             ? [{ type: "insertBlock", at: point(ref, at), blockType: r.pick(["divider", "quote"] as const) }]
                             : kind < 73

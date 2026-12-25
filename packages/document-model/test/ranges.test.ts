@@ -7,10 +7,10 @@ import {
   BETWEEN,
   body,
   bullets,
-  callout,
   divider,
   FAMILIES,
   heading,
+  isCard,
   item,
   lineOf,
   lines,
@@ -19,6 +19,7 @@ import {
   p,
   pageOf,
   quote,
+  randomPage,
   stored,
   textBlocks,
   toDo,
@@ -329,25 +330,12 @@ it("random ranges on random pages with cards take away what they cover and nothi
   const totals = { made: 0, refused: 0 };
   for (let seed = 1; seed <= seeds; seed++) {
     const r = random(seed);
-    let count = 0;
-    const some = <T>(most: number, make: () => T) => Array.from({ length: 1 + r(most) }, make);
-    const line = () => (r(4) ? p(`line ${count++}`) : heading(`line ${count++}`));
-    const block = (depth: number): Node => {
-      const kind = r(depth ? 10 : 6);
-      if (kind < 4) return line();
-      if (kind === 4) return divider;
-      if (kind === 5) return r(2) ? ["callout", { emoji: "x", attributeOfTomorrow: "1" }, p("inside")] : p("text ", ["inlineOfTomorrow", {}]);
-      const items = () => some(3, () => [p(`line ${count++}`), ...(r(2) ? some(2, () => block(depth - 1)) : [])]);
-      if (kind === 6) return (r(2) ? quote : callout)(...some(3, () => block(depth - 1)));
-      if (kind === 7) return toDos(...items().map((content) => toDo(!r(2), ...content)));
-      return (kind === 8 ? bullets : numbers)(...items().map((content) => item(...content)));
-    };
-    const nodes = [line(), ...some(6, () => block(3)), line()];
+    const nodes = randomPage(r);
     for (let turn = 0; turn < 6; turn++) {
       const { doc, model, seen, history, page } = scene(...nodes);
       const cards = () =>
         flat(model.project().blocks)
-          .filter((entry) => entry.kind === "opaque-block" || (entry.kind === "text-block" && entry.inline.some(({ kind }) => kind === "opaque-inline")))
+          .filter(isCard)
           .map(({ ref }) => ref);
       const known = textBlocks(model).filter(({ ref }) => !cards().includes(ref));
       const first = r(known.length - 1);

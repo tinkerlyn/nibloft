@@ -249,13 +249,18 @@ struct InputAcknowledgment: Codable {
 }
 
 struct InputDelivery: Codable {
-  enum Kind: String, Codable { case remote, acks, snapshot, state }
+  enum Kind: String, Codable { case remote, acks, snapshot, state, copied }
   var type: Kind
   var patch: InputPatch?
   var acks: [InputAcknowledgment]?
   var snapshot: InputSnapshot?
   var canUndo: Bool?
   var canRedo: Bool?
+  /// What a `copy` event asked for, or that the page has changed since.
+  var id: Int?
+  var fragment: String?
+  var html: String?
+  var stale: Bool?
 
   var patches: [InputPatch] { patch.map { [$0] } ?? acks?.compactMap(\.patch) ?? [] }
 }
@@ -280,6 +285,9 @@ struct InputEdit: Codable {
   var inline: String?
   var style: String?
   var direction: String?
+  /// What a paste holds with its structure.
+  var fragment: String?
+  var html: String?
 
   /// The block of a text insertion, replacement or deletion inside one block: the members a batch holds before its last.
   var textBlock: String? {
@@ -343,6 +351,8 @@ struct NativeEvent: Codable {
   var offset: Double?
   var mention: NativeMention?
   var key: String?
+  var id: Int?
+  var range: InputSelection?
 }
 
 enum InputFailure: Error { case invalidPatch }

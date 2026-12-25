@@ -2,7 +2,11 @@ import {
   COPY_ALLOWANCE,
   COPY_LIMIT,
   copyWeight,
+  readFragment,
+  readHtml,
   type Block as ModelBlock,
+  type CleanFragment,
+  type CopyRules,
   type DocumentProjection,
   type EditIntent,
   type EditResult,
@@ -10,8 +14,7 @@ import {
   type RelativeSelection,
   type TextRange,
 } from "../../reuse/document";
-import { displayHref, normalizeHref } from "../../reuse/content";
-import { linkTarget } from "../read/model";
+import { displayHref } from "../../reuse/content";
 import {
   atom,
   characters,
@@ -39,6 +42,7 @@ import {
 } from "../input/protocol";
 import { DisplayAdapter, PLACEHOLDER_REF, type CardScope, type Describe, type Entry } from "./adapter";
 import { UPDATE_LIMIT, type EditingContext, type UndoHistory } from "./context";
+import { copyRules, typedAddress } from "./copying";
 import { documentDescriber } from "./describe";
 import type { InlineNode } from "./mentions";
 
@@ -113,6 +117,8 @@ export interface ControllerOptions {
   /** The input view's ordered channel: acknowledgments, remote patches, snapshots and undo state. */
   send(delivery: Delivery): void;
   describe?: Describe;
+  /** The account's rules for what is copied and pasted with its structure. */
+  copying?: CopyRules;
   readOnly?: boolean;
   /** Runs a callback later; returns a cancel function. Defaults to `setTimeout`. */
   schedule?(run: () => void, ms: number): () => void;
@@ -125,7 +131,10 @@ export interface ControllerOptions {
   attempted?(sequences: readonly number[], accepted: boolean, typed?: string): void;
 }
 
-/** `typed`: what a mention, a date or a link chip put in the text, U+FFFC for the item itself, and what went into code. */
+/**
+ * `typed`: what a mention, a date or a link chip put in the text, U+FFFC for the item itself, what went into code, and what
+ * a paste with its structure put in.
+ */
 type Outcome = { ok: true; landing?: () => Selection | undefined; typed?: string } | ({ ok: false } & Refused);
 
 const refused = (reason: Refusal, name?: string): Outcome & { ok: false } => ({ ok: false, reason, ...(name && { name }) });
@@ -148,6 +157,7 @@ const caretAt = (block: string, offset: number): TextRange => ({ from: point(blo
 export class DocumentController {
   private readonly adapter: DisplayAdapter;
   private readonly history: UndoHistory;
+  private readonly copying: CopyRules;
   private readonly cleanup: (() => void)[] = [];
   private local = 0;
   private expected: number | undefined;
@@ -168,7 +178,9 @@ export class DocumentController {
     private readonly options: ControllerOptions,
   ) {
     this.readOnly = options.readOnly ?? false;
-    this.adapter = new DisplayAdapter(context.binding.project(), { describe: options.describe ?? documentDescriber(() => context.doc) });
+    const describe = options.describe ?? documentDescriber(() => context.doc);
+    this.copying = options.copying ?? copyRules(describe);
+    this.adapter = new DisplayAdapter(context.binding.project(), { describe });
     this.history = context.history;
     this.cleanup.push(
       context.subscribe((projection, changes) => {
@@ -245,6 +257,16 @@ export class DocumentController {
     if (this.destroyed) return;
     if (event.type === "edits") this.applyBatch(event);
     else if (event.type === "resync") this.options.send({ type: "snapshot", snapshot: this.adapter.snapshot() });
+    else if (event.type === "copy") this.copy(event);
+  }
+
+  /** What the person copied, with its structure: the same of the page as the text that is on the pasteboard already. */
+  private copy({ id, revision, range }: Extract<InputEvent, { type: "copy" }>) {
+    const { binding } = this.context;
+    if (revision !== this.adapter.revision || binding.project().revision !== this.adapter.modelRevision) {
+      return this.options.send({ type: "copied", id, stale: true });
+    }
+    this.options.send({ type: "copied", id, ...binding.copy(range, this.copying) });
   }
 
   destroy() {
@@ -439,7 +461,7 @@ export class DocumentController {
       case "delete":
         return this.replace(edit.range, "");
       case "paste":
-        return this.paste(edit.range, edit.text);
+        return this.pasteCopied(edit) ?? this.paste(edit.range, edit.text);
       case "split":
         return this.split(edit.at);
       case "joinBackward":
@@ -496,10 +518,13 @@ export class DocumentController {
   /** The outcome of a model result: its selection, resolved once the display shows the result. */
   private outcome(result: EditResult, adjust?: (range: TextRange) => Selection | undefined): Outcome {
     if (!result.ok) return this.refusal(result);
-    const { selection } = result;
-    if (!selection) return done;
+    const { selection, text } = result;
+    // What a paste with its structure put in is told by the model: some of its text can be new, such as a title.
+    const typed = text === undefined ? undefined : { typed: text };
+    if (!selection) return { ok: true, ...typed };
     return {
       ok: true,
+      ...typed,
       landing: () => {
         const range = this.context.binding.resolveSelection(selection);
         if (!range || !this.adapter.entry(range.from.block) || !this.adapter.entry(range.to.block)) return undefined;
@@ -579,6 +604,42 @@ export class DocumentController {
       return refused("too-large");
     }
     return this.outcome(this.program((runner) => insertText(runner, range, text)));
+  }
+
+  /**
+   * Content that a Nibloft editor copied, with its structure, as the web's editor pastes it. Undefined where there is none
+   * to be read, and where the model cannot put it in: its text is pasted then. In code only the text is, as on the web.
+   */
+  private pasteCopied({ range, fragment, html }: Extract<Edit, { type: "paste" }>): Outcome | undefined {
+    if (isCode(this.adapter.entry(range.from.block)?.model)) return undefined;
+    const content = this.copied(fragment, html);
+    if (!content) return undefined;
+    const insert = (runner: Runner, range: TextRange) => runner.apply({ type: "insertFragment", range, fragment: content });
+    let outcome: Outcome | undefined;
+    if (range.from.block === PLACEHOLDER_REF) outcome = this.atPlaceholder(range, insert);
+    else if (range.from.block === range.to.block) outcome = this.tried((runner) => insert(runner, range));
+    else {
+      const target = this.textRange(range);
+      if ("ok" in target || !target.from || !target.to) return undefined;
+      const { from, to, dividers } = target;
+      outcome = this.tried((runner) => {
+        const result = insert(runner, { from, to });
+        const deleted = result.ok ? deleteBlocks(runner, dividers) : result;
+        return deleted.ok ? result : deleted;
+      });
+    }
+    return outcome.ok ? outcome : undefined;
+  }
+
+  /** What the pasteboard holds of a copy, read by the account's rules: this app's own form first, then the web editor's HTML. */
+  private copied(fragment?: string, html?: string): CleanFragment | undefined {
+    let own: unknown;
+    try {
+      own = fragment && JSON.parse(fragment);
+    } catch {
+      // Not what this app writes there.
+    }
+    return readFragment(own, this.copying) ?? (html ? readFragment(readHtml(html), this.copying) : undefined);
   }
 
   private paste(range: Selection, text: string): Outcome {
@@ -701,15 +762,21 @@ export class DocumentController {
 
   /** Text typed or pasted into an empty Document's placeholder: the first paragraph, then the text. */
   private intoPlaceholder(range: Selection, lines: readonly string[]): Outcome {
+    const nothing = lines.length === 1 && !lines[0];
+    return this.atPlaceholder(range, nothing ? undefined : (runner, landing) => pasteLines(runner, landing, lines));
+  }
+
+  /** Makes the first paragraph of an empty Document and puts something in it, if there is anything to put in. */
+  private atPlaceholder(range: Selection, put?: (runner: Runner, landing: TextRange) => EditResult): Outcome {
     if (!this.adapter.entry(PLACEHOLDER_REF)) return refused("invalid-range");
     if (range.from.block !== range.to.block || range.from.offset !== 0 || range.to.offset !== 0) return refused("invalid-range");
-    if (lines.length === 1 && !lines[0]) return done;
+    if (!put) return done;
     return this.tried((runner) => {
       const created = runner.apply({ type: "insertBlock", blockType: "paragraph" });
       if (!created.ok) return created;
       const landing = runner.resolve(created.selection);
       if (!landing) return { ok: false, reason: "unsupported-structure" };
-      return pasteLines(runner, landing, lines);
+      return put(runner, landing);
     });
   }
 
@@ -850,8 +917,8 @@ export class DocumentController {
   /** Adds, replaces or removes a link, in an undo step of its own. */
   private setLink(range: Selection, href: string | null): Outcome {
     if (isCaret(range)) return refused("unsupported");
-    const target = href == null ? null : normalizeHref(href);
-    if (href != null && !(target && linkTarget(target))) return refused("invalid-text");
+    const target = href == null ? null : typedAddress(href);
+    if (href != null && !target) return refused("invalid-text");
     const set = (runner: Runner) => runner.apply({ type: "setMark", range, mark: "link", attrs: target ? { href: target } : null });
     return range.from.block === range.to.block ? this.outcome(this.program(set)) : this.tried(set);
   }

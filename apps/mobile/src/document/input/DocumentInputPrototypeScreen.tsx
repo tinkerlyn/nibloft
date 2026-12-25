@@ -115,6 +115,9 @@ export function DocumentInputPrototypeScreen() {
           setStatus(event.reason === "protected" ? "This content is protected. Edit it on the web." : `Edit declined · ${event.reason}`);
           log(`Native · ${event.reason}`);
           break;
+        case "copy":
+          document.controller.receive(event);
+          break;
         case "resync":
           log("Projection refreshed");
           document.controller.receive(event);

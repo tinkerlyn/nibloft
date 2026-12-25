@@ -175,6 +175,19 @@ for (const order of ORDERS) {
     expect(await whileOtherTypes(order, threeLines, intoTheLine)).toEqual([]);
   });
 
+  // Lines of the group's own family, copied on the iPad, as either editor pastes them: with their formatting, and in a
+  // list as items of it.
+  it(`copied lines pasted in every family while the other side types in the same block: ${order}`, async () => {
+    const copies = (k) => [`from${k} cone${k}`, `bold${k}`, `cthree${k} to${k}`];
+    const pastedLines = (k, typed) => lines(k, `alpha-${k} ${typed} one-${k} two-${k} cone${k}`, `[bold${k}]{bold}`, `cthree${k} `, second(k));
+    const side = { copies, typing: (k) => `alpha-${k}`, lines: pastedLines };
+    const pasted = {
+      ipad: { ...side, edit: (pane, k, { text, ...forms }) => onIpad.paste(pane, `two-${k}`, text, forms) },
+      web: { ...side, edit: (tab, k, { text, html }) => onWeb.paste(tab, `two-${k}`, text, html) },
+    };
+    expect(await whileOtherTypes(order, pasted)).toEqual([]);
+  });
+
   // Undo takes back the iPad's own edits alone, in the block beside the one the browser types in. (After the browser
   // typed in the same block the undo is refused and changes nothing: `online`.)
   it(`undo and redo on the iPad while the browser types in the next block of every family: ${order}`, async () => {

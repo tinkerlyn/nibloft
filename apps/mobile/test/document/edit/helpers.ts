@@ -5,9 +5,10 @@ import { base64ToBytes } from "../../../src/reuse/surface";
 import { DisplayAdapter, normalizeBlock } from "../../../src/document/edit/adapter";
 import { createEditingContext, type ContextOptions, type EditingContext } from "../../../src/document/edit/context";
 import { DocumentController, PASTE_LINE_LIMIT, pasteFits, type PasteSize } from "../../../src/document/edit/controller";
+import { copyRules } from "../../../src/document/edit/copying";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
-import { applyPatch, type Acknowledgment, type Delivery, type Edit, type Patch, type Snapshot } from "../../../src/document/input/protocol";
+import { applyPatch, type Acknowledgment, type Delivery, type Edit, type Patch, type Selection, type Snapshot } from "../../../src/document/input/protocol";
 import webUpdates from "../../../../../packages/document-model/test/fixtures/web-updates.json";
 import editorFamilies from "../fixtures/editor-families.json";
 
@@ -39,8 +40,12 @@ export function contentDocument(body: readonly ContentNode[], clientID = 7, peer
 }
 
 /** The display a fresh adapter shows for the document now: what every replica must equal. */
-export function freshDisplay(doc: Y.Doc, binding: { project(): Parameters<DisplayAdapter["update"]>[0] }) {
-  return new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, describeOptions) }).snapshot().blocks;
+export function freshDisplay(
+  doc: Y.Doc,
+  binding: { project(): Parameters<DisplayAdapter["update"]>[0] },
+  account: { pageTitle?: (pageId: string) => string | undefined } = {},
+) {
+  return new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, { ...describeOptions, ...account }) }).snapshot().blocks;
 }
 
 /**
@@ -63,7 +68,7 @@ export function goldenDescriber(doc: Y.Doc) {
  * A controller over a document, with a replica of the view that changes only through the patches the controller
  * sends, and the deliveries it sent. Cards are described again only by `refreshCards`, not after a time.
  */
-export function editing(doc: Y.Doc, options: ContextOptions = {}) {
+export function editing(doc: Y.Doc, options: ContextOptions = {}, account: { issuer?: string; pageTitle?: (pageId: string) => string | undefined } = {}) {
   const context = createEditingContext(doc.getXmlFragment(DOCUMENT_FIELD), options);
   const deliveries: Delivery[] = [];
   let replica: Snapshot;
@@ -72,9 +77,11 @@ export function editing(doc: Y.Doc, options: ContextOptions = {}) {
   const take = (patch: Patch | undefined) => {
     if (patch) replica = applyPatch(replica, patch);
   };
+  // The context can replace the editing document (a refused undo step): read the current one.
+  const describe = documentDescriber(() => context.doc, { ...describeOptions, ...account });
   const controller = new DocumentController(context, {
-    // The context can replace the editing document (a refused undo step): read the current one.
-    describe: documentDescriber(() => context.doc, describeOptions),
+    describe,
+    copying: copyRules(describe, account),
     schedule(run) {
       due = run;
       return () => (due = undefined);
@@ -104,6 +111,11 @@ export function editing(doc: Y.Doc, options: ContextOptions = {}) {
     edit(edit: Edit): Acknowledgment {
       return session.batch([edit])[0];
     },
+    /** What a copy adds to the text on the pasteboard, as the view asks for it. */
+    copied(range: Selection, revision = replica.revision) {
+      controller.receive({ type: "copy", id: 1, revision, range });
+      return deliveries.at(-1) as Extract<Delivery, { type: "copied" }>;
+    },
     batch(edits: readonly Edit[], revision = replica.revision): Acknowledgment[] {
       return controller.applyBatch({ revision, edits: edits.map((edit) => ({ sequence: ++sequence, edit })) });
     },
@@ -117,7 +129,7 @@ export function editing(doc: Y.Doc, options: ContextOptions = {}) {
     /** The replica equals a fresh flattening of the model, at the controller's revision. Runs compare merged. */
     verify() {
       expect(replica.revision).toBe(controller.revision);
-      expect(replica.blocks.map(normalizeBlock)).toEqual(freshDisplay(context.doc, context.binding).map(normalizeBlock));
+      expect(replica.blocks.map(normalizeBlock)).toEqual(freshDisplay(context.doc, context.binding, account).map(normalizeBlock));
       // Every text change was placed by its splices, never by a whole-text replacement.
       expect(controller.unplacedTextChanges).toBe(0);
     },

@@ -114,7 +114,8 @@ export type Edit =
   | { readonly type: "exitCode"; readonly at: Point }
   | { readonly type: "toggleMark"; readonly range: Selection; readonly mark: Mark }
   | { readonly type: "setLink"; readonly range: Selection; readonly href?: string | null }
-  | { readonly type: "paste"; readonly range: Selection; readonly text: string }
+  /** `fragment`, `html`: the same with its structure, where a Nibloft editor copied it, as the pasteboard has it (`copied`). */
+  | { readonly type: "paste"; readonly range: Selection; readonly text: string; readonly fragment?: string; readonly html?: string }
   | { readonly type: "deleteBlock"; readonly block: BlockRef }
   /** The blocks or list items the selection covers change places with the one above or below them, and stay selected. */
   | { readonly type: "moveBlock"; readonly range: Selection; readonly direction: "up" | "down" }
@@ -196,6 +197,11 @@ export type Delivery =
   | { readonly type: "remote"; readonly patch: Patch }
   | { readonly type: "acks"; readonly acks: readonly Acknowledgment[] }
   | { readonly type: "snapshot"; readonly snapshot: Snapshot }
+  /**
+   * What a `copy` event asked for: the content with its structure, for this app and as HTML for the web's editor and other
+   * apps. Neither where there is none, or, `stale`, when the display has changed since.
+   */
+  | { readonly type: "copied"; readonly id: number; readonly fragment?: string; readonly html?: string; readonly stale?: true }
   | { readonly type: "state"; readonly canUndo: boolean; readonly canRedo: boolean };
 
 /**
@@ -217,6 +223,8 @@ export type ListKey = "up" | "down" | "choose" | "close";
 export type InputEvent =
   | ({ readonly type: "edits" } & EditBatch)
   | { readonly type: "selection"; readonly selectionIntent: SelectionIntent }
+  /** The person copied or cut: the text is on the pasteboard already, and `copied` adds the structure. `id`: which copy it was. */
+  | { readonly type: "copy"; readonly id: number; readonly revision: number; readonly range: Selection }
   | { readonly type: "composition"; readonly event: CompositionEvent }
   | ({ readonly type: "refused" } & Refused)
   | { readonly type: "resync" }

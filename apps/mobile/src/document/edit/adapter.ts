@@ -28,7 +28,7 @@ import {
 /** Labels the adapter cannot compute from the projection alone. */
 export interface Describe {
   /** A mention, date, page link, link chip or inline equation. */
-  atom(inline: Extract<Inline, { kind: "inline-atom" }>): string;
+  atom(inline: Pick<Extract<Inline, { kind: "inline-atom" }>, "name" | "attrs">): string;
   /** Inline content the model protects, inside the text block that holds it. */
   opaque(inline: Extract<Inline, { kind: "opaque-inline" }>, block: Extract<ModelBlock, { kind: "text-block" }>): string;
   /** A block the input cannot edit: the read view's name for it, an SF Symbol and up to three lines of its text. */

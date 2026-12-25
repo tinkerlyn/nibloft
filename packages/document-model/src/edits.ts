@@ -15,6 +15,7 @@ import {
   type TextRange,
 } from "./projection";
 import { planInsertInline, type InsertInline } from "./inlines";
+import { planInsertFragment, type InsertFragment } from "./insertFragment";
 import { changeListKind } from "./listKind";
 import { planMark, type MarkEdit } from "./marks";
 import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
@@ -26,11 +27,13 @@ import { planMoveBlock, type MoveBlock } from "./moveBlock";
 import { pairByLines, type Pairing } from "./pairing";
 import { clearsCode, codeToLine, contentFor, exitCode, isCode, leavesCode, planIndentCode, type IndentCode } from "./code";
 import { planToggle, type ToggleEdit } from "./toggle";
+import type { EditMeaning } from "./written";
 
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
   | AcrossBlocks
   | InsertInline
+  | InsertFragment
   | MoveBlock
   | MarkEdit
   | FormatBlocks
@@ -78,6 +81,10 @@ export interface Placement {
   anchor?: Cursor;
   head?: Cursor;
   editedBlocks?: readonly Y.XmlElement[];
+  /** What the edit means for the units, where only its plan knows (`meaningOf` otherwise). */
+  meaning?: EditMeaning;
+  /** The text that `insertFragment` put in. */
+  text?: string;
 }
 export type Plan = (() => Placement | void) | RefusalReason;
 export type ReadBlock = (entry: Entry, scope?: "attributes" | "subtree") => void;
@@ -1345,11 +1352,19 @@ function moveBelow(above: Entry, entry: Entry): Plan {
   };
 }
 
-export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock, trailingParagraph = false): Plan | Refusal {
+export function planEdit(
+  fragment: Y.XmlFragment,
+  inspection: Inspection,
+  intent: EditIntent,
+  read: ReadBlock,
+  trailingParagraph = false,
+  toggles = true,
+): Plan | Refusal {
   if (intent.type === "insertInline") return planInsertInline(inspection, intent, read);
   if (intent.type === "toggleMark" || intent.type === "setMark") return planMark(inspection, intent, read);
   if (intent.type === "replaceText") return replaceText(inspection, intent, read);
   if (intent.type === "indentCode" || intent.type === "outdentCode") return planIndentCode(inspection, intent, read);
+  if (intent.type === "insertFragment") return planInsertFragment(fragment, inspection, intent, read, trailingParagraph, toggles);
   if (intent.type === "replaceAcrossBlocks") return planAcrossBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "formatBlocks") return planFormatBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "moveBlock") return planMoveBlock(fragment, inspection, intent, read, trailingParagraph);

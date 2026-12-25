@@ -135,6 +135,14 @@ function pageHelpers() {
       });
       return found;
     },
+    /** The end of the top-level block above the one holding `needle`. */
+    endAbove: (needle) => {
+      let found = null;
+      editor().state.doc.forEach((node, offset) => {
+        if (found === null && offset && node.textContent.includes(needle)) found = offset - 1;
+      });
+      return found;
+    },
     select: (from, to = from) => {
       const current = editor();
       // The DOM focus at once: TipTap's focus command waits for a frame, and keys typed meanwhile would go nowhere.
@@ -167,6 +175,12 @@ function pageHelpers() {
       if (html) data.setData("text/html", html);
       const { dom } = editor().view;
       return !dom.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+    },
+    /** What the editor puts on the clipboard for the current selection, which `cut` deletes as well. */
+    copy: (cut) => {
+      const data = new DataTransfer();
+      editor().view.dom.dispatchEvent(new ClipboardEvent(cut ? "cut" : "copy", { clipboardData: data, bubbles: true, cancelable: true }));
+      return { text: data.getData("text/plain"), html: data.getData("text/html") };
     },
     /** Sets attributes of the first node of type `name` whose text holds `needle`, as the block's own menu or view does. */
     setAttributes: (name, needle, attrs) => {
@@ -294,10 +308,24 @@ function webTab(page) {
       const end = start === null ? null : await call("position", to, false, start);
       if (start === null || end === null || !(await call("select", start, end))) throw new Error(`The browser could not select "${from}" to "${to}"`);
     },
+    /** Selects from right after `from` to right before `to`. */
+    async selectBetween(from, to) {
+      const start = await call("position", from, false);
+      const end = start === null ? null : await call("position", to, true, start);
+      if (start === null || end === null || !(await call("select", start, end))) throw new Error(`The browser could not select between "${from}" and "${to}"`);
+    },
     /** Places the caret at the start of `needle` (`atStart`) or right after it. */
     async caret(needle, atStart) {
       const position = await call("position", needle, atStart);
       if (position === null || !(await call("select", position))) throw new Error(`The browser could not place the caret at "${needle}"`);
+    },
+    /**
+     * Places the caret at the end of the block above the one holding `needle`. An arrow key would not do before a paste:
+     * the browser moves the caret, and the editor hears of it only later.
+     */
+    async caretAbove(needle) {
+      const at = await call("endAbove", needle);
+      if (at === null || !(await call("select", at))) throw new Error(`The browser could not place the caret above "${needle}"`);
     },
     /** Runs one of the editor's own commands at the current selection; returns whether it applied. */
     command: (name, ...args) => call("command", name, ...args),
@@ -317,6 +345,12 @@ function webTab(page) {
     /** Pastes text (and HTML) at the caret; fails when the editor did not take the paste. */
     async paste(text, html) {
       if (!(await call("paste", text, html))) throw new Error("The browser's editor did not take the paste");
+    },
+    /** Copies the selection, or cuts it: the text and the HTML the editor puts on the clipboard. */
+    async copy({ cut = false } = {}) {
+      const copied = await call("copy", cut);
+      if (!copied.html) throw new Error("The browser's editor copied nothing");
+      return copied;
     },
     /** Sets attributes of the first node of type `name` whose text holds `needle`. */
     async setAttributes(name, needle, attrs) {

@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { type Block, type BlockRef, type DocumentBinding } from "../src/index";
-import { flat, isText, type TextBlock } from "./written-fixture";
+import { flat, isText, type Pick, type TextBlock } from "./written-fixture";
 
 /** Pages for the edits across blocks, written as nested lists: `[name, attributes, ...content]`, and text. */
 
@@ -79,6 +79,14 @@ export const quote = (...content: Node[]): Node => ["blockquote", {}, ...content
 export const code = (...content: Part[]): Node => ["codeBlock", { language: "ts", wrap: true, blockId: "id-code" }, ...content];
 export const callout = (...content: Node[]): Node => ["callout", { emoji: "🌧️", color: "blue-bg", blockId: "id-callout" }, ...content];
 
+/** A toggle with a heading as its title. */
+export const toggle = (title: string, ...held: Node[]): Node => [
+  "details",
+  { level: 2, color: "red" },
+  ["detailsSummary", {}, ...(title ? [title] : [])],
+  ["detailsContent", {}, ...held],
+];
+
 /** One line of text in each kind of block the iPad's editor edits, at the depths it can have there. */
 export const FAMILIES: Record<string, (value: string) => Node> = {
   paragraph: (value) => ["paragraph", { textAlign: "center", blockId: `id-${value}` }, value],
@@ -120,4 +128,26 @@ export function across(model: DocumentBinding, [from, start]: readonly [string, 
     { type: "replaceAcrossBlocks", from: { block: at(from), offset: start }, to: { block: at(to), offset: end }, text },
     model.project().revision,
   );
+}
+
+/** Whether a block is a card or a line with something in it that this version does not know: no edit goes over it. */
+export const isCard = (block: Block) =>
+  block.kind === "opaque-block" || (block.kind === "text-block" && block.inline.some(({ kind }) => kind === "opaque-inline"));
+/** A page of nested blocks with cards among them, and `toggles` if wanted, from a line to a line, with other text in each. */
+export function randomPage(r: Pick, toggles = false): Node[] {
+  let count = 0;
+  const some = <T>(most: number, make: () => T) => Array.from({ length: 1 + r(most) }, make);
+  const line = () => (r(4) ? p(`line ${count++}`) : heading(`line ${count++}`));
+  const block = (depth: number): Node => {
+    if (toggles && depth && !r(4)) return toggle(r(5) ? `line ${count++}` : "", ...some(3, () => block(depth - 1)));
+    const kind = r(depth ? 10 : 6);
+    if (kind < 4) return line();
+    if (kind === 4) return divider;
+    if (kind === 5) return r(2) ? ["callout", { emoji: "x", attributeOfTomorrow: "1" }, p("inside")] : p("text ", ["inlineOfTomorrow", {}]);
+    const items = () => some(3, () => [p(`line ${count++}`), ...(r(2) ? some(2, () => block(depth - 1)) : [])]);
+    if (kind === 6) return (r(2) ? quote : callout)(...some(3, () => block(depth - 1)));
+    if (kind === 7) return toDos(...items().map((content) => toDo(!r(2), ...content)));
+    return (kind === 8 ? bullets : numbers)(...items().map((content) => item(...content)));
+  };
+  return [line(), ...some(6, () => block(3)), line()];
 }

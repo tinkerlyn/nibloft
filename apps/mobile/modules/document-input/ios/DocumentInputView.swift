@@ -56,6 +56,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private var resyncing = false
   private var requests = InputQueue()
   private var lastSelection: InputSelection?
+  var pasteboard = UIPasteboard.general
+  var copied: CopiedText?
   private var textFocused = false
   private var reportedFocus = false
   /// The "@" being typed, for the list JavaScript shows, and whether the list takes the arrow keys, Return and Escape.
@@ -257,6 +259,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     case .remote:
       guard let patch = delivery.patch, apply(patch, by: .others) else { requestSnapshot(); return }
       refreshMention()
+    case .copied: addStructure(delivery)
     case .state:
       undoForwarder.canUndoNow = delivery.canUndo ?? false
       undoForwarder.canRedoNow = delivery.canRedo ?? false
@@ -1043,7 +1046,7 @@ final class DocumentTextView: UITextView {
     let editable = owner?.readOnly == false
     switch action {
     case #selector(runCommand(_:)), #selector(dispatchKey(_:)): return editable
-    case #selector(paste(_:)), #selector(pasteAndMatchStyle(_:)): return editable && UIPasteboard.general.hasStrings
+    case #selector(paste(_:)), #selector(pasteAndMatchStyle(_:)): return editable && owner?.pasteboard.hasStrings == true
     case #selector(cut(_:)): return editable && selectedRange.length > 0
     case #selector(copy(_:)): return selectedRange.length > 0
     case #selector(toggleBoldface(_:)), #selector(toggleItalics(_:)), #selector(toggleUnderline(_:)): return false
@@ -1051,24 +1054,14 @@ final class DocumentTextView: UITextView {
     }
   }
 
-  override func paste(_ sender: Any?) {
-    guard let owner, let text = UIPasteboard.general.string else { return }
-    owner.submit(.paste(text))
-  }
-
-  override func pasteAndMatchStyle(_ sender: Any?) { paste(sender) }
-
-  override func copy(_ sender: Any?) {
-    guard let owner, let text = owner.coordinates.plainText(selectedRange) else { return }
-    UIPasteboard.general.string = text
-  }
+  override func paste(_ sender: Any?) { owner?.paste(withStructure: true) }
+  override func pasteAndMatchStyle(_ sender: Any?) { owner?.paste(withStructure: false) }
+  override func copy(_ sender: Any?) { owner?.copy(selectedRange) }
 
   override func cut(_ sender: Any?) {
     guard let owner, selectedRange.length > 0 else { return }
-    // Nothing goes before its copy is on the pasteboard, which counts what is written to it.
-    let count = UIPasteboard.general.changeCount
-    copy(sender)
-    guard UIPasteboard.general.changeCount != count else { owner.refuse(.invalidRange); return }
+    // Nothing goes before its copy is on the pasteboard.
+    guard owner.copy(selectedRange) else { owner.refuse(.invalidRange); return }
     owner.submit(.backward)
   }
 }
