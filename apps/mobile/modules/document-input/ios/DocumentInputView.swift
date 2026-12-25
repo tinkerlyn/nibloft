@@ -777,7 +777,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         button.accessibilityValue = checked ? labels["checked"] : labels["unchecked"]
         button.accessibilityHint = readOnly ? nil : labels["toggleTodoHint"]
         button.accessibilityTraits = readOnly ? [.button, .notEnabled] : .button
-        button.frame = CGRect(x: column, y: glyphMiddle - 22, width: max(44, textStart - column), height: 44)
+        // As tall as the symbol where large type makes it taller than a finger needs: a lower button squashes it.
+        // The button's own size, because it draws a symbol larger than the image says it is.
+        let height = max(44, ceil(button.intrinsicContentSize.height))
+        button.frame = CGRect(x: column, y: glyphMiddle - height / 2, width: max(44, textStart - column), height: height)
       } else {
         if markerViews[key] != nil && !(markerViews[key] is MarkerLabel) { markerViews.removeValue(forKey: key)?.removeFromSuperview() }
         let label = decoration(key, spare: &spareLabels) {
