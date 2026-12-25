@@ -95,9 +95,10 @@ export function recheckMobileAccess(db: DbLike, req: FastifyRequest): MobileGran
   return checkMobileAccess(db, req).grant;
 }
 
-export function recheckMobileAccessExpiry(db: DbLike, req: FastifyRequest): number {
-  const { accessExpiresAt, expiresAt, absoluteExpiresAt } = checkMobileAccess(db, req).session;
-  return Math.min(accessExpiresAt, expiresAt, absoluteExpiresAt);
+/** When the device session ends if it is not used again. The bearer's own expiry is left out: a refresh renews it. */
+export function recheckMobileSessionExpiry(db: DbLike, req: FastifyRequest): number {
+  const { expiresAt, absoluteExpiresAt } = checkMobileAccess(db, req).session;
+  return Math.min(expiresAt, absoluteExpiresAt);
 }
 
 function checkMobileAccess(db: DbLike, req: FastifyRequest) {

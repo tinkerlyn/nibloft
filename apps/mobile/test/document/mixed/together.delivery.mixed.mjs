@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { ConnectionError } from "../../../src/connection/errors";
-import { seesOpen, waitsFor124 } from "./expect.mjs";
+import { seesOpen } from "./expect.mjs";
 import { mixedWorld, paragraph, PROBE_INTERVAL } from "./harness.mjs";
 import { accessReturns, expectLocked, expectNothingSent, expectSentOnce, unsent } from "./locked.mjs";
 import { keptAnywhere } from "./scan.mjs";
@@ -155,10 +155,8 @@ async function killedAt(stage, options) {
 for (const stage of Object.keys(STAGES))
   it(`killed ${stage}, and relaunched after the browser typed in the same blocks: every edit once`, () => killedAt(stage));
 
-it.fails(
-  "FAULT: killed after the answer is stored, and relaunched with the page opened before the launch's first sync: the page is closed (waits for the fix of issue 124)",
-  waitsFor124((see) => killedAt("after the answer is stored", { atOnce: true, see })),
-);
+it("killed after the answer is stored, and relaunched with the page opened before the launch's first sync: every edit once", () =>
+  killedAt("after the answer is stored", { atOnce: true }));
 
 // README, "Journal": the display does not wait for the commit, so a kill between the two loses the edit. What must hold:
 // it is lost whole, on the iPad too, and what was committed before it stays.
@@ -251,10 +249,8 @@ async function threeRoundsOffline(wait, see = seesOpen) {
 
 it("nine minutes offline with edits of every kind while the browser edits the same blocks, then the connection returns: every edit once", () =>
   threeRoundsOffline(3 * 60_000));
-it.fails(
-  "FAULT: three hours offline with edits of every kind while the browser edits the same blocks, then the connection returns: the page is closed after 12 minutes (waits for the fix of issue 124)",
-  waitsFor124((see) => threeRoundsOffline(3_600_000, see)),
-);
+it("three hours offline with edits of every kind while the browser edits the same blocks, then the connection returns: every edit once", () =>
+  threeRoundsOffline(3_600_000));
 
 /** Everything the page holds before access ends: the owner's words, the browser's typing and the iPad's sent edit. */
 const FOREIGN = ["qzxownertoken", "wbrowsertoken", "iackedtoken"];
@@ -319,10 +315,8 @@ async function revokedWhileOffline({ killed }, see = seesOpen) {
 
 it("access is revoked while the iPad is offline with unsent edits, and the iPad only then comes back online: nothing is taken from it, only its own unsent edits stay, locked, and they are sent once when access returns", () =>
   revokedWhileOffline({ killed: false }));
-it.fails(
-  "FAULT: access is revoked while the iPad is offline with unsent edits, and the iPad, killed meanwhile, is relaunched offline and only then comes back online: the page is closed at the relaunch (waits for the fix of issue 124)",
-  waitsFor124((see) => revokedWhileOffline({ killed: true }, see)),
-);
+it("access is revoked while the iPad is offline with unsent edits, and the iPad, killed meanwhile, is relaunched offline and only then comes back online: nothing is taken from it, only its own unsent edits stay, locked, and they are sent once when access returns", () =>
+  revokedWhileOffline({ killed: true }));
 
 /**
  * The server goes back to a backup made before the iPad's last sent edits, as a new generation. What the iPad sent after
@@ -393,7 +387,4 @@ async function restoredFromBefore({ relaunch }, see = seesOpen) {
 const RESTORED = "the server is restored to a backup from before the iPad's sent edits: they are not sent again, and unsent typing";
 it(`${RESTORED} typed in the same launch becomes recovery text`, () => restoredFromBefore({}));
 it(`${RESTORED} typed after a relaunch is sent once`, () => restoredFromBefore({ relaunch: "online" }));
-it.fails(
-  `FAULT: ${RESTORED} typed after a relaunch without a connection is sent once: the page is closed at the relaunch (waits for the fix of issue 124)`,
-  waitsFor124((see) => restoredFromBefore({ relaunch: "offline" }, see)),
-);
+it(`${RESTORED} typed after a relaunch without a connection is sent once`, () => restoredFromBefore({ relaunch: "offline" }));

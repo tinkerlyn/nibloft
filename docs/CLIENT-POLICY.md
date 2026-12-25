@@ -83,7 +83,8 @@ rules:
   workspace, and that workspace is confirmed as its own now. A later confirmation never changes the answer, and text
   of unknown origin stays unknown when more is added to it.
 - For a guest, `403 guest_forbidden` in the current session stands in for the account policy, and the exact page
-  proof is still required. It never replaces a deadline the account had before.
+  proof is still required. It ends a limit on offline use the account had as a member, so that someone who became a
+  guest isn't locked out for good.
 
 Edits of unknown or mixed origin, edits from an earlier sign-in and all team edits outside the first rule stay locked.
 
@@ -271,13 +272,23 @@ continues enforcing its own current policy on every operation.
 
 ## Offline authorization deadline
 
-For web, phone PWA and direct desktop, set `BROWSER_OFFLINE_AUTHORIZATION=true` on instances that require
-session-bounded offline access. Managed deployments must set it explicitly. It defaults to `false`.
-This setting only controls browser offline authorization. The server still checks permissions, features and
-limits on every applicable operation in either mode.
+By default nothing limits how long stored content can be used offline. Instances that require offline access to end
+with the session set one or both of these to `true`. Managed deployments must set them explicitly:
 
-Successful cookie-authenticated policy GETs send `Nibloft-Offline-Authorization: disabled` or
-`Nibloft-Offline-Authorization: enabled`. A disabled response carries no timestamps. The browser can continue
+| Setting | Limits |
+|---|---|
+| `BROWSER_OFFLINE_AUTHORIZATION` | Web, phone PWA and direct desktop |
+| `DEVICE_OFFLINE_AUTHORIZATION` | iPad and future native phone apps |
+
+Both default to `false`, and neither affects the other kind of client. The server still checks permissions, features
+and limits on every applicable operation in either mode.
+
+Successful policy GETs send `Nibloft-Offline-Authorization: disabled` or `Nibloft-Offline-Authorization: enabled`,
+according to the setting for that kind of client. A disabled response carries no timestamps.
+
+### Browsers
+
+The browser can continue
 using its cached pages, local edits and previously cached PDF bytes after a restart once it has confirmed
 `disabled` online for the active account and session. A browser upgrading from a version that never recorded
 a mode needs one online check before using the retained caches with the new client. A verified older server
@@ -290,9 +301,43 @@ cached data across restarts. A current workspace grant and a separate live page 
 Cached private file subresources require permission from the tab using the cache. A direct attachment URL opened
 offline without a verified app context is unavailable.
 
-Enabled browser policy GETs and native device policy GETs can include the following timestamps as decimal integer
-**milliseconds since the Unix epoch (UTC)**. The browser setting has no effect on iPad or future native phone
-clients using device sessions.
+### iPad and future native phones
+
+The server's latest answer for the account or a workspace replaces the one before:
+
+| Answer | Offline use of that scope |
+|---|---|
+| `disabled` | No limit. |
+| No mode, with or without timestamps | No limit. Older servers don't have the setting. The timestamps some of them send end with the access token, after 12 minutes at most. |
+| `enabled` with valid timestamps | Until the deadline. |
+| `enabled` or an unknown mode without valid timestamps | None until a later answer. |
+| `404` or `403` on the account route, from a server without it | No limit, for the workspaces too. |
+| `403 guest_forbidden` on the account route | No limit from the account. A guest has no policy to read, so their pages have none even with the setting on. |
+| `404` on a workspace route | None until the server confirms the workspace again. |
+| `session_revoked` or `session_expired`, or a sign-in that is needed again | None, for the whole account, until the server answers a new session. |
+
+- **Switching the setting off lifts the limit** with the next answer, also one that had passed. This differs from the
+  browser, which stays bounded. A device takes the answer only from the server, over its own session, and nothing but
+  a reinstall could lift a limit that outlasted the setting. What locks after a confirmed loss of access stays locked
+  in either mode.
+- **Limits are stored**, with the time left and a clock reading. A relaunch doesn't lock anything within the limit, and
+  a passed one locks at once. Refusals are stored the same way.
+- **An answer that hasn't arrived locks nothing.** The account's answer and each workspace's come one after another, at
+  a launch, after a sign-in and when access returns. Until a scope has its own, its stored limit counts, or none.
+  Before a pending edit is sent, a limited scope does need an answer to the current token.
+- **A limit hides stored content and deletes nothing.** Content goes once the server confirms that access to it ended.
+- **Turning the clock back never adds time.** Until the device restarts, its continuous clock counts, which includes
+  sleep, and the wall clock doesn't matter. After a restart, the wall clock since the last stored reading counts. A
+  wall clock earlier than that reading locks the content until the device is online. Take a reading about once a
+  minute while the app is in use. The time a device was off can't be told if its clock was set back to just after
+  the last reading.
+- A limit that is all that locked the content unlocks it with the server's next answer. Pending edits it had locked
+  still need the proof described at [the top of this page](#client-policy-discovery) before they are sent.
+
+### Deadline
+
+Enabled responses can include the following timestamps as decimal integer **milliseconds since the Unix epoch
+(UTC)**.
 
 | Header | Meaning |
 |---|---|
@@ -303,9 +348,10 @@ The cookie deadline is the stored expiry of the authenticated session, capped fo
 time plus the current matching provider's browser session allowance. A derived desktop session uses its stored
 expiry and inherited sign-in time. If the SSO proof cannot be established, such as for an unknown legacy SSO
 cookie or a replaced provider, the policy JSON is still available and both headers are absent. The native deadline
-is the earliest of the current bearer expiry, device idle expiry and device absolute expiry. Those stored values
-already incorporate the device's SSO caps. Refreshing a device bearer requires an online policy read with the
-new bearer before the client can adopt a new deadline. A policy GET never extends the server-side session.
+is the earlier of the device session's idle expiry and its absolute expiry. Those stored values already incorporate
+the device's SSO caps. The access token's own expiry doesn't count: the device renews it as soon as it is online.
+Renewing it also moves the idle expiry, so read the policy again with the new token. A policy GET never extends the
+server-side session.
 
 The deadline applies only to the same instance, account, session and scope as the policy response. The account
 read covers the current account. A workspace read covers that workspace and depends on a current workspace
@@ -317,18 +363,21 @@ The timestamps carry no permissions and cannot be sent back as credentials.
 Use the difference between the two server timestamps as a remaining duration. Deduct elapsed request time
 conservatively and measure elapsed time from receipt with a monotonic clock that accounts for suspend. If the
 client cannot establish reliable elapsed time across sleep, clock changes or restart, keep the affected content
-locked until an online check. A wall clock change must never extend the remaining duration. Refresh at sign-in,
+locked until an online check. Native apps follow the clock rules above after a restart. A wall clock change must never extend the remaining duration. Refresh at sign-in,
 workspace selection, bearer refresh and reconnect before replay. Ignore responses superseded by a newer read,
 credential or account switch, and apply a shorter or elapsed deadline immediately.
 
 When an enabled or unrecognized response has missing, partial or malformed timestamps, use the policy JSON and
-existing online access checks. Invalidate the affected offline deadline and keep any existing lock. Older policy
-responses with a valid timestamp pair still establish a bounded deadline. A policy response with an absent or
-unrecognized mode and no valid timestamps cannot establish the default browser offline behavior.
+existing online access checks. Invalidate the affected offline deadline and keep any existing lock. In a browser,
+older policy responses with a valid timestamp pair still establish a bounded deadline, and a response with an absent or
+unrecognized mode and no valid timestamps cannot establish the default offline behavior. Native apps follow the table
+above.
 Timeouts, network errors, `429` and `5xx` responses leave the last confirmed deadline in force and never renew it.
 An expired native bearer calls for the existing refresh flow. A revoked or expired device session, or a confirmed
 loss of the relevant workspace grant, requires the access-loss flow. Keep the existing missing/inaccessible
 workspace ambiguity. A workspace refusal gives no information about independent page shares.
+
+### Locked edits
 
 After the deadline or confirmed access loss, retain pending edits locked until the server confirms the necessary
 rights are restored or the team owner authorizes recovery. While locked, prevent copying, exporting, replaying
@@ -341,6 +390,11 @@ access or refresh token. The second also covers an account deleted on the web or
 status counts. Take that answer from the session endpoint or the token endpoint. From any other route it ends the
 access at once, and the client then asks the session endpoint with the same token. If that check, or saving its
 result, fails, the client may keep the credential in its secure store for this one question only.
+
+Locked edits hide nothing but themselves. While the server still lets the person read a resource, for example after an
+editor became a viewer, show what the server has, read-only, and keep it up to date, without the locked edits and without
+taking new ones. Once the person may edit again, send them once. After the deadline, or once the resource can't be read
+any more, show nothing of it.
 
 A confirmation of another device's deletion ends as soon as a new sign-in's session endpoint names the same account, for
 example after the server was restored from a backup. Drop it, and any copy in the secure store, in the first write,

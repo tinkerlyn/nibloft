@@ -1,5 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { apiError } from "../connection/errors";
+import type { ClockReading } from "../connection/credentials";
+import type { DeadlineHeaders } from "./deadline";
 import { DevicePolicies, type ReadDevicePolicy } from "./device";
 
 const policy = { revision: 1, instanceRevision: 0, limits: {}, features: {}, storage: null };
@@ -79,7 +81,7 @@ it("keeps positive ownership only for the matching live authorization and genera
   let elapsedMs = 0;
   let bearer = 1;
   const store = new DevicePolicies(async (_, id, __, observe) => {
-    observe?.({ serverTime: "1000", authorizedUntil: "1100" });
+    observe?.({ mode: "enabled", serverTime: "1000", authorizedUntil: "1100" });
     return id === "space" && owned ? { ...policy, ownedByCurrentAccount: true } : policy;
   }, () => elapsedMs, () => ({ elapsedMs, wallMs: elapsedMs, bootId: "boot" }), () => bearer);
   const confirms = () => store.confirmsWorkspaceOwnership("session", "generation", "space");
@@ -148,10 +150,10 @@ it("honors the server's probe delay across network reconnections", async () => {
 it("deducts request time and expires on the continuous clock despite wall clock changes", async () => {
   let elapsedMs = 100;
   let wallMs = 2_000;
-  let bootId = "boot";
+  const bootId = "boot";
   const store = new DevicePolicies(async (_, __, ___, observe) => {
     elapsedMs += 20;
-    observe?.({ serverTime: "1000", authorizedUntil: "1100" });
+    observe?.({ mode: "enabled", serverTime: "1000", authorizedUntil: "1100" });
     return policy;
   }, () => wallMs, () => ({ elapsedMs, wallMs, bootId }));
   await store.refresh("session", []);
@@ -163,18 +165,70 @@ it("deducts request time and expires on the continuous clock despite wall clock 
   expect(store.permits("session", "", false)).toBe(false);
   elapsedMs -= 50;
   expect(store.permits("session", "", false)).toBe(false);
+});
+
+it("counts the wall clock once the device was restarted, and locks when that clock went back", async () => {
+  const start = { elapsedMs: 5_000, wallMs: 100_000, bootId: "boot" };
+  let clock: ClockReading = start;
+  const store = new DevicePolicies(async (_, __, ___, observe) => {
+    observe?.({ mode: "enabled", serverTime: "1000", authorizedUntil: "11000" });
+    return policy;
+  }, () => 0, () => clock);
+  const restarted = (wallMs: number, elapsedMs = 10) => ({ elapsedMs, wallMs, bootId: "after a restart" });
   await store.refresh("session", []);
-  bootId = "new-boot";
+  clock = restarted(104_000);
+  expect(store.nextExpiry()).toBe(6_000);
+  // The continuous clock counts again from here on.
+  clock = restarted(50_000, 1_010);
+  expect(store.nextExpiry()).toBe(5_000);
+  clock = { ...restarted(49_999), bootId: "after another restart" };
   expect(store.permits("session", "", false)).toBe(false);
-  bootId = "boot";
+  clock = restarted(50_000, 1_010);
   expect(store.permits("session", "", false)).toBe(false);
+  clock = start;
+  await store.refresh("session", []);
+  clock = { ...start, bootId: null };
+  expect(store.permits("session", "", false)).toBe(false);
+});
+
+it.each([
+  ["no mode or time, as from an older server", {}, Infinity],
+  ["a time without a mode, as from a server of unreleased version", { serverTime: "1000", authorizedUntil: "2000" }, Infinity],
+  ["that there is no limit", { mode: "disabled" }, Infinity],
+  ["a limit", { mode: "enabled", serverTime: "1000", authorizedUntil: "2000" }, 1_000],
+  ["a limit that has passed", { mode: "enabled", serverTime: "1000", authorizedUntil: "1000" }, undefined],
+  ["a limit without a time", { mode: "enabled" }, undefined],
+  ["a limit with half a time", { mode: "enabled", authorizedUntil: "2000" }, undefined],
+  ["a mode this app doesn't know", { mode: "later" }, undefined],
+])("takes the server's latest answer, whatever it said before, when it states %s", async (_, headers, left) => {
+  let answer: DeadlineHeaders;
+  const store = new DevicePolicies(async (_session, _id, _signal, observe) => {
+    observe?.(answer);
+    return policy;
+  }, () => 0, () => ({ elapsedMs: 0, wallMs: 0, bootId: "boot" }));
+  for (const before of [undefined, { mode: "disabled" }, { mode: "enabled", serverTime: "0", authorizedUntil: "500" }, { mode: "enabled" }]) {
+    if (before) {
+      answer = before;
+      store.invalidate();
+      await store.refresh("session", ["space"]);
+    }
+    answer = headers;
+    store.invalidate();
+    await store.refresh("session", ["space"]);
+    for (const scope of ["", "space"]) {
+      expect(store.permits("session", scope, false)).toBe(left !== undefined);
+      expect(store.confirmsDocumentScope("session", scope)).toBe(left !== undefined);
+      expect(store.hasLimit(scope)).toBe(left !== Infinity);
+    }
+    expect(store.nextExpiry()).toBe(left ?? Infinity);
+  }
 });
 
 it("keeps the existing deadline during outages and requires fresh authorization after renewal", async () => {
   let elapsedMs = 0;
   let bearer = 1;
   const read = vi.fn<ReadDevicePolicy>(async (_, __, ___, observe) => {
-    observe?.({ serverTime: "1000", authorizedUntil: "151000" });
+    observe?.({ mode: "enabled", serverTime: "1000", authorizedUntil: "151000" });
     return policy;
   });
   const store = new DevicePolicies(read, () => elapsedMs, () => ({ elapsedMs, wallMs: 0, bootId: "boot" }), () => bearer);
@@ -189,28 +243,28 @@ it("keeps the existing deadline during outages and requires fresh authorization 
   await store.refresh("session", ["membership"]);
   expect(store.permits("session", "membership", true)).toBe(true);
   read.mockImplementationOnce(async (_, __, ___, observe) => {
-    observe?.({ serverTime: "1050", authorizedUntil: "1050" });
+    observe?.({ mode: "enabled", serverTime: "1050", authorizedUntil: "1050" });
     return policy;
   });
   await store.refresh("session", ["membership"]);
   expect(store.permits("session", "", false)).toBe(false);
   read.mockImplementationOnce(async (_, __, ___, observe) => {
-    observe?.({ serverTime: "1050", authorizedUntil: "1.1e3" });
+    observe?.({ mode: "enabled", serverTime: "1050", authorizedUntil: "1.1e3" });
     return policy;
   });
   await store.refresh("session", ["membership"]);
-  expect(store.hasDeadline("")).toBe(true);
+  expect(store.hasLimit("")).toBe(true);
   expect(store.permits("session", "", false)).toBe(false);
 });
 
 it("ignores a superseded deadline from an overlapping read for the same session", async () => {
   const late = Promise.withResolvers<void>();
   const read = vi.fn<ReadDevicePolicy>(async (_, __, ___, observe) => {
-    observe?.({ serverTime: "1000", authorizedUntil: "1100" });
+    observe?.({ mode: "enabled", serverTime: "1000", authorizedUntil: "1100" });
     return policy;
   }).mockImplementationOnce(async (_, __, ___, observe) => {
     await late.promise;
-    observe?.({ serverTime: "1000", authorizedUntil: "999999999" });
+    observe?.({ mode: "enabled", serverTime: "1000", authorizedUntil: "999999999" });
     return policy;
   });
   const store = new DevicePolicies(read, () => 0, () => ({ elapsedMs: 0, wallMs: 0, bootId: "boot" }));
@@ -225,7 +279,7 @@ it("ignores a refusal from the preceding bearer while keeping its deadline in fo
   let bearer = 1;
   const refusal = Promise.withResolvers<never>();
   const read = vi.fn<ReadDevicePolicy>(async (_, __, ___, observe) => {
-    observe?.({ serverTime: "1000", authorizedUntil: "1100" });
+    observe?.({ mode: "enabled", serverTime: "1000", authorizedUntil: "1100" });
     return policy;
   });
   const store = new DevicePolicies(read, () => 0, () => ({ elapsedMs: 0, wallMs: 0, bootId: "boot" }), () => bearer);
@@ -267,5 +321,6 @@ it("takes a guest's refusal as confirmation of the account scope alone, for the 
   expect(store.confirmsDocumentScope("session", "")).toBe(false);
   guest = false;
   await store.refresh("session", []);
-  expect(store.confirmsDocumentScope("session", "")).toBe(false);
+  expect(store.confirmsDocumentScope("session", "")).toBe(true);
+  expect(store.confirmsDocumentScope("other", "")).toBe(false);
 });

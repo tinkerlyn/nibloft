@@ -440,7 +440,11 @@ function remainsInTrash(target: Target, old: Authority, current: Authority) {
   return false;
 }
 
-/** Snapshot omission can mean a revoked grant, a deletion, or an uncatalogued row. */
+/**
+ * Snapshot omission can mean a revoked grant, a deletion, or an uncatalogued row. Returns the pages it locked that the
+ * new catalog shows nowhere, whose stored body goes. One that can still be read keeps it, for the reader and for the
+ * edits made on it.
+ */
 export function* fenceCatalogDocuments(
   tx: WriteTransaction, before: readonly MobileCatalogEntry[], after: readonly MobileCatalogEntry[], generation?: string,
 ) {
@@ -469,7 +473,7 @@ export function* fenceCatalogDocuments(
       (liveSpace.role === "owner" || liveSpace.role === "editor");
     if (!workspaceLost && (pageGranted || rowMayRemain || stillInTrash || draftMayRemain)) continue;
     yield* holdDocumentEdits(tx, target, generation);
-    fenced.push(target.pageId);
+    if (!page && !database) fenced.push(target.pageId);
   }
   return fenced;
 }
@@ -488,27 +492,14 @@ export function* fenceDocumentsForPolicy(
   tx: WriteTransaction, replica: Replica, frames: readonly MobileCatalogEntry[],
   scope: { session?: string; generation?: string; accessEnded?: boolean; recovery?: boolean; isolatedPersonalRecovery?: boolean },
 ) {
-  if (!(yield* supportsDocumentHolds(tx))) return [];
+  if (!(yield* supportsDocumentHolds(tx))) return;
   const access = frameAuthority(frames);
   const check = yield* devicePolicyCheck(tx, replica, scope.session, false);
-  const fenced: string[] = [];
   for (const target of yield* pendingTargets(tx, access)) {
     if (scope.isolatedPersonalRecovery && target.personalRecovery) continue;
     const workspace = target.workspaceId ? access.workspaces.get(target.workspaceId) : undefined;
     const scopes = workspace ? ["", workspace.id] : [""];
     if (check(scopes) && (!(scope.accessEnded || scope.recovery) || target.personalRecovery || access.isPersonal(target.workspaceId))) continue;
-    if (yield* holdDocumentEdits(tx, target, scope.generation)) fenced.push(target.pageId);
-    else {
-      const cached = yield* tx.all(
-        `SELECT 1 WHERE EXISTS (SELECT 1 FROM download_pages WHERE page_id = ?1)
-           OR EXISTS (SELECT 1 FROM document_snapshots WHERE page_id = ?1)
-           OR EXISTS (SELECT 1 FROM document_updates WHERE page_id = ?1 AND acknowledged = 1)
-           OR EXISTS (SELECT 1 FROM replica_search_entries WHERE page_id = ?1 AND source <> 'retired')
-           OR EXISTS (SELECT 1 FROM sync_page_staging WHERE page_id = ?1)`,
-        [target.pageId],
-      );
-      if (cached.length) fenced.push(target.pageId);
-    }
+    yield* holdDocumentEdits(tx, target, scope.generation);
   }
-  return fenced;
 }

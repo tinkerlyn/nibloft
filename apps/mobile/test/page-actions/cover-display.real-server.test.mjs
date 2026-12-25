@@ -106,7 +106,7 @@ async function connect(local, instance, policy) {
   return { client, identity, ranges };
 }
 
-async function withDevice(run, { policy = "bounded" } = {}) {
+async function withDevice(run, { policy = "current" } = {}) {
   const local = await startConnectionServers();
   const root = await mkdtemp(join(tmpdir(), "nibloft-cover-display-"));
   let f;
@@ -192,10 +192,10 @@ async function pickCover(device, pageId, bytes, online = true) {
 }
 
 const relaunches = [
-  ["shows it offline after a relaunch on a server without offline deadlines", "legacy"],
-  ["keeps it locked offline after a relaunch until the server confirms access", "bounded"],
+  ["a server without policies", "legacy"],
+  ["a server that sets no limit", "current"],
 ];
-it.each(relaunches)("shows a cover set on the iPad on a page kept offline once it was sent, and %s", async (_name, policy) => {
+it.each(relaunches)("shows a cover set on the iPad on a page kept offline once it was sent, also offline after a relaunch, on %s", async (_name, policy) => {
   const run = async ({ instance, browser, workspace, identity, device, ranges }) => {
     const pageId = await browser.createPage(workspace, "Kept trip");
     await settle(device);
@@ -219,23 +219,6 @@ it.each(relaunches)("shows a cover set on the iPad on a page kept offline once i
     await device.relaunch();
     device.f.network("offline");
     await device.f.queue.settled();
-    if (policy === "bounded") {
-      // The app can't tell how much of the deadline passed while it was closed. The picture stays on the iPad, unseen.
-      const hash = createHash("sha256").update(bytes).digest("hex");
-      const locked = async () => {
-        expect(await shownCover(device, identity, pageId)).toEqual({ value: shown.value, bytes: null });
-        const { replica } = device.f;
-        expect(await replica.read("SELECT verified FROM download_assets WHERE page_id = ? AND hash = ?", [pageId, hash])).toEqual([{ verified: 1 }]);
-        expect(await readFile(await replica.originalPath(hash))).toEqual(bytes);
-      };
-      await locked();
-      // A check that never reaches the server confirms nothing.
-      expect(await device.engine.sync()).not.toEqual({ phase: "idle" });
-      await locked();
-      instance.setOffline(false);
-      // Without the wait that the failed check set.
-      expect(await device.engine.signedIn()).toEqual({ phase: "idle" });
-    }
     expect((await shownCover(device, identity, pageId)).bytes).toEqual(bytes);
     expect(ranges).toHaveLength(downloaded);
   };

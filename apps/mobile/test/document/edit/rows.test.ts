@@ -353,7 +353,7 @@ describe("a database row's body: held or ended", () => {
       save: async (value) => void (intent = value),
       remove: async () => void (intent = null),
     });
-    await recovery.begin("session_revoked", d.replica);
+    await recovery.begin("sign_out", d.replica);
     expect(await recovery.finish()).toBe(false);
     expect(await d.serverText()).toEqual([]);
     // Nor in the files: the scrub's write owed a log scrub of its own.

@@ -2,7 +2,7 @@ import { AppState } from "react-native";
 import { connection } from "../../connection/runtime";
 import { accountKey, type AccountIdentity } from "../../connection/types";
 import { checkStorageRetry } from "../../policy/member-storage";
-import { inkReviewPermission, listedSpace } from "../../policy/pending";
+import { inkReviewPermission, listedSpace, visibleInk } from "../../policy/pending";
 import { replicaStorage } from "../../storage/expo";
 import type { Replica } from "../../storage";
 import { openAccountSync } from "../../sync/native";
@@ -111,8 +111,8 @@ export async function drainInk(identity: AccountIdentity): Promise<void> {
   if (AppState.currentState !== "active") return;
   const account = await openAccount(identity);
   const pages = await account.replica.readSnapshot(function* (tx) {
-    const surfaces = yield* tx.all<{ page_id: string }>(`SELECT DISTINCT page_id FROM surface_ink_ops WHERE state = 'queued' AND ${activeSurfaceInk}`);
-    const files = yield* tx.all<{ page_id: string }>(`SELECT DISTINCT page_id FROM file_ink_commands WHERE state = 'queued' AND ${activeFileInk}`);
+    const surfaces = yield* tx.all<{ page_id: string }>(`SELECT DISTINCT page_id FROM surface_ink_ops WHERE state = 'queued' AND ${activeSurfaceInk} AND ${visibleInk("surface_ink_ops.page_id")}`);
+    const files = yield* tx.all<{ page_id: string }>(`SELECT DISTINCT page_id FROM file_ink_commands WHERE state = 'queued' AND ${activeFileInk} AND ${visibleInk("file_ink_commands.page_id")}`);
     return { surfaces: surfaces.map((row) => row.page_id), files: files.map((row) => row.page_id) };
   });
   await Promise.allSettled([

@@ -1,5 +1,5 @@
 import type { AccountRecoveryReason } from "../connection/types";
-import { deadlineScopesTable, fileDeadlineCheck, fileDeadlineScope, readFileDeadlineScopes } from "../policy/file-access";
+import { deadlineScopesTable, fileDeadlineCheck, fileDeadlineScope, readOfflineLimits } from "../policy/file-access";
 import type { QuarantineSalvage, ReadTransaction, Replica, Task } from "../storage";
 import { readCatalogState } from "../sync/catalog";
 import type { FileIntent } from "./create";
@@ -34,13 +34,13 @@ function held({ failure }: RecoveryEntry) {
 export function* readRecoveryFiles(tx: ReadTransaction, replica: Replica, reason?: AccountRecoveryReason): Task<RecoveryFiles> {
   const rows = yield* tx.all<{ intent: string; failure: string | null }>("SELECT intent, failure FROM file_page_outbox ORDER BY sequence");
   const catalog = yield* readCatalogState(tx);
-  const scopes = yield* readFileDeadlineScopes(tx);
+  const limits = yield* readOfflineLimits(tx);
   const result = new RecoveryFiles();
   for (const row of rows) {
     const file = decode(row);
     const closed = reason !== undefined || !catalog || !!catalog.reset;
-    const enrolled = scopes.some((scope) => scope === "" || scope === file?.destination.workspaceId);
-    if (!file || held(row) || ended(reason) || (closed && enrolled)) {
+    const limited = limits.has("") || (!!file && limits.has(file.destination.workspaceId));
+    if (!file || held(row) || ended(reason) || (closed && limited)) {
       result.hold(file);
       continue;
     }

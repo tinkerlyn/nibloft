@@ -659,7 +659,7 @@ describe("the last change typed before access ended", () => {
     const transport: Partial<SyncTransport> = {
       clientPolicy: async (_session, workspace, _signal, observe) => {
         const now = 1_000 + elapsedMs;
-        observe?.({ serverTime: String(now), authorizedUntil: String(now + (workspace ? 1_000 : 9_000)) });
+        observe?.({ mode: "enabled", serverTime: String(now), authorizedUntil: String(now + (workspace ? 1_000 : 9_000)) });
         return { revision: 1, instanceRevision: 1, limits: {}, features: {}, storage: null, ...(workspace && owned && { ownedByCurrentAccount: true }) };
       },
       policyClock: () => ({ bootId: "boot", elapsedMs, wallMs: 1_000 + elapsedMs }),

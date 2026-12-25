@@ -152,7 +152,7 @@ it("keeps a queued Files command and bytes through a workspace deadline and app 
   const [queued] = await account.replica.read("SELECT command_id, attachment_id FROM database_file_uploads WHERE id = ?", [draftId]);
   expect(queued.command_id).toEqual(expect.any(String));
   const policyPath = `/api/mobile/v1/workspaces/${workspaceId}/policy`;
-  let headers = { "nibloft-server-time": "1000", "nibloft-offline-authorized-until": "1000" };
+  let headers = { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": "1000" };
   f.intercept((path) =>
     path === policyPath
       ? {
@@ -168,7 +168,7 @@ it("keeps a queued Files command and bytes through a workspace deadline and app 
   await account.replica.close();
   Object.assign(account, await f.open(credentials));
   uploads = makeUploader(account, () => true);
-  headers = {};
+  headers = { "nibloft-offline-authorization": "enabled" };
   await account.engine.sync();
   expect(await uploads.forCell(selection.databaseId, row.id, propertyId)).toEqual([]);
   expect(await uploads.remove(draftId)).toBe("missing");

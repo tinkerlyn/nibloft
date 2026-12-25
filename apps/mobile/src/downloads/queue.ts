@@ -1,4 +1,4 @@
-import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument, visibleDocumentEdits } from "../policy/document-access";
+import { documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument, readHeldDocuments } from "../policy/document-access";
 import { canDisplayPdf, pdfCanvases, rememberPdf } from "../ink/sync/fileCheckpoint";
 import { inkGrant, inkInvalidated } from "../ink/sync/cache";
 import { cellDraftRetention } from "../database/draftRetention";
@@ -45,7 +45,7 @@ import {
   fence,
   hasDownloadTarget,
   missingPdf,
-  readableDocument,
+  documentBodySelection,
   readableRows,
   readData,
   readableGeneration,
@@ -825,9 +825,11 @@ export class DownloadQueue {
       if (!signal.aborted && this.accountAllowed()) this.pending = true;
     } else {
       // A page an editing session holds is left out, however due: the session probes it, and the last hold's release
-      // makes it due again (`holdForEditing`).
+      // makes it due again (`holdForEditing`). While the page's edits are locked no session probes it, and it can still
+      // be read.
+      const locked = new Set(this.editing.size ? (await this.replica.readSnapshot(readHeldDocuments)).map(({ page_id }) => page_id) : []);
       const selected = [...plan.pinned, ...[...this.readers.current].filter(([, mode]) => mode === "auto").map(([id]) => id)];
-      await this.refresh(data, new Set(selected.filter((id) => !this.editing.has(id))), signal);
+      await this.refresh(data, new Set(selected.filter((id) => !this.editing.has(id) || locked.has(id))), signal);
     }
   }
 
@@ -885,7 +887,6 @@ export class DownloadQueue {
           for (const entry of entries) {
             const { key, job, write, signal: pageSignal } = entry;
             if (pageSignal.aborted) continue;
-            if (bodyKind(job.page) === "document" && (yield* documentEditsHeld(tx, job.page.id))) continue;
             if (revoked.has(job.page.id) || ((job.kind === "manifest" || job.kind === "properties") && revoked.size)) continue;
             if (!propertyTarget(job, data, live, plan)) continue;
             if (needsPin(job) && !pinned.has(job.page.id)) continue;
@@ -1759,6 +1760,8 @@ export class DownloadQueue {
       const frames = yield* readFrames(tx);
       const held: string[] = [];
       for (const id of matches) {
+        // Refused with its edits locked already: an ordinary failed download.
+        if (yield* documentEditsHeld(tx, id)) continue;
         if (yield* fenceRefusedDocument(tx, id, frames, data.generation)) held.push(id);
       }
       yield* purgeHeldDocumentCaches(tx, held, now);
@@ -1800,7 +1803,7 @@ export class DownloadQueue {
 
   /**
    * Holds a page for its editing session, as an open reader does: the body is kept, and downloaded if it is missing.
-   * While any hold lasts, the queue checks the page for nothing newer, whatever made it due (the routine refresh, the
+   * While any hold lasts, and the page's edits aren't locked, the queue checks the page for nothing newer, whatever made it due (the routine refresh, the
    * session's journal writes, a reconnect): the session probes the page itself. Releasing the last hold asks for a
    * refresh at once, so that the body catches up with what the session merged; a page that no pin or reader keeps
    * selected then is refreshed when a reader next opens it. `hold`: the session, which a newer body is stored through
@@ -2074,7 +2077,7 @@ export class DownloadQueue {
     }
     const allowed = await replica.readSnapshot(function* (tx) {
       const [row] = yield* tx.all<{ session: string }>(
-        `SELECT c.session ${readableDocument} AND c.reset IS NULL AND p.version = ?`, [pageId, version],
+        `SELECT c.session ${documentBodySelection} AND c.reset IS NULL AND p.version = ?`, [pageId, version],
       );
       if (row) return yield* documentDeadlineGuard(tx, replica, pageId, row.session, false);
     });
@@ -2129,7 +2132,6 @@ export class DownloadQueue {
           `SELECT a.hash, a.size, p.generation, p.kind, c.session FROM download_assets a JOIN download_pages p USING(page_id)
       JOIN sync_catalog c ON c.singleton = 1 AND p.generation = json_extract(c.watermark, '$.incarnation')
       WHERE p.manifest = 1 AND a.verified = 1 AND a.grant_pending = 0 AND p.page_id = ? AND a.asset_id = ?
-      AND (p.kind <> 'document' OR ${visibleDocumentEdits("p.page_id")})
       AND ${currentAsset}
       AND (p.kind <> 'file' OR p.version <> 'file' OR NOT EXISTS (
         SELECT 1 FROM file_ink_reads i WHERE i.page_id = p.page_id

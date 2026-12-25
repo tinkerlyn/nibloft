@@ -357,7 +357,7 @@ describe("a change typed on a shared page in the instant before a lock", () => {
     let elapsedMs = 0;
     const transport: Partial<SyncTransport> = {
       clientPolicy: async (_session, _workspace, _signal, observe) => {
-        observe?.({ serverTime: String(1_000 + elapsedMs), authorizedUntil: String(2_000 + elapsedMs) });
+        observe?.({ mode: "enabled", serverTime: String(1_000 + elapsedMs), authorizedUntil: String(2_000 + elapsedMs) });
         return { revision: 1, instanceRevision: 1, limits: {}, features: {}, storage: null };
       },
       policyClock: () => ({ bootId: "boot", elapsedMs, wallMs: 1_000 + elapsedMs }),

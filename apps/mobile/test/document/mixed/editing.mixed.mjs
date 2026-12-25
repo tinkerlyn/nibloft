@@ -1,6 +1,5 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
-import { waitsFor124 } from "./expect.mjs";
 import { mixedWorld, paragraph, PROBE_INTERVAL } from "./harness.mjs";
 import { count, plainText } from "./model.mjs";
 
@@ -83,10 +82,8 @@ async function restoredFromDeviceBackup(see) {
 }
 
 it("sends nothing from a replica restored from a device backup until sync acknowledges it, then its typing once", () => restoredFromDeviceBackup());
-it.fails(
-  "FAULT: a replica restored from a device backup shows its page read-only until sync acknowledges it, then sends its typing once: the page is closed (waits for the fix of issue 124)",
-  waitsFor124((see) => restoredFromDeviceBackup(see), { status: "open", readOnly: "restored" }),
-);
+it("a replica restored from a device backup shows its page read-only until sync acknowledges it, then sends its typing once", () =>
+  restoredFromDeviceBackup((state) => expect(state).toEqual({ status: "open", readOnly: "restored" })));
 
 it("sends the typing once when the app moves to the background, probes nothing while there, and catches up in the foreground", async () => {
   const w = await mixedWorld();

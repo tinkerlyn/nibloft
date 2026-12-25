@@ -49,7 +49,7 @@ async function joined(owned = false) {
   save(() => writeContent(lines, ["Alpha line", "Mid line"].map((line) => content.paragraph(null, line))));
   const d = await w.launch();
   if (owned) {
-    const own = { refuses: () => false, hasDeadline: () => false, permits: () => true, confirmsWorkspaceOwnership: () => true, confirmsAccount: () => true };
+    const own = { refuses: () => false, adopt: () => {}, permits: () => true, confirmsWorkspaceOwnership: () => true, confirmsAccount: () => true };
     attachFilePolicies(d.replica, own as never);
   }
   await d.download();
@@ -288,7 +288,7 @@ it.each([true, false])("a join sent after a lock took the page's body away keeps
 it("asks nothing and uses up no request while the policy is not read yet, and sends at once when it is", async () => {
   const { w, d, browserTypes, connect } = await joinedHere(true);
   let read = false;
-  const policy = { refuses: () => false, hasDeadline: () => true, permits: (_session: string, _scope: string, replay: boolean) => read || !replay };
+  const policy = { refuses: () => false, adopt: () => {}, permits: (_session: string, _scope: string, replay: boolean) => read || !replay };
   attachFilePolicies(d.replica, policy as never);
   browserTypes();
   const take = vi.spyOn(d.drafts.requests, "take");

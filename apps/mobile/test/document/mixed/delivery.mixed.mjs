@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { ConnectionError } from "../../../src/connection/errors";
 import { mixedWorld, paragraph } from "./harness.mjs";
-import { expectOnceInOrder, seesOpen, waitsFor124 } from "./expect.mjs";
+import { expectOnceInOrder, seesOpen } from "./expect.mjs";
 
 const applied = (acks) => acks.every(({ status }) => status === "applied");
 
@@ -163,10 +163,7 @@ async function killedTwice(relaunch, see = seesOpen) {
 
 const KILLED = "with every committed edit and sends each once; a row killed after dispatch is replayed with its saved outcome";
 it(`after a kill, relaunches ${KILLED}`, () => killedTwice("online"));
-it.fails(
-  `FAULT: after a kill, relaunches without a connection ${KILLED}: the page is closed at the relaunch (waits for the fix of issue 124)`,
-  waitsFor124((see) => killedTwice("offline", see)),
-);
+it(`after a kill, relaunches without a connection ${KILLED}`, () => killedTwice("offline"));
 
 it("after a lost reply, retries with the same IDs and bytes and the replay changes nothing on the server", async () => {
   const w = await mixedWorld();

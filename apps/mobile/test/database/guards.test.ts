@@ -10,6 +10,7 @@ import { mobileDatabaseFrameKey, type MobileDatabasePage } from "../../src/reuse
 import type { Binding, Replica } from "../../src/storage";
 import { purgeDatabasePage } from "../../src/database/model/purge";
 import { acknowledge, planBatch, readOutbox } from "../../src/sync/outbox";
+import { reconcilePendingEdits } from "../../src/policy/pending";
 import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import type { PageFrame, SyncTransport } from "../../src/sync/types";
 import { amount, at, dataset, device, fakeProjection, follow, generation, property, row, selection, session, target } from "./fixture";
@@ -164,6 +165,29 @@ it("removes applied row receipts when database grants are revoked", async () => 
   ]);
   await replica.write((tx) => markReset(tx, "grants_changed"));
   expect(await replica.read("SELECT id, state FROM sync_outbox")).toEqual([{ id: queued, state: "queued" }]);
+});
+
+it("shows a row without the edits locked when its database became read-only, and with them again when it may be edited", async () => {
+  const { model, replica, sync } = await open(fakeProjection(standard).transport);
+  const publish = (role: "full" | "viewer", seq: string) =>
+    replaceCatalog(replica, session, { incarnation: generation, seq, proof: "0".repeat(43), frameCount: 2 }, [{ ...catalogDatabase, role }, { ...sidebar, hidden: [] }], at);
+  await publish("full", "1");
+  await follow(model);
+  await model.setCells(selection, "row-0", { amount: 9 });
+  const view = model.openView(selection);
+  try {
+    const shown = async () => (await view.readRow("row-0"))?.row.values.amount;
+    expect(await shown()).toBe(9);
+    await publish("viewer", "2");
+    expect(await shown()).toBe(1);
+    expect((await sync.readNotSent()).length).toBe(0);
+    expect(await replica.read("SELECT state FROM sync_outbox")).toEqual([{ state: "queued" }]);
+    await publish("full", "3");
+    await replica.write((tx) => reconcilePendingEdits(tx, replica, session, true, false, new Map([["row-0", "editor"]])));
+    expect(await shown()).toBe(9);
+  } finally {
+    view.close();
+  }
 });
 
 it("purges a database projection when its page disappears from the catalog", async () => {

@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { cp, rm } from "node:fs/promises";
 import { describe, expect, it, vi } from "vitest";
 import { pendingDocumentEdits } from "../../../src/document/edit/access";
+import { readShownDocument } from "../../../src/document/edit/shown";
 import { ReplicaManager } from "../../../src/storage/manager";
 import { purgeConfirmedPermanentDelete, withCatalogRead } from "../../../src/sync/catalog";
 import { pendingSyncWork } from "../../../src/sync/outbox";
@@ -12,7 +13,7 @@ import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { cleanup } from "./access-fixture";
 import { scanReplica } from "./replica-scan";
 import { database, DB, SERVER } from "./row-fixture";
-import { expectAccessLocked, expectEnded, expectHeld, expectHeldAfterWebDelete, expectSentAfterRestore, publishOn, unsentRow } from "./row-hold-fixture";
+import { expectAccessLocked, expectEnded, expectHeld, expectHeldAfterWebDelete, expectSentAfterRestore, publishOn, TYPED, unsentRow } from "./row-hold-fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -67,6 +68,22 @@ describe.each(["draft", "editor"] as const)("a team row with an unsent %s row th
     await d.publish([database(), listed]);
     await d.publish([{ ...database(), role: "viewer" } as PageFrame]);
     await expectAccessLocked(d);
+  });
+
+  it("shows the row's own text without the locked typing when its database can still be read, until that ends too", async () => {
+    const d = await unsentRow(kind, true);
+    await d.publish([{ ...database(), role: "viewer" } as PageFrame]);
+    expect(await d.locked()).toBe(true);
+    const shown = () => d.replica.readSnapshot((tx) => readShownDocument(tx, "r1"));
+    const body = Buffer.from((await shown())!.body);
+    expect(body.includes(SERVER + "r1")).toBe(true);
+    expect(body.includes(TYPED)).toBe(false);
+    await d.flush();
+    expect(d.sent()).toEqual([]);
+    await d.publish([]);
+    expect(await shown()).toBeUndefined();
+    await expectAccessLocked(d);
+    await expectSentAfterRestore(d);
   });
 
   it("is locked when its database no longer lists it, whatever the trash shows", async () => {

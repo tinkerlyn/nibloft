@@ -621,7 +621,7 @@ it("locks the pending edit when the person explicitly signs out of an expired ac
   expect(f.calls).toEqual([]);
 }, 30_000);
 
-it("retains the unsent edit until a new authorized session follows sign-out", async () => {
+it("keeps this iPad's unsent edit available to export until sign-out recovery is decided", async () => {
   const f = await fixture();
   const identity = await f.signIn();
   const opened = await f.open(identity);
@@ -646,18 +646,15 @@ it("retains the unsent edit until a new authorized session follows sign-out", as
   await recovery.decideLater(false);
   const share = vi.fn(async () => false);
   expect(await recovery.export(share, String)).toBe(false);
-  expect(share).not.toHaveBeenCalled();
+  const payload = JSON.parse(share.mock.calls[0][0].split("\n\n")[1]);
+  expect(payload.commands).toMatchObject([{ command: { id, type: "page.rename", payload: { id: page, title: "End this iPad draft" } } }]);
   expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
 
   await recovery.confirmation(true);
-  await expect(recovery.discard()).rejects.toThrow("Confirm discarding unsent work first.");
-  expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
-  expect(await replica.read("SELECT id FROM sync_outbox")).toEqual([{ id }]);
-  expect(f.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(page)).toEqual({ title: "Original" });
-  const authorized = await f.signIn();
-  expect(await recovery.resumeAfterSignIn(f.replicaIdentity(authorized), engine)).toBe(true);
+  expect(await recovery.discard()).toBe(true);
   expect(await recovery.getIntent()).toBeNull();
-  expect(f.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(page)).toEqual({ title: "End this iPad draft" });
+  await expect(replica.read("SELECT id FROM sync_outbox")).rejects.toThrow();
+  expect(f.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(page)).toEqual({ title: "Original" });
 }, 30_000);
 
 it("uses fresh IDs for a clock-skew refusal and its blocked child, then replays those bytes after a lost reply", async () => {
@@ -2227,8 +2224,6 @@ it("gallery.create lets the user review a definitive future UUID refusal after c
   expect(f.calls.map(({ response }) => JSON.parse(response).outcomes[0].reason)).toEqual(["clock_skew", "clock_skew"]);
   await replica.close();
   ({ engine } = await f.open(identity));
-  expect((await engine.readSidebarSnapshot()).gallery.status).toBeUndefined();
-  await engine.refreshSpaceCatalog(true);
   expect((await engine.readSidebarSnapshot()).gallery.status).toMatchObject({ state: "not_sent", reason: "clock_skew", command: { id } });
   await expect(engine.queueGallery(selection, snapshot, () => true)).rejects.toThrow();
   await engine.sync();
@@ -2259,7 +2254,7 @@ it("hands an offline-authored Document over to its verified server reader after 
   await replica.close();
   ({ engine, replica } = await f.open(identity));
   const drafts = new DocumentDrafts(replica, () => true, operation);
-  expect(await drafts.read(id)).toBeUndefined();
+  expect(await drafts.read(id)).toMatchObject({ text: "Offline first paragraph\nOffline second paragraph" });
   expect(await pending()).toEqual(original);
   const release = drafts.retain(id);
   expect(await engine.sync()).toEqual({ phase: "idle" });
@@ -2312,10 +2307,8 @@ it("gallery.create recovers lost requests and replies with the original local da
   f.resetClock();
   const restored = f.restartClient();
   ({ engine, replica } = await f.open(identity, undefined, restored));
-  expect((await engine.readSidebarSnapshot()).gallery.status).toBeUndefined();
-  expect(paths).toEqual([]);
-  await engine.refreshSpaceCatalog(true);
   const pending = (await engine.readSidebarSnapshot()).gallery.status;
+  expect(paths).toEqual([]);
   expect(pending.state).toBe("queued");
   expect(pending.command).toEqual({
     id: commandId,
@@ -2347,7 +2340,7 @@ it("gallery.create recovers lost requests and replies with the original local da
   ({ engine, replica } = await f.open(identity, undefined, restored));
   expect(await engine.sync()).toEqual({ phase: "idle" });
   detach();
-  expect(states).toEqual(["online", "offline", "connecting", "online", "offline", "connecting", "online"]);
+  expect(states).toEqual(["offline", "connecting", "online", "offline", "connecting", "online", "offline", "connecting", "online"]);
   expect(paths.filter((path) => /\/(?:gallery|assets|documents|downloads|files|pages)(?:\/|$)/.test(path))).toEqual([]);
   expect(f.calls.map(({ request }) => request)).toEqual([first, first]);
   expect(JSON.parse(first)).toEqual({ incarnation: snapshot.generation, commands: [pending.command] });

@@ -84,7 +84,7 @@ export function useInkRecoveryAdmission(identity: AccountIdentity, pageId: strin
               const connected = online.status();
               if (generation !== revision || lifetime.signal.aborted || replica.closeSignal.aborted || attempt.signal.aborted || !after.permitted())
                 return false;
-              return connected ? studyInk.clockMs() < verifiedAt + refreshMs * 2 : after.bounded;
+              return connected ? studyInk.clockMs() < verifiedAt + refreshMs * 2 : after.offline;
             } catch {
               return false;
             }

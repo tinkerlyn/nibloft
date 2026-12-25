@@ -1,6 +1,6 @@
 import type { DraftSnapshot } from "../database/draftRetention";
 import { inkGrant } from "../ink/sync/cache";
-import { readHeldDocuments, visibleDocumentEdits } from "../policy/document-access";
+import { visibleDocumentEdits } from "../policy/document-access";
 import type { ReadTransaction, Task, WriteTransaction } from "../storage";
 import { readCatalogState, readFrames } from "../sync/catalog";
 import type { SpaceFrame } from "../sync/types";
@@ -44,6 +44,7 @@ export const documentBodySelection = `FROM download_pages p
        AND p.reason IS NOT 'body_unavailable' AND ${readableGeneration} AND NOT EXISTS (SELECT 1 FROM sync_recovery)
        AND CASE WHEN f.key IS NOT NULL THEN f.frame->>'kind' <> 'database' AND coalesce(f.frame->>'pageType', 'document') = 'document'
          ELSE EXISTS (SELECT 1 ${readableRows} AND r.subject = p.page_id AND coalesce(r.body->>'$.row.pageType', 'document') = 'document') END`;
+/** The body an editor may build on. A reader shows the body also while the page's own unsent edits are locked (`documentBodySelection`). */
 export const readableDocument = `${documentBodySelection} AND ${visibleDocumentEdits("p.page_id")}`;
 
 export function* hasDownloadTarget(tx: ReadTransaction, { kind, id }: Selection): Task<boolean> {
@@ -190,7 +191,6 @@ export function* readData(
   const state = yield* readCatalogState(tx);
   const locked = !state || unknownGeneration(state.reset) || (yield* isLocked(tx));
   const blocked = locked || !!state?.reset;
-  const heldDocuments = new Set((yield* readHeldDocuments(tx)).map(({ page_id }) => page_id));
   const catalog = new Map<string, DownloadFrame>();
   const catalogSpaces = new Map<string, SpaceFrame>();
   const visitRows = yield* tx.all<{ page_id: string; opened_at: number; removed: number; budget_evicted: number }>("SELECT * FROM download_visits");
@@ -199,9 +199,7 @@ export function* readData(
     visitRows.map((row) => [row.page_id, { at: Math.min(now, row.opened_at), removed: !!row.removed, budgetEvicted: !!row.budget_evicted }]),
   );
   for (const frame of locked ? [] : yield* readFrames(tx)) {
-    if (frame.type === "page") {
-      if (!heldDocuments.has(frame.id) || bodyKind(frame) !== "document") catalog.set(frame.id, frame);
-    }
+    if (frame.type === "page") catalog.set(frame.id, frame);
     else if (frame.type === "space") catalogSpaces.set(frame.id, frame);
     else if (frame.type === "recent" && !visits.has(frame.pageId))
       visits.set(frame.pageId, { at: Math.min(now, Date.parse(frame.visitedAt)), removed: false, budgetEvicted: false });
@@ -271,7 +269,6 @@ export function* readData(
       [expanded, expanded, JSON.stringify([...readers.keys()])],
     );
     for (const { registration, databaseId, ...row } of projected) {
-      if (heldDocuments.has(row.id) && bodyKind({ ...row, kind: "row" }) === "document") continue;
       const group = registrations.has(registration) ? databaseRows.get(databaseId) : undefined;
       const frame = catalog.get(row.id);
       // A newer catalog move or a narrow grant with a hidden parent wins.

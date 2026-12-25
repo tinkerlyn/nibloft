@@ -137,7 +137,7 @@ function server(entries: MobileCatalogEntry[]) {
       if (workspaceId !== undefined && !state.entries.some((entry) => entry.type === "space" && entry.id === workspaceId)) {
         throw apiError(404, { error: "not_found" });
       }
-      observe?.({ serverTime: String(state.now), authorizedUntil: String(state.now + HOUR) });
+      observe?.({ mode: "enabled", serverTime: String(state.now), authorizedUntil: String(state.now + HOUR) });
       return {
         revision: 1,
         instanceRevision: 1,
@@ -332,7 +332,7 @@ async function expectReleasedAndSent(device: Ipad, pageId: string, original: { o
 
 describe("personal work whose page was deleted on the web", () => {
   it.each([
-    { when: "a cold restart", interrupt: (device: Ipad) => device.restart() },
+    { when: "the last deadline elapsed and a cold restart", interrupt: async (device: Ipad) => { await device.expire(); await device.restart(); } },
     { when: "the last deadline elapsed in a running app", interrupt: (device: Ipad) => device.expire() },
   ])("offers recovery text of a page under Home again once deadlines are confirmed after $when", async ({ interrupt }) => {
     const cloud = server(member);
@@ -649,6 +649,8 @@ describe("the plain-text buffer of a page created on this iPad", () => {
   it.each(own)("is offered whole again after a cold launch $where while the page is still there", async ({ target }) => {
     const { device } = await buffered(target);
     await device.restart();
+    expect(await device.drafts.read(target.id)).toMatchObject({ text: `${SERVER_TEXT}\nMy buffered words` });
+    await device.expire();
     expect(await device.drafts.read(target.id)).toBeUndefined();
     await device.sync(2);
     expect(await device.locked()).toEqual([]);
