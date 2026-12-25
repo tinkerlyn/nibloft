@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { createAnchor, encodeSelection, resolveAnchor, resolveSelection, type PassageAnchor, type RelativeSelection } from "./anchors";
-import { lastInListAbove, noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
+import { lastInListAbove, leavesQuote, noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
 import {
   entryIsCurrent,
   inspect,
@@ -175,7 +175,10 @@ function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): bo
   const entry = before.entries.get(intent.block);
   const holder = entry && before.parents.get(entry.parent);
   const inItem = holder?.view.name === "listItem" || holder?.view.name === "taskItem";
-  if (!entry || !inItem) return true;
+  if (!entry) return true;
+  // Enter takes an empty line out of its quote as it is.
+  if (intent.type === "splitBlock" && leavesQuote(before, entry, intent)) return false;
+  if (!inItem) return true;
   if (intent.type === "backspaceAtBlockStart") return entry.index !== 0;
   // Empty item at the outer list boundary is lifted without changing the wrapped prose.
   const list = before.parents.get(holder.parent);

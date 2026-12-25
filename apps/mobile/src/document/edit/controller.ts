@@ -868,11 +868,18 @@ export class DocumentController {
     return this.weight(item.block) + this.sum(copied);
   }
 
-  /** What Enter copies: the block, or in a list item the item, and the rest of the list when it lifts an empty item. */
+  /**
+   * What Enter copies: the block, or in a list item the item, and the rest of the list when it lifts an empty item. On
+   * an empty line between others of a quote, the lines that go into the second quote.
+   */
   private splitWeight(entry: Entry): number {
     const tree = this.tree();
     const leaf = tree.get(entry.block.ref);
     const holder = leaf?.parent;
+    if (leaf && holder?.kind === "block" && holder.name === "blockquote" && entry.model?.kind === "text-block" && entry.model.length === 0) {
+      const between = leaf.index > 0 && leaf.index < holder.children.length - 1;
+      return between ? this.weight(holder) : this.weight(entry.model);
+    }
     if (!leaf || holder?.kind !== "block" || (holder.name !== "listItem" && holder.name !== "taskItem")) return this.weight(entry.model);
     const empty = entry.model?.kind === "text-block" && entry.model.length === 0 && leaf.index === holder.children.length - 1;
     if (!empty) return this.weight(holder);
@@ -935,14 +942,17 @@ function insertText(runner: Runner, range: TextRange, text: string): EditResult 
   return runner.apply({ type: "replaceText", range: caretAt(block, offset + 1), text: final });
 }
 
-/** Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. */
+/**
+ * Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. A
+ * blank line does not end the quote it is pasted into.
+ */
 function pasteLines(runner: Runner, range: TextRange, lines: readonly string[]): EditResult {
   let result = insertText(runner, range, lines[0]);
   if (!result.ok) return result;
   let block = range.from.block;
   let caret = range.from.offset + lines[0].length;
   for (const line of lines.slice(1)) {
-    result = runner.apply({ type: "splitBlock", block, offset: caret });
+    result = runner.apply({ type: "splitBlock", block, offset: caret, stay: true });
     if (!result.ok) return result;
     const landing = runner.resolve(result.selection);
     if (!landing) return { ok: false, reason: "unsupported-structure" };

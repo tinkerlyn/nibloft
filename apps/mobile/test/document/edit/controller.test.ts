@@ -53,6 +53,9 @@ function applies(session: ReturnType<typeof open>, edit: Edit) {
   return ack as Extract<Acknowledgment, { status: "applied" }>;
 }
 
+/** The next edit starts an undo step of its own, as after a pause. */
+const pause = (session: ReturnType<typeof open>) => session.context.history.group(() => undefined);
+
 const mention = node("userMention", { id: "m", userId: "u", name: "Ada" });
 const br = node("hardBreak");
 
@@ -161,6 +164,13 @@ describe("paste", () => {
     expect(session.replica.blocks.map((block) => block.kind)).toEqual(["bullet", "bullet", "bullet"]);
   });
 
+  test("a blank line of a pasted text stays in the quote it is pasted into", () => {
+    const session = open([node("blockquote", {}, p("")), p("end")]);
+    applies(session, { type: "paste", range: range(session.ref(0), 0, 0), text: "\none\n\ntwo" });
+    expect(session.texts()).toEqual(["", "one", "", "two", "end"]);
+    expect(session.replica.blocks.map((block) => block.quote ?? 0)).toEqual([1, 1, 1, 1, 0]);
+  });
+
   test("paste over the caps, with an object replacement character or into protected text is refused", () => {
     const session = open([p("abc"), p("left ", node("futureInline", {}), " right")]);
     const ref = session.ref(0);
@@ -200,6 +210,83 @@ describe("structure", () => {
     applies(session, { type: "split", at: point(session.ref(8), 0) });
     expect(session.replica.blocks[9]).toMatchObject({ kind: "paragraph", runs: [] });
     expect(session.texts().at(-1)).toBe("end");
+  });
+
+  test("Enter on an empty quoted line takes it out of the quote, as on the web", () => {
+    const quote = (...lines: string[]) => node("blockquote", {}, ...lines.map((line) => p(line)));
+    const lines = (session: ReturnType<typeof open>) => session.replica.blocks.map((block, i) => (block.quote ? "> " : "") + session.text(i));
+    for (const [body, at, after] of [
+      [[quote("one", ""), p("end")], 1, ["> one", "", "end"]],
+      [[quote("one", ""), p("")], 1, ["> one", "", ""]],
+      [[p("start"), quote(""), p("end")], 1, ["start", "", "end"]],
+      [[quote("", "two"), p("end")], 0, ["", "> two", "end"]],
+    ] as const) {
+      const session = open(body, { trailingParagraph: true });
+      const before = lines(session);
+      const { selection } = applies(session, { type: "split", at: point(session.ref(at), 0) });
+      expect(lines(session)).toEqual(after);
+      expect(session.block(at)).toMatchObject({ kind: "paragraph", runs: [] });
+      expect(selection).toEqual(range(session.ref(at), 0));
+      pause(session);
+      applies(session, { type: "insert", at: selection!.from, text: "typed" });
+      expect(lines(session)[at]).toBe("typed");
+      applies(session, { type: "undo" });
+      expect(lines(session)).toEqual(after);
+      applies(session, { type: "undo" });
+      expect(lines(session)).toEqual(before);
+    }
+    // Typed as a person does: a line, Enter for the next one, Enter again to go on below the quote.
+    const session = open([quote("one"), p("")], { trailingParagraph: true });
+    const next = applies(session, { type: "split", at: point(session.ref(0), 3) });
+    expect(lines(session)).toEqual(["> one", "> ", ""]);
+    applies(session, { type: "split", at: next.selection!.from });
+    expect(lines(session)).toEqual(["> one", "", ""]);
+  });
+
+  test("Enter on an empty line between quoted ones splits the quote, and a second one takes the line out", () => {
+    const session = open([node("blockquote", {}, p("one"), p(""), p("three")), p("end")]);
+    const shape = () => session.context.binding.project().blocks.map((block) => (block.kind === "block" ? block.children.length : "line"));
+    const first = applies(session, { type: "split", at: point(session.ref(1), 0) });
+    expect(shape()).toEqual([1, 2, "line"]);
+    expect(first.selection).toEqual(range(session.ref(1), 0));
+    pause(session);
+    applies(session, { type: "split", at: first.selection!.from });
+    expect(shape()).toEqual([1, "line", 1, "line"]);
+    expect(session.texts()).toEqual(["one", "", "three", "end"]);
+    applies(session, { type: "undo" });
+    applies(session, { type: "undo" });
+    expect(shape()).toEqual([3, "line"]);
+  });
+
+  test("Enter leaves a quote of any length from its last line; between two lines it copies, and keeps to the limit", () => {
+    const long = () => p("x".repeat(13_000));
+    const last = open([node("blockquote", {}, long(), long(), p("")), p("end")]);
+    applies(last, { type: "split", at: point(last.ref(2), 0) });
+    expect(last.replica.blocks.map((block) => block.quote ?? 0)).toEqual([1, 1, 0, 0]);
+    const between = open([node("blockquote", {}, long(), p(""), long()), p("end")]);
+    refuses(between, { type: "split", at: point(between.ref(1), 0) }, "too-large");
+  });
+
+  test("Enter on an empty list item or to-do ends the list, or goes one level out of a nested one", () => {
+    for (const [list, entry, kind] of [
+      ["bulletList", item, "bullet"],
+      ["orderedList", item, "ordered"],
+      ["taskList", (child: ContentNode) => task(false, child), "task"],
+    ] as const) {
+      const session = open([node(list, {}, entry(p("one")), entry(p(""))), p("end")]);
+      const { selection } = applies(session, { type: "split", at: point(session.ref(1), 0) });
+      expect(session.replica.blocks.map((block) => block.kind)).toEqual([kind, "paragraph", "paragraph"]);
+      expect(selection).toEqual(range(session.ref(1), 0));
+      applies(session, { type: "undo" });
+      expect(session.replica.blocks.map((block) => block.kind)).toEqual([kind, kind, "paragraph"]);
+    }
+    const nested = open([node("bulletList", {}, item(p("one"), node("bulletList", {}, item(p("inner")), item(p("")))))]);
+    applies(nested, { type: "split", at: point(nested.ref(2), 0) });
+    expect(nested.replica.blocks.map(({ kind, depth }) => [kind, depth])).toEqual([
+      ["bullet", 0],
+      ["bullet", 1],
+      ["bullet", 0],
+    ]);
   });
 
   test("Enter refuses protected blocks, cards inside containers and offsets inside a surrogate pair", () => {

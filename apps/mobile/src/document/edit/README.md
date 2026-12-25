@@ -30,7 +30,7 @@ The adapter turns every editable text block into one display block and every oth
 | --- | --- | --- |
 | Paragraphs and headings 1–3, at the root, in list items and in quotes | Text block with alignment and text colour | Full text editing and marks |
 | Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check |
-| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Backspace lifts the line out |
+| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
 | Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | Delete as a unit; not editable inside |
@@ -140,7 +140,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | --- | --- |
 | `insert`, `replace`, `delete` in one block | `replaceText` |
 | `paste` | `replaceText` for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
-| `split` | `splitBlock` on the leaf; on a root card or divider, `insertBlock` of a paragraph after it |
+| `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
 | `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list or quote) |
 | `joinForward` | `joinBlocks` with the next leaf |
 | `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
@@ -194,7 +194,8 @@ The link prompt is a native alert. JavaScript validates the address with the rea
 ## Paste
 
 Paste inserts the pasteboard's plain text. Each line after the first becomes a new block, exactly as if Enter had been
-pressed, so lines pasted into a list item become items. Rich text from other apps and Nibloft's own copies paste as
+pressed, so lines pasted into a list item become items. A blank line pasted into a quote stays in it, where Enter on an
+empty line would end the quote. Rich text from other apps and Nibloft's own copies paste as
 their plain text. Rich and multi-block paste need a fragment intent in the model and are later work.
 
 Each further line is one `splitBlock` and one `replaceText`, and each soft break one `insertHardBreak` and one

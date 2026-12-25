@@ -183,3 +183,43 @@ for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const
     }
   });
 }
+
+const quoteEdits = {
+  "Enter on an empty quoted line": {
+    documents: { only: [""], last: ["one", ""], middle: ["one", "", "two"], first: ["", "two"] },
+    quoted: true,
+    intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
+    web: enter,
+  },
+};
+
+for (const [title, { documents, quoted, intent, web: webEdit }] of Object.entries(quoteEdits)) {
+  test.each(["none", "same-recent", "other-recent", "same-old"] as const)(`${title} writes the same edit stamps as the web, existing: %s`, (stamp) => {
+    const line = (text = "") => schema.node("paragraph", stampAttrs(stamp), text ? schema.text(text) : undefined);
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.setSystemTime(NOW);
+    try {
+      const tracked = EditTracking.configure({ user });
+      for (const [name, texts] of Object.entries(documents)) {
+        const lines = texts.map(line);
+        const base = serialized(schema.node("doc", null, [line("before"), ...(quoted ? [schema.node("blockquote", null, lines)] : lines), line("after")]), 10);
+        const native = clone(base, 20);
+        const web = clone(base, 21);
+        const model = bindDocument(frag(native), { user, now: Date.now });
+        const view = webPeer(web, getExtensionField(tracked, "addProseMirrorPlugins", { options: tracked.options })!());
+        const { ref, start } = blocksOf(model, webDoc(base)).find((block) => block.length === 0)!;
+        expect(apply(model, intent(ref)).ok).toBe(true);
+        view.dispatch(webEdit(view.state, start)!);
+        vi.runOnlyPendingTimers();
+        expect(normalizedWire(frag(native)), name).toEqual(normalizedWire(frag(web)));
+        view.destroy();
+        model.destroy();
+        for (const doc of [base, native, web]) doc.destroy();
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.stubGlobal("window", undefined);
+    }
+  });
+}

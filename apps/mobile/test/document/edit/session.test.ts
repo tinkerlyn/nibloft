@@ -268,6 +268,22 @@ describe("recording", () => {
     expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
   });
 
+  it("journals and sends an empty line taken out of its quote, and undo puts it back", async () => {
+    const { w, d, a } = await opened([content.node("blockquote", {}, p("alpha"), p("")), p("end")]);
+    const quoted = () => freshFlattening(w.server.doc("p")).map((block) => (block.quote ? "> " : "") + blockText(block));
+    expect(quoted()).toEqual(["> alpha", "> ", "end"]);
+    const left = a.edit({ type: "split", at: { block: a.view!.blocks[1]!.ref, offset: 0 } });
+    expect(left.status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(await d.rows()).toEqual([]);
+    expect(quoted()).toEqual(["> alpha", "", "end"]);
+    expect(a.undo().status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(quoted()).toEqual(["> alpha", "> ", "end"]);
+  });
+
   it("sends or recovers a batch whole: a paste that cannot be placed after a restore becomes recovery text with all its lines", async () => {
     const { w, d, a } = await opened([p("alpha")]);
     const original = w.server.snapshot("p").update;

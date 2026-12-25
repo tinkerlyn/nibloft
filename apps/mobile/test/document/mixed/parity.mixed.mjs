@@ -66,6 +66,39 @@ for (const [title, texts, lines] of [
       check: (result) => expect(result).toEqual({ ipad: lines, web: lines }),
     }));
 
+// Enter on the empty line that Enter made ends the quote, the list or the to-dos, and typing goes on below. Between two
+// quoted lines the first of these splits the quote in two and the next one takes the line out.
+const enterAt = (needle) => (p, caret) => ({ type: "split", at: caret ?? at(p, needle) });
+const quoted = (...texts) => ({ type: "blockquote", content: texts.map(paragraph) });
+const listed = (list, item, attrs) => ({ type: list, content: [{ type: item, ...(attrs && { attrs }), content: [paragraph("Alpha")] }] });
+for (const [title, block, presses, lines] of [
+  ["a quote", quoted("Alpha"), 2, ["blockquote", "  paragraph: Alpha", "paragraph: typed"]],
+  ["a quote, between two lines", quoted("Alpha", "Omega"), 2, ["blockquote", "  paragraph: Alpha", "blockquote", "  paragraph: typed", "  paragraph: Omega"]],
+  [
+    "a quote, between two lines, once more",
+    quoted("Alpha", "Omega"),
+    3,
+    ["blockquote", "  paragraph: Alpha", "paragraph: typed", "blockquote", "  paragraph: Omega"],
+  ],
+  ["a bulleted list", listed("bulletList", "listItem"), 2, ["bulletList", "  listItem", "    paragraph: Alpha", "paragraph: typed"]],
+  ["a numbered list", listed("orderedList", "listItem"), 2, ["orderedList{start=1}", "  listItem", "    paragraph: Alpha", "paragraph: typed"]],
+  ["to-dos", listed("taskList", "taskItem", { checked: false }), 2, ["taskList", "  taskItem{checked=false}", "    paragraph: Alpha", "paragraph: typed"]],
+])
+  it(`parity with the web: Enter ${presses} times in ${title}, then typing`, () => {
+    const all = [...lines, "paragraph: End"];
+    return parity({
+      content: { type: "doc", content: [block, paragraph("End")] },
+      needle: "Alpha",
+      atStart: false,
+      edit: thenType(...Array.from({ length: presses }, () => enterAt("Alpha"))),
+      web: async (tab) => {
+        for (let press = 0; press < presses; press++) await tab.page.keyboard.press("Enter");
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad: all, web: all }),
+    });
+  });
+
 const nextToList = (list) => ({
   type: "doc",
   content: [
@@ -142,7 +175,6 @@ it.fails(
 
 // Backspace at the start of a line beside a quote. TipTap's quote handles the key itself; the iPad joins as ProseMirror's
 // own command does, which is what the model's comparison tests call. No text is lost on either side.
-const quoted = (...texts) => ({ type: "blockquote", content: texts.map(paragraph) });
 const DIFFERS = 'known difference (README, Known differences from the web: "Backspace beside a quote")';
 it(`${DIFFERS}: at the start of a later line of a quote, the iPad joins it to the line above, and the web takes it out of the quote`, () =>
   parity({

@@ -1,5 +1,5 @@
 import { Fragment, Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { joinBackward } from "@tiptap/pm/commands";
+import { joinBackward, liftEmptyBlock } from "@tiptap/pm/commands";
 import { EditorState, NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
@@ -20,7 +20,9 @@ export type EditIntent =
     }
   | { type: "setBlockAttribute"; block: BlockRef; key: string; value: Attribute }
   | { type: "setBlockType"; block: BlockRef; blockType: "paragraph" | "heading"; level?: 1 | 2 | 3 }
-  | { type: "splitBlock" | "insertHardBreak"; block: BlockRef; offset: number }
+  /** Enter. With `stay`, as for a blank line of a pasted text, an empty line in a quote is split and not taken out of it. */
+  | { type: "splitBlock"; block: BlockRef; offset: number; stay?: true }
+  | { type: "insertHardBreak"; block: BlockRef; offset: number }
   | { type: "joinBlocks"; block: BlockRef; next: BlockRef }
   | { type: "indentListItem" | "outdentListItem"; block: BlockRef }
   | { type: "insertListItem"; list: BlockRef; before?: BlockRef; attrs?: Attributes }
@@ -960,20 +962,29 @@ function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Ent
   };
 }
 
+/** Whether Enter takes this line out of its quote instead of splitting it: an empty one right inside the quote. */
+export function leavesQuote(inspection: Inspection, entry: Entry, { offset, stay }: Extract<EditIntent, { type: "splitBlock" }>): boolean {
+  const empty = entry.view.kind === "text-block" && entry.view.length === 0 && offset === 0;
+  return empty && !stay && inspection.parents.get(entry.parent)?.view.name === "blockquote";
+}
+
 function quoteEdit(
   fragment: Y.XmlFragment,
   inspection: Inspection,
   entry: Entry,
-  type: "deleteBlock" | "backspaceAtBlockStart",
+  type: "deleteBlock" | "backspaceAtBlockStart" | "splitBlock",
   read: ReadBlock,
   trailingParagraph: boolean,
 ): Plan | undefined {
   const holder = inspection.parents.get(entry.parent);
   const previous = (holder?.children ?? inspection.roots)[entry.index - 1];
-  const quote = type === "deleteBlock" && entry.view.name === "blockquote" ? entry : type === "deleteBlock" || entry.index === 0 ? holder : previous;
+  const inside = type !== "backspaceAtBlockStart" || entry.index === 0;
+  const quote = type === "deleteBlock" && entry.view.name === "blockquote" ? entry : inside ? holder : previous;
   if (quote?.view.name !== "blockquote") return;
-  if (!entry.clean || !quote.clean) return "protected-content";
-  read(quote);
+  // Taking the last line out leaves the lines above it alone, so they may hold content this version does not know.
+  const leavesRest = type === "splitBlock" && entry.index > 0 && entry.index === quote.children.length - 1;
+  if (!entry.clean || (!quote.clean && !leavesRest)) return "protected-content";
+  read(quote, quote.clean ? "subtree" : "attributes");
   if (type === "backspaceAtBlockStart" && entry.index === 0) {
     let first = entry;
     for (let parent = holder; parent && first.index === 0; parent = inspection.parents.get(first.parent)) first = parent;
@@ -1018,12 +1029,13 @@ function quoteEdit(
     for (let i = 0; i < index; i++) pos += node.child(i).nodeSize;
     node = node.child(index);
   }
-  const selection = type === "backspaceAtBlockStart" ? TextSelection.create(doc, pos + 1) : NodeSelection.create(doc, pos);
+  const selection = type === "deleteBlock" ? NodeSelection.create(doc, pos) : TextSelection.create(doc, pos + 1);
   const state = EditorState.create({ doc, selection });
   let tr = state.tr;
+  const command = type === "splitBlock" ? liftEmptyBlock : joinBackward;
   if (type === "deleteBlock") tr.delete(pos, pos + node.nodeSize);
   else if (
-    !joinBackward(state, (result) => {
+    !command(state, (result) => {
       tr = result;
     })
   )
@@ -1287,6 +1299,7 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
     case "setBlockType":
       return setBlockType(inspection, entry, intent.blockType, intent.level);
     case "splitBlock":
+      if (leavesQuote(inspection, entry, intent)) return quoteEdit(fragment, inspection, entry, intent.type, read, trailingParagraph)!;
       return split(inspection, entry, intent.offset, read);
     case "insertHardBreak":
       return withCaret(hardBreak(entry, intent.offset), entry.y as Y.XmlElement, intent.offset + 1);
