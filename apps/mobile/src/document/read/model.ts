@@ -1,6 +1,7 @@
 import { externalCardImage } from "../../connection/urls";
 import { documentAttachmentId } from "../../downloads/attachment";
 import type { ProseMirrorNode } from "../../reuse/discovery";
+import { emojiIcon } from "../../icons/display";
 import { linkCards, safeHref } from "../../reuse/content";
 
 /**
@@ -60,7 +61,7 @@ export type CardPreview = { url: string; host: string };
 export type LinkCardsBlock = {
   kind: "linkCards";
   key: string;
-  cards: readonly { href: string; title: string; description: string; attachmentId: string | null; preview?: CardPreview }[];
+  cards: readonly { href: string; emoji?: string; title: string; description: string; attachmentId: string | null; preview?: CardPreview }[];
 };
 
 function imageSource(src: string | null, issuer?: string) {
@@ -69,15 +70,19 @@ function imageSource(src: string | null, issuer?: string) {
   return { attachmentId, ...(preview && { preview }) };
 }
 
-/** A card's optional banner is separate from its icon. Never contact preview or favicon hosts on page open. */
+/**
+ * A card's optional banner is separate from its icon, of which only an emoji shows. Never contact preview or favicon
+ * hosts on page open.
+ */
 export function readLinkCards(value: unknown, key: string, issuer?: string): LinkCardsBlock {
   return {
     kind: "linkCards",
     key,
-    cards: linkCards(value).flatMap(({ href: raw, title, description, image }) => {
+    cards: linkCards(value).flatMap(({ href: raw, title, description, image, icon }) => {
       const href = safeHref(raw);
       if (!href) return [];
-      return [{ href, title, description, ...imageSource(image, issuer) }];
+      const emoji = emojiIcon(icon);
+      return [{ href, ...(emoji && { emoji }), title, description, ...imageSource(image, issuer) }];
     }),
   };
 }

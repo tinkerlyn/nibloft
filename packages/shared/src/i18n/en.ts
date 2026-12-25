@@ -4356,6 +4356,9 @@ export const en = {
   "mobileDocumentInput.highlight": "Highlight",
   "mobileDocumentInput.link": "Link…",
   "mobileDocumentInput.openLink": "Open Link",
+  "mobileDocumentInput.showAsChip": "Show as Chip",
+  "mobileDocumentInput.showAsLink": "Show as Link",
+  "mobileDocumentInput.mention": "Mention",
   "mobileDocumentInput.paragraph": "Text",
   "mobileDocumentInput.heading1": "Heading 1",
   "mobileDocumentInput.heading2": "Heading 2",
@@ -4955,5 +4958,8 @@ export const en = {
   "mobileDocumentEditor.refused.unsupported": "That change isn’t available on iPad yet.",
   "mobileDocumentEditor.refused.undo": "That change can’t be undone any more.",
   "mobileDocumentEditor.refused.other": "That change couldn’t be made.",
+  "mobileDocumentEditor.refused.changed": "The text there was changed meanwhile, so nothing was inserted. Type @ again.",
+  "mobileDocumentEditor.mentions": "Suggestions",
+  "mobileDocumentEditor.mentions.count": { one: "{count} suggestion", other: "{count} suggestions" },
   "mobileDocumentEditor.banner": "Page status",
 } as const;

@@ -152,16 +152,26 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
   setBlockType: ({ first }) => ({ type: "setBlockType", block: first, blockType: "heading", level: 2 }),
   splitBlock: ({ first, offset }) => ({ type: "splitBlock", block: first, offset }),
   insertHardBreak: ({ first, offset }) => ({ type: "insertHardBreak", block: first, offset }),
+  insertInline: ({ first, offset }) => ({
+    type: "insertInline",
+    range: range(first, offset),
+    name: "pageLink",
+    attrs: { pageId: "p1", title: "Plans" },
+    text: " ",
+  }),
   joinBlocks: ({ first, next }) => ({ type: "joinBlocks", block: first, next }),
   indentListItem: ({ item }) => ({ type: "indentListItem", block: item }),
   outdentListItem: ({ item }) => ({ type: "outdentListItem", block: item }),
   insertListItem: ({ list, item }) => ({ type: "insertListItem", list, before: item }),
   convertToList: ({ first }) => ({ type: "convertToList", block: first, listType: "taskList" }),
+  wrapInQuote: ({ first }) => ({ type: "wrapInQuote", block: first }),
   deleteBlock: ({ first }) => ({ type: "deleteBlock", block: first }),
   backspaceAtBlockStart: ({ first }) => ({ type: "backspaceAtBlockStart", block: first }),
 };
 
 export const editTypes = Object.keys(editCases) as (keyof typeof editCases)[];
+/** Edits that write only inside their own block: an attribute the model does not know on a block around it does not stop them. */
+export const inPlace = new Set<EditIntent["type"]>(["replaceText", "toggleMark", "insertHardBreak", "insertInline", "setBlockAttribute"]);
 
 export function readOnly<T>(doc: Y.Doc, read: () => T) {
   const before = Y.encodeStateAsUpdate(doc);

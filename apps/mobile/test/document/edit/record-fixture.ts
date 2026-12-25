@@ -56,9 +56,9 @@ export function recordingEditor(doc: Y.Doc, attempted: (attempt: Attempt) => voi
       else if (delivery.type === "snapshot") replica = delivery.snapshot;
       else if (delivery.type === "acks") for (const ack of delivery.acks) if (ack.status === "applied" && ack.patch) replica = applyPatch(replica, ack.patch);
     },
-    attempted(sequences, accepted) {
+    attempted(sequences, accepted, put) {
       const edits = batch.filter((member) => sequences.includes(member.sequence)).map(({ edit }) => edit);
-      const typed = accepted ? edits.map((edit) => ("text" in edit ? edit.text : edit.type === "split" ? "\n" : "")).join("") : "";
+      const typed = accepted ? (put ?? edits.map((edit) => ("text" in edit ? edit.text : edit.type === "split" ? "\n" : "")).join("")) : "";
       const { writes, updates } = take();
       // An attempt that wrote nothing makes no row.
       if (updates.length) attempted({ edits, updates, typed, record: recordOf(context.doc, writes, typed, "edit", here) });

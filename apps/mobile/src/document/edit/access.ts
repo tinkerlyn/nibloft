@@ -8,7 +8,7 @@ import { documentDraftMigration, documentDraftTypedMigration } from "../migratio
 import { draftParagraphs, draftText, editDraft } from "../draftText";
 import { documentEditMigration } from "./migration";
 import { encodeRecord, type RowRecord } from "./record";
-import { deletesOthersText, insertsText, onlyOwnText, ownRowTexts } from "./typed";
+import { deletesOthersText, insertsText, onlyOwnText, ownRowTexts, readable } from "./typed";
 
 /**
  * What happens to a page's unsent editor rows when its restore generation or catalog session changes, when it moves
@@ -378,7 +378,7 @@ export function* recoverEditorRows(
     pageId,
     recovered.map(({ operation_id }) => operation_id),
   );
-  const text = recovered.map(({ typed }) => typed).join("");
+  const text = readable(recovered.map(({ typed }) => typed).join(""));
   if (text) yield* addRecoveredText(tx, pageId, text, { personal });
 }
 
@@ -635,7 +635,7 @@ export function* endedAccessText(tx: ReadTransaction, pageId: string): Task<stri
 function* editorTyping(tx: ReadTransaction, pageId: string): Task<string | undefined> {
   if (yield* documentEditsHeld(tx, pageId)) return;
   const rows = (yield* unsentEditorRows(tx, pageId)) ? (yield* pendingRows(tx, pageId)).filter(({ edit }) => edit) : [];
-  return withRecovered(yield* readRecoveredText(tx, pageId), rows.map(({ typed }) => typed).join(""));
+  return withRecovered(yield* readRecoveredText(tx, pageId), readable(rows.map(({ typed }) => typed).join("")));
 }
 
 /**
@@ -1418,6 +1418,6 @@ export function exportedDocumentUpdates(
     return false;
   });
   // As in the recovery update, the text does not start with an empty line (`withRecovered`).
-  const offered = [...text].map(([page_id, value]) => [page_id, value.replace(/^\n+/, "")] as const);
+  const offered = [...text].map(([page_id, value]) => [page_id, readable(value).replace(/^\n+/, "")] as const);
   return [...kept, ...offered.filter(([, value]) => value).map(([page_id, value]) => ({ page_id, operation_id: "unsent-text", bytes: recoveryUpdate(value) }))];
 }

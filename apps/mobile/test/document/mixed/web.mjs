@@ -75,6 +75,16 @@ function pageHelpers() {
       for (const added of copy?.querySelectorAll("label, .collaboration-carets__label") ?? []) added.remove();
       return copy?.textContent ?? "";
     },
+    /** Whom the badges above the page name, by their titles. */
+    people: () => [...document.querySelectorAll('[title$=" is on the page"]')].map((badge) => badge.title.slice(0, -" is on the page".length)),
+    /** Other people's carets in the text: the name each shows, and the text of its block before it. */
+    carets: () =>
+      [...document.querySelectorAll(".ProseMirror .collaboration-carets__caret")].map((caret) => {
+        const range = document.createRange();
+        range.setStart(caret.closest("p, h1, h2, h3, li"), 0);
+        range.setEndBefore(caret);
+        return { name: caret.textContent.replaceAll("\u2060", ""), after: range.toString().replaceAll("\u2060", "") };
+      }),
     json: () => editor().getJSON(),
     editable: () => editor().isEditable,
     clientID: () => doc().clientID,
@@ -250,6 +260,8 @@ function webTab(page) {
     plain: () => call("plain"),
     dom: () => call("dom"),
     drawn: () => call("drawn"),
+    people: () => call("people"),
+    carets: () => call("carets"),
     json: () => call("json"),
     editable: () => call("editable"),
     stateVector: () => call("stateVector"),

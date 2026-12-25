@@ -2,6 +2,8 @@ import { DocumentDrafts } from "../document/drafts";
 import { DocumentEditing } from "../document/edit/editing";
 import { documentRemoteWire } from "../document/edit/remote";
 import { documentUpdateWire } from "../document/edit/send";
+import { personColor } from "../document/live/presence";
+import { liveRoutes } from "../document/live/protocol";
 import type { EditingHold } from "../downloads/queue";
 import { newUuid } from "../ink/sync/uuid";
 import { pendingFileInk, pendingSurfaceInk } from "../ink/sync/migration";
@@ -76,6 +78,8 @@ const recoveryNotices = new Map<string, RecoveryNotice>();
 const listeners = new Set<() => void>();
 let notices: RecoveryNotice[] = [];
 let foreground = AppState.currentState !== "background";
+/** Not merely behind the app switcher or a system sheet, where `foreground` is false too: live rooms last until then. */
+let background = !foreground;
 let available = true;
 
 function slotFor(identity: AccountIdentity): Slot {
@@ -264,7 +268,8 @@ export async function openDocumentEditing(identity: AccountIdentity, downloads: 
   if (slot.ending || slot.engine !== engine || !slot.documents) throw new Error("Finish account recovery before opening sync.");
   if (slot.editing?.engine === engine && slot.editing.downloads === downloads) return slot.editing.value;
   closeDocumentEditing(slot);
-  const name = connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity))?.displayName ?? "";
+  const displayName = () => connection.getSnapshot().accounts.find((entry) => accountKey(entry.identity) === accountKey(identity))?.displayName ?? "";
+  const connected = documentsOnline(identity, slot, true);
   const value = new DocumentEditing(
     {
       replica,
@@ -275,10 +280,23 @@ export async function openDocumentEditing(identity: AccountIdentity, downloads: 
       available: () => !slot.ending && slot.engine === engine,
       active: documentsOnline(identity, slot),
       newId: newUuid,
-      tracking: { user: { id: identity.userId, name }, now: Date.now },
+      tracking: { user: { id: identity.userId, name: displayName() }, now: Date.now },
       refresh: async () => slot.engine?.syncTaskChanges(),
+      people: (pageId) => engine.taskAssignees.load(pageId),
     },
     identity.issuer,
+    {
+      discovery: () => {
+        const profile = connection.getSnapshot().profiles.find((entry) => profileKey(entry.profile) === profileKey(identity))?.profile;
+        return liveRoutes(profile?.descriptor.operations.documents);
+      },
+      online: () => !background && connected(),
+      connect: async (path, options) => (await connection.pinAccount(identity)).openSocket(path, options),
+      user: () => ({ name: displayName() || "?", color: personColor(identity.userId) }),
+      digest: async (text) => new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, new TextEncoder().encode(text))),
+      randomBytes: (length) => getRandomValues(new Uint8Array(length)),
+      refresh: async () => slot.engine?.syncTaskChanges(),
+    },
   );
   slot.editing = { engine, downloads, value };
   return value;
@@ -535,6 +553,8 @@ export function startAccountSync() {
       if (slot) {
         slot.state = state;
         if (old !== state) {
+          if (state === "online") slot.editing?.value.live?.wake();
+          else slot.editing?.value.live?.changed();
           if (state === "server_identity_changed") void slot.engine?.losePolicyAccess().catch(() => undefined);
           else slot.engine?.invalidatePolicy();
         }
@@ -559,6 +579,7 @@ export function startAccountSync() {
   const app = AppState.addEventListener("change", (state) => {
     const wasForeground = foreground;
     foreground = state === "active";
+    background = state === "background";
     if (!foreground) for (const slot of slots.values()) slot.engine?.libraryLinks?.stop();
     if (foreground) {
       if (!wasForeground) for (const slot of slots.values()) {
@@ -570,10 +591,13 @@ export function startAccountSync() {
       for (const slot of slots.values()) {
         slot.documents?.sender.resume();
         slot.editing?.value.sessions.resume();
+        slot.editing?.value.live?.wake();
       }
       check(false);
     } else
       for (const slot of slots.values()) {
+        // In the background the rooms close, and with them the person's name and caret leave the page.
+        slot.editing?.value.live?.changed();
         slot.engine?.suspendCoverPreparation();
         // Commit queued editor updates and send them while the app still runs.
         void slot.documents?.background().catch(() => undefined);
@@ -586,9 +610,11 @@ export function startAccountSync() {
       for (const slot of slots.values()) {
         slot.documents?.sender.resume();
         slot.editing?.value.sessions.resume();
+        slot.editing?.value.live?.wake();
       }
       check(false);
     } else for (const slot of slots.values()) {
+      slot.editing?.value.live?.changed();
       slot.engine?.suspendCoverPreparation();
       slot.engine?.libraryLinks?.stop();
     }

@@ -143,6 +143,13 @@ try {
     assert.equal(store.sharedNativeRefresh, true);
     assert.equal(store.partitionIdsHashed, true);
     assert.equal(store.wrongAccountSessionRevoked, true);
+    // With the browser session's cookie in the app's shared store: it is on React Native's handshake and not on the app's.
+    const socket = await runPhase({ phase: "socket", issuer: issuers[0] });
+    assert.equal(socket.controlCarriedCookie, true);
+    assert.deepEqual(
+      socket.handshakeHeaders.filter((name) => ["cookie", "authorization", "origin"].includes(name)),
+      [],
+    );
     const accountScreen = agentDevice
       ? await checkAccountScreen({
           device: (...args) => run(agentDevice, args),
@@ -165,7 +172,7 @@ try {
     rmSync(connectionData, { recursive: true });
     const stale = await runPhase({ phase: "stale", key: untouchedAccountKey });
     assert.equal(stale.staleCredentialDiscarded, true);
-    const results = { simulator: { name: device.name, runtime: device.runtime, udid: device.udid }, store, accountScreen, relaunch, stale };
+    const results = { simulator: { name: device.name, runtime: device.runtime, udid: device.udid }, store, socket, accountScreen, relaunch, stale };
     writeFileSync(report, JSON.stringify(results, null, 2) + "\n");
     console.log(JSON.stringify(results, null, 2));
   }

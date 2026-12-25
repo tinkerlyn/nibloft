@@ -12,6 +12,8 @@ import type { MessageKey } from "../../reuse/i18n";
 import { ShellContext } from "../../shell/context";
 import { DocumentInput, type DocumentInputHandle } from "../input/DocumentInput";
 import type { Delivery, InputEvent, Refusal, Snapshot } from "../input/protocol";
+import { LivePeople, usePeers } from "../live/LivePeople";
+import type { LivePane } from "../live/rooms";
 import { pageAt, type Place } from "../places";
 import { DocumentBlock } from "../read/blocks";
 import { linkTarget, type ReadBlock } from "../read/model";
@@ -20,6 +22,8 @@ import { usePageImages } from "../read/usePageImages";
 import { ScrollerContext, useScroller } from "../../tabs/scroller";
 import type { Block } from "./journal";
 import type { DocumentEditing } from "./editing";
+import { MentionList, useMentionList } from "./MentionList";
+import type { MentionPages } from "./mentions";
 import type { DocumentPane, SessionState } from "./session";
 
 /** What the banner offers: Retry on the session, the sender's Retry, Discard of the unsent rows, Copy of their typing. */
@@ -131,6 +135,8 @@ type Props = {
   flush: () => void;
   /** The catalog frame locks a page the person may otherwise edit. */
   locked?: boolean;
+  /** The account's pages, which "@" offers. */
+  pages?: MentionPages;
   /** Where in the page to open it: shown once the document is. A page that no longer holds it opens at its top. */
   place?: Place;
   style?: StyleProp<ViewStyle>;
@@ -143,7 +149,7 @@ const PLACE_WAIT_MS = 10_000;
  * The native editor for one page in one pane. It opens the page's session while it is mounted (only while the page is
  * on screen) and closes it when it unmounts. Hardware keyboard, IME, Scribble and VoiceOver belong to the native view.
  */
-export function DocumentEditor({ pageId, editing, readView, flush, locked = false, place, style }: Props) {
+export function DocumentEditor({ pageId, editing, readView, flush, locked = false, pages, place, style }: Props) {
   const { t, scheme } = useAccountPresentation();
   const shell = useContext(ShellContext);
   const input = useRef<DocumentInputHandle>(null);
@@ -156,8 +162,12 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const [typed, setTyped] = useState<string>();
   const [notice, setNotice] = useState<MessageKey>();
   const [sheet, setSheet] = useState<{ block: ReadBlock; label: string }>();
+  const [live, setLive] = useState<LivePane>();
+  const peers = usePeers(live);
   const timing = useTimingRecorder();
   const scroller = useScroller();
+  const mentions = useMentionList({ input, pageId, account: editing.mentions, pages });
+  const [size, setSize] = useState({ width: 0, height: 0 });
 
   // The place to show, until it is shown, the person moves on or it is not found in time.
   const wanted = useRef<{ place: Place; until?: number }>(undefined);
@@ -228,8 +238,12 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
     };
     follow(opened.session.state);
     const stop = opened.session.subscribe(follow);
+    const room = editing.joinEditor(pageId, opened);
+    setLive(room);
     return () => {
       stop();
+      room?.close();
+      setLive(undefined);
       clearTimeout(noticeTimer);
       pane.current = undefined;
       current.key++;
@@ -352,6 +366,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   );
 
   const onEvent = (event: InputEvent) => {
+    if (mentions.receive(event)) return;
     switch (event.type) {
       case "open": {
         const card = editing.card(pageId, event.block);
@@ -365,7 +380,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
         return;
       }
       case "refused": {
-        const refused = refusalMessage(event.reason);
+        const refused = mentions.refused() && event.reason === "conflict" ? "mobileDocumentEditor.refused.changed" : refusalMessage(event.reason);
         if (refused) {
           setNotice(refused);
           setTimeout(() => setNotice((current) => (current === refused ? undefined : current)), 5_000);
@@ -378,6 +393,10 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
       case "scroll":
         wanted.current = undefined;
         return;
+      case "selection":
+        live?.select(event.selectionIntent.selection, event.selectionIntent.focused === true);
+        pane.current?.receive(event);
+        return;
       default:
         if (event.type === "edits") wanted.current = undefined;
         pane.current?.receive(event);
@@ -388,6 +407,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const secondary = { color: colors.labelSecondary[scheme] };
   return (
     <View style={[styles.editor, style]}>
+      <LivePeople peers={peers} />
       {banner && (
         <View style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}>
           {/* One element reads the message once; the actions follow it as buttons of their own. */}
@@ -417,7 +437,10 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
         </Text>
       )}
       {open ? (
-        <DocumentInput key={shown.key} ref={input} initial={shown.snapshot} onEvent={onEvent} readOnly={state.readOnly !== null} style={styles.input} />
+        <View style={styles.input} onLayout={({ nativeEvent }) => setSize(nativeEvent.layout)}>
+          <DocumentInput key={shown.key} ref={input} initial={shown.snapshot} onEvent={onEvent} readOnly={state.readOnly !== null} style={styles.input} />
+          {mentions.list && <MentionList {...mentions.list} view={size} pages={pages} />}
+        </View>
       ) : (
         <ScrollerContext.Provider value={scroller}>
           <ScrollView
@@ -519,6 +542,7 @@ const styles = StyleSheet.create({
   action: { minHeight: hitTarget.min, justifyContent: "center" },
   notice: { paddingHorizontal: space[1] },
   input: { flex: 1, minHeight: 0 },
-  read: { paddingBottom: space[16] },
+  // Its first line stands where the text view's will: inside that view's inset, at the bottom of its line.
+  read: { paddingTop: space[4], paddingHorizontal: space[0.5], paddingBottom: space[16] },
   sheet: { padding: space[4] },
 });

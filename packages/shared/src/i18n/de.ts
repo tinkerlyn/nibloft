@@ -4400,6 +4400,9 @@ export const de: Catalogue = {
   "mobileDocumentInput.highlight": "Hervorheben",
   "mobileDocumentInput.link": "Link …",
   "mobileDocumentInput.openLink": "Link öffnen",
+  "mobileDocumentInput.showAsChip": "Als Chip anzeigen",
+  "mobileDocumentInput.showAsLink": "Als Link anzeigen",
+  "mobileDocumentInput.mention": "Erwähnung",
   "mobileDocumentInput.paragraph": "Text",
   "mobileDocumentInput.heading1": "Überschrift 1",
   "mobileDocumentInput.heading2": "Überschrift 2",
@@ -5002,5 +5005,8 @@ export const de: Catalogue = {
   "mobileDocumentEditor.refused.unsupported": "Diese Änderung ist auf dem iPad noch nicht verfügbar.",
   "mobileDocumentEditor.refused.undo": "Diese Änderung lässt sich nicht mehr widerrufen.",
   "mobileDocumentEditor.refused.other": "Diese Änderung konnte nicht vorgenommen werden.",
+  "mobileDocumentEditor.refused.changed": "Der Text dort wurde inzwischen geändert, deshalb wurde nichts eingefügt. Gib noch einmal @ ein.",
+  "mobileDocumentEditor.mentions": "Vorschläge",
+  "mobileDocumentEditor.mentions.count": { one: "{count} Vorschlag", other: "{count} Vorschläge" },
   "mobileDocumentEditor.banner": "Seitenstatus",
 };

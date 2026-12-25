@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { createAnchor, encodeSelection, resolveAnchor, resolveSelection, type PassageAnchor, type RelativeSelection } from "./anchors";
-import { lastInListAbove, noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
+import { lastInListAbove, leavesQuote, noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
 import {
   entryIsCurrent,
   inspect,
@@ -125,6 +125,7 @@ function validateTransactionStart(fragment: Y.XmlFragment, transaction: Y.Transa
   switch (intent.type) {
     case "replaceText":
     case "toggleMark":
+    case "insertInline":
       target = before.entries.get(intent.range.from.block);
       break;
     case "insertHardBreak":
@@ -168,14 +169,17 @@ function stamp(fragment: Y.XmlFragment, doc: Y.Doc, entries: readonly Entry[], u
 }
 
 function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): boolean {
-  if (intent.type === "indentListItem" || intent.type === "outdentListItem") return false;
+  if (intent.type === "indentListItem" || intent.type === "outdentListItem" || intent.type === "wrapInQuote") return false;
   if (intent.type === "setBlockAttribute") return !["blockId", "editedBy", "editedByName", "editedAt"].includes(intent.key);
   if (intent.type === "convertToList") return before.entries.get(intent.block)?.view.name === "heading";
   if (intent.type !== "splitBlock" && intent.type !== "backspaceAtBlockStart") return true;
   const entry = before.entries.get(intent.block);
   const holder = entry && before.parents.get(entry.parent);
   const inItem = holder?.view.name === "listItem" || holder?.view.name === "taskItem";
-  if (!entry || !inItem) return true;
+  if (!entry) return true;
+  // Enter takes an empty line out of its quote as it is.
+  if (intent.type === "splitBlock" && leavesQuote(before, entry, intent)) return false;
+  if (!inItem) return true;
   if (intent.type === "backspaceAtBlockStart") return entry.index !== 0;
   // Empty item at the outer list boundary is lifted without changing the wrapped prose.
   const list = before.parents.get(holder.parent);
@@ -195,6 +199,11 @@ function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
     case "replaceAcrossBlocks": {
       const { from, to, text } = intent;
       return { kind: "across", from: { block: type(from.block), offset: from.offset }, to: { block: type(to.block), offset: to.offset }, text };
+    }
+    case "insertInline": {
+      const { from, to } = intent.range;
+      const [length, text] = [to.offset - from.offset, intent.text ?? ""];
+      return { kind: "inline", block: type(from.block), offset: from.offset, length, name: intent.name, text };
     }
     case "insertHardBreak":
       return { kind: "hardBreak", block: type(intent.block), offset: intent.offset };

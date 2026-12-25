@@ -548,6 +548,14 @@ export class DocumentSession {
     return () => void this.listeners.delete(listener);
   }
 
+  /**
+   * Someone else changed the page, as its live room says: it is read soon, by the session's own read, unless it does not
+   * `lack` the change (`DocumentPoller.ask`).
+   */
+  readSoon(lacks?: () => boolean) {
+    if (!this.closed) this.registry.poller.ask(this.polled, lacks);
+  }
+
   /** After a failed journal write: reopens from the replica and allows edits again. */
   retry() {
     if (this.closed) return;
@@ -606,11 +614,11 @@ export class DocumentSession {
   }
 
   /** The controller finished one attempt of the batch: what was released since the last belongs to it. */
-  private attempted(sequences: readonly number[], accepted: boolean) {
+  private attempted(sequences: readonly number[], accepted: boolean, put?: string) {
     const batch = this.batch;
     if (!batch) return;
     // An attempt the model refused types nothing, even when it left a change behind (acknowledged as applied).
-    const typed = accepted ? typedText(batch.event, sequences) : "";
+    const typed = accepted ? (put ?? typedText(batch.event, sequences)) : "";
     batch.members.push({ updates: batch.updates.splice(0), typed, record: this.recorded(typed) });
   }
 
@@ -809,7 +817,7 @@ export class DocumentSession {
       ...this.registry.options.controller?.(() => context.doc, this.pageId),
       send: (delivery) => pane.deliver(delivery),
       readOnly: this.readOnlyReason() !== null,
-      attempted: (sequences, accepted) => this.attempted(sequences, accepted),
+      attempted: (sequences, accepted, typed) => this.attempted(sequences, accepted, typed),
     });
     pane.controller = controller;
     pane.deliver({ type: "snapshot", snapshot: controller.snapshot() });

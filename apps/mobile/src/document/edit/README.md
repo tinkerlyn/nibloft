@@ -17,6 +17,7 @@ display: Swift shows an edit only after JavaScript has applied it to the model.
 | Controller | `controller.ts`, `context.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. `context.ts` holds the binding, the undo manager and the undo history the controllers share, and decides which updates may leave the device ([guarded steps](#guarded-steps)). |
 | Session | `session.ts`, `remote.ts`, `shown.ts` | One per account and page, shared by every pane showing it. Owns the editing `Y.Doc`, its binding and its undo history, merges server changes and records local updates. `shown.ts` gives the reader the body with the page's unsent editor rows on top while it has any. |
 | Journal and sender | `journal.ts`, `send.ts`, `migration.ts` | Keeps local updates until the server acknowledges them and sends each exactly once. |
+| The "@" list | `mentions.ts`, `MentionList.tsx` | What "@" offers and the node each choice puts in the text; the list under the caret ([below](#the--list)). |
 | Screen and gate | `DocumentEditor.tsx`, `EditablePage.tsx`, `editing.ts`, `gate.ts` | Chooses the editor or the [read view](../read/README.md) for a pane and shows the session's state ([the screen](#the-screen)). |
 
 Shared code enters only through `src/reuse/` (`reuse/document` for the model).
@@ -30,10 +31,10 @@ The adapter turns every editable text block into one display block and every oth
 | --- | --- | --- |
 | Paragraphs and headings 1–3, at the root, in list items and in quotes | Text block with alignment and text colour | Full text editing and marks |
 | Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check |
-| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Backspace lifts the line out |
+| Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
-| Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | Delete as a unit; not editable inside |
+| Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | People, groups, pages and dates inserted from [the "@" list](#the--list); a link shown as a chip and back; deleted as a unit; not editable inside |
 | Text with an unknown mark or attribute, opaque inline content | Visible text or a labelled inline atom, marked protected | Edits that touch it are refused |
 | Every other block: tables, images, callouts, toggles, code, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
@@ -79,6 +80,8 @@ and `preview`. Checked to-dos are struck through and dimmed, as in the read view
 **Edits.** `deleteBlock { block }` deletes a divider. `setBlockType { at, blockType }` takes `paragraph`, `heading1`
 to `heading3`, `bullet`, `ordered` or `task`. `insertBlock { at, blockType }` takes `divider` or `quote`.
 `setLink { range, href }` adds, replaces or (with `null`) removes a link. `paste { range, text }` keeps line breaks.
+`insertInline { range, expected, inline }` puts what was chosen in [the "@" list](#the--list) in place of the word it was
+chosen for, and `showLinkAs { at, style }` shows the link at a point as a chip or the chip there as a link.
 
 **Refusals** add `too-large` and `read-only`.
 
@@ -140,7 +143,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | --- | --- |
 | `insert`, `replace`, `delete` in one block | `replaceText` |
 | `paste` | `replaceText` for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
-| `split` | `splitBlock` on the leaf; on a root card or divider, `insertBlock` of a paragraph after it |
+| `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
 | `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list or quote) |
 | `joinForward` | `joinBlocks` with the next leaf |
 | `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
@@ -148,8 +151,11 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
-| `insertBlock` | `insertBlock` before the next root block; a page body never ends with the new block (the controller adds the trailing paragraph the web would add) |
+| `insertBlock` | `insertBlock` before the next root block; for a quote on an empty line of the page, `wrapInQuote`, which takes that line in; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
 | `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
+| `insertInline` | `insertInline` with a space after the item, as an undo step of its own; refused as `conflict` when other characters than `expected` stand in the range |
+| `showLinkAs` a chip | `insertInline` of a link chip over the whole link around the point, named after the link's text, with a space after it unless one follows |
+| `showLinkAs` a link | `replaceText` over the chip with its name, then `toggleMark` to take the formatting around it off the name and to add the link, in one undo step |
 | `undo`, `redo` | The session's undo manager |
 
 Model refusals map to display refusals: `protected-content` to `protected`; `missing-block` and `invalid-range` to
@@ -185,7 +191,7 @@ controller compares the block text with what the view predicted; if they differ,
 | Where | Commands |
 | --- | --- |
 | Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists, ⌘Z, ⌘⇧Z, ⇧Return |
-| Edit menu on a selection | Bold, Italic, Underline, Strikethrough, Code, Link; Open Link inside a link |
+| Edit menu on a selection | Bold, Italic, Link, Underline, Strikethrough, Code; Open Link inside a link. Before the system's own items |
 | Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Divider), indent, outdent, to-do check, undo, redo |
 | Checkbox | Toggles the to-do |
 
@@ -194,7 +200,8 @@ The link prompt is a native alert. JavaScript validates the address with the rea
 ## Paste
 
 Paste inserts the pasteboard's plain text. Each line after the first becomes a new block, exactly as if Enter had been
-pressed, so lines pasted into a list item become items. Rich text from other apps and Nibloft's own copies paste as
+pressed, so lines pasted into a list item become items. A blank line pasted into a quote stays in it, where Enter on an
+empty line would end the quote. Rich text from other apps and Nibloft's own copies paste as
 their plain text. Rich and multi-block paste need a fragment intent in the model and are later work.
 
 Each further line is one `splitBlock` and one `replaceText`, and each soft break one `insertHardBreak` and one
@@ -242,6 +249,44 @@ benchmark corpus measures its rows on every runtime run; the other rows come fro
 The review's cases stay refused: 300 or 1,000 soft breaks before a 10,000-unit tail are over the estimate, and 150
 lines before that tail are refused when their copies pass 96 KiB.
 
+## The "@" list
+
+Typing "@" at the start of a line, after a space or after an inline item opens a list by the caret, as on the web. The
+block menu's Mention types the "@" for the person. The list offers people, groups, pages and dates in the web's order
+and numbers (`mentionChoices` follows `mentionItems` of the web's `commands.tsx`), and a choice puts in the web's node with
+the web's attributes and a new random `id`: the server tells a person once per `id`
+(`apps/server/src/mentions.ts`), however often the iPad sends the edit and wherever its line is copied.
+
+- **Swift follows the word**, from the "@" to the caret (`InputMentions.swift`), and sends `mention { id, query, x, top,
+  height, bottom }` when the word or its place changes, and an event without a mention when no such word stands before the
+  caret any more. Each "@" has its own `id`. JavaScript draws the list over the text view and tells the view when it is
+  open (`setListOpen`): then the up and down arrows, Return, Tab and Escape come as `listKey` events and do nothing in the text.
+  Return and Tab of the on-screen keyboard reach the view as typed text and count the same (`choosesFromList`).
+- **A choice travels through Swift** (`insertInline(id, node)`), because only the view knows what was typed since. It waits
+  there until everything typed before it is on display and goes out as an edit like any other, so it is rebased with the
+  keystrokes around it.
+- **Someone else changed the word meanwhile.** The view ends the word when another device's change touches it or puts text
+  between it and the caret. The controller compares the characters in the range with `expected` when the edit arrives, and
+  refuses it as `conflict`: nothing is replaced, and the screen says that the text changed. What someone types in the word
+  without either side having seen the other stays, right before the item.
+- **The list closes** with Escape, a tap on an entry, a space right after the "@", or a space after a word nothing matches.
+  It stays closed for that "@"; words with spaces ("ann ex") go on matching.
+- **VoiceOver** hears how many entries there are and the first one, then each entry the arrow keys reach. The entries are
+  buttons named "Ann Example, Person".
+- **Where the entries come from.** Pages from the catalog, dates from the shared `parseNaturalDate`, people and groups from
+  the route the task assignee picker reads (`engine.taskAssignees`), asked with each "@" and kept in the replica for the
+  page. So offline, people and groups are offered on a page where the list or that picker was opened online before.
+
+**Undo.** A choice is one undo step: it leaves the word as it was typed. A mention undone before it was sent never reaches
+the server's list of people to tell: rows that were not sent yet are merged before they leave.
+
+**When people are told.** Within a minute of the edit's arrival: the server's worker looks for mentions in Document updates once
+a minute, or sooner when another command of an iPad wakes it. A mention made on the web is told of when the page is stored.
+
+**In a record**, an item is typed text of one unit, U+FFFC, like the hard break's U+2028. Where typed text becomes text for a
+person (recovery text, the search index, the unsent edits' Copy), the item is left out. The name of a chip that became a link
+can be someone else's words, so it does not count as typed, and that row's record is not complete.
+
 ## Undo
 
 The session keeps one `Y.UndoManager` over the body fragment, tracking only `DOCUMENT_EDIT_ORIGIN`, with a 500 ms
@@ -276,11 +321,12 @@ step before its update may leave the device:
   later work.
 
 **How far the protection check reaches.** The context looks at each Yjs type the step changes: a run of text (the
-text of a text block between two inline elements), the children of a block, or a block's attributes. It refuses the
-step when:
+text of a text block between two inline elements), the children of a block, a block's attributes, or those of an inline
+item such as a mention, which every copy of it writes again. It refuses the step when:
 
 - an opaque block holds the changed type, at any depth: a block of an unknown type or with an unknown attribute, so a
   list a newer client gave an unknown attribute refuses steps in all of its items;
+- a changed inline item is opaque (a remote change that makes it so has cleared the stacks already);
 - a changed run of text holds protected text or an opaque inline anywhere, even away from the change. This is the
   model's own unit: it refuses typing anywhere in a run of text holding a mark it does not know;
 - the step would delete a block or inline element that holds protected text or an opaque block or inline inside it.
@@ -288,8 +334,7 @@ step when:
 Nothing else counts. Protected content in a sibling item, in another run of text of the same block (after a hard break
 or an inline element), or anywhere else in the Document does not stop the step. So one protected item in a list does
 not disable undo for edits in its sibling items, and a step that adds or removes a sibling item is allowed as long as
-that item holds nothing protected. The undo tests cover each of these cases. One thing is refused that should not be: a
-step that wrote a copy of an inline item with attributes ([Not yet supported](#not-yet-supported)).
+that item holds nothing protected. The undo tests cover each of these cases.
 
 Until the session exists, `createEditingContext` (`context.ts`) creates the manager with the binding, and every
 controller on that context shares its history: the selections, the checks and the stack clearing.
@@ -369,10 +414,10 @@ except through the journal.
   it, and in one write stores it as a remote row and advances the page's head (`sequence`, `revision`). While a
   session is open, the download queue leaves that page's routine refresh to it; a journal write must not reset the
   queue's refresh deadline.
-- **Live reads**, when added, use a separate replica that holds only server state, initialized from a full snapshot
-  and joined with one SyncStep1. Every update it receives is applied to the editing document and stored as a remote
-  row. The head advances only from a snapshot. A room reset or `4205` discards the replica and rebuilds it from a full
-  snapshot; the editing document keeps what it has.
+- **Live reads.** While a page is on screen, its [live room](../live/README.md) tells the session that someone else
+  changed it. The session then asks for the same snapshot difference as above, soon instead of after the next probe.
+  Nothing of a room's frame is applied or stored: all text comes through the one read path, with everything that
+  path mends. See "Live reads" under [The session as built](#the-session-as-built) for their pace.
 - **Body refresh.** When the queue has a newer body for an open page, it stores it through the session, which applies
   the part its state vector lacks in that same write ([A body stored under an open
   page](#a-body-stored-under-an-open-page)). Remote rows and acknowledged local rows are deleted once the body covers
@@ -1825,6 +1870,15 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   poll fetches its snapshot difference directly, without a changes probe, and that pull brings the head up to date.
   A pending page therefore costs what an unchanged one does, one request per 10 seconds, and an earlier version's
   extra snapshot after every own send is gone.
+- **Live reads.** `DocumentSession.readSoon` hands the page to `DocumentPoller.ask`, which reads it a quarter of a second
+  after the first change of a quiet time, and at most every 6.7 seconds while changes go on, however many pages others
+  type on (the page that waited longest goes first). It asks for the snapshot at once, without a probe: the
+  snapshot has text the server has not saved yet, for which the sequence the changes route compares does not move. A
+  change the editing document already holds, as the room sends back every edit of the iPad's own, asks for nothing. A
+  page read this way less than 10 seconds ago is not probed too, unless the read failed; so a page others type on costs
+  nine requests a minute, of the session's ten, and one that is quiet costs its six probes as before. The read view of
+  a page the person cannot edit is read in the same turn and the same share (`DocumentEditing.joinReader`, which has the
+  download queue fetch the body again: `DownloadQueue.readAgain`). What is asked for while the app is not active waits.
 - **Budget.** Sessions draw from the account's `DocumentRequestBudget` under `SESSION_REQUESTS` and keep to 10
   requests a minute of their own; those do not count against the sender's 20. Each request waits until both its share
   and the account's 30 allow it, counts as it leaves, and is refused at dispatch if another took the last place
@@ -2585,6 +2639,11 @@ the iPad whose draft has not retired keeps `LocalDocument`; any other editable p
 none. `editing.ts` holds one `DocumentSessions` per account slot (`openDocumentEditing` in `sync/native.ts`), with the
 describer's labels and the cards' readings; the slot closes it when the account ends or recovers.
 
+- **Who is there.** Round badges above the page name everyone else who has it open, as the web app's do, each labelled
+  "… is on the page" for VoiceOver; the eighth and further ones are counted in one badge. Their row keeps its
+  height while nobody else is there, so that the text stays where it is when somebody comes or goes; it is left out where
+  the server has no live rooms. The names come from the page's [live room](../live/README.md), which the screen joins
+  with its pane and tells of each selection. Carets of others are not drawn in the text.
 - **Session.** `DocumentEditor` opens the page's pane on mount and closes it on unmount, so a session lives only while
   a pane shows the page (the shell unmounts panes that leave the screen). The pane's snapshot goes to the native input
   once it is mounted, deliveries after it in order. When the state leaves `open`, the input is cleared and the read view
@@ -2722,6 +2781,9 @@ Actions is off for this repository). A change to the editor session, the journal
   that offers them. `MIXED_STRICT=0` makes a run with plain updates, as against a server without them; a scenario about
   one of the two asks for it itself. With plain updates the scenarios whose iPad moves text hold because of that move:
   it makes the iPad read before it sends. Typing alone is sent unread, which two pins of `together.moves` state.
+- **Live rooms are left out by default,** as many scenarios decide themselves when the iPad reads. `live.mixed.mjs` asks for
+  them, and `MIXED_LIVE=1` gives them to every device: the iPad's sockets then run over Node's `ws`
+  (`test/connection/ws-transport.mjs`) and its rooms' timers on the iPad's clock.
 - **What it holds.** `test/document/mixed/COVERAGE.md` says, edit by edit and family by family, which scenario holds
   which line of the acceptance bar, what no scenario holds, and which faults no open pull request claims.
 - **Web client.** `playwright-core`, pinned, drives headless Chromium: a browser per scenario and a fresh profile per
@@ -2876,6 +2938,7 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | The iPad takes a link off that an earlier server wrote while the browser types in its line; both orders. Two browsers end the same | The link is back on its words. After a single key, inside the link or elsewhere in the line, the rest of the line is linked too, and stays so until a person takes it off; a second key typed before the removal reaches that browser ends the link after its words. No text is lost. | Nothing in the line is linked. | The web editor (y-tiptap). A link has six attributes. Earlier servers' converters left out `title` and `icon` (Markdown imports, pages written over the API or by an AI agent, capture, HTML and Notion imports), and the demo and pages given to the API as the editor's JSON often had the address alone. Links made in a browser before version 0.2.0 lack `icon`. The browser reads such a link with the missing ones filled in, and writes all six over it at the next key in that line, which puts the link back. The iPad cannot tell that from a person setting the link anew. The server now stores every link it writes with all six, so this is left for links stored before, until a browser has written their line again. A cure for those: y-tiptap keeps the stored attributes of a mark nobody changed, or the server completes stored links once. The iPad keeps them ([document model](../../../../../packages/document-model/README.md#design-and-invariants)), so the reverse, a browser that takes a link off while the iPad types in it, is right for every link. `together.links`, "FAULT: the iPad takes a link off that is stored without all its attributes ...". |
 | One side changes a link's address while the other takes the link off or deletes its words; both orders. Two browsers end the same | The text after the link, up to the end of the line, is linked to the old address. No text is lost. | Only the link's own words are linked, or nothing. | Yjs: a changed format ends with the value that was there before. The change puts the old address after the link's words and relies on what follows to end it; the other side has removed that end. It happens with any link, however it is stored. `together.links`, "FAULT: the iPad takes a link off or deletes its words while the browser changes its address ...". |
 | The iPad and a browser give the same block the same type, or indent, outdent or lift the same list item, and the browser's edit arrives first | An empty line stays beside the text on every side: a heading, a paragraph or an item of the kind both made. Nothing is lost and nothing shows twice. | One block. | Each side makes a block and copies the text into it. The iPad then takes back its copy (a settle, [Edits that move text](#edits-that-move-text)), which deletes characters and not the block they were in. A join of two lines makes no block and leaves none. `together.moves`, "FAULT: both sides make the same edit that moves text, in every family, and no empty line is left ...". |
+| A page embeds a database the reader cannot load (deleted, or not shared with them), opened in a browser for the first time. The web app alone, a fault of the web app; the iPad draws a card | The web app mounts itself again when the refusal arrives. What the person types from then on goes nowhere, until they click into the page again. What they typed before is kept. | Typing goes on, and only the block says that it cannot show the database. | The web app (`apps/web/src/lib/api.ts`, `App.tsx`): the first refusal of any page or database counts as access that ended. Waits for the fix of issue 138. `faults`, "FAULT: the web app alone, a page that embeds a database the reader cannot load ...". |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
 the files named) and reverted afterwards; every one turned at least one scenario red. A pinned fault whose observation
@@ -4779,6 +4842,9 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   can keep an equal character from the selection and delete its neighbour instead. The text left is the same; only what
   someone else does to one of those characters at the same time can end differently (the rule and its limits:
   [Which of two equal characters a deletion takes](../../../../../packages/document-model/README.md#which-of-two-equal-characters-a-deletion-takes)).
+- An item put in the middle of a line moves the text after it, as Enter and a line break do. What someone else types in that
+  text at the same moment stays, and shows right before the item, as when two browsers do this. With nothing before the word
+  the iPad moves nothing, and the typing stays where it was, where the web loses it.
 - Forward delete at the end of a block joins only with a following text block in the same parent.
 - Lines pasted into a list item become separate items.
 - **Backspace beside a quote (not yet decided: the owner decides which of the two is wanted).** At the start of a later
@@ -4787,6 +4853,10 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   the web joins its text to the quote's last line. No text is lost either way. TipTap's quote handles the key itself;
   the model does what ProseMirror's own join does, which is what the comparison tests in `apps/web` call, so they see no
   difference. Pinned in `parity.mixed.mjs`, "known difference ... Backspace beside a quote".
+- **Quote and Divider in the block type menu.** On an empty line of the page, Quote takes the line in, as on the web. On
+  a line with text the web puts the quote around that line; the iPad leaves the line and adds an empty quote below it.
+  Divider on an empty line takes the line's place on the web; on the iPad the empty line stays above the divider. Both go
+  below the whole list or quote the caret is in. Pinned in `parity.mixed.mjs`, "known difference ... Quote and Divider".
 - **Typing in a list item the browser moves** is shown once, in another place. When a browser swaps two list items,
   y-tiptap writes each item's new text into the item that was there. What the iPad typed meanwhile stays with the item
   it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.
@@ -4825,8 +4895,6 @@ edit of the same lines. These a person can meet in ordinary use:
 - a comment loses its passage when its line is moved, also with nobody else there;
 - what someone else types in a line goes when the person cuts that line and pastes it elsewhere at the same time;
 - a mention or a hard break goes, or changes place, when the person and a browser join the same line;
-- undo is refused after a line with a mention, a page link, a link chip, a date or a formula got another block type or was
-  joined to the one above, and after some Enters in such a line; what was done before cannot be undone then either;
 - on a server without [strict updates](#strict-updates), which is every release up to 0.2.0, typing goes with a paragraph
   someone deletes or joins to another in a browser at the same moment, and sends are slower while typing;
 - a page with a very long history of unsent edits can open slowly: how slowly was not measured on an iPad.
@@ -4921,13 +4989,11 @@ edit of the same lines. These a person can meet in ordinary use:
   the model's `ranges.concurrent.test.ts`, "FAULT: what someone types in a block between the two ends ...", "FAULT:
   typing in the last block ..." and "FAULT: what is left of the last block ...". No scenario with a real server has it
   yet, as nothing in the app makes such an edit.
-- Editing callouts, toggles and code blocks; inserting link chips, cards and mentions.
-- **Undo of an edit that copied a mention, a page link, a link chip, a date or a formula is refused as `protected`, which
-  clears both undo stacks: known fault, not yet cured.** The check asks for the block of each attribute the step wrote
-  (`editableType` in `context.ts`), and that of an inline item's attribute is the item, which is no block. Pinned in
-  `block-families.test.ts` of the edit tests, "FAULT: undo takes back an edit that copied a mention: ...".
-- **A link card's emoji is not shown, in the read view and on the card's sheet: known fault, not yet cured.** The web draws
-  it before the title. Pinned in `block-families.test.ts` of the read tests.
+- Editing callouts, toggles and code blocks; inserting link cards and formulas.
+- **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
+  found by their email address either, as the iPad is not told the addresses.
+- **A link chip keeps the link's text as its name.** The web fetches the title of the address; the route for that is not open
+  to devices.
 - Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.

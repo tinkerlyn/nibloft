@@ -6,6 +6,9 @@ import { ContentString, createID, decodeUpdate, ID, isDeleted, Item, mergeDelete
  * replaces it, so a draft row can carry copies of other people's text.
  */
 
+/** Typed text for a person to read: an item an edit put in (a mention, a date, a link chip) is one U+FFFC in it, and no text. */
+export const readable = (typed: string) => typed.replaceAll("\uFFFC", "");
+
 const high = (code: number) => code >= 0xd800 && code <= 0xdbff;
 const low = (code: number) => code >= 0xdc00 && code <= 0xdfff;
 

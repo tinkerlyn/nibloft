@@ -5,6 +5,8 @@ enum InputAction: Equatable {
   case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, undo, redo
   /// A paste of plain text; a link to set (nil removes it); a text block type; a divider or quote after the block.
   case paste(String), link(String?), blockType(String), insertBlock(String)
+  /// What was chosen for an "@" and the word after it, as JSON; the link at a point as a chip, or the chip there as a link.
+  case inline(String, expected: String), showLinkAs(String)
 }
 
 struct InputRequest {
@@ -78,6 +80,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private var sequence = 0
   private var generation = 0
   private var lastSelection: InputSelection?
+  private var textFocused = false
+  private var reportedFocus = false
+  /// The "@" being typed, for the list JavaScript shows, and whether the list takes the arrow keys, Return and Escape.
+  var mention: TypedMention?
+  var mentionCount = 0
+  var listOpen = false
   private var displayLink: CADisplayLink?
   private var paint: [(sequence: Int, received: CFTimeInterval, ready: CFTimeInterval)] = []
 
@@ -123,7 +131,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   /// How far the on-screen keyboard covers the bottom of the view.
-  private var keyboardOverlap: CGFloat = 0
+  private(set) var keyboardOverlap: CGFloat = 0
 
   /// The on-screen keyboard covers the bottom of the text view: its content is inset by the overlap, so the caret and the
   /// last lines scroll above the keyboard. A hardware keyboard's shortcut bar overlaps little or nothing.
@@ -137,6 +145,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     input.contentInset.bottom = overlap
     input.verticalScrollIndicatorInsets.bottom = overlap
     if !hiding && input.isFirstResponder { input.scrollRangeToVisible(input.selectedRange) }
+    refreshMention()
   }
 
   override func didMoveToWindow() {
@@ -194,6 +203,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     readOnly = value
     input.isEditable = !value
     if value, markedOverlay != nil { finishComposition() }
+    if value { endMention() }
     layoutMarkers()
   }
 
@@ -219,6 +229,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private func reset(_ snapshot: InputSnapshot) {
     guard !snapshot.blocks.isEmpty, Set(snapshot.blocks.map(\.ref)).count == snapshot.blocks.count else { return }
     let retained = selection
+    endMention()
     projection = snapshot
     pending = nil
     queue.removeAll()
@@ -256,7 +267,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     case .snapshot:
       if let snapshot = delivery.snapshot { reset(snapshot) }
     case .remote:
-      guard let patch = delivery.patch, apply(patch) else { requestSnapshot(); return }
+      guard let patch = delivery.patch, apply(patch, remote: true) else { requestSnapshot(); return }
+      refreshMention()
     case .state:
       undoForwarder.canUndoNow = delivery.canUndo ?? false
       undoForwarder.canRedoNow = delivery.canRedo ?? false
@@ -268,6 +280,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       var refused = false
       var dropped = Set<Int>()
       var again: [InputRequest] = []
+      var signTyped = false
       for (index, ack) in acks.enumerated() {
         if let patch = ack.patch, !apply(patch) { requestSnapshot(); return }
         // The patch above rebased the members still waiting.
@@ -277,6 +290,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
           if let landing = ack.selection, request.generation == generation {
             setSelection(landing)
             if markedOverlay == nil { input.scrollRangeToVisible(input.selectedRange) }
+            if case .text(let text) = request.action, text.contains("@") { signTyped = true }
           }
           #if DEBUG || NIBLOFT_DOCUMENT_INPUT_PROTOTYPE
           millisecondsAtNextFrame(sequence: member.sequence, from: request.received)
@@ -303,11 +317,13 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       }
       pending = nil
       queue.insert(contentsOf: again, at: 0)
+      if signTyped { beginMention() } else { refreshMention() }
+      submitChoice()
     }
     if !drainingDeferred { sendNext() }
   }
 
-  private func apply(_ patch: InputPatch) -> Bool {
+  private func apply(_ patch: InputPatch, remote: Bool = false) -> Bool {
     guard !resyncing, patch.base == projection.revision, patch.revision == patch.base + 1 else { return false }
     var next = projection.blocks
     var steps: [(InputOperation, [InputBlock], [InputBlock])] = []
@@ -330,6 +346,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     write { storage in
       for (op, before, next) in steps {
         if let selected = retained { retained = mapSelection(selected, through: op, before: before, next: next, mode: .selection) }
+        followMention(op, before: before, next: next, remote: remote)
         for index in queue.indices {
           let request = queue[index]
           queue[index] = rebased(request, op, before: before, next: next)
@@ -348,6 +365,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       cachedCoordinates = current
     }
     setSelection(retained)
+    // Text of someone else's between the word and the caret: the word is not only the person's any more.
+    if remote, let word = mention?.word, selection.map({ $0.to != word.to }) ?? true { endMention() }
     input.setContentOffset(viewport, animated: false)
     layoutMarkers()
     return true
@@ -412,20 +431,33 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   private func reportSelection() {
-    guard let selection, selection != lastSelection else { return }
+    guard let selection, selection != lastSelection || textFocused != reportedFocus else { return }
     lastSelection = selection
-    emit(NativeEvent(type: "selection", selectionIntent: NativeSelection(revision: projection.revision, selection: selection)))
+    reportedFocus = textFocused
+    emit(NativeEvent(type: "selection", selectionIntent: NativeSelection(revision: projection.revision, selection: selection, focused: textFocused)))
+  }
+
+  func textViewDidBeginEditing(_ textView: UITextView) {
+    textFocused = true
+    reportSelection()
+  }
+
+  func textViewDidEndEditing(_ textView: UITextView) {
+    textFocused = false
+    reportSelection()
   }
 
   func textViewDidChangeSelection(_ textView: UITextView) {
     guard !mutating, !handlingMarked, markedOverlay == nil else { return }
     if selection != lastSelection { generation += 1 }
     reportSelection()
+    refreshMention()
   }
 
   func textView(_ textView: UITextView, shouldChangeTextInRanges ranges: [NSValue], replacementText text: String) -> Bool {
     if mutating || handlingMarked || markedOverlay != nil { return true }
     guard ranges.count == 1, let range = ranges.first?.rangeValue else { refuse(.unsupported); return false }
+    if choosesFromList(text) { return false }
     submit(.text(text), range: range)
     return false
   }
@@ -442,6 +474,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
                               replacement: range != nil && range != input.selectedRange))
     sendNext()
   }
+
+  /// Whether everything asked for is on display, so that a range of the display is what the next edit applies to.
+  var idle: Bool { pending == nil && queue.isEmpty && markedOverlay == nil && !resyncing && !drainingDeferred }
 
   /// Sends every queued request that fits in one batch: text edits inside one block, then at most one other edit.
   private func sendNext() {
@@ -565,6 +600,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       return InputEdit(type: .setBlockType, at: point, blockType: type)
     case .insertBlock(let type):
       return InputEdit(type: .insertBlock, at: point, blockType: type)
+    case .inline(let inline, let expected):
+      return InputEdit(type: .insertInline, range: target, expected: expected, inline: inline)
+    case .showLinkAs(let style):
+      return InputEdit(type: .showLinkAs, at: point, style: style)
     case .indent, .outdent:
       guard block.kind.list else { return nil }
       return InputEdit(type: request.action == .indent ? .indent : .outdent, at: point)
@@ -625,6 +664,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       submit(.mark(InputMark.Kind(rawValue: command)!))
     case "link": promptLink()
     case "openLink": openLinkAtSelection()
+    case "showAsChip": showLink(as: "chip")
+    case "showAsLink": showLink(as: "link")
+    case "mention": typeMentionSign()
     case "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task":
       submit(.blockType(command))
     case "quote", "divider": submit(.insertBlock(command))
@@ -646,6 +688,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   var composing: Bool { markedOverlay != nil }
+
+  /// The font the caret at a displayed offset is as tall as: its block's. Nil beside a divider or card.
+  func caretFont(at offset: Int) -> UIFont? {
+    // Marked text lies outside the projection's offsets.
+    let index = markedOverlay.map { coordinates.index(of: $0.target.from.block) } ?? coordinates.entryIndex(at: offset)
+    guard let index, !projection.blocks[index].kind.atom else { return nil }
+    return renderer.font(of: projection.blocks[index])
+  }
 
   fileprivate var inList: Bool {
     selection.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind.list } == true
@@ -773,10 +823,13 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       let entry = coordinates.entries[item.index]
       let block = entry.block
       let lines = item.fragment.textLineFragments
-      guard let firstLine = lines.first, let lastLine = lines.last else { continue }
+      // An empty last line of the Document counts to the fragment before it, as a line without characters.
+      guard let firstLine = lines.first, let lastLine = lines.last(where: { $0.characterRange.length > 0 }) ?? lines.first else { continue }
       // Layout fragments are placed in text container coordinates, which the inset moves within the text view.
       let top = input.textContainerInset.top + item.fragment.layoutFragmentFrame.minY
-      let baseline = top + firstLine.typographicBounds.minY + firstLine.glyphOrigin.y
+      // A fragment starts with the space above its block.
+      let firstTop = top + firstLine.typographicBounds.minY
+      let baseline = firstTop + firstLine.glyphOrigin.y
       if block.kind == .card {
         let key = "\(block.ref)#card"
         keep.insert(key)
@@ -799,13 +852,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         let bar = decoration(key, spare: &spareBars) { UIView() }
         bar.backgroundColor = renderer.quoteBar
         bar.isAccessibilityElement = false
-        // Bridge the paragraph spacing to the next line of the same quote, so the bar reads as one.
+        // Bridge the space above the next line of the same quote, so the bar reads as one.
         let continues = item.index + 1 < coordinates.entries.count && (coordinates.entries[item.index + 1].block.quote ?? 0) > level
-        let below = position + 1 < visible.count && visible[position + 1].index == item.index + 1
-          ? input.textContainerInset.top + visible[position + 1].fragment.layoutFragmentFrame.minY
-          : top + item.fragment.layoutFragmentFrame.height
+        let next = position + 1 < visible.count && visible[position + 1].index == item.index + 1 ? visible[position + 1].fragment : nil
+        let below = next.map {
+          input.textContainerInset.top + $0.layoutFragmentFrame.minY + ($0.textLineFragments.first?.typographicBounds.minY ?? 0)
+        } ?? top + item.fragment.layoutFragmentFrame.height
         let bottom = continues ? below : top + lastLine.typographicBounds.maxY
-        bar.frame = CGRect(x: left + renderer.quoteIndent * CGFloat(level), y: top, width: 4, height: max(1, bottom - top))
+        bar.frame = CGRect(x: left + renderer.quoteIndent * CGFloat(level), y: firstTop, width: 4, height: max(1, bottom - firstTop))
       }
       guard block.kind.list else { continue }
       let key = "\(block.ref)#marker"
@@ -938,6 +992,14 @@ final class DocumentTextView: UITextView {
   override func layoutSubviews() {
     super.layoutSubviews()
     owner?.layoutMarkers()
+    owner?.refreshMention()
+  }
+
+  /// UIKit's caret fills the line, which is taller than its font. The glyphs sit at the line's bottom: so does the caret.
+  override func caretRect(for position: UITextPosition) -> CGRect {
+    let line = super.caretRect(for: position)
+    guard let font = owner?.caretFont(at: offset(from: beginningOfDocument, to: position)), line.height > font.lineHeight else { return line }
+    return CGRect(x: line.minX, y: line.maxY - font.lineHeight, width: line.width, height: font.lineHeight)
   }
 
   override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
@@ -960,7 +1022,7 @@ final class DocumentTextView: UITextView {
   override func insertText(_ text: String) {
     guard let owner, !owner.handlingMarked, !owner.mutating else { super.insertText(text); return }
     if activeMarkedRange != nil { owner.finishComposition(replacement: text) }
-    else { owner.submit(.text(text)) }
+    else if !owner.choosesFromList(text) { owner.submit(.text(text)) }
   }
 
   override func deleteBackward() {
@@ -978,7 +1040,8 @@ final class DocumentTextView: UITextView {
   override var keyCommands: [UIKeyCommand]? {
     guard let owner, !owner.readOnly else { return super.keyCommands }
     var commands = Self.shortcuts.map { key($0.input, $0.flags, $0.name, owner.labels[$0.name]) }
-    if owner.inList { commands += [key("\t", [], "indent", owner.labels["indent"]), key("\t", .shift, "outdent", owner.labels["outdent"])] }
+    if owner.listOpen { commands = DocumentInputView.listKeys.map { key($0.input, [], "list.\($0.name)", "") } + commands }
+    else if owner.inList { commands += [key("\t", [], "indent", owner.labels["indent"]), key("\t", .shift, "outdent", owner.labels["outdent"])] }
     return (super.keyCommands ?? []) + commands
   }
 
@@ -999,7 +1062,8 @@ final class DocumentTextView: UITextView {
   }
 
   @objc func dispatchKey(_ command: UIKeyCommand) {
-    if let name = command.propertyList as? String { owner?.command(name) }
+    guard let name = command.propertyList as? String else { return }
+    if name.hasPrefix("list.") { owner?.listKey(String(name.dropFirst(5))) } else { owner?.command(name) }
   }
 
   /// Edit menu and shortcut bar items carry the command name as their property list.

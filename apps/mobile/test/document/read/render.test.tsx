@@ -7,7 +7,11 @@ import { readBlocks, type ReadBlock } from "../../../src/document/read/model";
 import { ReaderContext, type Reader } from "../../../src/document/read/Prose";
 import { everyBlockJson, ids } from "./fixture";
 
-const { pane, contexts, setters } = vi.hoisted(() => ({ pane: { width: 700 }, contexts: new Map<unknown, unknown>(), setters: [] as ReturnType<typeof vi.fn>[] }));
+const { pane, contexts, setters } = vi.hoisted(() => ({
+  pane: { width: 700 },
+  contexts: new Map<unknown, unknown>(),
+  setters: [] as ReturnType<typeof vi.fn>[],
+}));
 // Preserve the state and abort ref of one external banner across explicit redraws.
 const banner = vi.hoisted(() => ({ state: "idle" as unknown, ref: { current: null }, cleanup: () => {} }));
 vi.mock("react", async (original) => {
@@ -275,6 +279,19 @@ it("keeps link cards tappable with an offline banner, a missing upload, no image
   const uncached = render(blocks);
   expect(all(uncached.tree, (host) => host.type === "Image")).toEqual([]);
   expect(text(uncached.tree)).toEqual(text(tree));
+});
+
+it("shows a link card's emoji before its title, and neither an uploaded icon nor the site's icon", () => {
+  const icons = ["🦆", "icon:uploaded", "custom:old", "https://tracker.example/favicon.ico", "/file/icon", null];
+  const cards = icons.map((icon) => ({ href: "https://a.example/course", title: "Course", icon }));
+  const { tree } = render(
+    readBlocks({ type: "doc", content: [{ type: "linkCards", attrs: { cards: [...cards, { href: "https://b.example", icon: "🐟" }] } }] }),
+  );
+  const links = all(tree, (host) => host.props.accessibilityRole === "link");
+  expect(links.map((link) => text([link]))).toEqual(["🦆 Coursea.example", ...cards.slice(1).map(() => "Coursea.example"), "🐟 b.exampleb.example"]);
+  // The name VoiceOver reads is the title, as for a callout.
+  expect(links[0]?.props.accessibilityLabel).toBe("Course, a.example");
+  expect(all(tree, (host) => host.type === "Image")).toEqual([]);
 });
 
 it("offers the actual image host as an independent action and leaves the original link usable on success or failure", async () => {

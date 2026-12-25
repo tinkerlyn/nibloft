@@ -177,7 +177,8 @@ subscriptions. The caller owns the Y.Doc.
   atoms. The web binding persists the mark on the text runs. Other intents
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
-  item, convert a text block to a list, indent or outdent a list item,
+  item, convert a text block to a list, put a text block in a quote of its
+  own (`wrapInQuote`), indent or outdent a list item,
   delete a known block, or perform Backspace at a text block's start.
   Deleting the sole paragraph of a quote through its handle clears the
   paragraph and keeps the quote. Backspace at the start can lift the line
@@ -190,8 +191,13 @@ subscriptions. The caller owns the Y.Doc.
   Enter inside a list item can split it. At the end of a heading later in
   the item, it inserts the new paragraph inside the same item. On an empty item it lifts the
   empty line out of its list, or creates a new blank item in the outer list
-  when TipTap does. A known block with opaque
-  descendants cannot be deleted. Multi-block paste is outside this API.
+  when TipTap does. On an empty line of a quote it does what
+  ProseMirror's `liftEmptyBlock` does: the last line leaves the quote and
+  goes below it, the first goes above it, and one in between splits the
+  quote in two, with the caret in the second quote's empty first line,
+  where Enter takes it out. `splitBlock` with `stay: true` keeps an empty
+  line in its quote, for the blank lines of a pasted text. A known block
+  with opaque descendants cannot be deleted. Multi-block paste is outside this API.
 - `replaceAcrossBlocks` deletes, or replaces with text, everything from a point
   in one text block (`from`) to a point in a later one (`to`). The page ends as
   the web's editor leaves it for the same selection and key: the first block is
@@ -215,6 +221,13 @@ subscriptions. The caller owns the Y.Doc.
     or 90 KB of prose. The limit is for one edit. A caller has to make it an undo
     step of its own.
   - **A range the wrong way round or inside one block:** `invalid-range`.
+- `insertInline` puts a mention, a date, a page link, a link chip or an equation in
+  place of a range of one text block, which can be empty, and `text` without marks
+  behind it: the web's commands write a space there. The caller gives the attributes
+  the web's command would, with a new random `id` for a mention and a date: the
+  server tells a person once per `id`. An attribute the node does not have, or of
+  another type, is `invalid-attribute`; anything that is no inline item of the web's
+  schema, a hard break included, is `unsupported-structure`.
 - Enter copies the source attributes on a mid-prose split as TipTap does,
   including an existing block ID. At the end it carries the alignment
   to a new paragraph. At the start of a nonempty heading it inserts an
@@ -304,6 +317,7 @@ to retained XML nodes even when some of their original characters move.
 | `splitBlock` lifting the middle empty item in the ordered-list fixture | Recreates the empty paragraph and the trailing item subtree containing `o3` and `x1`. | Same. |
 | `insertHardBreak` inside text | Recreates the suffix of the text run. | Same. |
 | `insertHardBreak` at the start of prose | Keeps the original run. | Recreates the run. |
+| `insertInline` | Keeps the text node that ends in the range or behind it. With text of one node on both sides of the range, the text behind it is written again after the new node. A peer's typing into that text stays, and shows right before the new node. | Same. At the start of a run the web writes the run again and loses a peer's typing in it. |
 | `joinBlocks` joining prose | Deletes one paragraph and copies its inline content into the surviving paragraph. With mapped atoms on the right, the existing right paragraph can survive and take the left prefix. | Same in the plain, left-atom and right-atom fixtures. |
 | `joinBlocks` or Backspace with an empty left text block | Deletes the empty left block if its content type is compatible and the parent allows removal. Keeps the right block's type, attributes, and original text items. A protected left block causes a refusal. | Matches the Delete and Backspace commands for known empty blocks, including headings and paragraphs with differing metadata. |
 | `indentListItem` sinking an item into a new or existing nested list | Recreates the moved list item and its descendants. | Same. |
@@ -318,6 +332,7 @@ to retained XML nodes even when some of their original characters move.
 | `backspaceAtBlockStart` lifting the first paragraph of a quote | Recreates the lifted paragraph. A single-line quote is removed. With more lines, the quote can survive or be recreated with its remaining content, depending on the surrounding blocks. | Same with a first, following or nested quote and inside a list item. Adjacent quotes can join. |
 | `backspaceAtBlockStart` in the paragraph immediately after a quote | Keeps the preceding quote and recreates the following paragraph inside it. | Same at the root, in a list item and inside a nested quote. |
 | `backspaceAtBlockStart` in the last paragraph of a web page after a quote | Recreates the line inside the quote and reuses the original paragraph and text type for the page's blank last line. | Same with the web's trailing-node extension enabled. |
+| `splitBlock` on an empty line of a quote | Recreates the empty line outside the quote. In the middle of a quote, recreates it and the lines on one side of it in a second quote. | Same with a first, following or nested quote and inside a list item. |
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |
@@ -536,6 +551,10 @@ told is right there too. An edit that changed the order without saying so would
 give `undefined`, or a wrong answer where letters repeat. So
 `written.order.test.ts` tries every edit that can move content on every small page.
 
+**An inserted item** (`insertInline`) counts as typed, as one unit, and so does the text
+after it. The word it was chosen for is gone, and the text written again behind it is
+`copies`.
+
 **An edit across blocks** types, removes and moves at once: the typed text is in
 `typed`, what is left of the last block and what joins the first one with it are
 `copies`, and all between the two points is a removal, which no copy stands for. The
@@ -694,6 +713,11 @@ Edits across blocks have their tests in `ranges*.test.ts`. The web's
 pages, each kind of block at both ends and in between, and random pages
 (`RANGE_PAGES`, 60 by default). The iPad's `ranges.undo.test.ts` undoes the largest
 deletion that is let through.
+
+Inserted items have theirs in `inlines.test.ts` and, with a browser typing in the same
+line, in `inlines.moves.test.ts`. The web's `documentModelInlines.test.ts` compares
+them with its own commands: each kind at ten places of a line, and what a peer types
+in the line meanwhile.
 
 Test the package with `pnpm --filter @nibloft/document-model test`. The
 incremental fuzzer defaults to 10 seeds and 80 steps. Set `FUZZ_SEEDS` and

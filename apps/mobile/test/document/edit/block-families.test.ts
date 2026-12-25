@@ -262,16 +262,14 @@ describe("an edit beside a block the model does not know leaves its bytes", () =
 
   const line = (index: number) => (blocks: readonly Block[]) => blocks[index]!;
   const [first, second, todo, last] = [0, 1, 2, 3].map(line);
-  /** Edits of a group mention's line. The first list leaves the mention where it is stored; the second writes a copy of it. */
-  const KEEPING: Record<string, (blocks: readonly Block[]) => Edit> = {
+  const LINE_EDITS: Record<string, (blocks: readonly Block[]) => Edit> = {
     "typing right before it": (blocks) => ({ type: "insert", at: point(first(blocks).ref, 4), text: "the " }),
     "typing right after it": (blocks) => ({ type: "insert", at: point(first(blocks).ref, 5), text: "s" }),
     "Enter right after it": (blocks) => ({ type: "split", at: point(first(blocks).ref, 5) }),
     "its to-do checked": (blocks) => ({ type: "toggleTask", at: start(todo(blocks)) }),
     "its line in bold": (blocks) => ({ type: "toggleMark", range: all(second(blocks)), mark: { type: "bold" } }),
     "the line below joined to it": (blocks) => ({ type: "joinBackward", at: start(last(blocks)) }),
-  };
-  const COPYING: Record<string, (blocks: readonly Block[]) => Edit> = {
+    // These write a copy of it.
     "Enter right before it": (blocks) => ({ type: "split", at: point(first(blocks).ref, 4) }),
     "Enter between two mentions": (blocks) => ({ type: "split", at: point(second(blocks).ref, 6) }),
     "its line joined to the one above": (blocks) => ({ type: "joinBackward", at: start(second(blocks)) }),
@@ -279,53 +277,22 @@ describe("an edit beside a block the model does not know leaves its bytes", () =
     "its line made a bullet": (blocks) => ({ type: "setBlockType", at: start(first(blocks)), blockType: "bullet" }),
     "its to-do made plain text": (blocks) => ({ type: "setBlockType", at: start(todo(blocks)), blockType: "paragraph" }),
   };
-  test("a group mention keeps every attribute through edits of its line, also those that copy it", () => {
+  test.each(Object.keys(LINE_EDITS))("a group mention keeps every attribute through an edit of its line, its undo and its redo: %s", (title) => {
     const stored = mentions(modelReads("mentions"));
     expect(stored).toHaveLength(5);
-    for (const [title, edit] of Object.entries({ ...KEEPING, ...COPYING })) {
-      const { session, released } = open("mentions");
-      const read = () => mentions(session.context.binding.project().blocks);
-      const before = session.texts();
-      expect(session.edit(edit(session.replica.blocks)), title).toMatchObject({ status: "applied" });
+    const { session, released } = open("mentions");
+    const run = (edit: Edit) => {
+      expect(session.edit(edit)).toMatchObject({ status: "applied" });
       session.verify();
       released.check();
-      expect(read(), title).toEqual(stored);
-      const after = session.texts();
-      // Pinned below: an edit that wrote a copy of the mention cannot be undone.
-      const kept = title in KEEPING;
-      expect(session.edit({ type: "undo" }), title).toMatchObject(kept ? { status: "applied" } : { status: "refused", reason: "protected" });
-      session.verify();
-      released.check();
-      expect(read(), `${title}, undone`).toEqual(stored);
-      expect(session.texts(), title).toEqual(kept ? before : after);
-    }
-  });
-  test("undo of an edit that copied an inline item with attributes is refused, and what was done before cannot be undone either", () => {
-    const { node, paragraph } = content;
-    const items = {
-      person: node("userMention", { id: "m", userId: "u", name: "Ada" }),
-      group: node("userMention", { id: "m", groupId: "g", name: "Field team" }),
-      "page link": node("pageLink", { pageId: "p", title: "Page" }),
-      "link chip": node("linkChip", { href: "https://example.com/page", title: "Chip" }),
-      date: node("dateMention", { id: "d", date: "2026-03-08" }),
-      formula: node("mathInline", { latex: "x" }),
+      expect(mentions(session.context.binding.project().blocks)).toEqual(stored);
+      return session.texts();
     };
-    for (const [name, inline] of Object.entries(items)) {
-      const session = editing(contentDocument([paragraph(null, "First"), paragraph(null, "Ask ", inline, " about")]));
-      expect(session.edit({ type: "insert", at: point(session.ref(0), 5), text: "x" }), name).toMatchObject({ status: "applied" });
-      // The typing is a step of its own.
-      session.context.undoManager.stopCapturing();
-      expect(session.edit({ type: "setBlockType", at: point(session.ref(1), 0), blockType: "heading1" }), name).toMatchObject({ status: "applied" });
-      expect(session.edit({ type: "undo" }), name).toMatchObject({ status: "refused", reason: "protected" });
-      expect(session.edit({ type: "undo" }), name).toMatchObject({ status: "refused", reason: "undo-unavailable" });
-      expect(session.texts(), name).toEqual(["Firstx", "Ask \ufffc about"]);
-      session.destroy();
-    }
-  });
-  test.fails.each(Object.keys(COPYING))("FAULT: undo takes back an edit that copied a mention: %s", (title) => {
-    const { session } = open("mentions");
-    session.edit(COPYING[title]!(session.replica.blocks));
-    expect(session.edit({ type: "undo" })).toMatchObject({ status: "applied" });
+    const before = session.texts();
+    const after = run(LINE_EDITS[title]!(session.replica.blocks));
+    expect(run({ type: "undo" })).toEqual(before);
+    expect(run({ type: "redo" })).toEqual(after);
+    expect(run({ type: "undo" })).toEqual(before);
   });
 });
 

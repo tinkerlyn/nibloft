@@ -46,6 +46,8 @@ struct InputAtom: Codable, Equatable {
   enum Kind: String, Codable { case known, opaque }
   var kind: Kind
   var label: String
+  /// Link chips: the address.
+  var href: String?
 }
 
 struct InputRun: Codable, Equatable {
@@ -225,7 +227,7 @@ struct InputDelivery: Codable {
 struct InputEdit: Codable {
   enum Kind: String, Codable {
     case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleMark, undo, redo
-    case setLink, paste, deleteBlock, setBlockType, insertBlock
+    case setLink, paste, deleteBlock, setBlockType, insertBlock, insertInline, showLinkAs
   }
   var type: Kind
   var at: InputPoint?
@@ -235,6 +237,9 @@ struct InputEdit: Codable {
   var href: String?
   var block: String?
   var blockType: String?
+  var expected: String?
+  var inline: String?
+  var style: String?
 
   /// The block of a text insertion, replacement or deletion inside one block: the members a batch holds before its last.
   var textBlock: String? {
@@ -262,6 +267,7 @@ struct NativeBatchMember: Codable {
 struct NativeSelection: Codable {
   var revision: Int
   var selection: InputSelection
+  var focused: Bool
 }
 
 struct NativeComposition: Codable {
@@ -284,6 +290,8 @@ struct NativeEvent: Codable {
   var block: String?
   var href: String?
   var offset: Double?
+  var mention: NativeMention?
+  var key: String?
 }
 
 enum InputFailure: Error { case invalidPatch }

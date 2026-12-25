@@ -211,11 +211,16 @@ function randomSequence(seed: number) {
         const item = blocks.filter((block) => block.kind === "block" && block.name === "listItem").at(-1);
         const list = blocks.find((block) => block.kind === "block" && block.name === "bulletList");
         const offset = target.kind === "text-block" ? pick(target.length + 1) : 0;
+        // The peer's scratch block has to stay: an edit from the text before it to the text after it would remove it.
+        const order = flatten(projection.blocks).map((block) => block.ref);
+        const following = textBlocks[textBlocks.indexOf(target as (typeof textBlocks)[number]) + 1]?.ref ?? target.ref;
+        const scratch = order.indexOf(remoteRef);
+        const overScratch = order.indexOf(target.ref) < scratch && scratch < order.indexOf(following);
         const type = editTypes[pick(editTypes.length)];
         const result = model.apply(
           editCases[type]({
             first: target.ref,
-            next: textBlocks[textBlocks.indexOf(target as (typeof textBlocks)[number]) + 1]?.ref ?? target.ref,
+            next: overScratch ? target.ref : following,
             list: list?.ref ?? "",
             item: item?.ref ?? "",
             root: projection.blocks[0].ref,

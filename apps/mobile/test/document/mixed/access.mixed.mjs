@@ -299,7 +299,8 @@ for (const [when, applies] of [
 
 it("merges with a history restore made in the browser while the iPad edited offline", async () => {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  // Without live rooms (MIXED_LIVE): the server keeps a version when the page's room closes, and the iPad's would keep it open.
+  const ipad = await w.device(undefined, { live: false });
   const pageId = await w.page([paragraph("Hist alpha"), paragraph("Hist beta")], ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();
@@ -357,7 +358,8 @@ it("merges with a history restore made in the browser while the iPad edited offl
 
 it("follows a history restore made in the browser while the iPad is online with the page open", async () => {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  // Without live rooms (MIXED_LIVE): the server keeps a version when the page's room closes, and the iPad's would keep it open.
+  const ipad = await w.device(undefined, { live: false });
   const pageId = await w.page([paragraph("Live alpha"), paragraph("Live beta")], ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();
@@ -409,7 +411,8 @@ it("follows a history restore made in the browser while the iPad is online with 
 
 it("after a restore to a new generation, sends the rows that integrate once under new IDs and keeps the others as recovery text", async () => {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  // Without live rooms (MIXED_LIVE): the backup is put back while the page's room is closed, and the iPad's would keep it open.
+  const ipad = await w.device(undefined, { live: false });
   const pageId = await w.page([paragraph("Gen first"), paragraph("Gen second")], ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();

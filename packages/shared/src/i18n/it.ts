@@ -4390,6 +4390,9 @@ export const it: Catalogue = {
   "mobileDocumentInput.highlight": "Evidenzia",
   "mobileDocumentInput.link": "Link…",
   "mobileDocumentInput.openLink": "Apri link",
+  "mobileDocumentInput.showAsChip": "Mostra come chip",
+  "mobileDocumentInput.showAsLink": "Mostra come link",
+  "mobileDocumentInput.mention": "Menzione",
   "mobileDocumentInput.paragraph": "Testo",
   "mobileDocumentInput.heading1": "Titolo 1",
   "mobileDocumentInput.heading2": "Titolo 2",
@@ -4993,5 +4996,8 @@ export const it: Catalogue = {
   "mobileDocumentEditor.refused.unsupported": "Questa modifica non è ancora disponibile su iPad.",
   "mobileDocumentEditor.refused.undo": "Questa modifica non si può più annullare.",
   "mobileDocumentEditor.refused.other": "Impossibile apportare questa modifica.",
+  "mobileDocumentEditor.refused.changed": "Il testo in quel punto è cambiato nel frattempo, quindi non è stato inserito nulla. Digita di nuovo @.",
+  "mobileDocumentEditor.mentions": "Suggerimenti",
+  "mobileDocumentEditor.mentions.count": { one: "{count} suggerimento", other: "{count} suggerimenti" },
   "mobileDocumentEditor.banner": "Stato della pagina",
 };

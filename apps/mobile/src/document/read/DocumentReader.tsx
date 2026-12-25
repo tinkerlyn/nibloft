@@ -4,6 +4,7 @@ import { ActivityIndicator, StyleSheet, Text, View } from "react-native";
 import { useAccountPreferences, useAccountPresentation } from "../../account/preferences/AccountProvider";
 import { colors, hitTarget, space, typography } from "../../design/tokens";
 import { EditablePage } from "../edit/EditablePage";
+import { LivePeople, useLiveReader } from "../live/LivePeople";
 import { useEditorGate, type EditorGateInput } from "../edit/gate";
 import { ReaderActions, usePageReader } from "../../downloads/ReaderActions";
 import { reasons } from "../../downloads/messages";
@@ -74,7 +75,7 @@ export function useDocumentEditable(pageId: string, pages: CatalogPages | undefi
 }
 
 function ReadPage(props: Props) {
-  return <ReadBody {...props} access={usePageReader(props.pageId)} />;
+  return <ReadBody {...props} access={usePageReader(props.pageId)} live />;
 }
 
 function EditableRoute(props: Props) {
@@ -84,7 +85,12 @@ function EditableRoute(props: Props) {
   );
 }
 
-function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, local = true }: Props & { access: ReturnType<typeof usePageReader>; local?: boolean }) {
+/** `live`: the page is on screen here alone, not under the editor or in its place, so its live room is joined here. */
+function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, local = true, live = false }: Props & {
+  access: ReturnType<typeof usePageReader>;
+  local?: boolean;
+  live?: boolean;
+}) {
   const { queue, readiness } = access;
   const presentation = useAccountPresentation();
   const plugins = usePluginCatalog();
@@ -112,6 +118,7 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
   }, [queue, pageId, readiness, issuer, accessVersion]);
 
   const document = loaded?.queue === queue && loaded?.pageId === pageId && loaded.accessVersion === accessVersion ? loaded.document : undefined;
+  const peers = useLiveReader(pageId, queue, live && !!document);
   const images = usePageImages(queue, pageId, readiness, document?.blocks);
 
   const previews = useCardPreviews(queue, pageId, document?.version);
@@ -142,12 +149,13 @@ function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, loca
   if (state === "blocks") {
     content = (
       <ReaderContext.Provider value={reader}>
+        <LivePeople peers={peers} />
         {readiness.status === "incomplete" && (
           <Text dynamicTypeRamp="subheadline" style={[typeStyle(typography.stateMessage), { color: colors.labelSecondary[scheme] }]}>
             {t(reasons[readiness.reason])}
           </Text>
         )}
-        <DocumentBody key={document!.shown} blocks={document!.blocks} jump={jump} scroller={scroller} settled={settled} />
+        <DocumentBody key={pageId} blocks={document!.blocks} jump={jump} scroller={scroller} settled={settled} />
       </ReaderContext.Provider>
     );
   }
@@ -174,7 +182,7 @@ function formatBytes(bytes: number) {
   return bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-/** The page's blocks, mounted a batch per frame after the first screenful. */
+/** The page's blocks, mounted a batch per frame after the first screenful. A newer text keeps the place it is read at. */
 function DocumentBody({ blocks, ...to }: { blocks: readonly ReadBlock[]; jump: Jump | undefined; scroller: Scroller | undefined; settled: () => void }) {
   const { scheme, t } = useContext(ReaderContext)!;
   const [shown, setShown] = useState(Math.min(blocks.length, FIRST_BATCH));

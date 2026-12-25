@@ -2,7 +2,9 @@ import UIKit
 
 /// The edit menu, the shortcut bar, the link prompt, pasteboard and drop handling, links and scrolling.
 extension DocumentInputView: UITextPasteDelegate {
-  static let formatCommands = ["bold", "italic", "underline", "strike", "code", "link"]
+  /// Link third: about five fit before the menu's arrow.
+  static let formatCommands = ["bold", "italic", "link", "underline", "strike", "code"]
+  static let mentionSymbol = "at"
   static let blockTypes: [(name: String, symbol: String)] = [
     ("paragraph", "text.alignleft"), ("heading1", "1.square"), ("heading2", "2.square"), ("heading3", "3.square"),
     ("bullet", "list.bullet"), ("ordered", "list.number"), ("task", "checklist"), ("quote", "text.quote"), ("divider", "minus"),
@@ -15,7 +17,7 @@ extension DocumentInputView: UITextPasteDelegate {
 
   static func blockTypeAction(_ name: String) -> UIAction.Identifier { UIAction.Identifier("dev.nibloft.blockType.\(name)") }
 
-  /// The shortcut bar above the keyboard: block type menu, indent, outdent and to-do check; undo and redo.
+  /// The shortcut bar above the keyboard: a menu of block types and Mention, indent, outdent and to-do check; undo and redo.
   func configureShortcutBar() {
     func button(_ name: String, _ symbol: String) -> UIBarButtonItem {
       let item = UIBarButtonItem(image: UIImage(systemName: symbol), style: .plain, target: self, action: #selector(barCommand(_:)))
@@ -25,13 +27,15 @@ extension DocumentInputView: UITextPasteDelegate {
       barItems[name] = item
       return item
     }
+    func action(_ name: String, _ symbol: String) -> UIAction {
+      UIAction(title: labels[name], image: UIImage(systemName: symbol), identifier: Self.blockTypeAction(name)) { [weak self] _ in self?.command(name) }
+    }
     // Actions, not UICommands: the bar is hosted outside the text view's responder chain, so UIKit finds no responder
     // for a command, hides every item and opens no menu.
     let types = UIBarButtonItem(title: labels["blockType"], image: UIImage(systemName: "textformat"),
-                                menu: UIMenu(title: labels["blockType"], children: Self.blockTypes.map { type in
-                                  UIAction(title: labels[type.name], image: UIImage(systemName: type.symbol),
-                                           identifier: Self.blockTypeAction(type.name)) { [weak self] _ in self?.command(type.name) }
-                                }))
+                                menu: UIMenu(title: labels["blockType"], children: Self.blockTypes.map { action($0.name, $0.symbol) } + [
+                                  UIMenu(title: "", options: .displayInline, children: [action("mention", Self.mentionSymbol)]),
+                                ]))
     types.accessibilityLabel = labels["blockType"]
     barItems["blockType"] = types
     let assistant = input.inputAssistantItem
@@ -49,23 +53,52 @@ extension DocumentInputView: UITextPasteDelegate {
     if let name = sender.accessibilityIdentifier { command(name) }
   }
 
-  /// Formatting on a selection, and Open Link inside a link, after the system's own items.
+  /// Formatting on a selection, and what a link or a chip can do.
   func editMenuItems(for range: NSRange) -> [UIMenuElement] {
     var items: [UIMenuElement] = []
     if !readOnly && range.length > 0 { items += Self.formatCommands.map { command(named: $0) } }
-    if linkHref(at: range) != nil { items.append(command(named: "openLink")) }
+    let chip = linkChip(at: range) != nil
+    let link = linkHref(at: range) != nil
+    if chip || link { items.append(command(named: "openLink")) }
+    if !readOnly && link { items.append(command(named: "showAsChip")) }
+    if !readOnly && chip { items.append(command(named: "showAsLink")) }
     return items
   }
 
   func textView(_ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
     let items = editMenuItems(for: range)
-    return UIMenu(children: suggestedActions + (items.isEmpty ? [] : [UIMenu(title: "", options: .displayInline, children: items)]))
+    // First: the menu shows only a few items at once, and the system's own are many.
+    return UIMenu(children: (items.isEmpty ? [] : [UIMenu(title: "", options: .displayInline, children: items)]) + suggestedActions)
   }
 
   /// A tapped link (read-only, where UIKit makes links tappable) is followed by JavaScript.
   func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
     guard case .link(let url) = textItem.content else { return defaultAction }
-    return UIAction { [weak self] _ in self?.emit(NativeEvent(type: "openLink", href: url.absoluteString)) }
+    return openLinkAction(url)
+  }
+
+  /// A held link: one to a page has no scheme, so the system's own Open would do nothing. JavaScript follows it, as a
+  /// tapped one; every other link keeps the system's menu. A held link chip, an attachment to the system, is followed the same way.
+  func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+    let place = NSRange(location: textItem.range.location, length: 0)
+    if case .textAttachment = textItem.content, let chip = linkChip(at: place), let url = URL(string: chip.href) {
+      let link = readOnly ? [] : [UIAction(title: labels["showAsLink"], image: UIImage(systemName: "link")) { [weak self] _ in
+        self?.submit(.showLinkAs("link"), range: chip.place)
+      }]
+      return .init(preview: nil, menu: UIMenu(children: [openLinkAction(url)] + link))
+    }
+    guard case .link(let url) = textItem.content else { return .init(menu: defaultMenu) }
+    let chip = readOnly ? [] : [UIAction(title: labels["showAsChip"], image: UIImage(systemName: "capsule")) { [weak self] _ in
+      self?.submit(.showLinkAs("chip"), range: place)
+    }]
+    guard url.scheme == nil else { return .init(menu: defaultMenu.replacingChildren(defaultMenu.children + chip)) }
+    return .init(preview: nil, menu: UIMenu(children: [openLinkAction(url)] + chip))
+  }
+
+  private func openLinkAction(_ url: URL) -> UIAction {
+    UIAction(title: labels["openLink"], image: UIImage(systemName: "arrow.up.forward")) { [weak self] _ in
+      self?.emit(NativeEvent(type: "openLink", href: url.absoluteString))
+    }
   }
 
   /// The href of the link at the start of the range, or just before a caret.
@@ -77,7 +110,7 @@ extension DocumentInputView: UITextPasteDelegate {
   }
 
   func openLinkAtSelection() {
-    guard let href = linkHref(at: input.selectedRange) else { refuse(.unsupported); return }
+    guard let href = linkHref(at: input.selectedRange) ?? linkChip(at: input.selectedRange)?.href else { refuse(.unsupported); return }
     emit(NativeEvent(type: "openLink", href: href))
   }
 

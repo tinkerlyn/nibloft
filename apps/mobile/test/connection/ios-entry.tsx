@@ -17,6 +17,7 @@ import {
 } from "../../src/connection";
 import { mobileApiPrefix } from "../../src/connection/client";
 import { decodeCatalog } from "../../src/connection/catalog";
+import { authFrame, readFrame } from "../../src/document/live/protocol";
 import { createNativeConnection, nativeConnectionCrypto, partitionId } from "../../src/connection/runtime";
 import { preferenceApi, preferenceCommandId } from "../../src/account/preferences/sync";
 import { MobileAppRoot } from "../../src/navigation/MobileApp";
@@ -37,6 +38,7 @@ type SecuritySettings = { phase: "security-settings"; issuer: string; expanded?:
 type Input =
   | { phase: "settings" }
   | { phase: "store"; issuers: readonly string[]; refusedOrigin: string }
+  | { phase: "socket"; issuer: string }
   | { phase: "relaunch" }
   | { phase: "stale"; key: string }
   | SecuritySettings
@@ -60,6 +62,45 @@ async function approve(profile: ServerProfile, options?: AuthorizationOptions) {
   if ("error" in reply) throw new Error(`TLS approval request failed (${reply.error})`);
   if (reply.status !== 200) throw new Error(`TLS approval request returned ${reply.status}`);
   return completeAuthorization(handle, JSON.parse(reply.body).callbackUrl);
+}
+
+/**
+ * The socket of a page's live room, with the browser session's cookie in the store the app shares with React Native's
+ * own networking. React Native's `WebSocket` takes it along, and the server refuses such a connection; the app's does not.
+ */
+async function checkSocket(issuer: string) {
+  const account = connection.getSnapshot().accounts.find(({ identity }) => identity.issuer === issuer);
+  if (!account) throw new Error("Simulator account missing");
+  const path = "/collab?device=1";
+  const headers = async (): Promise<string[]> => (await (await fetch(`${issuer}${checkPath}/handshake`)).json()).headers;
+  await fetch(`${issuer}${checkPath}/set-session-cookie`);
+  const stored = await (await fetch(`${issuer}${checkPath}/cookie`)).json();
+  if (stored.cookie !== true) throw new Error("The shared store did not keep the session cookie");
+  const control = await new Promise<{ code?: number; reason?: string }>((resolve) => {
+    new WebSocket(issuer.replace("https", "wss") + path).onclose = ({ code, reason }) => resolve({ code, reason });
+  });
+  if (control.code !== 4401 || control.reason !== "mixed_credentials" || !(await headers()).includes("cookie"))
+    throw new Error(`React Native's socket was expected to carry the cookie, got ${JSON.stringify(control)}`);
+
+  // The server reads the token in the first frame, accepts it, and then refuses the restore generation, which is none.
+  const { openSocket } = await connection.pinAccount(account.identity);
+  const { descriptor } = connection.getSnapshot().profiles.find(({ profile }) => profile.issuer === issuer)!.profile;
+  if (descriptor.operations.documents?.livePath !== path) throw new Error("The server does not advertise its live rooms");
+  const answers: ReturnType<typeof readFrame>[] = [];
+  const closed = await new Promise<object>((resolve, reject) => {
+    openSocket(path, {
+      hello: async (token) => authFrame("missing", `${token}.${"0".repeat(32)}.${"0".repeat(32)}`),
+      message: (bytes) => void answers.push(readFrame("missing", bytes)),
+      closed: resolve,
+    }).catch(reject);
+  });
+  const sent = await headers();
+  const unwanted = ["cookie", "authorization", "origin"].filter((name) => sent.includes(name));
+  if (unwanted.length) throw new Error(`The app's socket sent ${unwanted.join(", ")}`);
+  const [answer] = answers;
+  if (answer?.type !== "denied" || answer.reason !== "mobile_generation_changed")
+    throw new Error(`Unexpected answer to the first frame: ${JSON.stringify({ answers, closed })}`);
+  return { phase: "socket", controlCarriedCookie: true, control, handshakeHeaders: sent, answers, closed };
 }
 
 async function check(input: Input) {
@@ -96,6 +137,7 @@ async function check(input: Input) {
     if (!(await connectionKeychain.readCredential(accountKey(identity)))) throw new Error("Missing simulator credential");
     return { signedIn: true };
   }
+  if (input.phase === "socket") return checkSocket(input.issuer);
   if (input.phase === "security-queue") {
     const account = connection.getSnapshot().accounts.find(({ identity }) => identity.issuer === input.issuer);
     if (!account) throw new Error("Simulator account missing");

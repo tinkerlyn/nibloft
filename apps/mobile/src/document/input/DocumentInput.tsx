@@ -3,6 +3,7 @@ import { useColorScheme, type StyleProp, type ViewStyle } from "react-native";
 import { NativeDocumentInput, type NativeDocumentInputHandle } from "../../../modules/document-input";
 import { blockColor, colors, radius, space, tw, typography, layout } from "../../design/tokens";
 import { t, type MessageKey } from "../../reuse/i18n";
+import { blockSpace, headingGap, itemSpace } from "../read/spacing";
 import type { BlockRef, Delivery, InputEvent, Selection, Snapshot } from "./protocol";
 
 /** Every string Swift shows, by the name Swift asks for. */
@@ -16,6 +17,9 @@ const labelKeys = [
   "highlight",
   "link",
   "openLink",
+  "showAsChip",
+  "showAsLink",
+  "mention",
   "paragraph",
   "heading1",
   "heading2",
@@ -56,6 +60,10 @@ export function inputLabels(): Record<string, string> {
 export interface DocumentInputHandle {
   deliver(message: Delivery): Promise<void>;
   command(command: string): Promise<void>;
+  /** Puts a node (as JSON) in place of the "@" with this number and the word after it (`MentionQuery`). */
+  insertInline(id: number, inline: string): Promise<void>;
+  /** Whether the list for the "@" shows choices, and so takes the arrow keys, Return, Tab and Escape (`listKey`). */
+  setListOpen(open: boolean): Promise<void>;
   /** Scrolls to a block and colours it for a moment: the first of the refs that is on display. */
   show(refs: readonly BlockRef[]): Promise<void>;
   checkStep(command: object): Promise<CheckState>;
@@ -71,7 +79,10 @@ export interface CheckState {
   editable: boolean;
   pasteboard?: string;
   linkPrompt: boolean;
+  /** The edit menu's commands in their order, with "system" for the system's own items. */
   menu: string[];
+  /** The caret is as tall as its block's font. */
+  caretFitsFont: boolean;
   bar: string[];
   shortcuts: string[];
   canUndo: boolean;
@@ -130,7 +141,8 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
         indent: layout.sidebarRow.indent,
         // The read view's quote: a 4 pt bar and 16 pt of padding.
         quoteIndent: 4 + space[4],
-        paragraphSpacing: space[1],
+        // The read view's, so a page does not jump when it changes between reading and editing.
+        spaceAbove: { heading1: headingGap[1], heading2: headingGap[2], heading3: headingGap[3], item: itemSpace, block: blockSpace },
         palette: Object.fromEntries(Object.entries(blockColor).map(([name, pair]) => [name, { text: pair.text[theme], background: pair.background[theme] }])),
       }),
     [theme],
@@ -144,6 +156,12 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
       },
       async command(command) {
         await view.current?.command(command);
+      },
+      async insertInline(id, inline) {
+        await view.current?.insertInline(id, inline);
+      },
+      async setListOpen(open) {
+        await view.current?.setListOpen(open);
       },
       async show(refs) {
         await view.current?.show(refs);

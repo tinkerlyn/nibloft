@@ -3,7 +3,10 @@ import { t as translate } from "../../reuse/i18n";
 import type { DocumentDrafts } from "../drafts";
 import type { Delivery } from "../input/protocol";
 import { cardName, documentDescriber, readCard, type DescribeOptions } from "./describe";
+import { LiveRooms, type LiveOptions, type LivePane } from "../live/rooms";
 import { displayRefs, locate, type Place } from "../places";
+import type { MentionAccount } from "./MentionList";
+import type { AskedPage } from "./remote";
 import { DocumentSessions, type DocumentPane, type SessionOptions } from "./session";
 
 /** What the editor screen's labels follow: the account's language, date order, catalog titles and plugins. */
@@ -16,6 +19,10 @@ export type EditorLabels = Pick<DescribeOptions, "t" | "locale" | "dateOrder" | 
 export class DocumentEditing {
   readonly sessions: DocumentSessions;
   readonly drafts: DocumentDrafts;
+  /** The live rooms of the pages on screen, in the editor or the read view, where the account has them. */
+  readonly live?: LiveRooms;
+  /** What the "@" list needs of the account; undefined where nobody can be mentioned. */
+  readonly mentions?: MentionAccount;
   /** The editing document of each open session, for `card`; a session that leaves `open` is forgotten (`open`). */
   private readonly documents = new Map<string, () => Y.Doc>();
   private labels: EditorLabels = {};
@@ -25,11 +32,14 @@ export class DocumentEditing {
   private destroyed = false;
 
   constructor(
-    options: Omit<SessionOptions, "controller" | "drafts"> & { drafts: DocumentDrafts },
+    options: Omit<SessionOptions, "controller" | "drafts"> & { drafts: DocumentDrafts; people?: MentionAccount["people"] },
     /** The account's issuer, for the read view's reading of a card (links and images). */
     private readonly issuer?: string,
+    live?: LiveOptions,
   ) {
     this.drafts = options.drafts;
+    const { people, tracking, newId } = options;
+    if (people && tracking) this.mentions = { userId: tracking.user.id, newId, people };
     const labels = () => this.labels;
     const describe: DescribeOptions = {
       t: (key) => (labels().t ?? translate)(key),
@@ -50,6 +60,7 @@ export class DocumentEditing {
         return { describe: documentDescriber(doc, describe) };
       },
     });
+    if (live) this.live = new LiveRooms(options.replica, live);
     // A replica restored from a device backup keeps its sessions read-only (`restored`) and they do not reopen by
     // themselves when sync acknowledges the restore: reopen them then.
     const { replica } = options;
@@ -81,6 +92,39 @@ export class DocumentEditing {
         stop();
       },
     };
+  }
+
+  /**
+   * The live room of a page this pane edits: it asks the session for its reads, and shows the person's caret to others
+   * while the session takes edits. Close it before the pane.
+   */
+  joinEditor(pageId: string, { session }: DocumentPane): LivePane | undefined {
+    const pane = this.live?.open(pageId, {
+      shows: () => session.state.status === "open",
+      edits: () => session.state.status === "open" && session.state.readOnly === null,
+      doc: () => this.documents.get(pageId)?.(),
+      read: (lacks) => session.readSoon(lacks),
+    });
+    const stop = pane && session.subscribe(() => pane.update());
+    return pane && closing(pane, () => stop?.());
+  }
+
+  /**
+   * The live room of a page in the read view, once its text shows: the download queue reads it again, in turn with the
+   * reads of the sessions and in their share of the account's requests. Nothing but the person's name goes to others.
+   */
+  joinReader(pageId: string, readAgain: () => Promise<unknown>): LivePane | undefined {
+    const { poller, requests } = this.sessions;
+    const page: AskedPage = {
+      pageId,
+      changed: async () => {
+        await poller.acquire();
+        requests.count();
+        await readAgain();
+      },
+    };
+    const pane = this.live?.open(pageId, { shows: () => true, read: () => poller.ask(page) });
+    return pane && closing(pane, () => poller.forget(page));
   }
 
   /**
@@ -138,9 +182,20 @@ export class DocumentEditing {
     if (this.destroyed) return;
     this.destroyed = true;
     this.stopRestore();
+    this.live?.destroy();
     this.sessions.destroy();
     this.documents.clear();
     for (const listener of [...this.destroyedListeners]) listener();
     this.destroyedListeners.clear();
   }
+}
+
+/** The pane, with something more to end when it closes. */
+function closing(pane: LivePane, stop: () => void): LivePane {
+  const close = pane.close.bind(pane);
+  pane.close = () => {
+    stop();
+    close();
+  };
+  return pane;
 }

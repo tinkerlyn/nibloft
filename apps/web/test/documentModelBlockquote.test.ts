@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { expect, test, vi } from "vitest";
 import { body, close, fresh, load, paragraph, ref, remember, text, xml } from "../../mobile/test/runtime/documentFixtures";
 import { atPath, blockquoteScenarios, structureFixture } from "../../mobile/test/runtime/documentStructureFixtures";
-import type { EditIntent } from "../../../packages/document-model/src/index";
+import type { EditIntent, RefusalReason } from "../../../packages/document-model/src/index";
 import { deletedItemClocks } from "./documentModelAtomParity/gen";
 import {
   apply,
@@ -12,6 +12,7 @@ import {
   counting,
   deleteFromHandle,
   deleteKey,
+  enter,
   normalizedWire,
   schema,
   serialized,
@@ -51,6 +52,7 @@ type Scenario = (typeof blockquoteScenarios)[number];
 function webEdit(view: FakeView, scenario: Scenario) {
   const { node, pos } = pmAt(view.state.doc, scenario.target);
   if (scenario.key === "handle") deleteFromHandle(view, node, pos);
+  else if (scenario.key === "Enter") view.dispatch(enter(view.state, pos + 1)!);
   else {
     const end = scenario.command.type === "replaceText" ? pos + 1 + node.content.size : pos + 1;
     expect(deleteKey(view, scenario.key, pos + 1, end)).toBe(true);
@@ -139,12 +141,12 @@ test.each(blockquoteScenarios)("$name matches the web and concurrent peers", (sc
 });
 
 const protectedCases = blockquoteScenarios.filter(({ name }) => name.endsWith("at the document start"));
-function expectProtected(doc: Y.Doc, intent: EditIntent) {
+function expectProtected(doc: Y.Doc, intent: EditIntent, reason: RefusalReason = "protected-content") {
   const model = bindDocument(body(doc));
   const previous = Y.encodeStateAsUpdate(doc);
   const changes = counting(doc);
   try {
-    expect(apply(model, intent)).toEqual({ ok: false, reason: "protected-content" });
+    expect(apply(model, intent)).toEqual({ ok: false, reason });
     expect(changes).toEqual({ transactions: 0, updates: 0 });
     expect(Y.encodeStateAsUpdate(doc)).toEqual(previous);
   } finally {
@@ -174,7 +176,8 @@ for (const scenario of protectedCases) {
         prose.insert(0, [unknown]);
       }
     }
-    expectProtected(source, intent);
+    // The attribute hides the whole quote. Enter finds no line in it, as anywhere else in a hidden block.
+    expectProtected(source, intent, scenario.key === "Enter" && kind === "quote attribute" ? "missing-block" : undefined);
   });
 }
 

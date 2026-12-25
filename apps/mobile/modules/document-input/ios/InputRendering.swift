@@ -15,6 +15,14 @@ struct InputAppearance: Decodable {
     var text: String
     var background: String
   }
+  /// Space above each kind of block that follows another one.
+  struct SpaceAbove: Decodable {
+    var heading1: CGFloat
+    var heading2: CGFloat
+    var heading3: CGFloat
+    var item: CGFloat
+    var block: CGFloat
+  }
 
   var body: Typography
   var heading1: Typography
@@ -37,7 +45,7 @@ struct InputAppearance: Decodable {
   var cardPadding: CGFloat
   var indent: CGFloat
   var quoteIndent: CGFloat
-  var paragraphSpacing: CGFloat
+  var spaceAbove: SpaceAbove
   var palette: [String: Palette]
 }
 
@@ -104,6 +112,20 @@ struct InputRenderer {
     }
   }
 
+  /// TextKit leaves it out above the Document's first block.
+  private func spaceAbove(_ block: InputBlock) -> CGFloat {
+    guard let space = appearance?.spaceAbove else { return 8 }
+    switch block.kind {
+    case .heading1: return space.heading1
+    case .heading2: return space.heading2
+    case .heading3: return space.heading3
+    default: return block.kind.list ? space.item : space.block
+    }
+  }
+
+  /// The font of a block's text before marks.
+  func font(of block: InputBlock) -> UIFont { font(type(block)) }
+
   func font(_ type: InputAppearance.Typography?, marks: [InputMark] = []) -> UIFont {
     let code = marks.contains(where: { $0.type == .code })
     let token = code ? appearance?.code : type
@@ -139,7 +161,7 @@ struct InputRenderer {
     let token = type(block)
     let paragraph = NSMutableParagraphStyle()
     paragraph.minimumLineHeight = (token?.metrics ?? UIFontMetrics(forTextStyle: .body)).scaledValue(for: token?.lineHeight ?? 29, compatibleWith: traits)
-    paragraph.paragraphSpacing = appearance?.paragraphSpacing ?? 4
+    paragraph.paragraphSpacingBefore = spaceAbove(block)
     paragraph.firstLineHeadIndent = leading(block)
     paragraph.headIndent = leading(block)
     paragraph.alignment = switch block.align {

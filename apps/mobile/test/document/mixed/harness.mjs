@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { expect, inject, onTestFinished, vi } from "vitest";
 import * as Y from "yjs";
@@ -19,6 +19,8 @@ import { DocumentEditing } from "../../../src/document/edit/editing";
 import { documentRemoteWire, PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { documentUpdateWire } from "../../../src/document/edit/send";
 import { blockText } from "../../../src/document/input/protocol";
+import { personColor } from "../../../src/document/live/presence";
+import { liveRoutes } from "../../../src/document/live/protocol";
 import { DownloadQueue } from "../../../src/downloads/queue";
 import { downloadWire } from "../../../src/downloads/wire";
 import { ReplicaManager } from "../../../src/storage/manager";
@@ -28,6 +30,7 @@ import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import { connectionTransport } from "../../../src/sync/wire";
 import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
+import { wsTransport } from "../../connection/ws-transport.mjs";
 import { ViewModel } from "../edit/view";
 import { plainText, sameSeen, seen } from "./model.mjs";
 import { limited, stopAll, waitUntil, within } from "./wait.mjs";
@@ -95,6 +98,11 @@ export async function mixedWorld() {
     return person;
   }
 
+  // --- The iPad's sockets to live rooms, over Node's `ws` ------------------------------------------------------
+  const live = wsTransport(readFileSync(local.caPath));
+  /** Every socket the iPad opened, with its frames both ways (`wsTransport`). */
+  const { sockets } = live;
+
   // --- The iPad's connection: the fixture transport, with faults -------------------------------------------------
   /** Every request the iPad made to the Document routes, with its body and outcome. */
   const requests = [];
@@ -109,6 +117,7 @@ export async function mixedWorld() {
     set online(value) {
       if (connected === value) return;
       connected = value;
+      if (!value) for (const socket of sockets) socket.drop();
       for (const launch of launches) launch.pathChanged();
     },
     /**
@@ -195,6 +204,11 @@ export async function mixedWorld() {
       if (typeof fault === "function") await fault(entry);
       return response;
     },
+    socketTransport: (url, events) => {
+      if (network.online) return live.transport(url, events);
+      setImmediate(() => events.closed({ code: 0, reason: "", error: "offline" }));
+      return { send: () => undefined, close: () => undefined };
+    },
     crypto: {
       randomToken: () => randomBytes(32).toString("base64url"),
       pkceChallenge: async (value) => createHash("sha256").update(value).digest("base64url"),
@@ -254,9 +268,14 @@ export async function mixedWorld() {
    * `describer` replaces the controller's describer for a document (the golden files' describer, which shows dates as
    * stored); by default the editing's own describer runs, with the labels the screen sets. `strict`: the sender sends
    * strict updates while discovery advertises them, as `sync/native.ts` wires it. MIXED_STRICT=0 makes plain updates the
-   * default, as against a server that does not offer strict ones.
+   * default, as against a server that does not offer strict ones. `live`: the pages on screen join their live rooms, as
+   * the app's do. It is left out by default, for the scenarios that count reads or decide when the iPad reads;
+   * MIXED_LIVE=1 makes it the default.
    */
-  async function device(directory = join(root, "ipad"), { describer, strict = process.env.MIXED_STRICT !== "0" } = {}) {
+  async function device(
+    directory = join(root, "ipad"),
+    { describer, strict = process.env.MIXED_STRICT !== "0", live = process.env.MIXED_LIVE === "1" } = {},
+  ) {
     const files = nodeFiles(directory);
     const manager = new ReplicaManager(nodeSql, files);
     // As sync/native.ts registers them: they keep a replica holding unsent rows or recovery text from deletion.
@@ -269,6 +288,8 @@ export async function mixedWorld() {
     // The slot's state (`sync/native.ts`): `ending` once the account's recovery begins, `foreground` while the app is.
     let ending = false;
     let foreground = true;
+    /** The person's name to others on a page, as the connection knows it from the server. */
+    const displayName = () => client.getSnapshot().accounts.find((entry) => entry.identity.userId === identity.userId)?.displayName ?? "";
     const canRead = () => alive && !ending;
     // `documentsOnline`: the account online, the app in the foreground (or not, for a send while it moves there).
     const online = () => canRead() && foreground && network.online;
@@ -353,6 +374,24 @@ export async function mixedWorld() {
         clock: mono,
       },
       identity.issuer,
+      // As `openDocumentEditing` in sync/native.ts. The rooms' timers run on the iPad's clock too.
+      live
+        ? {
+            discovery: () =>
+              liveRoutes(
+                client.getSnapshot().profiles.find(({ profile }) => profileKey(profile) === profileKey(identity))?.profile.descriptor.operations.documents,
+              ),
+            online,
+            connect: async (path, options) => (await client.pinAccount(identity)).openSocket(path, options),
+            user: () => ({ name: displayName() || "?", color: personColor(identity.userId) }),
+            digest: async (text) => new Uint8Array(createHash("sha256").update(text).digest()),
+            randomBytes: (length) => new Uint8Array(randomBytes(length)),
+            refresh: context.refresh,
+            timers: manual,
+            clock: mono,
+            jitter: () => 0.5,
+          }
+        : undefined,
     );
     // The labels the screen sets (`EditablePage`).
     editing.setLabels({ locale: "en", dateOrder: "mdy" });
@@ -426,6 +465,8 @@ export async function mixedWorld() {
         if (!alive) return;
         engine.invalidatePolicy();
         owed = true;
+        if (online()) editing.live?.wake();
+        else editing.live?.changed();
       },
       /**
        * The clock is about to move by `ms`: returns what the app does if its permission to show pages runs out on the way.
@@ -505,6 +546,7 @@ export async function mixedWorld() {
       };
       follow(pane.session.state);
       const stopFollowing = pane.session.subscribe(follow);
+      const room = editing.joinEditor(pageId, pane);
       const blocks = () => view?.blocks ?? [];
       /** The display block holding `needle`, and the offset right after it (or before it). */
       const find = (needle, before = false) => {
@@ -537,6 +579,16 @@ export async function mixedWorld() {
         text: () => blocks().map(blockText),
         find,
         batch,
+        /** Who the names above the page say is there. */
+        people: () => room?.peers().map(({ name }) => name) ?? [],
+        /** The caret right after `needle` with the keyboard's focus, or without it, as the native view reports it. */
+        select(needle, focused = true) {
+          const { block, offset } = find(needle);
+          const point = { block: block.ref, offset };
+          const selection = { from: point, to: point };
+          room?.select(selection, focused);
+          pane.receive({ type: "selection", selectionIntent: { revision: view.revision, selection, focused } });
+        },
         /** Where `needle` ends (or starts) in the display now: a block ref and an offset, for keys sent later. */
         target(needle, { before = false } = {}) {
           const { block, offset } = find(needle, before);
@@ -568,7 +620,33 @@ export async function mixedWorld() {
         },
         close: () => {
           stopFollowing();
+          room?.close();
           pane.close();
+        },
+      };
+    }
+
+    /** The page in the read view, as `DocumentReader` shows it to someone who cannot edit it: once its text is there, it joins the room. */
+    function read(pageId) {
+      const leave = queue.viewPage(pageId);
+      let room;
+      return {
+        async text() {
+          const document = await queue.readDocument(pageId);
+          if (!document) return undefined;
+          room ??= editing.joinReader(pageId, () => queue.readAgain(pageId));
+          const doc = new Y.Doc();
+          Y.applyUpdate(doc, document.body);
+          const text = plainText(doc.getXmlFragment("default"));
+          doc.destroy();
+          return text;
+        },
+        people: () => room?.peers().map(({ name }) => name) ?? [],
+        /** What a view that cannot be edited would report if the person tapped in its text. */
+        select: (selection) => room?.select(selection, true),
+        close: () => {
+          room?.close();
+          leave();
         },
       };
     }
@@ -585,6 +663,7 @@ export async function mixedWorld() {
       documents,
       context,
       open,
+      read,
       settle,
       launched,
       /**
@@ -593,6 +672,7 @@ export async function mixedWorld() {
        */
       async background() {
         foreground = false;
+        editing.live?.changed();
         await within(drafts.background(), "the iPad's drafts to go to the background");
         await settle();
       },
@@ -606,6 +686,7 @@ export async function mixedWorld() {
         await within(engine.checkPolicyDeadlines(), "the iPad's policy deadline");
         drafts.sender.resume();
         sessions.resume();
+        editing.live?.wake();
         owed = true;
         await settle();
         await this.flush();
@@ -814,6 +895,9 @@ export async function mixedWorld() {
     browserPid: launched.pid,
     network,
     requests,
+    sockets,
+    /** The iPad's and the server's clock, which only the test moves. */
+    now: mono,
     identity,
     device,
     tick,
@@ -855,6 +939,8 @@ export async function mixedWorld() {
       if (ipad) expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
       return id;
     },
+    /** Creates a database in the shared space, for a page to embed. */
+    database: async (title) => ok(await owner.post("/api/databases", { workspaceId, title })).database.id,
     /** Waits until the stored body (what the changes route compares) holds every needle. */
     waitStored: (pageId, needles) =>
       waitUntil(

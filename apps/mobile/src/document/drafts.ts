@@ -35,7 +35,7 @@ import {
   unsentEditorRows,
 } from "./edit/access";
 import { accessUnknown, draftOutOfView, hiddenTyping, outOfView, relistTyping, trashRequested } from "./edit/rows";
-import { addedText } from "./edit/typed";
+import { addedText, readable } from "./edit/typed";
 import { AccountSender } from "./edit/largePages";
 import { DocumentRequestBudget, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
@@ -918,7 +918,8 @@ export class DocumentDrafts {
    */
   async editorTyped(id: string): Promise<string | undefined> {
     const rows = await this.readEditor(id, (tx) => readPendingRows(tx, id));
-    return rows?.filter(({ edit, server, typed }) => edit && !server && typed !== "").map(({ typed }) => typed).join("\n");
+    const typing = rows?.flatMap(({ edit, server, typed }) => (edit && !server ? [readable(typed)] : []));
+    return typing?.filter((text) => text !== "").join("\n");
   }
 
   /** Whether Discard removes what the iPad stored of an editor page too (`discardsStoredPage`), which its question then says. */

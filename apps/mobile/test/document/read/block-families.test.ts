@@ -120,6 +120,7 @@ describe("the read view draws the blocks the web writes", () => {
         cards: [
           {
             href: "https://example.com/lake",
+            emoji: "🦆",
             title: "The lake",
             description: "",
             attachmentId: null,
@@ -182,19 +183,4 @@ function contentsEntries() {
 // `families.web.mixed.mjs`.
 it("the contents list what the web's do: toggle headings too, and no heading without text", () => {
   expect(contentsEntries()).toEqual(["1 Field notes", "2 Morning", "2 Afternoon", "3 Lunch", "3 Late evening"]);
-});
-
-describe("what the read view leaves out", () => {
-  const lake = () => {
-    const block = read("linkCards")[3]!;
-    if (block.kind !== "linkCards") throw new Error("The page has no link cards");
-    return block.cards[0]!;
-  };
-  it("a card's emoji is not in what the read view draws", () => {
-    expect(lake().title).toBe("The lake");
-    expect(JSON.stringify(lake())).not.toContain("🦆");
-  });
-  it.fails("FAULT: a link card shows the emoji the web shows before its title", () => {
-    expect(JSON.stringify(lake())).toContain("🦆");
-  });
 });

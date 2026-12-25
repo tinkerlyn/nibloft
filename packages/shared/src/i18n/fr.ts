@@ -4396,6 +4396,9 @@ export const fr: Messages = {
   "mobileDocumentInput.highlight": "Surligner",
   "mobileDocumentInput.link": "Lien…",
   "mobileDocumentInput.openLink": "Ouvrir le lien",
+  "mobileDocumentInput.showAsChip": "Afficher en pastille",
+  "mobileDocumentInput.showAsLink": "Afficher en lien",
+  "mobileDocumentInput.mention": "Mention",
   "mobileDocumentInput.paragraph": "Texte",
   "mobileDocumentInput.heading1": "Titre 1",
   "mobileDocumentInput.heading2": "Titre 2",
@@ -5001,5 +5004,8 @@ export const fr: Messages = {
   "mobileDocumentEditor.refused.unsupported": "Cette modification n’est pas encore disponible sur iPad.",
   "mobileDocumentEditor.refused.undo": "Cette modification ne peut plus être annulée.",
   "mobileDocumentEditor.refused.other": "Cette modification n’a pas pu être effectuée.",
+  "mobileDocumentEditor.refused.changed": "Le texte à cet endroit a changé entre-temps, rien n’a donc été inséré. Saisissez à nouveau @.",
+  "mobileDocumentEditor.mentions": "Suggestions",
+  "mobileDocumentEditor.mentions.count": { one: "{count} suggestion", other: "{count} suggestions" },
   "mobileDocumentEditor.banner": "État de la page",
 };

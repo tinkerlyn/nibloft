@@ -56,11 +56,11 @@ const middle = (value) => [...value].slice(0, Math.ceil([...value].length / 2)).
 
 /**
  * The iPad types and deletes a word at the end of every block, and presses Enter in the middle of it, then Backspace. In
- * a list or a quote, where Backspace can take the new line out instead of joining it, it undoes the Enter. `enter` has
- * the lines where that is not so, by their text: "refused", or the place to press Enter at instead. Edits within half a
- * second are one undo step: `ends` ends the step, so that an undo takes back the edits of its own line alone.
+ * a list or a quote, where Backspace can take the new line out instead of joining it, it undoes the Enter. `refused` has
+ * the lines, by their text, where Enter is refused. Edits within half a second are one undo step: `ends` ends the step,
+ * so that an undo takes back the edits of its own line alone.
  */
-function rewriteOnIpad(pane, ends, enter = {}) {
+function rewriteOnIpad(pane, ends, refused = []) {
   const display = () => merged(shown(pane.blocks()));
   const before = display();
   for (let index = 0; index < before.length; index++) {
@@ -73,12 +73,12 @@ function rewriteOnIpad(pane, ends, enter = {}) {
     applied(pane.batch([{ type: "delete", range: { from: { block: block().ref, offset: end }, to: { block: block().ref, offset: end + " there".length } } }]));
     if (end < 2) continue;
     const undone = block().depth !== undefined || block().quote;
-    const split = (offset) => pane.batch([{ type: "split", at: { block: block().ref, offset } }]);
-    if (enter[value] === "refused") {
-      expect(statuses(split(middle(value)))).toEqual(["refused:protected"]);
+    const enter = pane.batch([{ type: "split", at: { block: block().ref, offset: middle(value) } }]);
+    if (refused.includes(value)) {
+      expect(statuses(enter)).toEqual(["refused:protected"]);
       continue;
     }
-    applied(split(enter[value] ?? middle(value)));
+    applied(enter);
     expect(pane.blocks()).toHaveLength(before.length + 1);
     applied(undone ? onIpad.undo(pane) : pane.batch([{ type: "joinBackward", at: { block: pane.blocks()[index + 1].ref, offset: 0 } }]));
     expect(display()).toEqual(before);
@@ -94,17 +94,16 @@ const FIXTURES = {
   atoms: { json: atomsJson },
   opaque: { json: opaqueJson, without: ["card (Block not shown on iPad)"] },
   // Enter in an item that holds a card would copy the item, and the card with it.
-  callouts: { enter: { "Second day": "refused" } },
-  toggles: { enter: { "First stop": "refused" } },
+  callouts: { refused: ["Second day"] },
+  toggles: { refused: ["First stop"] },
   code: {},
   linkCards: {},
   contents: {},
-  // Undo of an Enter that copies a mention is refused (pinned in ../edit/block-families.test.ts): Enter after it.
-  mentions: { json: mentionsJson, enter: { "Carry the tent \ufffc": "Carry the tent \ufffc".length } },
+  mentions: { json: mentionsJson },
 };
 it.each(Object.entries(FIXTURES))(
   "%s written on the web: the iPad reads them item for item, writes nothing by opening them, and rewrites every block without changing the Document",
-  async (name, { json: made, enter, ...options }) => {
+  async (name, { json: made, refused, ...options }) => {
     const w = await mixedWorld();
     const json = (await made?.(w)) ?? fixtureJson(name);
     const { ipad, pageId, pane, tab } = await webAuthored(name, { world: w, json, ...options });
@@ -119,7 +118,7 @@ it.each(Object.entries(FIXTURES))(
     const untouched = cards();
     expect(untouched).toHaveLength(pane.blocks().filter((block) => block.kind === "card").length);
 
-    rewriteOnIpad(pane, () => ipad.sessions.sessions.get(pageId).context.undoManager.stopCapturing(), enter);
+    rewriteOnIpad(pane, () => ipad.sessions.sessions.get(pageId).context.undoManager.stopCapturing(), refused);
     await w.converge(pageId, ipad, tab);
     expect((await local()).length).toBeGreaterThan(0);
     expect(written(server())).toEqual(before);

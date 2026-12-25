@@ -209,7 +209,8 @@ function fillToLimit(w, pageId, slack) {
 /** Unsent typing, then a page grown to the server's limit by someone else: the send is refused as too large. */
 async function blockedTooLarge() {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  // Without live rooms (MIXED_LIVE): the body is filled while the page's room is closed, and the iPad's would keep it open.
+  const ipad = await w.device(undefined, { live: false });
   const pageId = await w.page([paragraph("Alpha line")], ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();
@@ -294,7 +295,8 @@ const readFaults = [
 for (const { fault, which, read } of readFaults) {
   it(`keeps the browser's typing in a paragraph an unsent join removes when ${read} is ${fault === "lose" ? "lost" : "answered and its reply lost"}`, async () => {
     const w = await mixedWorld();
-    const ipad = await w.device();
+    // Without live rooms (MIXED_LIVE): this is about the ten-second check, whose requests a live read replaces.
+    const ipad = await w.device(undefined, { live: false });
     const pageId = await w.page([paragraph("Alpha line"), paragraph("Beta line")], ipad);
     const pane = ipad.open(pageId);
     await ipad.settle();

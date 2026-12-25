@@ -573,14 +573,16 @@ export class EditingContext implements UndoHistory {
 
   private editableType(type: Type, tree: ProjectionTree): boolean {
     if (type === (this.current.fragment as unknown)) return true;
-    const element = type instanceof Y.XmlElement ? type : type.parent;
+    // The attributes of a mention, a link chip and the like, which a copy of one writes, are content of its text block.
+    const inline = type instanceof Y.XmlText || (type instanceof Y.XmlElement && type.parent instanceof Y.XmlElement && !tree.has(refOf(type)));
+    const element = type instanceof Y.XmlElement && !inline ? type : type.parent;
     if (!(element instanceof Y.XmlElement)) return false;
     const node = tree.get(refOf(element));
     if (!node) return false;
     for (let at: ProjectionNode | undefined = node; at; at = at.parent === null ? undefined : tree.get(at.parent)) {
       if (at.block.kind === "opaque-block") return false;
     }
-    if (type instanceof Y.XmlText) {
+    if (inline) {
       const span = childSpan(element, type);
       return !!span && node.block.kind === "text-block" && !touchesProtection(node.block, span.from, span.to);
     }

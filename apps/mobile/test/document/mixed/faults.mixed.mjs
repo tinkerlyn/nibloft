@@ -420,7 +420,8 @@ it.fails(
  */
 async function lostThenSignedInAgain() {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  // Without live rooms (MIXED_LIVE): the server can only lose text of a page whose room is closed, and the iPad's would keep it open.
+  const ipad = await w.device(undefined, { live: false });
   const pageId = await w.page([paragraph("Loss start")], ipad);
   let pane = ipad.open(pageId);
   await ipad.settle();
@@ -502,7 +503,8 @@ it("after signing in again with the editor closed, sends the text the server los
 // No bytes are accepted twice, and the text shows once.
 it("after the server lost text the iPad then typed into, sends the lost text once, not again under a second ID", async () => {
   const w = await mixedWorld();
-  const ipad = await w.device();
+  // Without live rooms (MIXED_LIVE): the server can only lose text of a page whose room is closed, and the iPad's would keep it open.
+  const ipad = await w.device(undefined, { live: false });
   const pageId = await w.page([paragraph("Loss start")], ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();
@@ -541,3 +543,40 @@ it("after the server lost text the iPad then typed into, sends the lost text onc
   const hashes = w.receipts().map(({ hash }) => hash);
   expect(hashes.length - new Set(hashes).size).toBe(0);
 });
+
+// The first time a browser is refused a page or a database, the web app takes it for access that ended and mounts
+// itself again, whatever was refused. On a slow connection the answer about an embedded database comes when the person
+// is already typing: the editor they typed in is gone, and the new one does not have the focus. The answer is held here
+// until the first word is typed, and the second word is typed once the block says that it has no database to show. The
+// pin waits for the fix of issue 138: then it goes, and `check` becomes an ordinary assertion of `correct`.
+it.fails(
+  'FAULT: the web app alone, a page that embeds a database the reader cannot load: typing goes on when the refusal arrives (README, Known faults: "A page embeds a database the reader cannot load ...")',
+  pinnedFault(
+    {
+      what: "the web app mounts itself again when an embedded database is refused, and typing goes nowhere (waits for the fix of issue 138)",
+      correct: ["Start one two", "", "End"],
+      observed: ["Start one", "", "End"],
+    },
+    async (check) => {
+      const w = await mixedWorld();
+      const database = await w.database("Birds");
+      const pageId = await w.page([paragraph("Start"), { type: "databaseBlock", attrs: { pageId: database } }, paragraph("End")]);
+      expect((await w.owner.delete(`/api/pages/${database}`)).statusCode).toBe(200);
+      const refusal = Promise.withResolvers();
+      await w.web.context.route(`**/api/databases/${database}*`, async (route) => {
+        await refusal.promise;
+        await route.continue();
+      });
+      const tab = await w.web.open(pageId);
+      await tab.typeAt("Start", " one");
+      await tab.ready();
+      refusal.resolve();
+      await tab.page.locator(".ProseMirror .database-block", { hasText: "Database not found or not shared." }).waitFor();
+      await tab.ready();
+      await tab.page.keyboard.type(" two");
+      await tab.ready();
+      expect(w.web.errors).toEqual([]);
+      check((await tab.blocks()).map(([, text]) => text));
+    },
+  ),
+);
