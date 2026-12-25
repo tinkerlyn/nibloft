@@ -1,0 +1,171 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "heading level 1"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Birds\nHeron",
+    "runs": []
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "heading level 2"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Water birds\nGrebe\nCoot",
+    "runs": []
+  },
+  {
+    "ref": "#4",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "heading level 3"
+      }
+    ]
+  },
+  {
+    "ref": "#5",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Ducks\nTeal",
+    "runs": []
+  },
+  {
+    "ref": "#6",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "empty title"
+      }
+    ]
+  },
+  {
+    "ref": "#7",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Under no title",
+    "runs": []
+  },
+  {
+    "ref": "#8",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "empty content"
+      }
+    ]
+  },
+  {
+    "ref": "#9",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Nothing inside",
+    "runs": []
+  },
+  {
+    "ref": "#10",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "nested"
+      }
+    ]
+  },
+  {
+    "ref": "#11",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Outer\nBefore the inner one\nInner",
+    "runs": []
+  },
+  {
+    "ref": "#12",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "in a list item"
+      }
+    ]
+  },
+  {
+    "ref": "#13",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "1.",
+    "runs": [
+      {
+        "text": "First stop"
+      }
+    ]
+  },
+  {
+    "ref": "#14",
+    "kind": "card",
+    "depth": 0,
+    "continuation": true,
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Details of the stop\nBridge",
+    "runs": []
+  },
+  {
+    "ref": "#15",
+    "kind": "ordered",
+    "depth": 0,
+    "marker": "2.",
+    "runs": [
+      {
+        "text": "Second stop"
+      }
+    ]
+  },
+  {
+    "ref": "#16",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "title with bold and a link"
+      }
+    ]
+  },
+  {
+    "ref": "#17",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "See all the maps\nFolded",
+    "runs": []
+  },
+  {
+    "ref": "#18",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after the toggles"
+      }
+    ]
+  }
+]

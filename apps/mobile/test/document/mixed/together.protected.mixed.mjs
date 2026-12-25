@@ -21,11 +21,13 @@ const callout = (word) => ({
   attrs: { emoji: "💡" },
   content: [paragraph(word), { type: "bulletList", content: [{ type: "listItem", content: [paragraph(`${word}item`)] }] }],
 });
+/** Beside the callout, which the iPad is meant to edit in place one day, a block that stays a card. */
+const tabs = (word) => ({ type: "tabsBlock", content: [{ type: "tabsPanel", attrs: { title: `${word} title`, id: word }, content: callout(word).content }] });
 const place = (name) => ({ data: JSON.stringify({ place: name }) });
 const PROTECTED = ["refused:protected"];
 
 for (const order of ORDERS) {
-  it(`the browser edits inside a callout, a table, a plugin block and a callout in a list item while the iPad edits around them: ${order}`, async () => {
+  it(`the browser edits inside a callout, tabs, a table, a plugin block, and a callout and tabs in list items while the iPad edits around them: ${order}`, async () => {
     const world = await onePage([
       paragraph("leadone leadtwo"),
       callout("calloutwords"),
@@ -41,17 +43,23 @@ for (const order of ORDERS) {
         content: [
           { type: "listItem", content: [paragraph("itemone")] },
           { type: "listItem", content: [paragraph("itemtwo words"), callout("nestedwords")] },
+          { type: "listItem", content: [paragraph("itemthree words"), tabs("nestedtab")] },
         ],
       },
+      paragraph("tableadone tableadtwo"),
+      tabs("tabwords"),
+      paragraph("tabmidone tabmidtwo"),
+      tabs("quiettabs"),
       paragraph("tail words"),
     ]);
     const { w, pageId, pane, tab } = world;
     const untouched = () =>
-      elementsNamed(w.serverDoc(pageId), "callout")
-        .filter((node) => plainText(node).includes("untouched"))
+      ["callout", "tabsBlock"]
+        .flatMap((name) => elementsNamed(w.serverDoc(pageId), name))
+        .filter((node) => /untouched|quiettabs/.test(plainText(node)))
         .map(fingerprint);
     const before = untouched();
-    expect(before).toHaveLength(1);
+    expect(before).toHaveLength(2);
     await atOnce(world, order, {
       onIpad: () => {
         applied(pane.typeAt("leadone", " ilead"));
@@ -60,14 +68,22 @@ for (const order of ORDERS) {
         applied(pane.joinBackward("joined"));
         applied(onIpad.setType(pane, "typed", "heading2"));
         applied(pane.typeAt("itemtwo", " iitem"));
+        applied(pane.typeAt("tableadone", " itablead"));
+        applied(pane.splitAt("tabmidone"));
+        applied(pane.typeAt("itemthree", " ithird"));
         // What would move, delete or join such a block is refused, and changes nothing.
-        const card = pane.blocks().find((block) => block.kind === "card").ref;
-        expect(statuses(pane.batch([{ type: "deleteBlock", block: card }]))).toEqual(PROTECTED);
+        for (const label of ["Highlighted block", "Tabs"]) {
+          for (const { ref } of pane.blocks().filter((block) => block.label === label))
+            expect(statuses(pane.batch([{ type: "deleteBlock", block: ref }]))).toEqual(PROTECTED);
+        }
         expect(statuses(pane.joinBackward("midone"))).toEqual(PROTECTED);
+        expect(statuses(pane.joinBackward("tabmidone"))).toEqual(PROTECTED);
         expect(statuses(pane.joinBackward("under"))).toEqual(PROTECTED);
-        expect(statuses(pane.splitAt("itemtwo"))).toEqual(PROTECTED);
-        expect(statuses(onIpad.item(pane, "itemtwo", "indent"))).toEqual(PROTECTED);
-        expect(statuses(onIpad.setType(pane, "itemtwo", "paragraph"))).toEqual(PROTECTED);
+        for (const item of ["itemtwo", "itemthree"]) {
+          expect(statuses(pane.splitAt(item))).toEqual(PROTECTED);
+          expect(statuses(onIpad.item(pane, item, "indent"))).toEqual(PROTECTED);
+          expect(statuses(onIpad.setType(pane, item, "paragraph"))).toEqual(PROTECTED);
+        }
       },
       onWeb: async () => {
         await tab.typeAt("calloutwords", " winside");
@@ -77,6 +93,11 @@ for (const order of ORDERS) {
         await tab.typeAt("cellone", " wcell");
         await tab.setAttributes("plugin_map__map", "", place("lighthouse"));
         await tab.typeAt("nestedwords", " wnested");
+        await tab.typeAt("tabwords", " wtab");
+        await onWeb.press(tab, "Enter", "tabwordsitem");
+        await tab.page.keyboard.type("wtabitem");
+        await tab.setAttributes("tabsPanel", "tabwords", { title: "wtitle" });
+        await tab.typeAt("nestedtab", " wdeep");
         await tab.typeAt("leadtwo", " wlead");
         await tab.typeAt("tail", " wtail");
       },
@@ -98,16 +119,27 @@ for (const order of ORDERS) {
         "bullet @0 •: itemone",
         "bullet @0 •: itemtwo iitem words",
         "card @0 + (Highlighted block: nestedwords wnested\nnestedwordsitem)",
+        "bullet @0 •: itemthree ithird words",
+        "card @0 + (Tabs: nestedtab title\nnestedtab wdeep\nnestedtabitem)",
+        "paragraph: tableadone itablead tableadtwo",
+        "card (Tabs: wtitle\ntabwords wtab\ntabwordsitem)",
+        "paragraph: tabmidone",
+        "paragraph:  tabmidtwo",
+        "card (Tabs: quiettabs title\nquiettabs\nquiettabsitem)",
         "paragraph: tail wtail words",
       ],
       {
-        once: ["ilead", "iunder", "iitem", "wlead", "wtail"],
-        inCards: ["winside", "wnewitem", "wcell", "wnested", "headone", "headtwo", "celltwo", "untoucheditem"],
+        once: ["ilead", "iunder", "iitem", "itablead", "ithird", "wlead", "wtail"],
+        inCards: [
+          ...["winside", "wnewitem", "wcell", "wnested", "headone", "headtwo", "celltwo", "untoucheditem"],
+          ...["wtabitem", "wdeep", "nestedtabitem", "quiettabsitem"],
+        ],
       },
     );
     expect(untouched()).toEqual(before);
     const server = w.serverDoc(pageId);
     expect(elementsNamed(server, "callout").map((node) => node.getAttribute("emoji"))).toEqual(["🧭", "💡", "💡"]);
+    expect(elementsNamed(server, "tabsPanel").map((node) => node.getAttribute("title"))).toEqual(["nestedtab title", "wtitle", "quiettabs title"]);
     expect(elementsNamed(server, "plugin_map__map").map((node) => node.getAttribute("data"))).toEqual([place("lighthouse").data]);
   });
 }

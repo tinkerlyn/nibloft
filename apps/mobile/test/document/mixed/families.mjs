@@ -81,8 +81,8 @@ export async function webOpens(w, pageId, lines) {
   return tab;
 }
 
-/** The atoms fixture with page and person IDs that exist on this server, so that the web can store it. */
-export async function atomsJson(w) {
+/** A fixture with page and person IDs that exist on this server, so that the web can store it. */
+async function withRealIds(w, name) {
   const page = await w.page([], undefined, "Page");
   const untitled = await w.page([], undefined, "");
   const ids = { "page-id": page, "page-untitled": untitled, reader: w.writerId, writer: w.ownerId };
@@ -92,8 +92,11 @@ export async function atomsJson(w) {
     node.content?.forEach(swap);
     return node;
   };
-  return swap(fixtureJson("atoms"));
+  return swap(fixtureJson(name));
 }
+export const atomsJson = (w) => withRealIds(w, "atoms");
+/** Mentions of a group beside one of a person. The group is none of this server's, as after someone deleted it. */
+export const mentionsJson = (w) => withRealIds(w, "mentions");
 
 /**
  * The fixture of blocks the iPad shows as cards, without its block of a newer web version (today's web cannot write
@@ -106,6 +109,28 @@ export async function opaqueJson(w) {
     .filter((node) => node.type !== "futureBlock")
     .map((node) => (node.type === "databaseBlock" ? { ...node, attrs: { ...node.attrs, pageId: target } } : node));
   return json;
+}
+
+/** Who edited a block last, and when: these change with any edit. */
+export const ATTRIBUTION = ["editedBy", "editedByName", "editedAt"];
+
+/** A body as ProseMirror JSON with every attribute it stores, but for who edited a block last. */
+export function storedJson(root) {
+  const strip = ({ attrs, content, ...node }) => {
+    const kept = Object.entries(attrs ?? {}).filter(([name]) => !ATTRIBUTION.includes(name));
+    return { ...node, ...(kept.length && { attrs: Object.fromEntries(kept) }), ...(content && { content: content.map(strip) }) };
+  };
+  return strip(toJson(root)).content;
+}
+
+const LEAVES = ["paragraph", "heading", "horizontalRule"];
+const HOLDERS = ["bulletList", "orderedList", "listItem", "taskList", "taskItem", "blockquote"];
+/** The blocks of a body the iPad shows as cards, wherever they are: every block that is none it edits. */
+export function cardElements(root) {
+  return root.toArray().flatMap((node) => {
+    if (!(node instanceof Y.XmlElement) || LEAVES.includes(node.nodeName)) return [];
+    return HOLDERS.includes(node.nodeName) ? cardElements(node) : [node];
+  });
 }
 
 /** Content of a newer web version: an unknown inline node, mark, attribute and block (the editor's protected fixture). */

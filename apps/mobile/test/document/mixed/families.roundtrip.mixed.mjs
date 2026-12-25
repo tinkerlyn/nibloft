@@ -1,6 +1,22 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
-import { at, atomsJson, blockAfter, ipadAuthored, opaqueJson, paste, webAuthored, webOpens, whole } from "./families.mjs";
+import {
+  ATTRIBUTION,
+  at,
+  atomsJson,
+  blockAfter,
+  cardElements,
+  fixtureJson,
+  ipadAuthored,
+  mentionsJson,
+  opaqueJson,
+  paste,
+  statuses,
+  storedJson,
+  webAuthored,
+  webOpens,
+  whole,
+} from "./families.mjs";
 import { mixedWorld } from "./harness.mjs";
 import { fingerprint, merged, outline, seen, shown } from "./model.mjs";
 import { applied, onIpad, onWeb } from "./together.mjs";
@@ -10,8 +26,6 @@ import { applied, onIpad, onWeb } from "./together.mjs";
 // the parity rule of the model's own tests (`normalizedWire` in apps/web/test/documentModelHarness.ts). The model has no
 // intent that makes an inline atom, a card or unknown content, so those have only their web-written fixture.
 
-/** Who edited a block last, and when: these change with any edit. */
-const ATTRIBUTION = ["editedBy", "editedByName", "editedAt"];
 /**
  * The body's elements, attributes and formatted text. How the text is spread over text nodes and runs is left out: both
  * editors may merge and split those.
@@ -42,21 +56,29 @@ const middle = (value) => [...value].slice(0, Math.ceil([...value].length / 2)).
 
 /**
  * The iPad types and deletes a word at the end of every block, and presses Enter in the middle of it, then Backspace. In
- * a list or a quote, where Backspace can take the new line out instead of joining it, it undoes the Enter.
+ * a list or a quote, where Backspace can take the new line out instead of joining it, it undoes the Enter. `enter` has
+ * the lines where that is not so, by their text: "refused", or the place to press Enter at instead. Edits within half a
+ * second are one undo step: `ends` ends the step, so that an undo takes back the edits of its own line alone.
  */
-function rewriteOnIpad(pane) {
+function rewriteOnIpad(pane, ends, enter = {}) {
   const display = () => merged(shown(pane.blocks()));
   const before = display();
   for (let index = 0; index < before.length; index++) {
     const block = () => pane.blocks()[index];
     if (!editable(block())) continue;
+    ends();
     const value = text(block());
     const end = value.length;
     applied(pane.typeEnd(index, " there"));
     applied(pane.batch([{ type: "delete", range: { from: { block: block().ref, offset: end }, to: { block: block().ref, offset: end + " there".length } } }]));
     if (end < 2) continue;
     const undone = block().depth !== undefined || block().quote;
-    applied(pane.batch([{ type: "split", at: { block: block().ref, offset: middle(value) } }]));
+    const split = (offset) => pane.batch([{ type: "split", at: { block: block().ref, offset } }]);
+    if (enter[value] === "refused") {
+      expect(statuses(split(middle(value)))).toEqual(["refused:protected"]);
+      continue;
+    }
+    applied(split(enter[value] ?? middle(value)));
     expect(pane.blocks()).toHaveLength(before.length + 1);
     applied(undone ? onIpad.undo(pane) : pane.batch([{ type: "joinBackward", at: { block: pane.blocks()[index + 1].ref, offset: 0 } }]));
     expect(display()).toEqual(before);
@@ -71,27 +93,33 @@ const FIXTURES = {
   marks: {},
   atoms: { json: atomsJson },
   opaque: { json: opaqueJson, without: ["card (Block not shown on iPad)"] },
+  // Enter in an item that holds a card would copy the item, and the card with it.
+  callouts: { enter: { "Second day": "refused" } },
+  toggles: { enter: { "First stop": "refused" } },
+  code: {},
+  linkCards: {},
+  contents: {},
+  // Undo of an Enter that copies a mention is refused (pinned in ../edit/block-families.test.ts): Enter after it.
+  mentions: { json: mentionsJson, enter: { "Carry the tent \ufffc": "Carry the tent \ufffc".length } },
 };
 it.each(Object.entries(FIXTURES))(
   "%s written on the web: the iPad reads them item for item, writes nothing by opening them, and rewrites every block without changing the Document",
-  async (name, { json, ...options }) => {
+  async (name, { json: made, enter, ...options }) => {
     const w = await mixedWorld();
-    const { ipad, pageId, pane, tab } = await webAuthored(name, { world: w, json: await json?.(w), ...options });
+    const json = (await made?.(w)) ?? fixtureJson(name);
+    const { ipad, pageId, pane, tab } = await webAuthored(name, { world: w, json, ...options });
     const server = () => body(w.serverDoc(pageId));
     const local = async () => (await ipad.rows(pageId)).filter((row) => row.origin === "local");
     expect(fingerprint(body(ipad.documents.get(pageId)()))).toBe(fingerprint(server()));
     expect(await local()).toEqual([]);
     const before = written(server());
-    const cards = () =>
-      (name === "opaque"
-        ? server()
-            .toArray()
-            .filter((node) => node.nodeName !== "paragraph")
-        : []
-      ).map(fingerprint);
+    // The browser stores what the fixture holds, attribute for attribute.
+    expect(storedJson(server())).toEqual([...json.content, ...(options.trailing ? [{ type: "paragraph" }] : [])]);
+    const cards = () => cardElements(server()).map(fingerprint);
     const untouched = cards();
+    expect(untouched).toHaveLength(pane.blocks().filter((block) => block.kind === "card").length);
 
-    rewriteOnIpad(pane);
+    rewriteOnIpad(pane, () => ipad.sessions.sessions.get(pageId).context.undoManager.stopCapturing(), enter);
     await w.converge(pageId, ipad, tab);
     expect((await local()).length).toBeGreaterThan(0);
     expect(written(server())).toEqual(before);

@@ -277,6 +277,12 @@ test("the iPad editor's display fixtures match actual web Yjs updates", () => {
   const item = (...content: Json[]) => el("listItem", content);
   const task = (checked: boolean, ...content: Json[]) => el("taskItem", content, { checked });
   const br = el("hardBreak");
+  const callout = (attrs: Json, ...content: Json[]) => el("callout", content, attrs);
+  const toggle = (title: Json[], content: Json[], attrs?: Json) =>
+    el("details", [el("detailsSummary", title.length ? title : undefined), el("detailsContent", content)], attrs);
+  const code = (value: string, attrs?: Json) => el("codeBlock", value ? [text(value)] : undefined, attrs);
+  const cards = (...list: Json[]) => el("linkCards", undefined, { cards: list });
+  const group = (id: string) => el("userMention", undefined, { id, groupId: "group-id", name: "Field team", by: "writer" });
   const families: Record<string, Json[]> = {
     prose: [
       heading(1, "Heading one"),
@@ -401,9 +407,113 @@ test("the iPad editor's display fixtures match actual web Yjs updates", () => {
       el("futureBlock", [para(["future payload"])]),
       para(["after"]),
     ],
+    // The blocks the iPad shows as cards today and is meant to edit in place, each case after a line that names it. New
+    // families go at the end: a family's client ID is its place here.
+    callouts: [
+      para(["background colour"]),
+      callout({ emoji: "🧭", color: "blue-bg", blockId: "callout-id" }, para(["Follow the river."]), para([])),
+      para(["text colour"]),
+      callout({ emoji: "🥾", color: "red" }, para(["Mind the ", text("wet", "bold"), " rocks."])),
+      para(["without emoji"]),
+      callout({ emoji: "" }, para(["No picture on this one."])),
+      para(["holding a list"]),
+      callout(
+        { emoji: "🎒" },
+        heading(3, "To pack"),
+        el("bulletList", [item(para(["Rope"]), el("orderedList", [item(para(["Long"])), item(para(["Short"]))], { start: 2 })), item(para(["Lamp"]))]),
+        el("taskList", [task(true, para(["Water"])), task(false, para(["Bread"]))]),
+      ),
+      para(["inside a list item"]),
+      el("bulletList", [item(para(["Second day"]), callout({ emoji: "⛺" }, para(["Camp by the lake."]))), item(para(["Third day"]))]),
+      para(["two nested"]),
+      callout({ emoji: "🌧️" }, para(["If it rains"]), callout({ emoji: "🏠" }, para(["stay at the hut"])), para(["and wait."])),
+      para(["after the callouts"]),
+    ],
+    toggles: [
+      para(["heading level 1"]),
+      toggle([text("Birds")], [para(["Heron"])], { level: 1, blockId: "toggle-id" }),
+      para(["heading level 2"]),
+      toggle([text("Water birds")], [para(["Grebe"]), para(["Coot"])], { level: 2, color: "green" }),
+      para(["heading level 3"]),
+      toggle([text("Ducks")], [para(["Teal"])], { level: 3 }),
+      para(["empty title"]),
+      toggle([], [para(["Under no title"])]),
+      para(["empty content"]),
+      toggle([text("Nothing inside")], [para([])]),
+      para(["nested"]),
+      toggle([text("Outer")], [para(["Before the inner one"]), toggle([text("Inner")], [para(["Innermost line"])]), para(["After the inner one"])]),
+      para(["in a list item"]),
+      el("orderedList", [item(para(["First stop"]), toggle([text("Details of the stop")], [para(["Bridge"])])), item(para(["Second stop"]))], { start: 1 }),
+      para(["title with bold and a link"]),
+      toggle(
+        [text("See "), text("all", "bold"), text(" the "), text("maps", { type: "link", attrs: { href: "https://example.com/maps" } })],
+        [para(["Folded"])],
+      ),
+      para(["after the toggles"]),
+    ],
+    code: [
+      para(["no language"]),
+      code("plain words, no language"),
+      para(["wrap on"]),
+      code("a long line that wraps on the screen", { language: "bash", wrap: true, blockId: "code-id" }),
+      para(["empty"]),
+      code("", { language: "python" }),
+      para(["blank last line"]),
+      code("first\n\nthird\n", { language: "ts" }),
+      para(["tabs"]),
+      code("if ok {\n\tgo()\n\t\treturn\n}\t// end", { language: "go" }),
+      para(["more than 200 lines"]),
+      code(Array.from({ length: 240 }, (_, index) => `row ${index + 1}`).join("\n"), { language: "plaintext" }),
+      para(["after the code"]),
+    ],
+    linkCards: [
+      para(["one card"]),
+      cards({ href: "https://example.com/herons", title: "Herons", description: "Where they nest", image: null, icon: null }),
+      para(["several, with images"]),
+      cards(
+        { href: "https://example.com/lake", title: "The lake", description: "", image: "https://images.example.com/lake.jpg", icon: "🦆" },
+        { href: "/page/0b7c1f7e-3f43-4a2b-9a51-0f1e2d3c4b5a", title: "Route", description: "Day by day", image: "/api/attachments/route-map", icon: null },
+        { href: "mailto:guide@example.com", title: "The guide", description: "", image: null, icon: "https://example.com/icon.png" },
+      ),
+      para(["missing fields"]),
+      cards({ href: "https://example.com/only-the-address" }, { href: "https://example.com/untitled", description: "No title" }),
+      para(["after the cards"]),
+    ],
+    contents: [
+      heading(1, "Field notes"),
+      el("tableOfContents", undefined, { blockId: "contents-id" }),
+      para(["below the contents"]),
+      heading(2, "Morning"),
+      toggle([text("Afternoon")], [heading(3, "Lunch"), para(["By the water"])], { level: 2 }),
+      toggle([text("Not a heading")], [para(["Plain toggle"])]),
+      el("heading", undefined, { level: 2 }),
+      el("heading", [text("Late "), text("evening", "italic")], { level: 3 }),
+      para(["after the contents"]),
+    ],
+    mentions: [
+      para(["Ask ", group("group-mention"), " about the map"]),
+      para([
+        group("group-first"),
+        " and ",
+        el("userMention", undefined, { id: "person", userId: "reader", name: "Reader", by: "writer" }),
+        group("group-last"),
+      ]),
+      el("taskList", [task(false, para(["Carry the tent ", group("group-task")]))]),
+      para(["after the mentions"]),
+    ],
   };
   const updates = Object.fromEntries(
     Object.entries(families).map(([name, content], index) => [name, b64(Y.encodeStateAsUpdate(extra(wide, 30 + index, content)))]),
   );
   editorFixture("editor-families", updates);
+
+  // The web's own editor opens each family of the blocks to come as it wrote it, and changes nothing by doing so.
+  for (const name of ["callouts", "toggles", "code", "linkCards", "contents", "mentions"]) {
+    const y = new Y.Doc();
+    Y.applyUpdate(y, Buffer.from(updates[name], "base64"));
+    const opened = initProseMirrorDoc(y.getXmlFragment("default"), schema).doc;
+    expect(opened.toJSON(), name).toEqual(schema.nodeFromJSON({ type: "doc", content: families[name] }).toJSON());
+    expect(b64(Y.encodeStateAsUpdate(y)), name).toBe(updates[name]);
+    y.destroy();
+  }
 });
