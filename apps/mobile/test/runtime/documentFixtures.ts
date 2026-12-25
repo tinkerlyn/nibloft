@@ -168,6 +168,7 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
   liftFromQuote: ({ first }) => ({ type: "liftFromQuote", block: first }),
   wrapInCallout: ({ first }) => ({ type: "wrapInCallout", block: first }),
   liftFromCallout: ({ first }) => ({ type: "liftFromCallout", block: first }),
+  moveBlock: ({ first }) => ({ type: "moveBlock", block: first, direction: "down" }),
   deleteBlock: ({ first }) => ({ type: "deleteBlock", block: first }),
   backspaceAtBlockStart: ({ first }) => ({ type: "backspaceAtBlockStart", block: first }),
 };

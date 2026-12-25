@@ -13,12 +13,14 @@ import {
   type ProjectionChanges,
   type TextRange,
 } from "./projection";
+import { swapFor } from "./moveBlock";
 import { documentSchema, validUnicode } from "./schema";
 import { noteMeaning, type EditMeaning } from "./written";
 
 export type { AnchoredPassage, PassageAnchor, RelativeSelection, ResolvedPassage } from "./anchors";
 export type { EditIntent, RefusalReason } from "./edits";
 export { UNDO_LIMIT } from "./ranges";
+export { COPY_ALLOWANCE, COPY_LIMIT, copyWeight } from "./weight";
 export type {
   Block,
   BlockLocation,
@@ -66,9 +68,9 @@ export type EditResult =
   | {
       ok: false;
       reason: RefusalReason;
-      /** The block in the way, for an edit across blocks that was refused for one. */
+      /** The block in the way, for an edit across blocks or a move that was refused for one. */
       block?: BlockRef;
-      /** The edit across blocks deletes more than one undo step can bring back (`UNDO_LIMIT`). */
+      /** The edit across blocks deletes more than one undo step can bring back (`UNDO_LIMIT`), or the move copies more than `COPY_LIMIT`. */
       tooLarge?: true;
     };
 
@@ -217,6 +219,11 @@ function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
       const into = lastInListAbove(before, before.entries.get(intent.block)!);
       return { kind: "moved", joined: into && { block: type(intent.block), into: into.y as Y.AbstractType<unknown> } };
     }
+    case "moveBlock": {
+      const swap = swapFor(before, intent);
+      const types = (side: readonly Entry[]) => side.map(({ y }) => y as Y.AbstractType<unknown>);
+      return { kind: "moved", swapped: swap && "upper" in swap ? { upper: types(swap.upper), lower: types(swap.lower) } : undefined };
+    }
     default:
       return { kind: "moved" };
   }
@@ -362,9 +369,9 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
         for (const entry of stamp(fragment, doc, tracked, tracking.user, timestamp)) touched.add(entry.y);
       }
       const changed = after.ordered.filter((entry) => touched.has(entry.y) && before.entries.has(entry.view.ref));
-      const point = ({ y, offset }: Placement["anchor"]) => {
-        const entry = after.parents.get(y);
-        return entry ? { block: entry.view.ref, offset } : null;
+      const point = (cursor: Placement["anchor"]) => {
+        const entry = cursor && after.parents.get(cursor.y);
+        return entry ? { block: entry.view.ref, offset: cursor.offset } : null;
       };
       const anchor = placement && point(placement.anchor);
       const head = placement && point(placement.head);

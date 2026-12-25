@@ -10,11 +10,13 @@ import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
 import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs, writeAttributes } from "./wire";
 import { planCallout } from "./callout";
+import { planMoveBlock, type MoveBlock } from "./moveBlock";
 
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
   | AcrossBlocks
   | InsertInline
+  | MoveBlock
   | { type: "toggleMark"; range: TextRange; mark: MarkName; attrs?: Attributes }
   | {
       type: "insertBlock";
@@ -47,8 +49,8 @@ export type RefusalReason =
   | "unsupported-structure";
 type Cursor = { y: Y.XmlElement; offset: number };
 export interface Placement {
-  anchor: Cursor;
-  head: Cursor;
+  anchor?: Cursor;
+  head?: Cursor;
   editedBlocks?: readonly Y.XmlElement[];
 }
 export type Plan = (() => Placement | void) | RefusalReason;
@@ -67,7 +69,7 @@ export const noChange = () => {};
 const listNames = ["bulletList", "orderedList", "taskList"] as const;
 type ListName = (typeof listNames)[number];
 const isList = (name: string): name is ListName => (listNames as readonly string[]).includes(name);
-const isItem = (name: string) => name === "listItem" || name === "taskItem";
+export const isItem = (name: string) => name === "listItem" || name === "taskItem";
 /** Quotes and callouts: the same content, and the same keys at their edges on the web. */
 const isQuote = (name: string | undefined) => name === "blockquote" || name === "callout";
 const prose = (attrs: Record<string, unknown>, keep: readonly string[]) =>
@@ -851,7 +853,7 @@ function changeIndent(snapshot: Inspection, entry: Entry, indent: boolean, read:
   };
 }
 
-function firstCaret(y: Y.XmlElement): Placement | undefined {
+export function firstCaret(y: Y.XmlElement): Placement | undefined {
   if (schema.nodes[y.nodeName]?.isTextblock) return caret(y);
   for (const child of y.toArray()) {
     if (child instanceof Y.XmlElement) {
@@ -1286,6 +1288,7 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
   if (intent.type === "insertInline") return planInsertInline(inspection, intent, read);
   if ("range" in intent) return rangeEdit(inspection, intent, read);
   if (intent.type === "replaceAcrossBlocks") return planAcrossBlocks(fragment, inspection, intent, read, trailingParagraph);
+  if (intent.type === "moveBlock") return planMoveBlock(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "insertListItem") return insertListItem(inspection, intent, read);
   if (intent.type === "insertBlock") {
     const before = intent.before === undefined ? undefined : inspection.entries.get(intent.before);

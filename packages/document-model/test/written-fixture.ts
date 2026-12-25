@@ -63,12 +63,23 @@ export function joinedInList(blocks: readonly Block[], ref: BlockRef): Block | u
   return children.at(-1);
 }
 
+/** What a move swaps, in the order it stands in before the edit, by the innermost list or page that holds both its ends. */
+export function swappedIn(blocks: readonly Block[], { block, to = block, direction }: Extract<EditIntent, { type: "moveBlock" }>) {
+  const lists = flat(blocks).flatMap((entry) => (entry.kind === "block" && LISTS.has(entry.name) ? [entry.children] : []));
+  const placeIn = (siblings: readonly Block[], ref: BlockRef) => siblings.findIndex((sibling) => flat([sibling]).some((inside) => inside.ref === ref));
+  const siblings = [blocks, ...lists].filter((list) => placeIn(list, block) >= 0 && placeIn(list, to) >= 0).at(-1)!;
+  const [start, end] = [placeIn(siblings, block), placeIn(siblings, to) + 1];
+  if (direction === "up") return start ? { upper: siblings.slice(start - 1, start), lower: siblings.slice(start, end) } : undefined;
+  return end < siblings.length ? { upper: siblings.slice(start, end), lower: siblings.slice(end, end + 1) } : undefined;
+}
+
 /** A random edit of a document's blocks, and what it types. */
 export function anyEdit(
   blocks: readonly Block[],
   r: Pick,
   token: (size: number) => string,
   callouts = false,
+  moves = false,
 ): { intent: EditIntent; typed: string } | "undo" | "redo" | undefined {
   const all = flat(blocks);
   const texts = all.filter(isText);
@@ -83,6 +94,7 @@ export function anyEdit(
   const typed = token(1 + r(3));
   const moving = (intent: EditIntent) => ({ intent, typed: "" });
   if (callouts && !r(5)) return moving({ type: r(2) ? "wrapInCallout" : "liftFromCallout", block: ref });
+  if (moves && !r(5)) return moving({ type: "moveBlock", block: ref, ...(r(3) ? {} : { to: next.ref }), direction: r(2) ? "up" : "down" });
   switch (r(20)) {
     case 0:
     case 1:

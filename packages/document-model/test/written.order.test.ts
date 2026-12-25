@@ -93,7 +93,12 @@ function open(state: Uint8Array) {
 /** The edits that can move what is on a page, at one of its blocks. */
 function editsAt(all: readonly Block[], index: number): EditIntent[] {
   const { ref: block, name } = all[index]!;
-  const edits: EditIntent[] = [{ type: "deleteBlock", block }];
+  const edits: EditIntent[] = [
+    { type: "deleteBlock", block },
+    { type: "moveBlock", block, direction: "up" },
+    { type: "moveBlock", block, direction: "down" },
+    ...all.slice(index + 1).map(({ ref: to }) => ({ type: "moveBlock", block, to, direction: "up" }) as const),
+  ];
   if (name === "bulletList") edits.push({ type: "convertToList", block, listType: "orderedList" }, { type: "convertToList", block, listType: "taskList" });
   if (name === "listItem") edits.push({ type: "indentListItem", block }, { type: "outdentListItem", block });
   if (!isText(all[index]!)) return edits;
@@ -114,12 +119,12 @@ function editsAt(all: readonly Block[], index: number): EditIntent[] {
   ];
 }
 
-it("only Backspace after a list changes the order of a page, and what is told is right there too", () => {
+it("only a move and Backspace after a list change the order of a page, and what is told is right there too", () => {
   const [lines, depth] = (env.WRITTEN_PAGES ?? "").split(",").map(Number);
   const pages = depth
     ? upTo(lines!).flatMap((count) => pagesOf(count, depth, true))
     : [...upTo(4).flatMap((count) => pagesOf(count, 2, false)), ...upTo(3).flatMap((count) => pagesOf(count, 1, true))];
-  const totals = { edits: 0, reordered: 0, untold: 0 };
+  const totals = { edits: 0, reordered: 0, moved: 0, untold: 0 };
   for (const page of pages) {
     let next = 0x4e00;
     const different = stateOf(page, () => String.fromCharCode(next++, next++));
@@ -137,14 +142,15 @@ it("only Backspace after a list changes the order of a page, and what is told is
         const holds = (what: string, value: unknown, expected: unknown) =>
           expect(value, `${what}: ${JSON.stringify(edit)} at block ${index} of ${JSON.stringify(page)}`).toEqual(expected);
         const joins = edit?.type === "backspaceAtBlockStart" && !!joinedInList(shows.blocks(), edit.block);
+        const moves = edit?.type === "moveBlock";
         const before = twins.map((twin) => twin.ids());
         const told = twins.map((twin, which) => edits[which] && twin.after(() => twin.model.apply(edits[which]!, twin.model.project().revision)));
         /** Where each unit was before. */
         const from = shows.letters().map((letter) => at.indexOf(letter));
         const reorders = from.some((place, now) => now > 0 && place < from[now - 1]!);
-        if (reorders) holds("only this edit changes the order", joins, true);
+        if (reorders) holds("only these edits change the order", joins || moves, true);
         totals.edits++;
-        totals.reordered += Number(reorders);
+        totals[moves ? "moved" : "reordered"] += Number(reorders);
         for (const [which, twin] of twins.entries()) {
           if (!edit) continue;
           const places = from.map((place) => before[which]![place]!);
@@ -170,5 +176,5 @@ it("only Backspace after a list changes the order of a page, and what is told is
   }
   if (env.WRITTEN_PAGES) console.log(`${pages.length} pages: ${JSON.stringify(totals)}`);
   // The pages hold what they are there for.
-  expect(Math.min(totals.reordered, totals.untold)).toBeGreaterThan(0);
+  expect(Math.min(totals.reordered, totals.moved, totals.untold)).toBeGreaterThan(0);
 }, 1_200_000);

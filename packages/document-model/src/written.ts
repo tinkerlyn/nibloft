@@ -34,7 +34,7 @@ type Type = Y.AbstractType<unknown>;
  * What an edit means for the units: text or a hard break put in place of `length` units, or an inline node and text after
  * it (`inline`), a block removed, text put in place of all from a point in one block to a point in a later one (`across`:
  * what is left of the later one can move to the first), or content only moved or formatted (`joined`: a block's to the end
- * of another one, past what lies between).
+ * of another one, past what lies between; `swapped`: neighbours that changed places, as they stood before).
  */
 export type EditMeaning =
   | { kind: "typed"; block: Type; offset: number; length: number; text: string }
@@ -42,7 +42,7 @@ export type EditMeaning =
   | { kind: "inline"; block: Type; offset: number; length: number; name: string; text: string }
   | { kind: "removed"; block: Type }
   | { kind: "across"; from: { block: Type; offset: number }; to: { block: Type; offset: number }; text: string }
-  | { kind: "moved"; joined?: { block: Type; into: Type } };
+  | { kind: "moved"; joined?: { block: Type; into: Type }; swapped?: { upper: readonly Type[]; lower: readonly Type[] } };
 
 const MEANING = Symbol("nibloft.meaning");
 const REPORT = Symbol("nibloft.report");
@@ -228,7 +228,22 @@ function typedBy(meaning: EditMeaning): string[] {
 }
 
 /**
- * What an edit wrote. An edit keeps the order of the content (but for one join, see `joined`), so the units after it are,
+ * The two edits that change the order of what is there: the units from `middle` to `to` go before those from `from` on.
+ * Of blocks of the page that change places only what is written anew is looked at (`piecesOf`), and its order stays.
+ */
+function turnedBy(meaning: EditMeaning, spans: Spans): { from: number; middle: number; to: number } | undefined {
+  if (meaning.kind !== "moved") return undefined;
+  const { joined, swapped } = meaning;
+  if (joined) {
+    const [into, block] = [spans.get(joined.into), spans.get(joined.block)];
+    return into && block && { from: into.to, middle: block.from, to: block.to };
+  }
+  const [upper, lower] = [swapped?.upper, swapped?.lower].map((types = []) => types.flatMap((type) => spans.get(type) ?? []));
+  return upper?.length && lower?.length ? { from: upper[0]!.from, middle: lower[0]!.from, to: lower.at(-1)!.to } : undefined;
+}
+
+/**
+ * What an edit wrote. An edit keeps the order of the content (but for the two in `turnedBy`), so the units after it are,
  * one by one, the units before it with the typed ones put in place of what they replaced; undefined where they do not show the same. A new unit that
  * takes the place of an old one is a copy of it. The inline reconciler keeps equal letters where they are, so an old unit
  * can end up in another one's place. It then stands for that one, and the new unit in its old place for what it was.
@@ -248,24 +263,24 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
     if (meaning.kind === "typed" || meaning.kind === "inline") to += meaning.length;
     if (to > span.to) return undefined;
   }
+  const turned = turnedBy(meaning, spans);
+  if (turned) [from, to] = [turned.from, turned.to];
+  else if (meaning.kind === "moved" && meaning.joined) return undefined;
   // What stands at both ends and stayed keeps its place, and is not looked at unit by unit: every Enter of a paste has
   // the text after the caret behind it.
-  if (meaning.kind !== "moved" || !meaning.joined) {
-    const stays = (piece: Piece | undefined) => piece?.before && piece.after;
-    let [first, end, ahead, behind] = [0, pieces.length, 0, count];
-    for (; stays(pieces[first]) && ahead + pieces[first]!.item.length <= from; first++) ahead += pieces[first]!.item.length;
-    if (meaning.kind === "moved") to = from = ahead;
-    for (; end > first && stays(pieces[end - 1]) && behind - pieces[end - 1]!.item.length >= to; end--) behind -= pieces[end - 1]!.item.length;
-    pieces.splice(end);
-    pieces.splice(0, first);
-    [from, to] = [from - ahead, to - ahead];
-  }
+  const stays = (piece: Piece | undefined) => piece?.before && piece.after;
+  let [first, end, ahead, behind] = [0, pieces.length, 0, count];
+  for (; stays(pieces[first]) && ahead + pieces[first]!.item.length <= from; first++) ahead += pieces[first]!.item.length;
+  if (meaning.kind === "moved" && !turned) to = from = ahead;
+  for (; end > first && stays(pieces[end - 1]) && behind - pieces[end - 1]!.item.length >= to; end--) behind -= pieces[end - 1]!.item.length;
+  pieces.splice(end);
+  pieces.splice(0, first);
+  [from, to] = [from - ahead, to - ahead];
   const units = unitsOf(pieces);
   const before = units.filter((unit) => unit.before);
-  if (meaning.kind === "moved" && meaning.joined) {
-    const [block, into] = [spans.get(meaning.joined.block), spans.get(meaning.joined.into)];
-    if (!block || !into) return undefined;
-    before.splice(into.to, 0, ...before.splice(block.from, block.to - block.from));
+  if (turned) {
+    before.splice(from, 0, ...before.splice(turned.middle - ahead, turned.to - turned.middle));
+    to = from;
   }
   const after = units.filter((unit) => unit.after);
   const typed = typedBy(meaning);
