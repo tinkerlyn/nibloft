@@ -100,10 +100,12 @@ export const mentionsJson = (w) => withRealIds(w, "mentions");
 
 /**
  * The fixture of blocks the iPad shows as cards, without its block of a newer web version (today's web cannot write
- * it) and with the embedded database pointing at a page of this server.
+ * it) and with the embedded database pointing at a database of this server. Pointing at anything else, the browser is
+ * refused it and loads its whole page a second time (`faults.mixed.mjs`, the last scenario): whoever looks in between
+ * finds no editor.
  */
 export async function opaqueJson(w) {
-  const target = await w.page([], undefined, "Birds");
+  const target = await w.database("Birds");
   const json = fixtureJson("opaque");
   json.content = json.content
     .filter((node) => node.type !== "futureBlock")

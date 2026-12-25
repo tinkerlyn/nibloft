@@ -67,7 +67,20 @@ extension DocumentInputView: UITextPasteDelegate {
   /// A tapped link (read-only, where UIKit makes links tappable) is followed by JavaScript.
   func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
     guard case .link(let url) = textItem.content else { return defaultAction }
-    return UIAction { [weak self] _ in self?.emit(NativeEvent(type: "openLink", href: url.absoluteString)) }
+    return openLinkAction(url)
+  }
+
+  /// A held link: one to a page has no scheme, so the system's own Open would do nothing. JavaScript follows it, as a
+  /// tapped one; every other link keeps the system's menu.
+  func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
+    guard case .link(let url) = textItem.content, url.scheme == nil else { return .init(menu: defaultMenu) }
+    return .init(preview: nil, menu: UIMenu(children: [openLinkAction(url)]))
+  }
+
+  private func openLinkAction(_ url: URL) -> UIAction {
+    UIAction(title: labels["openLink"], image: UIImage(systemName: "arrow.up.forward")) { [weak self] _ in
+      self?.emit(NativeEvent(type: "openLink", href: url.absoluteString))
+    }
   }
 
   /// The href of the link at the start of the range, or just before a caret.
