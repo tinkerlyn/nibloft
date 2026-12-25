@@ -2012,12 +2012,12 @@ The next slice mounts the session in a screen. What the screen has to handle:
   reply arriving; where the server loses the deletion as well, after the iPad wrote its row of lost state; where typing
   from before is refused by a strict server; and where a read is older than the body downloaded meanwhile.
 - **`known-losses.test.ts`**: what still goes wrong, as expected failures (`FAULT:`), each beside a passing test of the
-  same steps: moved text sent as deleted, a word behind text the iPad moved, in the page and in the tracker alone, a
-  deletion the sender's repair leaves out, typing that only a replaced body holds, a refusal while a move may be torn,
-  typing a strict server refuses: where the page was downloaded again, where a change of the server's has no place on it
-  and where a journal write failed, and on a server put back to an older backup what it lost when the stored copy builds
-  on a row not sent yet, and a word typed into a line that a browser had deleted. Each has its entry under [Not yet
-  supported](#not-yet-supported). Where the page is too large to read, the typing waits and the person is told.
+  same steps: moved text sent as deleted, a word behind text the iPad moved, a deletion the sender's repair leaves out,
+  typing that only a replaced body holds, a refusal while a move may be torn, typing a strict server refuses: where the
+  page was downloaded again, where a change of the server's has no place on it and where a journal write failed, and on
+  a server put back to an older backup what it lost when the stored copy builds on a row not sent yet, and a word typed
+  into a line that a browser had deleted. Each has its entry under [Not yet supported](#not-yet-supported). Where the
+  page is too large to read, the typing waits and the person is told.
 - **`opened-again.pages.test.ts`** and **`merged-rows.pages.test.ts`**: whole pages with unsent edits that a browser
   changed too, left open, closed, or killed, also as the read is stored, and opened again or sent while closed, with
   strict updates and without. The first: a line the person joined that a browser joined too, moved elsewhere, typed into
@@ -2026,6 +2026,10 @@ The next slice mounts the session in a screen. What the screen has to handle:
   lines that a browser joined with lines the person had deleted; and lines that it moved into such a line. What still
   goes wrong in the last two is pinned beside it (`FAULT:`), with its entries under [Not yet
   supported](#not-yet-supported). The second: rows that a failed send, or a new sign-in, merged into one.
+- **`loss-reads.test.ts`**: a read or a downloaded body that shows that the server lost something, while the person's
+  join waits: a browser joined the line into one the person had deleted, the server loses that join as well and has it
+  back, and typing in a line a browser emptied. What still goes wrong after such a loss is pinned there too (`FAULT:`),
+  with its entries under [Not yet supported](#not-yet-supported).
 - **`large-page.test.ts`**: that message (Edits that wait for a smaller page under [The screen](#the-screen)): while a
   row waits, on an editable page, before old edits are matched with the server and after the trash gave the page back;
   through a relaunch and offline; once, however often the sender tries; not when the server takes the edits, when the
@@ -3642,7 +3646,12 @@ when it lacks that row: the server can have taken the row since, and its lost re
 the queue notes which rows had left before it asks for a body (`dispatchedRows`). An open session that applies such a
 body itself does not know that, and neither does a read whose answer is older than a row the server took meanwhile: both
 still settle, as on `main`. At a build there is no such state. The next read decides then.
-Pinned in `unheard-rows.test.ts` and, for the tracker alone, `moves.putback.test.ts`.
+Until then a repair without a moment changes nothing the next one decides with. It keeps what other replicas wrote and
+no line shows here, and what the server lost, which can come back. Forgotten, the next read would take the iPad's copy
+for one that shows elsewhere, and the line would be gone for everyone: the person deletes "gone" and joins "second" to
+"alpha", a browser joins "second" to "gone", and the server loses something unrelated.
+Pinned in `unheard-rows.test.ts` and `loss-reads.test.ts` and, for the tracker alone, `moves.putback.test.ts` and
+`moves.unsure.test.ts`.
 
 The rule for a line put back ("A line put back", under [Edits that move text](#edits-that-move-text)) needs this one:
 without it a browser's words can be lost for everyone. The iPad joins a line, the server takes it and the iPad does not
@@ -4697,6 +4706,25 @@ Four rules hold for all steps:
   server holds first and keeps both; not where its rows are sent while it is closed, without strict updates. Pinned in
   `opened-again.pages.test.ts`, "FAULT: a line that nobody deleted stays" and "FAULT: the person's own typing in another
   line that the browser moved stays".
+- **A line that the person and a browser both joined shows twice, for everyone, when the server lost something else and
+  the page closes before the next read** (a rare known fault). The person joins "second" to "alpha", unsent, and a
+  browser does the same. The server loses something that has nothing to do with it, and a read shows both. Such a read
+  takes no copy away ([Storing a read](#storing-a-read)), so "second" stands there twice. A page that stays open puts
+  that right at its next read. A page closed before that, or an app killed, does not: opened again, it sends the line
+  twice, and no later read takes one away. It is the same when the page was closed before that read. Nothing is lost.
+  Pinned in `loss-reads.test.ts`, "FAULT: it shows once".
+- **A joined line goes when the server loses the join and the edits then leave one per request** (a rare known fault).
+  The person joins "second" to "alpha", the server takes that, and the iPad does not hear back. The server then loses
+  the join and a browser's words with it. After a timeout the sender sends one row per request. What the server lost
+  goes back first, with the join's deletion of "second" but without the joined text. When the join's own request fails
+  after that, the next read finds "second" deleted on the server and takes the iPad's copy away, which is the last one.
+  The line is gone for everyone. When that request goes through, the line stays. Pinned in `loss-reads.test.ts`, "FAULT:
+  a joined line stays when the edits go one by one and the join's request fails".
+- **A joined line goes when one read brings two joins of a browser's** (a rare known fault; no fault of the server is
+  needed). The person deletes "Gone" and joins "Beta" to "Alpha", unsent. A browser that has not read that joins "Beta"
+  to "Gone", and then "Alpha" to "Title". When the page reads both at once, "Beta" is gone for everyone. When it reads
+  one after the other, the line follows, as "TitleAlphaBeta". It was so before the rule for a lost reply too. Pinned in
+  `moves.faults.test.ts`, "FAULT: read together, the line is lost".
 - Text cut in one save and pasted in a later one into a paragraph gone on the server, while the iPad moved it ([What
   remains](#what-remains)): lost, as on `main`, and nothing the iPad reads tells it. A later improvement, not designed
   further: the server, which decodes every update it takes, notes the text another device wrote into something already
@@ -4816,11 +4844,11 @@ Four rules hold for all steps:
   some twenty seconds, and a read in that time shows the word to the tracker. Of 96 variants (plain and strict, the page
   open or closed, nothing typed or typing before or after the join, the reply taken, lost once, lost twice or failed
   once, with and without the second loss) `main` keeps the word in 16, all with the page open and typing behind the lost
-  text, and this change in none. Seed 530997 of the closed walk with strict sends ends there. There are two causes, and
+  text, and this change in none. Seed 530997 of the closed walk with strict sends ends there. There were two causes, and
   the cure has three parts:
-  1. The move tracker takes text of another replica that the server does not hold for deleted there (`planRescues` in
-     `packages/document-model/src/moves.ts`, the test `!visibleIn(server, id)`) and never considers it again. It has to
-     stay a candidate until a read shows it.
+  1. Done: the move tracker took text of another replica that the server does not hold for deleted there and never
+     considered it again. It now stays a candidate until a read shows it, or shows that it is deleted (`planRescues` in
+     `packages/document-model/src/moves.ts`).
   2. The order of the rows after a round (`serverStateFirst`) puts the word and the person's join into one request, so
      no read comes between them. What the server lost has to leave in a request of its own.
   3. A read has to come before the person's rows then, also when the last one is recent (`MOVE_READ_FRESH_MS`).
@@ -4830,7 +4858,8 @@ Four rules hold for all steps:
   keep it in 20, without the 16; the first alone in none. Eight existing tests expect the single request: seven of "a
   second loss while the first one's row waits for its reply" in `rounds.test.ts`, and "sends what the iPad's stored copy
   holds ahead of the typing that needs it when the editor is closed" in `session.test.ts`. It is a change of its own.
-  Pinned in `known-losses.test.ts`, "FAULT: is copied behind the moved text" and "FAULT: copies it at a later read ...".
+  Pinned in `known-losses.test.ts`, "FAULT: is copied behind the moved text"; the first part by "copies it at a later
+  read ...".
   Another way there needs one loss only, and `main` fails it too: the browser's word also builds on text the server
   lost, so the server's copy keeps it waiting until the iPad has sent that text back. The three parts cure that as well.
   Pinned in `rounds.test.ts`, "FAULT: keeps what a browser typed behind text the iPad moved ...".

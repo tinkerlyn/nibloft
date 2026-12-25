@@ -2311,7 +2311,8 @@ export class MoveTracker {
    * or a line put back away: the server deleted the source and did not hold the own move that deletes it too, so another
    * replica deleted it. What a build knows is no such state: a stored read keeps the server's deletions and not its
    * vector, so an own move the server took without this replica hearing back looks like another replica's deletion, and
-   * the only copy of the text would go, for everyone. With `null` nothing goes; the next read decides it.
+   * the only copy of the text would go, for everyone. With `null` nothing goes; the next read decides it, and it needs
+   * the text of other replicas that no line shows here (`candidates`): without it, it takes the copy that is left.
    */
   repair(server: Y.Snapshot, moment: Y.Snapshot | null = server): boolean {
     const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
@@ -2344,7 +2345,7 @@ export class MoveTracker {
       const unanchored = planned.unanchored;
       if (!oversized.empty) this.candidates.remove((client, clock) => oversized.has(Y.createID(client, clock)));
       if (!rescues.length) {
-        if (!unanchored.empty) this.candidates.remove((client, clock) => unanchored.has(Y.createID(client, clock)));
+        if (moment && !unanchored.empty) this.candidates.remove((client, clock) => unanchored.has(Y.createID(client, clock)));
         left = unanchored;
         if (!settles.length) break;
       }
@@ -2781,13 +2782,11 @@ export class MoveTracker {
           const id = Y.createID(client, item.id.clock + offset);
           // Settled for good: shown again, already copied, held by the server since or written again by an undo from
           // what it holds (own), or deleted on the server itself (another replica's).
-          const settled =
-            !item.deleted ||
-            this.isSource(id) ||
-            !(parent instanceof Y.AbstractType) ||
-            (own ? obsolete.has(id) || !this.unheld(client, id.clock) || this.rewritesHeld(id) : !visibleIn(server, id));
+          const shown = !item.deleted || this.isSource(id) || !(parent instanceof Y.AbstractType);
+          const settled = shown || (own ? obsolete.has(id) || !this.unheld(client, id.clock) || this.rewritesHeld(id) : !visibleIn(server, id));
           if (settled) {
-            gone.add(client, id.clock, 1);
+            // Another replica's text the server lost is not deleted there: it stays a candidate, as it can come back.
+            if (shown || own || Y.isDeleted(server.ds, id)) gone.add(client, id.clock, 1);
             piece = undefined;
             continue;
           }

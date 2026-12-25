@@ -387,7 +387,11 @@ newest state known whose vector and deletions belong together, as a read's reply
 or a downloaded body, by default `server` itself. A device that builds its
 document from what it stored passes `null`: it knows what the server had
 deleted, but not whether the server holds the own move that deleted it, and the
-copy may be the only one.
+copy may be the only one. Such a repair leaves the next one what it decides
+with: text of another device that no line shows here stays noted, and so does
+text the server lost, which can come back. Forgotten, the next repair would take
+the copy for text that shows elsewhere, and the line would be gone for everyone
+(`moves.unsure.test.ts`).
 
 It also puts a line back that only this device's join removed. The device joins
 "Beta" into "Alpha", unsent, and another device deletes "Alpha": the server

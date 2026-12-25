@@ -214,8 +214,8 @@ describe.each([false, true])("a word typed behind text the iPad moved, lost with
 });
 
 /**
- * One of the two causes of the fault above, in the move tracker: a read of a server that does not hold the word takes
- * it for deleted there, and no later read brings it back into consideration.
+ * The move tracker's part of the case above: a read of a server that does not hold the word does not take it for deleted
+ * there, so a later read that shows it copies it.
  */
 describe("the move tracker, for a word another replica typed behind text moved here", () => {
   function moved() {
@@ -249,7 +249,7 @@ describe("the move tracker, for a word another replica typed behind text moved h
     expect(paragraphs(doc)).toEqual(["alphasecond word"]);
   });
 
-  it.fails("FAULT: copies it at a later read, after one of a server that did not hold it", () => {
+  it("copies it at a later read, after one of a server that did not hold it", () => {
     const { doc, tracker, before, holding } = moved();
     tracker.repair(before);
     tracker.repair(holding);
