@@ -218,10 +218,15 @@ async function arrives(id, text, since = performance.now()) {
   return took;
 }
 
-/** Waits until the server has the new page and the sync that made it is over. */
+/**
+ * Waits until the server has the new page, the sync that made it is over, and so is what the app sends as the page is
+ * confirmed (`sendConfirmed`): on a busy computer that would take the first keys along, before their 2 seconds.
+ */
 async function created(app, id) {
   await vi.waitFor(() => expect(server.db.prepare("SELECT id FROM pages WHERE id = ?").get(id)).toBeDefined(), { timeout: 10_000 });
   await app.synced();
+  await vi.waitFor(() => expect(app.drafts["unconfirmed"].has(id)).toBe(false), { timeout: 10_000 });
+  await app.drafts["sender"].settled();
 }
 
 const note = "Meet Anna on Tuesday.\nBring the contract.";
