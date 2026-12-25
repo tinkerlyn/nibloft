@@ -166,6 +166,63 @@ for (const [order, places] of [
   );
 }
 
+// From one list, quote or callout into the next one: the lines after the range join the first, as on the web, and so are
+// written again there. A group's key ends in the family of the second; its first letters name that of the first.
+const PAIRS = ["bulbul", "bulnum", "todtod", "quoquo", "calcal"].filter((k) => names.includes(k.slice(0, 3)) && names.includes(k.slice(3)));
+/** The iPad deletes from the first group's last line into the second's first one; the browser types in the line after that. Returns the typed words that are nowhere. */
+async function typingBelowInTheNext(order) {
+  const world = await onePage(
+    PAIRS.flatMap((k) => [
+      ...FAMILIES[k.slice(0, 3)].group([`start-${k}`, `alpha-${k} gone-${k}`], k),
+      ...FAMILIES[k.slice(3)].group([`lost-${k} omega-${k}`, `next-${k}`, `later-${k}`], k),
+      paragraph(`after-${k}`),
+    ]),
+  );
+  const { w, pageId, pane, tab } = world;
+  await atOnce(world, order, {
+    onIpad: () => {
+      for (const k of PAIRS) {
+        const [from, to] = [pane.find(`alpha-${k}`), pane.find(`omega-${k}`, true)];
+        applied(
+          pane.batch([{ type: "delete", range: { from: { block: from.block.ref, offset: from.offset }, to: { block: to.block.ref, offset: to.offset } } }]),
+        );
+      }
+    },
+    onWeb: async () => {
+      for (const k of PAIRS) await tab.typeAt(`next-${k}`, ` ${typedOnWeb(k)}`);
+    },
+  });
+  const kept = PAIRS.map(typedOnWeb).filter((typed) => w.serverText(pageId).includes(typed));
+  await expectSame(
+    world,
+    PAIRS.flatMap((k) => [
+      ...lines(k.slice(0, 3), `start-${k}`, `alpha-${k}omega-${k}`, `next-${k}${kept.includes(typedOnWeb(k)) ? ` ${typedOnWeb(k)}` : ""}`, `later-${k}`),
+      `paragraph: after-${k}`,
+    ]),
+    { once: [...PAIRS.flatMap((k) => ["start", "next", "later", "after"].map((word) => `${word}-${k}`)), ...kept] },
+  );
+  return PAIRS.map(typedOnWeb).filter((typed) => !kept.includes(typed));
+}
+it(
+  `the iPad deletes from one list, quote or callout into the next while the browser types in a later line of that: ${BROWSER_FIRST}`,
+  { skip: !PAIRS.length },
+  async () => {
+    expect(await typingBelowInTheNext(BROWSER_FIRST)).toEqual([]);
+  },
+);
+it.fails(
+  `FAULT: the iPad deletes from one list, quote or callout into the next while the browser types in a later line of that: ${IPAD_FIRST} (README, Not yet supported: "What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it")`,
+  { skip: !PAIRS.length },
+  pinnedFault(
+    {
+      what: "what the browser typed in a line after the range is gone on every side",
+      correct: [],
+      observed: PAIRS.map(typedOnWeb),
+    },
+    async (check) => check(await typingBelowInTheNext(IPAD_FIRST)),
+  ),
+);
+
 for (const order of ORDERS) {
   it(`the iPad cuts two and four whole lines of every family while the browser types in the line below: ${order}`, async () => {
     const keys = keysOf(["w"]);

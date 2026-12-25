@@ -110,12 +110,15 @@ always the last member of its batch. Two rules differ from an edit in one block:
   message says so. A change outside the range moves it, as with one block.
 
 An earlier key of the same person conflicts only if it changes something between
-the two ends. If it took the range's place (two backspaces in a row), the second
-follows the caret like any other key. A key pressed at a caret or in one block
-never spreads over several blocks because the selection changed meanwhile. Keys
-typed within a second after a `changed` refusal over the same selection are
-refused as well, so that the rest of a word does not go where its first letter
-was refused.
+the two ends. Once an edit over the range is applied, what was pressed over the
+same selection after it goes to where that edit left the caret, and from then on
+follows the caret like any other key (`applied` in `InputQueue.swift`). It does
+so also when the edit changed nothing between the two ends, as when only the
+line break beside a card is selected, and when the person has selected something
+else since. A key pressed at a caret or in one block never spreads over several
+blocks because the selection changed meanwhile. Keys typed within a second after
+a `changed` refusal over the same selection are refused as well, so that the
+rest of a word does not go where its first letter was refused.
 
 A key that UIKit hands over while Swift applies a delivery (see above) counts as
 pressed over what was selected when the delivery arrived, not over what the
@@ -318,7 +321,9 @@ element, so the insertion point moves to its start and its words are announced.
 Paste sends the pasteboard's plain text as one `paste` edit; JavaScript turns
 each further line into a new block as Enter would, in one patch. A text drop is
 a paste at the drop point. Text dragging and Writing Tools are off. Copy and
-cut write plain text with atom labels and card previews in place of U+FFFC.
+cut write plain text with atom labels and card previews in place of U+FFFC, and
+every line break of the selection, also one at its edge: whole lines that are cut
+and pasted in the same place are the same lines again.
 Cut deletes only once the pasteboard holds the copy.
 Find works on the displayed text, and Replace goes through the ordinary
 replacement path as a `replace` edit.

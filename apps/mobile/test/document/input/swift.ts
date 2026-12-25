@@ -25,6 +25,8 @@ export interface InputAnswer {
   refusals: string[];
   selection?: Selection;
   busy: boolean;
+  /** What a copy of the selection puts on the pasteboard. */
+  copied?: string;
 }
 
 /** The input as the iPad runs it, without UIKit, as a process that takes one command at a time. */

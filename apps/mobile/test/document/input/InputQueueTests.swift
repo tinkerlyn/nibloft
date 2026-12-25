@@ -52,6 +52,13 @@ extension InputScreen {
   }
   var texts: [String] { snapshot.blocks.map(\.text) }
   var last: InputEdit? { sent.last?.edits.last?.edit }
+  /// The last batch in short: "insert e@b7", "delete b0-b2".
+  var batch: [String] {
+    (sent.last?.edits ?? []).map(\.edit).map { edit in
+      let place = edit.at.map { " \(edit.text ?? "")@\($0.block)\($0.offset)" } ?? edit.range.map { " \($0.from.block)\($0.from.offset)-\($0.to.block)\($0.to.offset)" }
+      return edit.type.rawValue + (place ?? "")
+    }
+  }
 }
 
 /// Every change that touches a block of the range conflicts when someone else makes it, wherever in the block it is.
@@ -201,6 +208,54 @@ do { // Keys typed over a selection: the first takes its place, the others follo
   check(screen.refusals.isEmpty, "nothing refused")
 }
 
+for (first, typed) in [(InputAction.text("h"), "h"), (.backward, "")] {
+  // A change elsewhere on the page has the keys behind that edit asked for again: none of them is lost.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(first)
+  for key in ["e", "l", "l", "o"] { screen.submit(.text(key)) }
+  let caret = 6 + typed.utf16.count
+  screen.applied([splice("b", 6, 10, "\(typed) line"), blocks(2, 2, [])], landing: at("b", caret))
+  screen.remote(splice("a", 0, 0, "Z"))
+  screen.refused(.stale, .stale, .stale, .stale)
+  check(screen.refusals.isEmpty, "no key after \(first) is refused: \(screen.refusals)")
+  check(screen.sent.count == 3 && screen.batch == ["insert e@b\(caret)", "insert l@b\(caret + 1)", "insert l@b\(caret + 2)", "insert o@b\(caret + 3)"],
+        "all go again after \(first), one behind the other: \(screen.batch)")
+}
+do { // The person selects something else before the first key shows: the others still go behind it, and delete nothing.
+  var screen = InputScreen(five)
+  screen.select(three)
+  for key in ["h", "e", "l"] { screen.submit(.text(key)) }
+  screen.select(InputSelection(at("e", 5)))
+  screen.applied([splice("b", 6, 10, "h line"), blocks(2, 2, [])], landing: at("b", 7))
+  check(screen.batch == ["insert e@b7", "insert l@b8"] && screen.refusals.isEmpty, "behind the first key: \(screen.batch), \(screen.refusals)")
+  check(screen.selection == InputSelection(at("e", 5)), "the caret stays where the person put it")
+}
+do { // What is pressed over another selection meanwhile is for that one.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.text("h"))
+  screen.select(from(at("a", 2), to: at("b", 3)))
+  screen.submit(.text("x"))
+  screen.applied([splice("b", 6, 10, "h line"), blocks(2, 2, [])], landing: at("b", 7))
+  check(screen.batch == ["replace a2-b3"], "the second selection is typed over: \(screen.batch)")
+}
+do { // Only the line break beside a card is selected: what the first key does is at the range's edge, not inside it.
+  let page = [block("a", "above"), card("t", "Table"), block("b", "below")]
+  var screen = InputScreen(page)
+  screen.select(from(at("t", 1), to: at("b", 0)))
+  for key in ["h", "e"] { screen.submit(.text(key)) }
+  screen.handedOver = [(.text("y"), from(at("t", 1), to: at("b", 1)))]
+  screen.applied([splice("b", 0, 0, "h")], landing: at("b", 1))
+  check(screen.batch == ["insert e@b1", "insert y@b2"], "after a card, the next keys go behind the first: \(screen.batch)")
+  screen = InputScreen(page)
+  screen.select(from(at("a", 5), to: at("t", 0)))
+  screen.submit(.text("h"))
+  screen.submit(.backward)
+  screen.applied([splice("a", 5, 5, "h")], landing: at("a", 6))
+  check(screen.batch == ["delete a5-a6"], "before a card, Backspace takes that key back: \(screen.batch)")
+}
+
 do { // An undo that moved the caret elsewhere: what was pressed over the range is still for the range.
   var screen = InputScreen(five)
   screen.select(three)
@@ -337,6 +392,19 @@ do { // What is in the way: a card, or protected text, by its name. Dividers go 
   check(screen.refusals.last == RefusedInput(reason: .protected, name: "Callout"), "a refusal keeps the name it came with")
 }
 
+do { // What a copy holds: exactly what the selection covers, a line break at its edge included.
+  var page = [block("a", "above"), block("b", "one"), block("c", ""), block("d", "two"), card("t", "Table"), block("x", "", .divider), block("e", "below")]
+  page[0].runs.append(InputRun(text: "\u{fffc}", atom: InputAtom(kind: .known, label: "@Ada")))
+  let coordinates = DocumentCoordinates(page)
+  func copied(_ start: InputPoint, _ end: InputPoint) -> String? { coordinates.plainText(coordinates.range(from(start, to: end))!) }
+  for (start, end, text) in [
+    (at("a", 1), at("a", 4), "bov"), (at("a", 3), at("a", 6), "ve@Ada"), (at("b", 0), at("d", 0), "one\n\n"), (at("b", 0), at("c", 0), "one\n"),
+    (at("b", 3), at("c", 0), "\n"), (at("b", 3), at("d", 3), "\n\ntwo"), (at("c", 0), at("d", 2), "\ntw"), (at("a", 2), at("b", 1), "ove@Ada\no"),
+    (at("d", 0), at("t", 0), "two\n"), (at("t", 0), at("t", 1), "Table"), (at("t", 1), at("e", 0), "\n\n"), (at("d", 1), at("e", 2), "wo\nTable\n\nbe"),
+  ] { check(copied(start, end) == text, "copied \(start) to \(end): \(String(describing: copied(start, end)))") }
+  check(copied(at("b", 1), at("b", 1)) == nil, "a caret copies nothing")
+}
+
 do { // Formatting over several blocks is still refused.
   for action in [InputAction.mark(.bold), .link("https://example.com"), .blockType("heading1"), .indent, .insertBlock("divider"), .callout] {
     var screen = InputScreen(five)
@@ -390,12 +458,15 @@ for (name, action, _, _) in overSelection {
   for selected in stale {
     // The answer to the person's own edit over the range: the key goes where that left the caret.
     var screen = InputScreen(five)
-    screen.select(three)
-    screen.submit(.backward)
-    screen.handedOver = [(.text("x"), selected)]
-    screen.applied([splice("b", 6, 10, " line"), blocks(2, 1, [])], landing: at("b", 6))
-    check(screen.sent.count == 2 && screen.last?.type == .insert && screen.last?.at == at("b", 6), "a key during the answer goes to the caret, not over \(selected)")
-    check(screen.refusals.isEmpty, "and is not refused")
+    for atLanding in [true, false] {
+      screen = InputScreen(five)
+      screen.select(three)
+      screen.submit(.backward)
+      (screen.handedOver, screen.atLanding) = ([(.text("x"), selected)], atLanding)
+      screen.applied([splice("b", 6, 10, " line"), blocks(2, 1, [])], landing: at("b", 6))
+      check(screen.sent.count == 2 && screen.last?.type == .insert && screen.last?.at == at("b", 6), "a key during the answer goes to the caret, not over \(selected)")
+      check(screen.refusals.isEmpty, "and is not refused")
+    }
 
     // Someone else's change in the range: the key was pressed over text without it.
     for (change, op) in touching {

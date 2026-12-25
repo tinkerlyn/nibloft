@@ -77,7 +77,7 @@ struct InputQueue {
   private var shown: InputRequest?
 
   mutating func beginDelivery(over selection: InputSelection?) {
-    shown = selection.map { InputRequest(action: .backward, target: $0, generation: generation, received: 0) }
+    shown = selection.map { InputRequest(action: .backward, target: $0, generation: generation, received: 0, followsCaret: true) }
   }
 
   mutating func endDelivery() { shown = nil }
@@ -116,6 +116,23 @@ struct InputQueue {
   // Answers
 
   func awaits(_ acks: [InputAcknowledgment]) -> Bool { pending.map { $0.map(\.sequence) == acks.map(\.sequence) } ?? false }
+
+  /// The member at `index` was applied and left the caret at `landing`. Edits over several blocks that were asked for over
+  /// the same selection since go there: that edit took the place of their range, or an undo changed what is in it.
+  mutating func applied(_ index: Int, landing: InputSelection) {
+    guard let member = pending?[index].request, !landing.acrossBlocks else { return }
+    let tookPlace = !member.action.history && member.target.acrossBlocks
+    func landed(_ request: InputRequest) -> InputRequest {
+      guard request.followsCaret, request.generation == member.generation, request.target.acrossBlocks, !request.action.history,
+            request.conflict == .person || (tookPlace && request.conflict == nil) else { return request }
+      var result = request
+      result.target = landing
+      result.conflict = nil
+      return result
+    }
+    waiting = waiting.map(landed)
+    shown = shown.map(landed)
+  }
 
   /// Takes the refusal of the member at `index`: the reason to report, or nil when the request is queued again.
   mutating func settle(_ ack: InputAcknowledgment, at index: Int, now: Double) -> RefusedInput? {
@@ -170,19 +187,19 @@ struct InputQueue {
     while !waiting.isEmpty {
       var request = waiting[0]
       let captured = request.target
-      // A key that follows the caret is made where the caret is now. One pressed over several blocks does so only once an
-      // earlier key took their place; until then it keeps the range the person saw. One pressed at a caret or in one block
-      // does not spread over a range that an undo has selected since.
-      let follows = !request.action.history && request.followsCaret && request.generation == generation && caret != nil
-      let following = follows && caret?.acrossBlocks == false && (!request.target.acrossBlocks || request.conflict == .person)
+      // A key that follows the caret is made where the caret is now. One pressed over several blocks keeps the range the
+      // person saw, until an earlier key took their place (`applied`). One pressed at a caret or in one block does not
+      // spread over a range that an undo has selected since.
+      let follows = !request.action.history && request.followsCaret && request.generation == generation && caret != nil && !request.target.acrossBlocks
+      let following = follows && caret?.acrossBlocks == false
       if following { request.conflict = nil }
-      else if follows && !request.target.acrossBlocks {
+      else if follows {
         waiting.removeFirst()
         refusals.append(RefusedInput(reason: .changed))
         continue
       }
       let held = changed.map { $0.generation == request.generation && request.received < $0.at + Self.pause } ?? false
-      if held && !following && !request.action.history && request.target.acrossBlocks { request.conflict = .others }
+      if held && !request.action.history && request.target.acrossBlocks { request.conflict = .others }
       let target: InputSelection?
       if following { target = caret }
       else if let scratch, !request.action.history { target = scratch.map(request.target) }

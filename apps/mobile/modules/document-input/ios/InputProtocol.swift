@@ -529,6 +529,18 @@ final class DocumentCoordinates {
     return NSRange(location: from, length: to - from)
   }
 
+  /// What a range covers, for the pasteboard: its text with every line break in it, also one at its edge, and atom labels
+  /// and card previews in place of U+FFFC. Nil for none.
+  func plainText(_ range: NSRange) -> String? {
+    guard range.length > 0, let first = entryIndex(at: range.location), let last = entryIndex(at: NSMaxRange(range)) else { return nil }
+    return (first...last).map { index in
+      let entry = entries[index]
+      let from = max(0, range.location - entry.range.location)
+      let to = min(entry.range.length, NSMaxRange(range) - entry.range.location)
+      return from < to ? entry.block.plainText(from, to) : ""
+    }.joined(separator: "\n")
+  }
+
   func offset(_ point: InputPoint) -> Int? {
     guard let index = index(of: point.block) else { return nil }
     let entry = entries[index]

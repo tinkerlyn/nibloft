@@ -236,9 +236,12 @@ Setting a mark, a link, a block type or a depth over several blocks is still ref
 
 Paste inserts the pasteboard's plain text. Each line after the first becomes a new block, exactly as if Enter had been
 pressed, so lines pasted into a list item become items. A blank line pasted into a quote stays in it, where Enter on an
-empty line would end the quote. Rich text from other apps and Nibloft's own copies paste as their plain text: a bulleted
-list copied over a selection comes back as lines without bullets, and no words are lost. Rich paste needs a fragment
-intent in the model and is later work.
+empty line would end the quote. Over whole lines, blank lines at the start of a paste come last: the first line with
+text takes the place of the selected ones, with their type, and Enter at its start makes the blank lines above it.
+Otherwise a list whose lines are all selected would be gone before that line is there, and it would join the block
+below. Rich text from other apps and Nibloft's own copies paste as their plain text: a bulleted list copied over a
+selection comes back as lines without bullets, and no words are lost. Rich paste needs a fragment intent in the model
+and is later work.
 
 Each further line is one `splitBlock` and one `replaceText`, and each soft break one `insertHardBreak` and one
 `replaceText`. Every intent costs about the same: the model re-reads the root block it changed, and the model and the
@@ -5107,14 +5110,17 @@ edit of the same lines. These a person can meet in ordinary use:
   fault, not yet cured** (decided: the deletion may win, as between two browsers). A person selects from the middle of
   one paragraph to the middle of a later one and deletes that or types over it; someone else is typing in a paragraph in
   between and neither has seen the other's edit. Those words are on no device afterwards, in both orders, and nothing
-  says so. Typing before the range, where it begins and after it stays. Typing in what is left of the last paragraph
-  follows it, as after a join: not when it arrives after the deletion. What is left of the last paragraph goes as well
-  when someone deletes the first one at that moment, as it does today after deleting its start and joining it. Pinned in
-  the model's `ranges.concurrent.test.ts`, "FAULT: what someone types in a block between the two ends ...", "FAULT:
-  typing in the last block ..." and "FAULT: what is left of the last block ...", and with a real server and browser in
-  `together.ranges.mixed.mjs`, "FAULT: the iPad deletes, types over or pastes over four blocks ...". A change that
-  arrives on the iPad before the edit is applied refuses the edit instead
-  ([A range over several blocks](#a-range-over-several-blocks)).
+  says so. Typing before the range, where it begins and after it stays, with one exception: when the range runs from one
+  list, quote or callout into the next one, the lines after it there join the first, as on the web, and are written
+  again in it. Someone's typing in one of those lines is lost as well when it arrives after the deletion, though the
+  line itself was not selected; before it, it is kept. Typing in what is left of the last paragraph follows it, as after
+  a join: not when it arrives after the deletion. What is left of the last paragraph goes as well when someone deletes
+  the first one at that moment, as it does today after deleting its start and joining it. Pinned in the model's
+  `ranges.concurrent.test.ts`, "FAULT: what someone types in a block between the two ends ...", "FAULT: typing in the
+  last block ..." and "FAULT: what is left of the last block ...", and with a real server and browser in
+  `together.ranges.mixed.mjs`, "FAULT: the iPad deletes, types over or pastes over four blocks ..." and "FAULT: the iPad
+  deletes from one list, quote or callout into the next ...". A change that arrives on the iPad before the edit is
+  applied refuses the edit instead ([A range over several blocks](#a-range-over-several-blocks)).
 - Editing toggles and code blocks; choosing a callout's emoji or colour; inserting link cards and formulas.
 - **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
   found by their email address either, as the iPad is not told the addresses.

@@ -51,6 +51,98 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     expect(seen.taken).toBeGreaterThan(RUNS);
   });
 
+  it("a word typed quickly over several blocks is whole, whatever someone else types beside them meanwhile", async () => {
+    const table = node("table", {}, node("tableRow", {}, node("tableCell", {}, p("cell"))));
+    // Three lines, the line break after a card, the one before it; and what is left of the page.
+    const pages = [
+      { body: [p("one 1"), p("two 2"), p("three 3")], over: [1, 3, 3, 5], left: ["onehello 3"] },
+      { body: [node("bulletList", {}, ...["one 1", "two 2"].map((line) => node("listItem", {}, p(line)))), p("three 3")], over: [1, 0, 3, 7], left: ["hello"] },
+      { body: [table, p("one")], over: [1, 1, 2, 0], left: ["\ufffc", "helloone"] },
+      { body: [p("one"), table], over: [1, 3, 2, 0], left: ["onehello", "\ufffc"] },
+    ];
+    for (let seed = 1; seed <= RUNS; seed++) {
+      const random = randomOf(seed);
+      const { body, over, left } = pages[seed % pages.length];
+      const context = createEditingContext(contentDocument([p("above"), ...body, p("below")]).getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: true });
+      const toView: Delivery[] = [];
+      const toModel: InputAnswer[] = [];
+      const refusals: string[] = [];
+      const controller = new DocumentController(context, {
+        describe: documentDescriber(() => context.doc, describeOptions),
+        schedule: () => () => {},
+        send: (delivery) => void toView.push(delivery),
+      });
+      const heard = (answer: InputAnswer) => {
+        refusals.push(...answer.refusals);
+        if (answer.edits.length) toModel.push(answer);
+      };
+      const snapshot = controller.snapshot();
+      const [first, from, last, to] = over;
+      await ask({ snapshot, time: 0 });
+      heard(
+        await ask({ select: { from: { block: snapshot.blocks[first].ref, offset: from }, to: { block: snapshot.blocks[last].ref, offset: to } }, time: 0 }),
+      );
+      const keys = [..."hello"].map((text) => () => ask({ action: "text", text, time: 0 }).then(heard));
+      // Backspace first, or the word alone.
+      if (random.chance(0.3)) keys.unshift(() => ask({ action: "backward", time: 0 }).then(heard));
+      const elsewhere = random.chance(0.5) ? "above" : "below";
+      const others = [
+        () => {
+          const lines = context.doc.getXmlFragment(DOCUMENT_FIELD).toArray() as Y.XmlElement[];
+          const line = lines[elsewhere === "above" ? 0 : lines.length - 1].get(0) as Y.XmlText;
+          context.doc.transact(() => line.insert(0, "Z"), "peer");
+        },
+      ];
+      while (keys.length || others.length || toModel.length || toView.length) {
+        const turn = random.below(8);
+        if (turn < 3) await keys.shift()?.();
+        else if (turn < 4) others.shift()?.();
+        else if (turn < 6 && toModel.length) {
+          const { revision, edits } = toModel.shift()!;
+          controller.receive({ type: "edits", revision, edits });
+        } else if (toView.length) heard(await ask({ deliver: toView.shift()!, time: 0 }));
+      }
+      const [above, below] = ["above", "below"].map((line) => (line === elsewhere ? `Z${line}` : line));
+      expect({ texts: controller.snapshot().blocks.map(blockText), refusals }, `seed ${seed}`).toEqual({ texts: [above, ...left, below], refusals: [] });
+      controller.destroy();
+      context.destroy();
+    }
+  });
+
+  it("lines cut with their last line break and pasted in the same place are the page again", async () => {
+    const lines = ["one", "", "three", "four"];
+    const list = node("bulletList", {}, ...lines.map((line) => node("listItem", {}, p(line))));
+    for (const body of [lines.map(p), [list], [node("blockquote", {}, ...lines.map(p))]]) {
+      const context = createEditingContext(contentDocument([...body, p("below")]).getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: true });
+      const toView: Delivery[] = [];
+      const controller = new DocumentController(context, {
+        describe: documentDescriber(() => context.doc, describeOptions),
+        schedule: () => () => {},
+        send: (delivery) => void toView.push(delivery),
+      });
+      const texts = () => controller.snapshot().blocks.map(blockText);
+      const act = async (command: object) => {
+        const { revision, edits } = await ask(command);
+        controller.receive({ type: "edits", revision, edits });
+        let answer: InputAnswer | undefined;
+        for (const delivery of toView.splice(0)) answer = await ask({ deliver: delivery });
+        expect(answer?.refusals).toEqual([]);
+      };
+      const snapshot = controller.snapshot();
+      const at = (index: number) => ({ block: snapshot.blocks[index].ref, offset: 0 });
+      await ask({ snapshot });
+      // Down with Shift held: from the start of one line to the start of a later one.
+      const { copied } = await ask({ select: { from: at(0), to: at(3) } });
+      expect(copied).toBe("one\n\nthree\n");
+      await act({ action: "backward" });
+      expect(texts()).toEqual(["four", "below"]);
+      await act({ action: "paste", text: copied });
+      expect(texts()).toEqual([...lines, "below"]);
+      controller.destroy();
+      context.destroy();
+    }
+  });
+
   async function run(seed: number, seen: Record<"made" | "refused" | "taken", number>) {
     const random = randomOf(seed);
     const items = ["four", "five"].map((line) => node("listItem", {}, p(line)));

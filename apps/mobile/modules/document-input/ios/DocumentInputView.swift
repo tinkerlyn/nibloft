@@ -272,6 +272,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
           if let refusal = requests.settle(ack, at: index, now: CACurrentMediaTime()) { refuse(refusal) }
           continue
         }
+        if let landing = ack.selection { requests.applied(index, landing: landing) }
         if let landing = ack.selection, member.request.generation == requests.generation {
           setSelection(landing)
           if markedOverlay == nil { input.scrollRangeToVisible(input.selectedRange) }
@@ -989,7 +990,7 @@ final class DocumentTextView: UITextView {
   override func pasteAndMatchStyle(_ sender: Any?) { paste(sender) }
 
   override func copy(_ sender: Any?) {
-    guard let owner, let text = owner.plainText(selectedRange) else { return }
+    guard let owner, let text = owner.coordinates.plainText(selectedRange) else { return }
     UIPasteboard.general.string = text
   }
 
