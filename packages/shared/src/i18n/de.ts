@@ -4176,6 +4176,7 @@ export const de: Catalogue = {
 
   // iPad sidebar
   "mobileSearch.offline": "Offline. Die Volltextsuche ist auf Inhalte beschränkt, die auf dieses iPad geladen wurden.",
+  "mobileSearch.downloadedOnly": "Text wird nur in Seiten gesucht, die auf dieses iPad geladen wurden.",
   "mobileSearch.failed": "Die Suche auf diesem iPad ist fehlgeschlagen.",
   "mobileSearch.filesNotOnDevice": "Dateinamen und der Text in Dateien sind nicht auf diesem iPad, daher findet eine Dateisuche hier nichts. Suche im Web, um Dateien zu finden.",
   "mobileSearch.updating": "Die Suche wird aktualisiert",
@@ -4403,6 +4404,7 @@ export const de: Catalogue = {
   "mobileDocumentInput.highlight": "Hervorheben",
   "mobileDocumentInput.link": "Link …",
   "mobileDocumentInput.openLink": "Link öffnen",
+  "mobileDocumentInput.copyLink": "Link kopieren",
   "mobileDocumentInput.showAsChip": "Als Chip anzeigen",
   "mobileDocumentInput.showAsLink": "Als Link anzeigen",
   "mobileDocumentInput.mention": "Erwähnung",

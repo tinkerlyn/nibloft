@@ -17,6 +17,7 @@ const labelKeys = [
   "highlight",
   "link",
   "openLink",
+  "copyLink",
   "showAsChip",
   "showAsLink",
   "mention",

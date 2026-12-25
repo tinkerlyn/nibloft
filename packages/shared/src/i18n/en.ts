@@ -4134,6 +4134,7 @@ export const en = {
 
   // iPad sidebar
   "mobileSearch.offline": "Offline. Full-text results are limited to content downloaded to this iPad.",
+  "mobileSearch.downloadedOnly": "Text is searched only in pages downloaded to this iPad.",
   "mobileSearch.failed": "Couldn’t search this iPad.",
   "mobileSearch.filesNotOnDevice": "File names and the text inside files aren’t on this iPad, so a Files search finds nothing here. Search on the web to find files.",
   "mobileSearch.updating": "Search is updating",
@@ -4359,6 +4360,7 @@ export const en = {
   "mobileDocumentInput.highlight": "Highlight",
   "mobileDocumentInput.link": "Link…",
   "mobileDocumentInput.openLink": "Open Link",
+  "mobileDocumentInput.copyLink": "Copy Link",
   "mobileDocumentInput.showAsChip": "Show as Chip",
   "mobileDocumentInput.showAsLink": "Show as Link",
   "mobileDocumentInput.mention": "Mention",

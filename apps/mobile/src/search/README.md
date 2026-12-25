@@ -27,7 +27,7 @@ The same pieces, from `packages/shared` through `src/reuse/search.ts`: `ftsQuery
 Each is a difference the device can't avoid with what it holds. Those marked † are in the fixture (`parityExceptions`), with the results of both sides.
 
 - **Database row values.** † The device has no cells text. The web finds a row by a value in its cells; the device finds it only by its title.
-- **Bodies not downloaded.** † Only the title of a page whose Document isn't on the device can match.
+- **Bodies not downloaded.** † Only the title of a page whose Document isn't on the device can match. The search sheet says so in one line: always when offline, and online when it finds no page for the words.
 - **Attached files and annotations.** † The web also searches the names of attached files, the text read from them and their annotations (`attachments_fts`, `annotations_fts`). The device holds none of these: a file's download keeps its bytes, not its name or text. A File page's title is in the catalog, and both sides find it like any title (`paritySeparateCases`). So:
   - an ordinary search doesn't find a page by the name or text of a file attached to it;
   - a Files search (the `file` kind) with words finds nothing on the device. The response says so (`filesNotOnDevice`) and the search sheet explains it instead of showing a bare empty result. Before the page index, a Files search found nothing either: nothing on the device writes annotation entries yet.

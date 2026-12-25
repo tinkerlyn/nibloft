@@ -203,6 +203,21 @@ it("draws colours from the tokens in light and dark", () => {
   expect(colourOf("dark")).toBe("#df5452");
 });
 
+it("does not open a held link when the finger lifts: a web link, a page link and a link chip", () => {
+  const pageId = ids.page;
+  const content = [
+    { type: "text", text: "guide", marks: [{ type: "link", attrs: { href: "https://a.example/guide" } }] },
+    { type: "text", text: "notes", marks: [{ type: "link", attrs: { href: "/page/" + pageId } }] },
+    { type: "pageLink", attrs: { pageId, title: "Reading list" } },
+    { type: "linkChip", attrs: { href: "https://b.example", title: "Chip" } },
+  ];
+  const { tree } = render(readBlocks({ type: "doc", content: [{ type: "paragraph", content }] }));
+  const links = all(tree, (host) => host.props.accessibilityRole === "link");
+  expect(links.map((link) => text([link]).trim())).toEqual(["guide", "notes", "Reading list", "Chip"]);
+  // React Native calls onPress after a hold unless the text takes the hold itself.
+  for (const link of links) expect(link.props.onLongPress).toBeTypeOf("function");
+});
+
 it("resolves subpage links against the live catalog even when the downloaded blocks stay cached", () => {
   const blocks = readBlocks({
     type: "doc",

@@ -59,5 +59,5 @@ The contents block lists the headings and toggle headings of the whole page, wit
 
 - `ReadBlock.key` is `path` or `path:blockId` (`pathOf` gives the path back). It is stable for one version, and blocks keep identity per version (`React.memo`).
 - The mapping reads TipTap JSON, not the guarded projection of `@nibloft/document-model`. That projection only types the core prose subset and reports everything else as an opaque block without attributes. The editor can swap one block kind at a time: render an editable block where the projection supports it and fall back to `DocumentBlock` for the rest.
-- `ProseText` renders one block's inline content as one selectable `Text`, so a long press copies the block. Range selection across blocks needs the TextKit host (`modules/document-input`).
+- `ProseText` renders one block's inline content as one selectable `Text`, so a long press copies the block. On a link it does the same: only a tap opens it. Range selection across blocks needs the TextKit host (`modules/document-input`).
 - Long pages mount the first 40 top-level blocks with the first frame and 80 more each frame after that. The pane's `ScrollView` stays the scroller, so scroll restoration and the cover and title above the body work unchanged.

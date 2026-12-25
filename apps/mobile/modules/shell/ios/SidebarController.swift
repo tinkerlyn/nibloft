@@ -546,6 +546,8 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
   private let rule = UIView()
   private let footer = SidebarFooter()
   private let stack = UIStackView()
+  /// What the docked keyboard covers of the list: from the keyboard's top to the list's bottom, without height if none.
+  private let covered = UIView()
   private var dataSource: UICollectionViewDiffableDataSource<String, String>!
   private var rows: [String: SidebarRow] = [:]
   private var order = SidebarOrder(ids: [], bodyStart: 0, footerStart: 0)
@@ -596,6 +598,10 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     }
     stack.translatesAutoresizingMaskIntoConstraints = false
     view.addSubview(stack)
+    covered.isUserInteractionEnabled = false
+    covered.translatesAutoresizingMaskIntoConstraints = false
+    view.keyboardLayoutGuide.usesBottomSafeArea = false
+    view.addSubview(covered)
     brand.configure(config?.sidebarBrand)
     [brand, headerScroll, rule, collection, footer].forEach { stack.addArrangedSubview($0) }
     // Fit the natural grid height until a short window requires separate shortcut scrolling.
@@ -603,6 +609,8 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
     fit.priority = UILayoutPriority(249)
     let hairline = rule.heightAnchor.constraint(equalToConstant: 1 / max(1, traitCollection.displayScale))
     hairline.priority = .defaultHigh
+    let keyboardTop = covered.topAnchor.constraint(equalTo: view.keyboardLayoutGuide.topAnchor)
+    keyboardTop.priority = .defaultHigh
     NSLayoutConstraint.activate([
       header.leadingAnchor.constraint(equalTo: headerScroll.contentLayoutGuide.leadingAnchor),
       header.trailingAnchor.constraint(equalTo: headerScroll.contentLayoutGuide.trailingAnchor),
@@ -614,7 +622,12 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
       stack.leadingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.leadingAnchor),
       stack.trailingAnchor.constraint(equalTo: view.safeAreaLayoutGuide.trailingAnchor),
       stack.topAnchor.constraint(equalTo: view.layoutGuide(for: .safeArea(cornerAdaptation: .vertical)).topAnchor),
-      stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor)
+      stack.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor),
+      covered.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+      covered.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+      covered.bottomAnchor.constraint(equalTo: collection.bottomAnchor),
+      covered.heightAnchor.constraint(greaterThanOrEqualToConstant: 0),
+      keyboardTop
     ])
     let registration = UICollectionView.CellRegistration<SidebarCell, String> { [weak self] cell, _, id in self?.configure(cell, id: id) }
     dataSource = UICollectionViewDiffableDataSource<String, String>(collectionView: collection) { collection, index, id in
@@ -632,6 +645,15 @@ final class SidebarController: UIViewController, UIDragInteractionDelegate, UICo
       controller.view.setNeedsLayout()
     }
     showRows()
+  }
+
+  /// The list scrolls clear of the keyboard, whatever has it: the page beside the sidebar, or a row being renamed.
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    let inset = covered.frame.height
+    guard inset != collection.contentInset.bottom else { return }
+    collection.contentInset.bottom = inset
+    collection.verticalScrollIndicatorInsets.bottom = inset
   }
 
   private func makeLayout() -> UICollectionViewLayout {

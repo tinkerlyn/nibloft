@@ -214,6 +214,9 @@ export function SearchSheet({ engine, offline, actions, run, open, close }: Prop
           {offline && visible?.status !== "updating" && <Banner glyph="icloud.slash" message={t("mobileSearch.offline")} />}
           {searchable && visible?.status === "ready" && visible.rebuilding && <Text style={[styles.hint, secondary]}>{t("mobileSearch.updating")}</Text>}
           {visible?.status === "ready" && visible.filesNotOnDevice && <Banner glyph="doc.text.magnifyingglass" message={t("mobileSearch.filesNotOnDevice")} />}
+          {!offline && !hits.length && visible?.status === "ready" && !visible.filesNotOnDevice && hasSearchWords(query) && (
+            <Banner glyph="arrow.down.circle" message={t("mobileSearch.downloadedOnly")} />
+          )}
           {loading && <Skeleton />}
           {searchable && visible?.status === "updating" && <EmptyState glyph="arrow.trianglehead.clockwise" title={t("mobileSearch.updating")} />}
           {!loading && searchable && !hits.length && !matches.length && visible?.status !== "updating" && (

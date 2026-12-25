@@ -75,3 +75,36 @@ it("navigates saved searches with the native arrow and Return commands", () => {
     hooks.state = undefined;
   }
 });
+
+it("says that text is searched only in downloaded pages when it finds no page for the words online", () => {
+  const engine = {} as SyncEngine;
+  const hit = { id: "p1", title: "Tides", path: [], kind: "page", pageType: "document", titleMatches: [], excerptMatches: [] };
+  const messages = (query: string, offline: boolean, response: object = {}) => {
+    // The sheet's states in order: the words, the filters, whether saved searches show, is shown, is presenting, the answer.
+    hooks.state = new Map<number, unknown>([
+      [0, query],
+      [5, { engine, status: "ready", hits: [], rebuilding: false, ...response }],
+    ]);
+    hooks.index = 0;
+    const found: string[] = [];
+    const read = (node: unknown): void => {
+      if (Array.isArray(node)) return node.forEach(read);
+      const props = (node as { props?: { message?: string; children?: unknown } } | null)?.props;
+      if (props?.message) found.push(props.message);
+      if (props) read(props.children);
+    };
+    try {
+      read(SearchSheet({ engine, offline, actions: [], run: vi.fn(), open: vi.fn(), close: vi.fn() }));
+    } finally {
+      hooks.state = undefined;
+    }
+    return found;
+  };
+  expect(messages("tide", false)).toEqual(["mobileSearch.downloadedOnly"]);
+  expect(messages("tide", false, { hits: [hit] })).toEqual([]);
+  expect(messages("tide", false, { status: "updating" })).toEqual([]);
+  expect(messages("", false)).toEqual([]);
+  // Each of these has a line of its own.
+  expect(messages("tide", true)).toEqual(["mobileSearch.offline"]);
+  expect(messages("tide", false, { filesNotOnDevice: true })).toEqual(["mobileSearch.filesNotOnDevice"]);
+});
