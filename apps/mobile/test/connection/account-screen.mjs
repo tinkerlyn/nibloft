@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
-import { openMyAccount } from "./account-entry.mjs";
+import { openMyAccount, openSidebar } from "./account-entry.mjs";
 import { httpsTransport } from "./fixture-transport.mjs";
 
 export async function checkAccountScreen({ device, bundleId, issuers, caPath, buildDir, fixtureScheme }) {
@@ -72,6 +72,8 @@ export async function checkAccountScreen({ device, bundleId, issuers, caPath, bu
 
   assert.equal((await readServer(issuers[0], "/api/mobile/discovery")).contractVersion, 2);
   resetSettings();
+  // In landscape the device tool takes the sidebar's footer for covered and refuses to press the account button.
+  device("orientation", "portrait");
   try {
     device("open", bundleId, ...settingsArgs);
     // A previous interrupted run can leave the simulator's URL confirmation in front.
@@ -79,7 +81,7 @@ export async function checkAccountScreen({ device, bundleId, issuers, caPath, bu
       device("alert", "dismiss");
       device("open", bundleId, ...settingsArgs);
     }
-    device("wait", "text", "Admin 0, My account", "8000");
+    openSidebar(device, { name: "Admin 0" });
     requireText(/Admin 0, My account/);
     image("01-home-account.png");
     openMyAccount(device, { name: "Admin 0" });
@@ -106,6 +108,7 @@ export async function checkAccountScreen({ device, bundleId, issuers, caPath, bu
     requireText(/Mein Konto/);
 
     device("open", bundleId, ...settingsArgs);
+    openSidebar(device, { name: "Admin 0", myAccount: "Mein Konto" });
     requireText(/Admin 0, Mein Konto/);
     device("open", bundleId, `${fixtureScheme}account`);
     const linked = snapshot();
