@@ -277,11 +277,12 @@ step before its update may leave the device:
   later work.
 
 **How far the protection check reaches.** The context looks at each Yjs type the step changes: a run of text (the
-text of a text block between two inline elements), the children of a block, or a block's attributes. It refuses the
-step when:
+text of a text block between two inline elements), the children of a block, a block's attributes, or those of an inline
+item such as a mention, which every copy of it writes again. It refuses the step when:
 
 - an opaque block holds the changed type, at any depth: a block of an unknown type or with an unknown attribute, so a
   list a newer client gave an unknown attribute refuses steps in all of its items;
+- a changed inline item is opaque (a remote change that makes it so has cleared the stacks already);
 - a changed run of text holds protected text or an opaque inline anywhere, even away from the change. This is the
   model's own unit: it refuses typing anywhere in a run of text holding a mark it does not know;
 - the step would delete a block or inline element that holds protected text or an opaque block or inline inside it.
@@ -289,8 +290,7 @@ step when:
 Nothing else counts. Protected content in a sibling item, in another run of text of the same block (after a hard break
 or an inline element), or anywhere else in the Document does not stop the step. So one protected item in a list does
 not disable undo for edits in its sibling items, and a step that adds or removes a sibling item is allowed as long as
-that item holds nothing protected. The undo tests cover each of these cases. One thing is refused that should not be: a
-step that wrote a copy of an inline item with attributes ([Not yet supported](#not-yet-supported)).
+that item holds nothing protected. The undo tests cover each of these cases.
 
 Until the session exists, `createEditingContext` (`context.ts`) creates the manager with the binding, and every
 controller on that context shares its history: the selections, the checks and the stack clearing.
@@ -4847,8 +4847,6 @@ edit of the same lines. These a person can meet in ordinary use:
 - a comment loses its passage when its line is moved, also with nobody else there;
 - what someone else types in a line goes when the person cuts that line and pastes it elsewhere at the same time;
 - a mention or a hard break goes, or changes place, when the person and a browser join the same line;
-- undo is refused after a line with a mention, a page link, a link chip, a date or a formula got another block type or was
-  joined to the one above, and after some Enters in such a line; what was done before cannot be undone then either;
 - on a server without [strict updates](#strict-updates), which is every release up to 0.2.0, typing goes with a paragraph
   someone deletes or joins to another in a browser at the same moment, and sends are slower while typing;
 - a page with a very long history of unsent edits can open slowly: how slowly was not measured on an iPad.
@@ -4944,12 +4942,6 @@ edit of the same lines. These a person can meet in ordinary use:
   typing in the last block ..." and "FAULT: what is left of the last block ...". No scenario with a real server has it
   yet, as nothing in the app makes such an edit.
 - Editing callouts, toggles and code blocks; inserting link chips, cards and mentions.
-- **Undo of an edit that copied a mention, a page link, a link chip, a date or a formula is refused as `protected`, which
-  clears both undo stacks: known fault, not yet cured.** The check asks for the block of each attribute the step wrote
-  (`editableType` in `context.ts`), and that of an inline item's attribute is the item, which is no block. Pinned in
-  `block-families.test.ts` of the edit tests, "FAULT: undo takes back an edit that copied a mention: ...".
-- **A link card's emoji is not shown, in the read view and on the card's sheet: known fault, not yet cured.** The web draws
-  it before the title. Pinned in `block-families.test.ts` of the read tests.
 - Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
