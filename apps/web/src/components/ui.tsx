@@ -177,9 +177,11 @@ export function Modal({
   }, [trapFocus]);
   return (
     <div
-      className="nt-backdrop fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4 pt-[10vh]"
+      // A dialog taller than the screen (a phone's, or a small window) scrolls to its buttons.
+      className="nt-backdrop fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/30 p-4 pt-[10vh]"
       data-closing={closing || undefined}
-      onMouseDown={(e) => e.target === e.currentTarget && close()}
+      // Not on its scroll bar, which is past its content's width.
+      onMouseDown={(e) => e.target === e.currentTarget && e.nativeEvent.offsetX < e.currentTarget.clientWidth && close()}
     >
       <div
         ref={dialog}
