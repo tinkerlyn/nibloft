@@ -478,9 +478,11 @@ describe("the iPad's typing goes from the history when someone else did more tha
 
 describe("faults of Yjs 13.6.33 that lose text when a step is undone", () => {
   test("typing whose copy merged with the text beside it: only the typing goes, also without anyone else", () => {
-    // The deletion writes nothing; its undo writes "XY" and "three" again, one behind the other, and Yjs joins the two.
     const w = open([p("one two three"), p("end")]);
     w.ipad({ type: "insert", at: point(w.session.ref(0), 8), text: "XY" });
+    // The first undo writes "three" again, right behind "XY": Yjs joins the two. The second writes them again as one.
+    w.ipad({ type: "delete", range: range(w.session.ref(0), 10, 15) });
+    expect(w.undo()).toBe("applied");
     w.ipad({ type: "delete", range: range(w.session.ref(0), 8, 15) });
     expect(w.undo()).toBe("applied");
     expect(w.texts()).toEqual(["one two XYthree", "end"]);
