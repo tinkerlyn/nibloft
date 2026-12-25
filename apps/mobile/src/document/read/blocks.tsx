@@ -611,6 +611,7 @@ function LinkCardsBlock({ block }: { block: Extract<ReadBlock, { kind: "linkCard
                 dynamicTypeRamp="subheadline"
                 style={[typeStyle(typography.cardBody), { color: colors.labelPrimary[scheme], fontWeight: "600" }]}
               >
+                {card.emoji && `${card.emoji} `}
                 {card.title || host}
               </Text>
               {!!card.description && (
