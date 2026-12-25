@@ -53,6 +53,7 @@ const ACTION_KEYS: Record<MachineAction, MessageKey> = {
   "ai:verify-actor": "machineKeys.action.aiVerifyActor",
   "backup:read": "machineKeys.action.backupRead",
   "backup:run": "machineKeys.action.backupRun",
+  "scoped-backups:run": "machineKeys.action.scopedBackupsRun",
   "audit:read": "machineKeys.action.auditRead",
 };
 
@@ -126,7 +127,7 @@ export function MachineKeysView({ state, controller, now }: { state: MachineKeys
         <Modal title={t("machineKeys.revoke.title", { name: revoking.name })} onClose={controller.cancelRevoke} trapFocus locked={busy === "revoke"}>
           <div className="space-y-4 text-sm">
             <p>{t("machineKeys.revoke.body", { prefix: revoking.prefix })}</p>
-            {revoking.actions.includes("backup:run") && <p>{t("machineKeys.revoke.backupRun")}</p>}
+            {revoking.actions.some((action) => action === "backup:run" || action === "scoped-backups:run") && <p>{t("machineKeys.revoke.backupRun")}</p>}
             {revoking.actions.includes("team-keys:write") && <p>{t("machineKeys.revoke.teamKeys")}</p>}
             {revoke.error && (
               <p role="alert" className="text-red-600">

@@ -28,7 +28,7 @@ import { passwordAllowed, ssoOnlyMessage } from "./sso.js";
 import { scopeReaches, type MachineAction, type MachineResource } from "../machine/actions.js";
 import { listMachineAudit, purgeMachineData, writeMachineAudit } from "../machine/audit.js";
 import { backupId } from "../machine/backup-destinations.js";
-import { backupInput, exactBackupScope, type MachineBackupJobs } from "../machine/backup-jobs.js";
+import { backupActionFor, backupInput, type MachineBackupJobs } from "../machine/backup-jobs.js";
 import { identityCheckInput, matchesAccountIdentity, requireCurrentProvider, requireNewIdentity } from "../machine/identity.js";
 import { instanceId } from "../machine/instance.js";
 import {
@@ -364,8 +364,9 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
   for (const [prefix, resourceOf] of resources) {
     app.post(`${prefix}/backups`, { bodyLimit: 1024 }, async (req, reply) => {
       const resource = resourceOf(req);
-      if (!exactBackupScope(req.machine!.key, resource)) throw notFound();
-      const ctx = check(req, "backup:run", resource, "backup.requested");
+      const action = backupActionFor(req.machine!.key, resource, "backup:run");
+      if (!action) throw notFound();
+      const ctx = check(req, action, resource, "backup.requested");
       const reference = idempotencyKeyOf(req);
       if (!reference) throw new HttpError(428, "idempotency_key_required", t("error.creationKey"));
       const input = backupInput.safeParse(req.body);
@@ -394,8 +395,9 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
 
     app.get<{ Params: { jobId: string } }>(`${prefix}/backups/:jobId`, async (req) => {
       const resource = resourceOf(req);
-      if (!exactBackupScope(req.machine!.key, resource)) throw notFound();
-      const ctx = check(req, "backup:read", resource, "backup.read");
+      const action = backupActionFor(req.machine!.key, resource, "backup:read");
+      if (!action) throw notFound();
+      const ctx = check(req, action, resource, "backup.read");
       const id = backupId.safeParse(req.params.jobId);
       if (!id.success) throw notFound();
       if (Object.keys(req.query as object).length) throw new HttpError(400, "invalid_input", t("error.invalidInput"));

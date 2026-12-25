@@ -885,6 +885,7 @@ export const de: Catalogue = {
   "machineKeys.action.auditRead": "Das Maschinen-Aktivitätsprotokoll lesen.",
   "machineKeys.action.backupRead": "Nur den Status von Sicherungsaufträgen und die Prüfergebnisse für die ausgewählte Ressource lesen.",
   "machineKeys.action.backupRun": "Daten der ausgewählten Ressource an ein vorkonfiguriertes Sicherungsziel kopieren oder eine Wiederherstellung isoliert testen.",
+  "machineKeys.action.scopedBackupsRun": "Jedes Konto und jedes Team an sein vorkonfiguriertes Ziel sichern, eine Wiederherstellung isoliert testen und den Status dieser Aufträge lesen. Der Schlüssel kann weder das Ziel wählen noch den Inhalt lesen.",
   "machineKeys.action.membersRead": "Mitglieder eines Teams und ausstehende Einladungen auflisten.",
   "machineKeys.action.membersMatch": "Erkennen, welche wartenden Anfragen in diesem Team zum selben Konto gehören. Das kann verraten, wer eine Einladung angenommen hat. Funktioniert nur zusammen mit members:read.",
   "machineKeys.action.groupsRead": "Gruppennamen und ihre Zuordnungen in diesem Team auflisten.",

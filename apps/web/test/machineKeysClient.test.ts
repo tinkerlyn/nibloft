@@ -91,7 +91,7 @@ describe("machine key client: the HTTP contract", () => {
     expect(MACHINE_ACTIONS).toEqual(serverActions);
     expect(ACTIONS_BY_SCOPE).toEqual(serverScopes);
     expect([...WRITE_ACTIONS].sort()).toEqual(
-      MACHINE_ACTIONS.filter((a) => a.endsWith(":write") || a === "accounts:identity-confirm" || a === "backup:run").sort(),
+      MACHINE_ACTIONS.filter((a) => a.endsWith(":write") || a === "accounts:identity-confirm" || a === "backup:run" || a === "scoped-backups:run").sort(),
     );
   });
 
