@@ -153,6 +153,11 @@ export class DevicePolicies {
     return Math.min(...[...this.limits.keys()].map((scope) => this.remaining(scope)).filter((remaining) => remaining > 0));
   }
 
+  /** Whether offline use of a scope has run out: its unsent edits are locked, or are about to be. */
+  expired() {
+    return [...this.limits.keys()].some((scope) => this.remaining(scope) <= 0);
+  }
+
   private remaining(scope: string) {
     const limit = this.limits.get(scope);
     if (!limit) return Infinity;

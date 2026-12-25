@@ -8,6 +8,7 @@ import { purgePageDownloads } from "../downloads/purge";
 import { documentBodySelection, readableDocument, readableRows } from "../downloads/store";
 import { canCreatePage } from "../sidebar/creationAccess";
 import { appendDocumentUpdate, oweLogScrub, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
+import { retireDocumentSearch } from "../storage/base/search";
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import { readCatalogState } from "../sync/catalog";
 import { recoveryLocked } from "../sync/outbox";
@@ -846,6 +847,7 @@ export class DocumentDrafts {
       yield* tx.run({ table: "document_edits", key: id }, "DELETE FROM document_edits WHERE page_id = ?", [id]);
       yield* setHeadBlock(tx, id, "", null, null);
       yield* deleteDraftText(tx, id);
+      yield* retireDocumentSearch(tx, id);
       yield* tx.run({ table: "sync_detached_updates", key: id }, "DELETE FROM sync_detached_updates WHERE page_id = ?", [id]);
       yield* tx.run({ table: "document_drafts", key: id },
         "UPDATE document_drafts SET retired = 1, blocked = 0, refusal = NULL, refused_catalog = NULL, recovery_text = NULL WHERE page_id = ?", [id]);

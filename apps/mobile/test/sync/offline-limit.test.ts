@@ -421,3 +421,19 @@ it("keeps the stored body when a limit locks a page, hidden until the server con
   expect(await device.opens()).toBe(true);
   expect((await device.typed()).stored).toBe(true);
 });
+
+it("finds typing that waits to be sent until the limit passes, and not a search later, though nothing had noticed yet", async () => {
+  const device = await ipad(30 * DAY);
+  device.cloud.online = false;
+  await device.type();
+  const ids = async (words: string) => (await device.engine.search(words)).map(({ id }) => id);
+  expect(await ids("Typed")).toEqual([note.id]);
+  expect((await device.typed()).locked).toBe(false);
+  // Only time passes: no alarm rings and no other read asks.
+  device.clock.passed += 30 * DAY;
+  device.clock.wallMs += 30 * DAY;
+  expect(await ids("Typed")).toEqual([]);
+  expect((await device.typed()).locked).toBe(true);
+  expect(await device.replica.read("SELECT 1 FROM replica_search_entries WHERE source <> 'retired' AND original LIKE '%Typed%'")).toEqual([]);
+  expect(await device.replica.read("SELECT 1 FROM search_pages WHERE body LIKE '%Typed%'")).toEqual([]);
+});

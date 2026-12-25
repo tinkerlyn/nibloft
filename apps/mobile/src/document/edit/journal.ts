@@ -13,6 +13,7 @@ import {
   type Task,
   type WriteTransaction,
 } from "../../storage";
+import { retireDocumentSearch } from "../../storage/base/search";
 import { betweenStatements, guardCommit, storageTransaction } from "../../storage/transaction";
 import { recoveryLocked } from "../../sync/outbox";
 import { deleteDraftText, orphanedDraftText, serverColumn, serverStateRows } from "./access";
@@ -176,7 +177,7 @@ export function* renumberDocumentEdit(tx: WriteTransaction, pageId: string, from
   ]);
 }
 
-/** Deletes every unacknowledged local row of a page, its journal rows and its draft rows' typed text. */
+/** Deletes every unacknowledged local row of a page, its journal rows, its draft rows' typed text, and their words from search. */
 export function* discardDocumentEdits(tx: WriteTransaction, pageId: string): Task<void> {
   if (yield* documentEditsHeld(tx, pageId)) return;
   yield* storageTransaction(tx).runInternal(
@@ -186,6 +187,7 @@ export function* discardDocumentEdits(tx: WriteTransaction, pageId: string): Tas
   );
   yield* tx.run({ table: "document_edits", key: pageId }, "DELETE FROM document_edits WHERE page_id = ?", [pageId]);
   yield* deleteDraftText(tx, pageId);
+  yield* retireDocumentSearch(tx, pageId);
 }
 
 /**

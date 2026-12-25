@@ -4,6 +4,7 @@ import { ConnectionError } from "../../connection/errors";
 import type { EditingHold, FetchedBody } from "../../downloads/queue";
 import { DownloadFenced, readableDocument, readableRows } from "../../downloads/store";
 import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, type DocumentEditTracking, type MoveTracker, type Written } from "../../reuse/document";
+import { searchClosedPage } from "../../search/unsent";
 import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit, storageTransaction } from "../../storage/transaction";
 import { finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../../sync/catalog";
@@ -642,7 +643,10 @@ export class DocumentSession {
     // A pane closing sends at once, after the edits it queued have committed.
     void drafts.journal
       .settled()
-      .then(() => drafts.sender.flush())
+      .then(() => {
+        searchClosedPage(this.registry.options.replica, this.pageId);
+        return drafts.sender.flush();
+      })
       .catch(() => undefined);
   }
 

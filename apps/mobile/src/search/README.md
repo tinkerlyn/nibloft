@@ -36,7 +36,23 @@ Each is a difference the device can't avoid with what it holds. Those marked †
 - **Index statistics.** The server's BM25 counts every page on the instance, including other people's, trash and templates. The device counts only its replica. Results with the same matches keep their order. When results match in different places or with different frequencies, the order can differ. The fixture holds exactly when the instance holds only the account's pages.
 - **Other page types.** The server indexes the text of surface pages (notebooks, whiteboards); the device indexes only Document bodies.
 - **Equal scores.** Creation order on the device stands in for the server's index rows. Pages that existed before the server's migration 0060 were numbered in table order.
-- **Unsent edits.** The device indexes the downloaded Document, not local edits that are still waiting to be sent, as before.
+- **Unsent edits.** The device finds what was typed on it before the server has it (see [Unsent edits](#unsent-edits)); the web finds it once it is sent. Not found: a page created on the iPad that the server doesn't have yet, which has no catalog title and so no row in the index.
+
+## Unsent edits
+
+The index of a Document holds what its reader shows: the downloaded body with the page's unsent editor rows on it. `readSearchedRows` in `../document/edit/shown.ts` picks the rows, by the rule `readShownDocument` follows, with one addition: once the last row is acknowledged a reader goes back to the body, and search keeps the acknowledged rows on it until the body that carries them arrives, so a word never vanishes in between. A passage names its block as before, so a hit leads to the same block before and after the edit is sent. The page's links in the library still follow the body alone.
+
+`indexStoredDocument` reads the rows, projects the page and writes the index in one transaction. It runs:
+
+- **in the write that stores a newer body** (`downloads/queue.ts`) and in the rebuild;
+- **when typing pauses** for 1.5 seconds (`TYPING_PAUSE`), **when the page closes**, and **before a search** reads the index (`UnsentSearch` in `unsent.ts`, held by `SyncEngine`). Never on a key;
+- **at launch and after each sync**, for every page whose index is behind its rows.
+
+Nothing is stored for a page that waits to be indexed: the rows are the durable record. The index says which rows it holds, as one `search_links` entry (`searched`: the body's version and a digest of the rows' IDs) written with the passages. A page without that entry holds the body alone. So a pass over all pages costs a few small queries for each page with unsent edits, a killed app catches up at its next launch, and the search sheet never says it is updating because of typing: only `search_backfill` jobs do that.
+
+**Locked and discarded words must not be found.** `retireDocumentSearch` (`../storage/base/search.ts`) takes a page's passages and indexed body out of search and queues its rebuild from the body. It runs in the write that locks a page's edits (`holdDocumentEdits`, which every lock goes through: reading only, a lost space, a refusal, the end of offline use) and in the write that discards them. The rebuild leaves locked rows out, and so does every later write of the index. Releasing the lock marks the page, and its words are found again. The removal worker then deletes the retired words from the files as below. A search after the end of offline use locks first (`checkPolicyDeadlines`). `test/search/unsent-edits.test.ts` checks each of these at every commit and with a kill at every write, and scans the search tables, the FTS segments and the write-ahead log.
+
+Cost (Apple silicon Mac under Node, median of 12): 10 ms for a page of 50 paragraphs, 22 ms for 500 and 51 ms for 2,000 (472 KB); 0.4 to 0.6 ms when the index is already right. Measure with `NIBLOFT_UNSENT_BENCH=1 pnpm --filter @nibloft/mobile exec vitest run test/search/unsent-edits.test.ts -t "cost of" --silent=false`.
 
 ## Index, rebuild and removal
 
@@ -52,7 +68,7 @@ FTS5's `secure-delete` option is meant to remove a deleted row's words from the 
 
 The page index doesn't use secure-delete. Without it, FTS5 removes a row from the index by adding a delete marker, and a deleted row's words stay in older index segments until FTS5 merges them. So:
 
-- **Removing a page and losing access** delete the page's row (or clear its body) in the transaction of the change, and mark the index (`search_scrub`). The removal worker then runs an FTS5 `optimize`, which rewrites the index without the removed words. Download eviction and a body becoming unavailable do the same. When a linked page is granted or lost, the Documents that link to it have their body cleared in the same transaction, so a saved link title is never left searchable, and are projected again by the rebuild. Otherwise a body is cleared only when the page's last passage goes, so a new version of a page that is still readable replaces its body without a scrub.
+- **Removing a page and losing access** delete the page's row (or clear its body) in the transaction of the change, and mark the index (`search_scrub`). The removal worker then runs an FTS5 `optimize`, which rewrites the index without the removed words. Download eviction and a body becoming unavailable do the same. When a linked page is granted or lost, the Documents that link to it have their body cleared in the same transaction, so a saved link title is never left searchable, and are projected again by the rebuild. Locking or discarding a page's unsent edits does the same to that page. Otherwise a body is cleared only when the page's last passage goes, so a new version of a page that is still readable replaces its body without a scrub.
 - **Signing out and account recovery** empty the index in their own transaction with FTS5 `delete-all` (`purgeReplicaDerivedData`). Nothing is left for a later scrub.
 - **Older versions of pages the account can still read** stay: a renamed page's earlier title and a body's earlier text remain in old segments, unreachable by search, until FTS5 merges them. This is the accepted trade-off.
 

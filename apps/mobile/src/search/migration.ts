@@ -76,9 +76,10 @@ const clearLastBody = `
       UPDATE search_pages SET body = '' WHERE page_id = old.page_id AND length(body) > 0
         AND NOT EXISTS (SELECT 1 FROM replica_search_entries WHERE page_id = old.page_id AND source = 'document');
 `;
-// A retired passage always clears the body. Passages are retired only when their page is removed, or when a page they
-// link to gains or loses access (refreshLinkedDocuments): the body may hold a link's saved title that must not stay
-// searchable, and the page is queued to be indexed again in the same transaction.
+// A retired passage always clears the body. Passages are retired only when their page is removed, when a page they
+// link to gains or loses access (refreshLinkedDocuments), or when the page's unsent edits are locked or discarded
+// (retireDocumentSearch): the body may hold a link's saved title, or typed words, that must not stay searchable, and
+// the page is queued to be indexed again in the same transaction.
 const clearBody = `
       UPDATE search_pages SET body = '' WHERE page_id = old.page_id AND length(body) > 0;
 `;
