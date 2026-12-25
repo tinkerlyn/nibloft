@@ -307,11 +307,18 @@ describe("typing a strict server refuses, on an open page that takes no read", (
       await d.send();
     }
   }
-  /** The typing waits on for the open page to take the smaller page or to close, and is recovery text then. */
+  /**
+   * An incomplete page takes the sender's read: the typing is recovery text at once. On the others it waits on for the open
+   * page to take the smaller page or to close, and is recovery text then.
+   */
   async function smaller({ w, d, pane, ends }: Page & { pane: TestPane; ends: () => Promise<unknown> }) {
+    const incomplete = JSON.stringify(state(d)) === JSON.stringify(INCOMPLETE);
     w.server.replyLimit = FULL;
     await attempts({ d });
-    expect(await typed(d)).toContain(" mine");
+    if (incomplete) {
+      expect(await d.rows()).toEqual([]);
+      expect(await d.recovered()).toBe(" mine");
+    } else expect(await typed(d)).toContain(" mine");
     await ends();
     await d.settle();
     await w.time.advance(HOUR);

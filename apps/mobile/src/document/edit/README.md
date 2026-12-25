@@ -533,15 +533,15 @@ without `strict` until they are acknowledged; the next batch is strict again.
 
 With the editor open, a round whose read the session did not take writes nothing, neither recovery text nor a naming
 row: the editor still shows the typing the round would move, which would then show twice until the next pull. That is
-when the session could not store the read, or returned before it because it is read-only (incomplete, too large, not
-writable, or another `readOnlyReason`) or not open: such a round takes this branch rather than planning on the replica.
-A page where rows are set aside takes the read all the same before its first one, and while a move may be torn (Typing
-from before, in Set-aside rows under [The session as built](#the-session-as-built)). The rows go strict again as they
-were; the server's next refusal starts another round, and the round counts toward the limit below. When no round reached
-the editing document, the third refusal sends the rows plain with no read first (a fallback for `refusals` sets no
-`plainRead`): nothing is repaired, named or recovered, and the server hides what a plain send hides. That is what `main`
-loses in the same situation, where its read before the send cannot reach the editing document either. On a page the
-server does not answer whole the rows wait instead (Edits that wait for a smaller page under [The screen](#the-screen)).
+when the session could not store the read, or returned before it because it is not open, or read-only for any reason but
+`incomplete` (too large, not writable, or another `readOnlyReason`): such a round takes this branch rather than planning
+on the replica. A page that is `incomplete` takes the read all the same, whatever waits (Typing from before, in
+Set-aside rows under [The session as built](#the-session-as-built)). The rows go strict again as they were; the server's
+next refusal starts another round, and the round counts toward the limit below. When no round reached the editing
+document, the third refusal sends the rows plain with no read first (a fallback for `refusals` sets no `plainRead`):
+nothing is repaired, named or recovered, and the server hides what a plain send hides. That is what `main` loses in the
+same situation, where its read before the send cannot reach the editing document either. On a page the server does not
+answer whole the rows wait instead (Edits that wait for a smaller page under [The screen](#the-screen)).
 
 **Fallbacks.** When the plan leaves a unit unaccounted, or the iPad's check says the server would refuse the batch
 still, the rows through the naming row go without `strict` (`unaccounted`). The rows fall back too at the third refusal
@@ -1667,25 +1667,75 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
     state, without the deletions of text the server holds. It has them all when the row is written, or the page would be
     read-only, but it can lose one before the row leaves, and the row would then send it without the insertion that
     waits. The sender's repair follows the same rule (Missing dependencies under [As built](#as-built)). With the editor
-    closed the sender does not repair the iPad's own moves on such a page, as the session does not on a page that is
-    read-only.
-  - **Typing from before.** The page can open, or become read-only, with typing unsent. Before its first read, and while
-    a move may be torn, the session still takes the read the sender needs after a strict refusal (`waits` in
-    `moveRepair`), so that this typing gets its place or becomes recovery text. On a page not read yet that read also
-    repairs this iPad's moves, as on a page that takes edits (`first` in `repairMoves`): typing a browser moved stays
-    with its text, and a browser's words in a line the person joined are kept. While a move may be torn, or a change has
-    no place, nothing is repaired: typing a browser moved then becomes recovery text instead, and the browser's words
-    can be lost ([Not yet supported](#not-yet-supported)). A page that has been read and is `incomplete` only because a
-    change of the server's has no place on it takes no such read (Not yet supported as well). The page takes edits no
-    earlier for any of this: that waits for a read of its own (`unread`).
+    closed the sender does not repair the iPad's own moves on such a page.
+  - **Typing from before.** The page can open, or become read-only, with typing unsent. While it is `incomplete`,
+    whatever waits, the session still takes the read the sender needs after a strict refusal (`moveRepair`), so that
+    this typing gets its place or becomes recovery text. It also repairs this iPad's moves against that read, as on a
+    page that takes edits (`read` in `repairMoves`), but for the copies it leaves (below): typing a browser moved stays
+    with its text, and a browser's words in a line the person joined are kept. The same goes for a read before a send
+    that is the first to find half of a move. With rows not read yet (`unread`) the page still takes edits only after a
+    read of its own; otherwise it takes them once nothing waits any more, and the sender's read can bring what was
+    missing as any other read can. A read of the page's own repairs nothing while the page is `incomplete`.
+  - **What it repairs against** is the sender's read alone, not all the server is known to have held (`known`). That can
+    hold a deletion the server lost again, and the person's copy of that text, not sent yet, can then be the only one
+    that shows: a repair that takes the text for deleted would delete the copy as well. For the same reason nothing is
+    repaired while the server's own state waits for text the iPad has not got either: it can hold the deletion of a move
+    and not its insertion yet, and it refuses every send until then (`document_dependencies_missing`).
+  - **What it leaves** on such a page is the iPad's own copy of a text that another device moved or deleted, and a line
+    put back that another device deleted (`settle: false` in `MoveTracker.repair`). A page deletes that copy because it
+    notices when the server loses the other one, and sends it back (`restoreLost`). A page that waits, or that has no
+    `known`, does not: the text would be gone from every device. A page that opened incomplete is built again once it is
+    whole (step 5 under [Storing a read](#storing-a-read)), and is then like any other. Only these deletions are left
+    out, and not where the repair itself wrote the whole text again (`writtenAgain`): that text is the iPad's own. All
+    else is decided as on any page, also while a move may be torn, where every reply looks as if the server had lost
+    something: what another device wrote into text the iPad moved is copied, typing another device moved follows its
+    text, and the copies whose text may show nowhere else are noted (`unseenCopies` and `keptCopies` under [Edits that
+    move text](#edits-that-move-text)), so that no later repair deletes them.
+  - **What shows twice for it.** A line that the person and a browser both joined is on the page twice from that read
+    on, where a page that does not wait shows it once. What becomes of the iPad's copy:
+    - The page is whole, and stays open, before the row leaves: the next repair deletes the copy, unless it is one of
+      those noted.
+    - The row leaves before that: the server has the line twice, and so has everyone, until somebody deletes one of
+      them. No repair takes a copy back that the server holds. That is what happens when the request after the read
+      works, and on a page that never becomes whole. `main` ends in the same way there, and unless a move may be torn it
+      also loses refused typing that is recovery text here.
+    - Not when the person joined it to the line above and that one further up, and the browser made only the first of
+      the two joins. The browser's copy is then in a line that the person's row deletes. The repair writes it again
+      where the person's text went, and the person's first copy goes: the line shows once, also on the server. It shows
+      twice when the line has fewer than four characters, when the repair wrote only a part of it, when it wrote it
+      into another line than the person's copy is in (a browser that has not read that line can delete it), or when the
+      browser's line was not written in one go: a part of it typed again, or by someone else.
+    - The page is closed or the app killed before the row leaves: the same, also when the page opens whole, but once
+      where the person joined it further up. `main` shows a single join once then only where a change has no place, and
+      only while the page has not read the browser's change by itself. An open page looks every ten seconds, and after
+      that `main` shows it twice as well, also where the person joined it further up ([Not yet
+      supported](#not-yet-supported), "A page that waits, opened again before its row leaves").
+    - The page opened with something waiting, and what it waited for has come: the line shows once, however the page is
+      left.
+    - Access to the page ends first: nothing is sent, and the server has the line once.
+
+    What becomes of the copy is pinned in `waiting-page.test.ts`, and counted in a walk of the tracker alone ([The loss
+    walks](#the-loss-walks)).
+  - **What the server can lack for it.** The person joined a line to the one above, a browser joined that one further
+    up, and another browser joined the person's line to the one below. The sender has read all that when the server
+    loses the last of the three. The line then shows on the iPad and nowhere else, until the page is opened again
+    there: that sends it back, once. The repair had given up following the person's copy, because the server showed the
+    text it was made from as deleted. In 240 cases built around this, `main` keeps the line on the server in 10 where
+    this does not, and in 26 it has lost the line for good where the server has it here. Giving up later was tried: the
+    line then came back twice in 10 of 20 cases.
+  - **When it does not run**: when the page took other server state while the read was under way. That can be newer, and
+    words a browser deleted or moved since would come back from the older one. After a strict refusal the sender's next
+    round reads again. A page with `known` that takes edits is repaired against that instead. Nor does it run on a page
+    that is view-only as well, which `incomplete` hides.
   - **What that read costs.** Until it works the page's rows wait, those the server would take too. The server does not
     answer a page over 4 MiB whole, so there they wait until the page is smaller, and the person is told (Edits that
-    wait for a smaller page under [The screen](#the-screen)). The rest `main` does on a page it has read, and here it can
-    also happen before the first read:
+    wait for a smaller page under [The screen](#the-screen)). While a move may be torn, each of the sender's reads makes
+    the page's next poll read once more. The rest `main` does on a page it has read, and here it can also happen before
+    the first read:
     - When the page's own read is answered first and arrives last, what a browser wrote between the two looks lost and
       goes to the server once more, as lost state. The server holds it already, and nothing changes.
     - When the sender's read is answered first and arrives last, it lacks what was deleted since, which looks like half
-      of a move: the page is read-only again until a send is taken, the server changes or the page is opened again.
+      of a move: the page is read-only again until its next poll, which reads once more.
     - When the page is closed and opened again during the sender's read, it is built without that read and shows typing
       that is recovery text by then, until its next read that works.
   - **Tried again** (`placeAside`) each time server state is applied: a row that has its place back shows. What a row
@@ -2013,11 +2063,12 @@ The next slice mounts the session in a screen. What the screen has to handle:
   from before is refused by a strict server; and where a read is older than the body downloaded meanwhile.
 - **`known-losses.test.ts`**: what still goes wrong, as expected failures (`FAULT:`), each beside a passing test of the
   same steps: moved text sent as deleted, a word behind text the iPad moved, a deletion the sender's repair leaves out,
-  typing that only a replaced body holds, a refusal while a move may be torn, typing a strict server refuses: where the
-  page was downloaded again, where a change of the server's has no place on it and where a journal write failed, and on
-  a server put back to an older backup what it lost when the stored copy builds on a row not sent yet, and a word typed
-  into a line that a browser had deleted. Each has its entry under [Not yet supported](#not-yet-supported). Where the
-  page is too large to read, the typing waits and the person is told.
+  typing that only a replaced body holds, typing a strict server refuses: where the page was downloaded again and where
+  a journal write failed, a line another device moved, whose copy only a replaced body holds, a line with a mention or a
+  hard break that the person and a browser both joined to the one above, and, on a server put back to an older backup,
+  what it lost when the stored copy builds on a row not sent yet and a word typed into a line that a browser had
+  deleted. Each has its entry under [Not yet supported](#not-yet-supported). Where the page is too large to read, the
+  typing waits and the person is told.
 - **`opened-again.pages.test.ts`** and **`merged-rows.pages.test.ts`**: whole pages with unsent edits that a browser
   changed too, left open, closed, or killed, also as the read is stored, and opened again or sent while closed, with
   strict updates and without. The first: a line the person joined that a browser joined too, moved elsewhere, typed into
@@ -2044,6 +2095,16 @@ The next slice mounts the session in a screen. What the screen has to handle:
   its repair does what an ordinary page's does: typing a browser moved stays on the page alone, also when the request
   after the refusal fails, and a browser's words in a line the person joined are kept, whenever the page's first read
   arrives; and that such a page does not repair when it only opens.
+- **`waiting-page.test.ts`**: the same on a page that waits after its first read, or that opened with something waiting
+  in its body. Refused typing is recovery text, or stays on the page alone when a browser moved it, and a browser's
+  words in a line the person joined are kept: while a change has no place on the page, on the server or on the page
+  alone; while a move may be torn, with the rest coming back before the sends are over; once the page takes edits again,
+  with plain sends too; when it waits a second time; and when it reads something else during the sender's read. Then
+  what the repair must not do: take the person's copy of a text the server shows nowhere else, whether the server lost
+  its deletion or waits itself, the browser's copy was collected, or the iPad has hidden it; take the copy of a line
+  both joined, which the server can lose; go by a read that is older than the page; or write on a page that became
+  view-only during the read. Last, what becomes of a line that shows twice for it, sent, whole again, opened again,
+  without access or joined further up, with a known fault (`FAULT:`).
 - **`aside-rules.test.ts`**: the conditions behind set-aside rows one by one: which deletions an update keeps for a
   server that holds a part of the text, which the sender's repair sends when nothing waits, when a stored row does (one
   that only deletes too) and when a change waits on the server, what a waiting row's deletion counts for, and that a
@@ -2206,6 +2267,65 @@ typing that is recovery text shows on the page too), and other typing is no long
 typed word inside another one, "i01 i0214", as the tracker maps it by the letters the two share ([Edits that move
 text](#edits-that-move-text)); it was lost before. The sender's read repaired in 26 rounds. Without this mode none of
 the three walks came to a read that this decides, in 6,108 seeds.
+
+**A page that waits.** (Counted, like the tracker's walk below, before the rule for a lost reply and the one that builds
+a page again once it is whole.) With `NIBLOFT_LOSS_WAITS=1`, alone or with the other, a change now and then reaches the
+server before the paragraph it was made in: a word typed there, or moved there, whose deletion applies at once. The
+server refuses every send until the paragraph comes, a few steps later, after the loss or at the end. This too is for
+comparing; in 2,100 seeds without it no change waited on the page when the sender read. On seeds 100001-102100 with both
+variables and strict sends, typing is lost in 290 seeds where it was in 343 without the sender's read on every page that
+waits: 53 lose none any more, 10 lose less. Four seeds are worse in one way. In 100406, 101930 and 102031 typing that
+was lost is there, but inside another word ("w01 i0118"), as in 61892 above. In 101231 a browser deleted a line, and the
+server lost that deletion. With the read the page takes edits again, and like any other sends the deletion back, with
+what was typed in the line since. Without it the page stays read-only and sends nothing: until the tab that deleted the
+line returns, the server then still shows a browser's w009 and the person's i010, i014 and i016, which it had taken, and
+which are gone here; if that tab never returns, they stay. Once it returns both end alike, but for i017 and i018, typed
+there and not sent, which are recovery text with the read and lost without it. With plain sends one seed of 1,050 (from
+110001 on) loses typing no longer. The rest ends the same with and without the read, but for seeds that differ from run
+to run: the closed walk on 810001-811002 and 820001-821002, the open one on 830001-831002 and 840001-841002, and the
+third on 100001-101050, with either variable alone too.
+
+**What these seeds cannot show.** The person on the third walk's iPad only types and deletes, and never joins or moves
+a line. So none of these numbers says anything about two rules of the repair on a page that waits: that it deletes none
+of the iPad's own copies, and that it does not go by an older read (Set-aside rows under [The session as
+built](#the-session-as-built)). The tests of `waiting-page.test.ts` do: "a line the person and a browser both joined",
+"a line the person joined, when the browser's copy of it shows nowhere" and "the sender's read arrives late on a page
+that waits". With `NIBLOFT_LOSS_JOINS=1` the person now and then joins a line to the one before, and a browser joins
+lines too, often the same ones; this again is for comparing. It is no proof of the two rules either: on seeds
+200001-200600 with all three variables and strict sends, with some 500 joins on the iPad and 1,060 in the browser, the
+code from before the two rules loses no more lines, but for two seeds that differ from run to run (200391 and 200561).
+Beside `main`, typing is lost in 95 of these seeds where it was in 106. In 200101 and 200199 a browser's word is there,
+but split by another put inside it, as above. The two versions take the same steps in 590 of the seeds, and there
+nothing is on the page twice that is there once on `main`. One of the other ten, 200403, varies from run to run on
+`main` as well. In 200270 they part over typing that `main` has lost by then, and in 200325 over whether the page takes
+a word; after that, two confirmed words are lost here in the one, and one is lost and one is there twice in the other,
+and `main` loses another.
+
+**The tracker on a page that waits.** `moves.waits.random.test.ts` in the model walks the tracker alone: the iPad moves,
+splits and deletes lines, then only reads, up to three times, while three browsers do the same, and then is whole. It is
+the walk that shows what a repair with `settle: false` leaves and what it must note: 60 of its seeds lost text while
+such a repair took no note of text the iPad itself had hidden, and they are its test. `WAITS_SEEDS` and
+`WAITS_FIRST_SEED` compare three repairs while the page waits: none (`main`), one that settles, as on a page that does
+not wait and reads as often, and this one. Seeds 1-20000, run with no row sent while the page waits and with some:
+
+| Seeds in which, at the end | None | One that settles | This one | Only this one, not none | Only none, not this one |
+| --- | --- | --- | --- | --- | --- |
+| text is lost, nothing sent | 5,493 | 5,407 | 5,399 | 202 | 282 |
+| text is there twice, nothing sent | 1,509 | 1,540 | 1,769 | 369 | 80 |
+| text is lost, rows sent | 7,526 | 5,363 | 5,350 | 98 | 2,827 |
+| text is there twice, rows sent | 2,177 | 1,431 | 2,610 | 584 | 34 |
+
+Only the differences between the columns count: four sides move and delete the same five lines, so text is lost often
+with any repair, also with nobody deleting a line (261 of seeds 1-2000 with this repair, against 515). With nothing
+sent, no seed loses text with this repair that one that settles keeps. Of the 369 seeds with text twice, 312 have text
+twice with one that settles as well, mostly where the iPad had copied what a browser wrote into text it had moved, and
+a browser then moved that too. 58 have text twice only with this repair: in all but one (7667) a copy it left was noted
+as perhaps the last one before the page was whole, and stays. One seed has both. With rows sent, 584 seeds have text
+twice only with this repair and 34 only without one. Of the 584, `main` ends right in 317. In 245 it loses text that is
+kept here; in 19 it is right, and here a word that somebody deleted is there as well; in 2 each version loses some; and
+in 1 it is right, and text is lost here. On real pages two causes were seen: the server has taken a copy, which is then
+never deleted, and a browser moves text again that the iPad had copied out of a line it removed (What shows twice for
+it, in Set-aside rows).
 
 ## Drafts made on the iPad
 
@@ -2473,15 +2593,15 @@ describer's labels and the cards' readings; the slot closes it when the account 
   page's edits wait. `AccountSender` (`largePages.ts`) notes that answer, and `editorBlock` reports `unsentTooLarge`
   while the page also holds an edit of the person's; rows that only give back text the server lost do not count. Nor
   does the read before a send for moves, without which the edits leave too. They do not while a repair is not stored
-  ([Storing a read](#storing-a-read), step 5): on an open page too large to read they then wait, and this banner does not
-  say so (from the code, not tested). The banner stays the same through the sender's attempts, so VoiceOver says it once.
-  It ends when the page is read whole, and then the edits leave by themselves. The note is in memory: after a launch the
-  banner comes with the sender's first attempt, so not before the iPad has been online. An open editor that takes no
-  read for the round after a refusal (it has no text, was found too large itself, or holds a change that has no place)
-  does not send the refused typing plain while the banner is up: `AccountSender` asks the server for it, and the rows
-  wait. Once the server answers, they wait for the editor to take the answer or to close. Everywhere else these edits
-  count as any unsent ones: signing out asks first, Remove downloads and moving the page to the trash refuse, the body
-  stays, and the recovery list names the page once it is in the trash.
+  ([Storing a read](#storing-a-read), step 5): on an open page too large to read they then wait, and this banner does
+  not say so (from the code, not tested). The banner stays the same through the sender's attempts, so VoiceOver says it
+  once. It ends when the page is read whole, and then the edits leave by themselves. The note is in memory: after a
+  launch the banner comes with the sender's first attempt, so not before the iPad has been online. An open editor that
+  takes no read for the round after a refusal (it has no text, or was found too large itself) does not send the refused
+  typing plain while the banner is up: `AccountSender` asks the server for it, and the rows wait. Once the server
+  answers, they wait for the editor to take the answer or to close. Everywhere else these edits count as any unsent
+  ones: signing out asks first, Remove downloads and moving the page to the trash refuse, the body stays, and the
+  recovery list names the page once it is in the trash.
 
   A refused keystroke (a refused acknowledgment or the input's `refused` event) shows `mobileDocumentEditor.refused.*`
   for five seconds and is announced. Discard runs `DocumentDrafts.discardEdits` and then `session.retry()`: the editing
@@ -4628,10 +4748,11 @@ Four rules hold for all steps:
     lists it as a page after that record (`forgetListedPageSources`). When its database's batch drops its frame after
     the catalog already lists it as a page, the batch records the database again (`document_row_source_kept`), and a
     trash hold before the next catalog write is taken for a row's, as for the draft above.
-- Eight things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
+- Ten things about [edits that move text](#edits-that-move-text) to fix before the Document editor is switched on, none
   built: the first found in the second review, the second with the rule for copies the server may show nowhere, the
-  third in the review of the two characters that no text holds, the fourth with the rule for a line put back, and the
-  last four in the review of that rule. The last three are the same on `main`:
+  third in the review of the two characters that no text holds, the fourth with the rule for a line put back, the
+  next four in the review of that rule, the last two in that of the sender's read on a page that waits. The three before
+  those two are the same on `main`:
   - **Slower sends while typing, against a server without strict updates.** The read before a send counts against the
     same request budget as the sends, so a page edited all the time sends about half as often: an Enter every three
     seconds for three minutes made 29 sends, the longest gap 36 seconds. With [strict updates](#strict-updates) the
@@ -4688,6 +4809,23 @@ Four rules hold for all steps:
     the line before the send. The recovery text is " ty" instead of " typedone typedtwo". Without the deletion and undo
     it is whole. Pinned as a failing test in `send.strict.typing.test.ts`, "FAULT: brought back by undo, it is recovered
     as well".
+  - **A page that waits, opened again before its row leaves, shows a line twice** (a rare known fault). The sender's
+    read is stored, the copy is left (What shows twice for it, in Set-aside rows under [The session as
+    built](#the-session-as-built)), and when the requests after it fail and the page is closed or the app killed, the
+    line is there twice when it opens, and is sent so. That is so for a single join, where a move may be torn or a
+    change has no place. `main` ends so too in both cases once the page has read the browser's change by itself, which
+    it stores as well, and before that where a move may be torn; it also ends so after such a read where the person had
+    joined the line further up, which shows once here. The build of the page opened again does not know that the read's
+    deletion is another device's. Pinned in `waiting-page.test.ts`, "FAULT: shows once when the page is opened again
+    before the row leaves".
+  - **A line with a mention, joined by the person and by a browser, loses the mention.** The page holds "alpha",
+    "second" and "Meet @Anna at five". The person joins the last line to "second", and before that is sent a browser
+    does the same. The server loses nothing. The page ends as "alpha", "secondMeet " and " at five" everywhere: the
+    text is there, in two lines, and the mention is gone. A hard break goes the same way. The iPad's join keeps the
+    lower paragraph and writes "second" into it, as in the join around a hard break above ([What
+    remains](#what-remains)); the browser's keeps the upper one and deletes the lower one. Together both are gone, and
+    the repair writes back only text. With the person's join alone the line is whole. `main` does the same, on an
+    ordinary page, every time. Pinned in `known-losses.test.ts`, "FAULT: is one line, with the node".
 - **A page opened again can show a line twice that it showed once, for everyone: what a repair knew is not stored** (a
   rare known fault). The person deletes the line "gone" and joins "second" to "alpha", unsent. A browser that has read
   neither moves "alpha" and "second" into "gone". The page reads that and shows every line once. Then it is closed, or
@@ -4863,31 +5001,6 @@ Four rules hold for all steps:
   Another way there needs one loss only, and `main` fails it too: the browser's word also builds on text the server
   lost, so the server's copy keeps it waiting until the iPad has sent that text back. The three parts cure that as well.
   Pinned in `rounds.test.ts`, "FAULT: keeps what a browser typed behind text the iPad moved ...".
-- **Typing a strict server refuses while a change of the server's has no place on the page is lost: to fix before the
-  Document editor is switched on** (`main` does the same, with nothing lost on the server). The person types into a
-  paragraph, the row does not leave, and a browser deletes the paragraph. A change arrives that builds on text the
-  server has not got yet, so the open page is `incomplete` until that text comes. The typing leaves meanwhile and is
-  refused, the session takes no read, and the third refusal sends the row plain ([What a fallback can
-  lose](#strict-updates)). The cure would be to take the read on every page that is `incomplete` (`waits` in
-  `moveRepair` in `session.ts` without its second part), and to repair with it (`first` in `repairMoves`), or the next
-  entry's faults come with it. It needs the walks. Pinned in `known-losses.test.ts`, "typing a strict server refuses
-  while a change of the server's has no place on the page".
-- **A strict refusal while a move may be torn: to fix before the Document editor is switched on.** Half of a browser's
-  move is back on the server (`torn`). The round after a refusal takes the sender's read, does not repair, and goes on
-  as if it had. When the rest of the move comes back, and the page reads it before the sends are over, two orders end
-  wrong:
-  - The person joined a line to the one before, and a browser has typed into it. Nothing accounts for the browser's
-    words, so the row goes plain at once and hides them, with what the browser types meanwhile.
-  - A browser joined the line with the person's typing to the one before. The typing becomes recovery text. The next
-    request fails, and the page's own read arrives with the rest of the move: now the page follows the typing and shows
-    it too, for good.
-
-  `main` has both on a page that has been read. Before the first read it takes no read, asks again as it was, and in
-  these two orders ends right, so there they are new. When the rest of the move does not come back in time, `main` loses
-  the words and the typing before the first read. Repairing on such a page before its first read too (`first` without
-  `!this.torn`) cures both there, and ends the third walk's seeds 60001-62100 with `NIBLOFT_LOSS_READS=1` no worse than
-  this; the other walks have not been run with it. A page that has been read needs the same. Pinned in
-  `known-losses.test.ts`, "a strict refusal while a move may be torn".
 - What a page over 4 MiB still does not say. Without unsent edits, one that has to be read first says that a part of it
   has not arrived (`incomplete`), and not that the page has to be smaller for that. After the page has become smaller and
   its edits have left, an open one says so too until it is opened again.
@@ -4900,11 +5013,11 @@ Four rules hold for all steps:
   keeps the typing. Pinned in `large-page.test.ts`, "FAULT: is recovery text after that page has become smaller while it
   was closed, not lost".
 
-  For whoever changes the sender next: `AccountSender` makes the rows of an open page wait only while the server does not
-  answer that page whole (`if (waits)` in `asking`). Were they to wait in every round for which the open editor asks for
-  no read, 3 more pinned losses in `known-losses.test.ts` would become recovery text: a change that has no place, and a
-  failed journal write (2 cases). Only that file and `large-page.test.ts` have been run with it, not the walks. It would
-  concern pages of any size, so it belongs in the sender itself (`strictRound`).
+  For whoever changes the sender next: `AccountSender` makes the rows of an open page wait only while the server does
+  not answer that page whole (`if (waits)` in `asking`). Were they to wait in every round for which the open editor asks
+  for no read, 2 more pinned losses in `known-losses.test.ts` would become recovery text, those of a failed journal
+  write. Only that file and `large-page.test.ts` have been run with it, not the walks. It would concern pages of any
+  size, so it belongs in the sender itself (`strictRound`).
 - **Typing a strict server refuses after a journal write failed is lost: to fix before the Document editor is switched
   on** (`main` does the same). When the page cannot write to its journal (the disk is full), it is read-only (`failed`)
   until the person taps Retry or opens it again. Rows written before that still leave. The session takes no read for the
@@ -4944,6 +5057,19 @@ Four rules hold for all steps:
   is the one that takes the word; `main` loses words in the first eight too, and took other steps in the last. Giving
   every such row only the deletions the server lacks was tried: it mended two of the five known then (1375 and 1398) and
   brought deleted text back in more seeds of the closed walk, 8 of 480 against 4.
+- **A deletion is stored without the move it belongs to: to fix before the Document editor is switched on** (`main`
+  does the same). The iPad gets a line another device moved in a downloaded body, and then reads a later change. The row
+  it stores for that read holds only the text the page lacks, but every deletion of the server's, so that of the line's
+  old place too, while the copy is in the body alone. When the server then loses the move and the iPad downloads that
+  page, the copy is only in the replaced body, which lives in memory (Keeping what only replaced bodies hold, below).
+  With the page closed before its next read, the next opening sends the deletion as lost state, without the copy, and
+  the line is gone from the server until another replica sends the move again. Nobody has to type on the iPad for it. A
+  page that stays open sends the copy too. Two ways to cure it. One is to store with such a row only the deletions the
+  editing document does not have yet (`storeServerState`). Tried: it cures this, and fails three other tests (seed 19 of
+  the closed walk with strict sends, and one each in `rounds.test.ts` and `settle.test.ts`), so it needs more than that.
+  The other, not tried, is to keep what a replaced body holds beyond the newer one in the replica, which should cure the
+  entry below as well. Pinned in `known-losses.test.ts`, "FAULT: is still on the server when the page was closed before
+  its next read".
 - Comparing a page that opened incomplete with the server in the same opening. When the downloaded body or an unsent row
   waits for text no copy holds, the session has no record of what the server held (`known`), and it gets none when a
   read completes the page. What the server lost by then shows on the iPad, the page takes edits, and nothing sends it

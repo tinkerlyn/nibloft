@@ -2313,8 +2313,13 @@ export class MoveTracker {
    * vector, so an own move the server took without this replica hearing back looks like another replica's deletion, and
    * the only copy of the text would go, for everyone. With `null` nothing goes; the next read decides it, and it needs
    * the text of other replicas that no line shows here (`candidates`): without it, it takes the copy that is left.
+   *
+   * `settle: false` decides the same, with the copies that stay for good noted (`unseenCopies`, `keptCopies`), and deletes
+   * none of this replica's copies of text the server deleted meanwhile that another replica's text stands for, nor a line
+   * put back that another replica deleted: for a caller that could not send such a copy back should the server lose that
+   * text. A copy this repair wrote again itself goes (`writtenAgain`).
    */
-  repair(server: Y.Snapshot, moment: Y.Snapshot | null = server): boolean {
+  repair(server: Y.Snapshot, moment: Y.Snapshot | null = server, { settle = true }: { settle?: boolean } = {}): boolean {
     const [deletes, vector] = [this.serverDeletes, this.serverVector ?? this.openedVector];
     this.serverHolds(server.sv, server.ds);
     this.collected.clear();
@@ -2326,6 +2331,7 @@ export class MoveTracker {
     const hidden = settles.length && !this.candidates.empty ? this.hiddenCopies(settles, server, copies) : new Map<string, Y.ID[]>();
     const unsure = hidden.size ? settles.filter((copy) => hidden.has(keyOf(copy.client, copy.clock))) : [];
     if (unsure.length) settles = settles.filter((copy) => !hidden.has(keyOf(copy.client, copy.clock)));
+    if (!settle) settles = [];
     let wrote = false;
     let transactions = 0;
     let left = new IdSet();
@@ -2357,7 +2363,7 @@ export class MoveTracker {
       settles = [];
       if (!rescues.length) break;
     }
-    wrote = this.dropLines(moment) || wrote;
+    wrote = this.dropLines(settle ? moment : null) || wrote;
     const lines = this.putBack(server, left, MAX_REPAIR_TRANSACTIONS - transactions);
     transactions += lines;
     if (unsure.length) {
@@ -2370,10 +2376,11 @@ export class MoveTracker {
         if (rescued.get(found)) shown.push(copy);
         else this.keptCopies.add(copy.client, copy.clock, 1);
       }
-      if (shown.length && transactions < MAX_REPAIR_TRANSACTIONS)
+      const going = settle ? shown : this.writtenAgain(shown, hidden);
+      if (going.length && transactions < MAX_REPAIR_TRANSACTIONS)
         this.doc.transact((transaction) => {
-          noteGone(transaction, shown, copies);
-          wrote = deleteUnits(this.doc, shown) || wrote;
+          noteGone(transaction, going, copies);
+          wrote = deleteUnits(this.doc, going) || wrote;
         }, DOCUMENT_REPAIR_ORIGIN);
     }
     return wrote || lines > 0;
@@ -2583,6 +2590,37 @@ export class MoveTracker {
       return false;
     });
     return wrote;
+  }
+
+  /**
+   * Of `shown`, own copies whose text a rescue shows (`hidden`: the units it was found in, one list for each stretch),
+   * those that go although the server can still lose the other replica's text: the rescue wrote the whole stretch again as
+   * this replica's own text, in one go and into the text the copy is in. Written elsewhere it could go with that paragraph,
+   * deleted by a replica that has not read it, and the copy would have been the last one. A stretch found in part, or
+   * shorter than `MIN_PARTIAL`, stays too.
+   */
+  private writtenAgain(shown: readonly Y.ID[], hidden: ReadonlyMap<string, readonly Y.ID[]>): Y.ID[] {
+    const stretches = new Map<readonly Y.ID[], Y.ID[]>();
+    for (const copy of shown) {
+      const found = hidden.get(keyOf(copy.client, copy.clock))!;
+      const stretch = stretches.get(found);
+      if (stretch) stretch.push(copy);
+      else stretches.set(found, [copy]);
+    }
+    const besides = (id: Y.ID, copy: Y.ID) => {
+      const unit = this.finalCopy(id);
+      return !!unit && this.own.has(unit.item.id.client) && unit.item.parent === itemAt(this.doc, copy)!.item.parent;
+    };
+    // Written right after it. Formatting (bold) between the two has a clock of its own, and is no character.
+    const follows = (id: Y.ID, { client, clock }: Y.ID) => {
+      if (id.client !== client || id.clock <= clock) return false;
+      for (let between = clock + 1; between < id.clock; between++) if (itemAt(this.doc, { client, clock: between })?.item.countable !== false) return false;
+      return true;
+    };
+    return [...stretches].flatMap(([found, stretch]) => {
+      const whole = found.length === stretch.length && found.every((id, index) => !index || follows(id, found[index - 1]!));
+      return whole && found.length >= MIN_PARTIAL && found.every((id, index) => besides(id, stretch[index]!)) ? stretch : [];
+    });
   }
 
   /**

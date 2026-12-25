@@ -606,6 +606,180 @@ describe("a copy whose text the server may show nowhere stays", () => {
   });
 });
 
+describe("a repair that settles nothing (`settle: false`)", () => {
+  test("still notes which copies stay for good: a later repair keeps them, though the same words arrived before", () => {
+    const start = base("Alpha", "Gamma line", "ab", "Omega");
+    const server = replica(start);
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    const other = replica(start);
+    other.getXmlFragment(field).insert(4, [paragraph("Gamma line")]);
+    send(other, server);
+    pull(device, server);
+    const web = replica(Y.encodeStateAsUpdate(server));
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    remove(server, 2);
+    join(web, 2, 1);
+    send(web, server);
+    device.tracker.serverHolds(Y.snapshot(server).sv);
+    send(server, device.doc);
+    device.tracker.repair(Y.snapshot(server), Y.snapshot(server), { settle: false });
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["AlphaGamma line", "Omega", "Gamma line"]);
+  });
+
+  test("notes the copies of text the iPad itself has hidden as well: the browser joined it into a paragraph the iPad deleted", () => {
+    const start = base("Alpha", "ab", "Gamma line", "Omega");
+    const server = replica(start);
+    const web = replica(start);
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    apply(device.model, { type: "deleteBlock", block: ref(device, 1) });
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    join(web, 1, 2);
+    send(web, server);
+    device.tracker.serverHolds(Y.snapshot(server).sv);
+    send(server, device.doc);
+    device.tracker.repair(Y.snapshot(server), Y.snapshot(server), { settle: false });
+    pull(device, server);
+    send(device.doc, server);
+    expect(agree(server, device.doc)).toEqual(["AlphaGamma line", "Omega"]);
+  });
+
+  /** The iPad joined "ab" and `line` up, in two steps; the browser joined `line` to "ab" only, and `then` changed it. */
+  const joinedFurther = (line: string, then: (web: Y.Doc, read: () => void) => void = () => undefined, bold = 0) => {
+    const seed = replica(base("Alpha", "ab", line, "Omega"));
+    seed.clientID = 2;
+    if (bold) textAt(seed, 2).format(0, bold, { bold: {} });
+    const start = Y.encodeStateAsUpdate(seed);
+    const server = replica(start);
+    const web = replica(start);
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    web.transact(() => {
+      textAt(web, 1).applyDelta([{ retain: 2 }, ...textAt(web, 2).toDelta()]);
+      remove(web, 2);
+    });
+    const read = () => {
+      send(web, server);
+      device.tracker.serverHolds(Y.snapshot(server).sv);
+      send(server, device.doc);
+    };
+    then(web, read);
+    read();
+    device.tracker.repair(Y.snapshot(server), Y.snapshot(server), { settle: false });
+    const waiting = blocks(device.doc);
+    return { server, device, waiting };
+  };
+
+  test.each([0, "Gamma".length])("deletes the copy of a line that it wrote again itself, from where the iPad had hidden it: the line shows once (%i bold)", (bold) => {
+    const { server, device, waiting } = joinedFurther("Gamma line", undefined, bold);
+    expect(waiting).toEqual(["AlphaabGamma line", "Omega"]);
+    send(device.doc, server);
+    pull(device, server);
+    expect(agree(server, device.doc)).toEqual(["AlphaabGamma line", "Omega"]);
+  });
+
+  test("keeps it when it wrote only a part again, or a line too short to tell: that shows twice until a repair that settles", () => {
+    const cut = (web: Y.Doc) => textAt(web, 1).delete("abGamma".length, " line".length);
+    const cutAndTyped = (web: Y.Doc) => {
+      cut(web);
+      textAt(web, 1).insert("abGamma".length, "Gamma");
+    };
+    for (const [line, then, left] of [
+      ["Gamma line", cut, "Gamma"],
+      // As many characters found as the line has, but five of them twice.
+      ["Gamma line", cutAndTyped, "GammaGamma"],
+      ["Tea", undefined, "Tea"],
+    ] as const) {
+      const { server, device, waiting } = joinedFurther(line, then);
+      expect(waiting).toEqual([`Alphaab${left}${line}`, "Omega"]);
+      pull(device, server);
+      expect(blocks(device.doc)).toEqual([`Alphaab${left}`, "Omega"]);
+    }
+  });
+
+  test.each<[string, (web: Y.Doc, read: () => void) => void]>([
+    [
+      "the browser typed its end again after the iPad had read it",
+      (web, read) => {
+        read();
+        textAt(web, 1).delete("abGamma".length, " line".length);
+        textAt(web, 1).insert("abGamma".length, " line");
+      },
+    ],
+    [
+      "the browser typed its start again",
+      (web) => {
+        textAt(web, 1).delete("ab".length, "Gamma".length);
+        textAt(web, 1).insert("ab".length, "Gamma");
+      },
+    ],
+    [
+      "another browser typed its end again",
+      (web) => {
+        const other = replica(Y.encodeStateAsUpdate(web));
+        textAt(other, 1).delete("abGamma".length, " line".length);
+        textAt(other, 1).insert("abGamma".length, " line");
+        send(other, web);
+      },
+    ],
+  ])("keeps it when the browser's line was not written in one go: that shows twice until a repair that settles (%s)", (_how, then) => {
+    const { server, device, waiting } = joinedFurther("Gamma line", then);
+    expect(waiting).toEqual(["AlphaabGamma lineGamma line", "Omega"]);
+    pull(device, server);
+    expect(blocks(device.doc)).toEqual(["AlphaabGamma line", "Omega"]);
+  });
+
+  test("keeps it when it wrote the line again in another one: a tab that has not read that one deletes it, and the line is still there", () => {
+    const start = base("Alpha", "ab", "Keep", "Gamma line", "Omega");
+    const [server, web, tab] = [replica(start), replica(start), replica(start)];
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 3) });
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    web.transact(() => {
+      textAt(web, 1).insert("ab".length, "Gamma line");
+      remove(web, 3);
+    });
+    send(web, server);
+    device.tracker.serverHolds(Y.snapshot(server).sv);
+    send(server, device.doc);
+    device.tracker.repair(Y.snapshot(server), Y.snapshot(server), { settle: false });
+    expect(blocks(device.doc)).toEqual(["AlphaabGamma line", "KeepGamma line", "Omega"]);
+    send(device.doc, server);
+    remove(tab, 0);
+    send(tab, server);
+    pull(device, server);
+    expect(agree(server, device.doc)).toEqual(["KeepGamma line", "Omega"]);
+  });
+});
+
+test("a repair goes by the state it is given: typing in it is copied, and typing it holds as deleted is given up for good", () => {
+  const start = base("Alpha", "Beta line", "Omega");
+  const copied = (deleted: boolean) => {
+    const server = replica(start);
+    const web = replica(start);
+    const device = ipad(start);
+    device.tracker.serverHolds(Y.snapshot(server).sv, Y.snapshot(server).ds);
+    apply(device.model, { type: "backspaceAtBlockStart", block: ref(device, 1) });
+    typeAt(web, 1, "Beta line".length, " theirs");
+    send(web, server);
+    send(server, device.doc);
+    // A browser deleted the word and the server lost that: the state the iPad knew holds the deletion, the server does not.
+    const known = replica(Y.encodeStateAsUpdate(server));
+    if (deleted) textAt(known, 1).delete("Beta line".length, " theirs".length);
+    device.tracker.repair(Y.snapshot(known), Y.snapshot(known), { settle: false });
+    pull(device, server);
+    send(device.doc, server);
+    return blocks(server);
+  };
+  expect(copied(false)).toEqual(["AlphaBeta line theirs", "Omega"]);
+  expect(copied(true)).toEqual(["AlphaBeta line", "Omega"]);
+});
+
 describe("a copy whose text the server shows, or that nothing can be hiding, settles", () => {
   test("the browser's copy is shown and other text of the browser arrives collected", () => {
     const scenario = scene({
