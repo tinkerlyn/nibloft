@@ -105,6 +105,31 @@ test.each(["unknownAttribute", "unknownMark"] as const)("%s refuses edits even o
   expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
 });
 
+test("several attributes of a block are written in one transaction, or none of them", () => {
+  const doc = new Y.Doc();
+  const [list, item, line] = ["taskList", "taskItem", "paragraph"].map((name) => new Y.XmlElement(name));
+  item.setAttribute("checked", false as unknown as string);
+  item.setAttribute("repeat", "1w");
+  item.insert(0, [line]);
+  list.insert(0, [item]);
+  body(doc).insert(0, [list]);
+  const model = bindDocument(body(doc));
+  const block = children(model.project().blocks[0])[0].ref;
+  let transactions = 0;
+  doc.on("afterTransaction", () => transactions++);
+  const check = (value: boolean, repeatAt: string | number | null) =>
+    apply(model, { type: "setBlockAttribute", block, key: "checked", value, also: { repeatAt } });
+  expect(check(true, "2026-11-18")).toMatchObject({ ok: true });
+  expect(item.getAttributes()).toEqual({ checked: true, repeat: "1w", repeatAt: "2026-11-18" });
+  expect(check(false, null)).toMatchObject({ ok: true });
+  expect(item.getAttributes()).toEqual({ checked: false, repeat: "1w" });
+  expect(transactions).toBe(2);
+  expect(check(true, 5)).toEqual({ ok: false, reason: "invalid-attribute" });
+  expect(item.getAttributes()).toEqual({ checked: false, repeat: "1w" });
+  expect(check(false, null)).toMatchObject({ ok: true });
+  expect(transactions).toBe(2);
+});
+
 test("split, join, and type changes preserve known formatting and stay between neighboring blocks", () => {
   const doc = load("unknownBlock");
   const model = bindDocument(body(doc));

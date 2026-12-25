@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { bindDocument, DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { content } from "../../../src/document/input/prototypeDocument";
 import type { ContentNode } from "../../../src/document/input/prototypeDocument";
@@ -349,6 +349,63 @@ describe("structure", () => {
     applies(session, { type: "toggleTask", at: point(session.ref(1), 2) });
     expect(session.replica.blocks[0].checked).toBe(false);
     refuses(session, { type: "toggleTask", at: point(session.ref(2), 0) }, "unsupported");
+  });
+
+  describe("a repeating to-do", () => {
+    // As the web's editor on the same day, in apps/web/test/taskRepeat.test.ts.
+    beforeEach(() => void vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 10, 11, 10) }));
+    afterEach(() => void vi.useRealTimers());
+    const date = (value: string) => node("dateMention", { id: "d", date: value });
+    const repeating = (attrs: object, line: ContentNode, ...rest: ContentNode[]) =>
+      open([node("taskList", {}, node("taskItem", { checked: false, ...attrs }, line, ...rest))]);
+    const stored = (session: ReturnType<typeof open>) =>
+      ((session.doc.getXmlFragment(DOCUMENT_FIELD).get(0) as Y.XmlElement).get(0) as Y.XmlElement).getAttributes() as Record<string, unknown>;
+    const tick = (session: ReturnType<typeof open>) => applies(session, { type: "toggleTask", at: point(session.ref(0), 0) });
+
+    test.each<[rule: string, line: ContentNode, day: string]>([
+      ["1d", p("Stretch"), "2026-11-12"],
+      ["1m:10", p("Send money"), "2026-12-10"],
+      ["1w", p("Bins ", date("2026-11-13")), "2026-11-20"],
+      ["1w", p("Bins ", date("2026-11-13T09:00"), date("2026-11-30")), "2026-11-20"],
+      ["1w", p("Bins ", date("2026-11-02")), "2026-11-18"],
+      ["1w", p("Bins ", date("soon"), date("2026-11-13")), "2026-11-20"],
+    ])("%s is stored with the day it unchecks, and without one once it is unchecked", (repeat, line, day) => {
+      const session = repeating({ repeat }, line);
+      tick(session);
+      expect(stored(session)).toEqual({ checked: true, repeat, repeatAt: day });
+      tick(session);
+      expect(stored(session)).toEqual({ checked: false, repeat });
+    });
+
+    test("goes by the date in its own line, not by one in a to-do inside it", () => {
+      const inside = node("taskList", {}, node("taskItem", { checked: false, repeat: "1w" }, p("Sub ", date("2026-11-20"))));
+      const session = repeating({ repeat: "1w" }, p("Bins"), inside);
+      tick(session);
+      expect(stored(session)).toEqual({ checked: true, repeat: "1w", repeatAt: "2026-11-18" });
+    });
+
+    test("checked again, it has a new day, not the one a browser gave it before", () => {
+      const session = repeating({ checked: true, repeat: "1d", repeatAt: "2026-11-05" }, p("Stretch"));
+      tick(session);
+      expect(stored(session)).toEqual({ checked: false, repeat: "1d" });
+      tick(session);
+      expect(stored(session)).toEqual({ checked: true, repeat: "1d", repeatAt: "2026-11-12" });
+    });
+
+    test("one undo takes the check and its day back, and one redo makes both again", () => {
+      const session = repeating({ checked: true, repeat: "1d", repeatAt: "2026-11-05" }, p("Stretch"));
+      tick(session);
+      applies(session, { type: "undo" });
+      expect(stored(session)).toEqual({ checked: true, repeat: "1d", repeatAt: "2026-11-05" });
+      applies(session, { type: "redo" });
+      expect(stored(session)).toEqual({ checked: false, repeat: "1d" });
+    });
+
+    test("a to-do that does not repeat is checked, and nothing else about it changes", () => {
+      const session = repeating({ repeatAt: "2026-11-05", color: "red" }, p("Once ", date("2026-11-13")));
+      tick(session);
+      expect(stored(session)).toEqual({ checked: true, repeatAt: "2026-11-05", color: "red" });
+    });
   });
 
   test("block types: headings and lists from a paragraph, Text lifts a list item, a list's type cannot change", () => {

@@ -169,7 +169,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list, quote or callout, takes a toggle away from its title) |
 | `joinForward` | `joinBlocks` with the next leaf |
 | `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
-| `toggleTask` | `setBlockAttribute(item, "checked", !checked)` |
+| `toggleTask` | `setBlockAttribute(item, "checked", !checked)`. For a repeating to-do it also writes the day it unchecks by itself (`repeatAt`), or takes it away, worked out as on the web by this iPad's day (`repeating.ts`) |
 | `toggleCallout` | `liftFromCallout` on a leaf that stands in a callout, else `wrapInCallout`. A line of a list or a quote inside a callout goes into one of its own there; the first line of a list item is refused as `unsupported`, as the web's command does nothing there. |
 | `toggleDetails` | `unwrapToggle` on a title, else `wrapInToggle`. A line with a mention, a chip or anything else a title cannot hold is refused as `unsupported` |
 | `toggleMark`, `setLink`, in one block or [over several](#marks-over-several-blocks) | `toggleMark`; `setMark`, which replaces every link in the range with the new one, or takes them off, in one undo step |
@@ -5417,6 +5417,8 @@ edit of the same lines. These a person can meet in ordinary use:
   the old ones. Three lines pasted into code meet it as one line between paragraphs does, as both are one edit. Pinned
   in the same file, "FAULT: the iPad pastes words that end like the text they replace ...".
 - Giving a toggle another heading level or colour; choosing a callout's emoji or colour, or the language of code; colouring code by its language; inserting link cards and formulas.
+- Unchecking a repeating to-do on the day it is due again. A browser with the page open does that and moves its date, for
+  one checked on the iPad too; until then the iPad shows it checked. Held in `repeating.mixed.mjs`.
 - **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
   found by their email address either, as the iPad is not told the addresses.
 - **A link chip keeps the link's text as its name.** The web fetches the title of the address; the route for that is not open
