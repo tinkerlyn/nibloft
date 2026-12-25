@@ -311,6 +311,24 @@ do { // An undo that brings a deleted range back selects it. A key pressed befor
   check(screen.selection == three, "the restored selection stays")
 }
 
+for early in [false, true] { // A redo of an edit over several blocks brings a caret, and the next key goes there: also one
+  // pressed before the redo shows, while the range the undo brought back is still selected.
+  let page = [block("a", "above"), block("b", "first ")]
+  var screen = InputScreen(page)
+  screen.select(InputSelection(at("b", 6)))
+  screen.submit(.undo)
+  let back = InputAcknowledgment(sequence: screen.sent.last!.edits[0].sequence, status: .applied,
+                                 patch: screen.patch([splice("b", 6, 6, "line"), blocks(2, 0, [five[2], five[3]])]), selection: three)
+  try! screen.deliver(InputDelivery(type: .acks, acks: [back]))
+  check(screen.selection == three, "the undo selects the range")
+  screen.submit(.redo)
+  if early { screen.submit(.text("x")) }
+  screen.applied([splice("b", 6, 10, " line"), blocks(2, 2, [])], landing: at("b", 6))
+  check(screen.selection == InputSelection(at("b", 6)), "the redo leaves a caret")
+  if !early { screen.submit(.text("x")) }
+  check(screen.batch == ["insert x@b6"] && screen.refusals.isEmpty, "the key is typed at the caret (early: \(early)): \(screen.batch), \(screen.refusals)")
+}
+
 do { // A second undo pressed before the first shows is made whatever the first selected, and whatever others change.
   var screen = InputScreen(five)
   screen.select(three)

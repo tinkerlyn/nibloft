@@ -418,6 +418,9 @@ export class DocumentController {
       if (!after || characters(after.block.runs) !== predicted) this.diverged = true;
     }
     const selection = outcome.landing?.();
+    // Where a redo of this edit puts the caret: a caret also where the edit left a range selected (a mark, a move), as the
+    // next key would replace a range. An edit that says nothing of the selection left the caret where it was.
+    this.history.landed([selection, editRange(edit)].flatMap((place) => (place ? [place.to, place.from] : [])));
     return { sequence, status: "applied", ...(patch ? { patch } : {}), ...(selection ? { selection } : {}) };
   }
 

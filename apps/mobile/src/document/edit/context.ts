@@ -11,6 +11,7 @@ import {
   type DocumentProjection,
   type ProjectionListener,
   type RelativeSelection,
+  type TextPoint,
   type Written,
 } from "../../reuse/document";
 import { bytesToBase64 } from "../../reuse/surface";
@@ -32,6 +33,7 @@ export interface ContextOptions {
 
 /** What an undo or redo step did. Every outcome but `applied` leaves the Document as it was. */
 export type StepResult =
+  /** `selection`: after an undo the one from before the step's first edit, after a redo the caret its last one left. */
   | { readonly status: "applied"; readonly selection: RelativeSelection | null }
   /** Nothing to undo or redo. */
   | { readonly status: "unavailable" }
@@ -50,8 +52,13 @@ export type StepResult =
 
 /** Undo for the controllers of one context: shared, so every pane undoes the same history. */
 export interface UndoHistory {
-  /** The selection before the edit being applied, stored on the step it starts. */
+  /** The selection before the edit being applied, stored on the step it starts: undoing the step brings it back. */
   before: RelativeSelection | null;
+  /**
+   * Where the edit just applied left the caret, best first. The first place that can be remembered is stored on the step it
+   * is in, and redoing the step puts the caret there. One beside a card or a divider cannot.
+   */
+  landed(places: readonly TextPoint[]): void;
   canUndo(): boolean;
   canRedo(): boolean;
   step(direction: "undo" | "redo"): StepResult;
@@ -74,7 +81,9 @@ interface Reach {
   readonly typing: boolean;
 }
 
-const SELECTION = "nibloft:selection";
+/** The selection before a step's first edit, and the caret after its last one. */
+const BEFORE = "nibloft:before";
+const AFTER = "nibloft:after";
 /** The attributes an editor stamps on a block someone typed in: who edited it last, and when. */
 const STAMPS: ReadonlySet<string | null> = new Set(["editedBy", "editedByName", "editedAt"]);
 
@@ -115,6 +124,8 @@ const STAMPS: ReadonlySet<string | null> = new Set(["editedBy", "editedByName", 
 export class EditingContext implements UndoHistory {
   readonly trailingParagraph: boolean;
   before: RelativeSelection | null = null;
+  /** The step the edit being applied wrote to. */
+  private written: StackItem | undefined;
   private readonly tracking?: DocumentEditTracking;
   private readonly field: string;
   private current!: { doc: Y.Doc; fragment: Y.XmlFragment; binding: DocumentBinding; manager: Y.UndoManager; release: () => void };
@@ -268,6 +279,17 @@ export class EditingContext implements UndoHistory {
     }
   }
 
+  landed(places: readonly TextPoint[]) {
+    const step = this.written;
+    this.written = undefined;
+    if (!step) return;
+    step.meta.delete(AFTER);
+    for (const place of places) {
+      const caret = this.binding.createSelection({ from: place, to: place });
+      if (caret) return step.meta.set(AFTER, caret);
+    }
+  }
+
   /** The next edit starts an undo step of its own. */
   closeStep() {
     this.current.manager.stopCapturing();
@@ -320,17 +342,23 @@ export class EditingContext implements UndoHistory {
       for (const listener of [...this.stackListeners]) listener();
     };
     const added = ({ stackItem, origin }: { stackItem: StackItem; origin: unknown }) => {
-      if (origin === DOCUMENT_EDIT_ORIGIN && this.before) stackItem.meta.set(SELECTION, this.before);
+      if (origin === DOCUMENT_EDIT_ORIGIN && this.before) stackItem.meta.set(BEFORE, this.before);
     };
-    // Undo moves a step to the redo stack as a new item: it keeps the selection the step stored, and the other way round.
+    const wrote = ({ stackItem, origin }: { stackItem: StackItem; origin: unknown }) => {
+      if (origin === DOCUMENT_EDIT_ORIGIN) this.written = stackItem;
+    };
+    // Undo moves a step to the redo stack as a new item: it keeps both places the step stored, and the other way round.
     const popped = ({ stackItem, type }: { stackItem: StackItem; type: "undo" | "redo" }) => {
       const counterpart = (type === "undo" ? manager.redoStack : manager.undoStack).at(-1);
-      const selection = stackItem.meta.get(SELECTION);
-      if (counterpart && selection && !counterpart.meta.has(SELECTION)) counterpart.meta.set(SELECTION, selection);
+      for (const key of [BEFORE, AFTER]) {
+        const place = stackItem.meta.get(key);
+        if (counterpart && place && !counterpart.meta.has(key)) counterpart.meta.set(key, place);
+      }
     };
     doc.on("update", onUpdate);
     doc.on("afterTransaction", onTransaction);
     manager.on("stack-item-added", added);
+    for (const event of ["stack-item-added", "stack-item-updated"] as const) manager.on(event, wrote);
     manager.on("stack-item-popped", popped);
     for (const event of ["stack-item-added", "stack-item-popped", "stack-cleared"] as const) manager.on(event, stack);
     const unsubscribe = binding.subscribe((projection, changes) => {
@@ -397,7 +425,8 @@ export class EditingContext implements UndoHistory {
     }
     if (this.verify(run.held, run.transactions)) {
       this.releaseHeld(run.held, run.transactions, true);
-      return { status: "applied", selection: (run.value?.meta.get(SELECTION) as RelativeSelection | undefined) ?? null };
+      const place = run.value?.meta.get(direction === "undo" ? BEFORE : AFTER) as RelativeSelection | undefined;
+      return { status: "applied", selection: place ?? null };
     }
     this.restore(run.transactions);
     return { status: "diverged" };

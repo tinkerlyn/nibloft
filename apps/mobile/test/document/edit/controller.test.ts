@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "vitest";
 import { bindDocument, DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { content } from "../../../src/document/input/prototypeDocument";
 import type { ContentNode } from "../../../src/document/input/prototypeDocument";
-import { applyPatch, type Acknowledgment, type Edit, type Refusal, type Snapshot } from "../../../src/document/input/protocol";
+import { applyPatch, type Acknowledgment, type Edit, type Point, type Refusal, type Snapshot } from "../../../src/document/input/protocol";
 import { normalizeBlock } from "../../../src/document/edit/adapter";
 import { createEditingContext } from "../../../src/document/edit/context";
 import { DocumentController } from "../../../src/document/edit/controller";
@@ -713,7 +713,7 @@ describe("marks and links", () => {
 });
 
 describe("undo and redo", () => {
-  test("undo and redo restore the text and the selection the step started from", () => {
+  test("undo restores the text and the selection the step started from, redo the text and the caret its edit left", () => {
     const session = open([p("hello")]);
     const ref = session.ref(0);
     refuses(session, { type: "undo" }, "undo-unavailable");
@@ -723,8 +723,76 @@ describe("undo and redo", () => {
     expect(undone.selection).toEqual(range(ref, 5));
     const redone = applies(session, { type: "redo" });
     expect(session.text(0)).toBe("hello!");
-    expect(redone.selection).toEqual(range(ref, 5));
+    expect(redone.selection).toEqual(range(ref, 6));
     refuses(session, { type: "redo" }, "undo-unavailable");
+  });
+
+  test("a step of several edits: undo restores the selection before the first, redo the caret after the last", () => {
+    const session = open([p("hello"), p("other")]);
+    const [ref, other] = [session.ref(0), session.ref(1)];
+    applies(session, { type: "delete", range: range(ref, 1, 4) });
+    for (const [index, letter] of [..."abc"].entries()) applies(session, { type: "insert", at: point(ref, 1 + index), text: letter });
+    pause(session);
+    applies(session, { type: "insert", at: point(other, 0), text: "!" });
+    applies(session, { type: "undo" });
+    expect(applies(session, { type: "undo" }).selection).toEqual(range(ref, 1, 4));
+    expect(session.texts()).toEqual(["hello", "other"]);
+    expect(applies(session, { type: "redo" }).selection).toEqual(range(ref, 4));
+    expect(applies(session, { type: "redo" }).selection).toEqual(range(other, 1));
+    expect(session.texts()).toEqual(["habco", "!other"]);
+  });
+
+  const todo = node("taskList", {}, task(false, p("one two")));
+  const items = node("bulletList", {}, item(p("before")), item(p("one two")));
+  const STEPS: [string, ContentNode[], (ref: string) => Edit][] = [
+    ["typing", [p("one two")], (ref) => ({ type: "insert", at: point(ref, 3), text: "X" })],
+    ["typing over a word", [p("one two")], (ref) => ({ type: "replace", range: range(ref, 4, 7), text: "X" })],
+    ["a soft break", [p("one two")], (ref) => ({ type: "insert", at: point(ref, 3), text: "\u2028" })],
+    ["deleting a word", [p("one two")], (ref) => ({ type: "delete", range: range(ref, 1, 4) })],
+    ["Return", [p("one two")], (ref) => ({ type: "split", at: point(ref, 3) })],
+    ["Return at the start", [p("one two")], (ref) => ({ type: "split", at: point(ref, 0) })],
+    ["Backspace at the start", [p("before"), p("one two")], (ref) => ({ type: "joinBackward", at: point(ref, 0) })],
+    ["pasting lines over a word", [p("one two")], (ref) => ({ type: "paste", range: range(ref, 1, 4), text: "A\nB\nC" })],
+    ["pasting lines over all of the text", [p("one two")], (ref) => ({ type: "paste", range: range(ref, 0, 7), text: "A\nB" })],
+    ["pasting lines into code", [node("codeBlock", {}, text("one two"))], (ref) => ({ type: "paste", range: range(ref, 1, 4), text: "A\nB" })],
+    ["Tab in code", [node("codeBlock", {}, text("one two"))], (ref) => ({ type: "indentCode", range: range(ref, 3, 3) })],
+    ["bold on a word", [p("one two")], (ref) => ({ type: "toggleMark", range: range(ref, 1, 4), mark: { type: "bold" } })],
+    ["a link on a word", [p("one two")], (ref) => ({ type: "setLink", range: range(ref, 1, 4), href: "https://example.com" })],
+    ["a heading", [p("one two")], (ref) => ({ type: "setBlockType", at: point(ref, 3), blockType: "heading2" })],
+    ["a list", [p("one two")], (ref) => ({ type: "setBlockType", at: point(ref, 3), blockType: "bullet" })],
+    ["a quote", [p("one two")], (ref) => ({ type: "insertBlock", at: point(ref, 3), blockType: "quote" })],
+    ["a callout", [p("one two")], (ref) => ({ type: "toggleCallout", at: point(ref, 3) })],
+    ["code", [p("one two")], (ref) => ({ type: "setBlockType", at: point(ref, 3), blockType: "codeBlock" })],
+    ["indenting", [items], (ref) => ({ type: "indent", at: point(ref, 3) })],
+    ["outdenting", [items], (ref) => ({ type: "outdent", at: point(ref, 3) })],
+    ["a checked to-do", [todo], (ref) => ({ type: "toggleTask", at: point(ref, 3) })],
+    ["moving up", [p("before"), p("one two")], (ref) => ({ type: "moveBlock", range: range(ref, 1, 4), direction: "up" })],
+    ["moving down", [p("one two")], (ref) => ({ type: "moveBlock", range: range(ref, 3), direction: "down" })],
+  ];
+  test.each(STEPS)("%s: undo restores the selection, redo a caret, and a letter typed then is all that changes", (_name, body, edit) => {
+    const session = open([...body, p("below")]);
+    const lines = () => session.replica.blocks.map(({ kind }, index) => `${kind}:${session.text(index)}`);
+    const place = ({ block, offset }: Point) => [session.replica.blocks.findIndex(({ ref }) => ref === block), offset];
+    const asked = edit(session.ref(-2));
+    const before = "range" in asked ? asked.range : { from: (asked as { at: Point }).at, to: (asked as { at: Point }).at };
+    const [page, from, to] = [lines(), place(before.from), place(before.to)];
+    const left = applies(session, asked).selection?.to;
+    const after = lines();
+    const caret = left ? place(left) : to;
+    const undone = applies(session, { type: "undo" });
+    expect(lines()).toEqual(page);
+    expect([place(undone.selection!.from), place(undone.selection!.to)]).toEqual([from, to]);
+    const redone = applies(session, { type: "redo" });
+    expect(lines()).toEqual(after);
+    expect(redone.selection!.from).toEqual(redone.selection!.to);
+    expect(place(redone.selection!.from)).toEqual(caret);
+    applies(session, { type: "insert", at: redone.selection!.from, text: "¤" });
+    expect(lines()).toEqual(
+      after.map((line, index) => {
+        const at = line.indexOf(":") + 1 + caret[1];
+        return index === caret[0] ? `${line.slice(0, at)}¤${line.slice(at)}` : line;
+      }),
+    );
   });
 
   test("availability is published when it changes", () => {
