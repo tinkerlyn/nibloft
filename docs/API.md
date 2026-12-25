@@ -471,6 +471,78 @@ Single sign-on has its own pages: [settings](SSO.md#configure-it-over-http),
   `Retry-After` in seconds. Too many wrong passwords or codes gets `429 too_many_requests` without `Retry-After`.
   Attempts leave that count after 15 minutes.
 
+### Deleting an account
+
+Someone deletes their own account with `DELETE /api/auth/me` and `{ "password" }`. An administrator deletes someone
+else's with two requests, both for a browser session only: personal and app tokens, machine keys and the iPad app are
+refused. This works for every account: disabled, staged, guest, or without a password because of single sign-on.
+
+`GET /api/admin/users/:id/deletion` says what goes with the account and what has to be decided first:
+
+```json
+{
+  "deletion": {
+    "spaceCount": 1,
+    "blockingSpaces": [],
+    "teams": [
+      {
+        "id": "team-id",
+        "name": "Research",
+        "needsOwner": true,
+        "spaces": [{ "id": "space-id", "name": "Drafts" }],
+        "nextOwners": [{ "id": "account-id", "name": "Bob", "email": "bob@example.test" }],
+        "keptBecause": null
+      }
+    ]
+  }
+}
+```
+
+- `spaceCount` counts the spaces that nobody else is in. They are deleted with their pages and files.
+- `blockingSpaces` are spaces outside teams that other people use and that have no other owner. The account can't be
+  deleted while there are any: the person first makes someone else an owner.
+- `teams` lists each team that needs a decision. With `needsOwner` the team has no other active owner. Without it, the
+  person is only the last owner of the `spaces` listed. `nextOwners` are the team's other active members.
+- If `nextOwners` is empty, the team can only be deleted, and `spaces` lists all of its spaces. `keptBecause` says why
+  even that isn't possible: `members` (others are in the team, but none is active) or `shared` (someone outside the team
+  can open its spaces or pages).
+
+`DELETE /api/admin/users/:id` deletes the account:
+
+```json
+{
+  "email": "alice@example.test",
+  "teams": [
+    { "teamId": "team-id", "nextOwnerId": "account-id" },
+    { "teamId": "other-team-id", "deleteTeam": true }
+  ]
+}
+```
+
+`email` is the address of the account to delete, as a confirmation. `teams` has one decision for each team listed above
+and can be left out if there are none. The next owner becomes the owner of the team, if it needs one, and of the `spaces`
+listed. Everything happens at once or not at all. The answer is `200 { "ok": true }`.
+
+Sessions, tokens and open connections end. Comments, memberships and shares of the person go too. What they wrote in
+spaces that remain stays, without an author. If an administrator is deleted, the machine keys they issued stop working.
+A deleted team takes its spaces, invitations, waiting requests, groups and membership history along.
+
+| Error | Meaning |
+| --- | --- |
+| `400 confirmation_mismatch` | `email` isn't the address of this account. |
+| `404 not_found` | There is no such account. |
+| `409 self_delete` | This is your own account. |
+| `409 last_admin` | No other active administrator would be left. |
+| `409 sole_owner` | There are blocking spaces. `spaces` lists them as `{ id, name }`. |
+| `409 team_decision_required` | A decision about a team is missing. |
+| `409 team_owner_unavailable` | The next owner isn't another active member of the team. |
+| `409 team_not_deletable` | The team has other members, or someone outside it can still open its spaces. |
+| `409 deletion_changed` | There are decisions about teams that need none. Read the first request again. |
+| `429` | More than 10 deletions a minute. |
+
+`DELETE /api/auth/me` answers `409 sole_owner` as well if the person is the only active owner of a team. Its message
+names the teams and says to ask an administrator.
+
 ### First administrator
 
 `POST /api/setup` with `{ "name", "email", "password", "locale"? }` creates the administrator of an instance that has
@@ -1670,7 +1742,8 @@ be set up or passwords to be allowed for members.
 
 The answer has `activation: "sso"`. The identity has to be the staged one, and its issuer and client those of the
 provider set at that moment. If the provider or the client changed since staging, activation is refused and the account
-stays closed. Set the old provider again to go on, or have an administrator delete the staged account and stage it anew.
+stays closed. Set the old provider again to go on, or have an administrator
+[delete the staged account](#deleting-an-account) and stage it anew.
 If only the client changed and the subject is the same there, repeat the identity with the new client ID.
 
 | Error | Meaning |
@@ -1775,11 +1848,13 @@ team state identical can return the same tag.
 `episodeId` is opaque and identifies one uninterrupted membership. Changing a role or disabling an account
 preserves the episode. A remove and rejoin creates a new episode even in the same millisecond. Capture each
 episode by ID and use its UTC timestamps for display or reconciliation. Account deletion closes any live episode
-and leaves its opaque account ID and timestamps in the team's evidence. Deleting the team removes its evidence.
+and leaves its opaque account ID and timestamps in the team's evidence. Deleting the team, which only happens when an
+administrator [deletes the account](#deleting-an-account) of the last person in it, removes its evidence.
 Upgrade assigns episodes to existing memberships with their original join times. Removals from before the upgrade
 are outside this history. A roster status change is distinct from a membership removal.
 
-Team owners are set at team creation. Changing or removing one returns `409 team_owner_protected`.
+Team owners are set at team creation. Changing or removing one returns `409 team_owner_protected`. The role only moves
+when an administrator [deletes the account](#deleting-an-account) of a team's only owner and names the next one.
 Guests and disabled accounts cannot join or become owners (`409 guest_not_allowed` or `409 account_disabled`).
 Team invitation roles are `admin` and `member` (default). Send a valid address of up to 254 characters without
 surrounding whitespace. The server stores it in lowercase. Invitations expire seven days after creation. Issuing

@@ -100,7 +100,7 @@ it("discovers only the signed-in member's teams and granted workspaces across br
   const betaPage = await external.browser.createPage(betaSpace, "Private to Beta");
   expect((await machine("GET", `/${alpha}/members`)).headers.etag).toBe(initialTag);
   expect(checked(await owner.request("DELETE", "/api/auth/me", { password: ADMIN.password }), 409, "sole_owner")).toMatchObject({
-    message: expect.stringContaining("Owner space"),
+    message: expect.stringContaining("Alpha"),
   });
   const legacy = checked(await owner.post("/api/workspaces", { name: "Legacy create" })).workspace;
   expect(legacy).toEqual({ id: expect.any(String), name: "Legacy create", kind: "shared", role: "owner", icon: null });

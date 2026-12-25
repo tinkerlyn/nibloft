@@ -587,6 +587,21 @@ from other PeerTube instances are shown as links in read-only pages. Reload open
 - The step of a **button** runs with the rights of the person who clicks it, not of who wrote it: look at what a
   button does before clicking one in a page someone else edits.
 
+**Delete an account.** People delete their own account under **My account**. For someone else, for example when they ask
+for it and can't sign in, use **Administration › Users › Delete account** (guests are under **Administration ›
+Guests**). It can't be undone. The window says what goes with the account, and you confirm with the person's e-mail
+address.
+
+- **What goes**: the account, its sign-ins, tokens and comments, and the spaces nobody else is in, with their pages and
+  files. Backups made before still have them.
+- **What stays**: pages in spaces shared with others and in team spaces, without the author's name, and the activity log.
+- **Teams**: if the person is a team's only owner, choose who comes next among its active members. The team's spaces that
+  only the person owned go to the same member. If nobody else is in the team, you can delete it along with the account.
+- **Refused**: your own account, the last active administrator, and someone who is the only owner of a shared space
+  outside teams. They have to make someone else an owner of that space first.
+
+Disable the account instead if the person may come back.
+
 The interface's Content-Security-Policy allows scripts served by Nibloft. Browser fetches and WebSockets can
 reach Nibloft, the weather widget's two Open-Meteo hosts, and the origins declared by enabled browser plugins.
 HTTPS images and embeds can come from any site. External HTTP images and embeds are allowed when `APP_URL` uses
@@ -608,7 +623,7 @@ To report a vulnerability, see [SECURITY.md](../SECURITY.md).
   password, unknown address, disabled account, wrong code…) and sign-outs.
 - **Accounts**: accounts created (first administrator, invitation, SSO, company directory), passwords changed or reset,
   e-mail addresses changed, two-step sign-in turned on or off, passkeys added or removed, API tokens created or
-  revoked, accounts deleted.
+  revoked, accounts deleted (by the person or by an administrator, with the teams' next owners and the teams deleted).
 - **People and roles**: invitations created or cancelled, roles changed, accounts disabled or enabled (also by SCIM),
   two-step sign-in reset by an administrator, groups made, renamed or deleted, people added to a group or taken out.
 - **Sharing and public links**: pages shared or unshared (with whom or with which group, with which access),

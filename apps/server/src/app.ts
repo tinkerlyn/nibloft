@@ -205,6 +205,7 @@ const SESSION_ENDS: [methods: string, route: RegExp][] = [
 /** Deletions that may leave attached files no page uses any more. */
 const FILE_DELETIONS: [methods: string, route: RegExp][] = [
   ["DELETE", /^\/api\/auth\/me$/],
+  ["DELETE", /^\/api\/admin\/users\/[^/]+$/],
   ["DELETE", /^\/api\/pages\/[^/]+(\/permanent)?$/],
   ["DELETE", /^\/api\/workspaces\/[^/]+(\/content)?$/],
 ];

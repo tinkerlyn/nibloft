@@ -64,7 +64,7 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `POST /api/mobile/v1/sessions/authorize` | No | Browser cookie | — | — | Browser sign-in approval. |
 | `POST /api/mobile/v1/sessions/password` | No | Password | — | — | The app's own sign-in form. Issues a device session or a two-factor challenge. |
 | `POST /api/mobile/v1/sessions/password/two-factor` | No | Password challenge and code | — | — | Second step of the app's own sign-in form. |
-| `DELETE /api/mobile/v1/account` | Yes | Device | `account-deletion` | Yes | Uses the same deletion service as the browser. Success includes `purgeLocalData: true`. A `sole_owner` refusal includes the blocking `spaces` as `{ id, name }` entries. |
+| `DELETE /api/mobile/v1/account` | Yes | Device | `account-deletion` | Yes | Uses the same deletion service as the browser. Success includes `purgeLocalData: true`. A `sole_owner` refusal includes the blocking `spaces` as `{ id, name }` entries. The list is empty when the person is a team's only owner. The app then shows the message, which names the teams and says to ask an administrator. |
 | `GET /api/mobile/v1/account/preferences` | Yes | Device | No | Yes | Returns revision bases for the caller. |
 | `GET /api/mobile/v1/account/capture-target` | Yes | Device | No | Yes | Reads the capture destination and database presets. |
 | `PUT /api/mobile/v1/account/capture-target` | Yes | Device | No | Yes | Saves the capture destination. |
@@ -94,6 +94,8 @@ Exact email lookup is documented in the [sharing contract](../sharing/README.md)
 | `GET /api/admin/users` | Yes | Administrator | No | Yes | Public account summaries. |
 | `GET /api/admin/guests` | Yes | Administrator | No | Yes | Guest summaries and page grants. |
 | `PATCH /api/admin/users/:id` | Yes | Administrator | `administration-users` | Yes | Can promote another account to administrator or disable an account. Email changes are browser-only. |
+| `GET /api/admin/users/:id/deletion` | No | Administrator | — | — | Browser confirmation: what goes with the account and which teams need a decision. |
+| `DELETE /api/admin/users/:id` | No | Administrator | — | — | Browser deletion of someone else's account. Uses the same deletion service. |
 | `DELETE /api/admin/users/:id/2fa` | Yes | Administrator | `operator-request` | Yes | Names the other account and clears both its authenticator and recovery codes. Use account security for your own two-factor. Replay refused. Check the account's status with its owner. |
 | `GET /api/admin/invitations` | Yes | Administrator | No | Yes | |
 | `POST /api/admin/invitations` | Yes | Administrator | `administration-users` | Yes | Can issue a member or administrator invitation. The link is valid for seven days and returned once. |
