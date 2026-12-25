@@ -939,6 +939,8 @@ export async function mixedWorld() {
       if (ipad) expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
       return id;
     },
+    /** Creates a database in the shared space, for a page to embed. */
+    database: async (title) => ok(await owner.post("/api/databases", { workspaceId, title })).database.id,
     /** Waits until the stored body (what the changes route compares) holds every needle. */
     waitStored: (pageId, needles) =>
       waitUntil(
