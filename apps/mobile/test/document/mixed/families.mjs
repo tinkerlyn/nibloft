@@ -40,6 +40,8 @@ export async function webAuthored(name, { json = fixtureJson(name), trailing = f
   const tab = await w.web.open(pageId);
   await tab.setContent(json);
   await w.converge(pageId, ipad, tab);
+  // The golden display has its toggles open.
+  pane.openToggles();
   const expected = shown(golden(name)).filter((line) => !without.includes(line));
   expect(shown(pane.blocks())).toEqual([...expected, ...(trailing ? ["paragraph"] : [])]);
   return { w, ipad, pageId, pane, tab };
@@ -148,8 +150,8 @@ export function written(root) {
 }
 export const body = (doc) => doc.getXmlFragment("default");
 
-const LEAVES = ["paragraph", "heading", "codeBlock", "horizontalRule"];
-const HOLDERS = ["bulletList", "orderedList", "listItem", "taskList", "taskItem", "blockquote", "callout"];
+const LEAVES = ["paragraph", "heading", "codeBlock", "horizontalRule", "detailsSummary"];
+const HOLDERS = ["bulletList", "orderedList", "listItem", "taskList", "taskItem", "blockquote", "callout", "details", "detailsContent"];
 /** The blocks of a body the iPad shows as cards, wherever they are: every block that is none it edits. */
 export function cardElements(root) {
   return root.toArray().flatMap((node) => {
@@ -214,9 +216,10 @@ export async function webOpensFirst(world, lines) {
  */
 /**
  * The iPad's edit and the web's keys, each on its own page holding `content`, give the same outline. With `check`, the
- * two outlines go to it as `{ ipad, web }` instead of being compared (for a pinned known difference).
+ * two outlines go to it as `{ ipad, web }` instead of being compared (for a pinned known difference). With `open`, every
+ * toggle is open on both sides before the edit; otherwise they are closed.
  */
-export async function parity({ content, needle, atStart, edit, web, check }) {
+export async function parity({ content, needle, atStart, open = false, edit, web, check }) {
   const w = await mixedWorld();
   const ipad = await w.device(undefined, { describer: goldenDescriber });
   const onIpad = await w.page([], ipad, "On the iPad");
@@ -225,6 +228,7 @@ export async function parity({ content, needle, atStart, edit, web, check }) {
   const tab = await w.web.open(onIpad);
   await tab.setContent(content);
   await w.converge(onIpad, ipad, tab);
+  if (open) pane.openToggles();
   expect(statuses(pane.batch(edit(pane)))).toEqual(["applied"]);
   await w.converge(onIpad, ipad, tab);
   const ipadResult = outline(await tab.json());
@@ -233,6 +237,7 @@ export async function parity({ content, needle, atStart, edit, web, check }) {
   const other = await w.web.open(onWeb);
   await other.setContent(content);
   await other.ready();
+  if (open) await other.openToggles();
   await other.caret(needle, atStart);
   await web(other);
   await other.ready();

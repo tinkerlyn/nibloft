@@ -294,6 +294,96 @@ it('known difference (README, Known differences from the web: "Code"): code of s
       }),
   }));
 
+// Toggles, open or closed on both sides: Enter never divides a title, and Backspace at its start takes the toggle away.
+const folded = (title, ...held) => ({
+  type: "details",
+  content: [
+    { type: "detailsSummary", ...(title && { content: [{ type: "text", text: title }] }) },
+    { type: "detailsContent", content: held.map((text) => (text ? paragraph(text) : { type: "paragraph" })) },
+  ],
+});
+const unfolded = (title, ...held) => ["details", `  detailsSummary: ${title}`, "  detailsContent", ...held.map((text) => `    paragraph: ${text}`)];
+const backspaceAt = (needle) => (p, caret) => ({ type: "joinBackward", at: caret ?? at(p, needle, 0) });
+for (const [title, content, open, needle, atStart, edits, web, lines] of [
+  ...[
+    ["in the middle of the title of an open toggle", folded("Alpha beta", "Held"), true, unfolded("Alpha beta", "typed", "Held")],
+    ["in the title of an open toggle with nothing in it", folded("Alpha", ""), true, unfolded("Alpha", "typed")],
+    ["in the middle of the title of a closed toggle", folded("Alpha beta", "Held"), false, [...unfolded("Alpha beta", "Held"), "paragraph: typed"]],
+  ].map(([where, toggle, open, lines]) => [`Enter ${where}`, [toggle], open, "Alpha", false, [enterAt("Alpha")], keys("Enter"), lines]),
+  ...[true, false].map((open) => [
+    `Backspace at the start of the title of ${open ? "an open" : "a closed"} toggle`,
+    [paragraph("Above"), folded("Alpha beta", "Held")],
+    open,
+    "Alpha",
+    true,
+    [backspaceAt("Alpha")],
+    keys("Backspace"),
+    ["paragraph: Above", "paragraph: typedAlpha beta", "paragraph: Held"],
+  ]),
+  [
+    "Backspace on the empty line that Enter in a title made",
+    [folded("Alpha", "Held")],
+    true,
+    "Alpha",
+    false,
+    [enterAt("Alpha"), backspaceAt()],
+    keys("Enter", "Backspace"),
+    unfolded("Alphatyped", "Held"),
+  ],
+  [
+    "Backspace on an empty line below a closed toggle",
+    [folded("Alpha", "Held")],
+    false,
+    "Alpha",
+    false,
+    [enterAt("Alpha"), backspaceAt()],
+    keys("Enter", "Backspace"),
+    unfolded("Alphatyped", "Held"),
+  ],
+])
+  it(`parity with the web: ${title}, then typing`, () => {
+    const all = [...lines, "paragraph: End"];
+    return parity({
+      content: { type: "doc", content: [...content, paragraph("End")] },
+      needle,
+      atStart,
+      open,
+      edit: thenType(...edits),
+      web: async (tab) => {
+        await web(tab);
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad: all, web: all }),
+    });
+  });
+// The web's own rule is the iPad's, as its extension alone shows (documentModelToggle.test.ts in apps/web). But that takes a
+// line for an empty one only until the app has written on it who made it, a moment after the first Enter. From then on
+// Enter stays in the toggle: a fault of the web, issue 164.
+it('known difference (README, Known differences from the web: "Toggles"): Enter twice at the end of a toggle, then typing', () =>
+  parity({
+    content: { type: "doc", content: [folded("Alpha", "Held"), paragraph("End")] },
+    needle: "Held",
+    atStart: false,
+    open: true,
+    edit: thenType(enterAt("Held"), enterAt("Held")),
+    web: async (tab) => {
+      await tab.press("Enter");
+      await tab.page.waitForFunction(() => {
+        const { doc } = document.querySelector(".ProseMirror").editor.state;
+        let stamped = false;
+        doc.descendants((node) => void (stamped ||= node.type.name === "paragraph" && !node.content.size && !!node.attrs.editedBy));
+        return stamped;
+      });
+      await tab.press("Enter");
+      await type(tab);
+    },
+    check: (result) =>
+      expect(result).toEqual({
+        ipad: [...unfolded("Alpha", "Held"), "paragraph: typed", "paragraph: End"],
+        web: ["details", "  detailsSummary: Alpha", "  detailsContent", "    paragraph: Held", "    paragraph", "    paragraph: typed", "paragraph: End"],
+      }),
+  }));
+
 // Quote takes the caret's line in, one with text or the empty one that Enter made, and takes a quoted line out. Divider
 // takes the place of an empty line. In a list or a quote, the iPad puts it below the whole list or quote instead.
 const insertAt = (blockType, needle) => (p, caret) => ({ type: "insertBlock", at: caret ?? at(p, needle), blockType });

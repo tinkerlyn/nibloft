@@ -1,7 +1,7 @@
 import Foundation
 
 enum InputAction: Equatable {
-  case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, callout, moveUp, moveDown, undo, redo
+  case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, callout, details, moveUp, moveDown, undo, redo
   /// A paste of text, `copied` with its structure if an editor of ours copied it.
   case paste(String, copied: CopiedForms? = nil)
   /// A link to set (nil removes it); a text block type; a divider or quote after the block.
@@ -328,12 +328,13 @@ struct InputQueue {
       let string = block.text as NSString
       if point.offset == (backward ? 0 : string.length) {
         let other = index + (backward ? -1 : 1)
-        // Backspace at the start of a list item or a line in a quote or callout lifts it out, which leaves the neighbours alone.
-        let lifts = backward && (block.listIndented || (block.quote ?? 0) > 0 || block.callouts?.isEmpty == false)
+        // Backspace at the start of a list item or a line in a quote, callout or toggle lifts it out, which leaves the
+        // neighbours alone, and at the start of a toggle's title it takes the toggle away around its lines.
+        let lifts = backward && (block.listIndented || (block.quote ?? 0) > 0 || block.callouts?.isEmpty == false || block.toggles?.isEmpty == false)
         guard blocks.indices.contains(other) else { return lifts ? InputEdit(type: .joinBackward, at: point) : nil }
         let adjacent = blocks[other]
         // Backspace after a divider, or forward delete before one, deletes the divider.
-        if adjacent.kind == .divider { return InputEdit(type: .deleteBlock, block: adjacent.ref) }
+        if adjacent.kind == .divider && !(backward && block.toggle != nil) { return InputEdit(type: .deleteBlock, block: adjacent.ref) }
         if !lifts && (adjacent.kind.atom || adjacent.protected?.isEmpty == false || block.protected?.isEmpty == false) { throw InputRefusal.protected }
         return InputEdit(type: backward ? .joinBackward : .joinForward, at: point)
       }
@@ -388,6 +389,8 @@ struct InputQueue {
       return InputEdit(type: .toggleTask, at: point)
     case .callout:
       return InputEdit(type: .toggleCallout, at: point)
+    case .details:
+      return InputEdit(type: .toggleDetails, at: point)
     case .moveUp, .moveDown, .undo, .redo:
       return nil
     }

@@ -327,6 +327,11 @@ function webTab(page) {
       const at = await call("endAbove", needle);
       if (at === null || !(await call("select", at))) throw new Error(`The browser could not place the caret above "${needle}"`);
     },
+    /** Opens every closed toggle with a click on its arrow, those inside another one too. */
+    async openToggles() {
+      const closed = page.locator('.ProseMirror [data-type="details"]:not(.is-open) > button');
+      while (await closed.count()) await closed.first().click();
+    },
     /** Runs one of the editor's own commands at the current selection; returns whether it applied. */
     command: (name, ...args) => call("command", name, ...args),
     /** Replaces the whole document with ProseMirror JSON, as the editor's schema parses it. */

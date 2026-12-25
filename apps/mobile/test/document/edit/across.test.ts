@@ -755,12 +755,53 @@ describe("block types, quotes, callouts and depth", () => {
     }
   });
 
-  test("a toggle, which is a card, refuses every type for the lines around it, by name", () => {
-    const toggle = node("details", {}, node("detailsSummary", {}, text("title")), node("detailsContent", {}, p("held")));
-    const session = open(p("one"), toggle, p("two"), p("end"));
-    const name = session.replica.blocks[1].label;
-    for (const format of ["paragraph", "heading1", "bullet", "ordered", "task", "quote", "callout"] as const)
-      refuses(session, as(format, over(session, "one", "two")), { reason: "protected", name });
+  describe("a toggle among the lines", () => {
+    const toggle = node(
+      "details",
+      {},
+      node("detailsSummary", {}, text("title")),
+      node("detailsContent", {}, heading("h", 2, "held"), node("blockquote", {}, p("quoted"))),
+    );
+
+    test("open: its lines change with the others, its title does not", () => {
+      const session = open(p("one"), toggle, p("two"), p("end"));
+      session.disclose(1);
+      applies(session, as("heading1", over(session, "one", "two")));
+      expect(drawn(session)).toEqual(["# one", "title", "# held", "># quoted", "# two", "end"]);
+      applies(session, as("bullet", over(session, "held", "quoted")));
+      expect(drawn(session)).toEqual(["# one", "title", "- held", "- quoted", "# two", "end"]);
+    });
+
+    test("closed: it goes whole into a quote, a callout or a list, and stays closed", () => {
+      const session = open(p("one"), toggle, p("two"), p("end"));
+      for (const [format, lines] of [
+        ["quote", [">one", ">title", ">two", "end"]],
+        ["callout", ["!one", "!title", "!two", "end"]],
+        ["bullet", ["- one", "+ title", "- two", "end"]],
+      ] as const) {
+        applies(session, as(format, over(session, "one", "two")));
+        expect(drawn(session)).toEqual(lines);
+        expect(session.block(1)).toMatchObject({ toggle: "closed", preview: "held\nquoted" });
+        applies(session, { type: "undo" });
+        expect(drawn(session)).toEqual(["one", "title", "two", "end"]);
+      }
+      session.disclose(1);
+      expect(drawn(session)).toEqual(["one", "title", "## held", ">quoted", "two", "end"]);
+    });
+
+    test("closed: refused by name where what it holds would change, which nobody sees", () => {
+      const closed = { reason: "closed", name: "title" } as const;
+      const session = open(p("one"), toggle, p("two"), p("end"));
+      for (const format of ["paragraph", "heading1"] as const) refuses(session, as(format, over(session, "one", "two")), closed);
+      // A range that ends in the title does not reach what is behind it.
+      applies(session, as("heading1", over(session, "one", "title")));
+      expect(drawn(session)).toEqual(["# one", "title", "two", "end"]);
+      // A heading cannot start an item, so the web takes every line of the selection out of what holds it and makes text of it.
+      for (const format of ["bullet", "ordered", "task"] as const) refuses(session, as(format, over(session, "one", "two")), closed);
+      session.disclose(1);
+      applies(session, as("bullet", over(session, "one", "two")));
+      expect(drawn(session)).toEqual(["- one", "+ title", "+ held", "+ quoted", "- two", "end"]);
+    });
   });
 
   test("what the lines are already is no change", () => {

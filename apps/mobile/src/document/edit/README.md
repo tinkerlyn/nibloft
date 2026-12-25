@@ -25,20 +25,22 @@ Shared code enters only through `src/reuse/` (`reuse/document` for the model).
 ## What the editor shows
 
 The adapter turns every editable text block into one display block and every other block into one atom display block
-(U+FFFC), in document order. Nothing is hidden and nothing is dropped from the display.
+(U+FFFC), in document order. What a [closed toggle](#toggles) holds is not in the display until it opens. Nothing else is
+hidden.
 
 | Content | Display | Editing |
 | --- | --- | --- |
-| Paragraphs and headings 1–3, at the root, in list items, in quotes and in callouts | Text block with alignment and text colour | Full text editing and marks |
+| Paragraphs and headings 1–3, at the root, in list items, in quotes, in callouts and in toggles | Text block with alignment and text colour | Full text editing and marks |
 | Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check; another kind for the whole list |
 | Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out; Quote in the block type menu puts a line in and takes it out |
 | Callouts, also in a list item, in a quote and in each other | Their blocks in the box the read view draws: the emoji on the first line, the background of the callout's colour | As the blocks in it. **Highlighted block** in the Block type menu, the web's name for a callout, puts a line in one and takes it out again; Backspace lifts the first line out, and Enter on an empty line ends the callout. The emoji and the colour stay as they are stored: only the web changes them. |
 | Code blocks, also in a list item, in a quote and in a callout | One text block of plain text in the read view's box: the language above the text, monospaced type, each line of the code a line of the block | [Typing, Enter, Tab and paste as plain text](#code). **Code block** in the Block type menu makes a line of text code, and the other types make a line of code. The language and the wrapping stay as they are stored: only the web changes them. |
+| Toggles, also in a list item, in a quote, in a callout and in each other | The title, a line of text or a heading, with the read view's arrow beside it, and below it, one step in, the blocks it holds while it is open | [Typing and marks in the title, and everything else in what it holds](#toggles). **Toggle** in the Block type menu makes one of a line and takes it away again. The heading level and the colour stay as they are stored: only the web changes them. |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root, in the place of an empty line |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
 | Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | People, groups, pages and dates inserted from [the "@" list](#the--list); a link shown as a chip and back; deleted as a unit; not editable inside |
 | Text with an unknown mark or attribute, opaque inline content | Visible text or a labelled inline atom, marked protected | Edits that touch it are refused |
-| Every other block: tables, images, toggles, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
+| Every other block: tables, images, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
 Cards are plain views laid over the text: UIKit never put `NSTextAttachmentViewProvider` views on screen here. Each holds
 its place with one character, so a selection across several blocks can include them; the model refuses edits that would
@@ -78,7 +80,9 @@ in atom runs. Opaque atoms are covered by a protected span.
 
 **Block styles.** `BlockStyle` adds `quote` (the number of enclosing quotes), `callouts` (the enclosing callouts, the
 outermost first, each with its ref, emoji, background, the depth and quote level it stands at, and whether the block is
-its first or last), `marker` (the list marker text, computed in JavaScript), `continuation` (a later paragraph or heading
+its first or last), `toggles` (the toggles it is held in, the outermost first, each with the quotes and callouts around it;
+a title counts its own), `toggle` on a title (`open` or `closed`; while it is closed, `preview` has the text it holds, for
+a copy), `marker` (the list marker text, computed in JavaScript), `continuation` (a later paragraph or heading
 of a list item), `align`, `color`, and for cards `icon` and `preview`. Checked to-dos are struck through and dimmed, as in
 the read view.
 
@@ -91,14 +95,16 @@ line breaks, and the structure of what a Nibloft editor copied ([Paste](#paste))
 `insertInline { range, expected, inline }` puts what was chosen in [the "@" list](#the--list) in place of the word it was
 chosen for, and `showLinkAs { at, style }` shows the link at a point as a chip or the chip there as a link.
 
-**Refusals** add `too-large` and `read-only`.
+**Refusals** add `too-large`, `read-only` and `closed` (a closed toggle is in the way, which `name` tells).
 
 **Copy.** The view puts the text on the pasteboard and sends `copy { id, revision, range }`; the answer is a `copied`
 delivery with the same `id` and the content's `fragment` and `html`, or `stale` when the display it was asked about is no
 longer the page.
 
 **Events and props.** `open { block }` asks for a card's sheet and `openLink { href }` follows a link (pages open in
-the app, other links in the system). A `state` delivery carries `canUndo` and `canRedo`. The view takes `readOnly`
+the app, other links in the system). `disclose { block, open }` opens or closes the toggle with that title, and
+`find { active, block? }` tells that the find bar came or went, with the block the caret is in; the blocks that come or
+go for either arrive as a `remote` delivery. A `state` delivery carries `canUndo` and `canRedo`. The view takes `readOnly`
 (selection and copy still work), `labels` (localized strings; Swift holds no user-visible text of its own), an
 initial scroll offset, and reports its scroll offset. The page's cover and title stay above it ("Header" under [The
 screen](#the-screen)), and it alone scrolls the text, so TextKit 2 lays out only what is visible.
@@ -116,7 +122,7 @@ the ordinary replacement path. The timing samples stay in prototype builds only.
 ref, with its list, quote and callout context as style; a divider or any opaque block becomes an atom block with its
 own ref. It keeps each leaf's parent list item, so task, indent and outdent commands target the item. Display offsets
 are model offsets: UTF-16 text, one unit per hard break or inline atom. Flattened blocks are cached by projected block
-object and their place (quote level, callouts, list depth, item, marker, colour); the model reuses frozen block objects
+object and their place (quote level, callouts, toggles, list depth, item, marker, colour); the model reuses frozen block objects
 for unchanged content, so after a transaction the adapter re-flattens only the blocks whose object or place changed,
 which includes the other leaves of an edited item and ordered items whose index moved.
 
@@ -159,12 +165,13 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `paste` of what a Nibloft editor copied | `insertFragment`, and `deleteBlock` for each divider at an end of the range; where the model refuses it, and in code, the plain text as above |
 | `split` in code | `splitBlock`, which adds a line to the block, or at its end after two empty lines leaves it ([below](#code)) |
 | `indentCode`, `outdentCode`, `exitCode` | The intents of the same names; refused as `unsupported` anywhere but in code |
-| `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote or callout as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
-| `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list, quote or callout) |
+| `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote or callout as on the web, and never divides the title of [a toggle](#toggles); on a root card or divider, `insertBlock` of a paragraph after it |
+| `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list, quote or callout, takes a toggle away from its title) |
 | `joinForward` | `joinBlocks` with the next leaf |
 | `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
 | `toggleTask` | `setBlockAttribute(item, "checked", !checked)` |
 | `toggleCallout` | `liftFromCallout` on a leaf that stands in a callout, else `wrapInCallout`. A line of a list or a quote inside a callout goes into one of its own there; the first line of a list item is refused as `unsupported`, as the web's command does nothing there. |
+| `toggleDetails` | `unwrapToggle` on a title, else `wrapInToggle`. A line with a mention, a chip or anything else a title cannot hold is refused as `unsupported` |
 | `toggleMark`, `setLink`, in one block or [over several](#marks-over-several-blocks) | `toggleMark`; `setMark`, which replaces every link in the range with the new one, or takes them off, in one undo step |
 | `formatBlocks`, a block type, a quote, a callout or a depth [over several blocks](#block-types-quotes-callouts-and-depth-over-several-blocks) | `formatBlocks` |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
@@ -214,9 +221,10 @@ controller compares the block text with what the view predicted; if they differ,
 | --- | --- |
 | Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists and code, ⌘⇧↑ and ⌘⇧↓ move up and down, ⌘Z, ⌘⇧Z, ⇧Return |
 | Edit menu on a selection | Bold, Italic, Link, Underline, Strikethrough, Code; Open Link inside a link. Before the system's own items |
-| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Highlighted block, Code block, Divider; Move up, Move down; Mention), indent, outdent, to-do check, undo, redo |
+| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Highlighted block, Toggle, Code block, Divider; Move up, Move down; Mention), indent, outdent, to-do check, undo, redo |
 | VoiceOver's actions on the text | Move up, Move down, for the line the insertion point is in |
 | Checkbox | Toggles the to-do |
+| Arrow of a toggle | Opens and closes it, also on a page nobody may edit here |
 
 The link prompt is a native alert. JavaScript validates the address with the read view's link rules.
 
@@ -251,11 +259,51 @@ offers no formatting there.
 - **Quote, Divider and another list kind in the Block type menu** take code as it is. Divider goes below code, and empty
   code stays above it where an empty line of text would give up its place, as on the web.
 
+## Toggles
+
+A toggle is a title and a box with the blocks it holds. Which toggles are open is this reader's own, as on the web: they
+are closed when the page opens, nothing about it is written to the page, and it is kept for as long as the page is on
+screen (`Pane.openToggles`, by the toggle's ref). An edit, an undo or a move that writes a toggle anew leaves it as it
+was: the adapter finds it again by its title.
+
+| Key or command | In a toggle, as on the web |
+| --- | --- |
+| Enter in the title | Never divides it. An empty line, first in an open toggle and below a closed one. Where an open one holds a single empty line, the caret goes there |
+| Backspace at the start of the title | Takes the toggle away: the title is a line of text again, or a heading, and what it held stands below |
+| Backspace on an empty first line | The line goes, and the caret to the end of the title. One with text stays |
+| Enter on the empty last line | Leaves the toggle for a new line below ([the difference](#known-differences-from-the-web)) |
+| Backspace on an empty line below | The line goes, and the caret to the last text that shows |
+| **Toggle** in the Block type menu | Makes the line the title of a new, open toggle with an empty line in it; on a title, takes the toggle away |
+
+- **A title holds text and formatting, nothing else.** A line break typed in it is refused, and one that is pasted becomes a
+  space. A line with a mention, a date, a page link, a chip or a formula does not go into one, neither by a join nor with
+  the menu: the edit is refused as `unsupported`, never made without the item, as the web makes it. "@" offers no list there. The web deletes a
+  whole toggle, for everyone, when its content does not fit the schema, so the model and the controller each refuse it.
+- **A paste into a title** takes one line with its marks. A copy with more than that, or with a mention, a chip or a formula,
+  goes in as its plain text, as if Enter were pressed between the lines. The web cuts the toggle in two there, and what it
+  held goes on in a second one without a title.
+- **Nobody deletes what they do not see.** A selection that goes over a closed toggle is refused as `closed` for Delete,
+  typing, cut and paste, by Swift before anything is sent and by the controller again, and for marks and links by the
+  controller. The message names the
+  toggle and asks to open it first. A selection that ends in the title does not reach what the toggle holds. A block type, a
+  list, a quote or a callout over a closed toggle is refused only where it would change what the toggle holds
+  ([over several blocks](#block-types-quotes-callouts-and-depth-over-several-blocks)). A closed toggle
+  moves up and down whole, as the block of the page it is, and a line moves past one whole.
+- **Copy** takes along what a closed toggle holds, as the web does.
+- **A change by someone else inside a closed toggle** is a change all the same: an edit that takes the toggle away and an
+  undo follow the same rules as with the text in plain sight.
+- **What opens a toggle by itself:** a search result, a link to a block and an entry of the contents, with every toggle
+  around their target (`DocumentPane.reveal`); undo and redo, when the caret goes into one; and Find on the page, for as
+  long as its bar is up. The one with the selection stays open after it. A caret or a selection in a toggle that closes
+  goes to the end of its title.
+- **VoiceOver** hears a button with the title's text, "expanded" or "collapsed", and a hint for what it does.
+
 ## Moving blocks
 
 Move up and Move down put the caret's block past the one above or below it, as the web's ⌘⇧↑ and ⌘⇧↓ do: the list item
-the line is in, with all it holds, or else the whole block of the page, so a line in a quote, a callout or
-[code](#code) takes the box along. Nothing goes into a list, a quote or a callout or comes out of one. The first one up and the last one down is no
+the line is in, with all it holds, or else the whole block of the page, so a line in a quote, a callout, a
+[toggle](#toggles) or [code](#code) takes the box along. Nothing goes into a list, a quote, a callout or a toggle or comes
+out of one. The first one up and the last one down is no
 change. The rules are the model's, compared with the web's own keys there
 ([moveBlock.ts](../../../../../packages/document-model/src/moveBlock.ts)).
 
@@ -288,7 +336,8 @@ in a line of text and ends in code, what is left of the code joins that line, wi
 box goes, as on the web. Deleted from the very start of that line, the rest of the code stays in its box.
 
 A callout is treated like a quote. One that lies whole in the range goes with it. One that the range starts or ends in
-keeps its box, emoji and colour, and loses the lines in the range.
+keeps its box, emoji and colour, and loses the lines in the range. An open toggle is treated the same: one that the range
+starts or ends in keeps its title and its box.
 
 - **One undo step.** Each such edit is an undo step of its own, never joined with typing just before or after it. Only
   typing over a selection takes the keys after the first along, as long as they follow within the [capture
@@ -296,9 +345,9 @@ keeps its box, emoji and colour, and loses the lines in the range.
   back in place of the word typed over them.
 - **All or nothing.** It runs as one [attempt](#guarded-steps), a paste of 200 lines too. If any part is refused, the
   Document is as it was.
-- **Refused, and why.** A card in the range (a table, a toggle, an embed, a callout or a code block with an attribute this version
+- **Refused, and why.** A card in the range (a table, an embed, a callout, a toggle or a code block with an attribute this version
   does not know, anything the iPad cannot edit) refuses the edit as `protected`, and the message names the card; dividers go with the range. So does protected text in
-  a line. An edit whose undo would write more than 96 KiB is refused as `range-too-large`: what undo cannot bring back
+  a line. A closed toggle refuses it as `closed` ([Toggles](#toggles)). An edit whose undo would write more than 96 KiB is refused as `range-too-large`: what undo cannot bring back
   is not deleted. A card or a divider the selection only touches at its edge stays and is in nobody's way.
 - **Someone else's edit in the range** that arrives before this one is applied refuses it as `changed`
   ([the rule](../input/README.md#a-range-over-several-blocks)): words the person never saw are not deleted.
@@ -313,7 +362,7 @@ Bold, italic, underline, strikethrough, code, colour, highlight and links go ove
 - **On or off is the web's rule:** the mark comes off only if all the selected text that can have it has it. Otherwise all
   of it gets it.
 - **What cannot have a mark is passed over**, as on the web: dividers, code blocks, images, formulas and empty lines. A card
-  with text the web would mark (a table, a toggle) refuses the edit as `protected`, and so does text with something this
+  with text the web would mark (a table, columns) refuses the edit as `protected`, and so does text with something this
   version does not know. The message names the card.
 - **One undo step, all or nothing,** within the limits of one update, and the selection stays where it is. Someone else's
   edit in the range that arrives first refuses it as `changed`, as it does a deletion.
@@ -344,7 +393,11 @@ What to know beside that:
   outside one, a quote or a callout around items of one list alone. Code block and Divider are for one line; so is a to-do's check.
 - **Refused as `protected`, by name:** a card, or a line with something this version does not know, that the edit would
   write anew. Text and headings write nothing but the lines they change, so they pass over a card without text lines.
-  A toggle holds lines, so it is always in the way while it is a card. Dividers go along.
+  Dividers go along.
+- **Toggles.** A title never changes its type. A quote, a callout and a list take a toggle along whole, a list in the item
+  of the line above it. Text and headings also change the lines an open toggle holds, and so does a list whose first line
+  cannot start an item, such as a heading: the web then makes plain lines of all that is selected. Where that would change
+  what a closed toggle holds, the edit is refused as `closed`, with its title.
 - **Refused as `range-too-large`:** more than one update can hold, which is some 300 to 800 lines, depending on the format.
 - **Code** keeps every line it has. Text and headings leave it alone beside other lines, as on the web, and make text of it
   if only code is selected. In a quote, a callout or an item it stays code. Only code that would have to be the first line
@@ -380,8 +433,8 @@ pasted one and how it is written. Here is what the app adds:
 - **A page link shows the page's title** as this iPad knows it. The title of a page it does not know is copied as the
   Document has it, as the plain text always had it.
 - **A card is never copied.** Its name and first line stand for it, in every form.
-- **A toggle that was copied in the web app is pasted as the lines in it**, its title as a paragraph: this editor shows
-  toggles as cards and makes none. The switch is the binding's `toggles`; once it is on, the toggle itself is pasted.
+- **A toggle that was copied is pasted as the lines in it**, its title as a paragraph. The switch is the binding's `toggles`;
+  once it is on, the toggle itself is pasted.
 - **Where it goes** is as in the web app, with one difference: lines from inside a quote, a callout or a list go on in
   the one they are pasted into, where the web would put a quote in the quote. So what is cut and pasted back in the same
   place is the same page again. The exceptions are the web's: the first pasted line takes the type, the level or the
@@ -631,8 +684,8 @@ took 83 ms and 919 ms; in Node, rebuilding from the mirror takes about 70 % of t
 
 The session builds one `Y.Doc` per account and page: it creates the `default` fragment, applies the verified body
 from the download queue (`queue.readDocument`), then every `document_updates` row of the page in sequence order, and
-binds it with `bindDocument(fragment, { user, now }, { trailingParagraph: true, toggles: false })`: the model knows
-toggles, the editor still shows one as a card. Each `Y.Doc` gets a fresh random client ID. If Yjs reports pending structs or deletions after loading, the state is incomplete: the editor opens
+binds it with `bindDocument(fragment, { user, now }, { trailingParagraph: true })`. Each `Y.Doc` gets a fresh random
+client ID. If Yjs reports pending structs or deletions after loading, the state is incomplete: the editor opens
 read-only and the session fetches a full snapshot before allowing edits. Rows the server took that build on text no
 copy holds are left out as far as they wait for it, and the page takes edits once a read of the server's state shows
 that what is left is whole (Set-aside rows, under [The session as built](#the-session-as-built)). A body larger than the
@@ -2916,7 +2969,8 @@ describer's labels and the cards' readings; the slot closes it when the account 
   before the state becomes `open`. When the account's slot is closed or replaced, the screen asks for the slot's editing
   once per close and mounts the page in the new one (`EditablePage`); the slot never hands out a destroyed one, so this
   cannot loop.
-- **Opening at a place.** `place` is the block a search result, a task or a link leads to
+- **Opening at a place.** The toggles around the place open first (`DocumentPane.reveal`, [Toggles](#toggles)).
+  `place` is the block a search result, a task or a link leads to
   ([Opening at a place](../read/README.md#opening-at-a-place)). Once the input is mounted, `DocumentEditing.place` finds
   it in the editing document and gives the refs it can be shown by, the best first: its own, those of the blocks around
   it (a line of a table is part of a card), then its first line (a list is no block of the display). `show` hands them to
@@ -3205,7 +3259,8 @@ create them. All pass.
 | Inline atoms | Mentions, dates, page links, link chips and inline maths: deleted as a unit, text typed beside them, the others kept; Enter between atoms and before a page link splits each paragraph once | — |
 | Mentions of a group | Typed beside, split, joined, made a heading and plain text: every attribute kept | — |
 | Cards | Every block the iPad shows as a card: kept item for item (fingerprint), Enter after one, deletes refused | — |
-| Toggles, link cards, contents, in all their forms (nested, in a list item, heading toggles, empty, over 200 lines) | Shown as cards: an edit above and below each one, Enter on it; deleting it, writing in it and joining into it refused; kept item for item and with every attribute | Text that looks like one stays text |
+| Toggles, in all their forms (heading levels, a colour, an empty title, empty, nested, in a list item) | Typing in titles and in what they hold, Enter in an open and in a closed one, a list and a mark inside, one made and three taken away; every level and colour kept | A line made one, lines, a to-do and a toggle in it, leaving both with Enter, one taken away |
+| Link cards, contents, in all their forms (nested, in a list item, over 200 lines) | Shown as cards: an edit above and below each one, Enter on it; deleting it, writing in it and joining into it refused; kept item for item and with every attribute | Text that looks like one stays text |
 | Content of a newer web version | Unknown marks, attributes, inline nodes and blocks, stored through the server: kept item for item, edits on them refused | — |
 
 **Parity with the web.** `parity` makes the same edit on two copies of a fixture, on the iPad as an `edits` intent and
@@ -3216,7 +3271,9 @@ callouts: Enter, Backspace at the start of the first line, of the line after one
 menu's Callout on a paragraph, on a heading and in one.
 In and beside code, each followed by typing: Enter in the middle, at the start and at the end, the third Enter that leaves
 it on the page and in a callout, a quote and a list item, Shift-Enter, Tab and Shift-Tab at the caret and over lines,
-Backspace at its start and below it, a paste of two lines, and the menu's Code block and Text.
+Backspace at its start and below it, a paste of two lines, and the menu's Code block and Text. In toggles, each followed
+by typing: Enter in the title of an open, an open and empty and a closed one, Backspace at the start of the title, and on
+the empty line Enter made, in one and below one.
 All pass but the list join below.
 
 **Known faults.** Each is reduced to its smallest sequence in the scenario's comment and kept asserting the correct
@@ -5185,6 +5242,12 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   over a selection from code into a later block puts a line break in its place, where the web leaves the code. Code
   below a quote goes into the quote whole with Backspace, as any line does on the iPad. A long line wraps in the editor
   also where the page has wrapping off, and the read view and the web scroll it sideways.
+- **Toggles.** Enter on the empty last line of a toggle leaves it on the iPad. The web has the same rule, but it takes a line
+  for an empty one only until it has written on it who made it, a moment after the Enter: from then on Enter stays in the
+  toggle, and a person leaves it with the arrow keys or the mouse (a fault of the web, issue 164). Pinned in `parity.mixed.mjs`, "known difference ...
+  Toggles". Code of several lines made a toggle becomes one title with spaces for its line breaks, where the web leaves the
+  newlines in. Toggle in the Block type menu makes the line the title of the new toggle, as the web's block menu does, and
+  takes a toggle away from its title. A selection over a closed toggle is refused, where the web deletes what it holds.
 - **Typing in a list item the browser moves** is shown once, in another place. When a browser swaps two list items,
   y-tiptap writes each item's new text into the item that was there. What the iPad typed meanwhile stays with the item
   it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.
@@ -5346,7 +5409,7 @@ edit of the same lines. These a person can meet in ordinary use:
   page is open to tell what it moved (step B of [Records of edits](#records-of-edits)), and takes the pasted letters for
   the old ones. Three lines pasted into code meet it as one line between paragraphs does, as both are one edit. Pinned
   in the same file, "FAULT: the iPad pastes words that end like the text they replace ...".
-- Editing toggles; choosing a callout's emoji or colour, or the language of code; colouring code by its language; inserting link cards and formulas.
+- Giving a toggle another heading level or colour; choosing a callout's emoji or colour, or the language of code; colouring code by its language; inserting link cards and formulas.
 - **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
   found by their email address either, as the iPad is not told the addresses.
 - **A link chip keeps the link's text as its name.** The web fetches the title of the address; the route for that is not open

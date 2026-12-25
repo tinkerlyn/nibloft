@@ -79,12 +79,24 @@ struct InputCallout: Codable, Equatable {
   var last: Bool?
 }
 
+/// One toggle a block belongs to. Its title belongs to it too.
+struct InputToggle: Codable, Equatable {
+  /// The quotes and callouts around the toggle, inside which its column for the arrow lies.
+  var quote: Int?
+  var callouts: Int?
+}
+
+/// On the title of a toggle: whether what the toggle holds is on display, below the title.
+enum InputDisclosure: String, Codable { case open, closed }
+
 struct InputBlockStyle: Codable, Equatable {
   var kind: BlockKind
   var depth: Int?
   var checked: Bool?
   var quote: Int?
   var callouts: [InputCallout]?
+  var toggles: [InputToggle]?
+  var toggle: InputDisclosure?
   var marker: String?
   var continuation: Bool?
   var align: BlockAlign?
@@ -101,6 +113,9 @@ struct InputBlock: Codable, Equatable {
   var checked: Bool?
   var quote: Int?
   var callouts: [InputCallout]?
+  /// The outermost first.
+  var toggles: [InputToggle]?
+  var toggle: InputDisclosure?
   var marker: String?
   var continuation: Bool?
   var align: BlockAlign?
@@ -116,6 +131,8 @@ struct InputBlock: Codable, Equatable {
   var length: Int { kind.atom ? 1 : runs.reduce(0) { $0 + $1.text.utf16.count } }
   /// Indented like a list item: an item, or a later paragraph of one.
   var listIndented: Bool { kind.list || continuation == true }
+  /// Whether its line can hold mentions, dates and chips: code and the title of a toggle are text alone.
+  var takesItems: Bool { !kind.atom && kind != .codeBlock && toggle == nil }
 
   mutating func setStyle(_ style: InputBlockStyle) {
     kind = style.kind
@@ -123,6 +140,8 @@ struct InputBlock: Codable, Equatable {
     checked = style.checked
     quote = style.quote
     callouts = style.callouts
+    toggles = style.toggles
+    toggle = style.toggle
     marker = style.marker
     continuation = style.continuation
     align = style.align
@@ -230,6 +249,8 @@ enum InputRefusal: String, Codable, Error {
   case tooLarge = "too-large", readOnly = "read-only"
   /// Someone else changed the blocks of an edit over several of them; a deletion over blocks that undo could not bring back.
   case changed, rangeTooLarge = "range-too-large"
+  /// It would change what a closed toggle holds, which nobody sees.
+  case closed
 }
 
 /// A refusal to report, with the name of the block in the way if there is one.
@@ -267,7 +288,7 @@ struct InputDelivery: Codable {
 
 struct InputEdit: Codable {
   enum Kind: String, Codable {
-    case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleCallout, toggleMark, undo, redo
+    case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleCallout, toggleDetails, toggleMark, undo, redo
     case setLink, paste, deleteBlock, moveBlock, setBlockType, insertBlock, insertInline, showLinkAs
     case indentCode, outdentCode, exitCode, formatBlocks
   }
@@ -353,6 +374,8 @@ struct NativeEvent: Codable {
   var key: String?
   var id: Int?
   var range: InputSelection?
+  var open: Bool?
+  var active: Bool?
 }
 
 enum InputFailure: Error { case invalidPatch }
@@ -545,14 +568,17 @@ final class DocumentCoordinates {
   }
 
   /// What a range covers, for the pasteboard: its text with every line break in it, also one at its edge, and atom labels
-  /// and card previews in place of U+FFFC. Nil for none.
+  /// and card previews in place of U+FFFC. Past the title of a closed toggle it covers what the toggle holds, as on the web.
+  /// Nil for none.
   func plainText(_ range: NSRange) -> String? {
     guard range.length > 0, let first = entryIndex(at: range.location), let last = entryIndex(at: NSMaxRange(range)) else { return nil }
     return (first...last).map { index in
       let entry = entries[index]
       let from = max(0, range.location - entry.range.location)
       let to = min(entry.range.length, NSMaxRange(range) - entry.range.location)
-      return from < to ? entry.block.plainText(from, to) : ""
+      let text = from < to ? entry.block.plainText(from, to) : ""
+      guard index < last, entry.block.toggle == .closed, let held = entry.block.preview else { return text }
+      return "\(text)\n\(held)"
     }.joined(separator: "\n")
   }
 
@@ -609,9 +635,10 @@ struct BlockRefusals {
     }
     return nil
   }
-  /// Why an edit from one block to a later one is refused, and the block in the way: a card or protected content. Dividers
-  /// go with the rest. The model joins what is left of the first and the last block, so protected content anywhere in
-  /// those counts; a card does not where the range only touches its edge.
+  /// Why an edit from one block to a later one is refused, and the block in the way: a card, protected content, or a
+  /// closed toggle, whose content would go or change with its title. Dividers go with the rest. The model joins what is left
+  /// of the first and the last block, so protected content anywhere in those counts; a card does not where the range only
+  /// touches its edge. What a closed toggle holds lies behind its title: a range that ends in the title does not reach it.
   func refusal(across target: InputSelection) -> RefusedInput? {
     guard let first = index(of: target.from.block), let last = index(of: target.to.block), first < last,
           blocks[first].text.scalarBoundary(target.from.offset), blocks[last].text.scalarBoundary(target.to.offset) else {
@@ -621,6 +648,7 @@ struct BlockRefusals {
       let block = blocks[index]
       let touched = (index == first && target.from.offset == block.length) || (index == last && target.to.offset == 0)
       if block.kind == .card ? !touched : block.protected?.isEmpty == false { return RefusedInput(reason: .protected, name: block.name) }
+      if index < last && block.toggle == .closed { return RefusedInput(reason: .closed, name: block.name) }
     }
     return nil
   }

@@ -53,6 +53,9 @@ const known = new Set([
   "taskItem",
   "blockquote",
   "callout",
+  "details",
+  "detailsSummary",
+  "detailsContent",
   "codeBlock",
   "horizontalRule",
   "hardBreak",
@@ -155,7 +158,8 @@ function singleEdit(rnd: Random, blocks: readonly Block[]): Edit {
   if (roll < 0.64) return { type: "insertBlock", at: point(block.ref, at), blockType: rnd.pick(["divider", "quote"] as const) };
   if (roll < 0.67) return { type: "deleteBlock", block: rnd.pick(blocks.filter((item) => item.kind === "divider").concat(block)).ref };
   if (roll < 0.86) return { type: rnd.chance(0.6) ? "undo" : "redo" };
-  if (roll < 0.88) return { type: "toggleCallout", at: point(block.ref, at) };
+  if (roll < 0.87) return { type: "toggleCallout", at: point(block.ref, at) };
+  if (roll < 0.88) return { type: "toggleDetails", at: point(block.ref, at) };
   if (roll < 0.9) return { type: "insert", at: point(block.ref, at), text: typed(rnd) };
   // From one block to another, mostly a near one and in the order of the page: deleted, typed or pasted over, or formatted.
   const start = blocks.indexOf(block);
@@ -205,14 +209,15 @@ function burst(rnd: Random, blocks: readonly Block[]): Edit[] {
   return edits;
 }
 
-/** The text a run of text edits leaves in one block, as the view predicts it before the reply. */
-function predict(text: string, edits: readonly Edit[]): string | undefined {
-  let current = text;
+/** The text a run of text edits leaves in one block, as the view predicts it before the reply. A title has a space for a line break. */
+function predict(block: Block, edits: readonly Edit[]): string | undefined {
+  let current = blockText(block);
+  const put = (text: string) => (block.toggle ? text.replaceAll(hardBreak, " ") : text);
   for (const edit of edits) {
-    if (edit.type === "insert") current = current.slice(0, edit.at.offset) + edit.text + current.slice(edit.at.offset);
+    if (edit.type === "insert") current = current.slice(0, edit.at.offset) + put(edit.text) + current.slice(edit.at.offset);
     else if (edit.type === "delete" || edit.type === "replace") {
       if (edit.range.from.block !== edit.range.to.block) return;
-      current = current.slice(0, edit.range.from.offset) + (edit.type === "replace" ? edit.text : "") + current.slice(edit.range.to.offset);
+      current = current.slice(0, edit.range.from.offset) + (edit.type === "replace" ? put(edit.text) : "") + current.slice(edit.range.to.offset);
     } else return;
   }
   return current;
@@ -364,7 +369,10 @@ function pane(context: EditingContext, totals: Totals) {
   // The view exists only once the controller has a snapshot; nothing is sent before then.
   const views: ViewModel[] = [];
   let due: (() => void) | undefined;
+  /** The toggles open in this pane. */
+  const open = new Set<string>();
   const controller = new DocumentController(context, {
+    openToggles: open,
     describe: documentDescriber(() => context.doc, describeOptions),
     schedule(run) {
       due = run;
@@ -383,7 +391,14 @@ function pane(context: EditingContext, totals: Totals) {
     due = undefined;
     run?.();
   };
-  return { controller, view, refreshCards };
+  /** Taps the arrow of a toggle on display. */
+  const disclose = (rnd: Random) => {
+    const titles = view.blocks.filter((block) => block.toggle);
+    if (!titles.length) return;
+    const { ref, toggle } = rnd.pick(titles);
+    controller.receive({ type: "disclose", block: ref, open: toggle === "closed" });
+  };
+  return { controller, view, refreshCards, disclose, open };
 }
 
 function run(seed: number, moves = false) {
@@ -398,8 +413,7 @@ function run(seed: number, moves = false) {
   const unknown = unknownTypes(device().getXmlFragment(DOCUMENT_FIELD)).map((type) => rememberBoth(type, device, peer));
   expect(unknown.length).toBeGreaterThan(5);
   const panes = [pane(context, totals), pane(context, totals)];
-  // The peer leaves toggles alone, as this editor does: here they stand for content that must stay as it was stored.
-  const peerBinding: DocumentBinding = bindDocument(peer.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
+  const peerBinding: DocumentBinding = bindDocument(peer.getXmlFragment(DOCUMENT_FIELD));
 
   // Released updates only: what the journal and the server get. A stream replica takes them one by one at once.
   const toPeer: Uint8Array[] = [];
@@ -502,10 +516,10 @@ function run(seed: number, moves = false) {
 
   /** Every pane shows the model; the live document equals its own encoded state, the stream and the released state. */
   const verify = () => {
-    for (const { controller, view, refreshCards } of panes) {
+    for (const { controller, view, refreshCards, open } of panes) {
       refreshCards();
       expect(view.revision).toBe(controller.revision);
-      expect(view.blocks.map(normalizeBlock)).toEqual(freshDisplay(device(), context.binding).map(normalizeBlock));
+      expect(view.blocks.map(normalizeBlock)).toEqual(freshDisplay(device(), context.binding, open).map(normalizeBlock));
       expect(controller.unplacedTextChanges).toBe(0);
     }
     const live = device().getXmlFragment(DOCUMENT_FIELD).toJSON();
@@ -667,6 +681,7 @@ function run(seed: number, moves = false) {
 
   /** One batch from a pane, checked: text lands where the view put it, also when Enter follows it. */
   const localAction = (target: Pane) => {
+    if (rnd.chance(0.15)) target.disclose(rnd);
     const blocks = target.view.blocks;
     const edits = moves && rnd.chance(0.3) ? [moveEdit(rnd, blocks)] : rnd.chance(0.3) ? burst(rnd, blocks) : [singleEdit(rnd, blocks)];
     lastEdits = edits;
@@ -695,7 +710,7 @@ function run(seed: number, moves = false) {
     const textual = edits.filter((edit) => edit.type === "insert" || edit.type === "delete" || edit.type === "replace");
     if (!original || isAtom(original) || !textual.length || textual.length !== edits.length - (enter === undefined ? 0 : 1)) return;
     if (!acks.slice(0, textual.length).every((ack) => ack.status === "applied")) return;
-    const expected = predict(blockText(original), textual);
+    const expected = predict(original, textual);
     if (expected === undefined) return;
     const now = target.view.blocks;
     if (enter === undefined || acks.at(-1)?.status !== "applied") {
@@ -709,6 +724,11 @@ function run(seed: number, moves = false) {
     if (at >= 0 && now[at].kind === "codeBlock" && original.kind === "codeBlock") {
       const ended = enter === expected.length && /(?:^|\u2028)\u2028$/u.test(expected) && blockText(now[at]) === expected.slice(0, -2);
       if (!ended) expect(blockText(now[at])).toBe(`${expected.slice(0, enter)}\u2028${expected.slice(enter)}`);
+      return;
+    }
+    // A title stays whole: Enter makes an empty line, the first in an open toggle or the one below a closed one.
+    if (original.toggle) {
+      expect([blockText(now[at]), blockText(now[at + 1])]).toEqual([expected, ""]);
       return;
     }
     const left = at >= 0 && blockText(now[at]) === expected.slice(0, enter) ? at : at - 1;
@@ -928,6 +948,9 @@ test(`random edits from two panes against a concurrent peer keep every replica, 
     for (const type of ["delete", "replace", "paste", "toggleMark", "setLink", "formatBlocks"])
       expect(byOutcome.get(`${type} over blocks applied`)).toBeGreaterThan(0);
     for (const type of ["delete", "toggleMark", "formatBlocks"]) expect(byOutcome.get(`${type} over blocks protected`)).toBeGreaterThan(0);
+    // A toggle is made and taken away, and a closed one in the range is in the way.
+    expect(byOutcome.get("toggleDetails applied")).toBeGreaterThan(0);
+    for (const type of ["delete", "replace", "toggleMark", "formatBlocks"]) expect(byOutcome.get(`${type} over blocks closed`)).toBeGreaterThan(0);
   }
 }, 600_000);
 

@@ -39,13 +39,15 @@ export function contentDocument(body: readonly ContentNode[], clientID = 7, peer
   return doc;
 }
 
-/** The display a fresh adapter shows for the document now: what every replica must equal. */
+/** The display a fresh adapter shows for the document now, with these toggles open: what every replica must equal. */
 export function freshDisplay(
   doc: Y.Doc,
   binding: { project(): Parameters<DisplayAdapter["update"]>[0] },
+  open: ReadonlySet<string> = new Set(),
   account: { pageTitle?: (pageId: string) => string | undefined } = {},
 ) {
-  return new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, { ...describeOptions, ...account }) }).snapshot().blocks;
+  const describe = documentDescriber(doc, { ...describeOptions, ...account });
+  return new DisplayAdapter(binding.project(), { describe, open: new Set(open) }).snapshot().blocks;
 }
 
 /**
@@ -74,6 +76,7 @@ export function editing(doc: Y.Doc, options: ContextOptions = {}, account: { iss
   let replica: Snapshot;
   let sequence = 0;
   let due: (() => void) | undefined;
+  const openToggles = new Set<string>();
   const take = (patch: Patch | undefined) => {
     if (patch) replica = applyPatch(replica, patch);
   };
@@ -82,6 +85,7 @@ export function editing(doc: Y.Doc, options: ContextOptions = {}, account: { iss
   const controller = new DocumentController(context, {
     describe,
     copying: copyRules(describe, account),
+    openToggles,
     schedule(run) {
       due = run;
       return () => (due = undefined);
@@ -119,6 +123,10 @@ export function editing(doc: Y.Doc, options: ContextOptions = {}, account: { iss
     batch(edits: readonly Edit[], revision = replica.revision): Acknowledgment[] {
       return controller.applyBatch({ revision, edits: edits.map((edit) => ({ sequence: ++sequence, edit })) });
     },
+    /** Opens or closes the toggle whose title is at a position, as its arrow does. */
+    disclose(index: number, open = true) {
+      controller.receive({ type: "disclose", block: session.ref(index), open });
+    },
     /** Runs the cards' refresh that is due; whether one was. */
     refreshCards() {
       const run = due;
@@ -129,7 +137,7 @@ export function editing(doc: Y.Doc, options: ContextOptions = {}, account: { iss
     /** The replica equals a fresh flattening of the model, at the controller's revision. Runs compare merged. */
     verify() {
       expect(replica.revision).toBe(controller.revision);
-      expect(replica.blocks.map(normalizeBlock)).toEqual(freshDisplay(context.doc, context.binding, account).map(normalizeBlock));
+      expect(replica.blocks.map(normalizeBlock)).toEqual(freshDisplay(context.doc, context.binding, openToggles, account).map(normalizeBlock));
       // Every text change was placed by its splices, never by a whole-text replacement.
       expect(controller.unplacedTextChanges).toBe(0);
     },

@@ -5,9 +5,8 @@ import { ipad, pull, replica, send } from "./moves-fixture";
 import { body, bullets, callout, code, item, open, p, pageOf, quote, stored, textBlocks, type Node, type Part } from "./ranges-fixture";
 import { flat, idsOf, LINE_BREAK, units } from "./written-fixture";
 
-// Toggles: what an edit at one writes and says it wrote, that no repair gives one a second title or box, and that it is
-// a card where the model is told not to know it. What each key does is compared with the web's own in
-// `apps/web/test/documentModelToggle.test.ts`.
+// Toggles: what an edit at one writes and says it wrote, and that no repair gives one a second title or box. What each
+// key does is compared with the web's own in `apps/web/test/documentModelToggle.test.ts`.
 
 const toggle = (title: Part[], ...held: Node[]): Node => [
   "details",
@@ -172,18 +171,17 @@ describe("what an edit at a toggle writes", () => {
 
 describe("a toggle the model does not know in full", () => {
   const shape = ({ kind, name, ...rest }: Block): unknown => [kind, name, ...("children" in rest ? rest.children.map(shape) : [])];
-  const reads = (nodes: Node[], options?: { toggles: boolean }) => {
+  const reads = (nodes: Node[]) => {
     const doc = open(pageOf(...nodes));
-    return bindDocument(body(doc), undefined, options).project().blocks.map(shape);
+    return bindDocument(body(doc)).project().blocks.map(shape);
   };
   const card = ["opaque-block", "details"];
   const line = ["text-block", "paragraph"];
 
-  test("with toggles: false each one is a card, wherever it stands, and nothing makes or unmakes one", () => {
+  test("each one is a title and the box with what it holds, wherever it stands", () => {
     const nodes = [toggle(["a"], p("b")), bullets(item(p("c"), toggle(["d"], p("e")))), callout(toggle(["f"], p("g"))), p("t")];
     const known = ["block", "details", ["text-block", "detailsSummary"], ["block", "detailsContent", line]];
     expect(reads(nodes)).toEqual([known, ["block", "bulletList", ["block", "listItem", line, known]], ["block", "callout", known], line]);
-    expect(reads(nodes, { toggles: false })).toEqual([card, ["block", "bulletList", ["block", "listItem", line, card]], ["block", "callout", card], line]);
   });
 
   test.each<[string, Node]>([

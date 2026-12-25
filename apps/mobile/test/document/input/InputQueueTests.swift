@@ -675,6 +675,64 @@ do { // Callouts, in one line of theirs and over several.
   check(edits(first, from(at("a", 1), to: at("c", 2)), .backward) == [.delete], "a range over a callout's lines and out of it is deleted")
 }
 
+do { // Toggles: the title, the lines in an open one, and a closed one in the way.
+  func title(_ ref: String, _ text: String, _ toggle: InputDisclosure, holding held: String? = nil) -> InputBlock {
+    var line = block(ref, text)
+    (line.toggles, line.toggle, line.preview) = ([InputToggle()], toggle, held)
+    return line
+  }
+  func inside(_ ref: String, _ text: String) -> InputBlock {
+    var line = block(ref, text)
+    line.toggles = [InputToggle()]
+    return line
+  }
+  func edits(_ page: [InputBlock], _ selected: InputSelection, _ action: InputAction) -> [InputEdit.Kind] {
+    var screen = InputScreen(page)
+    screen.select(selected)
+    screen.submit(action)
+    check(screen.refusals.isEmpty, "\(action) at a toggle is refused: \(screen.refusals)")
+    return screen.sent.flatMap(\.edits).map(\.edit.type)
+  }
+  let open = [title("t", "Packing", .open), inside("i", "boots"), block("b", "below")]
+  check(edits(open, InputSelection(at("b", 1)), .details) == [.toggleDetails], "Toggle makes one of a line")
+  check(edits(open, InputSelection(at("t", 0)), .backward) == [.joinBackward], "Backspace at the start of a title that starts the page")
+  check(edits(open, InputSelection(at("i", 0)), .backward) == [.joinBackward], "Backspace at the start of the first line it holds")
+  let ruled = [block("r", "", .divider)] + open
+  check(edits(ruled, InputSelection(at("t", 0)), .backward) == [.joinBackward], "Backspace in a title below a divider takes the toggle, not the divider")
+  check(edits([title("t", "Packing", .open), block("r", "", .divider), inside("i", "boots")], InputSelection(at("i", 0)), .backward) == [.deleteBlock],
+        "in what it holds the divider goes, as anywhere")
+  check(!open[0].takesItems && open[1].takesItems && !block("c", "code", .codeBlock).takesItems, "a title takes no mention or chip")
+
+  // A closed one is refused by name before anything is sent, for every edit but a mark: JavaScript names the one in its way.
+  let closed = [block("a", "above"), title("t", "Packing", .closed, holding: "boots\nmap"), block("b", "below")]
+  let over = from(at("a", 2), to: at("b", 3))
+  for (action, range) in [(InputAction.backward, over), (.forward, over), (.text("x"), over), (.text("\n"), over), (.paste("x\ny"), over), (.softBreak, over),
+                          (.backward, from(at("t", 7), to: at("b", 0)))] {
+    var screen = InputScreen(closed)
+    screen.select(range)
+    screen.submit(action)
+    check(screen.sent.isEmpty && screen.refusals == [RefusedInput(reason: .closed, name: "Packing")], "\(action) over a closed toggle: \(screen.refusals)")
+  }
+  check(edits(closed, over, .mark(.bold)) == [.toggleMark], "a mark is for JavaScript")
+  check(edits(closed, from(at("a", 2), to: at("t", 4)), .backward) == [.delete], "a range that ends in the title does not reach what it holds")
+  check(edits(open, from(at("t", 2), to: at("b", 3)), .backward) == [.delete], "nor is an open one in the way")
+  // Closed on the other side of a change that waits: the toggle closes while Backspace is on its way, and nothing goes unseen.
+  var screen = InputScreen([block("a", "above")] + open)
+  screen.select(from(at("a", 2), to: at("b", 3)))
+  screen.submit(.text("x"))
+  screen.submit(.backward)
+  screen.refused(.closed, name: "Packing")
+  check(screen.refusals.first == RefusedInput(reason: .closed, name: "Packing"), "JavaScript's refusal keeps the name: \(screen.refusals)")
+
+  // A copy carries what a closed toggle holds once it goes past the title.
+  let coordinates = DocumentCoordinates(closed)
+  func copied(_ start: InputPoint, _ end: InputPoint) -> String? { coordinates.plainText(coordinates.range(from(start, to: end))!) }
+  for (start, end, text) in [
+    (at("a", 2), at("b", 3), "ove\nPacking\nboots\nmap\nbel"), (at("t", 4), at("b", 0), "ing\nboots\nmap\n"),
+    (at("a", 0), at("t", 4), "above\nPack"), (at("t", 0), at("t", 7), "Packing"),
+  ] { check(copied(start, end) == text, "copied \(start) to \(end): \(String(describing: copied(start, end)))") }
+}
+
 do { // Edits in one block, as before.
   var screen = InputScreen(five)
   screen.select(InputSelection(at("c", 6)))

@@ -189,7 +189,8 @@ subscriptions. The caller owns the Y.Doc.
   page and writes the difference, each line in the Yjs element it had if it stays in
   its parent (`pairing.ts`). It refuses what it would have to write anew and cannot
   read, by name, what the web's command does not change, and more than one update could
-  hold (`tooLarge`). Other intents
+  hold (`tooLarge`). `closed` lists the toggles that are closed: an edit that would change
+  what one of them holds is refused as `hidden-content`, with its title as `block`. Other intents
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
   item, convert a text block to a list or a list to another kind
@@ -221,8 +222,6 @@ subscriptions. The caller owns the Y.Doc.
   `backspaceAtBlockStart` lists the open ones: Enter in the title of an open toggle goes to a new first line in it, of a closed
   one to a new line below. Enter on the empty last line leaves the toggle. Backspace on an empty first line, or an
   empty line below a toggle, takes the line away and puts the caret at the end of the text a person sees above it.
-  With `{ toggles: false }` in the options of `bindDocument` every toggle is an opaque block. The iPad's
-  editor binds that way until it can draw them.
 - Bind a web page body with `{ trailingParagraph: true }` as the third
   argument to `bindDocument`. Quote and callout commands then apply the same trailing
   paragraph rule as the web page. The default matches synced blocks,
@@ -263,12 +262,14 @@ subscriptions. The caller owns the Y.Doc.
 
   A toggle that lies whole in the range goes. One that an end of it lies in keeps its title and its box, emptied where
   the range covers them. The model does not know which toggles are closed: a caller that shows them closed has to
-  refuse a range over text nobody sees.
+  refuse a range over text nobody sees. For `formatBlocks` it names them in `closed` instead.
 
   `formatBlocks` never changes the type of a title. Plain text and headings change every line in the range, also those
   in a toggle. A list, a quote or a callout takes a toggle among the lines along whole, a list in the
   item of the line above it. A list that would need a title for an item is refused; the web makes none either, but takes
-  the lines out of what holds them.
+  the lines out of what holds them. Where the first line cannot start an item (a heading, code, a line of a quote), the
+  web first makes plain lines of all that is selected, also of what a toggle among them holds. So does this, unless the
+  toggle is among the `closed` ones.
 - `moveBlock` moves a block up or down past the one beside it, as the web's
   Mod+Shift+Arrow does. `block` can be any line: what moves is the innermost list
   item around it, with all it holds, or else the block of the page it is or is in.
@@ -308,7 +309,7 @@ subscriptions. The caller owns the Y.Doc.
   nonempty prose block, Enter inserts a new empty block and retains the
   original text item and its relative positions. A new task item uses web
   defaults for check state and repeat settings.
-- Refusals include `protected-content`, `missing-block`, `invalid-range`,
+- Refusals include `protected-content`, `hidden-content`, `missing-block`, `invalid-range`,
   `invalid-text`, `invalid-attribute`, `invalid-mark`,
   `unsupported-structure`, `stale-projection` and `active-transaction`.
   A preflight refusal emits no transaction. A refusal at transaction start
@@ -656,6 +657,7 @@ blocks. Nothing is written then.
 as a paragraph with the toggle's colour, as `unwrapToggle` leaves it, and the blocks after it.
 In a page with toggles, a paste over a title goes the web's way too: a title takes one line, and
 with several the rest of it goes on behind the last one, and its toggle keeps an empty title.
+`CleanFragment.isLineOfText` tells whether a title takes a fragment as it is.
 
 **One difference from the web.** Lines copied inside a quote, a callout or a list are cut
 open together with it. Pasted at the start of a line of another one, the web puts the

@@ -42,6 +42,29 @@ const CALLOUT_EDITS = [
   (p) => [{ type: "toggleCallout", at: at(p, "after the callouts", 0) }],
 ];
 
+/** Edits of the toggles the web wrote, all open on the iPad but one. */
+const TOGGLE_EDITS = [
+  (p) => [{ type: "insert", at: at(p, "Birds"), text: " ititle" }],
+  (p) => [{ type: "split", at: at(p, "Heron") }],
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "Heron"), offset: 0 }, text: "ibelowheron" }],
+  (p) => [{ type: "setBlockType", at: at(p, "Coot", 0), blockType: "bullet" }],
+  (p) => [{ type: "split", at: at(p, "Ducks", 2) }],
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "Ducks"), offset: 0 }, text: "ifirst" }],
+  (p) => [{ type: "joinBackward", at: at(p, "Nothing inside", 0) }],
+  // On an open title it is a line again, and so is what the toggle held; nested, both stay in the outer one.
+  (p) => [{ type: "toggleDetails", at: at(p, "Inner", 0) }],
+  (p) => [{ type: "insert", at: at(p, "Bridge"), text: " ibridge" }],
+  (p) => [{ type: "toggleMark", range: whole(p, "See"), mark: { type: "italic" } }],
+  // Closed: Enter in its title goes on below it.
+  (p) => {
+    p.disclose("Outer", false);
+    return [{ type: "split", at: at(p, "Outer") }];
+  },
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "Outer"), offset: 0 }, text: "ibelowouter" }],
+  (p) => [{ type: "toggleDetails", at: at(p, "after the toggles", 0) }],
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "after the toggles"), offset: 0 }, text: "iheld" }],
+];
+
 /** Edits of the code the web wrote: as many as it has blocks, and one of a line of text. */
 const CODE_EDITS = [
   (p) => [{ type: "insert", at: at(p, "plain words"), text: ' "iquoted"' }],
@@ -388,6 +411,107 @@ it("callouts written on the web: typing, Enter, Backspace, another type and a li
   await webOpens(world.w, world.pageId, lines);
 });
 
+it("toggles written on the web: typing, Enter, Backspace, another type, a list and a mark in titles and in what they hold, and lines put in and taken out on the iPad, keep each level", async () => {
+  const world = await webAuthored("toggles");
+  const acks = script(world.pane, TOGGLE_EDITS);
+  expect(acks).toEqual(TOGGLE_EDITS.map(() => ["applied"]));
+  const lines = await settled(world);
+  expect(shown(world.pane.blocks())).toEqual([
+    "paragraph: heading level 1",
+    "heading1 ▾: Birds ititle",
+    "paragraph ^: Heron",
+    "paragraph ^: ibelowheron",
+    "paragraph: heading level 2",
+    "heading2 ▾ #green: Water birds",
+    "paragraph ^ #green: Grebe",
+    "bullet @0 ^ • #green: Coot",
+    "paragraph: heading level 3",
+    "heading3 ▾: Ducks",
+    "paragraph ^: ifirst",
+    "paragraph ^: Teal",
+    "paragraph: empty title",
+    "paragraph ▾",
+    "paragraph ^: Under no title",
+    "paragraph: empty content",
+    "paragraph: Nothing inside",
+    "paragraph",
+    "paragraph: nested",
+    "paragraph ▸: Outer",
+    "paragraph: ibelowouter",
+    "paragraph: in a list item",
+    "ordered @0 1.: First stop",
+    "paragraph @0 ▾ +: Details of the stop",
+    "paragraph @0 ^ +: Bridge ibridge",
+    "ordered @0 2.: Second stop",
+    "paragraph: title with bold and a link",
+    "paragraph ▾: [See]{italic} [all]{bold} the [maps]{link(https://example.com/maps)}",
+    "paragraph ^: Folded",
+    "paragraph ▾: after the toggles",
+    "paragraph ^: iheld",
+    "paragraph",
+  ]);
+  expect(lines).toEqual([
+    "paragraph: heading level 1",
+    "details{level=1}",
+    "  detailsSummary: Birds ititle",
+    "  detailsContent",
+    "    paragraph: Heron",
+    "    paragraph: ibelowheron",
+    "paragraph: heading level 2",
+    "details{color=green level=2}",
+    "  detailsSummary: Water birds",
+    "  detailsContent",
+    "    paragraph: Grebe",
+    "    bulletList",
+    "      listItem",
+    "        paragraph: Coot",
+    "paragraph: heading level 3",
+    "details{level=3}",
+    "  detailsSummary: Ducks",
+    "  detailsContent",
+    "    paragraph: ifirst",
+    "    paragraph: Teal",
+    "paragraph: empty title",
+    "details",
+    "  detailsSummary",
+    "  detailsContent",
+    "    paragraph: Under no title",
+    "paragraph: empty content",
+    "paragraph: Nothing inside",
+    "paragraph",
+    "paragraph: nested",
+    "details",
+    "  detailsSummary: Outer",
+    "  detailsContent",
+    "    paragraph: Before the inner one",
+    "    paragraph: Inner",
+    "    paragraph: Innermost line",
+    "    paragraph: After the inner one",
+    "paragraph: ibelowouter",
+    "paragraph: in a list item",
+    "orderedList{start=1}",
+    "  listItem",
+    "    paragraph: First stop",
+    "    details",
+    "      detailsSummary: Details of the stop",
+    "      detailsContent",
+    "        paragraph: Bridge ibridge",
+    "  listItem",
+    "    paragraph: Second stop",
+    "paragraph: title with bold and a link",
+    "details",
+    "  detailsSummary: [See]{italic} [all]{bold} the [maps]{link{href=https://example.com/maps}}",
+    "  detailsContent",
+    "    paragraph: Folded",
+    "details",
+    "  detailsSummary: after the toggles",
+    "  detailsContent",
+    "    paragraph: iheld",
+    "paragraph",
+  ]);
+  await webOpens(world.w, world.pageId, lines);
+});
+
 it("code written on the web: typing, Enter, Tab and a paste in it, leaving it, and a line made code on the iPad, keep each language and wrapping", async () => {
   const world = await webAuthored("code");
   const { w, pageId, pane } = world;
@@ -583,7 +707,8 @@ it("blocks the iPad shows as cards, written on the web: kept item for item, Ente
     "card (Image: A heron on one leg)",
     "paragraph ~🥾: Remember the boots.",
     "paragraph ~🥾: And the map.",
-    "card (Toggle: More readings\nHidden line)",
+    "paragraph ▾: More readings",
+    "paragraph ^: Hidden line",
     "codeBlock (ts): let a = 1;\u2028let b = 2;\u2028\u2028let c = 3;\u2028let d = 4;",
     "card (Equation: E = mc^2)",
     "card (Columns: Left column\nRight column)",
@@ -689,7 +814,7 @@ function jsonAround(content) {
   const around = (nodes, inList) => {
     const out = [];
     for (const node of nodes) {
-      if (["paragraph", "heading"].includes(node.type)) out.push(node);
+      if (["paragraph", "heading", "details"].includes(node.type)) out.push(node);
       else if (holders.includes(node.type)) out.push({ ...node, content: around(node.content, true) });
       else {
         const above = out.pop();
@@ -704,9 +829,9 @@ function jsonAround(content) {
   return around(content, false);
 }
 
-// The blocks the iPad shows as cards today and is meant to edit in place, as it does callouts and code (above): this holds what
+// The blocks the iPad shows as cards today and is meant to edit in place, as it does callouts, code and toggles (above): this holds what
 // it does with them now.
-it.each(["toggles", "linkCards", "contents"])(
+it.each(["linkCards", "contents"])(
   "%s written on the web: the iPad edits around every one of them, and each stays item for item, with every attribute",
   async (name) => {
     const world = await webAuthored(name);
@@ -720,7 +845,7 @@ it.each(["toggles", "linkCards", "contents"])(
     editAroundCards(pane);
     const lines = await settled(world);
     // The contents card lists the headings as the iPad's typing left them.
-    const listed = (line) => (line.startsWith("card (Table of contents") ? "card (Table of contents: Field notes iabove1\nMorning iabove2\nAfternoon)" : line);
+    const listed = (line) => (line.startsWith("card (Table of contents") ? "card (Table of contents: Field notes iabove1\nMorning\nAfternoon)" : line);
     expect(shown(pane.blocks())).toEqual(linesAround(shown(golden(name))).map(listed));
     expect(cards()).toEqual(before);
     expect(storedJson(body())).toEqual(jsonAround(content));
@@ -730,13 +855,7 @@ it.each(["toggles", "linkCards", "contents"])(
     // The browser lists the headings of the page with the iPad's typing, toggle headings among them, and no empty one.
     // The iPad lists the same (../read/block-families.test.ts and ../edit/block-families.test.ts).
     for (const page of [tab.page, other.page])
-      expect(await page.locator(".table-of-contents button").allInnerTexts()).toEqual([
-        "Field notes iabove1",
-        "Morning iabove2",
-        "Afternoon",
-        "Lunch",
-        "Late evening",
-      ]);
+      expect(await page.locator(".table-of-contents button").allInnerTexts()).toEqual(["Field notes iabove1", "Morning", "Afternoon", "Lunch", "Late evening"]);
   },
 );
 

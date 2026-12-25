@@ -144,12 +144,6 @@ interface ProjectionReuse {
   dirty: ReadonlySet<unknown>;
 }
 
-/** What the caller of the model can show. Without `toggles`, one is a block the model does not know, whole. */
-export interface Knows {
-  readonly toggles: boolean;
-}
-export const EVERYTHING: Knows = { toggles: true };
-
 const liveKeys = (type: Y.XmlElement | Y.XmlText) => [...type._map].filter(([, item]) => !item.deleted).map(([key]) => key);
 export const refFor = (type: Y.XmlElement) => encodePosition(Y.createRelativePositionFromTypeIndex(type, type.length));
 
@@ -300,11 +294,9 @@ function readBlock(
   permitted: (name: string) => boolean,
   depth = 0,
   reuse?: ProjectionReuse,
-  knows = EVERYTHING,
 ): Entry {
   const name = nameOf(y);
-  const known = y instanceof Y.XmlElement && Object.hasOwn(schema.nodes, name) && (knows.toggles || name !== "details");
-  const type = known ? schema.nodes[name] : undefined;
+  const type = y instanceof Y.XmlElement && Object.hasOwn(schema.nodes, name) ? schema.nodes[name] : undefined;
   const allowed = !!type && depth < 128 && name !== "doc" && name !== "text" && permitted(name);
   const previous = reuse?.previous.entries.get(ref);
   if (previous && previous.y === y && previous.allowed === allowed && !reuse?.dirty.has(y)) {
@@ -338,7 +330,7 @@ function readBlock(
 
   let match = type.contentMatch;
   const children = readChildren(y, reuse?.previous).map((child, i) => {
-    const entry = readBlock(child, y, i, (name) => !!match.matchType(schema.nodes[name]), depth + 1, reuse, knows);
+    const entry = readBlock(child, y, i, (name) => !!match.matchType(schema.nodes[name]), depth + 1, reuse);
     const candidate = Object.hasOwn(schema.nodes, entry.view.name) ? schema.nodes[entry.view.name] : match.defaultType;
     const matched = candidate && match.matchType(candidate);
     if (matched) match = matched;
@@ -439,7 +431,7 @@ function sameEntry(a: Entry, b: Entry): boolean {
 }
 
 /** Re-read the data a plan will use even if Yjs did not journal a change. */
-export function entryIsCurrent(entry: Entry, scope: "attributes" | "subtree", knows = EVERYTHING): boolean {
+export function entryIsCurrent(entry: Entry, scope: "attributes" | "subtree"): boolean {
   if (scope === "attributes") {
     if (!(entry.y instanceof Y.XmlElement) || entry.view.kind === "opaque-block") return false;
     const type = schema.nodes[entry.view.name];
@@ -448,18 +440,18 @@ export function entryIsCurrent(entry: Entry, scope: "attributes" | "subtree", kn
   }
   return sameEntry(
     entry,
-    readBlock({ value: entry.y, ref: entry.view.ref }, entry.parent, entry.index, () => entry.allowed, 0, undefined, knows),
+    readBlock({ value: entry.y, ref: entry.view.ref }, entry.parent, entry.index, () => entry.allowed),
   );
 }
 
-export function inspect(fragment: Y.XmlFragment, revision: number, reuse?: ProjectionReuse, knows = EVERYTHING): Inspection {
+export function inspect(fragment: Y.XmlFragment, revision: number, reuse?: ProjectionReuse): Inspection {
   const readRoot = (child: ReturnType<typeof readChildren>[number], index: number) => {
     const previous = reuse?.previous.entries.get(child.ref);
     // At the root, a sibling change cannot affect the schema permissions.
     if (previous && previous.y === child.value && !reuse?.dirty.has(child.value)) {
       return previous.index === index ? previous : { ...previous, index };
     }
-    return readBlock(child, fragment, index, (name) => !!schema.topNodeType.contentMatch.matchType(schema.nodes[name]), 0, reuse, knows);
+    return readBlock(child, fragment, index, (name) => !!schema.topNodeType.contentMatch.matchType(schema.nodes[name]), 0, reuse);
   };
   const roots =
     reuse && !reuse.dirty.has(fragment)

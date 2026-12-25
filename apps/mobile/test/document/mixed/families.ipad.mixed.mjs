@@ -169,6 +169,46 @@ it("callouts written on the iPad: a line put in one, more lines and a list in it
   ]);
 });
 
+it("toggles written on the iPad: a line made one, lines in it, one inside it, a line that leaves it and one taken away, opened by the web", async () => {
+  const steps = [
+    paste("Before toggle\nBirds\nDucks\nOtters\nAfter toggle"),
+    (p) => [{ type: "toggleDetails", at: at(p, "Birds", 2) }],
+    (p) => [{ type: "insert", at: { block: blockAfter(p, "Birds"), offset: 0 }, text: "iheron" }],
+    (p) => [{ type: "split", at: at(p, "iheron") }],
+    (p) => [{ type: "insert", at: { block: blockAfter(p, "iheron"), offset: 0 }, text: "inested" }],
+    (p) => [{ type: "toggleDetails", at: at(p, "inested") }],
+    (p) => [{ type: "paste", range: { from: at(p, "inested"), to: at(p, "inested") }, text: "\nione\nitwo" }],
+    // Enter on the empty last line of the inner one goes on in the outer one, and once more below that.
+    (p) => [{ type: "split", at: at(p, "itwo") }],
+    (p) => [{ type: "split", at: { block: blockAfter(p, "itwo"), offset: 0 } }],
+    (p) => [{ type: "split", at: { block: blockAfter(p, "itwo"), offset: 0 } }],
+    (p) => [{ type: "insert", at: { block: blockAfter(p, "itwo"), offset: 0 }, text: "ileft" }],
+    (p) => [{ type: "toggleDetails", at: at(p, "Otters", 0) }],
+    (p) => [{ type: "toggleDetails", at: at(p, "Otters", 0) }],
+    (p) => [{ type: "setBlockType", at: at(p, "ione", 0), blockType: "task" }],
+  ];
+  const world = await ipadAuthored("ipad-toggles", steps);
+  expect(world.acks).toEqual(steps.map(() => ["applied"]));
+  expect(shown(world.pane.blocks())).toEqual([
+    "paragraph: Before toggle",
+    "paragraph ▾: Birds",
+    "paragraph ^: iheron",
+    "paragraph ^▾: inested",
+    "task @0 ^^ [ ]: ione",
+    "paragraph ^^: itwo",
+    "paragraph: ileft",
+    "paragraph: Ducks",
+    "paragraph: Otters",
+    "paragraph: After toggle",
+  ]);
+  await webOpensFirst(world, [
+    ...["paragraph: Before toggle", "details", "  detailsSummary: Birds", "  detailsContent", "    paragraph: iheron"],
+    ...["    details", "      detailsSummary: inested", "      detailsContent"],
+    ...["        taskList", "          taskItem{checked=false}", "            paragraph: ione", "        paragraph: itwo"],
+    ...["paragraph: ileft", "paragraph: Ducks", "paragraph: Otters", "paragraph: After toggle"],
+  ]);
+});
+
 it("code written on the iPad: a line made code, more lines, a tab and a paste in it, leaving it, and code in a callout, opened by the web", async () => {
   const steps = [
     paste("Before code\ndef heron():\nBoots\nAfter code"),

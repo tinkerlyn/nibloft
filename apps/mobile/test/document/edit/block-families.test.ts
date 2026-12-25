@@ -13,9 +13,9 @@ import { bytes, contentDocument, editing, editorFamilies, loadDocument, point, r
  * The blocks the editor shows as cards today, one case each, from the bytes the web's own editor writes (generated in
  * `apps/web/test/documentModelFixtures.test.ts`; how each shows in the editor is in `golden/`): what the model reads
  * them as, and that no edit beside one changes a byte of it. A block that becomes editable leaves the first list, and
- * its cases get edits of their own, as callouts and code blocks have.
+ * its cases get edits of their own, as callouts, code blocks and toggles have.
  */
-const CARDS = ["toggles", "linkCards", "contents"] as const;
+const CARDS = ["linkCards", "contents"] as const;
 type Family = keyof typeof editorFamilies;
 /** Blocks this app does not fully know: each with an attribute it has never heard of, on the page and in a list item. */
 function strange(block: (text: string) => ContentNode) {
@@ -28,6 +28,15 @@ function strange(block: (text: string) => ContentNode) {
 }
 const strangeCallouts = () =>
   strange((text) => content.node("callout", { emoji: "🧭", color: "blue", tone: "loud" }, content.paragraph(null, text), content.paragraph(null, "More")));
+const strangeToggles = () =>
+  strange((text) =>
+    content.node(
+      "details",
+      { level: 2, tone: "loud" },
+      content.node("detailsSummary", {}, content.text(text)),
+      content.node("detailsContent", {}, content.paragraph(null, "Held")),
+    ),
+  );
 const strangeCode = () => strange((text) => content.node("codeBlock", { language: "python", tone: "loud" }, content.text(`${text}\nreturn`)));
 
 /** The model's reading: a text block by its name, a container with its children, an opaque block with the reason. */
@@ -38,11 +47,9 @@ function reading(blocks: readonly ModelBlock[]): Read[] {
     return block.kind === "text-block" ? block.name : [block.name, ...reading(block.children)];
   });
 }
-/** As `context.ts` binds a page: the editor shows a toggle as a card, so its model does not know one. */
-const AS_THE_EDITOR = { toggles: false };
 function modelReads(name: Family) {
   const doc = loadDocument(bytes(editorFamilies[name]), 900);
-  const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, AS_THE_EDITOR);
+  const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
   const blocks = binding.project().blocks;
   binding.destroy();
   return blocks;
@@ -65,6 +72,7 @@ describe("what the model reads each block as", () => {
   test.each([
     ["callout", strangeCallouts],
     ["codeBlock", strangeCode],
+    ["details", strangeToggles],
   ] as const)("a %s with an attribute the model does not know is opaque, whatever it holds", (name, make) => {
     const doc = make();
     const strange = `opaque ${name}: unknown-attribute`;
@@ -72,12 +80,13 @@ describe("what the model reads each block as", () => {
       ...[line, strange, line, ["bulletList", ["listItem", line, strange], ["listItem", line]], line],
     ]);
   });
-  test("toggles are opaque, also in a list item, and the list around one is known", () => {
-    const toggle = unknown("details");
+  /** A toggle with its title and what it holds. */
+  const toggle = (...held: Read[]): Read => ["details", "detailsSummary", ["detailsContent", ...held]];
+  test("toggles are known with their title and all they hold, also in a list item and in each other", () => {
     expect(reading(modelReads("toggles"))).toEqual([
-      ...[line, toggle, line, toggle, line, toggle, line, toggle, line, toggle, line, toggle],
-      ...[line, ["orderedList", ["listItem", line, toggle], ["listItem", line]]],
-      ...[line, toggle, line],
+      ...[line, toggle(line), line, toggle(line, line), line, toggle(line), line, toggle(line), line, toggle(line)],
+      ...[line, toggle(line, toggle(line), line), line, ["orderedList", ["listItem", line, toggle(line)], ["listItem", line]]],
+      ...[line, toggle(line), line],
     ]);
   });
   test("code blocks are blocks of text", () => {
@@ -88,10 +97,10 @@ describe("what the model reads each block as", () => {
     const cards = unknown("linkCards");
     expect(reading(modelReads("linkCards"))).toEqual([line, cards, line, cards, line, cards, line]);
   });
-  test("a table of contents and toggle headings are opaque, the headings around them known", () => {
+  test("a table of contents is opaque, the headings and toggle headings around it known", () => {
     expect(reading(modelReads("contents"))).toEqual([
       ...["heading", unknown("tableOfContents"), line, "heading"],
-      ...[unknown("details"), unknown("details"), "heading", "heading", line],
+      ...[toggle("heading", line), toggle(line), "heading", "heading", line],
     ]);
   });
   test("a group mention is a known atom, with every attribute the web stores", () => {
@@ -118,7 +127,7 @@ function mentions(blocks: readonly ModelBlock[]): unknown[] {
 
 /** The elements the model does not know, wherever they are. */
 function opaqueElements(parent: Y.XmlFragment | Y.XmlElement): Y.XmlElement[] {
-  const names = ["details", "linkCards", "tableOfContents"];
+  const names = ["linkCards", "tableOfContents"];
   return parent.toArray().flatMap((child) => {
     if (!(child instanceof Y.XmlElement)) return [];
     return names.includes(child.nodeName) || child.getAttribute("tone") ? [child] : opaqueElements(child);
@@ -200,7 +209,8 @@ function outcomes(name: Family | (() => Y.Doc), index: number) {
   for (const [title, beside] of Object.entries(EDITS)) {
     const { session, released } = open(name);
     const opaque = opaqueElements(session.doc.getXmlFragment(DOCUMENT_FIELD));
-    expect(opaque.length).toBeGreaterThan(1);
+    expect(opaque).toHaveLength(session.replica.blocks.filter(({ kind }) => kind === "card").length);
+    expect(opaque).not.toHaveLength(0);
     const stored = opaque.map(remember);
     const unchanged = (when: string) => {
       for (const doc of [session.doc, released.peer]) {
@@ -273,23 +283,11 @@ const IN_AN_ITEM: Record<string, string> = {
   "below: heading 2": "unsupported",
   "below: indent": "applied",
 };
-const without = (table: Record<string, string>, ...places: string[]) =>
-  Object.fromEntries(Object.entries(table).filter(([title]) => !places.some((place) => title.startsWith(place))));
 
 describe("an edit beside a block the model does not know leaves its bytes", () => {
   const expected: Record<(typeof CARDS)[number], Record<number, Record<string, string>>> = {
-    toggles: {
-      ...Object.fromEntries([1, 3, 5, 7, 9, 11, 17].map((index) => [index, ON_THE_PAGE])),
-      // The next item is a number already.
-      14: { ...IN_AN_ITEM, "below: numbers": "applied" },
-    },
     linkCards: { 1: ON_THE_PAGE, 3: ON_THE_PAGE, 5: ON_THE_PAGE },
-    // The two toggles stand right below each other, and neither can be written anew to pass the other.
-    contents: {
-      1: ON_THE_PAGE,
-      4: { ...without(ON_THE_PAGE, "below"), "on it: moved down": "protected" },
-      5: { ...without(ON_THE_PAGE, "above", "over it"), "on it: moved up": "protected" },
-    },
+    contents: { 1: ON_THE_PAGE },
   };
   test.each(CARDS)("%s", (name) => {
     const { session } = open(name);
@@ -299,6 +297,7 @@ describe("an edit beside a block the model does not know leaves its bytes", () =
   test.each([
     ["callouts", strangeCallouts],
     ["code blocks", strangeCode],
+    ["toggles", strangeToggles],
   ] as const)("%s with an attribute the model does not know", (_name, make) => {
     const { session } = open(make);
     const cards = session.replica.blocks.flatMap((block, index) => (block.kind === "card" ? [index] : []));
@@ -407,6 +406,7 @@ const LINE: Record<string, (block: Block) => Edit> = {
   outdent: (block) => ({ type: "outdent", at: start(block) }),
   "three lines pasted": (block) => ({ type: "paste", range: { from: end(block), to: end(block) }, text: "\none\ntwo" }),
   "a new divider": (block) => ({ type: "insertBlock", at: start(block), blockType: "divider" }),
+  "the toggle command": (block) => ({ type: "toggleDetails", at: start(block) }),
   "the callout command": (block) => ({ type: "toggleCallout", at: start(block) }),
   "moved up": (block) => ({ type: "moveBlock", range: { from: end(block), to: end(block) }, direction: "up" }),
   "moved down": (block) => ({ type: "moveBlock", range: { from: end(block), to: end(block) }, direction: "down" }),
@@ -417,12 +417,20 @@ const LINE: Record<string, (block: Block) => Edit> = {
   "Shift-Return in code": (block) => ({ type: "exitCode", at: end(block) }),
 };
 
-/** One of these edits on each line of a family's page in turn, its undo and its redo. `read`: what must come back with them. */
-function onEveryLine(name: Family, title: string, read: (doc: Y.Doc) => unknown[], allowed: (stored: unknown[]) => unknown[]) {
+/**
+ * One of these edits on each line of a family's page in turn, its undo and its redo. `read`: what must come back with
+ * them. `disclosed`: with every toggle of the page open.
+ */
+function onEveryLine(name: Family, title: string, read: (doc: Y.Doc) => unknown[], allowed: (stored: unknown[]) => unknown[], disclosed = false) {
   const applied: number[] = [];
-  const lines = open(name).session.replica.blocks.length;
+  const opened = () => {
+    const page = open(name);
+    for (let index = 0; disclosed && index < page.session.replica.blocks.length; index++) page.session.disclose(index);
+    return page;
+  };
+  const lines = opened().session.replica.blocks.length;
   for (let index = 0; index < lines; index++) {
-    const { session, released } = open(name);
+    const { session, released } = opened();
     const stored = read(session.doc);
     const [before, display] = [session.texts(), session.replica.blocks.map((block) => [block.kind, block.callouts?.length ?? 0])];
     const ack = session.edit(LINE[title]!(session.replica.blocks[index]!));
@@ -544,32 +552,90 @@ describe("a code block is edited in place", () => {
   });
 });
 
+/** The attributes of every toggle the document stores, in the page's order; each must be one that a browser takes. */
+function toggles(parent: Y.XmlFragment | Y.XmlElement): Record<string, unknown>[] {
+  return parent.toArray().flatMap((child) => {
+    if (!(child instanceof Y.XmlElement)) return [];
+    const inside = toggles(child);
+    if (child.nodeName !== "details") return inside;
+    const [title, box, ...more] = child.toArray() as Y.XmlElement[];
+    expect([title!.nodeName, box!.nodeName, more]).toEqual(["detailsSummary", "detailsContent", []]);
+    expect([title!.getAttributes(), box!.getAttributes()]).toEqual([{}, {}]);
+    expect(title!.toArray().every((part) => part instanceof Y.XmlText)).toBe(true);
+    expect(box!.toArray().length).toBeGreaterThan(0);
+    expect(box!.toArray().every((block) => block instanceof Y.XmlElement)).toBe(true);
+    return [child.getAttributes(), ...inside];
+  });
+}
+
+describe("a toggle is edited in place", () => {
+  const read = (doc: Y.Doc) => toggles(doc.getXmlFragment(DOCUMENT_FIELD));
+  describe.each([
+    ["closed", false],
+    ["open", true],
+  ] as const)("every one %s", (_state, disclosed) => {
+    test.each(Object.keys(LINE))("%s, on every line: each toggle stays one a browser takes, and undo and redo give back the page", (title) => {
+      const applied = onEveryLine("toggles", title, read, () => [{}], disclosed);
+      const none = ["Tab in code", "Shift-Tab in code", "Shift-Return in code"];
+      // Each line of this page stands above a toggle, and nothing is joined to a title.
+      if (!disclosed) none.push("forward delete at the end");
+      if (none.includes(title)) expect(applied).toHaveLength(0);
+      else expect(applied).not.toHaveLength(0);
+    });
+  });
+  test("a toggle the edits do not take away keeps its level, its colour and its ID, however its lines change", () => {
+    const { session } = open("toggles");
+    const stored = read(session.doc);
+    expect(stored.slice(0, 2)).toEqual([
+      { level: 1, blockId: "toggle-id" },
+      { level: 2, color: "green" },
+    ]);
+    session.disclose(1);
+    const at = (index: number) => start(session.replica.blocks[index]!);
+    const steps: (() => Edit)[] = [
+      () => ({ type: "insert", at: end(session.replica.blocks[1]!), text: " of prey" }),
+      () => ({ type: "split", at: end(session.replica.blocks[1]!) }),
+      () => ({ type: "insert", at: at(2), text: "Kite" }),
+      () => ({ type: "setBlockType", at: at(2), blockType: "bullet" }),
+      () => ({ type: "delete", range: { from: point(session.replica.blocks[1]!.ref, 5), to: point(session.replica.blocks[2]!.ref, 0) } }),
+      () => ({ type: "toggleMark", range: all(session.replica.blocks[1]!), mark: { type: "italic" } }),
+    ];
+    for (const step of steps) expect(session.edit(step())).toMatchObject({ status: "applied" });
+    session.verify();
+    expect(read(session.doc)).toEqual(stored);
+    expect(session.texts().slice(0, 4)).toEqual(["heading level 1", "BirdsKite", "Heron", "heading level 2"]);
+  });
+});
+
 describe("a card's sheet", () => {
   /** The blocks the editor shows as cards, as the read view draws them on the page, in order and without their keys. */
-  const drawn = (blocks: readonly ReadBlock[]): ReadBlock[] =>
+  const drawn = (blocks: readonly ReadBlock[], kinds: readonly ReadBlock["kind"][]): ReadBlock[] =>
     blocks.flatMap((block) => {
-      if (block.kind === "list") return block.items.flatMap((item) => drawn(item.children));
-      return ["callout", "toggle", "code", "linkCards", "contents"].includes(block.kind) ? [block] : [];
+      if (block.kind === "list") return block.items.flatMap((item) => drawn(item.children, kinds));
+      return kinds.includes(block.kind) ? [block] : [];
     });
   const keyless = (value: unknown) => JSON.parse(JSON.stringify(value, (key, field: unknown) => (key === "key" ? undefined : field))) as unknown;
   const issuer = "https://notes.example.com";
   /** What each card's sheet draws beside what the read view draws in that place. */
-  function sheets(name: Family | (() => Y.Doc)) {
+  function sheets(name: Family | (() => Y.Doc), ...kinds: ReadBlock["kind"][]) {
     const { session } = open(name);
     const cards = session.replica.blocks.filter((block) => block.kind === "card");
     const stored = typeof name === "function" ? Y.encodeStateAsUpdate(name()) : bytes(editorFamilies[name]);
-    const page = drawn(readBlocks(readReferenceDocument(stored), issuer));
+    const page = drawn(readBlocks(readReferenceDocument(stored), issuer), kinds);
     expect(cards).toHaveLength(page.length);
     return cards.map((card, index) => ({ sheet: keyless(readCard(session.doc, card.ref, issuer)), page: keyless(page[index]) }));
   }
-  test.each(["toggles", "linkCards", "contents"] as const)("%s: draws what the read view draws in the page", (name) => {
-    for (const { sheet, page } of sheets(name)) expect(sheet).toEqual(page);
+  test.each(["linkCards", "contents"] as const)("%s: draws what the read view draws in the page", (name) => {
+    for (const { sheet, page } of sheets(name, name)) expect(sheet).toEqual(page);
   });
-  test("a code block with an attribute the model does not know: draws what the read view draws in the page", () => {
-    for (const { sheet, page } of sheets(strangeCode)) expect(sheet).toEqual(page);
+  test.each([
+    ["code", strangeCode],
+    ["toggle", strangeToggles],
+  ] as const)("a %s with an attribute the model does not know: draws what the read view draws in the page", (kind, make) => {
+    for (const { sheet, page } of sheets(make, kind)) expect(sheet).toEqual(page);
   });
   test("a contents card shows the page's first headings, and its sheet all that the read view lists", () => {
-    const [contents] = sheets("contents");
+    const [contents] = sheets("contents", "contents");
     expect(contents!.sheet).toMatchObject({ kind: "contents", headings: [{ text: "Field notes" }, {}, {}, {}, {}] });
     expect(contents!.sheet).toEqual(contents!.page);
     expect(open("contents").session.replica.blocks[1]).toMatchObject({ kind: "card", label: "Table of contents", preview: "Field notes\nMorning\nAfternoon" });

@@ -29,6 +29,16 @@ export interface FragmentRules {
 export class CleanFragment {
   /** @internal */
   constructor(readonly slice: Slice) {}
+
+  /** Text of one line and nothing else: all that the title of a toggle takes without its toggle being cut in two. */
+  get isLineOfText(): boolean {
+    let [lines, others] = [0, 0];
+    this.slice.content.descendants((node) => {
+      if (node.isTextblock) lines++;
+      else if (node.isLeaf && !node.isText) others++;
+    });
+    return lines < 2 && !others;
+  }
 }
 
 /** Not a fragment of this version, or one over a limit. Only thrown to `readFragment`. */

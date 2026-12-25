@@ -55,6 +55,12 @@ export interface Callout {
   readonly last?: true;
 }
 
+/** A toggle around a block, or the one whose title the block is. The quotes and callouts around it tell what it indents. */
+export interface ToggleFrame {
+  readonly quote?: number;
+  readonly callouts?: number;
+}
+
 export interface BlockStyle {
   readonly kind: BlockKind;
   /** List nesting, from 0. */
@@ -64,6 +70,10 @@ export interface BlockStyle {
   readonly quote?: number;
   /** The enclosing callouts, the outermost first. */
   readonly callouts?: readonly Callout[];
+  /** The toggles the block belongs to, the outermost first: each indents it by the arrow's column. A title counts its own. */
+  readonly toggles?: readonly ToggleFrame[];
+  /** On the title of a toggle, which shows the arrow: whether what the toggle holds is on display, below the title. */
+  readonly toggle?: "open" | "closed";
   /** The list marker text ("•", "3.", "c."), computed in JavaScript. Absent on to-dos, which draw a checkbox. */
   readonly marker?: string;
   /** A later paragraph or heading of a list item: indented like the item, without a marker. */
@@ -73,7 +83,7 @@ export interface BlockStyle {
   readonly color?: string;
   /**
    * Cards: the read view's name for the block, an SF Symbol and up to three lines of its text. A code block's label is its
-   * language, absent for plain text.
+   * language, absent for plain text. `preview` on the title of a closed toggle: all the text it holds, for a copy.
    */
   readonly label?: string;
   readonly icon?: string;
@@ -108,7 +118,7 @@ export type Edit =
   | { readonly type: "insert"; readonly at: Point; readonly text: string }
   | { readonly type: "delete"; readonly range: Selection }
   | { readonly type: "replace"; readonly range: Selection; readonly text: string }
-  | { readonly type: "split" | "joinBackward" | "joinForward" | "indent" | "outdent" | "toggleTask" | "toggleCallout"; readonly at: Point }
+  | { readonly type: "split" | "joinBackward" | "joinForward" | "indent" | "outdent" | "toggleTask" | "toggleCallout" | "toggleDetails"; readonly at: Point }
   /** In a code block: Tab and Shift-Tab, and Shift-Return, which goes on below it. Return is a `split` there too. */
   | { readonly type: "indentCode" | "outdentCode"; readonly range: Selection }
   | { readonly type: "exitCode"; readonly at: Point }
@@ -168,13 +178,14 @@ export interface CompositionEvent {
 
 /**
  * `changed`: someone else changed one of the blocks an edit over several of them was for. `range-too-large`: such an edit
- * deletes more than undo could bring back.
+ * deletes more than undo could bring back. `closed`: it would change what a closed toggle holds, which nobody sees.
  */
 export type Refusal =
   | "stale"
   | "conflict"
   | "changed"
   | "protected"
+  | "closed"
   | "invalid-range"
   | "invalid-text"
   | "unsupported"
@@ -229,6 +240,10 @@ export type InputEvent =
   | ({ readonly type: "refused" } & Refused)
   | { readonly type: "resync" }
   | { readonly type: "open"; readonly block: BlockRef }
+  /** The arrow of a toggle, whose title `block` is. No edit: it works on a page nobody may edit, too. */
+  | { readonly type: "disclose"; readonly block: BlockRef; readonly open: boolean }
+  /** Find on the page began or ended: it looks in closed toggles as well. `block`: where the selection is at its end. */
+  | { readonly type: "find"; readonly active: boolean; readonly block?: BlockRef }
   | { readonly type: "openLink"; readonly href: string }
   /** Without `mention`, none is being typed any more: the list closes. */
   | { readonly type: "mention"; readonly mention?: MentionQuery }
@@ -286,13 +301,17 @@ export function atomOffsets(runs: readonly Run[]): number[] {
   return offsets;
 }
 
-/** Plain text for the pasteboard: atom labels and card previews in place of U+FFFC, and the lines of code as they are stored. */
-export function plainText(blocks: readonly Block[]): string {
+/**
+ * Plain text for the pasteboard: atom labels and card previews in place of U+FFFC, and the lines of code as they are stored.
+ * `held`: with what closed toggles hold, below their titles.
+ */
+export function plainText(blocks: readonly Block[], held = false): string {
   return blocks
     .map((block) => {
       if (block.kind === "card") return block.preview ?? block.label ?? "";
       if (block.kind === "divider") return "";
       const text = block.runs.map((run) => (run.atom ? run.atom.label : run.text)).join("");
+      if (held && block.toggle === "closed" && block.preview) return `${text}\n${block.preview}`;
       return block.kind === "codeBlock" ? text.replaceAll(hardBreak, "\n") : text;
     })
     .join("\n");
@@ -344,13 +363,31 @@ export function applyPatch(snapshot: Snapshot, patch: Patch): Snapshot {
   return { revision: patch.revision, blocks };
 }
 
-function withStyle(block: Block, { kind, depth, checked, quote, callouts, marker, continuation, align, color, label, icon, preview }: BlockStyle): Block {
-  return { ...block, kind, depth, checked, quote, callouts, marker, continuation, align, color, label, icon, preview };
+function withStyle(
+  block: Block,
+  { kind, depth, checked, quote, callouts, toggles, toggle, marker, continuation, align, color, label, icon, preview }: BlockStyle,
+): Block {
+  return { ...block, kind, depth, checked, quote, callouts, toggles, toggle, marker, continuation, align, color, label, icon, preview };
 }
 
 /** The style fields of a block, for an `attributes` operation. */
-export function styleOf({ kind, depth, checked, quote, callouts, marker, continuation, align, color, label, icon, preview }: Block): BlockStyle {
-  return { kind, depth, checked, quote, callouts, marker, continuation, align, color, label, icon, preview };
+export function styleOf({
+  kind,
+  depth,
+  checked,
+  quote,
+  callouts,
+  toggles,
+  toggle,
+  marker,
+  continuation,
+  align,
+  color,
+  label,
+  icon,
+  preview,
+}: Block): BlockStyle {
+  return { kind, depth, checked, quote, callouts, toggles, toggle, marker, continuation, align, color, label, icon, preview };
 }
 
 /** Map an anchor through a text splice. Affinity resolves an insertion at the anchor. */

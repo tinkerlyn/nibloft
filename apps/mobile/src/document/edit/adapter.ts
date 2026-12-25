@@ -5,6 +5,7 @@ import {
   characters,
   hardBreak,
   isAtom,
+  plainText,
   sliceRuns,
   styleOf,
   type Block,
@@ -16,6 +17,7 @@ import {
   type Run,
   type Snapshot,
   type Span,
+  type ToggleFrame,
 } from "../input/protocol";
 
 /**
@@ -86,6 +88,9 @@ interface Frame {
   readonly quote: number;
   /** The enclosing callouts, without the marks of their first and last blocks. */
   readonly callouts?: readonly Callout[];
+  readonly toggles?: readonly ToggleFrame[];
+  /** On the title of a toggle: whether it is open, the level of the heading it shows as, and the text a closed one holds. */
+  readonly toggle?: { readonly open: boolean; readonly level: unknown; readonly held?: string };
   /** List depth: -1 outside lists. */
   readonly depth: number;
   readonly item?: ItemPlace;
@@ -105,6 +110,9 @@ interface Flattened {
   /** Whether an atom label is among the entries, which a change of `Describe.version` invalidates. */
   readonly labels: boolean;
   readonly labelGeneration: number;
+  /** Whether the block is or holds a toggle, on display or not, which opening or closing one invalidates. */
+  readonly toggles: boolean;
+  readonly openGeneration: number;
 }
 
 const sameItem = (a?: ItemPlace, b?: ItemPlace) =>
@@ -115,9 +123,16 @@ const calloutKeys = ["ref", "emoji", "background", "quote", "depth", "first", "l
 const sameCallouts = (a: readonly Callout[] = [], b: readonly Callout[] = []) =>
   a === b || (a.length === b.length && a.every((callout, level) => calloutKeys.every((key) => callout[key] === b[level][key])));
 
+const sameToggles = (a: readonly ToggleFrame[] = [], b: readonly ToggleFrame[] = []) =>
+  a === b || (a.length === b.length && a.every(({ quote, callouts }, level) => quote === b[level].quote && callouts === b[level].callouts));
+
 const sameFrame = (a: Frame, b: Frame) =>
   a.quote === b.quote &&
   sameCallouts(a.callouts, b.callouts) &&
+  sameToggles(a.toggles, b.toggles) &&
+  a.toggle?.open === b.toggle?.open &&
+  a.toggle?.level === b.toggle?.level &&
+  a.toggle?.held === b.toggle?.held &&
   a.depth === b.depth &&
   a.first === b.first &&
   a.marker === b.marker &&
@@ -251,8 +266,53 @@ function edged(entries: readonly Entry[], level: number): Entry[] {
   });
 }
 
+/** A toggle of the page, on display or not. */
+interface Toggle {
+  readonly ref: string;
+  readonly title: string;
+}
+
+const isToggle = (block: ModelBlock): block is Extract<ModelBlock, { kind: "block" }> => block.kind === "block" && block.name === "details";
+/** How many toggles that left the page the adapter remembers. */
+const GONE_LIMIT = 100;
+const noToggles: readonly Toggle[] = [];
+const togglesByBlock = new WeakMap<ModelBlock, readonly Toggle[]>();
+
+/** The toggles in a block, itself included, in the order of the page. */
+function togglesIn(block: ModelBlock): readonly Toggle[] {
+  if (block.kind !== "block") return noToggles;
+  let found = togglesByBlock.get(block);
+  if (!found) {
+    const inside = block.children.flatMap(togglesIn);
+    const title = block.children[0];
+    const text = title?.kind === "text-block" ? title.inline.map((part) => (part.kind === "text" ? part.text : "")).join("") : "";
+    found = isToggle(block) ? [{ ref: block.ref, title: text }, ...inside] : inside.length ? inside : noToggles;
+    togglesByBlock.set(block, found);
+  }
+  return found;
+}
+
+/** The toggles around a block of the page, the outermost first; undefined for one that is not in it. */
+function togglesAround(blocks: readonly ModelBlock[], ref: string): string[] | undefined {
+  for (const block of blocks) {
+    if (block.ref === ref) return [];
+    const inside = block.kind === "block" ? togglesAround(block.children, ref) : undefined;
+    // A title shows whether its toggle is open or not.
+    if (inside) return isToggle(block) && block.children[0].ref !== ref ? [block.ref, ...inside] : inside;
+  }
+}
+
+export interface UpdateOptions {
+  /** The change is the person's own: a toggle that it brings is open. `new`: they made one just now, whatever was there before. */
+  own?: "edit" | "new";
+  /** Blocks that have to show, as the caret goes to them: the toggles around them open. */
+  shows?: readonly string[];
+}
+
 export interface AdapterOptions {
   describe: Describe;
+  /** The refs of the toggles that are open. The adapter keeps it up to date; none at first, as on the web. */
+  open?: Set<string>;
   /** The display revision of the first snapshot. */
   revision?: number;
 }
@@ -270,7 +330,13 @@ export class DisplayAdapter {
   private readonly describe: Describe;
   private readonly cache = new WeakMap<ModelBlock, Flattened>();
   private readonly inlines = new WeakMap<ModelBlock, { inlines: Inlines; labelGeneration: number }>();
-  private readonly cards = new WeakMap<ModelBlock, CardDescription>();
+  private cards = new WeakMap<ModelBlock, CardDescription>();
+  private readonly open: Set<string>;
+  private openGeneration = 0;
+  /** The toggles of the projection shown last, those inside closed ones included. */
+  private toggles: readonly Toggle[] = [];
+  /** Toggles that left the page, the last ones: an undo can bring one back. */
+  private readonly gone: Toggle[] = [];
   private generation = 0;
   private labelGeneration = 0;
   private labelVersion: unknown;
@@ -283,8 +349,10 @@ export class DisplayAdapter {
   /** Text blocks that changed without splices since the adapter was made: patched as a whole, and counted for tests. */
   unplacedTextChanges = 0;
 
-  constructor(projection: DocumentProjection, { describe, revision = 0 }: AdapterOptions) {
+  constructor(projection: DocumentProjection, { describe, open = new Set(), revision = 0 }: AdapterOptions) {
     this.describe = describe;
+    this.open = open;
+    this.toggles = projection.blocks.flatMap(togglesIn);
     this.labelVersion = describe.version?.();
     this.displayRevision = revision;
     this.entries = this.flatten(projection);
@@ -347,11 +415,88 @@ export class DisplayAdapter {
   }
 
   /** Brings the display to `projection`. */
-  update(projection: DocumentProjection): Patch | null {
+  update(projection: DocumentProjection, { own, shows = [] }: UpdateOptions = {}): Patch | null {
     const relabel = this.checkLabels();
-    if (projection.revision === this.shownModelRevision && !relabel) return null;
-    const next = this.flatten(projection);
-    return this.commit(next, projection.revision);
+    const current = projection.revision === this.shownModelRevision;
+    if (!current) this.followToggles(projection, own);
+    const hidden = this.openAround(projection, shows);
+    if (current && !relabel && !hidden) return null;
+    return this.commit(this.flatten(projection), projection.revision);
+  }
+
+  // Toggles
+
+  /** The toggles that are open, those inside closed ones included. */
+  get openToggles(): readonly string[] {
+    return this.toggles.filter(({ ref }) => this.open.has(ref)).map(({ ref }) => ref);
+  }
+
+  /** Opens or closes toggles of the page, and brings the display to `projection`. */
+  disclose(projection: DocumentProjection, refs: readonly string[], open: boolean): Patch | null {
+    const changing = refs.filter((ref) => this.open.has(ref) !== open);
+    if (changing.length) {
+      for (const ref of changing) {
+        if (open) this.open.add(ref);
+        else this.open.delete(ref);
+      }
+      this.openChanged();
+      this.shownModelRevision = -1;
+    }
+    return this.update(projection);
+  }
+
+  /** The toggles that are closed, on display or inside another one. */
+  get closedToggles(): readonly string[] {
+    return this.toggles.filter(({ ref }) => !this.open.has(ref)).map(({ ref }) => ref);
+  }
+
+  /** The toggles around a block of the page, the outermost first; undefined for one that is not in it. */
+  around(projection: DocumentProjection, ref: string) {
+    return togglesAround(projection.blocks, ref);
+  }
+
+  private openChanged() {
+    this.openGeneration++;
+    // What a card says can have changed while a closed toggle hid it (`refreshCards`).
+    this.cards = new WeakMap();
+    this.generation++;
+  }
+
+  /**
+   * An edit that moves a toggle, and an undo that brings one back, writes it again, under another ref: it is as open as it
+   * was, found by its title. Any other new one is closed, unless it came with an edit of the person's own.
+   */
+  private followToggles(projection: DocumentProjection, own?: UpdateOptions["own"]) {
+    const next = projection.blocks.flatMap(togglesIn);
+    const previous = this.toggles;
+    this.toggles = next;
+    if (next.length === previous.length && next.every(({ ref }, index) => ref === previous[index].ref)) return;
+    const refs = new Set(next.map(({ ref }) => ref));
+    const known = new Set(previous.map(({ ref }) => ref));
+    const gone = previous.filter(({ ref }) => !refs.has(ref));
+    const take = (list: Toggle[], at: number) => (at < 0 ? undefined : list.splice(at, 1)[0]);
+    let changed = false;
+    for (const { ref, title } of next) {
+      if (known.has(ref)) continue;
+      const named = (toggle: Toggle) => toggle.title === title;
+      const before = own === "new" ? undefined : (take(gone, gone.findIndex(named)) ?? take(this.gone, this.gone.findLastIndex(named)));
+      if (!(before ? this.open.has(before.ref) : own)) continue;
+      this.open.add(ref);
+      changed = true;
+    }
+    this.gone.push(...gone);
+    this.gone.splice(0, this.gone.length - GONE_LIMIT);
+    if (changed) this.openChanged();
+  }
+
+  /** Opens the closed toggles around blocks; whether there were any. A block on display stays so: nothing hides it but `disclose`. */
+  private openAround(projection: DocumentProjection, refs: readonly string[]) {
+    const hidden = refs.filter((ref) => !this.byRef.has(ref));
+    if (!hidden.length || this.toggles.every(({ ref }) => this.open.has(ref))) return false;
+    const closed = hidden.flatMap((ref) => togglesAround(projection.blocks, ref) ?? []).filter((ref) => !this.open.has(ref));
+    for (const ref of closed) this.open.add(ref);
+    if (closed.length) this.openChanged();
+    return closed.length > 0;
   }
 
   /** Whether the labels' inputs changed since the display was made; if so, every label is computed again. */
@@ -379,6 +524,7 @@ export class DisplayAdapter {
       changed = true;
     }
     if (!changed) return this.update(projection);
+    if (projection.revision !== this.shownModelRevision) this.followToggles(projection);
     this.generation++;
     this.checkLabels();
     return this.commit(this.flatten(projection), projection.revision);
@@ -415,17 +561,22 @@ export class DisplayAdapter {
       cached &&
       sameFrame(cached.frame, frame) &&
       (!cached.cards || cached.generation === this.generation) &&
-      (!cached.labels || cached.labelGeneration === this.labelGeneration)
+      (!cached.labels || cached.labelGeneration === this.labelGeneration) &&
+      (!cached.toggles || cached.openGeneration === this.openGeneration)
     )
       return cached;
     const entries = this.compute(block, frame);
+    // A closed toggle has the text of what it holds, and with it that of cards and labels.
+    const toggles = togglesIn(block).length > 0;
     const flattened: Flattened = {
       frame,
       entries,
-      cards: entries.some((entry) => entry.block.kind === "card"),
+      cards: toggles || entries.some((entry) => entry.block.kind === "card"),
       generation: this.generation,
-      labels: entries.some((entry) => entry.block.runs.some((run) => run.atom)),
+      labels: toggles || entries.some((entry) => entry.block.runs.some((run) => run.atom)),
       labelGeneration: this.labelGeneration,
+      toggles,
+      openGeneration: this.openGeneration,
     };
     this.cache.set(block, flattened);
     return flattened;
@@ -459,6 +610,24 @@ export class DisplayAdapter {
       const callouts = [...(frame.callouts ?? []), callout];
       for (const child of block.children) push(this.flattenBlock(child, { ...frame, ...inner, callouts, color, first: false, marker: undefined }));
       return edged(entries, callouts.length - 1);
+    }
+    if (block.name === "details") {
+      const [title, content] = block.children;
+      const { quote, callouts = [] } = frame;
+      const toggles = [...(frame.toggles ?? []), compact({ quote: quote || undefined, callouts: callouts.length || undefined })];
+      const color = textColor(block.attrs.color) ?? frame.color;
+      const open = this.open.has(block.ref);
+      const around = { ...frame, ...inner, toggles, color, first: false, marker: undefined };
+      const held = content.kind === "block" ? content.children.map((child) => this.flattenBlock(child, { ...around, parent: content.ref })) : [];
+      const text = open
+        ? ""
+        : plainText(
+            held.flatMap(({ entries }) => entries.map((entry) => entry.block)),
+            true,
+          );
+      push(this.flattenBlock(title, { ...around, toggle: { open, level: block.attrs.level, held: text || undefined } }));
+      if (open) held.forEach(push);
+      return entries;
     }
     const kind = listKinds[block.name];
     if (kind) {
@@ -507,9 +676,12 @@ export class DisplayAdapter {
     const { item } = frame;
     // The item's first paragraph carries its marker or checkbox; its later blocks are continuations.
     const head = frame.first ? item : undefined;
-    const level = block.attrs.level === 2 || block.attrs.level === 3 ? block.attrs.level : 1;
+    const { toggle } = frame;
+    const stored = toggle ? toggle.level : block.attrs.level;
+    const level = stored === 2 || stored === 3 ? stored : 1;
+    const heading = toggle ? !!toggle.level : block.name === "heading";
     const code = block.name === "codeBlock";
-    const kind: BlockKind = head ? head.kind : block.name === "heading" ? (`heading${level}` as const) : code ? "codeBlock" : "paragraph";
+    const kind: BlockKind = head ? head.kind : heading ? (`heading${level}` as const) : code ? "codeBlock" : "paragraph";
     const align = block.attrs.textAlign;
     const { language } = block.attrs;
     const display: Block = compact({
@@ -519,12 +691,15 @@ export class DisplayAdapter {
       checked: head?.kind === "task" ? head.checked : undefined,
       quote: frame.quote || undefined,
       callouts: frame.callouts,
+      toggles: frame.toggles,
+      toggle: toggle && (toggle.open ? "open" : "closed"),
       marker: head ? frame.marker : undefined,
       continuation: item && !head ? true : undefined,
       align: align === "center" || align === "right" || align === "justify" ? align : undefined,
       // Code has the colour of code, whatever stands around it, as in the read view.
       color: code ? undefined : (textColor(block.attrs.color) ?? frame.color),
       label: code && typeof language === "string" ? (codeLanguageLabel(language) ?? undefined) : undefined,
+      preview: toggle?.held,
       runs: inline.runs,
       protected: inline.protected,
     });
@@ -544,6 +719,7 @@ export class DisplayAdapter {
       depth: item ? item.depth : undefined,
       quote: frame.quote || undefined,
       callouts: frame.callouts,
+      toggles: frame.toggles,
       continuation: item ? true : undefined,
       label: card?.label,
       icon: card?.icon,
@@ -612,10 +788,10 @@ export class DisplayAdapter {
   }
 }
 
-const styleKeys = ["kind", "depth", "checked", "quote", "marker", "continuation", "align", "color", "label", "icon", "preview"] as const;
+const styleKeys = ["kind", "depth", "checked", "quote", "toggle", "marker", "continuation", "align", "color", "label", "icon", "preview"] as const;
 
 export function sameStyle(a: Block, b: Block) {
-  return styleKeys.every((key) => a[key] === b[key]) && sameCallouts(a.callouts, b.callouts);
+  return styleKeys.every((key) => a[key] === b[key]) && sameCallouts(a.callouts, b.callouts) && sameToggles(a.toggles, b.toggles);
 }
 
 function sameSpans(a?: readonly Span[], b?: readonly Span[]) {

@@ -146,7 +146,7 @@ function fakeEditing() {
       return () => void listeners.delete(listener);
     },
   };
-  const panes: { pageId: string; send: (delivery: Delivery) => void; close: ReturnType<typeof vi.fn>; receive: ReturnType<typeof vi.fn> }[] = [];
+  const panes: { pageId: string; send: (delivery: Delivery) => void; close: ReturnType<typeof vi.fn>; receive: ReturnType<typeof vi.fn>; reveal: ReturnType<typeof vi.fn> }[] = [];
   const head = { blocked: null as string | null, blockedCatalog: null as string | null, draft: false, unsentTooLarge: false };
   const listenersOfPeople = new Set<() => void>();
   /** The page's live room, as `joinEditor` hands it to the screen: closed panes are counted. */
@@ -169,10 +169,10 @@ function fakeEditing() {
     /** What the session delivers to the pane as it opens (a session already open sends its snapshot at once). */
     onOpen: undefined as ((send: (delivery: Delivery) => void) => void) | undefined,
     open: vi.fn((pageId: string, send: (delivery: Delivery) => void) => {
-      const pane = { pageId, send, close: vi.fn(), receive: vi.fn() };
+      const pane = { pageId, send, close: vi.fn(), receive: vi.fn(), reveal: vi.fn() };
       panes.push(pane);
       editing.onOpen?.(send);
-      return { session, receive: pane.receive, snapshot: () => undefined, close: pane.close };
+      return { session, receive: pane.receive, snapshot: () => undefined, reveal: pane.reveal, close: pane.close };
     }),
     card: vi.fn(),
     mentions: { userId: "me", newId: () => "new", people: async () => ({ users: [{ id: "u1", name: "Ann Example" }], groups: [] }) },
@@ -561,6 +561,20 @@ describe("places", () => {
     await act(async () => input()!.onEvent({ type: "scroll", offset: 200 }));
     await act(async () => fake.panes[0]!.send(remote));
     expect(ui.show).toHaveBeenCalledTimes(1);
+  });
+
+  it("opens the toggles around the place first, and shows it once what that changes has gone to the view", async () => {
+    opened();
+    await show("p", undefined, { block: "gone" });
+    const [pane] = fake.panes;
+    pane!.reveal.mockImplementation(() => pane!.send(remote));
+    fake.editing.place.mockReturnValue(["held", "toggle"]);
+    // The place comes with the page's next changes, and its toggle opens with a change of its own.
+    await act(async () => pane!.send({ ...remote, patch: { base: 1, revision: 2, operations: [] } }));
+    expect(pane!.reveal.mock.calls).toEqual([[["held", "toggle"]]]);
+    expect(ui.show.mock.calls).toEqual([[["held", "toggle"]]]);
+    expect(ui.deliver).toHaveBeenCalledTimes(2);
+    expect(ui.deliver.mock.invocationCallOrder.at(-1)).toBeLessThan(ui.show.mock.invocationCallOrder[0]!);
   });
 
   it("moves within the page for a link to a block of it, and opens any other page at its block", async () => {

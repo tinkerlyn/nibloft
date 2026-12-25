@@ -575,6 +575,35 @@ describe("recording", () => {
     await d.settle();
     expect((await d.edits()).map(({ typed }) => typed).join("")).toBe(" kept again");
   });
+
+  it("keeps the toggles that are open in a pane when it builds its document again, each pane its own, and closes them with the pane", async () => {
+    const toggle = (title: string, held: string) =>
+      content.node("details", {}, content.node("detailsSummary", {}, text(title)), content.node("detailsContent", {}, p(held)));
+    const { d, a } = await opened([toggle("Trip", "train"), toggle("Bags", "boots"), p("below")]);
+    const b = d.open();
+    await d.settle();
+    a.pane.receive({ type: "disclose", block: a.view!.blocks[0]!.ref, open: true });
+    expect([a.text(), b.text()]).toEqual([
+      ["Trip", "train", "Bags", "below"],
+      ["Trip", "Bags", "below"],
+    ]);
+    const write = d.replica.write.bind(d.replica);
+    d.replica.write = (() => {
+      d.replica.write = write;
+      return Promise.reject(new Error("SQLITE_FULL: injected"));
+    }) as typeof d.replica.write;
+    expect(a.type(" lost").status).toBe("applied");
+    await d.settle();
+    d.sessions.session("p")!.retry();
+    await d.settle();
+    expect(state(d)).toEqual({ status: "open", readOnly: null });
+    expect([a.text(), b.text()]).toEqual([
+      ["Trip", "train", "Bags", "below"],
+      ["Trip", "Bags", "below"],
+    ]);
+    a.close();
+    expect(d.open().text()).toEqual(["Trip", "Bags", "below"]);
+  });
 });
 
 describe("server changes", () => {

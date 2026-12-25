@@ -79,6 +79,8 @@ export type DocumentPane = {
   receive(event: InputEvent): void;
   /** The display to mount the view with, or undefined while the session shows no document. */
   snapshot(): Snapshot | undefined;
+  /** Opens the closed toggles around the first of these blocks that the page holds, before the view shows it. */
+  reveal(refs: readonly string[]): void;
   close(): void;
 };
 
@@ -335,6 +337,8 @@ export function rowsOf(members: readonly Member[]): { update: Uint8Array; typed:
 
 class Pane implements DocumentPane {
   controller?: DocumentController;
+  /** The toggles open in this pane, which stay so when the session builds its document again. None is as the page opens. */
+  readonly openToggles = new Set<string>();
   open = true;
 
   constructor(
@@ -352,6 +356,10 @@ class Pane implements DocumentPane {
 
   snapshot() {
     return this.controller?.snapshot();
+  }
+
+  reveal(refs: readonly string[]) {
+    if (this.open) this.controller?.reveal(refs);
   }
 
   close() {
@@ -817,6 +825,7 @@ export class DocumentSession {
       ...this.registry.options.controller?.(() => context.doc, this.pageId),
       send: (delivery) => pane.deliver(delivery),
       readOnly: this.readOnlyReason() !== null,
+      openToggles: pane.openToggles,
       attempted: (sequences, accepted, typed) => this.attempted(sequences, accepted, typed),
     });
     pane.controller = controller;

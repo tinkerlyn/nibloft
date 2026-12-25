@@ -4998,6 +4998,8 @@ export const it: Catalogue = {
   "mobileDocumentEditor.refused.protected": "Questa parte della pagina non si può modificare su iPad. Modificala sul web.",
   "mobileDocumentEditor.refused.tooLarge": "Questa modifica renderebbe la pagina troppo grande.",
   "mobileDocumentEditor.refused.protectedBlock": "«{name}» non si può modificare su iPad, quindi la selezione resta com’è. Seleziona il testo intorno o modificala sul web.",
+  "mobileDocumentEditor.refused.closedToggle": "«{name}» è compresso e questa modifica riguarderebbe anche il suo contenuto. Espandilo prima, poi riprova.",
+  "mobileDocumentEditor.refused.closedToggleUnnamed": "La selezione comprende un elenco a scomparsa compresso e questa modifica riguarderebbe anche il suo contenuto. Espandilo prima, poi riprova.",
   "mobileDocumentEditor.refused.rangeChanged": "Il testo selezionato è appena cambiato, quindi non è stato fatto nulla. Controlla la selezione e riprova.",
   "mobileDocumentEditor.refused.rangeTooLarge": "È troppo in una volta sola: non si potrebbe annullare. Seleziona meno testo.",
   "mobileDocumentEditor.refused.readOnly": "Questa pagina non si può modificare in questo momento.",

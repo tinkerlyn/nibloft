@@ -602,6 +602,15 @@ export async function mixedWorld() {
           room?.select(selection, focused);
           pane.receive({ type: "selection", selectionIntent: { revision: view.revision, selection, focused } });
         },
+        /** Opens (or closes) the toggle whose title holds `needle`, as a tap on its arrow does. */
+        disclose(needle, open = true) {
+          pane.receive({ type: "disclose", block: find(needle).block.ref, open });
+        },
+        /** Opens every toggle of the page, those inside another one too. */
+        openToggles() {
+          for (let index = 0; index < blocks().length; index++)
+            if (blocks()[index].toggle === "closed") pane.receive({ type: "disclose", block: blocks()[index].ref, open: true });
+        },
         /** Where `needle` ends (or starts) in the display now: a block ref and an offset, for keys sent later. */
         target(needle, { before = false } = {}) {
           const { block, offset } = find(needle, before);

@@ -71,6 +71,8 @@ export type RefusalReason =
   | "active-transaction"
   | "missing-block"
   | "protected-content"
+  /** What a closed toggle holds, which nobody sees, would change. */
+  | "hidden-content"
   | "invalid-range"
   | "invalid-text"
   | "invalid-attribute"

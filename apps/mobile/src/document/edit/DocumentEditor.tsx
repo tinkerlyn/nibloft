@@ -117,6 +117,8 @@ export function refusalMessage(reason: Refusal, named = false): MessageKey | und
       return;
     case "protected":
       return named ? "mobileDocumentEditor.refused.protectedBlock" : "mobileDocumentEditor.refused.protected";
+    case "closed":
+      return named ? "mobileDocumentEditor.refused.closedToggle" : "mobileDocumentEditor.refused.closedToggleUnnamed";
     case "changed":
       return "mobileDocumentEditor.refused.rangeChanged";
     case "range-too-large":
@@ -189,6 +191,8 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const showPlace = useCallback(
     (at: Place) => {
       const refs = channel.current.ready === channel.current.key ? editing.place(pageId, at) : undefined;
+      // A place inside a closed toggle is no part of the view before the toggle opens.
+      if (refs) pane.current?.reveal(refs);
       if (refs) void input.current?.show(refs).catch(() => undefined);
       return !!refs && !!input.current;
     },
@@ -198,7 +202,9 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
     const goal = wanted.current;
     if (!goal || channel.current.ready !== channel.current.key) return;
     goal.until ??= Date.now() + PLACE_WAIT_MS;
-    if (Date.now() > goal.until || showPlace(goal.place)) wanted.current = undefined;
+    // A toggle that opens for the place is a change to the view, which looks for the place again (`send`).
+    wanted.current = undefined;
+    if (Date.now() <= goal.until && !showPlace(goal.place)) wanted.current = goal;
   }, [showPlace]);
   const placeKey = place && JSON.stringify(place);
   useEffect(() => {

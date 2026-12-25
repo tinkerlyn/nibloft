@@ -12,6 +12,8 @@ import { contentDocument, editing, loadDocument, point, range } from "./helpers"
 const { paragraph, node } = content;
 const p = (value: string) => paragraph(null, value);
 const code = (value = "") => node("codeBlock", { language: "python" }, ...(value ? [content.text(value)] : []));
+const toggle = (title: string, ...held: ContentNode[]) =>
+  node("details", {}, node("detailsSummary", {}, content.text(title)), node("detailsContent", {}, ...held));
 const list = (...lines: string[]) => node("bulletList", {}, ...lines.map((line) => node("listItem", {}, p(line))));
 
 const cleanup: (() => void)[] = [];
@@ -50,7 +52,11 @@ function open(body: readonly ContentNode[], otherId = 200) {
   const world = {
     session,
     theirs,
-    texts: () => session.texts(),
+    /** With every toggle open, as `theirs` lists them: which are open is no part of the page. */
+    texts() {
+      for (let index = 0; index < session.replica.blocks.length; index++) if (session.replica.blocks[index]!.toggle === "closed") session.disclose(index);
+      return session.texts();
+    },
     state: () => session.controller.state(),
     ref: (text: string) => session.replica.blocks.find((block) => block.runs.map((run) => run.text).join("") === text)?.ref ?? "missing",
     /** An edit on the iPad, as a step of its own. */
@@ -436,6 +442,19 @@ describe("a step that made or removed blocks or things in the text goes once som
       [node("callout", { emoji: "🧭" }, p("one and more"), p("two"), p("three"))],
       (w) => ({ type: "toggleCallout", at: point(w.ref("two"), 0) }),
       { after: "three" },
+    ],
+    ["a line made a toggle", [p("one two")], (w) => ({ type: "toggleDetails", at: point(w.ref("one two"), 0) }), { after: "two" }],
+    [
+      "a toggle taken away, in its title",
+      [toggle("one two", p("inner"))],
+      (w) => ({ type: "toggleDetails", at: point(w.ref("one two"), 0) }),
+      { after: "two" },
+    ],
+    [
+      "a toggle taken away, in what it held",
+      [toggle("one two", p("inner"))],
+      (w) => ({ type: "joinBackward", at: point(w.ref("one two"), 0) }),
+      { after: "inn" },
     ],
     ["a line moved up", [p("one"), p("two")], (w) => ({ type: "moveBlock", range: range(w.ref("two"), 1), direction: "up" }), { after: "two" }],
     ["a list item moved down", [list("one", "two")], (w) => ({ type: "moveBlock", range: range(w.ref("one"), 1), direction: "down" }), { after: "one" }],

@@ -19,6 +19,11 @@ const doc = loadDocument(bytes(web.update), 7);
 const context = createEditingContext(doc.getXmlFragment(DOCUMENT_FIELD), {});
 const display = freshDisplay(doc, context.binding);
 const shown = new Map(display.map((block) => [block.ref as string, block]));
+/** The page with every toggle open, as each opens once a place in it is shown. */
+const toggles = [...doc.getXmlFragment(DOCUMENT_FIELD).createTreeWalker((node) => node instanceof Y.XmlElement && node.nodeName === "details")];
+const opened = new Map(
+  freshDisplay(doc, context.binding, new Set(toggles.map((toggle) => elementRef(toggle as Y.XmlElement)))).map((block) => [block.ref as string, block]),
+);
 const read = readBlocks(projectDocumentReferences(doc));
 afterAll(() => context.destroy());
 
@@ -158,8 +163,17 @@ describe("the block an element shows as", () => {
     expect(first({ block: elementRef(locate(doc, { find: "larch" })!.parent as Y.XmlElement) })).toBe(line("larch"));
   });
 
+  it("is the closed toggle's title for the toggle, and nothing on display for what it holds", () => {
+    const line = (find: string) => elementRef(locate(doc, { find })!);
+    expect(first({ block: "toggle-heading" })).toBe(line("pine"));
+    for (const find of ["oak", "quince"]) {
+      expect(displayRefs(locate(doc, { find })!).some((ref) => shown.has(ref))).toBe(false);
+      expect(displayRefs(locate(doc, { find })!).find((ref) => opened.has(ref))).toBe(line(find));
+    }
+  });
+
   it("is the card for anything inside a block the editor shows as one", () => {
-    const names = { oak: "details", quince: "details", teak: "table", willow: "columns", zelkova: "tabsBlock", acacia: "tabsBlock" };
+    const names = { teak: "table", willow: "columns", zelkova: "tabsBlock", acacia: "tabsBlock" };
     for (const [find, name] of Object.entries(names)) {
       const ref = first({ find })!;
       expect(shown.get(ref)?.kind).toBe("card");
@@ -167,11 +181,11 @@ describe("the block an element shows as", () => {
     }
   });
 
-  it("exists for every element of the page", () => {
+  it("exists for every element of the page once the toggles around it are open", () => {
     const walk = (parent: Y.XmlFragment) => {
       for (const child of parent.toArray()) {
         if (!(child instanceof Y.XmlElement)) continue;
-        expect(displayRefs(child).some((ref) => shown.has(ref))).toBe(true);
+        expect(displayRefs(child).some((ref) => opened.has(ref))).toBe(true);
         walk(child);
       }
     };
@@ -225,7 +239,7 @@ describe("the contents block", () => {
     for (const { key, text } of card.headings) {
       const element = locate(doc, { block: key })!;
       expect(textOf(element)).toContain(text);
-      expect(displayRefs(element).some((ref) => shown.has(ref))).toBe(true);
+      expect(displayRefs(element).some((ref) => opened.has(ref))).toBe(true);
     }
     expect(cardName(card, (key) => key).label).toBe("toc.title");
     expect(shown.get(elementRef(contents))).toMatchObject({ kind: "card", preview: "Chapter birch\nIn a callout\nIn a toggle" });
