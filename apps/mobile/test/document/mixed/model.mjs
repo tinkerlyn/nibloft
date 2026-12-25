@@ -232,6 +232,7 @@ export const merged = (lines) =>
 const OUTLINE_ATTRS = [
   "emoji",
   "level",
+  "language",
   "start",
   "type",
   "checked",

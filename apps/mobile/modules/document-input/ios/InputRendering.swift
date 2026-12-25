@@ -49,6 +49,10 @@ struct InputAppearance: Decodable {
   var calloutPadding: CGFloat
   var calloutEmojiSize: CGFloat
   var calloutEmojiWidth: CGFloat
+  /// In a code block's box: its padding, the space above the language, and between that and the code.
+  var codePadding: CGFloat
+  var codeLanguageTop: CGFloat
+  var codeTop: CGFloat
   var spaceAbove: SpaceAbove
   var palette: [String: Palette]
 }
@@ -112,6 +116,7 @@ struct InputRenderer {
     case .heading1: return appearance?.heading1
     case .heading2: return appearance?.heading2
     case .heading3: return appearance?.heading3
+    case .codeBlock: return appearance?.code
     default: return appearance?.body
     }
   }
@@ -128,7 +133,11 @@ struct InputRenderer {
   }
 
   /// The font of a block's text before marks.
-  func font(of block: InputBlock) -> UIFont { font(type(block)) }
+  func font(of block: InputBlock) -> UIFont { block.kind == .codeBlock ? codeFont : font(type(block)) }
+
+  func lineHeight(_ token: InputAppearance.Typography?) -> CGFloat {
+    (token?.metrics ?? UIFontMetrics(forTextStyle: .body)).scaledValue(for: token?.lineHeight ?? 29, compatibleWith: traits)
+  }
 
   func font(_ type: InputAppearance.Typography?, marks: [InputMark] = []) -> UIFont {
     let code = marks.contains(where: { $0.type == .code })
@@ -186,8 +195,9 @@ struct InputRenderer {
     return max(1, width - 2 - insets.left - insets.right)
   }
 
-  /// The colour of a block's text before marks: its own colour, a checked to-do's, or a quote's.
+  /// The colour of a block's text before marks: its own colour, a checked to-do's, or a quote's. Code always has the text's.
   func textColor(_ block: InputBlock) -> UIColor {
+    if block.kind == .codeBlock { return label }
     if block.kind == .task && block.checked == true { return done }
     if let colour = palette(block.color) { return colour }
     return (block.quote ?? 0) > 0 ? color(appearance?.quoteText, fallback: secondary) : label
@@ -196,7 +206,7 @@ struct InputRenderer {
   func attributes(_ block: InputBlock, marks: [InputMark] = []) -> [NSAttributedString.Key: Any] {
     let token = type(block)
     let paragraph = NSMutableParagraphStyle()
-    paragraph.minimumLineHeight = (token?.metrics ?? UIFontMetrics(forTextStyle: .body)).scaledValue(for: token?.lineHeight ?? 29, compatibleWith: traits)
+    paragraph.minimumLineHeight = lineHeight(token)
     paragraph.paragraphSpacingBefore = spaceAbove(block)
     paragraph.firstLineHeadIndent = leading(block)
     paragraph.headIndent = leading(block)
@@ -207,6 +217,7 @@ struct InputRenderer {
       if opening > 0 { paragraph.paragraphSpacingBefore = (appearance?.spaceAbove.block ?? 8) + calloutPadding * CGFloat(opening) }
       paragraph.paragraphSpacing = calloutPadding * CGFloat(callouts.filter { $0.last == true }.count)
     }
+    if block.kind == .codeBlock { inset(paragraph, for: block) }
     paragraph.alignment = switch block.align {
     case .center: .center
     case .right: .right
@@ -214,7 +225,8 @@ struct InputRenderer {
     default: .natural
     }
     let base = textColor(block)
-    var result: [NSAttributedString.Key: Any] = [.font: font(token, marks: marks), .foregroundColor: base, .paragraphStyle: paragraph]
+    let font = block.kind == .codeBlock ? codeFont : font(token, marks: marks)
+    var result: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: base, .paragraphStyle: paragraph]
     if block.kind == .task && block.checked == true {
       result[.strikethroughStyle] = NSUnderlineStyle.single.rawValue
       result[.strikethroughColor] = base
@@ -248,7 +260,8 @@ struct InputRenderer {
     for run in runs {
       var attrs = attributes(block, marks: run.marks ?? [])
       if let atom = run.atom { attrs[.attachment] = inlineAtom(atom, attributes: attrs) }
-      result.append(NSAttributedString(string: run.text, attributes: attrs))
+      let text = block.kind == .codeBlock ? run.text.replacingOccurrences(of: "\u{2028}", with: "\n") : run.text
+      result.append(NSAttributedString(string: text, attributes: attrs))
     }
     return result
   }
@@ -256,6 +269,11 @@ struct InputRenderer {
   func blocks(_ blocks: ArraySlice<InputBlock>, trailingSeparator: Bool) -> NSAttributedString {
     let result = NSMutableAttributedString(string: "")
     for (index, block) in blocks.enumerated() {
+      let separated = index < blocks.count - 1 || trailingSeparator
+      if block.kind == .codeBlock {
+        result.append(code(block, trailingSeparator: separated))
+        continue
+      }
       if block.kind.atom {
         var attrs = attributes(block)
         attrs[.attachment] = block.kind == .divider ? divider(block) : CardAttachment(block: block, renderer: self)
@@ -263,7 +281,7 @@ struct InputRenderer {
       } else {
         result.append(runs(block.runs, in: block))
       }
-      if index < blocks.count - 1 || trailingSeparator {
+      if separated {
         result.append(NSAttributedString(string: "\n", attributes: attributes(block)))
       }
     }

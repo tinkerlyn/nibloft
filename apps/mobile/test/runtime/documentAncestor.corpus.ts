@@ -4,6 +4,8 @@ import {
   body,
   check,
   close,
+  code,
+  codeEdits,
   editCases,
   editTypes,
   equalBytes,
@@ -26,11 +28,12 @@ const hosts = ["list item", "list", "quote"] as const;
 type Host = (typeof hosts)[number];
 const structural = new Set<EditIntent["type"]>(["splitBlock", "joinBlocks", "indentListItem", "outdentListItem"]);
 
-function fixtures(host: Host) {
+function fixtures(host: Host, type: EditIntent["type"]) {
   const doc = fresh(17);
-  const target = paragraph("abcd");
+  const target = codeEdits.has(type) ? code("  abcd") : paragraph("abcd");
   const next = paragraph("next");
-  const item = xml("listItem", target, next);
+  // The first child of a list item must stay a paragraph.
+  const item = codeEdits.has(type) ? xml("listItem", next, target) : xml("listItem", target, next);
   const list = xml("bulletList", listItem("before"), item, listItem("after"));
   const outerItem = xml("listItem", paragraph("lead"), list);
   const root = xml("blockquote", xml("bulletList", outerItem));
@@ -51,7 +54,7 @@ function addUnknownAttribute(container: Y.XmlElement) {
 }
 
 function exerciseAncestor(host: Host, type: EditIntent["type"]) {
-  const { doc, container, target, refs } = fixtures(host);
+  const { doc, container, target, refs } = fixtures(host, type);
   const base = Y.encodeStateAsUpdate(doc);
   const vector = Y.encodeStateVector(doc);
   const author = load(base, 31);

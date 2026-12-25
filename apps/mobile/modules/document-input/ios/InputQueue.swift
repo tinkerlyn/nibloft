@@ -263,6 +263,7 @@ struct InputQueue {
       }
       if let refusal = coordinates.refusal(across: target) { throw refusal }
     } else if let reason = coordinates.refuses(target) { throw reason }
+    if block.kind == .codeBlock, !target.acrossBlocks, let edit = codeEdit(request) { return edit }
     switch request.action {
     case .backward, .forward:
       if point != target.to { return InputEdit(type: .delete, range: target) }
@@ -300,7 +301,9 @@ struct InputQueue {
     case .paste(let text):
       let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
       if lines.contains("\u{fffc}") { throw InputRefusal.invalidText }
-      if lines.utf16.count > Self.insertLimit || lines.split(separator: "\n", omittingEmptySubsequences: false).count > Self.pasteLineLimit {
+      // In code the lines are text of one block.
+      let blocks = block.kind == .codeBlock ? 1 : lines.split(separator: "\n", omittingEmptySubsequences: false).count
+      if lines.utf16.count > Self.insertLimit || blocks > Self.pasteLineLimit {
         throw InputRefusal.tooLarge
       }
       return InputEdit(type: .paste, range: target, text: lines)

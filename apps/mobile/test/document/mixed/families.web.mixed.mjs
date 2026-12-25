@@ -21,7 +21,7 @@ import {
   whole,
 } from "./families.mjs";
 import { mixedWorld } from "./harness.mjs";
-import { count, fingerprint, outline, sameSeen, seen, shown } from "./model.mjs";
+import { count, elementsNamed, fingerprint, outline, sameSeen, seen, shown } from "./model.mjs";
 import { applied } from "./together.mjs";
 
 // Block-family fixtures written on the web: the browser writes each family through its own editor, the iPad shows the
@@ -40,6 +40,20 @@ const CALLOUT_EDITS = [
   (p) => [{ type: "toggleCallout", at: at(p, "stay at", 0) }],
   (p) => [{ type: "joinBackward", at: at(p, "and wait.", 0) }],
   (p) => [{ type: "toggleCallout", at: at(p, "after the callouts", 0) }],
+];
+
+/** Edits of the code the web wrote: as many as it has blocks, and one of a line of text. */
+const CODE_EDITS = [
+  (p) => [{ type: "insert", at: at(p, "plain words"), text: ' "iquoted"' }],
+  (p) => [{ type: "split", at: at(p, "that wraps") }],
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "empty"), offset: 0 }, text: "print()" }],
+  // The text ends in an empty line: Enter adds one more, and the next Enter leaves the code.
+  (p) => [{ type: "split", at: at(p, "third\u2028") }],
+  (p) => [{ type: "split", at: at(p, "third\u2028\u2028") }],
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "first\u2028\u2028third"), offset: 0 }, text: "ibelowcode" }],
+  (p) => [{ type: "indentCode", range: whole(p, "if ok {\u2028\tgo()") }],
+  (p) => [{ type: "paste", range: { from: at(p, "row 240"), to: at(p, "row 240") }, text: "\n\trow 241\r\nrow 242" }],
+  (p) => [{ type: "setBlockType", at: at(p, "after the code", 0), blockType: "codeBlock" }],
 ];
 
 it("paragraphs written on the web: typing, replace, split and join on the iPad keep alignment and colour", async () => {
@@ -374,6 +388,45 @@ it("callouts written on the web: typing, Enter, Backspace, another type and a li
   await webOpens(world.w, world.pageId, lines);
 });
 
+it("code written on the web: typing, Enter, Tab and a paste in it, leaving it, and a line made code on the iPad, keep each language and wrapping", async () => {
+  const world = await webAuthored("code");
+  const { w, pageId, pane } = world;
+  const stored = () => elementsNamed(w.serverDoc(pageId), "codeBlock").map((node) => [node.getAttribute("language"), node.getAttribute("wrap")]);
+  const before = stored();
+  expect(before).toHaveLength(6);
+  const acks = script(pane, CODE_EDITS);
+  expect(acks).toEqual(CODE_EDITS.map(() => ["applied"]));
+  const lines = await settled(world);
+  const rows = [...Array.from({ length: 240 }, (_, index) => `row ${index + 1}`), "\trow 241", "row 242"];
+  const code = [
+    ["paragraph: no language"],
+    ["codeBlock", "", 'plain words "iquoted", no language'],
+    ["paragraph: wrap on"],
+    ["codeBlock", "bash", "a long line that wraps\n on the screen"],
+    ["paragraph: empty"],
+    ["codeBlock", "python", "print()"],
+    ["paragraph: blank last line"],
+    ["codeBlock", "ts", "first\n\nthird"],
+    ["paragraph: ibelowcode"],
+    ["paragraph: tabs"],
+    ["codeBlock", "go", "  if ok {\n  \tgo()\n\t\treturn\n}\t// end"],
+    ["paragraph: more than 200 lines"],
+    ["codeBlock", "plaintext", rows.join("\n")],
+    ["codeBlock", "", "after the code"],
+    // A page that ends in code gets an empty line after it.
+    ["paragraph"],
+  ];
+  const names = { bash: "Bash / Shell", python: "Python", ts: "ts", go: "Go" };
+  expect(shown(pane.blocks())).toEqual(
+    code.map(([kind, language, text]) =>
+      text === undefined ? kind : `${kind}${names[language] ? ` (${names[language]})` : ""}: ${text.replaceAll("\n", "\u2028")}`,
+    ),
+  );
+  expect(lines).toEqual(code.map(([kind, language, text]) => (text === undefined ? kind : `${kind}${language && `{language=${language}}`}: ${text}`)));
+  expect(stored()).toEqual([...before, [undefined, false]]);
+  await webOpens(w, pageId, lines);
+});
+
 it("dividers written on the web: Enter on a divider, insertion and deletion on the iPad", async () => {
   const world = await webAuthored("prose");
   const acks = script(world.pane, [
@@ -531,7 +584,7 @@ it("blocks the iPad shows as cards, written on the web: kept item for item, Ente
     "paragraph ~🥾: Remember the boots.",
     "paragraph ~🥾: And the map.",
     "card (Toggle: More readings\nHidden line)",
-    "card (Code block: let a = 1;\nlet b = 2;\nlet c = 3;)",
+    "codeBlock (ts): let a = 1;\u2028let b = 2;\u2028\u2028let c = 3;\u2028let d = 4;",
     "card (Equation: E = mc^2)",
     "card (Columns: Left column\nRight column)",
     "card (Tabs: First tab\nPanel text)",
@@ -571,7 +624,7 @@ it("blocks the iPad shows as cards, written on the web: kept item for item, Ente
     "  detailsSummary: More readings",
     "  detailsContent",
     "    paragraph: Hidden line",
-    "codeBlock: let a = 1;\nlet b = 2;\n\nlet c = 3;\nlet d = 4;",
+    "codeBlock{language=ts}: let a = 1;\nlet b = 2;\n\nlet c = 3;\nlet d = 4;",
     "mathBlock{latex=E = mc^2}",
     "columns",
     "  column",
@@ -651,9 +704,9 @@ function jsonAround(content) {
   return around(content, false);
 }
 
-// The blocks the iPad shows as cards today and is meant to edit in place, as it does callouts (above): this holds what
+// The blocks the iPad shows as cards today and is meant to edit in place, as it does callouts and code (above): this holds what
 // it does with them now.
-it.each(["toggles", "code", "linkCards", "contents"])(
+it.each(["toggles", "linkCards", "contents"])(
   "%s written on the web: the iPad edits around every one of them, and each stays item for item, with every attribute",
   async (name) => {
     const world = await webAuthored(name);

@@ -11,6 +11,7 @@ import { contentDocument, editing, loadDocument, point, range } from "./helpers"
 
 const { paragraph, node } = content;
 const p = (value: string) => paragraph(null, value);
+const code = (value = "") => node("codeBlock", { language: "python" }, ...(value ? [content.text(value)] : []));
 const list = (...lines: string[]) => node("bulletList", {}, ...lines.map((line) => node("listItem", {}, p(line))));
 
 const cleanup: (() => void)[] = [];
@@ -21,8 +22,9 @@ afterEach(() => {
 type TextBlock = Extract<Block, { kind: "text-block" }>;
 const textBlocks = (blocks: readonly Block[]): TextBlock[] =>
   blocks.flatMap((block) => (block.kind === "text-block" ? [block] : block.kind === "block" ? textBlocks(block.children) : []));
-/** As the iPad shows it: a line break, and one character for a mention. */
-const textOf = (block: TextBlock) => block.inline.map((part) => (part.kind === "text" ? part.text : part.kind === "hard-break" ? "\u2028" : "\uFFFC")).join("");
+/** As the iPad shows it: a line break, also in code, and one character for a mention. */
+const textOf = (block: TextBlock) =>
+  block.inline.map((part) => (part.kind === "text" ? part.text.replaceAll("\n", "\u2028") : part.kind === "hard-break" ? "\u2028" : "\uFFFC")).join("");
 
 /** The iPad and someone else on one page. What either writes reaches the other when `read` or `send` says so. */
 function open(body: readonly ContentNode[], otherId = 200) {
@@ -279,6 +281,51 @@ describe("the first characters of an empty paragraph, undone", () => {
   });
 });
 
+describe("in code every key but the one that leaves it is typing, so its steps stay", () => {
+  type World = ReturnType<typeof open>;
+  const BODY = "one\n  two\nthree";
+  const shown = (text: string) => text.replaceAll("\n", "\u2028");
+  const inCode = (w: World, from: number, to = from) => range(w.session.ref(0), from, to);
+  const steps: Record<string, [(w: World) => Edit, string]> = {
+    Return: [(w) => ({ type: "split", at: inCode(w, 3).from }), "one\n\n  two\nthree"],
+    "Tab at the caret": [(w) => ({ type: "indentCode", range: inCode(w, 3) }), "one  \n  two\nthree"],
+    "Tab over lines": [(w) => ({ type: "indentCode", range: inCode(w, 0, 12) }), "  one\n    two\n  three"],
+    "Shift-Tab": [(w) => ({ type: "outdentCode", range: inCode(w, 6) }), "one\ntwo\nthree"],
+    "lines pasted over a line": [(w) => ({ type: "paste", range: inCode(w, 4, 9), text: "A\n\tB" }), "one\nA\n\tB\nthree"],
+    "a deletion over lines": [(w) => ({ type: "delete", range: inCode(w, 2, 11) }), "onhree"],
+  };
+  test.each(Object.entries(steps).flatMap(([name, step]) => (["read", "crossed", "on its way"] as const).map((when) => [name, when, ...step] as const)))(
+    "%s; their typing was %s at the undo",
+    (_, when, edit, after) => {
+      for (const id of [50, 200]) {
+        const w = open([code(BODY), p("end")], id);
+        w.ipad(edit(w));
+        expect(w.texts()).toEqual([shown(after), "end"]);
+        if (when !== "crossed") w.send();
+        w.types("abc", { after: "hree" });
+        if (when !== "on its way") w.read();
+        expect(w.undo()).toBe("applied");
+        w.meet();
+        expect(w.texts()).toEqual([shown(`${BODY}abc`), "end"]);
+        expect(w.redo()).toBe("applied");
+        w.meet();
+        expect(w.texts()).toEqual([shown(`${after}abc`), "end"]);
+      }
+    },
+  );
+  test("the first characters of empty code, undone, take nothing of what someone else typed after them", () => {
+    const w = open([code(), p("end")]);
+    w.ipad({ type: "insert", at: inCode(w, 0).from, text: "XY" });
+    w.send();
+    w.types("abc", { after: "XY" });
+    w.read();
+    expect(w.undo()).toBe("applied");
+    w.meet();
+    expect(w.texts()).toEqual(["abc", "end"]);
+    expect(w.session.block(0).kind).toBe("codeBlock");
+  });
+});
+
 describe("a step that must go takes the older ones with it, and the newer ones stay", () => {
   test("undo", () => {
     const w = open([p("one"), p("two"), p("end")]);
@@ -362,6 +409,21 @@ describe("a step that made or removed blocks or things in the text goes once som
       (w) => ({ type: "outdent", at: point(w.ref("two"), 0) }),
       { after: "two" },
     ],
+    ["a paragraph made code", [p("one two")], (w) => ({ type: "setBlockType", at: point(w.ref("one two"), 0), blockType: "codeBlock" }), { after: "two" }],
+    [
+      "code made a paragraph",
+      [code("one\ntwo")],
+      (w) => ({ type: "setBlockType", at: point(w.ref("one\u2028two"), 0), blockType: "paragraph" }),
+      { after: "two" },
+    ],
+    ["a line joined to code", [code("one"), p("two")], (w) => ({ type: "joinBackward", at: point(w.ref("two"), 0) }), { after: "two" }],
+    ["Return that left code", [code("one\n\n")], (w) => ({ type: "split", at: point(w.ref("one\u2028\u2028"), 5) }), { after: "one" }],
+    [
+      "a deletion from code into a line below",
+      [code("one\ntwo"), p("last")],
+      (w) => ({ type: "delete", range: { from: point(w.ref("one\u2028two"), 5), to: point(w.ref("last"), 1) } }),
+      { after: "ast" },
+    ],
     ["a line put in a callout", [p("one two")], (w) => ({ type: "toggleCallout", at: point(w.ref("one two"), 0) }), { after: "two" }],
     [
       "a line taken out of the middle of a callout",
@@ -379,12 +441,7 @@ describe("a step that made or removed blocks or things in the text goes once som
     ["a deletion over three lines, in what was left of the last one", lines, (w) => ({ type: "delete", range: over(w) }), { after: "last" }],
     ["a deletion over three lines, in what was left of the first one", lines, (w) => ({ type: "delete", range: over(w) }), { before: "top" }],
     ["a deletion from the start of a line into a later one", lines, (w) => ({ type: "delete", range: over(w, 0) }), { after: "last" }],
-    [
-      "a deletion over items of a list",
-      [list("top one", "two", "three last", "four")],
-      (w) => ({ type: "delete", range: over(w) }),
-      { after: "last" },
-    ],
+    ["a deletion over items of a list", [list("top one", "two", "three last", "four")], (w) => ({ type: "delete", range: over(w) }), { after: "last" }],
     ["typing over three lines", lines, (w) => ({ type: "replace", range: over(w), text: "XYZ" }), { after: "last" }],
     ["lines pasted over three lines, in the first", lines, (w) => ({ type: "paste", range: over(w), text: "A\nB\nC" }), { before: "top" }],
     ["lines pasted over three lines, in the last", lines, (w) => ({ type: "paste", range: over(w), text: "A\nB\nC" }), { after: "last" }],

@@ -1,4 +1,5 @@
 import * as Y from "yjs";
+import { documentSchema } from "./schema";
 import { repairReport, standsFor, type CopyRange, type UnitRange } from "./written";
 
 /**
@@ -3270,7 +3271,14 @@ export class MoveTracker {
       if (anchorType instanceof Y.XmlText) textTarget = { type: anchorType, index: after ? anchorType.length : 0 };
     }
     const beside = parent instanceof Y.XmlText && rescue.pieces.some(({ lost }) => lost) ? formatsBefore(parent as Y.AbstractType<unknown>, unit.item) : {};
-    for (const piece of rescue.pieces) {
+    const code = inCode(textTarget?.type ?? parent);
+    for (const rescued of rescue.pieces) {
+      const piece = code ? asCode(rescued) : rescued;
+      if (!piece) {
+        const { client, clock } = rescued.id;
+        this.candidates.remove((owner, at) => owner === client && at >= clock && at < clock + rescued.len);
+        continue;
+      }
       const from = this.nextClock();
       let copied = false;
       if (textTarget && piece.text !== undefined) {
@@ -3284,6 +3292,7 @@ export class MoveTracker {
         copied = true;
       } else if (nodeTarget && piece.node) {
         nodeTarget.type.insert(nodeTarget.index, [piece.node]);
+        if (code && piece.node instanceof Y.XmlText) makePlain(piece.node);
         nodeTarget.index += 1;
         copied = true;
       }
@@ -3322,6 +3331,36 @@ export class MoveTracker {
       markCopied(transaction, piece.id, piece.len);
     }
     return true;
+  }
+}
+
+/** Whether a type is a code block or lies in one. */
+function inCode(type: unknown): boolean {
+  if (type instanceof Y.XmlText) return inCode(type.parent);
+  return type instanceof Y.XmlElement && !!documentSchema.nodes[type.nodeName]?.spec.code;
+}
+
+/**
+ * A piece as code holds it: plain text. The web removes a code block that holds a mark or a node for everyone, so a
+ * mention someone put in a line that became code meanwhile is lost with that line.
+ */
+function asCode(piece: RescuedPiece): RescuedPiece | undefined {
+  if (piece.text !== undefined) return { ...piece, attributes: {}, lost: undefined };
+  if (piece.node instanceof Y.XmlText) return piece;
+  if (piece.node?.nodeName === "hardBreak") return { ...piece, node: undefined, text: "\n", attributes: {} };
+}
+
+/** Takes the marks and the embeds out of a text node put into code. */
+function makePlain(text: Y.XmlText) {
+  let at = 0;
+  for (const { insert, attributes = {} } of text.toDelta() as { insert: unknown; attributes?: Record<string, unknown> }[]) {
+    if (typeof insert !== "string") {
+      text.delete(at, 1);
+      continue;
+    }
+    const marks = Object.keys(attributes);
+    if (marks.length) text.format(at, insert.length, Object.fromEntries(marks.map((key) => [key, null])));
+    at += insert.length;
   }
 }
 

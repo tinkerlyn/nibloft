@@ -159,7 +159,7 @@ describe("the block an element shows as", () => {
   });
 
   it("is the card for anything inside a block the editor shows as one", () => {
-    const names = { maple: "codeBlock", oak: "details", quince: "details", teak: "table", willow: "columns", zelkova: "tabsBlock", acacia: "tabsBlock" };
+    const names = { oak: "details", quince: "details", teak: "table", willow: "columns", zelkova: "tabsBlock", acacia: "tabsBlock" };
     for (const [find, name] of Object.entries(names)) {
       const ref = first({ find })!;
       expect(shown.get(ref)?.kind).toBe("card");

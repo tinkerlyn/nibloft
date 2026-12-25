@@ -165,7 +165,7 @@ the deletion. If the deletion is refused, so is the text.
 ## What the input draws
 
 A block is a paragraph, a heading (`heading1`–`heading3`), a list item
-(`bullet`, `ordered`, `task`), a `divider` or a `card`. Its style adds `quote`
+(`bullet`, `ordered`, `task`), a `codeBlock`, a `divider` or a `card`. Its style adds `quote`
 (the number of enclosing quotes, one bar each), `callouts` (the callouts around
 it, the outermost first, each with its emoji, its background and whether the
 block is its first or last), `depth` for list nesting,
@@ -182,7 +182,7 @@ box and deleted as one character. An opaque atom is drawn with a dashed outline
 and sits under a protected span, so edits touching it are refused.
 
 A divider is one character drawn as a rule. A card is one character for a
-block the input cannot edit (a database, code, an embed): it shows its `icon`
+block the input cannot edit (a database, a table, an embed): it shows its `icon`
 (an SF Symbol name), `label` and up to three lines of `preview`, and a View
 button that sends `open { block }`. Typing in a card is refused as
 `protected`; Enter after it adds a paragraph. The card's character only holds
@@ -196,12 +196,23 @@ layout pass the input lays out TextKit 2's viewport, walks only the layout
 fragments in it, and finds each fragment's block by its UTF-16 offset with a
 binary search. Markers, checkboxes, quote bars and cards are made only for
 those blocks, from the fragment's own frame and first line. So is a callout's
-box, one for all its blocks on screen, laid under the text. Views that
+box, one for all its blocks on screen, laid under the text, and the box of
+code, with its language as the label. Views that
 leave the viewport go back to a pool for the next pass. Nothing asks for
 layout outside the viewport, so TextKit 2 keeps estimating the rest. A
-checkbox stays a 44-point button with the to-do's label, value and hint, so
+checkbox stays a button of at least 44 points with the to-do's label, value and hint, so
 VoiceOver reaches the to-dos on screen; the text itself stays readable to the
 end. The views take their colours from the appearance, in light and dark.
+
+A code block is one block, and each of its lines a paragraph of the text view:
+the storage has a newline where the protocol has U+2028, at the same offset.
+TextKit 2 lays a paragraph out whole. With 1,000 lines in one paragraph each
+key took half a second (on a Mac, not optimised), and 15 ms with a paragraph
+for each line. Only the first
+line has the space for the box's head above it and only the last one that for its
+edge below, so `placeLines` styles the lines around each edit again. The
+keyboard's corrections are properties of the whole text view: `refreshTraits`
+turns them off while the caret is in code, and has the keyboard read them again.
 
 Each kind of block has the space above that the read view gives it (both take
 it from `../read/spacing.ts`), so a page hardly moves when it changes between
@@ -230,8 +241,8 @@ shows or announces, from `inputLabels()`. VoiceOver hears:
   separate "View, name" button;
 - a checkbox: the to-do's text with the value "Done" or "Not done" and a hint
   to toggle it (no hint and not enabled when read-only);
-- list markers, quote bars and a callout's box and emoji: nothing, as in the
-  read view.
+- list markers, quote bars, a callout's box and emoji, and the box of code:
+  nothing, as in the read view. The language is read as a text of its own.
 
 ## Edits, refusals and events
 
@@ -241,12 +252,14 @@ Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
 { at, blockType }`, `insertBlock { at, blockType: "divider" | "quote" }`,
 `insertInline { range, expected, inline }` for a choice in the
 ["@" list](../edit/README.md#the--list), `showLinkAs { at, style: "chip" | "link" }`,
-`indent`, `outdent`, `toggleTask`, `toggleCallout { at }`, `undo` and `redo`. JavaScript checks a link
+`indent`, `outdent`, `toggleTask`, `toggleCallout { at }`,
+`indentCode { range }`, `outdentCode { range }` and `exitCode { at }` for Tab,
+⇧Tab and ⇧Return [in code](../edit/README.md#code), `undo` and `redo`. JavaScript checks a link
 with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
 anything else as `invalid-text`.
 
 Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
-200 lines, which Swift refuses itself, and a paste over the
+200 lines, which Swift refuses itself but for a paste into code, and a paste over the
 [paste budget](../edit/README.md#paste), which JavaScript refuses),
 `read-only`, `changed` ([above](#a-range-over-several-blocks)) and
 `range-too-large` (undo could not bring back what the edit deletes). A refusal
@@ -287,10 +300,10 @@ system's own items:
 | Mention | "@" | | block menu |
 | Paragraph, headings | ⌘⌥0–3 | | block menu |
 | Bullet, numbered, to-do | ⌘⇧8, ⌘⇧7, ⌘⇧9 | | block menu |
-| Quote, callout, divider | | | block menu |
-| Indent, outdent | Tab, ⇧Tab in a list | | yes |
+| Quote, callout, code block, divider | | | block menu |
+| Indent, outdent | Tab, ⇧Tab in a list or in code | | yes |
 | To-do check | | | yes, and the checkbox |
-| Line break | ⇧Return | | |
+| Line break; in code, a new line below the block | ⇧Return | | |
 | Undo, redo | ⌘Z, ⌘⇧Z, three-finger gestures | | yes |
 
 The text view's undo manager forwards undo and redo to JavaScript, which owns

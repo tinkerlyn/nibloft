@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { bindDocument, DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD, writtenBy, type Written } from "../src/index";
-import { anyEdit, flat, idsOf, isText, joinedInList, random, swappedIn, units } from "./written-fixture";
+import { anyEdit, enterInCode, flat, idsOf, isText, joinedInList, LINE_BREAK, random, swappedIn, units, type Extra } from "./written-fixture";
 
 /**
  * What each edit wrote, against what follows from the edit and from the characters.
@@ -19,8 +19,11 @@ const SEEDS = Number(env.WRITTEN_SEEDS ?? 300);
 const FIRST = Number(env.WRITTEN_FIRST_SEED ?? 1);
 const STEPS = 14;
 
-/** With `callouts`, each quote is a callout, and lines go into callouts and out of them. With `moves`, blocks move past others. */
-function run(seed: number, different: boolean, totals: Record<string, number>, callouts = false, moves = false) {
+/**
+ * With `callouts`, each quote is a callout, and lines go into callouts and out of them; with `code`, some lines are code,
+ * and others become it; with `moves`, blocks move past others.
+ */
+function run(seed: number, different: boolean, totals: Record<string, number>, extra?: Extra) {
   const r = random(seed);
   const add = (name: string, count = 1) => (totals[name] = (totals[name] ?? 0) + count);
   let next = 0;
@@ -51,14 +54,20 @@ function run(seed: number, different: boolean, totals: Record<string, number>, c
     node.insert(0, children);
     return node;
   };
+  const code = () => {
+    const text = new Y.XmlText();
+    text.insert(0, Array.from({ length: 1 + r(3) }, () => token(r(4))).join("\n") + "\n".repeat(r(3)));
+    return element("codeBlock", [text], { wrap: false });
+  };
   const block = (depth = 0): Y.XmlElement => {
     const kind = r(depth > 1 ? 3 : 8);
+    if (extra === "code" && kind === 1) return code();
     if (kind < 2) return element("paragraph", r(6) ? inline() : []);
     if (kind === 2) return element("heading", r(6) ? inline() : [], { level: 2 });
     const nested = (length: number, make: () => Y.XmlElement) => Array.from({ length }, make);
     if (kind === 3)
       return element(
-        callouts ? "callout" : "blockquote",
+        extra === "callouts" ? "callout" : "blockquote",
         nested(1 + r(2), () => block(depth + 1)),
       );
     if (kind === 4) return element("horizontalRule", []);
@@ -92,7 +101,7 @@ function run(seed: number, different: boolean, totals: Record<string, number>, c
   const holds = (what: string, value: unknown, expected: unknown) => expect(value, `seed ${seed}, ${what}, after ${log.join("; ")}`).toEqual(expected);
   for (let step = 0; step < STEPS; step++) {
     const { blocks } = binding.project();
-    const edit = anyEdit(blocks, r, token, callouts, moves);
+    const edit = anyEdit(blocks, r, token, extra);
     if (!edit) break;
     const before = units(doc);
     const depth = history.undoStack.length;
@@ -136,7 +145,14 @@ function run(seed: number, different: boolean, totals: Record<string, number>, c
         from = startOf(intent.range.from.block) + intent.range.from.offset;
         [length, count] = [intent.range.to.offset - intent.range.from.offset, intent.text.length];
       } else if (intent.type === "insertHardBreak") [from, count] = [startOf(intent.block) + intent.offset, 1];
-      else if (intent.type === "deleteBlock") {
+      else if (intent.type === "splitBlock") {
+        const enter = enterInCode(
+          texts.find(({ ref }) => ref === intent.block)!,
+          intent.offset,
+        );
+        if (enter) [from, length, count] = [startOf(intent.block) + enter.offset, enter.length, Number(!!enter.typed)];
+        if (enter) add("Enter in code");
+      } else if (intent.type === "deleteBlock") {
         const inside = flat(flat(blocks).filter(({ ref }) => ref === intent.block)).filter(isText);
         if (inside.length) [from, length] = [startOf(inside[0]!.ref), lengthOf(inside)];
       }
@@ -198,7 +214,7 @@ function run(seed: number, different: boolean, totals: Record<string, number>, c
           const source = from[k]!;
           if (!inserted.has(id)) {
             holds("one that was there takes an equal one's place in an edit", [before.has(id), now.has(id), again], [true, true, false]);
-            if (different) holds("only a hard break has an equal one", shows.get(id), "<hardBreak>");
+            if (different) holds("only a hard break has an equal one", shows.get(id), LINE_BREAK);
             old.add(id);
           }
           holds("told once", told.has(id), false);
@@ -262,24 +278,32 @@ function run(seed: number, different: boolean, totals: Record<string, number>, c
 }
 
 it.each([
-  ["different characters", true, false, false],
-  ["repeated characters", false, false, false],
-  ["different characters, with callouts", true, true, false],
-  ["repeated characters, with callouts", false, true, false],
-  ["different characters, with moves", true, false, true],
-  ["repeated characters, with moves", false, false, true],
-])(
+  ["different characters", true, undefined],
+  ["repeated characters", false, undefined],
+  ["different characters, with callouts", true, "callouts"],
+  ["repeated characters, with callouts", false, "callouts"],
+  ["different characters, with code", true, "code"],
+  ["repeated characters, with code", false, "code"],
+  ["different characters, with moves", true, "moves"],
+  ["repeated characters, with moves", false, "moves"],
+] as const)(
   "tells what every edit wrote, in documents of %s",
-  (name, different, callouts, moves) => {
+  (name, different, extra) => {
     const totals: Record<string, number> = {};
-    for (let seed = FIRST; seed < FIRST + SEEDS; seed++) run(seed, different, totals, callouts, moves);
+    for (let seed = FIRST; seed < FIRST + SEEDS; seed++) run(seed, different, totals, extra);
     if (env.WRITTEN_SEEDS) console.log(`${name}, seeds ${FIRST} to ${FIRST + SEEDS - 1}: ${JSON.stringify(totals)}`);
     // The walk holds what it is there for.
     if (SEEDS < 300) return;
     expect(Math.min(totals.typed!, totals.copied!, totals["brought back"]!)).toBeGreaterThan(500);
-    if (moves) expect(Math.min(totals["a block moved"]!, totals["blocks moved together"]!)).toBeGreaterThan(50);
-    if (different || moves) return;
-    const rare = ["in an equal one's place", "shown by an equal unit", "undone with nothing told", "typed over with nothing told"];
+    if (extra === "code") expect(totals["Enter in code"]).toBeGreaterThan(30);
+    if (extra === "moves") expect(Math.min(totals["a block moved"]!, totals["blocks moved together"]!)).toBeGreaterThan(50);
+    if (different || extra === "moves") return;
+    // Code is changed in place, letter by letter, so fewer lines are written again there.
+    const rare = [
+      "in an equal one's place",
+      "shown by an equal unit",
+      ...(extra === "code" ? [] : ["undone with nothing told", "typed over with nothing told"]),
+    ];
     for (const name of rare) expect(totals[name], name).toBeGreaterThan(0);
   },
   600_000,

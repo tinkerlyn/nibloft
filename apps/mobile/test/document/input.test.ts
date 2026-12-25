@@ -421,6 +421,31 @@ describe("presentation and commands", () => {
     expect(display.current).toEqual(model.project());
   });
 
+  it("keeps Return, Tab, pasted lines and plain text in a code block, and leaves it after two empty lines or with Shift", () => {
+    const code: Block = { ref: "c", kind: "codeBlock", label: "Python", runs: [{ text: `if x:${hardBreak}  go()` }] };
+    const { edit, block, texts, model, display } = fixture([code, paragraph("b", "end")]);
+    const text = () => blockText(block("c")!).replaceAll(hardBreak, "|");
+    expect(edit({ type: "split", at: point("c", 13) })).toMatchObject({ status: "refused" });
+    expect(edit({ type: "split", at: point("c", 12) })).toMatchObject({ status: "applied", selection: at(point("c", 13)) });
+    expect(edit({ type: "paste", range: select("c", 13, 13), text: "a\r\n\tb" })).toMatchObject({ status: "applied", selection: at(point("c", 17)) });
+    expect(text()).toBe("if x:|  go()|a|\tb");
+    expect(edit({ type: "indentCode", range: select("c", 0, 12) })).toMatchObject({ status: "applied", selection: select("c", 0, 16) });
+    expect(text()).toBe("  if x:|    go()|a|\tb");
+    expect(edit({ type: "outdentCode", range: select("c", 14, 14) })).toMatchObject({ status: "applied", selection: at(point("c", 12)) });
+    expect(text()).toBe("  if x:|  go()|a|\tb");
+    expect(edit({ type: "toggleMark", range: select("c", 0, 4), mark: { type: "bold" } })).toMatchObject({ status: "refused", reason: "unsupported" });
+    expect(edit({ type: "indentCode", range: select("b", 0, 1) })).toMatchObject({ status: "refused", reason: "unsupported" });
+    expect(plainText(model.project().blocks)).toBe("  if x:\n  go()\na\n\tb\nend");
+
+    const end = () => point("c", blockText(block("c")!).length);
+    for (let count = 0; count < 2; count++) edit({ type: "split", at: end() });
+    expect(edit({ type: "split", at: end() })).toMatchObject({ status: "applied", selection: at(point("fixture-1", 0)) });
+    expect(text()).toBe("  if x:|  go()|a|\tb");
+    expect(edit({ type: "exitCode", at: point("c", 0) })).toMatchObject({ status: "applied", selection: at(point("fixture-2", 0)) });
+    expect(texts().slice(1)).toEqual(["", "", "end"]);
+    expect(display.current).toEqual(model.project());
+  });
+
   it("deletes a known atom as one character and refuses one under a protected span", () => {
     const { edit, block } = fixture([{ ref: "a", kind: "paragraph", runs: [{ text: "x" }, known, { text: "y" }, opaque], protected: [{ from: 3, to: 4 }] }]);
     expect(edit({ type: "delete", range: select("a", 3, 4) })).toMatchObject({ status: "refused", reason: "protected" });

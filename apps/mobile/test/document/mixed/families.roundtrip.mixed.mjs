@@ -78,8 +78,12 @@ function rewriteOnIpad(pane, ends, refused = []) {
       continue;
     }
     applied(enter);
-    expect(pane.blocks()).toHaveLength(before.length + 1);
-    applied(undone ? onIpad.undo(pane) : pane.batch([{ type: "joinBackward", at: { block: pane.blocks()[index + 1].ref, offset: 0 } }]));
+    // In code Enter adds a line to the block, and Backspace deletes that line break as any character.
+    const code = block().kind === "codeBlock";
+    expect(pane.blocks()).toHaveLength(before.length + (code ? 0 : 1));
+    const added = { from: { block: block().ref, offset: middle(value) }, to: { block: block().ref, offset: middle(value) + 1 } };
+    if (code) applied(pane.batch([{ type: "delete", range: added }]));
+    else applied(undone ? onIpad.undo(pane) : pane.batch([{ type: "joinBackward", at: { block: pane.blocks()[index + 1].ref, offset: 0 } }]));
     expect(display()).toEqual(before);
   }
 }
@@ -143,6 +147,7 @@ const LINES = [
   "Marked bold italic under struck code link red yellow",
   "Broken line",
   "Highlighted line",
+  "Program line",
   "Last line",
 ];
 const type = (needle, blockType) => (p) => [{ type: "setBlockType", at: at(p, needle, 0), blockType }];
@@ -173,6 +178,7 @@ const STEPS = [
   (p) => [{ type: "insert", at: at(p, "Broken"), text: "\u2028" }],
   (p) => [{ type: "insertBlock", at: at(p, "Broken", 0), blockType: "divider" }],
   item("Highlighted", "toggleCallout"),
+  type("Program", "codeBlock"),
 ];
 
 it("every family the iPad can write: as the browser writes the same content, and the browser rewrites every block without changing the Document", async () => {
@@ -196,6 +202,7 @@ it("every family the iPad can write: as the browser writes the same content, and
     "paragraph: Broken\u2028 line",
     "divider",
     "paragraph ~💡: Highlighted line",
+    "codeBlock: Program line",
     "paragraph: Last line",
   ]);
   const server = () => body(w.serverDoc(pageId));

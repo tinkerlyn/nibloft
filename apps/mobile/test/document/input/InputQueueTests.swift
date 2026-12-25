@@ -404,6 +404,16 @@ do { // What a copy holds: exactly what the selection covers, a line break at it
   ] { check(copied(start, end) == text, "copied \(start) to \(end): \(String(describing: copied(start, end)))") }
   check(copied(at("b", 1), at("b", 1)) == nil, "a caret copies nothing")
 }
+do { // The line breaks inside code are real ones on the pasteboard, wherever the selection starts and ends.
+  let coordinates = DocumentCoordinates([block("a", "above"), block("c", "one\u{2028}\u{2028}\ttwo\u{2028}", .codeBlock), block("b", "below")])
+  for (start, end, text) in [
+    (at("c", 0), at("c", 10), "one\n\n\ttwo\n"), (at("c", 2), at("c", 4), "e\n"), (at("c", 3), at("c", 5), "\n\n"),
+    (at("a", 3), at("c", 6), "ve\none\n\n\t"), (at("c", 5), at("b", 2), "\ttwo\n\nbe"), (at("a", 0), at("b", 5), "above\none\n\n\ttwo\n\nbelow"),
+  ] {
+    let copied = coordinates.plainText(coordinates.range(from(start, to: end))!)
+    check(copied == text, "copied \(start) to \(end): \(String(describing: copied))")
+  }
+}
 
 do { // Formatting over several blocks is still refused.
   for action in [InputAction.mark(.bold), .link("https://example.com"), .blockType("heading1"), .indent, .insertBlock("divider"), .callout] {
@@ -532,6 +542,39 @@ do { // A key with a range over several blocks that UIKit took at another moment
   (screen.handedOver, screen.captured) = ([(.text("x"), InputSelection(at("b", 6)))], from(at("a", 2), to: at("e", 1)))
   screen.applied([splice("b", 6, 10, " line"), blocks(2, 1, [])], landing: at("b", 6))
   check(screen.last?.type == .insert && screen.last?.at == at("b", 6), "nor after the answer to a deletion")
+}
+
+// In a code block some keys do something else than in a line of text.
+do {
+  let code = "let a\u{2028}  let b"
+  let caret = InputSelection(at("c", 6)), some = from(at("c", 2), to: at("c", 9))
+  func edit(_ action: InputAction, over selected: InputSelection, _ kind: BlockKind = .codeBlock) -> InputEdit? {
+    var screen = InputScreen([block("a", "above"), block("c", code, kind), block("e", "below")])
+    screen.select(selected)
+    screen.submit(action)
+    check(screen.refusals.isEmpty, "\(action) is refused in \(kind)")
+    return screen.last
+  }
+  for action in [InputAction.indent, .text("\t")] {
+    check(edit(action, over: caret)?.type == .indentCode && edit(action, over: caret)?.range == caret, "Tab indents code at the caret")
+    check(edit(action, over: some)?.type == .indentCode && edit(action, over: some)?.range == some, "Tab indents the selected lines of code")
+  }
+  check(edit(.outdent, over: some)?.type == .outdentCode && edit(.outdent, over: some)?.range == some, "Shift-Tab outdents them")
+  check(edit(.text("\n"), over: caret)?.type == .split && edit(.text("\n"), over: caret)?.at == at("c", 6), "Return at a caret is Return: the model knows whether it ends the code")
+  check(edit(.text("\n"), over: some)?.type == .replace && edit(.text("\n"), over: some)?.text == "\u{2028}", "Return over a selection in code is a line break in its place")
+  check(edit(.softBreak, over: caret)?.type == .exitCode && edit(.softBreak, over: some)?.at == at("c", 9), "Shift-Return goes on below the code")
+  let long = Array(repeating: "x", count: InputQueue.pasteLineLimit + 50).joined(separator: "\r\n")
+  check(edit(.paste(long), over: caret)?.type == .paste, "a paste into code may have any number of lines")
+  // In a line of text nothing of that has changed.
+  check(edit(.text("\t"), over: caret, .paragraph)?.type == .insert && edit(.softBreak, over: caret, .paragraph)?.type == .insert, "Tab and Shift-Return in a line of text")
+  check(edit(.indent, over: caret, .paragraph) == nil, "a line of text has no indent")
+
+  // Tab over a selection from code into the line below is refused: it is no selection of lines of code.
+  var screen = InputScreen([block("c", code, .codeBlock), block("e", "below")])
+  screen.select(from(at("c", 2), to: at("e", 2)))
+  screen.submit(.indent)
+  check(screen.sent.isEmpty && screen.refusals.map(\.reason) == [.unsupported], "Tab from code into another block is refused")
+  check(block("c", code, .codeBlock).plainText(0, 14) == "let a\n  let b" && block("p", "a\u{2028}b").plainText(0, 3) == "a\u{2028}b", "code is copied with its line breaks as they are stored")
 }
 
 if failures == 0 { print("all checks passed") } else { exit(1) }

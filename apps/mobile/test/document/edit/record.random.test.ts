@@ -33,6 +33,9 @@ function random(seed: number) {
   return { next, int, pick: <T>(values: readonly T[]): T => values[int(values.length)]!, chance: (share: number) => next() < share };
 }
 
+/** A hard break and the newline character that stands for one in code show the same: a line break. */
+const asBreak = (character: string | undefined) => (character === "\n" ? hardBreak : character);
+
 function walk(seed: number, different: boolean, totals: Record<string, number>) {
   const r = random(seed);
   const add = (name: string, count = 1) => (totals[name] = (totals[name] ?? 0) + count);
@@ -111,7 +114,7 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
       const sources = idsOf({ ...copy, ...copy.source });
       for (const [offset, id] of idsOf(copy).entries()) {
         const source = sources[offset]!;
-        holds("a copy shows what its source does", shows.get(id), shows.get(source));
+        holds("a copy shows what its source does", asBreak(shows.get(id)), asBreak(shows.get(source)));
         if (!inserted.has(id) || says.has(id)) {
           // One that was there, or that an earlier step of a paste wrote, in an equal one's place.
           holds("an edit did it, no undo", undone, false);
@@ -135,7 +138,7 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
       for (const [id, character] of live) {
         if (!first.has(character)) first.set(character, id);
         const original = first.get(character);
-        if (!original || character.length !== 1 || character === hardBreak) continue;
+        if (!original || character.length !== 1 || asBreak(character) === hardBreak) continue;
         // What such an undo brought back is not told.
         const [is, was] = [rootOf(id), rootOf(original)];
         if (is !== "unknown" && was !== "unknown") holds(`what ${character} is`, is, was);
@@ -179,33 +182,42 @@ function walk(seed: number, different: boolean, totals: Record<string, number>) 
       if (r.chance(0.3)) edits.push({ type: "split", at: point(ref, place) });
       return edits;
     };
-    const kind = r.int(100);
+    const kind = block.kind === "codeBlock" && r.chance(0.15) ? -1 : r.int(100);
+    if (kind < 0) add("code indented");
     const edits: Edit[] =
-      kind < 12
-        ? [{ type: "replace", range: span(), text: r.chance(0.2) ? token(1) + hardBreak + token(1) : token(1 + r.int(3)) }]
-        : kind < 22
-          ? [{ type: "split", at: point(ref, at) }]
-          : kind < 32
-            ? [{ type: "joinBackward", at: point(ref, 0) }]
-            : kind < 38
-              ? [{ type: "joinForward", at: point(ref, text.length) }]
-              : kind < 43
-                ? [{ type: "toggleMark", range: span(), mark: r.pick([{ type: "bold" }, { type: "code" }, { type: "color", color: "red" }] as const) }]
-                : kind < 45
-                  ? [{ type: "setLink", range: span(), href: "https://example.org/x" }]
-                  : kind < 50
-                    ? [{ type: r.pick(["indent", "outdent", "toggleTask"] as const), at: point(ref, at) }]
-                    : kind < 56
-                      ? [{ type: "setBlockType", at: point(ref, at), blockType: r.pick(["paragraph", "heading1", "bullet", "ordered", "task"] as const) }]
-                      : kind < 68
-                        ? [{ type: "paste", range: span(), text: lines() }]
-                        : kind < 71
-                          ? [{ type: "insertBlock", at: point(ref, at), blockType: r.pick(["divider", "quote"] as const) }]
-                          : kind < 73
-                            ? [{ type: "deleteBlock", block: ref }]
-                            : kind < 87
-                              ? [{ type: r.chance(0.6) ? "undo" : "redo" }]
-                              : typing();
+      kind < 0
+        ? [{ type: r.pick(["indentCode", "indentCode", "outdentCode"] as const), range: span() }]
+        : kind < 12
+          ? [{ type: "replace", range: span(), text: r.chance(0.2) ? token(1) + hardBreak + token(1) : token(1 + r.int(3)) }]
+          : kind < 22
+            ? [{ type: "split", at: point(ref, at) }]
+            : kind < 32
+              ? [{ type: "joinBackward", at: point(ref, 0) }]
+              : kind < 38
+                ? [{ type: "joinForward", at: point(ref, text.length) }]
+                : kind < 43
+                  ? [{ type: "toggleMark", range: span(), mark: r.pick([{ type: "bold" }, { type: "code" }, { type: "color", color: "red" }] as const) }]
+                  : kind < 45
+                    ? [{ type: "setLink", range: span(), href: "https://example.org/x" }]
+                    : kind < 50
+                      ? [{ type: r.pick(["indent", "outdent", "toggleTask"] as const), at: point(ref, at) }]
+                      : kind < 56
+                        ? [
+                            {
+                              type: "setBlockType",
+                              at: point(ref, at),
+                              blockType: r.pick(["paragraph", "heading1", "bullet", "ordered", "task", "codeBlock"] as const),
+                            },
+                          ]
+                        : kind < 68
+                          ? [{ type: "paste", range: span(), text: lines() }]
+                          : kind < 71
+                            ? [{ type: "insertBlock", at: point(ref, at), blockType: r.pick(["divider", "quote"] as const) }]
+                            : kind < 73
+                              ? [{ type: "deleteBlock", block: ref }]
+                              : kind < 87
+                                ? [{ type: r.chance(0.6) ? "undo" : "redo" }]
+                                : typing();
     const { acks, took } = editor.batch(...edits);
     for (const { status } of acks) add(status);
     holds("nothing written outside an attempt", took.length, 0);

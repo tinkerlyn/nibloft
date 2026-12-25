@@ -8,7 +8,7 @@ extension DocumentInputView: UITextPasteDelegate {
   static let blockTypes: [(name: String, symbol: String)] = [
     ("paragraph", "text.alignleft"), ("heading1", "1.square"), ("heading2", "2.square"), ("heading3", "3.square"),
     ("bullet", "list.bullet"), ("ordered", "list.number"), ("task", "checklist"), ("quote", "text.quote"),
-    ("callout", "lightbulb"), ("divider", "minus"),
+    ("callout", "lightbulb"), ("codeBlock", "chevron.left.forwardslash.chevron.right"), ("divider", "minus"),
   ]
 
   private func command(named name: String, symbol: String? = nil) -> UICommand {
@@ -57,7 +57,10 @@ extension DocumentInputView: UITextPasteDelegate {
   /// Formatting on a selection, and what a link or a chip can do.
   func editMenuItems(for range: NSRange) -> [UIMenuElement] {
     var items: [UIMenuElement] = []
-    if !readOnly && range.length > 0 { items += Self.formatCommands.map { command(named: $0) } }
+    let selected = coordinates.selection(range)
+    // Code is plain text.
+    let code = selected?.acrossBlocks == false && selected.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind } == .codeBlock
+    if !readOnly && range.length > 0 && !code { items += Self.formatCommands.map { command(named: $0) } }
     let chip = linkChip(at: range) != nil
     let link = linkHref(at: range) != nil
     if chip || link { items.append(command(named: "openLink")) }

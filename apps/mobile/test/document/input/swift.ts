@@ -12,7 +12,9 @@ export function compileInput(dir: string, test: string) {
   // Top-level statements must live in main.swift when compiling several files.
   const main = join(dir, "main.swift");
   copyFileSync(join(import.meta.dirname, test), main);
-  const files = ["InputProtocol.swift", "OptimisticScratch.swift", "InputQueue.swift"].map((source) => join(root, "modules/document-input/ios", source));
+  const files = ["InputProtocol.swift", "OptimisticScratch.swift", "InputQueue.swift", "InputCode.swift"].map((source) =>
+    join(root, "modules/document-input/ios", source),
+  );
   execFileSync("xcrun", ["swiftc", "-o", binary, ...files, join(import.meta.dirname, "InputScreen.swift"), main], { stdio: "pipe" });
   return binary;
 }

@@ -2,7 +2,7 @@ import * as Y from "yjs";
 import { afterEach, describe, expect, test } from "vitest";
 import { bindDocument, DOCUMENT_FIELD, type Block as ModelBlock } from "../../../src/reuse/document";
 import { readCard } from "../../../src/document/edit/describe";
-import { content } from "../../../src/document/input/prototypeDocument";
+import { content, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { blockText, isAtom, type Block, type Edit } from "../../../src/document/input/protocol";
 import { readBlocks, type ReadBlock } from "../../../src/document/read/model";
 import { readReferenceDocument } from "../../../src/library/document";
@@ -13,20 +13,22 @@ import { bytes, contentDocument, editing, editorFamilies, loadDocument, point, r
  * The blocks the editor shows as cards today, one case each, from the bytes the web's own editor writes (generated in
  * `apps/web/test/documentModelFixtures.test.ts`; how each shows in the editor is in `golden/`): what the model reads
  * them as, and that no edit beside one changes a byte of it. A block that becomes editable leaves the first list, and
- * its cases get edits of their own, as callouts have.
+ * its cases get edits of their own, as callouts and code blocks have.
  */
-const CARDS = ["toggles", "code", "linkCards", "contents"] as const;
+const CARDS = ["toggles", "linkCards", "contents"] as const;
 type Family = keyof typeof editorFamilies;
-/** Callouts this app does not fully know: one with an attribute it has never heard of, on the page and in a list item. */
-function strangeCallouts() {
+/** Blocks this app does not fully know: each with an attribute it has never heard of, on the page and in a list item. */
+function strange(block: (text: string) => ContentNode) {
   const { node, paragraph } = content;
-  const strange = (text: string) => node("callout", { emoji: "🧭", color: "blue", tone: "loud" }, paragraph(null, text), paragraph(null, "More"));
   return contentDocument([
-    ...[paragraph(null, "Above"), strange("Follow the river."), paragraph(null, "Between")],
-    node("bulletList", {}, node("listItem", {}, paragraph(null, "First day"), strange("Camp.")), node("listItem", {}, paragraph(null, "Second day"))),
+    ...[paragraph(null, "Above"), block("Follow the river."), paragraph(null, "Between")],
+    node("bulletList", {}, node("listItem", {}, paragraph(null, "First day"), block("Camp.")), node("listItem", {}, paragraph(null, "Second day"))),
     paragraph(null, "Below"),
   ]);
 }
+const strangeCallouts = () =>
+  strange((text) => content.node("callout", { emoji: "🧭", color: "blue", tone: "loud" }, content.paragraph(null, text), content.paragraph(null, "More")));
+const strangeCode = () => strange((text) => content.node("codeBlock", { language: "python", tone: "loud" }, content.text(`${text}\nreturn`)));
 
 /** The model's reading: a text block by its name, a container with its children, an opaque block with the reason. */
 type Read = string | [string, ...Read[]];
@@ -58,9 +60,12 @@ describe("what the model reads each block as", () => {
       ...[line, ["callout", line, ["callout", line], line], line],
     ]);
   });
-  test("a callout with an attribute the model does not know is opaque, whatever it holds", () => {
-    const doc = strangeCallouts();
-    const strange = "opaque callout: unknown-attribute";
+  test.each([
+    ["callout", strangeCallouts],
+    ["codeBlock", strangeCode],
+  ] as const)("a %s with an attribute the model does not know is opaque, whatever it holds", (name, make) => {
+    const doc = make();
+    const strange = `opaque ${name}: unknown-attribute`;
     expect(reading(bindDocument(doc.getXmlFragment(DOCUMENT_FIELD)).project().blocks)).toEqual([
       ...[line, strange, line, ["bulletList", ["listItem", line, strange], ["listItem", line]], line],
     ]);
@@ -73,8 +78,8 @@ describe("what the model reads each block as", () => {
       ...[line, toggle, line],
     ]);
   });
-  test("code blocks are opaque", () => {
-    const code = unknown("codeBlock");
+  test("code blocks are blocks of text", () => {
+    const code = "codeBlock";
     expect(reading(modelReads("code"))).toEqual([line, code, line, code, line, code, line, code, line, code, line, code, line]);
   });
   test("link cards are opaque", () => {
@@ -111,7 +116,7 @@ function mentions(blocks: readonly ModelBlock[]): unknown[] {
 
 /** The elements the model does not know, wherever they are. */
 function opaqueElements(parent: Y.XmlFragment | Y.XmlElement): Y.XmlElement[] {
-  const names = ["details", "codeBlock", "linkCards", "tableOfContents"];
+  const names = ["details", "linkCards", "tableOfContents"];
   return parent.toArray().flatMap((child) => {
     if (!(child instanceof Y.XmlElement)) return [];
     return names.includes(child.nodeName) || child.getAttribute("tone") ? [child] : opaqueElements(child);
@@ -272,7 +277,6 @@ describe("an edit beside a block the model does not know leaves its bytes", () =
       // The next item is a number already.
       14: { ...IN_AN_ITEM, "below: numbers": "applied" },
     },
-    code: Object.fromEntries([1, 3, 5, 7, 9, 11].map((index) => [index, ON_THE_PAGE])),
     linkCards: { 1: ON_THE_PAGE, 3: ON_THE_PAGE, 5: ON_THE_PAGE },
     // The two toggles stand right below each other.
     contents: { 1: ON_THE_PAGE, 4: without(ON_THE_PAGE, "below"), 5: without(ON_THE_PAGE, "above", "over it") },
@@ -282,12 +286,15 @@ describe("an edit beside a block the model does not know leaves its bytes", () =
     const cards = session.replica.blocks.flatMap((block, index) => (block.kind === "card" ? [index] : []));
     expect(Object.fromEntries(cards.map((index) => [index, outcomes(name, index)]))).toEqual(expected[name]);
   });
-  test("callouts with an attribute the model does not know", () => {
-    const { session } = open(strangeCallouts);
+  test.each([
+    ["callouts", strangeCallouts],
+    ["code blocks", strangeCode],
+  ] as const)("%s with an attribute the model does not know", (_name, make) => {
+    const { session } = open(make);
     const cards = session.replica.blocks.flatMap((block, index) => (block.kind === "card" ? [index] : []));
     expect(cards).toEqual([1, 4]);
-    expect(outcomes(strangeCallouts, 1)).toEqual(ON_THE_PAGE);
-    expect(outcomes(strangeCallouts, 4)).toEqual(IN_AN_ITEM);
+    expect(outcomes(make, 1)).toEqual(ON_THE_PAGE);
+    expect(outcomes(make, 4)).toEqual(IN_AN_ITEM);
   });
 
   const line = (index: number) => (blocks: readonly Block[]) => blocks[index]!;
@@ -372,57 +379,75 @@ function callouts(parent: Y.XmlFragment | Y.XmlElement): Record<string, unknown>
   });
 }
 
-describe("a callout is edited in place", () => {
-  /** What a person can do on one line, wherever it stands. */
-  const LINE: Record<string, (block: Block) => Edit> = {
-    "typing at the start": (block) => ({ type: "insert", at: start(block), text: "Now: " }),
-    "typing at the end": (block) => ({ type: "insert", at: end(block), text: " typed" }),
-    "Enter at the start": (block) => ({ type: "split", at: start(block) }),
-    "Enter in the middle": (block) => ({ type: "split", at: point(block.ref, Math.min(2, blockText(block).length)) }),
-    "Enter at the end": (block) => ({ type: "split", at: end(block) }),
-    "Backspace at the start": (block) => ({ type: "joinBackward", at: start(block) }),
-    "forward delete at the end": (block) => ({ type: "joinForward", at: end(block) }),
-    "all its text deleted": (block) => ({ type: "delete", range: all(block) }),
-    bold: (block) => ({ type: "toggleMark", range: all(block), mark: { type: "bold" } }),
-    "heading 2": (block) => ({ type: "setBlockType", at: start(block), blockType: "heading2" }),
-    bullets: (block) => ({ type: "setBlockType", at: start(block), blockType: "bullet" }),
-    "plain text": (block) => ({ type: "setBlockType", at: start(block), blockType: "paragraph" }),
-    indent: (block) => ({ type: "indent", at: start(block) }),
-    outdent: (block) => ({ type: "outdent", at: start(block) }),
-    "three lines pasted": (block) => ({ type: "paste", range: { from: end(block), to: end(block) }, text: "\none\ntwo" }),
-    "a new divider": (block) => ({ type: "insertBlock", at: start(block), blockType: "divider" }),
-    "the callout command": (block) => ({ type: "toggleCallout", at: start(block) }),
-  };
-  const lines = open("callouts").session.replica.blocks.length;
-  test.each(Object.keys(LINE))("%s, on every line: each callout keeps what the web stored on it, and undo and redo give back the page", (title) => {
-    const applied: number[] = [];
-    for (let index = 0; index < lines; index++) {
-      const { session, released } = open("callouts");
-      const read = () => callouts(session.doc.getXmlFragment(DOCUMENT_FIELD));
-      const stored = read();
-      const [before, display] = [session.texts(), session.replica.blocks.map((block) => block.callouts?.length ?? 0)];
-      const ack = session.edit(LINE[title]!(session.replica.blocks[index]!));
-      session.verify();
-      released.check();
-      const after = [session.texts(), read()];
-      // A callout may be added, taken off or cut in two; none that is left shows an attribute that is not one of theirs.
-      for (const attributes of read()) expect([...stored, { emoji: "💡" }], `line ${index}`).toContainEqual(attributes);
-      if (ack.status !== "applied") {
-        expect(after, `line ${index}`).toEqual([before, stored]);
-        continue;
-      }
-      if (!released.updates) continue;
-      applied.push(index);
-      expect(session.edit({ type: "undo" }), `line ${index}`).toMatchObject({ status: "applied" });
-      session.verify();
-      expect([session.texts(), read()], `line ${index}`).toEqual([before, stored]);
-      expect(session.replica.blocks.map((block) => block.callouts?.length ?? 0)).toEqual(display);
-      expect(session.edit({ type: "redo" }), `line ${index}`).toMatchObject({ status: "applied" });
-      session.verify();
-      released.check();
-      expect([session.texts(), read()], `line ${index}`).toEqual(after);
+/** What a person can do on one line, wherever it stands. */
+const LINE: Record<string, (block: Block) => Edit> = {
+  "typing at the start": (block) => ({ type: "insert", at: start(block), text: "Now: " }),
+  "typing at the end": (block) => ({ type: "insert", at: end(block), text: " typed" }),
+  "Enter at the start": (block) => ({ type: "split", at: start(block) }),
+  "Enter in the middle": (block) => ({ type: "split", at: point(block.ref, Math.min(2, blockText(block).length)) }),
+  "Enter at the end": (block) => ({ type: "split", at: end(block) }),
+  "Backspace at the start": (block) => ({ type: "joinBackward", at: start(block) }),
+  "forward delete at the end": (block) => ({ type: "joinForward", at: end(block) }),
+  "all its text deleted": (block) => ({ type: "delete", range: all(block) }),
+  bold: (block) => ({ type: "toggleMark", range: all(block), mark: { type: "bold" } }),
+  "heading 2": (block) => ({ type: "setBlockType", at: start(block), blockType: "heading2" }),
+  bullets: (block) => ({ type: "setBlockType", at: start(block), blockType: "bullet" }),
+  "plain text": (block) => ({ type: "setBlockType", at: start(block), blockType: "paragraph" }),
+  indent: (block) => ({ type: "indent", at: start(block) }),
+  outdent: (block) => ({ type: "outdent", at: start(block) }),
+  "three lines pasted": (block) => ({ type: "paste", range: { from: end(block), to: end(block) }, text: "\none\ntwo" }),
+  "a new divider": (block) => ({ type: "insertBlock", at: start(block), blockType: "divider" }),
+  "the callout command": (block) => ({ type: "toggleCallout", at: start(block) }),
+  "a code block": (block) => ({ type: "setBlockType", at: start(block), blockType: "codeBlock" }),
+  "a line break": (block) => ({ type: "insert", at: end(block), text: "\u2028" }),
+  "Tab in code": (block) => ({ type: "indentCode", range: all(block) }),
+  "Shift-Tab in code": (block) => ({ type: "outdentCode", range: { from: start(block), to: start(block) } }),
+  "Shift-Return in code": (block) => ({ type: "exitCode", at: end(block) }),
+};
+
+/** One of these edits on each line of a family's page in turn, its undo and its redo. `read`: what must come back with them. */
+function onEveryLine(name: Family, title: string, read: (doc: Y.Doc) => unknown[], allowed: (stored: unknown[]) => unknown[]) {
+  const applied: number[] = [];
+  const lines = open(name).session.replica.blocks.length;
+  for (let index = 0; index < lines; index++) {
+    const { session, released } = open(name);
+    const stored = read(session.doc);
+    const [before, display] = [session.texts(), session.replica.blocks.map((block) => [block.kind, block.callouts?.length ?? 0])];
+    const ack = session.edit(LINE[title]!(session.replica.blocks[index]!));
+    session.verify();
+    released.check();
+    const after = [session.texts(), read(session.doc)];
+    // A block may be added, taken off or cut in two; none that is left shows an attribute that is not one of theirs.
+    for (const attributes of read(session.doc)) expect([...stored, ...allowed(stored)], `line ${index}`).toContainEqual(attributes);
+    if (ack.status !== "applied") {
+      expect(after, `line ${index}`).toEqual([before, stored]);
+      continue;
     }
-    expect(applied).not.toHaveLength(0);
+    if (!released.updates) continue;
+    applied.push(index);
+    expect(session.edit({ type: "undo" }), `line ${index}`).toMatchObject({ status: "applied" });
+    session.verify();
+    expect([session.texts(), read(session.doc)], `line ${index}`).toEqual([before, stored]);
+    expect(session.replica.blocks.map((block) => [block.kind, block.callouts?.length ?? 0])).toEqual(display);
+    expect(session.edit({ type: "redo" }), `line ${index}`).toMatchObject({ status: "applied" });
+    session.verify();
+    released.check();
+    expect([session.texts(), read(session.doc)], `line ${index}`).toEqual(after);
+  }
+  return applied;
+}
+
+describe("a callout is edited in place", () => {
+  const CODE_ONLY = ["Tab in code", "Shift-Tab in code", "Shift-Return in code"];
+  test.each(Object.keys(LINE))("%s, on every line: each callout keeps what the web stored on it, and undo and redo give back the page", (title) => {
+    const applied = onEveryLine(
+      "callouts",
+      title,
+      (doc) => callouts(doc.getXmlFragment(DOCUMENT_FIELD)),
+      () => [{ emoji: "💡" }],
+    );
+    if (CODE_ONLY.includes(title)) expect(applied).toHaveLength(0);
+    else expect(applied).not.toHaveLength(0);
   });
   test("a callout the edits do not take off stays one, with its attributes, however its lines change", () => {
     const { session } = open("callouts");
@@ -450,6 +475,63 @@ describe("a callout is edited in place", () => {
   });
 });
 
+/** The attributes of every code block the document stores, in the page's order; what one holds must be plain text. */
+function codeBlocks(parent: Y.XmlFragment | Y.XmlElement): Record<string, unknown>[] {
+  return parent.toArray().flatMap((child) => {
+    if (!(child instanceof Y.XmlElement)) return [];
+    if (child.nodeName !== "codeBlock") return codeBlocks(child);
+    for (const text of child.toArray()) {
+      expect(text).toBeInstanceOf(Y.XmlText);
+      for (const part of (text as Y.XmlText).toDelta() as { insert: unknown; attributes?: object }[]) {
+        expect(typeof part.insert).toBe("string");
+        expect(Object.keys(part.attributes ?? {})).toEqual([]);
+      }
+    }
+    return [child.getAttributes()];
+  });
+}
+
+describe("a code block is edited in place", () => {
+  test.each(Object.keys(LINE))(
+    "%s, on every line: each code block keeps its attributes and holds plain text, and undo and redo give back the page",
+    (title) => {
+      const applied = onEveryLine(
+        "code",
+        title,
+        (doc) => codeBlocks(doc.getXmlFragment(DOCUMENT_FIELD)),
+        () => [{}],
+      );
+      // No line of this page stands in a list, and no line of its code begins with a space.
+      if (["indent", "outdent", "Shift-Tab in code"].includes(title)) expect(applied).toHaveLength(0);
+      else expect(applied).not.toHaveLength(0);
+    },
+  );
+  test("a code block keeps its language and its wrapping however its text changes, and its lines are the display's", () => {
+    const { session } = open("code");
+    const read = () => codeBlocks(session.doc.getXmlFragment(DOCUMENT_FIELD));
+    const stored = read();
+    const block = () => session.replica.blocks[9]!;
+    expect(block()).toMatchObject({ kind: "codeBlock" });
+    const steps: (() => Edit)[] = [
+      () => ({ type: "insert", at: start(block()), text: "x\u2028" }),
+      () => ({ type: "split", at: end(block()) }),
+      () => ({ type: "paste", range: { from: end(block()), to: end(block()) }, text: "one\r\n\ttwo" }),
+      () => ({ type: "indentCode", range: all(block()) }),
+      () => ({ type: "delete", range: range(block().ref, 0, 2) }),
+      () => ({ type: "split", at: end(block()) }),
+      () => ({ type: "split", at: end(block()) }),
+    ];
+    const text = blockText(block());
+    for (const step of steps) expect(session.edit(step())).toMatchObject({ status: "applied" });
+    session.verify();
+    const written = `x\u2028${text}\u2028one\u2028\ttwo`.split("\u2028").map((line) => `  ${line}`);
+    expect(blockText(block())).toBe(`${written.join("\u2028").slice(2)}\u2028\u2028`);
+    expect(session.edit({ type: "split", at: end(block()) })).toMatchObject({ status: "applied", selection: { from: { offset: 0 } } });
+    expect([blockText(block()), blockText(session.replica.blocks[10]!)]).toEqual([written.join("\u2028").slice(2), ""]);
+    expect(read()).toEqual(stored);
+  });
+});
+
 describe("a card's sheet", () => {
   /** The blocks the editor shows as cards, as the read view draws them on the page, in order and without their keys. */
   const drawn = (blocks: readonly ReadBlock[]): ReadBlock[] =>
@@ -460,15 +542,19 @@ describe("a card's sheet", () => {
   const keyless = (value: unknown) => JSON.parse(JSON.stringify(value, (key, field: unknown) => (key === "key" ? undefined : field))) as unknown;
   const issuer = "https://notes.example.com";
   /** What each card's sheet draws beside what the read view draws in that place. */
-  function sheets(name: Family) {
+  function sheets(name: Family | (() => Y.Doc)) {
     const { session } = open(name);
     const cards = session.replica.blocks.filter((block) => block.kind === "card");
-    const page = drawn(readBlocks(readReferenceDocument(bytes(editorFamilies[name])), issuer));
+    const stored = typeof name === "function" ? Y.encodeStateAsUpdate(name()) : bytes(editorFamilies[name]);
+    const page = drawn(readBlocks(readReferenceDocument(stored), issuer));
     expect(cards).toHaveLength(page.length);
     return cards.map((card, index) => ({ sheet: keyless(readCard(session.doc, card.ref, issuer)), page: keyless(page[index]) }));
   }
-  test.each(["toggles", "code", "linkCards", "contents"] as const)("%s: draws what the read view draws in the page", (name) => {
+  test.each(["toggles", "linkCards", "contents"] as const)("%s: draws what the read view draws in the page", (name) => {
     for (const { sheet, page } of sheets(name)) expect(sheet).toEqual(page);
+  });
+  test("a code block with an attribute the model does not know: draws what the read view draws in the page", () => {
+    for (const { sheet, page } of sheets(strangeCode)) expect(sheet).toEqual(page);
   });
   test("a contents card shows the page's first headings, and its sheet all that the read view lists", () => {
     const [contents] = sheets("contents");

@@ -81,6 +81,32 @@ describe("what an attempt's record tells", () => {
     expect(page.shown(record.typed)).toBe(text.replace(/[\r\n]/g, "."));
   });
 
+  it("in code every character has a unit, its line breaks and the spaces of Tab too", () => {
+    const page = editor("above", content.node("codeBlock", {}, content.text("ab\ncd")));
+    const over = { from: point(page.ref(0), 5), to: point(page.ref(1), 1) };
+    const edits: [Edit, typed: string][] = [
+      [{ type: "split", at: point(page.ref(1), 1) }, "\n"],
+      [{ type: "insert", at: point(page.ref(1), 0), text: `x${hardBreak}` }, "x\n"],
+      [{ type: "paste", range: range(page.ref(1), 0, 2), text: "1\r\n\t2\n" }, "1\n\t2\n"],
+      [{ type: "indentCode", range: range(page.ref(1), 0, 4) }, "    "],
+      [{ type: "outdentCode", range: range(page.ref(1), 0) }, ""],
+      [{ type: "exitCode", at: point(page.ref(1), 0) }, ""],
+      [{ type: "replace", range: over, text: "Z" }, "Z"],
+    ];
+    for (const [edit, text] of edits) {
+      const { typed, record } = page.edit(edit);
+      expect([typed, page.shown(record.typed), record.complete], edit.type).toEqual([text, text, true]);
+    }
+  });
+
+  it("text that becomes code or stops being it is a copy, each hard break of a newline character and the other way round", () => {
+    const page = editor(content.node("codeBlock", {}, content.text("ab\ncd")), "end");
+    for (const blockType of ["paragraph", "codeBlock"] as const) {
+      const { typed, record } = page.edit({ type: "setBlockType", at: point(page.ref(0), 0), blockType });
+      expect([typed, record.complete, record.copies.reduce((total, { len }) => total + len, 0)]).toEqual(["", true, 5]);
+    }
+  });
+
   it("a paste over letters equal to its own, which change places in a later step", () => {
     // Found by the walk (record.random.test.ts): after the split, the line below starts with a letter of the line above.
     for (const [start, text] of [

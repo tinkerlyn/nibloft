@@ -153,6 +153,33 @@
         }
       }
     },
+    "codeBlock": {
+      "content": "text*",
+      "marks": "",
+      "group": "block",
+      "code": true,
+      "defining": true,
+      "attrs": {
+        "blockId": {
+          "default": null
+        },
+        "editedBy": {
+          "default": null
+        },
+        "editedByName": {
+          "default": null
+        },
+        "editedAt": {
+          "default": null
+        },
+        "language": {
+          "default": null
+        },
+        "wrap": {
+          "default": false
+        }
+      }
+    },
     "horizontalRule": {
       "group": "block",
       "attrs": {

@@ -135,10 +135,16 @@ export function* followBody(
 function typists(before: Uint8Array | undefined, stored: readonly StoredRow[], rows: readonly PendingRow[]): (id: Y.ID) => PendingRow | undefined {
   const own = rows.filter((row) => row.edit && !row.server);
   const units = new Map<string, PendingRow>();
+  // The line breaks of code, which typed text does not tell from those Enter made between blocks: neither is counted.
+  const breaks = new Set<string>();
   for (const row of own)
     for (const struct of Y.decodeUpdate(row.bytes).structs)
       if (struct instanceof Y.Item && struct.content instanceof Y.ContentString)
-        for (let offset = 0; offset < struct.length; offset++) units.set(`${struct.id.client}:${struct.id.clock + offset}`, row);
+        for (let offset = 0; offset < struct.length; offset++) {
+          const unit = `${struct.id.client}:${struct.id.clock + offset}`;
+          units.set(unit, row);
+          if (struct.content.str[offset] === "\n") breaks.add(unit);
+        }
   // A row that only deletes names recovered typing, already out of its row's typed text.
   const named = Y.mergeDeleteSets(own.map(({ bytes }) => Y.decodeUpdate(bytes)).flatMap(({ structs, ds }) => (structs.length ? [] : [ds])));
   const { doc, tracker } = openInOrder(before, stored);
@@ -150,7 +156,7 @@ function typists(before: Uint8Array | undefined, stored: readonly StoredRow[], r
       let root = Y.createID(client, clock);
       for (let step = 0, source = tracker.copiedFrom(root); source && step < 32; step++, source = tracker.copiedFrom(root)) root = source;
       roots.set(unit, root);
-      if (root.client === client && root.clock === clock && !Y.isDeleted(named, root)) written.set(row, (written.get(row) ?? 0) + 1);
+      if (root.client === client && root.clock === clock && !breaks.has(unit) && !Y.isDeleted(named, root)) written.set(row, (written.get(row) ?? 0) + 1);
     }
     const unsure = new Set(own.filter((row) => (written.get(row) ?? 0) > readable(row.typed).replaceAll("\n", "").length));
     return (id) => {

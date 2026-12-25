@@ -106,9 +106,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
   }
 
-  /// TextKit leaves out the space above the Document's first block, and with it the upper edge of a callout's box there.
+  /// TextKit leaves out the space above the Document's first block, and with it the upper edge of a callout's or code's box there.
   private func insetTop() {
-    let top = 12 + renderer.calloutPadding * CGFloat(projection.blocks.first?.callouts?.count ?? 0)
+    let renderer = renderer
+    let top = 12 + (projection.blocks.first.map { renderer.calloutPadding * CGFloat($0.callouts?.count ?? 0) + renderer.codeInsets($0).top } ?? 0)
     if input.textContainerInset.top != top { input.textContainerInset.top = top }
   }
 
@@ -227,6 +228,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     cardsStale = true
     guard !projection.blocks.isEmpty else { return }
     guard markedOverlay == nil else { needsRestyle = true; return }
+    insetTop()
     let retained = selection
     write { storage in
       let styled = renderer.blocks(projection.blocks[...], trailingSeparator: false)
@@ -350,7 +352,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       let block = next[index]
       var target = NSRange(location: entry.range.location + span.from, length: span.to - span.from)
       if op.type == .replaceRuns {
-        storage.replaceCharacters(in: target, with: renderer.runs(runs, in: block))
+        let text = renderer.runs(runs, in: block)
+        storage.replaceCharacters(in: target, with: text)
+        if block.kind == .codeBlock {
+          let whole = NSRange(location: entry.range.location, length: block.length + (index + 1 < next.count ? 1 : 0))
+          renderer.placeLines(in: NSRange(location: target.location, length: text.length), of: block, at: whole, of: storage)
+        }
       } else {
         let changesStyle = op.style != nil || block.kind.atom
         let endsWithSeparator = index + 1 < next.count
@@ -372,13 +379,19 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     mutating = true
     input.selectedRange = range
     if let index = coordinates.index(of: selection.from.block) {
-      input.typingAttributes = renderer.attributes(projection.blocks[index])
+      var typing = renderer.attributes(projection.blocks[index])
+      // In code each line has its place.
+      if projection.blocks[index].kind == .codeBlock, let storage, range.location < storage.length {
+        typing[.paragraphStyle] = storage.attribute(.paragraphStyle, at: range.location, effectiveRange: nil)
+      }
+      input.typingAttributes = typing
     }
     mutating = false
     reportSelection()
   }
 
   private func reportSelection() {
+    refreshTraits()
     guard let selection, selection != lastSelection || textFocused != reportedFocus else { return }
     lastSelection = selection
     reportedFocus = textFocused
@@ -463,7 +476,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     case "showAsChip": showLink(as: "chip")
     case "showAsLink": showLink(as: "link")
     case "mention": typeMentionSign()
-    case "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task":
+    case "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task", "codeBlock":
       submit(.blockType(command))
     case "quote", "divider": submit(.insertBlock(command))
     case "callout": submit(.callout)
@@ -494,8 +507,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     return renderer.font(of: projection.blocks[index])
   }
 
-  fileprivate var inList: Bool {
-    selection.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind.list } == true
+  fileprivate var indents: Bool {
+    selection.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind.indents } == true
   }
 
   fileprivate func updateMarked(text: String?, change: () -> Void) {
@@ -598,7 +611,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   /// Draws what sits beside the text: list markers, to-do checkboxes, one bar per enclosing quote, the boxes and emoji of
-  /// callouts, and cards over their characters. Only for the blocks TextKit 2 has laid out in its viewport (the visible area
+  /// callouts, the boxes of code, and cards over their characters. Only for the blocks TextKit 2 has laid out in its viewport (the visible area
   /// and its overdraw): the views of blocks that leave it are recycled, and nothing here asks TextKit to lay out text
   /// outside it.
   /// The displayed offsets TextKit 2 has laid out as its viewport.
@@ -620,13 +633,20 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     layout.textViewportLayoutController.layoutViewport()
     guard let viewport = layout.textViewportLayoutController.viewportRange else { return }
     let coordinates = coordinates
-    var visible: [(index: Int, fragment: NSTextLayoutFragment)] = []
+    // The first and the last fragment of each block, which is one unless the block is code, and whether they hold its first
+    // and its last line.
+    var visible: [(index: Int, first: NSTextLayoutFragment, last: NSTextLayoutFragment, starts: Bool, ends: Bool)] = []
     layout.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
       guard fragment.rangeInElement.location.compare(viewport.endLocation) == .orderedAscending else { return false }
       var offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
       // Below the marked text the lines have moved by what it took the place of, which the projection does not know yet.
       if let start = markedOverlay?.range.location, offset > start { offset += coordinates.length - input.textStorage.length }
-      if let index = coordinates.entryIndex(at: offset) { visible.append((index, fragment)) }
+      guard let index = coordinates.entryIndex(at: offset) else { return true }
+      let entry = coordinates.entries[index]
+      let code = entry.block.kind == .codeBlock
+      let end = code ? content.offset(from: fragment.rangeInElement.location, to: fragment.rangeInElement.endLocation) + offset : .max
+      if code && visible.last?.index == index { (visible[visible.count - 1].last, visible[visible.count - 1].ends) = (fragment, end >= NSMaxRange(entry.range)) }
+      else { visible.append((index, fragment, fragment, !code || offset == entry.range.location, end >= NSMaxRange(entry.range))) }
       return true
     }
     let renderer = renderer
@@ -637,11 +657,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     for (position, item) in visible.enumerated() {
       let entry = coordinates.entries[item.index]
       let block = entry.block
-      let lines = item.fragment.textLineFragments
+      let lines = item.last.textLineFragments
       // An empty last line of the Document counts to the fragment before it, as a line without characters.
-      guard let firstLine = lines.first, let lastLine = lines.last(where: { $0.characterRange.length > 0 }) ?? lines.first else { continue }
+      guard let firstLine = item.first.textLineFragments.first, let lastLine = lines.last(where: { $0.characterRange.length > 0 }) ?? lines.first else { continue }
       // Layout fragments are placed in text container coordinates, which the inset moves within the text view.
-      let top = input.textContainerInset.top + item.fragment.layoutFragmentFrame.minY
+      let top = input.textContainerInset.top + item.first.layoutFragmentFrame.minY
+      // The next block's fragment, with the space above it, starts where this one ends.
+      let end = input.textContainerInset.top + item.last.layoutFragmentFrame.maxY
+      let lastBottom = input.textContainerInset.top + item.last.layoutFragmentFrame.minY + lastLine.typographicBounds.maxY
       // A fragment starts with the space above its block.
       let firstTop = top + firstLine.typographicBounds.minY
       let baseline = firstTop + firstLine.glyphOrigin.y
@@ -654,14 +677,20 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         let own = renderer.font(of: block)
         return line.glyphOrigin.y - (own.ascender + own.descender) / 2 - line.typographicBounds.height / 2
       }
+      let code = renderer.codeInsets(block)
+      if block.kind == .codeBlock {
+        let key = "\(block.ref)#code"
+        keep.insert(key)
+        decoration(key) { CodeBox() }.show(block, from: item.starts ? firstTop + sink(firstLine) - code.top : top,
+                                           to: item.ends ? lastBottom + sink(lastLine) + code.bottom : end, left: left, starts: item.starts, renderer: renderer)
+      }
       if let callouts = block.callouts {
-        // The next block's fragment, with the space above it, starts where this one ends: down to there it is one box.
-        let below = top + item.fragment.layoutFragmentFrame.height
         for (level, callout) in callouts.enumerated() {
           let key = "\(callout.ref)#callout"
           let padding = renderer.calloutPadding * CGFloat(callouts.count - level)
-          let upper = callout.first == true ? firstTop + sink(firstLine) - padding : top
-          let lower = callout.last == true ? top + lastLine.typographicBounds.maxY + sink(lastLine) + padding : below
+          // Down to the next block it is one box.
+          let upper = callout.first == true && item.starts ? firstTop + sink(firstLine) - code.top - padding : top
+          let lower = callout.last == true && item.ends ? lastBottom + sink(lastLine) + code.bottom + padding : end
           let box = decoration(key) { CalloutBox() }
           let insets = renderer.calloutInsets(block, level: level)
           let started = keep.contains(key)
@@ -670,14 +699,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
           keep.insert(key)
           box.backgroundColor = renderer.palette(callout.background, background: true) ?? renderer.fill
           box.layer.cornerRadius = appearance?.calloutRadius ?? 12
-          guard callout.first == true, let emoji = callout.emoji else { continue }
+          guard callout.first == true, item.starts, let emoji = callout.emoji else { continue }
           let emojiKey = "\(callout.ref)#emoji"
           keep.insert(emojiKey)
           let label = decoration(emojiKey) { CalloutEmoji() }
           label.font = renderer.calloutEmoji
           label.text = emoji
           let height = ceil(label.font.lineHeight)
-          label.frame = CGRect(x: left + insets.left + renderer.calloutPadding, y: block.kind.atom ? upper + padding : glyphMiddle - height / 2,
+          label.frame = CGRect(x: left + insets.left + renderer.calloutPadding, y: block.kind.atom || block.kind == .codeBlock ? upper + padding : glyphMiddle - height / 2,
                                width: renderer.calloutEmojiWidth, height: height)
         }
       }
@@ -705,20 +734,21 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         bar.isAccessibilityElement = false
         // Bridge the space above the next line of the same quote, so the bar reads as one.
         let continues = item.index + 1 < coordinates.entries.count && (coordinates.entries[item.index + 1].block.quote ?? 0) > level
-        let next = position + 1 < visible.count && visible[position + 1].index == item.index + 1 ? visible[position + 1].fragment : nil
+        let next = position + 1 < visible.count && visible[position + 1].index == item.index + 1 ? visible[position + 1].first : nil
         let below = next.map {
           input.textContainerInset.top + $0.layoutFragmentFrame.minY + ($0.textLineFragments.first?.typographicBounds.minY ?? 0)
-        } ?? top + item.fragment.layoutFragmentFrame.height
+        } ?? end
         // A quote inside a callout stands in its box; one around callouts reaches from edge to edge of theirs.
         let callouts = block.callouts ?? []
         let outer = callouts.filter { ($0.quote ?? 0) <= level }.reduce(0) { $0 + renderer.calloutIndent($1) }
         let boxed = callouts.filter { ($0.quote ?? 0) > level }
         let opens = item.index == 0 || (coordinates.entries[item.index - 1].block.quote ?? 0) <= level
-        let opened = opens ? boxed.filter { $0.first == true }.count : 0
-        let closed = boxed.filter { $0.last == true }.count
-        let start = firstTop + (opened > 0 ? sink(firstLine) - renderer.calloutPadding * CGFloat(opened) : 0)
-        let bottom = continues ? below
-          : top + lastLine.typographicBounds.maxY + (closed > 0 ? sink(lastLine) + renderer.calloutPadding * CGFloat(closed) : 0)
+        // What the boxes of callouts and of code take above the first line and below the last one.
+        let upper = opens && item.starts ? renderer.calloutPadding * CGFloat(boxed.filter { $0.first == true }.count) + code.top : 0
+        let lower = renderer.calloutPadding * CGFloat(boxed.filter { $0.last == true }.count) + code.bottom
+        // The bar of the line above reaches down to the first line; without that line in the viewport, this one begins above it.
+        let start = position == 0 && !opens ? top : firstTop + (upper > 0 ? sink(firstLine) - upper : 0)
+        let bottom = continues || !item.ends ? below : lastBottom + (lower > 0 ? sink(lastLine) + lower : 0)
         bar.frame = CGRect(x: left + outer + renderer.quoteIndent * CGFloat(level), y: start, width: 4, height: max(1, bottom - start))
       }
       guard block.kind.list else { continue }
@@ -789,7 +819,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       switch view {
       case let box as CheckboxButton: spareBoxes.append(box)
       case let label as MarkerLabel: spareLabels.append(label)
-      case is CardView, is CalloutBox, is CalloutEmoji: break
+      case is CardView, is CalloutBox, is CalloutEmoji, is CodeBox: break
       default: spareBars.append(view)
       }
     }
@@ -940,7 +970,7 @@ final class DocumentTextView: UITextView {
     guard let owner, !owner.readOnly else { return super.keyCommands }
     var commands = Self.shortcuts.map { key($0.input, $0.flags, $0.name, owner.labels[$0.name]) }
     if owner.listOpen { commands = DocumentInputView.listKeys.map { key($0.input, [], "list.\($0.name)", "") } + commands }
-    else if owner.inList { commands += [key("\t", [], "indent", owner.labels["indent"]), key("\t", .shift, "outdent", owner.labels["outdent"])] }
+    else if owner.indents { commands += [key("\t", [], "indent", owner.labels["indent"]), key("\t", .shift, "outdent", owner.labels["outdent"])] }
     return (super.keyCommands ?? []) + commands
   }
 

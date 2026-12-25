@@ -89,7 +89,7 @@ function randomIntent(r: Rng, projection: DocumentProjection): EditIntent | null
   const from = r.int(len + 1);
   const to = from + r.int(len - from + 1);
   const any = r.pick(all);
-  const kind = r.int(18);
+  const kind = r.int(20);
   if (!tb && kind < 12) return { type: "deleteBlock", block: any.block.ref };
   const ref = tb?.block.ref ?? any.block.ref;
   switch (kind) {
@@ -116,7 +116,7 @@ function randomIntent(r: Rng, projection: DocumentProjection): EditIntent | null
     case 8:
       return { type: r.chance(0.5) ? "indentListItem" : "outdentListItem", block: r.chance(0.7) ? ref : any.block.ref };
     case 9:
-      return { type: "setBlockType", block: ref, blockType: r.pick(["paragraph", "heading"] as const), level: r.pick([1, 2, 3] as const) };
+      return { type: "setBlockType", block: ref, blockType: r.pick(["paragraph", "heading", "codeBlock"] as const), level: r.pick([1, 2, 3] as const) };
     case 10:
       return { type: "convertToList", block: ref, listType: r.pick(["bulletList", "orderedList", "taskList"] as const) };
     case 11:
@@ -137,7 +137,17 @@ function randomIntent(r: Rng, projection: DocumentProjection): EditIntent | null
       return { type: "deleteBlock", block: any.block.ref };
     case 14:
       return { type: r.chance(0.5) ? "wrapInCallout" : "liftFromCallout", block: ref };
-    case 15:
+    case 15: {
+      const range = { from: { block: ref, offset: from }, to: { block: ref, offset: to } };
+      return r.chance(0.2) ? { type: "exitCode", block: ref } : { type: r.pick(["indentCode", "outdentCode"] as const), range };
+    }
+    case 16: {
+      const next = texts[texts.findIndex(({ block }) => block.ref === ref) + 1]?.block;
+      if (!next) return { type: "backspaceAtBlockStart", block: ref };
+      const end = next.kind === "text-block" ? r.int(next.length + 1) : 0;
+      return { type: "replaceAcrossBlocks", from: { block: ref, offset: from }, to: { block: next.ref, offset: end }, text: r.pick(["", "Z"]) };
+    }
+    case 17:
       return { type: "moveBlock", block: any.block.ref, ...(r.chance(0.2) && { to: r.pick(all).block.ref }), direction: r.pick(["up", "down"] as const) };
     default: {
       const root = projection.blocks.length && r.chance(0.7) ? r.pick(projection.blocks).ref : undefined;

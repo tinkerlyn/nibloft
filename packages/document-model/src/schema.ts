@@ -2,14 +2,8 @@ import { Schema, type MarkSpec, type NodeSpec } from "@tiptap/pm/model";
 
 const blockId = { default: null };
 const color = { default: null };
-const prose = {
-  textAlign: { default: null },
-  color,
-  blockId,
-  editedBy: { default: null },
-  editedByName: { default: null },
-  editedAt: { default: null },
-};
+const edited = { editedBy: { default: null }, editedByName: { default: null }, editedAt: { default: null } };
+const prose = { textAlign: { default: null }, color, blockId, ...edited };
 const inlineAtom = { group: "inline", inline: true, atom: true, selectable: true };
 const inlineAtomNodes = {
   linkChip: { ...inlineAtom, draggable: true, attrs: { href: { default: "" }, title: { default: "" }, icon: { default: null } } },
@@ -42,6 +36,14 @@ const nodes = {
   },
   blockquote: { content: "block+", group: "block", defining: true, attrs: { color, blockId } },
   callout: { content: "block+", group: "block", defining: true, attrs: { color, blockId, emoji: { default: "💡" } } },
+  codeBlock: {
+    content: "text*",
+    marks: "",
+    group: "block",
+    code: true,
+    defining: true,
+    attrs: { blockId, ...edited, language: { default: null }, wrap: { default: false } },
+  },
   horizontalRule: { group: "block", attrs: { blockId } },
   hardBreak: { group: "inline", inline: true, selectable: false, linebreakReplacement: true },
   ...inlineAtomNodes,
@@ -92,13 +94,14 @@ export function validUnicode(value: string): boolean {
 /** TipTap's generated specs mostly supply defaults. Enforce the web's stored primitive domains here too. */
 export function validAttribute(key: string, value: unknown, owner: string): value is Attribute {
   if (typeof value === "string" && !validUnicode(value)) return false;
-  if (value === null) return !["level", "start", "checked"].includes(key);
+  if (value === null) return !["level", "start", "checked", "wrap"].includes(key);
   switch (key) {
     case "level":
       return value === 1 || value === 2 || value === 3;
     case "start":
       return typeof value === "number" && Number.isSafeInteger(value);
     case "checked":
+    case "wrap":
       return typeof value === "boolean";
     case "editedAt":
       return typeof value === "number" && Number.isFinite(value);

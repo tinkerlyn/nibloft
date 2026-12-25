@@ -19,6 +19,8 @@ export const idOf = (client: number, clock: number) => `${client}:${clock}`;
 export const idsOf = ({ client, clock, len }: UnitRange) => Array.from({ length: len }, (_, k) => idOf(client, clock + k));
 
 const INLINE = new Set(["hardBreak", "mathInline", "dateMention"]);
+/** How a line break is shown: a hard break, and the newline character that stands for one in code. */
+export const LINE_BREAK = "<hardBreak>";
 /** The units of a document in document order, by ID, each with what it shows; with `all`, the deleted ones too. */
 export function units(doc: Y.Doc, all = false): Map<string, string> {
   const found = new Map<string, string>();
@@ -26,7 +28,8 @@ export function units(doc: Y.Doc, all = false): Map<string, string> {
     for (let item = type._start; item; item = item.right) {
       if (item.deleted && !all) continue;
       const { client, clock } = item.id;
-      if (item.content instanceof Y.ContentString) for (let k = 0; k < item.length; k++) found.set(idOf(client, clock + k), item.content.str[k]!);
+      if (item.content instanceof Y.ContentString)
+        for (const [k, shown] of item.content.str.split("").entries()) found.set(idOf(client, clock + k), shown === "\n" ? LINE_BREAK : shown);
       else if (item.content instanceof Y.ContentType) {
         const node = item.content.type;
         if (node instanceof Y.XmlElement && INLINE.has(node.nodeName)) found.set(idOf(client, clock), `<${node.nodeName}>`);
@@ -44,6 +47,19 @@ export function flat(blocks: readonly Block[]): Block[] {
   return blocks.flatMap((block) => [block, ...(block.kind === "block" ? flat(block.children) : [])]);
 }
 export const isText = (block: Block): block is TextBlock => block.kind === "text-block";
+/** What Enter types in a block of code, from which offset, and how much it takes away; undefined elsewhere, where it cuts the block. */
+export function enterInCode(block: TextBlock, offset: number) {
+  if (block.name !== "codeBlock") return undefined;
+  const leaves =
+    offset === block.length &&
+    block.inline
+      .map((part) => (part.kind === "text" ? part.text : ""))
+      .join("")
+      .endsWith("\n\n");
+  return leaves ? { offset: offset - 2, length: 2, typed: "" } : { offset, length: 0, typed: LINE_BREAK };
+}
+/** What else a random walk has: callouts in place of quotes, code among the lines, or blocks that move past others. */
+export type Extra = "callouts" | "code" | "moves";
 export const range = (block: BlockRef, from: number, to = from) => ({ from: { block, offset: from }, to: { block, offset: to } });
 
 const LISTS = new Set(["bulletList", "orderedList", "taskList"]);
@@ -78,8 +94,7 @@ export function anyEdit(
   blocks: readonly Block[],
   r: Pick,
   token: (size: number) => string,
-  callouts = false,
-  moves = false,
+  extra?: Extra,
 ): { intent: EditIntent; typed: string } | "undo" | "redo" | undefined {
   const all = flat(blocks);
   const texts = all.filter(isText);
@@ -93,8 +108,9 @@ export function anyEdit(
   const { ref } = block;
   const typed = token(1 + r(3));
   const moving = (intent: EditIntent) => ({ intent, typed: "" });
-  if (callouts && !r(5)) return moving({ type: r(2) ? "wrapInCallout" : "liftFromCallout", block: ref });
-  if (moves && !r(5)) return moving({ type: "moveBlock", block: ref, ...(r(3) ? {} : { to: next.ref }), direction: r(2) ? "up" : "down" });
+  if (extra === "code" && !r(5)) return moving(r(5) ? { type: "setBlockType", block: ref, blockType: "codeBlock" } : { type: "exitCode", block: ref });
+  if (extra === "callouts" && !r(5)) return moving({ type: r(2) ? "wrapInCallout" : "liftFromCallout", block: ref });
+  if (extra === "moves" && !r(5)) return moving({ type: "moveBlock", block: ref, ...(r(3) ? {} : { to: next.ref }), direction: r(2) ? "up" : "down" });
   switch (r(20)) {
     case 0:
     case 1:
@@ -106,9 +122,9 @@ export function anyEdit(
       return moving({ type: "replaceText", range: range(ref, at, to), text: "" });
     case 5:
     case 6:
-      return moving({ type: "splitBlock", block: ref, offset: at });
+      return { intent: { type: "splitBlock", block: ref, offset: at }, typed: enterInCode(block, at)?.typed ?? "" };
     case 7:
-      return { intent: { type: "insertHardBreak", block: ref, offset: at }, typed: "<hardBreak>" };
+      return { intent: { type: "insertHardBreak", block: ref, offset: at }, typed: LINE_BREAK };
     case 8:
     case 9:
       return moving({ type: "backspaceAtBlockStart", block: ref });

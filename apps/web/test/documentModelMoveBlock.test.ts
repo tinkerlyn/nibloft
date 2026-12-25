@@ -61,6 +61,8 @@ const math = (latex: string) => schema.node("mathInline", { latex });
 const mention = (id: string) => schema.node("userMention", { id, userId: "u1", name: "Ann", by: "u2" });
 const chip = () => schema.node("linkChip", { href: "https://example.com/", title: "Example" });
 const table = (cell = "cell") => schema.node("table", null, [schema.node("tableRow", null, [schema.node("tableCell", null, [p(cell)])])]);
+/** Every attribute the web gives a code block, none of them its default. */
+const code = (value = "") => schema.node("codeBlock", { language: "typescript", wrap: true, blockId: `id-${value}` }, value ? text(value) : undefined);
 const toggle = () => schema.node("details", null, [schema.node("detailsSummary", null, text("title")), schema.node("detailsContent", null, [p("held")])]);
 const frag = (from: Y.Doc) => from.getXmlFragment("default");
 
@@ -79,6 +81,7 @@ const pages: Record<string, PMNode> = {
   quotes: doc(bq(p("q1"), h("q2"), ul(li(p("i1")), li(p("i2")))), p("mid"), bq(p("r1"), bq(p("s1")), p("r2")), p("end")),
   callouts: doc(co(p("c1"), h("c2"), ul(li(p("i1")), li(p("i2")))), p("mid"), co(p("d1"), co(p("e1")), p("d2")), ul(li(p("x"), co(p("y"), p("z")))), p("end")),
   "callouts and quotes": doc(co(p("only")), bq(p("q1"), co(p("q2"))), co(bq(p("r1")), p("r2")), p()),
+  code: doc(code("a\n\tb\n"), p("one"), code(), ul(li(p("i1"), code("c\nd")), li(p("i2"))), co(code("e")), code("f"), p("end")),
   dividers: doc(hr(), p("one"), hr(), hr(), ul(li(p("two"), hr(), p("three")), li(p("five"))), hr(), p("four")),
   "inline content": doc(
     p("ab", mention("m1"), "cd", br(), "ef", chip()),
@@ -185,7 +188,7 @@ test("each line of every page moves its block as the web's key does", () => {
         for (const direction of DIRECTIONS) differences.push(...difference(base, line, direction, tally).map((what) => `${name}, ${what}`));
     }
     expect(differences.slice(0, 6)).toEqual([]);
-    expect(tally).toEqual({ moves: 97, stays: 65, refused: 0 });
+    expect(tally).toEqual({ moves: 110, stays: 70, refused: 0 });
   });
 });
 
@@ -264,6 +267,6 @@ test("blocks side by side move together as the web's selected blocks do", () => 
       }
     }
     expect(differences.slice(0, 6)).toEqual([]);
-    expect(tally).toEqual({ moves: 98, stays: 96, refused: 0 });
+    expect(tally).toEqual({ moves: 128, stays: 110, refused: 0 });
   });
 });

@@ -197,7 +197,8 @@ describe("what the model does not fully know", () => {
   const UNKNOWN: Record<string, Node> = {
     "a table": ["table", {}, ["tableRow", {}, ["tableCell", {}, p("cell")]]],
     "a callout with an attribute of a later version": ["callout", { emoji: "💡", attributeOfTomorrow: "1" }, p("inside")],
-    "a code block": ["codeBlock", { language: "ts" }, "let a;"],
+    "a code block with an attribute of a later version": ["codeBlock", { language: "ts", attributeOfTomorrow: "1" }, "let a;"],
+    "a code block that holds formatted text": ["codeBlock", { language: "ts" }, { text: "let a;", marks: { bold: {} } }],
     "a block of a later version": ["blockOfTomorrow", { level: 9 }, p("inside")],
     "a paragraph with an attribute of a later version": ["paragraph", { attributeOfTomorrow: "1" }, "text"],
     "a paragraph with a mark of a later version": p("text ", { text: "marked", marks: { markOfTomorrow: {} } }),
@@ -249,7 +250,7 @@ describe("what the model does not fully know", () => {
     }
   });
   test("a card cannot be the first or the last block", () => {
-    const { model } = scene(["codeBlock", {}, "code"], p("alpha"), ["codeBlock", {}, "more"]);
+    const { model } = scene(UNKNOWN["a table"]!, p("alpha"), UNKNOWN["a table"]!);
     const [first, middle, last] = model.project().blocks.map(({ ref }) => ref) as [string, string, string];
     const run = (from: string, to: string) =>
       model.apply({ type: "replaceAcrossBlocks", from: { block: from, offset: 0 }, to: { block: to, offset: 0 }, text: "" }, model.project().revision);
@@ -267,7 +268,7 @@ describe("what the model does not fully know", () => {
     }
   });
   test("after the range, in a list whose rest would have to be copied, it is refused and named", () => {
-    const unknown = UNKNOWN["a code block"]!;
+    const unknown = UNKNOWN["a table"]!;
     const { model, seen } = scene(bullets(item(p("alpha"))), bullets(item(p("omega")), item(p("next"), unknown)), p("after"));
     const card = flat(model.project().blocks).find(({ kind }) => kind === "opaque-block")!;
     expect(across(model, ["alpha", 2], ["omega", 2])).toEqual({ ok: false, reason: "protected-content", block: card.ref });

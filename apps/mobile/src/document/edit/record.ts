@@ -251,11 +251,19 @@ function* stretchesOf(text: string): Generator<{ from: number; to: number }> {
   }
 }
 
-/** The units of each character of `text`, from what each write typed, in order; undefined if they do not show exactly it. */
+/**
+ * The units of each character of `text`, from what each write typed, in order; undefined if they do not show exactly it.
+ * Into code, text goes in one write, and a line break in it is a character like any other.
+ */
 function lineUp(doc: Y.Doc, written: readonly Typed[][], text: string): UnitRange[] | undefined {
+  const inLines = placesOf(doc, written, text, stretchesOf(text));
+  return inLines ?? (text.includes("\n") ? placesOf(doc, written, text, [{ from: 0, to: text.length }]) : undefined);
+}
+
+function placesOf(doc: Y.Doc, written: readonly Typed[][], text: string, stretches: Iterable<{ from: number; to: number }>): UnitRange[] | undefined {
   const places = new Array<Typed | undefined>(text.length);
   let next = 0;
-  for (const { from, to } of stretchesOf(text)) {
+  for (const { from, to } of stretches) {
     const characters = written[next++];
     if (characters?.length !== to - from) return undefined;
     for (const [offset, character] of characters.entries()) {
