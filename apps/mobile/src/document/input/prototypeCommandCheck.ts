@@ -106,7 +106,11 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   await step("select", { selection: selection("intro", 3) });
   await run("bar", "heading2", (find) => find("intro")?.kind === "heading2");
   await step("select", { selection: selection("intro", 3) });
+  check((await step("controls")).caretFitsFont, "The caret is not as tall as the heading's font");
   await run("bar", "paragraph", (find) => find("intro")?.kind === "paragraph");
+  await step("select", { selection: selection("intro", 3) });
+  check((await step("controls")).caretFitsFont, "The caret is not as tall as the paragraph's font");
+  cases.push("The caret is as tall as its line's font in a heading and a paragraph");
   cases.push("⌘⌥0–3, ⌘⇧7–9, Tab and ⇧Tab, and the shortcut bar's block menu, indent and outdent change the block");
   cases.push("Changing a list's type is refused and leaves the Document as it was");
 

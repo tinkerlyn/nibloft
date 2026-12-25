@@ -647,6 +647,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
 
   var composing: Bool { markedOverlay != nil }
 
+  /// The font the caret at a displayed offset is as tall as: its block's. Nil beside a divider or card.
+  func caretFont(at offset: Int) -> UIFont? {
+    // Marked text lies outside the projection's offsets.
+    let index = markedOverlay.map { coordinates.index(of: $0.target.from.block) } ?? coordinates.entryIndex(at: offset)
+    guard let index, !projection.blocks[index].kind.atom else { return nil }
+    return renderer.font(of: projection.blocks[index])
+  }
+
   fileprivate var inList: Bool {
     selection.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind.list } == true
   }
@@ -773,10 +781,13 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       let entry = coordinates.entries[item.index]
       let block = entry.block
       let lines = item.fragment.textLineFragments
-      guard let firstLine = lines.first, let lastLine = lines.last else { continue }
+      // An empty last line of the Document counts to the fragment before it, as a line without characters.
+      guard let firstLine = lines.first, let lastLine = lines.last(where: { $0.characterRange.length > 0 }) ?? lines.first else { continue }
       // Layout fragments are placed in text container coordinates, which the inset moves within the text view.
       let top = input.textContainerInset.top + item.fragment.layoutFragmentFrame.minY
-      let baseline = top + firstLine.typographicBounds.minY + firstLine.glyphOrigin.y
+      // A fragment starts with the space above its block.
+      let firstTop = top + firstLine.typographicBounds.minY
+      let baseline = firstTop + firstLine.glyphOrigin.y
       if block.kind == .card {
         let key = "\(block.ref)#card"
         keep.insert(key)
@@ -799,13 +810,14 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         let bar = decoration(key, spare: &spareBars) { UIView() }
         bar.backgroundColor = renderer.quoteBar
         bar.isAccessibilityElement = false
-        // Bridge the paragraph spacing to the next line of the same quote, so the bar reads as one.
+        // Bridge the space above the next line of the same quote, so the bar reads as one.
         let continues = item.index + 1 < coordinates.entries.count && (coordinates.entries[item.index + 1].block.quote ?? 0) > level
-        let below = position + 1 < visible.count && visible[position + 1].index == item.index + 1
-          ? input.textContainerInset.top + visible[position + 1].fragment.layoutFragmentFrame.minY
-          : top + item.fragment.layoutFragmentFrame.height
+        let next = position + 1 < visible.count && visible[position + 1].index == item.index + 1 ? visible[position + 1].fragment : nil
+        let below = next.map {
+          input.textContainerInset.top + $0.layoutFragmentFrame.minY + ($0.textLineFragments.first?.typographicBounds.minY ?? 0)
+        } ?? top + item.fragment.layoutFragmentFrame.height
         let bottom = continues ? below : top + lastLine.typographicBounds.maxY
-        bar.frame = CGRect(x: left + renderer.quoteIndent * CGFloat(level), y: top, width: 4, height: max(1, bottom - top))
+        bar.frame = CGRect(x: left + renderer.quoteIndent * CGFloat(level), y: firstTop, width: 4, height: max(1, bottom - firstTop))
       }
       guard block.kind.list else { continue }
       let key = "\(block.ref)#marker"
@@ -938,6 +950,13 @@ final class DocumentTextView: UITextView {
   override func layoutSubviews() {
     super.layoutSubviews()
     owner?.layoutMarkers()
+  }
+
+  /// UIKit's caret fills the line, which is taller than its font. The glyphs sit at the line's bottom: so does the caret.
+  override func caretRect(for position: UITextPosition) -> CGRect {
+    let line = super.caretRect(for: position)
+    guard let font = owner?.caretFont(at: offset(from: beginningOfDocument, to: position)), line.height > font.lineHeight else { return line }
+    return CGRect(x: line.minX, y: line.maxY - font.lineHeight, width: line.width, height: font.lineHeight)
   }
 
   override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {

@@ -143,6 +143,16 @@ checkbox stays a 44-point button with the to-do's label, value and hint, so
 VoiceOver reaches the to-dos on screen; the text itself stays readable to the
 end. The views take their colours from the appearance, in light and dark.
 
+Each kind of block has the space above that the read view gives it (both take
+it from `../read/spacing.ts`), so a page hardly moves when it changes between
+reading and editing. Two small differences stay. The space depends on the
+block alone, never on the one before it, so one patch redraws one block: the
+first item of a list is as close to the text above it as to the next item,
+6 pt closer than in the read view. And TextKit puts the glyphs of a line
+taller than its font at the bottom of the line, React Native in its middle,
+which moves headings by about 3 pt against the text around them. The caret is
+as tall as its block's font and stands at the bottom of the line too.
+
 Drawing the gutter inside an `NSTextLayoutFragment` subclass would have cost
 the same per frame, but checkboxes and cards have to be views: a button
 VoiceOver can focus and press, and a card with its own View button. One kind

@@ -519,6 +519,7 @@ const styles = StyleSheet.create({
   action: { minHeight: hitTarget.min, justifyContent: "center" },
   notice: { paddingHorizontal: space[1] },
   input: { flex: 1, minHeight: 0 },
-  read: { paddingBottom: space[16] },
+  // Its first line stands where the text view's will: inside that view's inset, at the bottom of its line.
+  read: { paddingTop: space[4], paddingHorizontal: space[0.5], paddingBottom: space[16] },
   sheet: { padding: space[4] },
 });

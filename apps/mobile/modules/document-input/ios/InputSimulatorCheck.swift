@@ -25,6 +25,8 @@ private struct CheckState: Encodable {
   var pasteboard: String?
   var linkPrompt: Bool
   var menu: [String]
+  /// Whether the caret is as tall as its block's font.
+  var caretFitsFont: Bool
   var bar: [String]
   var shortcuts: [String]
   var canUndo: Bool
@@ -216,6 +218,8 @@ extension DocumentInputView {
     // them, so the inspections that poll while edits are in flight do not delay the frames being timed.
     let controls = step.type == "controls"
     let menu = controls ? editMenuItems(for: input.selectedRange).compactMap { ($0 as? UICommand)?.propertyList as? String } : []
+    let caretHeight = input.selectedTextRange.map { input.caretRect(for: $0.start).height }
+    let fontHeight = caretFont(at: input.selectedRange.location)?.lineHeight
     // Block types count only as actions: a UICommand there needs a responder the bar doesn't have, and never shows.
     let bar = controls ? barItems.keys.sorted() + Self.blockTypes.map(\.name).filter { name in
       barItems["blockType"]?.menu?.children.contains { ($0 as? UIAction)?.identifier == Self.blockTypeAction(name) } == true
@@ -229,7 +233,8 @@ extension DocumentInputView {
       editable: input.isEditable,
       // Read only after the input wrote it: reading what another app put there asks the person first.
       pasteboard: step.type == "copy" ? UIPasteboard.general.string : nil, linkPrompt: linkPrompt?.alert.textFields?.isEmpty == false,
-      menu: menu, bar: bar, shortcuts: shortcuts,
+      menu: menu, caretFitsFont: caretHeight.flatMap { caret in fontHeight.map { abs(caret - $0) < 0.5 } } ?? false,
+      bar: bar, shortcuts: shortcuts,
       canUndo: input.undoManager?.canUndo == true, canRedo: input.undoManager?.canRedo == true,
       decorations: decorationCount,
       matchesBlockText: blockText(step) ?? false,
