@@ -1758,6 +1758,10 @@ describe("account recovery", () => {
 
   it("keeps the original replica locked until same-account reauthorization supplies a fresh snapshot", async () => {
     const f = await fixture();
+    // Without policy routes, as an older server. The refusal still ends what the ended session had locked.
+    f.transport.clientPolicy = async () => {
+      throw new ConnectionError("forbidden", { status: 404, serverCode: "not_found" });
+    };
     const { engine, replica } = await f.open();
     await engine.sync();
     const observation = await engine.revisions(pageId);
@@ -1911,7 +1915,7 @@ describe("account recovery", () => {
     expect(await replica.read("SELECT * FROM replica_search_entries")).toEqual([]);
     expect(await replica.read("SELECT title FROM replica_search WHERE replica_search MATCH ?", ["projection"])).toEqual([]);
     expect(await replica.read("SELECT * FROM document_snapshots")).toEqual([]);
-    expect(await replica.read("SELECT DISTINCT stream FROM replica_cursors")).toEqual([{ stream: "sync-pending-access" }]);
+    expect(await replica.read("SELECT DISTINCT stream FROM replica_cursors")).toEqual([{ stream: "file-offline-authorization" }, { stream: "sync-pending-access" }]);
     expect(await replica.read("SELECT id FROM sync_outbox ORDER BY sequence")).toEqual([{ id: pending }, { id: reply }]);
     const exports: string[] = [];
     expect(

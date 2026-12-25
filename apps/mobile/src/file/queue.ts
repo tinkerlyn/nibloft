@@ -6,7 +6,7 @@ import type { RequestOptions, RequestResult } from "../connection/client";
 import { ConnectionError } from "../connection/errors";
 import type { AccountRecoveryReason } from "../connection/types";
 import { policyAccessEnded } from "../policy/device";
-import { deadlineScopesTable, fileDeadlineCheck, fileDeadlineSalvage, rememberFileDeadlineScopes } from "../policy/file-access";
+import { deadlineScopesTable, fileDeadlineCheck, fileDeadlineSalvage, reconcileOfflineLimits } from "../policy/file-access";
 import { abandonBlobUpload, confirmBlobUpload, releaseBlobOwner, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
 import { guardCommit } from "../storage/transaction";
 import { finishFilePurges, readCatalogState } from "../sync/catalog";
@@ -178,11 +178,11 @@ export class FilePageQueue {
     if (this.available()) return item;
   }
 
-  async enforceDeadlines(scopes: readonly string[] = []) {
+  async enforceDeadlines() {
     const { replica } = this;
     const active = this.active;
     const stopped = await replica.write(function* (tx) {
-      yield* rememberFileDeadlineScopes(tx, scopes);
+      yield* reconcileOfflineLimits(tx, replica);
       const catalog = yield* readyCatalog(tx);
       if (!catalog) return;
       const entries = yield* tx.all<Entry>("SELECT * FROM file_page_outbox WHERE failure IS NULL OR failure->>'message' <> 'typedCreate.noAccess'");

@@ -48,7 +48,7 @@ async function joined(owned = false) {
   save(() => writeContent(lines, ["Alpha line", "Mid line"].map((line) => content.paragraph(null, line))));
   const d = await w.launch();
   if (owned) {
-    const own = { refuses: () => false, hasDeadline: () => false, permits: () => true, confirmsWorkspaceOwnership: () => true, confirmsAccount: () => true };
+    const own = { refuses: () => false, adopt: () => {}, permits: () => true, confirmsWorkspaceOwnership: () => true, confirmsAccount: () => true };
     attachFilePolicies(d.replica, own as never);
   }
   await d.download();

@@ -946,7 +946,7 @@ describe("access ends", () => {
     expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
   });
 
-  it("when the account's session ends for good, offers typed text only, in the replica and in the recovery export", async () => {
+  it("after a sign-out, offers typed text only, in the replica and in the recovery export", async () => {
     const d = await device();
     const { split, typed } = await withServerText(d);
     await d.drafts.journal.settled();
@@ -966,7 +966,7 @@ describe("access ends", () => {
     expect(JSON.parse(early.slice(early.indexOf("{"))).documentUpdates).toEqual([
       { pageId: "p", operationId: "unsent-text", updateBase64url: expect.any(String) },
     ]);
-    await recovery.begin("session_revoked", d.replica);
+    await recovery.begin("sign_out", d.replica);
     expect(await recovery.finish()).toBe(false);
     expect(intent).toMatchObject({ phase: "choice", scrubbed: true });
     expect(await scanReplica(d.replica, ["qzxserverword", split, typed])).toEqual([]);
@@ -1019,7 +1019,7 @@ describe("access ends", () => {
     it("finishing twice keeps one recovery update, and exports it the same way twice", async () => {
       const { d, journal } = await scrubbing();
       const recovery = new AccountRecovery(d.manager, identity, journal);
-      await recovery.begin("session_revoked", d.replica);
+      await recovery.begin("sign_out", d.replica);
       await recovery.finish();
       await recovery.finish();
       expect(await d.recovered()).toBe("kvwipadword");
@@ -1034,7 +1034,7 @@ describe("access ends", () => {
     ])("killed after the scrub committed and before the journal save, keeps the recovery text across the relaunch, %s", async (_, register) => {
       const { d, store, journal } = await scrubbing(register);
       const recovery = new AccountRecovery(d.manager, identity, journal);
-      await recovery.begin("session_revoked", d.replica);
+      await recovery.begin("sign_out", d.replica);
       store.failSaveAfterScrub = true;
       await expect(recovery.finish()).rejects.toThrow("before the journal save");
       expect(store.intent?.scrubbed).toBeFalsy();
@@ -1051,7 +1051,7 @@ describe("access ends", () => {
     it("killed inside its write, between the end of access and the purge, changes nothing and runs whole after the relaunch", async () => {
       const { d, journal } = await scrubbing();
       const recovery = new AccountRecovery(d.manager, identity, journal);
-      await recovery.begin("session_revoked", d.replica);
+      await recovery.begin("sign_out", d.replica);
       fault.purge = true;
       await expect(recovery.finish()).rejects.toThrow("before the purge");
       expect((await d.rows()).map(({ typed }) => typed)).toEqual(["\n", "kvwipadword"]);

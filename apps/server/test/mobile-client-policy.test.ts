@@ -19,7 +19,9 @@ import {
   workspaceOwnership,
   workspaces,
 } from "../src/db/schema.js";
+import { loadConfig } from "../src/config.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
+import { IDLE_MS } from "../src/mobile/sessions/store.js";
 import { createStarterSpace } from "../src/own-space.js";
 import { patchPolicy } from "../src/policy.js";
 import { saveInstanceSettings } from "../src/settings.js";
@@ -29,6 +31,7 @@ import { approval, bearer, PATH, signInDevice, VERIFIER } from "./mobile-session
 const personal = "/api/mobile/v1/account/policy";
 const serverTime = "nibloft-server-time";
 const offlineUntil = "nibloft-offline-authorized-until";
+const offlineMode = "nibloft-offline-authorization";
 const workspace = (id: string) => `/api/mobile/v1/workspaces/${id}/policy`;
 const browserPersonal = "/api/auth/me/policy";
 const browserWorkspace = (id: string) => `/api/auth/workspaces/${id}/policy`;
@@ -97,20 +100,44 @@ function denied(res: LightMyRequestResponse, status: number, error: string) {
   expect(res.json()).toEqual({ error, message: expect.any(String) });
   expect(res.headers[serverTime]).toBeUndefined();
   expect(res.headers[offlineUntil]).toBeUndefined();
+  expect(res.headers[offlineMode]).toBeUndefined();
 }
 
-it("bounds offline access to the bearer that admitted the read and reports a new deadline after an online refresh", async () => {
+/** As a server started with DEVICE_OFFLINE_AUTHORIZATION. */
+function limitOfflineUse(value: "true" | "false" = "true") {
+  app.config.deviceOfflineAuthorization = loadConfig({ DEVICE_OFFLINE_AUTHORIZATION: value }).deviceOfflineAuthorization;
+}
+
+it("says that offline use has no limit unless the server sets one, whatever applies to browsers", async () => {
+  const { access_token } = await signInDevice(anon, alice);
+  app.config.browserOfflineAuthorization = true;
+  for (const limited of [false, true, false]) {
+    limitOfflineUse(limited ? "true" : "false");
+    for (const path of [personal, workspace("shared")]) {
+      const { statusCode, headers } = await getWith(access_token, path);
+      expect(statusCode).toBe(200);
+      expect(headers[offlineMode]).toBe(limited ? "enabled" : "disabled");
+      expect([serverTime, offlineUntil].map((name) => name in headers)).toEqual([limited, limited]);
+    }
+  }
+  app.config.browserOfflineAuthorization = false;
+  limitOfflineUse();
+  expect((await alice.get(browserPersonal)).headers[offlineMode]).toBe("disabled");
+});
+
+it("bounds offline access to the device session, not to the bearer that admitted the read, and reports a new deadline after a refresh", async () => {
+  limitOfflineUse();
   const now = Date.now();
   vi.useFakeTimers({ toFake: ["Date"], now });
   const signedIn = await signInDevice(anon, alice);
-  const deadline = now + signedIn.expires_in * 1000;
+  const bearerEnd = now + signedIn.expires_in * 1000;
   for (const path of [personal, workspace("shared")]) {
     const response = await getWith(signedIn.access_token, path);
     expect(response.statusCode).toBe(200);
-    expect(response.headers).toMatchObject({ [serverTime]: String(now), [offlineUntil]: String(deadline) });
+    expect(response.headers).toMatchObject({ [serverTime]: String(now), [offlineUntil]: String(now + IDLE_MS), [offlineMode]: "enabled" });
   }
 
-  vi.setSystemTime(deadline);
+  vi.setSystemTime(bearerEnd);
   denied(await getWith(signedIn.access_token, personal), 401, "access_token_expired");
   const refresh = await anon.post("/api/oauth/token", {
     client_id: MOBILE_CLIENT_ID,
@@ -119,13 +146,14 @@ it("bounds offline access to the bearer that admitted the read and reports a new
     refresh_request_id: newToken(),
   });
   expect(refresh.statusCode, refresh.body).toBe(200);
-  const { access_token, expires_in } = refresh.json();
+  const { access_token } = refresh.json();
   const refreshed = await getWith(access_token, personal);
   expect(refreshed.statusCode).toBe(200);
-  expect(refreshed.headers).toMatchObject({ [serverTime]: String(deadline), [offlineUntil]: String(deadline + expires_in * 1000) });
+  expect(refreshed.headers).toMatchObject({ [serverTime]: String(bearerEnd), [offlineUntil]: String(bearerEnd + IDLE_MS) });
 });
 
 it("uses the earlier stored idle or absolute bound even when the bearer expires later", async () => {
+  limitOfflineUse();
   const now = Date.now();
   vi.useFakeTimers({ toFake: ["Date"], now });
   const { access_token } = await signInDevice(anon, alice);
@@ -144,6 +172,7 @@ it("uses the earlier stored idle or absolute bound even when the bearer expires 
 });
 
 it("reports a shortened SSO device proof and keeps the bound when the setting increases", async () => {
+  limitOfflineUse();
   const now = Date.now();
   const hour = 3600_000;
   vi.useFakeTimers({ toFake: ["Date"], now });

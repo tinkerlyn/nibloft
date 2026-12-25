@@ -71,7 +71,6 @@ import {
   fingerprints,
   finishFilePurges,
   markReset,
-  purgeHeldDocumentCaches,
   readCatalogState,
   readFrames,
   removeConfirmedSpace,
@@ -1529,7 +1528,7 @@ export class SyncEngine {
     if (!transport.captureCommand) throw new ConnectionError("update_server");
     const session = await transport.session();
     const cached = await this.readSpaceCatalog();
-    const scoped = capture.destination.pageId !== null || this.policies?.hasDeadline("") === true;
+    const scoped = capture.destination.pageId !== null || this.policies?.hasLimit("") === true;
     const context = !scoped && cached && !cached.reset && cached.session === session ? cached : await this.refreshSpaceCatalog(true);
     const id = mobileCommandIdSchema.safeParse(capture.clientId).success ? capture.clientId : this.newSpaceAdminKey();
     if (id !== capture.clientId && !(await this.capture.assignCommandId(capture, id))) throw new ConnectionError("cancelled");
@@ -1685,30 +1684,36 @@ export class SyncEngine {
   checkPolicyDeadlines = async (ended = false) => {
     const boundTimer = !!this.boundTimerAccount();
     if ((!this.policies && !ended && !boundTimer) || this.replica.closeSignal.aborted) return;
-    clearTimeout(this.policyAlarm);
-    this.policyAlarm = undefined;
-    const remaining = this.policies?.nextExpiry() ?? Infinity;
-    if (Number.isFinite(remaining)) {
-      this.policyAlarm = setTimeout(() => {
-        void this.checkPolicyDeadlines().catch(() => undefined);
-      }, Math.min(2_147_483_647, Math.max(1, Math.ceil(remaining))));
-    }
     const replica = this.replica;
-    await this.filePages.enforceDeadlines(this.policies?.enrolledScopes() ?? []);
-    const now = this.now();
-    const purged = await replica.write(function* (tx) {
-      if (yield* recoveryLocked(tx)) return false;
+    try {
+      await this.filePages.enforceDeadlines();
+    } finally {
+      this.setPolicyAlarm();
+    }
+    await replica.write(function* (tx) {
+      if (yield* recoveryLocked(tx)) return;
       const current = yield* readCatalogState(tx);
       if (boundTimer) yield* holdUnboundTimerLogs(tx);
       yield* reconcilePendingEdits(tx, replica, current?.session, false, ended, undefined, boundTimer);
-      const fenced = yield* fenceDocumentsForPolicy(tx, replica, yield* readFrames(tx), {
+      yield* fenceDocumentsForPolicy(tx, replica, yield* readFrames(tx), {
         session: current?.session, generation: current?.watermark.incarnation, accessEnded: ended,
       });
-      yield* purgeHeldDocumentCaches(tx, fenced, now);
-      return fenced.length > 0;
+      // This hides the stored bodies too (`documentDeadlineGuard`) and deletes none: the server may allow the content
+      // again, and the unsent edits need the body they were made on. What is gone for good goes with the catalog's
+      // answer, or with the account's recovery.
     });
-    if (purged) await finishFilePurges(replica);
   };
+
+  /** For the next limit that runs out. Once an hour at least, so that the stored one keeps a recent clock reading. */
+  private setPolicyAlarm() {
+    clearTimeout(this.policyAlarm);
+    const remaining = this.policies?.nextExpiry() ?? Infinity;
+    this.policyAlarm = Number.isFinite(remaining) && !this.replica.closeSignal.aborted
+      ? setTimeout(() => {
+          void this.checkPolicyDeadlines().catch(() => undefined);
+        }, Math.min(3_600_000, Math.max(1, Math.ceil(remaining))))
+      : undefined;
+  }
 
   selectWorkspace(id: string) {
     if (!this.policies || this.frozen) return;

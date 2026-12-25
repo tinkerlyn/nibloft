@@ -268,7 +268,7 @@ describe("a page created on this iPad, when access to it ends", () => {
       }));
     };
     const recovery = new AccountRecovery(d.manager, identity, journal);
-    await recovery.begin("session_revoked", d.replica);
+    await recovery.begin("sign_out", d.replica);
     fault.derived = true;
     await expect(recovery.finish()).rejects.toThrow("before the purge");
     expect(await pending(d, id)).toHaveLength(1);

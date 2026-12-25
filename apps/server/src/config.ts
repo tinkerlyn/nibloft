@@ -22,6 +22,8 @@ export interface Config {
   historyRetentionGraceDays?: number;
   /** Bounds browser offline access by the confirmed session expiry. Off by default. */
   browserOfflineAuthorization?: boolean;
+  /** Bounds offline use of native apps by the device session's own expiry. Off by default. */
+  deviceOfflineAuthorization?: boolean;
   /** Optional external account management destination for signed-in browser clients. */
   accountManagementUrl?: string;
   /** Deployment policy that disallows SSO linking by email. Off by default. */
@@ -115,6 +117,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (browserOfflineAuthorization !== "true" && browserOfflineAuthorization !== "false") {
     throw new Error("BROWSER_OFFLINE_AUTHORIZATION must be true or false.");
   }
+  const deviceOfflineAuthorization = env.DEVICE_OFFLINE_AUTHORIZATION ?? "false";
+  if (deviceOfflineAuthorization !== "true" && deviceOfflineAuthorization !== "false") {
+    throw new Error("DEVICE_OFFLINE_AUTHORIZATION must be true or false.");
+  }
   const ssoStrictLinking = env.SSO_STRICT_LINKING ?? "false";
   if (ssoStrictLinking !== "true" && ssoStrictLinking !== "false") {
     throw new Error("SSO_STRICT_LINKING must be true or false.");
@@ -135,6 +141,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     importMaxMb: Number(env.IMPORT_MAX_MB ?? 500),
     historyRetentionGraceDays: historyRetentionGraceDays(env.HISTORY_RETENTION_GRACE_DAYS),
     browserOfflineAuthorization: browserOfflineAuthorization === "true",
+    deviceOfflineAuthorization: deviceOfflineAuthorization === "true",
     accountManagementUrl: accountManagementDestination(env.ACCOUNT_MANAGEMENT_URL, appUrl),
     notionRequestInterval: Number(env.NOTION_REQUEST_INTERVAL ?? 340),
     demoPage: env.DEMO_PAGE !== "false",

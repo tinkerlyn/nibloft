@@ -7,7 +7,7 @@ import type { DbLike } from "./db/index.js";
 import { workspaceMembers } from "./db/schema.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { notFound, requireUser, unauthorized } from "./http.js";
-import { recheckMobileAccessExpiry, type MobileRouteScope } from "./mobile/access.js";
+import { recheckMobileSessionExpiry, type MobileRouteScope } from "./mobile/access.js";
 import { getWorkspaceRole } from "./permissions.js";
 import { effectivePolicy, readPolicy, workspaceScope, type PolicyScope } from "./policy.js";
 import { memberStorage, seesStorageUsage, storageUsage } from "./storage-quota.js";
@@ -64,7 +64,8 @@ function readBrowserClientPolicy(req: FastifyRequest, workspaceId?: string) {
 function readDeviceClientPolicy(req: FastifyRequest, workspaceId?: string) {
   return req.server.db.transaction((db) => {
     // Recheck the live device credential and its declared resource scope in the policy read's snapshot.
-    const offlineUntil = recheckMobileAccessExpiry(db, req);
+    const sessionExpiresAt = recheckMobileSessionExpiry(db, req);
+    const offlineUntil = req.server.config.deviceOfflineAuthorization ? sessionExpiresAt : undefined;
     const { id: userId } = requireUser(req);
     const { policy, scope } = readClientPolicy(db, userId, workspaceId);
     const directOwner =
@@ -83,10 +84,10 @@ function readDeviceClientPolicy(req: FastifyRequest, workspaceId?: string) {
 function sendClientPolicy<Policy>(
   reply: FastifyReply,
   { policy, serverTime, offlineUntil }: { policy: Policy; serverTime: number; offlineUntil?: number },
-  browserMode?: "enabled" | "disabled",
+  mode: "enabled" | "disabled",
 ) {
   if (reply.request.method === "GET") {
-    if (browserMode) reply.header(offlineModeHeader, browserMode);
+    reply.header(offlineModeHeader, mode);
     if (Number.isSafeInteger(offlineUntil)) {
       reply.header(serverTimeHeader, String(serverTime));
       reply.header(offlineUntilHeader, String(offlineUntil));
@@ -120,16 +121,17 @@ export const clientPolicyRoutes: FastifyPluginAsync = async (app) => {
 
 export const deviceClientPolicyRoutes: FastifyPluginAsync = async (app) => {
   app.addHook("onSend", privateNoStore);
+  const mode = () => (app.config.deviceOfflineAuthorization ? "enabled" : "disabled");
   const readScope = { credentials: "device", methods: ["GET"], minimum: "viewer", guests: false } as const;
   const account = { ...readScope, kind: "account", target: "self" } satisfies MobileRouteScope;
   const workspace = { ...readScope, kind: "space", param: "workspaceId" } satisfies MobileRouteScope;
 
   app.get("/v1/account/policy", { exposeHeadRoute: false, config: { mobileScopes: [account] } }, async (req, reply) =>
-    sendClientPolicy(reply, readDeviceClientPolicy(req)),
+    sendClientPolicy(reply, readDeviceClientPolicy(req), mode()),
   );
   app.get<{ Params: { workspaceId: string } }>(
     "/v1/workspaces/:workspaceId/policy",
     { exposeHeadRoute: false, config: { mobileScopes: [workspace] } },
-    async (req, reply) => sendClientPolicy(reply, readDeviceClientPolicy(req, req.params.workspaceId)),
+    async (req, reply) => sendClientPolicy(reply, readDeviceClientPolicy(req, req.params.workspaceId), mode()),
   );
 };

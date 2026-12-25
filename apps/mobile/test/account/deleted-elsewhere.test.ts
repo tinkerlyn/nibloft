@@ -6,6 +6,7 @@ import {
   neighbour,
   email,
   json,
+  ownPage,
   teamPage,
   pagePath,
   type Answer,
@@ -66,16 +67,16 @@ describe("an account deleted elsewhere", () => {
     expect(device.entry(neighbour)).toMatchObject({ status: "active" });
   });
 
-  it("never exports or discards the locked edit", async () => {
+  it("never exports or discards locked edits, the person's own included", async () => {
     const { app } = await deletedElsewhere(undefined, true);
     const recovery = app.recovery(account);
     const share = vi.fn(async (_content: string) => true);
     await recovery.export(share, String);
-    expect(share.mock.calls.join()).not.toContain(teamPage.id);
+    expect(share).not.toHaveBeenCalled();
     await recovery.confirmation(true);
     await expect(recovery.discard()).rejects.toThrow("Confirm discarding");
     expect(await recovery.getIntent()).toMatchObject({ phase: "choice", locked: true });
-    expect(await lockedWork(app, account)).toEqual(stillLocked);
+    expect((await lockedWork(app, account)).holds).toEqual([ownPage.id, teamPage.id]);
   });
 
   it.each(["before the marker", "after the marker"] as const)("finishes an erase on the next launch when it stopped %s", async (at) => {

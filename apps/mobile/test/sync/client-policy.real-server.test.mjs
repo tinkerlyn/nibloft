@@ -128,7 +128,7 @@ it("holds an expired File through a missing deadline and restart, then rechecks 
     if (path === workspacePolicy(workspaceId) && deadline !== undefined) {
       // Shorten the workspace deadline at the HTTP boundary while the real server
       // continues to supply the account and catalog authorization.
-      return { ...response, headers: deadline ? { "nibloft-server-time": "1000", "nibloft-offline-authorized-until": deadline } : {} };
+      return { ...response, headers: deadline ? { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": deadline } : { "nibloft-offline-authorization": "enabled" } };
     }
   });
   let { engine, replica } = await f.open(signedIn);
@@ -162,7 +162,7 @@ it("holds an expired File through a missing deadline and restart, then rechecks 
   expect(await engine.filePages.visible(id)).toMatchObject({ id, failure: { message: "typedCreate.disabled" } });
 });
 
-it("rechecks policy with a renewed bearer before dispatching queued PDF bytes", async () => {
+it("rechecks policy with a renewed bearer before dispatching queued PDF bytes, where offline use is limited", async () => {
   const uploads = [];
   const f = await fixture(cleanup, {
     async uploadFilePage() {
@@ -170,6 +170,7 @@ it("rechecks policy with a renewed bearer before dispatching queued PDF bytes", 
       return { status: 413, headers: {}, body: '{"error":"storage_limit"}' };
     },
   });
+  f.instance.app.config.deviceOfflineAuthorization = true;
   const workspaceId = await f.browser.personalWorkspace();
   ok(await f.browser.put("/api/admin/settings", { pageTypes: { file: true } }));
   const signedIn = await f.connect();
@@ -428,7 +429,7 @@ it("retains and hides pending commands after workspace deadline expiry, across r
     if (path === workspacePolicy(workspaceId) && deadline !== undefined) {
       return {
         status: 200,
-        headers: deadline ? { "nibloft-server-time": "1000", "nibloft-offline-authorized-until": deadline } : {},
+        headers: deadline ? { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": deadline } : { "nibloft-offline-authorization": "enabled" },
         body: JSON.stringify({ revision: 0, instanceRevision: 0, limits: {}, features: {}, storage: null }),
       };
     }
@@ -481,7 +482,7 @@ it("holds an uncatalogued row edit until its editor revision is confirmed again"
     if (path === workspacePolicy(workspaceId) && elapsed) {
       return {
         status: 200,
-        headers: { "nibloft-server-time": "1000", "nibloft-offline-authorized-until": "1000" },
+        headers: { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": "1000" },
         body: JSON.stringify({ revision: 0, instanceRevision: 0, limits: {}, features: {}, storage: null }),
       };
     }

@@ -92,7 +92,7 @@ it("exports unrelated personal work and retains the team edit through account re
   expect(await recovery.exportBeforeDeletion(share, String)).toBe(true);
   expect(share.mock.calls[0]?.[0]).toContain(ownPage.id);
   expect(share.mock.calls[0]?.[0]).not.toContain(page.id);
-  await recovery.begin("session_revoked", replica);
+  await recovery.begin("sign_out", replica);
   expect(await recovery.finish()).toBe(false);
   expect(await recovery.export(share, String)).toBe(true);
   await recovery.confirmation(true);
@@ -100,6 +100,23 @@ it("exports unrelated personal work and retains the team edit through account re
   await expect(manager.delete(testIdentity, { discardUnsent: true })).rejects.toMatchObject({ code: "pending-work" });
   expect(await replica.read("SELECT operation_id, bytes FROM document_updates WHERE page_id = ?", [page.id]))
     .toEqual([{ operation_id: "lost-receipt", bytes: teamBytes }]);
+});
+
+it("locks everything unsent when the device session is revoked, also after a relaunch and without any limit of offline use", async () => {
+  const { manager, replica, open } = await fixture();
+  let saved: RecoveryIntent | null = null;
+  const recovery = new AccountRecovery(manager, testIdentity, {
+    load: async () => saved, save: async (intent) => { saved = intent; }, remove: async () => { saved = null; },
+  });
+  await recovery.begin("session_revoked", replica);
+  expect(await recovery.finish()).toBe(false);
+  await replica.close();
+  const reopened = await open();
+  const share = vi.fn(async (_value: string) => true);
+  expect(await recovery.export(share, String)).toBe(false);
+  expect(share).not.toHaveBeenCalled();
+  expect(await recovery.getIntent()).toMatchObject({ phase: "choice", locked: true });
+  expect(await reopened.read("SELECT page_id FROM document_edit_holds ORDER BY page_id")).toEqual([ownPage.id, page.id].sort().map((page_id) => ({ page_id })));
 });
 
 it("keeps a pending edit locked until an exact live editor proof confirms a surviving page share", async () => {
@@ -133,7 +150,7 @@ it("keeps a pending edit locked until an exact live editor proof confirms a surv
   expect(await replica.read("SELECT operation_id FROM document_edits")).toEqual([{ operation_id: "lost-receipt" }]);
 });
 
-it("locks only the expired workspace and removes its cached body while the account deadline is live", async () => {
+it("locks only the expired workspace while the account deadline is live, and hides its cached body without removing it", async () => {
   const { replica, open } = await fixture();
   await replica.write((tx) => tx.run({ table: "document_drafts", key: page.id },
     "INSERT INTO document_drafts (page_id, create_id, session, generation) VALUES (?, 'existing-draft', ?, ?)",
@@ -147,7 +164,7 @@ it("locks only the expired workspace and removes its cached body while the accou
     revisions: async (id) => ({ id, incarnation: generation, revision: "r", fields: {} }),
     commands: async () => ({ incarnation: generation, outcomes: [] }),
     clientPolicy: async (_session, workspace, _signal, observe) => {
-      observe?.({ serverTime: "1000", authorizedUntil: workspace === team.id ? "2000" : "10000" });
+      observe?.({ mode: "enabled", serverTime: "1000", authorizedUntil: workspace === team.id ? "2000" : "10000" });
       return { revision: 1, instanceRevision: 1, limits: {}, features: {}, storage: null };
     },
     policyClock: () => ({ bootId: "test-boot", elapsedMs, wallMs: 1_000 + elapsedMs }),
@@ -165,7 +182,8 @@ it("locks only the expired workspace and removes its cached body while the accou
   await expect(drafts.discard(page.id)).rejects.toMatchObject({ code: "forbidden" });
   await engine.checkPolicyDeadlines();
   expect(await replica.read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: page.id }]);
-  expect(await replica.read("SELECT page_id FROM document_snapshots")).toEqual([]);
+  expect(await drafts.read(page.id)).toBeUndefined();
+  expect(await replica.read("SELECT page_id FROM document_snapshots")).toEqual([{ page_id: page.id }]);
   await replica.close();
   expect(await (await open()).read("SELECT page_id FROM document_edit_holds")).toEqual([{ page_id: page.id }]);
 });

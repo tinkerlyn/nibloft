@@ -21,6 +21,15 @@ describe("configuration", () => {
     expect(loadConfig({}).updateCheckUrl).not.toMatch(/btronquo|nootion/i);
   });
 
+  it("limits offline use of native apps only when asked, and refuses to start on anything but true or false", () => {
+    expect(loadConfig({}).deviceOfflineAuthorization).toBe(false);
+    expect(loadConfig({ DEVICE_OFFLINE_AUTHORIZATION: "false" }).deviceOfflineAuthorization).toBe(false);
+    expect(loadConfig({ DEVICE_OFFLINE_AUTHORIZATION: "true" })).toMatchObject({ deviceOfflineAuthorization: true, browserOfflineAuthorization: false });
+    for (const value of ["", "TRUE", "1", "yes", " true"]) {
+      expect(() => loadConfig({ DEVICE_OFFLINE_AUTHORIZATION: value })).toThrow("DEVICE_OFFLINE_AUTHORIZATION must be true or false.");
+    }
+  });
+
   it("listens on HOST, every IPv4 address by default", () => {
     expect(loadConfig({ HOST: "::" }).host).toBe("::");
     expect(loadConfig({}).host).toBe("0.0.0.0");
