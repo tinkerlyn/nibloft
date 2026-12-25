@@ -36,6 +36,12 @@ struct InputScreen {
     send()
   }
 
+  /// The link prompt's answer.
+  mutating func answer(_ href: String?) {
+    requests.answerPrompt(href, now: now)
+    send()
+  }
+
   /// Text composed over the selection while these deliveries wait, as `updateMarked` and `finishComposition` do it over
   /// several blocks: the deletion goes as composing begins, the text once it ends.
   mutating func compose(_ text: String, during deliveries: (inout InputScreen) -> [InputDelivery]) throws {

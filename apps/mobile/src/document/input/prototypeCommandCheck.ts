@@ -1,7 +1,7 @@
 import type { CheckState } from "./DocumentInput";
 import type { CheckModel } from "./prototypeCheck";
 import { check, selection as span, sleep } from "./prototypeCheckTools";
-import { atom, blockText, hardBreak, type Block, type Delivery, type InputEvent, type Refusal } from "./protocol";
+import { atom, blockText, hardBreak, type Block, type Delivery, type InputEvent, type Mark, type Refusal, type Selection } from "./protocol";
 
 export interface CommandCheck {
   model: CheckModel;
@@ -102,6 +102,57 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   await step("linkSubmit", { text: "" });
   await drain(() => !marks("intro", 0).includes("link"));
   cases.push("⌘K asks for an address in a native alert, sets and removes the link; Open Link reports it");
+
+  // While the prompt is open the page changes before the selected text: the answer is for the same words.
+  await step("select", { selection: selection("intro", 6, 10) });
+  await step("key", { name: "link" });
+  await remote("intro", 0, 0, "My ");
+  await step("linkSubmit", { text: "example.com" });
+  await drain(() => marks("intro", 9).includes("link"));
+  const linked = block("intro")!.runs.filter((item) => item.marks?.some((mark) => mark.type === "link"));
+  check(linked.map((item) => item.text).join() === "beta", `The answered prompt linked ${JSON.stringify(linked)}`);
+  await step("key", { name: "link" });
+  await step("linkSubmit", { text: "" });
+  await drain(() => !marks("intro", 9).includes("link"));
+  await remote("intro", 0, 3, "");
+  cases.push("The link prompt's answer is for the text it was opened for, wherever a change made meanwhile moved it");
+
+  // The same over lines of two blocks, from the middle of one to the middle of the next. The selection stays.
+  const lines: Selection = { from: { block: model.ref("centered")!, offset: 6 }, to: { block: model.ref("quote-outer")!, offset: 5 } };
+  const linesHave = (type: Mark["type"]) =>
+    marks("centered", 6).includes(type) &&
+    marks("centered", text("centered")!.length - 1).includes(type) &&
+    marks("quote-outer", 0).includes(type) &&
+    marks("quote-outer", 4).includes(type);
+  const linesLack = (type: Mark["type"]) =>
+    !["centered", "quote-outer"].some((name) => block(name)!.runs.some((item) => item.marks?.some((mark) => mark.type === type)));
+  const outside = () => [...marks("centered", 5), ...marks("quote-outer", 5)].length === 0;
+  const kept = async (what: string) => {
+    const now = (await step("inspect")).selection;
+    const same = (["from", "to"] as const).every((end) => now?.[end].block === lines[end].block && now[end].offset === lines[end].offset);
+    check(same, `The selection over two blocks did not stay after ${what}: ${JSON.stringify(now)}`);
+  };
+  await step("select", { selection: lines });
+  for (const kind of ["key", "menu"] as const) {
+    for (const name of ["bold", "italic", "underline", "strike"] as const) {
+      await run(kind, name, () => linesHave(name) && outside());
+      await kept(name);
+      await run(kind, name, () => linesLack(name));
+    }
+  }
+  await step("key", { name: "link" });
+  check((await step("inspect")).linkPrompt, "⌘K did not open the link prompt over two blocks");
+  await step("linkSubmit", { text: "example.com" });
+  await drain(() => linesHave("link") && outside());
+  await kept("a link");
+  await sleep(600);
+  await run("key", "undo", () => linesLack("link"));
+  await run("key", "redo", () => linesHave("link"));
+  await step("select", { selection: lines });
+  await step("key", { name: "link" });
+  await step("linkSubmit", { text: "" });
+  await drain(() => linesLack("link"));
+  cases.push("Marks and links go over the selected lines of two blocks, as one undo step, and the selection stays");
 
   // Block types from the shortcuts and the shortcut bar. Text lifts the item out of its list.
   await step("select", { selection: selection("intro", 3) });

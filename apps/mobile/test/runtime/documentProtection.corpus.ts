@@ -174,7 +174,10 @@ function exercise(scenario: Scenario, type: EditIntent["type"], crossing?: reado
       checkRefusal(doc, initial, result.reason, `${scenario.name}, ${type}`);
     }
     if ("inline" in scenario) {
-      if (scenario.inline === "attribute" && ["replaceText", "toggleMark", "deleteBlock", "splitBlock", "joinBlocks", "insertHardBreak"].includes(type)) {
+      if (
+        scenario.inline === "attribute" &&
+        ["replaceText", "toggleMark", "setMark", "deleteBlock", "splitBlock", "joinBlocks", "insertHardBreak"].includes(type)
+      ) {
         check(!result.ok && result.reason === "protected-content", "A paragraph with an unknown attribute was editable");
       }
       const mixedMark = scenario.inline.startsWith("mark ");
@@ -191,7 +194,7 @@ function exercise(scenario: Scenario, type: EditIntent["type"], crossing?: reado
         check(visible(after) === expected, "Typing landed on the wrong side of protected content");
         if (tracking) check(after.attrs.editedBy === tracking.user.id && after.attrs.editedAt === tracking.now(), "The edit was not tracked");
       }
-      if (scenario.inline === "mark" && (type === "replaceText" || type === "toggleMark")) {
+      if (scenario.inline === "mark" && (type === "replaceText" || type === "toggleMark" || type === "setMark")) {
         check(!result.ok && result.reason === "protected-content", "An unknown-mark text run was editable");
       }
     }

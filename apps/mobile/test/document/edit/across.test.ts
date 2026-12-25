@@ -1,14 +1,14 @@
 import { afterEach, describe, expect, test } from "vitest";
 import { content, type ContentNode } from "../../../src/document/input/prototypeDocument";
-import { type Acknowledgment, type Edit, type Refused } from "../../../src/document/input/protocol";
+import { type Acknowledgment, type Edit, type Refused, type Selection } from "../../../src/document/input/protocol";
 import { CAPTURE_WINDOW_MS, UPDATE_LIMIT } from "../../../src/document/edit/context";
 import { COPY_LIMIT, INSERT_LIMIT, PASTE_LINE_LIMIT } from "../../../src/document/edit/controller";
 import { canonicalState, contentDocument, editing, point, releasedPeer } from "./helpers";
 
 /**
  * Edits over a selection that spans several blocks, as the input sends them: delete, type over, paste over and Return
- * over. What the page looks like after each is the model's decision, held against the web's own editor in
- * `apps/web/test/documentModelRanges.test.ts`; here is what the controller makes of it.
+ * over, marks and links. What the page looks like after each is the model's decision, held against the web's own editor in
+ * `apps/web/test/documentModelRanges.test.ts` and `documentModelMarks.test.ts`; here is what the controller makes of it.
  */
 
 const { text, paragraph, heading, node } = content;
@@ -446,15 +446,172 @@ describe("callouts", () => {
   });
 });
 
+describe("marks and links", () => {
+  /** Each line with its marks: `*b*` bold, `[l]` a link, `{c}` a colour, `<k>` code, `_i_` another. */
+  const SIGNS: Record<string, [string, string]> = { bold: ["*", "*"], link: ["[", "]"], color: ["{", "}"], highlight: ["(", ")"], code: ["<", ">"] };
+  const shown = (session: Session) =>
+    session.replica.blocks.map(({ runs, kind }) =>
+      kind === "card" || kind === "divider"
+        ? `#${kind}`
+        : runs
+            .map((run) => (run.marks ?? []).reduce((value, { type }) => (SIGNS[type] ?? ["_", "_"]).join(value), run.atom ? run.atom.label : run.text))
+            .join("")
+            .replaceAll("**", ""),
+    );
+  const bold = (selection: Selection): Edit => ({ type: "toggleMark", range: selection, mark: { type: "bold" } });
+
+  test.each(Object.entries(FAMILIES))("bold over two and four lines of %s, and off again; each is one undo step", (_name, { body }) => {
+    const session = open(p("above"), ...body, p("below"));
+    const plain = ["above", ...LINES, "below"];
+    for (const [last, lines] of [
+      [2, ["one* 1*", "*two* 2", "three 3", "four 4"]],
+      [4, ["one* 1*", "*two 2*", "*three 3*", "*fou*r 4"]],
+    ] as const) {
+      const over = range(session, 1, 3, last, 3);
+      const refs = session.replica.blocks.map(({ ref }) => ref);
+      expect(applies(session, bold(over)).selection).toEqual(over);
+      expect(shown(session)).toEqual(["above", ...lines, "below"]);
+      expect(session.replica.blocks.map(({ ref }) => ref)).toEqual(refs);
+      expect(applies(session, bold(over)).selection).toEqual(over);
+      expect(shown(session)).toEqual(plain);
+      expect(applies(session, { type: "undo" }).selection).toEqual(over);
+      expect(shown(session)).toEqual(["above", ...lines, "below"]);
+      applies(session, { type: "undo" });
+      expect([shown(session), session.controller.state().canUndo]).toEqual([plain, false]);
+      applies(session, { type: "redo" });
+      expect(shown(session)).toEqual(["above", ...lines, "below"]);
+      applies(session, { type: "undo" });
+    }
+  });
+
+  test("on where only some of the text has it, off where all has it; colours, highlight and code too", () => {
+    const session = open(p("a", text("b", "bold")), p("", text("c", "bold")), p("d"));
+    applies(session, bold(range(session, 0, 1, 1, 1)));
+    expect(shown(session)).toEqual(["ab", "c", "d"]);
+    applies(session, { type: "undo" });
+    applies(session, bold(range(session, 0, 0, 1, 1)));
+    expect(shown(session)).toEqual(["*ab*", "*c*", "d"]);
+    for (const mark of [
+      { type: "color", color: "red" },
+      { type: "highlight", color: "yellow" },
+    ] as const) {
+      applies(session, { type: "toggleMark", range: range(session, 1, 0, 2, 1), mark });
+      expect(session.block(2).runs).toEqual([{ text: "d", marks: [mark] }]);
+      applies(session, { type: "toggleMark", range: range(session, 1, 0, 2, 1), mark });
+      expect(shown(session)).toEqual(["*ab*", "*c*", "d"]);
+    }
+    applies(session, { type: "toggleMark", range: range(session, 0, 1, 2, 1), mark: { type: "code" } });
+    expect(shown(session)).toEqual(["*a*<b>", "<c>", "<d>"]);
+    // Code takes no other mark, and so counts as having it.
+    applies(session, bold(range(session, 0, 0, 2, 1)));
+    expect(shown(session)).toEqual(["a<b>", "<c>", "<d>"]);
+  });
+
+  test("a link over several lines is set, replaced and taken off, each in one step", () => {
+    const session = open(p("see ", text("map", { type: "link", attrs: { href: "https://old.example/" } })), bullets([p("two")]), p("end"));
+    const over = range(session, 0, 2, 2, 2);
+    const links = () =>
+      session.replica.blocks.map(({ runs }) => runs.flatMap(({ marks }) => marks ?? []).map((mark) => (mark.type === "link" ? mark.href : "")));
+    applies(session, { type: "setLink", range: over, href: "example.com" });
+    expect(shown(session)).toEqual(["se[e map]", "[two]", "[en]d"]);
+    expect(links()).toEqual(Array(3).fill(["https://example.com"]));
+    applies(session, { type: "undo" });
+    expect([shown(session), links()]).toEqual([
+      ["see [map]", "two", "end"],
+      [["https://old.example/"], [], []],
+    ]);
+    applies(session, { type: "redo" });
+    expect(applies(session, { type: "setLink", range: over, href: null }).selection).toEqual(over);
+    expect(shown(session)).toEqual(["see map", "two", "end"]);
+    refuses(session, { type: "setLink", range: over, href: "javascript:alert(1)" }, { reason: "invalid-text" });
+  });
+
+  test("dividers, empty lines, code and cards without text to mark are passed over, also at the ends of the range", () => {
+    const equation = node("mathBlock", { latex: "x^2" });
+    const code = node("codeBlock", { language: "ts" }, text("let a"));
+    const session = open(p("one"), divider, equation, p(""), p("two"), divider, code, p("end"));
+    applies(session, bold(range(session, 0, 1, 4, 1)));
+    expect(shown(session)).toEqual(["o*ne*", "#divider", "#card", "", "*t*wo", "#divider", "let a", "end"]);
+    applies(session, { type: "undo" });
+    applies(session, bold(range(session, 1, 0, 6, 3)));
+    expect(shown(session)).toEqual(["one", "#divider", "#card", "", "*two*", "#divider", "let a", "end"]);
+    applies(session, { type: "undo" });
+    const over = range(session, 4, 0, 7, 3);
+    applies(session, bold(over));
+    applies(session, { type: "setLink", range: over, href: "https://example.com" });
+    expect(shown(session).slice(4)).toEqual(["*[two]*", "#divider", "let a", "*[end]*"]);
+    // All that can be bold is: the same command takes it off.
+    applies(session, bold(over));
+    expect(shown(session).slice(4)).toEqual(["[two]", "#divider", "let a", "[end]"]);
+    applies(session, { type: "undo" });
+    applies(session, { type: "undo" });
+    applies(session, { type: "undo" });
+    // Nothing in it to mark.
+    applies(session, bold(range(session, 1, 0, 3, 0)));
+    expect(session.controller.state().canUndo).toBe(false);
+  });
+
+  test("text in a card and text the iPad does not know refuse the whole edit, by name; at the edge they are not in it", () => {
+    const table = node("table", {}, node("tableRow", {}, node("tableCell", {}, p("cell"))));
+    const session = open(p("one"), table, p("before ", node("futureInline", { a: 1 }), " after"), p("end"));
+    const card = { reason: "protected", name: session.replica.blocks[1].label } as const;
+    expect(card.name).toBe("Table");
+    refuses(session, bold(range(session, 0, 1, 2, 1)), card);
+    refuses(session, bold(range(session, 1, 0, 2, 1)), card);
+    refuses(session, { type: "setLink", range: range(session, 0, 1, 2, 1), href: "https://example.com" }, card);
+    refuses(session, bold(range(session, 2, 1, 3, 1)), { reason: "protected", name: expect.stringMatching(/^before /) as unknown as string });
+    applies(session, bold(range(session, 1, 1, 2, 3)));
+    applies(session, bold(range(session, 2, 9, 3, 1)));
+    expect(shown(session)[2]).toMatch(/^\*bef\*ore .+ \*after\*$/);
+  });
+
+  test("bold and italics typed one after the other, and in a batch after typing in one of the lines", () => {
+    const session = open(p("one"), p("two"));
+    const over = range(session, 0, 1, 1, 2);
+    applies(session, bold(over));
+    applies(session, { type: "toggleMark", range: over, mark: { type: "italic" } });
+    expect(session.block(1).runs[0]).toEqual({ text: "tw", marks: [{ type: "bold" }, { type: "italic" }] });
+    applies(session, { type: "undo" });
+    expect(shown(session)).toEqual(["o*ne*", "*tw*o"]);
+    applies(session, { type: "undo" });
+    session.batch([{ type: "insert", at: over.from, text: "x" }, bold({ from: point(over.from.block, 2), to: over.to })]);
+    expect(shown(session)).toEqual(["ox*ne*", "*tw*o"]);
+    applies(session, { type: "undo" });
+    expect(shown(session)).toEqual(["oxne", "two"]);
+    session.verify();
+  });
+
+  test("what leaves the iPad is what another device needs for it", () => {
+    const session = open(p("one"), bullets([p("two")], [p("three")]), p("four"));
+    const peer = releasedPeer(session.context);
+    applies(session, bold(range(session, 0, 1, 3, 2)));
+    applies(session, { type: "setLink", range: range(session, 1, 1, 3, 2), href: "https://example.com" });
+    peer.check();
+    applies(session, { type: "undo" });
+    peer.check();
+    expect(shown(session)).toEqual(["o*ne*", "*two*", "*three*", "*fo*ur"]);
+  });
+
+  test("a long page can be marked whole; more links than one update may hold are refused, also to take off", () => {
+    const session = open(...Array.from({ length: 1_000 }, (_, index) => p(`line ${index}`)));
+    const whole = range(session, 0, 0, 999, 4);
+    applies(session, bold(whole));
+    applies(session, { type: "undo" });
+    const href = `https://example.com/${"a".repeat(1_000)}`;
+    refuses(session, { type: "setLink", range: whole, href }, { reason: "too-large" });
+    const linked = open(...Array.from({ length: 100 }, (_, index) => p("", text(`line ${index}`, { type: "link", attrs: { href } }))));
+    refuses(linked, { type: "setLink", range: range(linked, 0, 0, 99, 4), href: null }, { reason: "range-too-large" });
+  });
+});
+
 describe("refusals", () => {
-  test("ranges that are none, text that is not valid, formatting", () => {
+  test("ranges that are none, text that is not valid", () => {
     const session = open(p("one"), p("two 😀"));
     const [first, second] = [session.ref(0), session.ref(1)];
     refuses(session, { type: "delete", range: { from: point(second, 1), to: point(first, 1) } }, { reason: "invalid-range" });
     refuses(session, { type: "delete", range: { from: point(first, 1), to: point(second, 5) } }, { reason: "invalid-range" });
     refuses(session, { type: "delete", range: { from: point(first, 1), to: point("gone", 1) } }, { reason: "invalid-range" });
     refuses(session, { type: "replace", range: range(session, 0, 1, 1, 1), text: "\uFFFC" }, { reason: "invalid-text" });
-    refuses(session, { type: "toggleMark", range: range(session, 0, 1, 1, 1), mark: { type: "bold" } }, { reason: "unsupported" });
   });
 
   test("a deletion that undo could not bring back", () => {

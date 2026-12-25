@@ -157,7 +157,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
 | `toggleTask` | `setBlockAttribute(item, "checked", !checked)` |
 | `toggleCallout` | `liftFromCallout` on a leaf that stands in a callout, else `wrapInCallout`. A line of a list or a quote inside a callout goes into one of its own there; the first line of a list item is refused as `unsupported`, as the web's command does nothing there. |
-| `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
+| `toggleMark`, `setLink`, in one block or [over several](#marks-over-several-blocks) | `toggleMark`; `setMark`, which replaces every link in the range with the new one, or takes them off, in one undo step |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change, and another kind is `convertToList` on the list: the whole list the item is in changes, as on the web. Refused as `protected` with a card in the list, and as `too-large` for a list beyond the limit of one edit |
 | `insertBlock` | For a quote on a line of text, `wrapInQuote`, or `liftFromQuote` on a line that is in a quote; the caret stays where it was in the line. A quote whose rest would be copied beyond the limit of one edit is refused as `too-large`, and a list item's first line as `unsupported`: the web's command does nothing there. For a divider, and for a quote beside a card or a divider, `insertBlock` before the next root block, and `deleteBlock` on the caret's line when that is an empty line of the page; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
@@ -190,8 +190,7 @@ and restores it.
 **Batches and safety.** A coalesced group holds no hard break, since a hard break is its own model intent. A paste of
 several lines, soft breaks and the first text typed into an empty Document run as one attempt of the editing context:
 their updates are held back until the last intent succeeds, and a refusal half way puts the document back as it was
-before the attempt, so nothing it wrote is shown, journaled or sent ([guarded steps](#guarded-steps)). Links that need
-several intents check protection before the first. After each text edit the
+before the attempt, so nothing it wrote is shown, journaled or sent ([guarded steps](#guarded-steps)). After each text edit the
 controller compares the block text with what the view predicted; if they differ, the rest of the batch is refused as
 `stale` rather than applied at offsets the person did not see. An empty Document shows one placeholder block
 (`nibloft:empty`); text typed or pasted into it inserts the first paragraph.
@@ -269,7 +268,24 @@ keeps its box, emoji and colour, and loses the lines in the range.
 - **Size.** Before anything is written, the rest of the last block and the new lines are held to the copy limit, and the
   lines to the [paste budget](#paste).
 
-Setting a mark, a link, a block type or a depth over several blocks is still refused as `unsupported`.
+### Marks over several blocks
+
+Bold, italic, underline, strikethrough, code, colour, highlight and links go over a selection of several blocks as well
+(`marks.ts` in the model, compared with the web's commands in the web's `documentModelMarks.test.ts`).
+
+- **On or off is the web's rule:** the mark comes off only if all the selected text that can have it has it. Otherwise all
+  of it gets it.
+- **What cannot have a mark is passed over**, as on the web: dividers, code blocks, images, formulas and empty lines. A card
+  with text the web would mark (a table, a toggle) refuses the edit as `protected`, and so does text with something this
+  version does not know. The message names the card.
+- **One undo step, all or nothing,** within the limits of one update, and the selection stays where it is. Someone else's
+  edit in the range that arrives first refuses it as `changed`, as it does a deletion.
+- **A link** goes on every selected line with one address. Lines that have that very link keep it as it is stored.
+  Where the selection starts or ends with a space or an empty line, the web's link dialog replaces all the lines by
+  a single one; the iPad keeps them.
+- **"Edited by"** changes on the lines whose marks change. The web also marks the ones it went over without a change.
+
+A block type, a quote, a callout or a depth over several blocks is still refused as `unsupported`.
 
 ## Paste
 
@@ -5171,9 +5187,9 @@ edit of the same lines. These a person can meet in ordinary use:
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
   repairing them, as on `main` (walk seed 346, [What remains](#what-remains)).
-- Formatting over several blocks, and pasting formatting; moving blocks (the model has the edit, no command uses it yet);
-  carets of others in the text, and their typing letter by letter. Their names and their changes within seconds are there
-  ([Live rooms](../live/README.md)).
+- Block types, quotes, callouts and depths over several blocks, and pasting formatting; moving blocks (the model has the
+  edit, no command uses it yet); carets of others in the text, and their typing letter by letter. Their names and their
+  changes within seconds are there ([Live rooms](../live/README.md)).
 - **What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it: known
   fault, not yet cured** (decided: the deletion may win, as between two browsers). A person selects from the middle of
   one paragraph to the middle of a later one and deletes that or types over it; someone else is typing in a paragraph in
@@ -5215,8 +5231,9 @@ edit of the same lines. These a person can meet in ordinary use:
   stays on the characters or the block the browser deleted. This is the other direction of "Formatting" under [What
   remains](#what-remains), where the browser's mark is lost. For the unsent half the tracker would have to set the
   iPad's unsent marks and attributes again on the other device's copy, since it knows which character stands for which;
-  the other half is "The window" there. Pinned in `together.inline.mixed.mjs`, "FAULT: the iPad makes a word bold, links
-  one and checks a to-do ...", in both orders.
+  the other half is "The window" there. With a mark over several lines, only the line the browser moved is without it.
+  Pinned in `together.inline.mixed.mjs`, "FAULT: the iPad makes a word bold, links one and checks a to-do ...", and in
+  `together.ranges.mixed.mjs`, "FAULT: the iPad makes four lines bold, or links them, ...", in both orders.
 - **A comment loses its passage when its line is moved: known fault, not yet cured, as far as the
   iPad does it.** A comment is anchored to the characters of its passage. When the line is joined to the one above, gets
   another block type, is indented or outdented, or loses an inline atom in front of the passage, its text is copied and

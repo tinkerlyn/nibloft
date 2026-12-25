@@ -4,7 +4,7 @@ import { hasSwift } from "../../ink/swift";
 import { startInput } from "../input/swift";
 import { pinnedFault } from "./expect.mjs";
 import { paragraph } from "./harness.mjs";
-import { elementsNamed } from "./model.mjs";
+import { elementsNamed, merged, shown } from "./model.mjs";
 import {
   applied,
   atOnce,
@@ -21,6 +21,7 @@ import {
   onePage,
   ORDERS,
   onIpad,
+  onWeb,
   PYTHON,
   rangeNames,
   typedOnIpad,
@@ -28,7 +29,7 @@ import {
   whole,
 } from "./together.mjs";
 
-// The iPad deletes, types over, cuts or pastes over a selection of two and of four blocks, in every block family it
+// The iPad deletes, types over, cuts, pastes over or formats a selection of two and of four blocks, in every block family it
 // edits, while the browser types in the first, a middle and the last of these blocks and in the line below, neither having
 // seen the other's edit, in both orders of arrival (`atOnce`). A cut reaches the iPad's TypeScript as a deletion: the view
 // puts the copy on the pasteboard first.
@@ -335,6 +336,189 @@ for (const order of ORDERS) {
   });
 }
 
+const HREF = "https://example.com/one";
+/** The iPad's marks over `inside`, by a letter of the group's key: the edit, and how the iPad shows the mark. */
+const MARKS = {
+  b: { edit: (pane, k) => pane.batch([{ type: "toggleMark", range: inside(pane, k), mark: { type: "bold" } }]), label: "bold" },
+  l: { edit: (pane, k) => pane.batch([{ type: "setLink", range: inside(pane, k), href: HREF }]), label: `link(${HREF})` },
+};
+const markOf = (k) => MARKS[k[1]];
+/** Every family but code, which takes no marks. */
+const markedKeys = (edits, sizes) => keysOf(edits, sizes).filter((k) => names.includes(k.slice(-3)));
+/** The browser types after the middle word of the first, a middle and the last line of a group, inside the marked text: a "+" first, as the web would keep the other of two spaces. */
+const PLACES = (k) => (size(k) > 2 ? ["alpha", "gamma", last(k)] : ["alpha", last(k)]);
+const typeInside = async (tab, keys, word) => {
+  for (const k of keys) for (const name of PLACES(k)) await tab.typeAt(`${name}mid-${k}`, `+${word}${name}${k}`);
+};
+/** A group's lines with the words typed in them, marked from after the first word to before the last one, or not at all. */
+const markedLines = (k, typed, label) =>
+  lines(
+    k,
+    ...NAMES.slice(0, size(k)).map((name, n, all) => {
+      const more = PLACES(k).includes(name) ? typed.map((word) => `+${word}${name}${k}`).join("") : "";
+      const [start, middle, end] = [`${name}-${k}`, ` ${name}mid-${k}${more} `, `${name}end-${k}`];
+      if (!label) return start + middle + end;
+      if (n === 0) return `${start}[${middle}${end}]{${label}}`;
+      return n === all.length - 1 ? `[${start}${middle}]{${label}}${end}` : `[${start}${middle}${end}]{${label}}`;
+    }),
+  );
+/** Everything `expectSame` holds, of a page of groups that `line` gives with the words of `typed` in them. */
+async function expectMarked(world, keys, typed, label) {
+  const { pane } = world;
+  expect(merged(shown(pane.blocks()))).toEqual(
+    withBelow(
+      whole(keys, (k) => markedLines(k, typed, label(k))),
+      (k) => typed.map((word) => ` ${word}${k}`).join(""),
+    ),
+  );
+  await expectSame(world, shown(pane.blocks()), {
+    once: keys.flatMap((k) => [...wordsOf(k), ...typed.flatMap((word) => [`${word}${k}`, ...PLACES(k).map((name) => `${word}${name}${k}`)])]),
+  });
+}
+/** The browser's typing in every group and in the line below it. */
+const typeEverywhere = async (tab, keys, word) => {
+  await typeInside(tab, keys, word);
+  for (const k of keys) await tab.typeAt(`after-${k}`, ` ${word}${k}`);
+};
+
+for (const [what, letter] of Object.entries({
+  "makes the text of two and four blocks of every family bold": "b",
+  "links the text of two and four blocks of every family": "l",
+})) {
+  it.each(ORDERS)(`the iPad ${what} while the browser types in the first, a middle and the last one and in the line below: %s`, async (order) => {
+    const keys = markedKeys([letter]);
+    const world = await pageOf(keys);
+    const { pane, tab } = world;
+    await atOnce(world, order, {
+      onIpad: () => {
+        for (const k of keys) applied(markOf(k).edit(pane, k));
+      },
+      onWeb: () => typeEverywhere(tab, keys, "wone"),
+    });
+    // What the browser typed between marked words is marked with them.
+    await expectMarked(world, keys, ["wone"], (k) => markOf(k).label);
+  });
+}
+
+it.each(ORDERS)(
+  "bold over four blocks of every family is taken off, undone and redone on the iPad while the browser types in the first, a middle and the last one: %s",
+  async (order) => {
+    const keys = markedKeys(["b"], [4]);
+    const world = await pageOf(keys);
+    const { w, ipad, pageId, pane, tab } = world;
+    for (const k of keys) applied(MARKS.b.edit(pane, k));
+    await w.converge(pageId, ipad, tab);
+    await expectMarked(world, keys, [], () => "bold");
+    // All of it is bold, so the same command takes it off. Each is an undo step of its own.
+    const steps = [
+      [(k) => MARKS.b.edit(pane, k), "wone", undefined],
+      [() => onIpad.undo(pane), "wtwo", "bold"],
+      [() => onIpad.redo(pane), "wsix", undefined],
+    ];
+    const typed = [];
+    for (const [edit, word, label] of steps) {
+      await atOnce(world, order, {
+        onIpad: () => {
+          for (const k of keys) applied(edit(k));
+        },
+        onWeb: () => typeEverywhere(tab, keys, word),
+      });
+      typed.unshift(word);
+      await expectMarked(world, keys, typed, () => label);
+    }
+  },
+);
+
+// The web's editor drops a code block that holds a mark, for everyone: the iPad's marks pass over code.
+it.skipIf(!rangeNames.includes("cod")).each(ORDERS)(
+  "the iPad makes lines bold and links them, with code between them and at their end, while the browser types in that code: %s",
+  async (order) => {
+    const keys = ["bcod", "lcod"];
+    const code = (name, k) => family(k).group([`${name}-${k}`])[0];
+    const world = await onePage(
+      keys.flatMap((k) => [paragraph(`alpha-${k} alphaend-${k}`), code("inner", k), paragraph(`beta-${k}`), code("outer", k), paragraph(`after-${k}`)]),
+    );
+    const { w, ipad, pageId, pane, tab } = world;
+    const over = (k) => {
+      const [from, to] = [pane.find(`alpha-${k}`), pane.find(`outer-${k}`, true)];
+      return { from: { block: from.block.ref, offset: from.offset }, to: { block: to.block.ref, offset: to.offset } };
+    };
+    const edits = {
+      bcod: { edit: (k) => ({ type: "toggleMark", range: over(k), mark: { type: "bold" } }), label: "bold" },
+      lcod: { edit: (k) => ({ type: "setLink", range: over(k), href: HREF }), label: `link(${HREF})` },
+    };
+    const pageWith = (typed, marked) =>
+      keys.flatMap((k) => {
+        const mark = (text) => (marked ? `[${text}]{${edits[k].label}}` : text);
+        return [
+          `paragraph: alpha-${k}${mark(` alphaend-${k}`)}`,
+          ...lines(k, `inner-${k}${typed}`),
+          `paragraph: ${mark(`beta-${k}`)}`,
+          ...lines(k, `outer-${k}${typed}`),
+          `paragraph: after-${k}`,
+        ];
+      });
+    const words = ["alpha", "alphaend", "inner", "beta", "outer", "after"];
+    const same = async (typed, marked) => {
+      expect(merged(shown(pane.blocks()))).toEqual(pageWith(typed, marked));
+      await expectSame(world, shown(pane.blocks()), { once: keys.flatMap((k) => words.map((word) => `${word}-${k}`)) });
+      expect((await tab.blocks()).filter(([name]) => name === "codeBlock")).toHaveLength(2 * keys.length);
+    };
+    await atOnce(world, order, {
+      onIpad: () => {
+        for (const k of keys) applied(pane.batch([edits[k].edit(k)]));
+      },
+      onWeb: async () => {
+        for (const k of keys) for (const name of ["inner", "outer"]) await tab.typeAt(`${name}-${k}`, "+one");
+      },
+    });
+    await same("+one", true);
+    // The code is still the browser's to write in; and off again, by the same command: the code does not count.
+    for (const k of keys) for (const name of ["inner", "outer"]) await tab.typeAt(`${name}-${k}+one`, "+two");
+    await w.converge(pageId, ipad, tab);
+    applied(pane.batch([edits.bcod.edit("bcod")]));
+    applied(pane.batch([{ type: "setLink", range: over("lcod"), href: null }]));
+    await w.converge(pageId, ipad, tab);
+    await same("+one+two", false);
+  },
+);
+
+/** The iPad marks four lines while the browser gives the third one another type. Returns the groups whose mark is lost there. */
+async function markWhileBrowserMoves(order) {
+  const keys = ["4bpar", "4lpar"];
+  const world = await pageOf(keys);
+  const { pane, tab } = world;
+  await atOnce(world, order, {
+    onIpad: () => {
+      for (const k of keys) applied(markOf(k).edit(pane, k));
+    },
+    onWeb: async () => {
+      for (const k of keys) await onWeb.command(tab, `gamma-${k}`, "toggleHeading", { level: 2 });
+    },
+  });
+  const display = merged(shown(pane.blocks()));
+  const lineOf = (k) => `gamma-${k} gammamid-${k} gammaend-${k}`;
+  const lost = keys.filter((k) => !display.includes(`heading2: [${lineOf(k)}]{${markOf(k).label}}`));
+  expect(display).toEqual(
+    whole(keys, (k) =>
+      markedLines(k, [], markOf(k).label).map((line, n) => {
+        if (n !== 2) return line;
+        return lost.includes(k) ? `heading2: ${lineOf(k)}` : line.replace("paragraph", "heading2");
+      }),
+    ),
+  );
+  await expectSame(world, shown(pane.blocks()), { once: keys.flatMap((k) => wordsOf(k)) });
+  return lost;
+}
+for (const order of ORDERS)
+  it.fails(
+    `FAULT: the iPad makes four lines bold, or links them, while the browser makes one of them a heading: ${order} (README, Not yet supported: "The iPad's formatting is lost when a browser moves its line")`,
+    pinnedFault(
+      { what: "the one line the browser moved is without the mark on every side, and the text is there once", correct: [], observed: ["4bpar", "4lpar"] },
+      async (check) => check(await markWhileBrowserMoves(order)),
+    ),
+  );
+
 // From a line of text into code and from code into a line of text, past a code block that goes. Where the range starts
 // decides, as in the web's editor: code stays code, in its box, and takes the rest of the line; a line takes the rest of
 // the code, with a hard break for each newline. A range from the very start of a line leaves the code it ends in as it is.
@@ -427,10 +611,16 @@ for (const order of ORDERS) {
 }
 
 // The view's own queue (Swift, without UIKit) between the person and the iPad's TypeScript: the only scenario here in
-// which the view has not shown the browser's edit yet when the person selects and deletes.
-it.skipIf(!hasSwift())(
-  "a deletion over three lines waits in the iPad's view while the browser types in the middle one: it is refused, and made once the word shows",
-  async () => {
+// which the view has not shown the browser's edit yet when the person selects and gives the command.
+const WAITING = {
+  "a deletion": { action: "backward", refused: ["one", "two unseen", "three"], made: ["onethree"] },
+  // The mark goes from after "one" to before "three", which leaves the line between them.
+  bold: { action: "bold", refused: ["one", "two unseen", "three"], made: ["one", "[two unseen]{bold}", "three"] },
+};
+it.skipIf(!hasSwift()).each(Object.keys(WAITING))(
+  "%s over three lines waits in the iPad's view while the browser types in the middle one: it is refused, and made once the word shows",
+  async (name) => {
+    const { action, refused, made } = WAITING[name];
     const world = await onePage(["above", "one", "two", "three", "below"].map(paragraph));
     const { w, ipad, pageId, pane, tab } = world;
     const input = startInput();
@@ -451,17 +641,17 @@ it.skipIf(!hasSwift())(
       }
       return refusals;
     };
-    /** A key at `caret` is on its way; meanwhile the person selects from "one" to "three" and deletes. */
-    const keyThenDelete = async (caret, text, time, snapshot) => {
+    /** A key at `caret` is on its way; meanwhile the person selects from "one" to "three" and gives the command. */
+    const keyThenCommand = async (caret, text, time, snapshot) => {
       const key = await input.ask({ snapshot, select: { from: caret, to: caret }, action: "text", text, time });
       expect(key.edits).toHaveLength(1);
-      const deletion = await input.ask({ select: { from: point("one", false), to: point("three", true) }, action: "backward", time });
-      expect(deletion.edits).toEqual([]);
+      const command = await input.ask({ select: { from: point("one", false), to: point("three", true) }, action, time });
+      expect(command.edits).toEqual([]);
       return key;
     };
 
     const { revision, blocks } = pane.view;
-    const key = await keyThenDelete(point("above"), "!", 0, { revision, blocks });
+    const key = await keyThenCommand(point("above"), "!", 0, { revision, blocks });
     await tab.typeAt("two", " unseen");
     await w.converge(pageId, ipad, tab);
     send(key);
@@ -469,12 +659,12 @@ it.skipIf(!hasSwift())(
     await w.converge(pageId, ipad, tab);
     await expectSame(
       world,
-      ["above!", "one", "two unseen", "three", "below"].map((line) => `paragraph: ${line}`),
+      ["above!", ...refused, "below"].map((line) => `paragraph: ${line}`),
       { once: ["unseen"] },
     );
 
-    // The person sees the word now, and selects and deletes again; this time the browser types in the line below.
-    const again = await keyThenDelete(point("above!"), "?", 10);
+    // The person sees the word now, and selects and gives the command again; this time the browser types in the line below.
+    const again = await keyThenCommand(point("above!"), "?", 10);
     await tab.typeAt("below", " beside");
     await w.converge(pageId, ipad, tab);
     send(again);
@@ -482,7 +672,7 @@ it.skipIf(!hasSwift())(
     await w.converge(pageId, ipad, tab);
     await expectSame(
       world,
-      ["above!?", "onethree", "below beside"].map((line) => `paragraph: ${line}`),
+      ["above!?", ...made, "below beside"].map((line) => `paragraph: ${line}`),
       { once: ["beside"] },
     );
   },
