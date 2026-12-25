@@ -9,7 +9,6 @@ import {
   callout,
   code,
   divider,
-  element,
   heading,
   item,
   lineOf,

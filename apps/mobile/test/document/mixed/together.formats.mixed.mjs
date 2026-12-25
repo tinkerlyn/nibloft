@@ -75,7 +75,7 @@ const apply = (pane, k) => {
 
 /** The lines the browser types in: the first, a middle and the last one of the selection. */
 const places = (k) => [...new Set([NAMES[formatOf(k).from ?? 0], size(k) > 2 ? "gamma" : undefined, last(k)])].filter(Boolean);
-const typedIn = (k, place) => `${typedOnWeb(k)}${place}`;
+const typedIn = (k, place) => `w${place}${k}`;
 /** Another heading level is an attribute of the block, which stays. Any other format writes the lines anew where they go. */
 const moves = (k) => !(k[1] === "h" && isHeading(k));
 
