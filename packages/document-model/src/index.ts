@@ -1,5 +1,6 @@
 import * as Y from "yjs";
 import { createAnchor, encodeSelection, resolveAnchor, resolveSelection, type PassageAnchor, type RelativeSelection } from "./anchors";
+import { isCode, leavesCode } from "./code";
 import { lastInListAbove, leavesQuote, noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
 import {
   entryIsCurrent,
@@ -31,6 +32,7 @@ export type {
   MovedBlockRange,
   ProjectionChanges,
   Protection,
+  TextBlockName,
   TextChange,
   TextPoint,
   TextRange,
@@ -128,6 +130,8 @@ function validateTransactionStart(fragment: Y.XmlFragment, transaction: Y.Transa
     case "replaceText":
     case "toggleMark":
     case "insertInline":
+    case "indentCode":
+    case "outdentCode":
       target = before.entries.get(intent.range.from.block);
       break;
     case "insertHardBreak":
@@ -175,8 +179,8 @@ function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): bo
   if (intent.type === "setBlockAttribute") return !["blockId", "editedBy", "editedByName", "editedAt"].includes(intent.key);
   if (intent.type === "convertToList") {
     // The web writes the items of a list anew to make to-dos of them, or bullets or numbers of to-dos.
-    const name = before.entries.get(intent.block)?.view.name;
-    return name === "heading" || name === "taskList" || (intent.listType === "taskList" && (name === "bulletList" || name === "orderedList"));
+    const name = before.entries.get(intent.block)!.view.name;
+    return ["heading", "codeBlock", "taskList"].includes(name) || (intent.listType === "taskList" && (name === "bulletList" || name === "orderedList"));
   }
   if (intent.type !== "splitBlock" && intent.type !== "backspaceAtBlockStart") return true;
   const entry = before.entries.get(intent.block);
@@ -185,7 +189,7 @@ function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): bo
   if (!entry) return true;
   // Enter takes an empty line out of its quote as it is.
   if (intent.type === "splitBlock" && leavesQuote(before, entry, intent)) return false;
-  if (!inItem) return true;
+  if (!inItem || isCode(entry)) return true;
   if (intent.type === "backspaceAtBlockStart") return entry.index !== 0;
   // Empty item at the outer list boundary is lifted without changing the wrapped prose.
   const list = before.parents.get(holder.parent);
@@ -211,6 +215,15 @@ function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
       const [length, text] = [to.offset - from.offset, intent.text ?? ""];
       return { kind: "inline", block: type(from.block), offset: from.offset, length, name: intent.name, text };
     }
+    case "splitBlock": {
+      const entry = before.entries.get(intent.block)!;
+      if (!isCode(entry)) return { kind: "moved" };
+      const drop = leavesCode(entry, intent) ? 2 : 0;
+      return { kind: "typed", block: type(intent.block), offset: intent.offset - drop, length: drop, text: drop ? "" : "\n" };
+    }
+    case "indentCode":
+    case "outdentCode":
+      return { kind: "indented" };
     case "insertHardBreak":
       return { kind: "hardBreak", block: type(intent.block), offset: intent.offset };
     case "deleteBlock":

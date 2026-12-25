@@ -33,8 +33,9 @@ type Type = Y.AbstractType<unknown>;
 /**
  * What an edit means for the units: text or a hard break put in place of `length` units, or an inline node and text after
  * it (`inline`), a block removed, text put in place of all from a point in one block to a point in a later one (`across`:
- * what is left of the later one can move to the first), or content only moved or formatted (`joined`: a block's to the end
- * of another one, past what lies between; `swapped`: neighbours that changed places, as they stood before).
+ * what is left of the later one can move to the first), spaces put before or taken from lines of code (`indented`), or
+ * content only moved or formatted (`joined`: a block's to the end of another one, past what lies between; `swapped`:
+ * neighbours that changed places, as they stood before).
  */
 export type EditMeaning =
   | { kind: "typed"; block: Type; offset: number; length: number; text: string }
@@ -42,6 +43,7 @@ export type EditMeaning =
   | { kind: "inline"; block: Type; offset: number; length: number; name: string; text: string }
   | { kind: "removed"; block: Type }
   | { kind: "across"; from: { block: Type; offset: number }; to: { block: Type; offset: number }; text: string }
+  | { kind: "indented" }
   | { kind: "moved"; joined?: { block: Type; into: Type }; swapped?: { upper: readonly Type[]; lower: readonly Type[] } };
 
 const MEANING = Symbol("nibloft.meaning");
@@ -104,10 +106,14 @@ function holdsUnits({ content, countable, parent, parentSub }: Y.Item): boolean 
   return parent instanceof Y.XmlText || (isTextblock(parent) && !(content instanceof Y.ContentType && content.type instanceof Y.XmlText));
 }
 
+/** A hard break shows what a newline character in code does: the one becomes the other when code becomes text or text code. */
+const LINE_BREAK = "\n";
+
 /** What each unit of an item shows: its character, or the name of its node. */
 function shownBy({ content }: Y.Item): (offset: number) => string {
   if (content instanceof Y.ContentString) return (offset) => content.str[offset]!;
-  const name = content instanceof Y.ContentType && content.type instanceof Y.XmlElement ? `<${content.type.nodeName}>` : "<embed>";
+  const node = content instanceof Y.ContentType && content.type instanceof Y.XmlElement ? content.type.nodeName : undefined;
+  const name = node === "hardBreak" ? LINE_BREAK : node ? `<${node}>` : "<embed>";
   return () => name;
 }
 
@@ -222,7 +228,7 @@ function unitsOf(pieces: readonly Piece[]): Unit[] {
 
 /** What the units an edit types show, in order. */
 function typedBy(meaning: EditMeaning): string[] {
-  if (meaning.kind === "hardBreak") return ["<hardBreak>"];
+  if (meaning.kind === "hardBreak") return [LINE_BREAK];
   if (meaning.kind === "inline") return [`<${meaning.name}>`, ...meaning.text.split("")];
   return meaning.kind === "typed" || meaning.kind === "across" ? meaning.text.split("") : [];
 }
@@ -248,7 +254,7 @@ function turnedBy(meaning: EditMeaning, spans: Spans): { from: number; middle: n
  * takes the place of an old one is a copy of it. The inline reconciler keeps equal letters where they are, so an old unit
  * can end up in another one's place. It then stands for that one, and the new unit in its old place for what it was.
  */
-function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): Written | undefined {
+function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: Exclude<EditMeaning, { kind: "indented" }>): Written | undefined {
   const { pieces, spans, count } = piecesOf(fragment, transaction, meaning);
   let [from, to] = [count, count];
   if (meaning.kind === "across") {
@@ -393,6 +399,12 @@ function tell(fragment: Y.XmlFragment, transaction: Y.Transaction): Written | un
   // A mark, an empty paragraph, who edited one. Of a deletion, only that it took equal letters elsewhere has to be told.
   if (!items.length && !typing && !deletes) return nothing();
   if (!meaning) return undefined;
+  if (meaning.kind === "indented") {
+    // The model writes the last line's spaces first.
+    const written = nothing();
+    for (const { id, length } of items.reverse()) addTyped(written.typed, id, true, length);
+    return written;
+  }
   // Typing that deleted nothing, told without looking at the rest of its block: what it inserted is what was typed.
   if (
     typing &&

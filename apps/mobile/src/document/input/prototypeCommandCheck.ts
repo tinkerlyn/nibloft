@@ -69,6 +69,7 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
     "task",
     "quote",
     "callout",
+    "codeBlock",
     "divider",
   ]) {
     check(state.bar.includes(name), `No ${name} in the shortcut bar`);
@@ -138,6 +139,24 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
     await step("select", { selection: selection("intro", 3) });
     await run("bar", "callout", (find) => find("intro")?.callouts?.length === callouts);
   }
+  // In code, Enter, Tab and a paste write plain text, and none of the text's formatting is offered.
+  await run("bar", "codeBlock", (find) => find("intro")?.kind === "codeBlock");
+  const line = text("intro")!;
+  await step("select", { selection: selection("intro", 0) });
+  await step("type", { text: "\n" });
+  await run("key", "indent", () => text("intro") === `${hardBreak}  ${line}`);
+  await run("key", "outdent", () => text("intro") === `${hardBreak}${line}`);
+  await step("select", { selection: selection("intro", 0) });
+  await step("paste", { text: "one\ntwo" });
+  await drain(() => text("intro") === `one${hardBreak}two${hardBreak}${line}`);
+  await step("select", { selection: selection("intro", 0, 3) });
+  check(!(await step("controls")).menu.includes("bold"), "The edit menu offers Bold in code");
+  await step("select", { selection: selection("intro", 0, `one${hardBreak}two${hardBreak}`.length) });
+  await step("backspace");
+  await drain(() => text("intro") === line);
+  await step("select", { selection: selection("intro", 3) });
+  await run("bar", "paragraph", (find) => find("intro")?.kind === "paragraph");
+  cases.push("The block menu's Code block makes the line code, where Enter, Tab and a paste write plain text, and Text makes it a line again");
   cases.push("⌘⌥0–3, ⌘⇧7–9, Tab and ⇧Tab, and the shortcut bar's block menu, indent and outdent change the block");
   cases.push("The block menu's Callout puts the line in a callout and takes it out again");
   cases.push("The shortcut bar's block menu makes a list one of another kind, with its text; a heading in a list is refused");

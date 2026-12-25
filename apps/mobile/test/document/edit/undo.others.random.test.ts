@@ -17,7 +17,8 @@ import { contentDocument, loadDocument, range } from "./helpers";
  * `one paragraph` only types, deletes and marks characters. There no step may be dropped, and once both sides have read
  * everything, each character of the other person's stands on both, unless one of them deleted it. `several blocks` adds
  * Enter, joins, block types, lists and edits over several blocks on both sides, whose steps go when a change reaches their
- * blocks.
+ * blocks. `one code block` is as `one paragraph`, with line breaks typed among the characters, and `code among blocks` as
+ * `several blocks`, with code between them and lines made code. Line breaks are not unique, so they are not looked at.
  *
  * NIBLOFT_UNDO_SEED runs one seed and prints its steps, NIBLOFT_UNDO_SEED_FROM and NIBLOFT_UNDO_SEEDS a range;
  * NIBLOFT_UNDO_SHOW=1 prints how many steps ran, were refused and were dropped.
@@ -50,17 +51,18 @@ const textBlocks = (blocks: readonly Block[]): TextBlock[] =>
 
 const totals = { steps: 0, applied: 0, nothing: 0, diverged: 0, dropped: 0 };
 
-function walk(seed: number, blocks: boolean) {
+function walk(seed: number, blocks: boolean, code: boolean) {
   const r = random(seed + (blocks ? 1_000_003 : 0));
   const log: string[] = [];
   let typed = 0;
   const characters = (from: number, count = 1 + r(3)) => Array.from({ length: count }, () => String.fromCharCode(from + typed++)).join("");
   const p = (count: number) => paragraph(null, characters(OTHERS, count));
+  const inCode = (count: number) => node("codeBlock", {}, content.text(`${characters(OTHERS, count)}\n${characters(OTHERS, count)}`));
   // A paragraph of the walk in one can be empty: its first characters come with the text that holds them.
   const empty = !blocks && r(4) === 0;
   const body: ContentNode[] = blocks
-    ? [p(6), node("bulletList", {}, node("listItem", {}, p(5)), node("listItem", {}, p(4))), p(5)]
-    : [empty ? paragraph(null) : p(8)];
+    ? [p(6), node("bulletList", {}, node("listItem", {}, p(5)), node("listItem", {}, p(4))), ...(code ? [inCode(3)] : []), p(5)]
+    : [code ? (empty ? node("codeBlock") : inCode(4)) : empty ? paragraph(null) : p(8)];
 
   // The order of the two client IDs decides what stands first where both typed at once.
   const context = createEditingContext(contentDocument(body, 100).getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: false });
@@ -72,7 +74,7 @@ function walk(seed: number, blocks: boolean) {
   other.on("update", (update: Uint8Array, origin: unknown) => origin !== "remote" && toIpad.push(update));
 
   const read = (side: { project(): { blocks: readonly Block[] } }) =>
-    textBlocks(side.project().blocks).flatMap((block) => block.inline.flatMap((part) => (part.kind === "text" ? [...part.text] : [])));
+    textBlocks(side.project().blocks).flatMap((block) => block.inline.flatMap((part) => (part.kind === "text" ? [...part.text.replaceAll("\n", "")] : [])));
   const shown = () => read(context.binding);
   /** The other person's characters the iPad took away, and those they deleted themselves. */
   const taken = new Set<string>();
@@ -107,11 +109,13 @@ function walk(seed: number, blocks: boolean) {
     if (!all.length) return undefined;
     const at = all[r(all.length)]!;
     const [a, b] = [r(at.length + 1), r(at.length + 1)].sort((x, y) => x - y) as [number, number];
-    const kind = r(blocks ? 18 : 10);
+    const kind = r(blocks ? 18 : code ? 12 : 10);
+    if (!blocks && kind >= 10) return { type: "replaceText", range: range(at.ref, a), text: "\n" };
     if (kind === 9 && a < b) return { type: "toggleMark", range: range(at.ref, a, b), mark: r(2) ? "bold" : "italic" };
     if (kind >= 7 && kind < 9 && a < b) return { type: "replaceText", range: range(at.ref, a, Math.min(b, a + 3)), text: r(3) ? "" : characters(from) };
     if (kind === 10 || kind === 11) return { type: "splitBlock", block: at.ref, offset: a };
     if (kind === 12 || kind === 13) return { type: "backspaceAtBlockStart", block: at.ref };
+    if (kind === 14 && code && r(2)) return { type: "setBlockType", block: at.ref, blockType: "codeBlock" };
     if (kind === 14)
       return at.name === "heading"
         ? { type: "setBlockType", block: at.ref, blockType: "paragraph" }
@@ -218,16 +222,18 @@ function walk(seed: number, blocks: boolean) {
 }
 
 it.each([
-  ["one paragraph", false, 2_000],
-  ["several blocks", true, 1_000],
+  ["one paragraph", false, false, 2_000],
+  ["several blocks", true, false, 1_000],
+  ["one code block", false, true, 500],
+  ["code among blocks", true, true, 500],
 ] as const)(
   "undo and redo on the iPad take away none of what someone else types: %s",
-  (name, blocks, seeds) => {
+  (name, blocks, code, seeds) => {
     Object.assign(totals, { steps: 0, applied: 0, nothing: 0, diverged: 0, dropped: 0 });
     const failed: string[] = [];
     for (let seed = FROM; seed < FROM + Number(SEEDS ?? seeds); seed++) {
       try {
-        walk(seed, blocks);
+        walk(seed, blocks, code);
       } catch (error) {
         failed.push((error as Error).message);
       }

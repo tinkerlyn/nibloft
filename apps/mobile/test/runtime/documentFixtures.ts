@@ -66,6 +66,7 @@ export function run(value: string) {
 }
 
 export const paragraph = (value: string) => xml("paragraph", run(value));
+export const code = (value: string) => xml("codeBlock", run(value));
 export const listItem = (value: string) => xml("listItem", paragraph(value));
 
 /** Put every protected content shape beside an editable inline fixture. */
@@ -171,11 +172,24 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
   moveBlock: ({ first }) => ({ type: "moveBlock", block: first, direction: "down" }),
   deleteBlock: ({ first }) => ({ type: "deleteBlock", block: first }),
   backspaceAtBlockStart: ({ first }) => ({ type: "backspaceAtBlockStart", block: first }),
+  indentCode: ({ first, offset }) => ({ type: "indentCode", range: range(first, offset) }),
+  outdentCode: ({ first, offset }) => ({ type: "outdentCode", range: range(first, offset) }),
+  exitCode: ({ first }) => ({ type: "exitCode", block: first }),
 };
 
 export const editTypes = Object.keys(editCases) as (keyof typeof editCases)[];
+/** Edits that only a code block takes. */
+export const codeEdits = new Set<EditIntent["type"]>(["indentCode", "outdentCode", "exitCode"]);
 /** Edits that write only inside their own block: an attribute the model does not know on a block around it does not stop them. */
-export const inPlace = new Set<EditIntent["type"]>(["replaceText", "toggleMark", "insertHardBreak", "insertInline", "setBlockAttribute"]);
+export const inPlace = new Set<EditIntent["type"]>([
+  "replaceText",
+  "toggleMark",
+  "insertHardBreak",
+  "insertInline",
+  "setBlockAttribute",
+  "indentCode",
+  "outdentCode",
+]);
 
 export function readOnly<T>(doc: Y.Doc, read: () => T) {
   const before = Y.encodeStateAsUpdate(doc);

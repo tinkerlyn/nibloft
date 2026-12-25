@@ -28,6 +28,9 @@ const rich = () =>
   ]);
 const title = () => schema.node("heading", { level: 2, blockId: "title" }, schema.text("title"));
 
+/** Every attribute the web gives a code block, none of them its default. */
+const code = (text = "") => schema.node("codeBlock", { language: "typescript", wrap: true, blockId: "code" }, text ? schema.text(text) : undefined);
+
 const body = (d: Y.Doc) => d.getXmlFragment("default");
 const lines = (model: DocumentBinding) => blocksInOrder(model.project().blocks).filter((block) => block.kind === "text-block");
 
@@ -105,7 +108,8 @@ const toggleQuote = (line: Block, around: Block[]): EditIntent[] => [
 ];
 
 test.each([
-  // Not changed by either: a list item's first line outside a quote, and a later one with a list after it.
+  // Not changed by either: a list item's first line outside a quote or with code after it, and a later one with a list
+  // after it.
   ["lines, a heading, marks and a mention", doc(p("one"), title(), rich(), p(), p("end")), 5],
   ["beside other quotes", doc(quote(p("a")), p("between"), quote(p("b")), p("end")), 4],
   ["a quote of three lines", doc(p("before"), quote(p("one"), rich(), p("three")), p("after")), 5],
@@ -117,6 +121,12 @@ test.each([
     "callouts: with a list and a quote in one, and one in a quote",
     doc(callout(p("one"), ul(li(p("item"), p("more"))), quote(p("a"), p("b"))), quote(callout(p("in"), p("it"))), p("end")),
     7,
+  ],
+  ["code on the page, empty and in a quote", doc(code("a\n\n b\n"), code(), quote(p("one"), code("c\nd"), p("two")), quote(code("e")), p("end")), 7],
+  [
+    "code in a list item and in a callout",
+    doc(ul(li(p("one"), code("a\nb"), p("more"))), quote(ul(li(p("in"), code("c")))), callout(p("x"), code("d")), p("end")),
+    6,
   ],
 ])("Quote on every line writes what the web's toggle writes: %s", (name, document, changed) => {
   expect(compareEveryLine({ name, document, command: "toggleBlockquote", intents: toggleQuote }).changed).toBe(changed);
@@ -141,6 +151,13 @@ test.each([
 ])("Divider on every empty line writes what the web's command writes: %s", (name, document, changed, sameItems) => {
   const only = (line: Block, around: Block[]) => line.kind === "text-block" && !line.length && !around.length;
   expect(compareEveryLine({ name, document, command: "setHorizontalRule", intents: divide, only, sameItems }).changed).toBe(changed);
+});
+
+test("Divider on code goes below it on the web, and empty code stays", () => {
+  const document = doc(p("one"), code(), p("two"), code("a"), code(), p("end"));
+  const only = (line: Block) => line.name === "codeBlock" && line.kind === "text-block" && !line.length;
+  const intents: Case["intents"] = (...line) => divide(...line).slice(0, -1);
+  expect(compareEveryLine({ name: "empty code", document, command: "setHorizontalRule", intents, only }).changed).toBe(2);
 });
 
 const kinds = { toggleBulletList: "bulletList", toggleOrderedList: "orderedList", toggleTaskList: "taskList" } as const;
@@ -178,6 +195,11 @@ test.each<[string, PMNode, number[], Case["sameItems"]?]>([
   // Numbers of another style stay a list of their own.
   ["beside a list lettered a, b, c", doc(ol({ type: "a" }, li(p("a"))), ul(li(p("b"))), ol({ type: "1", start: 7 }, li(p("c"))), p("end")), [2, 1, 3], "fewer"],
   ["lists in quotes, and a quote with a list in an item", doc(quote(ul(li(p("a"))), p("b")), ul(li(p("c"), quote(ul(li(p("d")))))), p("end")), [0, 3, 3]],
+  [
+    "code in an item, and in one of a list inside",
+    doc(ul(li(p("one"), code("a\n b\n"), ul(li(p("deep"), code("c")))), li(p("two"), code())), p("end")),
+    [0, 6, 6],
+  ],
   ["a list in a callout", doc(callout(p("above"), ul(li(p("one"), ul(li(p("deep")))), li(p("two")))), p("end")), [0, 3, 3]],
 ])("a list made one of another kind is what the web's toggle writes, from every line in it: %s", (name, document, changed, sameItems = true) => {
   const all = (Object.keys(kinds) as (keyof typeof kinds)[]).map((command) => {

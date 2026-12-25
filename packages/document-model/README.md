@@ -188,6 +188,14 @@ subscriptions. The caller owns the Y.Doc.
   preceding quote as a separate paragraph. A callout is edited as a quote
   is. `wrapInCallout` puts a text block in a callout of its own, and
   `liftFromCallout` takes one out of the callout that holds it.
+  A code block is a text block whose text is plain, with a newline character for
+  each of its line breaks. `replaceText`, `splitBlock` and `insertHardBreak` write
+  those; a mark or an inline item is `unsupported-structure` in one. `splitBlock` at the
+  end after two empty lines takes them away and makes a paragraph below, as
+  TipTap does, and `exitCode` makes one without taking anything away. `indentCode` and
+  `outdentCode` put in or take out two spaces at the caret, or on each line of the
+  range. `setBlockType` changes a text block to code and back. A line with an inline
+  item does not become code, by that or by a join: the web drops the item.
   Bind a web page body with `{ trailingParagraph: true }` as the third
   argument to `bindDocument`. Quote and callout commands then apply the same trailing
   paragraph rule as the web page. The default matches synced blocks,
@@ -214,7 +222,7 @@ subscriptions. The caller owns the Y.Doc.
   Three things are refused, and nothing is written then:
   - **A block the model does not fully know**, from the first block to the last,
     both of them whole: `protected-content`, with the block in the way as `block`.
-    That is any card (a table, a toggle, a code block) and a paragraph with a mark
+    That is any card (a table, a toggle) and a paragraph with a mark
     or a node of a later version. Dividers go. So is a range after which such a
     block would have to be copied, as the rest of a list that joins the first one.
   - **A deletion one undo could not bring back:** `unsupported-structure` with
@@ -364,6 +372,11 @@ to retained XML nodes even when some of their original characters move.
 | `liftFromCallout` | Recreates the lifted block. From the middle, the callout keeps the side with more content, and the other side is recreated in a second callout with the same emoji and colour, without the block ID. A side holding protected content is never recreated: with one on both sides the edit refuses. | The same document with `lift`. |
 | `wrapInQuote` | Recreates the text block and its contents in a new quote. | Same as `toggleBlockquote`. |
 | `liftFromQuote` | Recreates the line outside the quote. From the middle of a quote, also recreates the lines on one side of it in a second quote. A line of a list in the quote leaves its list first and stays in the quote. | Same as `toggleBlockquote` on every line of the compared documents. |
+| `splitBlock`, `insertHardBreak` and `replaceText` in code | Keeps the block and its text node, and writes only the new characters. | Same. |
+| `splitBlock` at the end of code after two empty lines, `exitCode` | Keeps the code and deletes its last two newlines, or nothing, and inserts a paragraph below. | Same. |
+| `indentCode`, `outdentCode` | Keeps the text node; each line gains or loses its own spaces. A peer's typing anywhere in the lines stays where it was typed. | Writes the range again from the first difference to the last. A peer's typing in it moves to one of its ends. |
+| `setBlockType` to or from code, and joining a line to code or code to a line | Recreates the text in a new or the surviving block. Code has newline characters, a line of text hard breaks. | Same, but a line of text made of code keeps newline characters where it held some. |
+| `backspaceAtBlockStart` in empty code | Recreates the empty line as a paragraph outside every list, quote and callout around it, and what the web recreates to take it out. | Same with TipTap's `clearNodes`. |
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |
@@ -687,7 +700,7 @@ edit of a random walk with what follows from the characters: in documents where
 every character is another one, what each unit is follows from its character
 alone; in documents of three letters, equal letters change places. In both, what the
 copies say is read in order and compared with the character each place must hold,
-through undo and redo, with and without callouts and moves. Where each place went
+through undo and redo, with and without callouts, code and moves. Where each place went
 follows there from the kind of edit.
 `written.order.test.ts` takes nothing about the order for granted: it makes each edit
 on two pages of the same shape, one where every letter is another one and one where
@@ -717,7 +730,7 @@ Setting the number of seeds also prints what the run held.
 
 ## Coverage and extending the model
 
-Supported families include paragraphs, headings, bullet/ordered/task lists and
+Supported families include paragraphs, headings, code blocks, bullet/ordered/task lists and
 items, blockquotes, callouts, dividers, hard breaks, link chips, inline math, page links,
 date mentions, user and group mentions, and the web's bold, italic,
 underline, strike, code, link, text color and highlight marks. Shared attrs
@@ -760,7 +773,7 @@ in the line meanwhile.
 
 Moves have theirs in `moveBlock.test.ts` and, beside someone else's edits, in
 `moveBlock.concurrent.test.ts`. The web's `documentModelMoveBlock.test.ts` compares them
-with its own key and its own selected blocks: every line of twelve pages both ways,
+with its own key and its own selected blocks: every line of thirteen pages both ways,
 every run of blocks, and random pages with cards (`MOVE_PAGES`, 60 by default).
 
 Test the package with `pnpm --filter @nibloft/document-model test`. The

@@ -33,11 +33,12 @@ The adapter turns every editable text block into one display block and every oth
 | Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check; another kind for the whole list |
 | Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out; Quote in the block type menu puts a line in and takes it out |
 | Callouts, also in a list item, in a quote and in each other | Their blocks in the box the read view draws: the emoji on the first line, the background of the callout's colour | As the blocks in it. **Highlighted block** in the Block type menu, the web's name for a callout, puts a line in one and takes it out again; Backspace lifts the first line out, and Enter on an empty line ends the callout. The emoji and the colour stay as they are stored: only the web changes them. |
+| Code blocks, also in a list item, in a quote and in a callout | One text block of plain text in the read view's box: the language above the text, monospaced type, each line of the code a line of the block | [Typing, Enter, Tab and paste as plain text](#code). **Code block** in the Block type menu makes a line of text code, and the other types make a line of code. The language and the wrapping stay as they are stored: only the web changes them. |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root, in the place of an empty line |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
 | Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | People, groups, pages and dates inserted from [the "@" list](#the--list); a link shown as a chip and back; deleted as a unit; not editable inside |
 | Text with an unknown mark or attribute, opaque inline content | Visible text or a labelled inline atom, marked protected | Edits that touch it are refused |
-| Every other block: tables, images, toggles, code, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
+| Every other block: tables, images, toggles, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
 Cards are `NSTextAttachmentViewProvider` views inside the one text view. Each occupies one character, so a selection
 across several blocks can include them; the model refuses edits that cross them. Card previews come from the read model
@@ -148,6 +149,8 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `insert`, `replace`, `delete` in one block | `replaceText` |
 | `replace`, `delete` over several blocks | `replaceAcrossBlocks`, and `deleteBlock` for each divider at an end of the range ([below](#a-range-over-several-blocks)) |
 | `paste` | `replaceText` (or `replaceAcrossBlocks`) for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
+| `split` in code | `splitBlock`, which adds a line to the block, or at its end after two empty lines leaves it ([below](#code)) |
+| `indentCode`, `outdentCode`, `exitCode` | The intents of the same names; refused as `unsupported` anywhere but in code |
 | `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote or callout as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
 | `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list, quote or callout) |
 | `joinForward` | `joinBlocks` with the next leaf |
@@ -197,12 +200,43 @@ controller compares the block text with what the view predicted; if they differ,
 
 | Where | Commands |
 | --- | --- |
-| Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists, ⌘Z, ⌘⇧Z, ⇧Return |
+| Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists and code, ⌘Z, ⌘⇧Z, ⇧Return |
 | Edit menu on a selection | Bold, Italic, Link, Underline, Strikethrough, Code; Open Link inside a link. Before the system's own items |
-| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Highlighted block, Divider), indent, outdent, to-do check, undo, redo |
+| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Highlighted block, Code block, Divider), indent, outdent, to-do check, undo, redo |
 | Checkbox | Toggles the to-do |
 
 The link prompt is a native alert. JavaScript validates the address with the read view's link rules.
+
+## Code
+
+A code block is one block of text, however many lines it has. Its text is plain: no formatting, link, mention or line
+break of the web's own ever goes into one, because y-tiptap deletes a whole block, for everyone, when its content does
+not fit the schema. The model and the controller each refuse it, and the tests read every code block after every edit.
+In the Document a line ends in a newline character; between JavaScript and Swift it is U+2028, as every line break in a
+block is.
+
+| Key | In code, as on the web |
+| --- | --- |
+| Enter | A new line in the block. At the end, after two empty lines, it leaves the block for a new line of text below, in the same callout, quote or list item, and the two empty lines go |
+| ⇧Enter | Leaves the block for a new line below from anywhere in it, and takes nothing away |
+| Tab, ⇧Tab | Two spaces more or less at the caret, or on each line of the selection: on the first one where the selection starts |
+| Backspace at the start | Joins the line above, as in any block. Empty code, and code the page starts with, becomes a line of text |
+| Backspace at the start of the line below | The line joins the code as plain text |
+| Paste | The pasteboard's plain text with its line breaks and tabs, however many lines it has |
+
+The keyboard corrects nothing in code: autocorrection, spelling, capital letters, smart quotes, dashes and spaces,
+inline predictions and calculations are off while the caret is in a code block, and "@" offers no list. The edit menu
+offers no formatting there.
+
+- **A line with a mention, a date, a page link, a chip or a formula does not become code**, neither from the menu nor by
+  joining a code block: it would be lost. The edit is refused as `unsupported`. The web makes it code without them.
+- **Code made a line of text** (another type, a join, the rest of a deletion over several blocks) gets the web's line
+  breaks for its newlines ([the difference](#known-differences-from-the-web)).
+- **Which update writes what.** Enter, Tab and a paste write only the characters they add or take away, so what someone
+  else types in the same lines meanwhile stays where they typed it. Another type and a join write the text anew
+  ([Edits that move text](#edits-that-move-text)).
+- **Quote, Divider and another list kind in the Block type menu** take code as it is. Divider goes below code, and empty
+  code stays above it where an empty line of text would give up its place, as on the web.
 
 ## A range over several blocks
 
@@ -211,6 +245,11 @@ in its place. The first block keeps its type, and what is left of the last one m
 (`replaceAcrossBlocks` in [the model](../../../../../packages/document-model/README.md)). A range deleted from the very
 start of its first block takes that block along: what is left of the last one stays where it is, with its own type. A list
 whose every item is taken whole goes altogether.
+
+Where the range starts in code, what is left of the last block joins it as plain text, and pasted lines stay lines of the
+code. Text that code cannot hold (formatting, a mention) stays a line below it, as on the web. Where the range starts
+in a line of text and ends in code, what is left of the code joins that line, with line breaks for its newlines, and its
+box goes, as on the web. Deleted from the very start of that line, the rest of the code stays in its box.
 
 A callout is treated like a quote. One that lies whole in the range goes with it. One that the range starts or ends in
 keeps its box, emoji and colour, and loses the lines in the range.
@@ -221,7 +260,7 @@ keeps its box, emoji and colour, and loses the lines in the range.
   back in place of the word typed over them.
 - **All or nothing.** It runs as one [attempt](#guarded-steps), a paste of 200 lines too. If any part is refused, the
   Document is as it was.
-- **Refused, and why.** A card in the range (a table, a toggle, code, an embed, a callout with an attribute this version
+- **Refused, and why.** A card in the range (a table, a toggle, an embed, a callout or a code block with an attribute this version
   does not know, anything the iPad cannot edit) refuses the edit as `protected`, and the message names the card; dividers go with the range. So does protected text in
   a line. An edit whose undo would write more than 96 KiB is refused as `range-too-large`: what undo cannot bring back
   is not deleted. A card or a divider the selection only touches at its edge stays and is in nobody's way.
@@ -400,8 +439,8 @@ deleted of the person's typing stays deleted, and a step of which nothing is lef
 
 | The step on the iPad | Someone else types in its block | Someone else does more there |
 | --- | --- | --- |
-| Typing, deleting, bold and other marks, links, in one paragraph | Stays | Goes |
-| Enter, Backspace and Delete that join, a block type, a callout, indent, a pasted line break, an edit over several blocks | Goes | Goes |
+| Typing, deleting, bold and other marks, links, in one paragraph; in [code](#code) also Enter, Tab and pasted lines | Stays | Goes |
+| Enter, also the one that leaves code, Backspace and Delete that join, a block type, a callout, indent, a pasted line break, an edit over several blocks | Goes | Goes |
 | A mention, a date, a page link, a chip, or typing over one; anything not named here | Goes | Goes |
 
 "More" is an Enter that moved characters of the paragraph, a join, another type, a line break or a mention in it, an
@@ -3041,12 +3080,13 @@ create them. All pass.
 | Bulleted, numbered, to-do lists | Check, indent, outdent, Enter on an empty item, Backspace at the start | Items made with Enter, indent, check, Enter on an empty item |
 | Quotes | Enter, Backspace lift, a new quote, typing in a quoted list | A line put in a quote, Enter inside it, a list in it |
 | Callouts, in all their forms (colour, no emoji, holding a list, nested, in a list item) | Typing, Enter, Backspace, a type change and a list inside; a line put in one and taken out; every emoji and colour kept | A line put in one, two more taken in with Backspace, a to-do in it, a line taken out of its middle |
+| Code, in all its forms (no language, wrapped, empty, tabs, an empty last line, over 200 lines) | Typing, Enter, Tab, a paste of two lines, leaving it with Enter, a line made code; every language and wrapping kept | A line made code, lines added with Enter and paste, a tab, leaving it both ways, code in a callout |
 | Dividers | Insertion, deletion, Enter on a divider | Insertion, Enter on one |
 | Hard breaks and marks | Toggles, overlapping marks, links, colour, a hard break, typing in a mark | Overlapping marks and a hard break |
 | Inline atoms | Mentions, dates, page links, link chips and inline maths: deleted as a unit, text typed beside them, the others kept; Enter between atoms and before a page link splits each paragraph once | — |
 | Mentions of a group | Typed beside, split, joined, made a heading and plain text: every attribute kept | — |
 | Cards | Every block the iPad shows as a card: kept item for item (fingerprint), Enter after one, deletes refused | — |
-| Toggles, code, link cards, contents, in all their forms (nested, in a list item, heading toggles, empty, over 200 lines) | Shown as cards: an edit above and below each one, Enter on it; deleting it, writing in it and joining into it refused; kept item for item and with every attribute | Text that looks like one stays text |
+| Toggles, link cards, contents, in all their forms (nested, in a list item, heading toggles, empty, over 200 lines) | Shown as cards: an edit above and below each one, Enter on it; deleting it, writing in it and joining into it refused; kept item for item and with every attribute | Text that looks like one stays text |
 | Content of a newer web version | Unknown marks, attributes, inline nodes and blocks, stored through the server: kept item for item, edits on them refused | — |
 
 **Parity with the web.** `parity` makes the same edit on two copies of a fixture, on the iPad as an `edits` intent and
@@ -3054,7 +3094,11 @@ in the browser with keys or the web's command, and compares the two documents: E
 heading, Enter at the end of a list item and in a quote, Backspace at the start of a paragraph, of a later list item
 and of a quote inside an item, Tab and Shift-Tab, and the block type menu's quote, divider and list kinds. In and beside
 callouts: Enter, Backspace at the start of the first line, of the line after one and right below a nested one, and the
-menu's Callout on a paragraph, on a heading and in one. All pass but the list join below.
+menu's Callout on a paragraph, on a heading and in one.
+In and beside code, each followed by typing: Enter in the middle, at the start and at the end, the third Enter that leaves
+it on the page and in a callout, a quote and a list item, Shift-Enter, Tab and Shift-Tab at the caret and over lines,
+Backspace at its start and below it, a paste of two lines, and the menu's Code block and Text.
+All pass but the list join below.
 
 **Known faults.** Each is reduced to its smallest sequence in the scenario's comment and kept asserting the correct
 behaviour as `it.fails`, through `pinnedFault` (`test/document/mixed/expect.mjs`): the scenario ends by passing one
@@ -4995,6 +5039,14 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   Text takes a top-level item out.
 - **A list between two lists of the kind it is made** joins only the one above it on the iPad, and both on the web, as a
   paragraph made a list item does ("A paragraph between two bulleted lists made a bullet", under Known faults).
+- **Code.** Code of several lines made a line of text, by Backspace, another type or a deletion over several blocks: the
+  web leaves its newline characters in the line, which it draws as line breaks; the iPad writes the web's own line breaks.
+  The two look the same. Pinned in `parity.mixed.mjs`, "known difference ... Code". A line that holds a mention or another
+  inline item is refused where the web makes it code without the item. The first line of a list item is refused too: the
+  web takes the item out of its list. Code block chosen on code changes nothing, where the web makes text of it. Enter
+  over a selection from code into a later block puts a line break in its place, where the web leaves the code. Code
+  below a quote goes into the quote whole with Backspace, as any line does on the iPad. A long line wraps in the editor
+  also where the page has wrapping off, and the read view and the web scroll it sideways.
 - **Typing in a list item the browser moves** is shown once, in another place. When a browser swaps two list items,
   y-tiptap writes each item's new text into the item that was there. What the iPad typed meanwhile stays with the item
   it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.
@@ -5134,8 +5186,13 @@ edit of the same lines. These a person can meet in ordinary use:
   last block ..." and "FAULT: what is left of the last block ...", and with a real server and browser in
   `together.ranges.mixed.mjs`, "FAULT: the iPad deletes, types over or pastes over four blocks ..." and "FAULT: the iPad
   deletes from one list, quote or callout into the next ...". A change that arrives on the iPad before the edit is
-  applied refuses the edit instead ([A range over several blocks](#a-range-over-several-blocks)).
-- Editing toggles and code blocks; choosing a callout's emoji or colour; inserting link cards and formulas.
+  applied refuses the edit instead ([A range over several blocks](#a-range-over-several-blocks)). One case ends
+  differently: when the pasted text shares four letters or more with the text it replaces and the typing arrives first,
+  that typing stays, but can stand in the middle of a pasted word. The iPad compares the text of an edit made while the
+  page is open to tell what it moved (step B of [Records of edits](#records-of-edits)), and takes the pasted letters for
+  the old ones. Three lines pasted into code meet it as one line between paragraphs does, as both are one edit. Pinned
+  in the same file, "FAULT: the iPad pastes words that end like the text they replace ...".
+- Editing toggles; choosing a callout's emoji or colour, or the language of code; colouring code by its language; inserting link cards and formulas.
 - **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
   found by their email address either, as the iPad is not told the addresses.
 - **A link chip keeps the link's text as its name.** The web fetches the title of the address; the route for that is not open

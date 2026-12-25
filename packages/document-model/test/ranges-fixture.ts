@@ -76,6 +76,7 @@ export const bullets = (...items: Node[]): Node => ["bulletList", {}, ...items];
 export const numbers = (...items: Node[]): Node => ["orderedList", { start: 3 }, ...items];
 export const toDos = (...items: Node[]): Node => ["taskList", {}, ...items];
 export const quote = (...content: Node[]): Node => ["blockquote", {}, ...content];
+export const code = (...content: Part[]): Node => ["codeBlock", { language: "ts", wrap: true, blockId: "id-code" }, ...content];
 export const callout = (...content: Node[]): Node => ["callout", { emoji: "🌧️", color: "blue-bg", blockId: "id-callout" }, ...content];
 
 /** One line of text in each kind of block the iPad's editor edits, at the depths it can have there. */
@@ -91,6 +92,9 @@ export const FAMILIES: Record<string, (value: string) => Node> = {
   quote: (value) => quote(p(value)),
   "bullet in a quote": (value) => quote(heading("head"), bullets(item(p(value)), item(p("next")))),
   callout: (value) => callout(p(value)),
+  code: (value) => code(value),
+  "code in an item": (value) => bullets(item(p("outer"), code(value)), item(p("next"))),
+  "code in a quote": (value) => quote(p("head"), code(value)),
   "bullet in a callout": (value) => callout(heading("head"), bullets(item(p(value)), item(p("next")))),
 };
 export const BETWEEN: Record<string, ((value: string) => Node) | undefined> = { nothing: undefined, divider: () => divider, ...FAMILIES };

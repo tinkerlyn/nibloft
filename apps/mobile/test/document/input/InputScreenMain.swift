@@ -42,6 +42,7 @@ while let line = readLine() {
                       asked: batch == nil ? [] : (screen.requests.pending ?? []).map(\.request.received),
                       refusals: screen.refusals.dropFirst(refused).map(\.reason.rawValue), selection: screen.selection, busy: screen.requests.busy,
                       copied: screen.selection.flatMap(screen.coordinates.range).flatMap(screen.coordinates.plainText))
-  print(String(decoding: try JSONEncoder().encode(answer), as: UTF8.self))
+  // Node reads lines, and U+2028, the line break in a block, ends one for it.
+  print(String(decoding: try JSONEncoder().encode(answer), as: UTF8.self).replacingOccurrences(of: "\u{2028}", with: "\\u2028"))
   fflush(stdout)
 }

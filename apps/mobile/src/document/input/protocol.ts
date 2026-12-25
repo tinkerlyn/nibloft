@@ -36,8 +36,8 @@ export interface Run {
 }
 
 /** Text blocks, then the atom blocks: a divider drawn as a rule, and a card for a block the input cannot edit. */
-export type BlockKind = "paragraph" | "heading1" | "heading2" | "heading3" | "bullet" | "ordered" | "task" | "divider" | "card";
-export type TextBlockType = "paragraph" | "heading1" | "heading2" | "heading3" | "bullet" | "ordered" | "task";
+export type BlockKind = TextBlockType | "divider" | "card";
+export type TextBlockType = "paragraph" | "heading1" | "heading2" | "heading3" | "bullet" | "ordered" | "task" | "codeBlock";
 export type Align = "left" | "center" | "right" | "justify";
 
 /** One callout around a block. Neighbouring blocks with the same `ref` at the same place share one box. */
@@ -71,7 +71,10 @@ export interface BlockStyle {
   readonly align?: Align;
   /** A palette colour name for the block's text. */
   readonly color?: string;
-  /** Cards: the read view's name for the block, an SF Symbol and up to three lines of its text. */
+  /**
+   * Cards: the read view's name for the block, an SF Symbol and up to three lines of its text. A code block's label is its
+   * language, absent for plain text.
+   */
   readonly label?: string;
   readonly icon?: string;
   readonly preview?: string;
@@ -104,6 +107,9 @@ export type Edit =
   | { readonly type: "delete"; readonly range: Selection }
   | { readonly type: "replace"; readonly range: Selection; readonly text: string }
   | { readonly type: "split" | "joinBackward" | "joinForward" | "indent" | "outdent" | "toggleTask" | "toggleCallout"; readonly at: Point }
+  /** In a code block: Tab and Shift-Tab, and Shift-Return, which goes on below it. Return is a `split` there too. */
+  | { readonly type: "indentCode" | "outdentCode"; readonly range: Selection }
+  | { readonly type: "exitCode"; readonly at: Point }
   | { readonly type: "toggleMark"; readonly range: Selection; readonly mark: Mark }
   | { readonly type: "setLink"; readonly range: Selection; readonly href?: string | null }
   | { readonly type: "paste"; readonly range: Selection; readonly text: string }
@@ -217,6 +223,7 @@ export type InputEvent =
   | { readonly type: "timing"; readonly sequence: number; readonly milliseconds: number };
 
 export const atom = "\uFFFC";
+/** A line break in a block: a hard break, or a newline character, which code has. */
 export const hardBreak = "\u2028";
 export const characters = (runs: readonly Run[]) => runs.map((run) => run.text).join("");
 export const blockText = (block: Block) => (isAtom(block) ? atom : characters(block.runs));
@@ -265,16 +272,15 @@ export function atomOffsets(runs: readonly Run[]): number[] {
   return offsets;
 }
 
-/** Plain text for the pasteboard: atom labels and card previews in place of U+FFFC. */
+/** Plain text for the pasteboard: atom labels and card previews in place of U+FFFC, and the lines of code as they are stored. */
 export function plainText(blocks: readonly Block[]): string {
   return blocks
-    .map((block) =>
-      block.kind === "card"
-        ? (block.preview ?? block.label ?? "")
-        : block.kind === "divider"
-          ? ""
-          : block.runs.map((run) => (run.atom ? run.atom.label : run.text)).join(""),
-    )
+    .map((block) => {
+      if (block.kind === "card") return block.preview ?? block.label ?? "";
+      if (block.kind === "divider") return "";
+      const text = block.runs.map((run) => (run.atom ? run.atom.label : run.text)).join("");
+      return block.kind === "codeBlock" ? text.replaceAll(hardBreak, "\n") : text;
+    })
     .join("\n");
 }
 

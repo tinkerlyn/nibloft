@@ -1,8 +1,9 @@
 import { expect } from "vitest";
+import * as Y from "yjs";
 import { expectOnceInOrder } from "./expect.mjs";
 import { at } from "./families.mjs";
 import { mixedWorld, paragraph } from "./harness.mjs";
-import { count, plainText, shown } from "./model.mjs";
+import { count, shown } from "./model.mjs";
 
 /**
  * Shared by the scenarios in which the browser and the iPad edit the same blocks at the same moment, neither having
@@ -59,19 +60,34 @@ const NESTED = {
     group: (texts, k) => [list("taskList", [[paragraph(`outer-${k}`), list("taskList", texts.map(paragraph))]])],
   },
 };
+/**
+ * Code blocks, for the edits over several blocks: Enter, a list and another depth are something else in code. Each has a
+ * line of its own above and below the group's text. `shows`: what the iPad shows of a block with this text.
+ */
+export const PYTHON = { language: "python", wrap: true };
+const CODE = {
+  cod: {
+    line: () => "codeBlock (Python)",
+    shows: (text) => `top\u2028${text}\u2028\tfoot`,
+    group: (texts) => texts.map((text) => ({ type: "codeBlock", attrs: PYTHON, content: [{ type: "text", text: `top\n${text}\n\tfoot` }] })),
+  },
+};
 /** `NIBLOFT_MIXED_FAMILY=<name,…>` runs the scenarios with these families alone, to reduce a failure. */
 const chosen = process.env.NIBLOFT_MIXED_FAMILY?.split(",");
 const kept = (families) => Object.keys(families).filter((k) => !chosen || chosen.includes(k));
 export const names = kept(FAMILIES);
 /** Every family an edit can name: `names`, and the nested lists that only some edits are made in. */
 export const allNames = [...names, ...kept(NESTED)];
+/** Every family an edit over several blocks is made in. */
+export const rangeNames = [...names, ...kept(CODE)];
 /** Options of a scenario that has nothing to do when none of these families is chosen. */
 export const needs = (families) => ({ skip: !families.some((k) => allNames.includes(k)) });
 /** The families these edits (of `whileOtherTypes` and `sameEdit`) are made in. */
 export const familiesOf = (edits) => edits.flatMap(({ families = names }) => families);
 /** A group's key is a family's name, with what tells its group from others of the same family before it. */
-const family = (k) => FAMILIES[k.slice(-3)] ?? NESTED[k.slice(-3)];
+export const family = (k) => FAMILIES[k.slice(-3)] ?? NESTED[k.slice(-3)] ?? CODE[k.slice(-3)];
 export const isList = (k) => ["bul", "num", "nes", "tod"].includes(k.slice(-3));
+export const isCode = (k) => k.slice(-3) === "cod";
 export const isHeading = (k) => ["hea", "heb", "hec", "hli"].includes(k.slice(-3));
 /** A paragraph where a heading of this family stands: what Enter at its end makes, and what it becomes as plain text. */
 export const plainLine = (k) => (k.slice(-3) === "hli" ? "paragraph @0 +" : "paragraph");
@@ -86,7 +102,9 @@ export const typedOnWeb = (k) => `wwords${k}`;
 export const words = (keys) => keys.flatMap((k) => [...first(k).split(" "), ...second(k).split(" "), `after-${k}`]);
 
 /** The iPad's lines for a group holding blocks with these texts. */
-export const lines = (k, ...texts) => texts.map((text, n) => `${family(k).line(n)}: ${text}`);
+export const lines = (k, ...texts) => texts.map((text, n) => `${family(k).line(n)}: ${family(k).shows?.(text) ?? text}`);
+/** The iPad's line for a block of a group without text. */
+export const emptyLine = (k) => family(k).line(0);
 /** The iPad's lines for the whole page of `everyFamily`: each group as `of(k)` gives it. */
 export const whole = (keys, of) => keys.flatMap((k) => [...(family(k).before ?? []).map((line) => `${line}-${k}`), ...of(k), `paragraph: after-${k}`]);
 
@@ -203,12 +221,17 @@ export async function atOnce({ w, ipad, pageId, tab }, order, { onIpad, onWeb })
   await w.converge(pageId, ipad, tab);
 }
 
+/** The text of a Yjs node and of all in it, with the line breaks of code and none between blocks. */
+const textOf = (node) =>
+  node instanceof Y.XmlText
+    ? node.toDelta().reduce((text, { insert }) => (typeof insert === "string" ? text + insert : text), "")
+    : node.toArray().map(textOf).join("");
 /** The top-level blocks of a Yjs body as `[name, text]`, to compare with what the browser's editor holds. */
 const topLevel = (doc) =>
   doc
     .getXmlFragment("default")
     .toArray()
-    .map((node) => [node.nodeName, plainText(node).replaceAll("\n", "")]);
+    .map((node) => [node.nodeName, textOf(node)]);
 
 /**
  * The end of a scenario: the iPad shows `expected`; the server, its stored body, the browser's document and editor,

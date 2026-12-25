@@ -4,6 +4,7 @@ import {
   body,
   check,
   close,
+  codeEdits,
   editCases,
   editTypes,
   element,
@@ -532,7 +533,7 @@ function scaledFixture(pick: (limit: number) => number) {
 }
 
 /** The edits the seeds below were made with. The edits added since have a run of their own. */
-const seededTypes = editTypes.filter((type) => !["wrapInQuote", "liftFromQuote", "wrapInCallout", "liftFromCallout"].includes(type));
+const seededTypes = editTypes.filter((type) => !["wrapInQuote", "liftFromQuote", "wrapInCallout", "liftFromCallout", ...codeEdits].includes(type));
 
 /**
  * The state as a Document opened from it holds it. Two replicas in the same state can keep neighbouring deleted ranges

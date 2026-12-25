@@ -325,4 +325,68 @@ for answered in [false, true] {
   editor.check("redにx hill", line: 1, caret: 5, "A key finished as a composition over the lines ends")
   expect(editor.lines == ["first line", "redにx hill", "last line"], "Composing over the lines left \(editor.lines)")
 }
+
+// A code block. Its lines are paragraphs of the text view's, of which the first and the last make room for the box.
+do {
+  let view = DocumentInputView()
+  var sent: [String] = []
+  view.onInputEvent.handler = { payload in
+    let event = try! JSONSerialization.jsonObject(with: Data((payload["json"] as! String).utf8)) as! [String: Any]
+    if event["type"] as? String == "edits" { sent += (event["edits"] as! [[String: Any]]).map { ($0["edit"] as! [String: Any])["type"] as! String } }
+  }
+  view.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
+  view.layoutIfNeeded()
+  view.install(#"{"revision":0,"blocks":[{"ref":"p","kind":"paragraph","runs":[{"text":"above"}]},{"ref":"c","kind":"codeBlock","runs":[{"text":"one\u2028two\u2028three"}]},{"ref":"e","kind":"paragraph","runs":[{"text":"below"}]}]}"#)
+  /// The space above and below each line of code: `+` where there is some for the box.
+  func edges() -> String {
+    let storage = view.input.textStorage
+    let code = view.coordinates.entries[1].range
+    var edges: [String] = []
+    storage.mutableString.enumerateSubstrings(in: NSRange(location: code.location, length: code.length + 1), options: [.byParagraphs]) { _, _, line, _ in
+      var styled = NSRange()
+      let style = storage.attribute(.paragraphStyle, at: line.location, longestEffectiveRange: &styled, in: line) as! NSParagraphStyle
+      expect(styled == line, "A line of code has more than one style")
+      edges.append((style.paragraphSpacingBefore > 0 ? "+" : "-") + (style.paragraphSpacing > 0 ? "+" : "-"))
+    }
+    return edges.joined(separator: " ")
+  }
+  var revision = 0
+  func change(_ from: Int, _ to: Int, _ text: String, _ shown: String, _ lines: String) {
+    let runs = text.isEmpty ? "" : "{\"text\":\"\(text)\"}"
+    let patch = "{\"base\":\(revision),\"revision\":\(revision + 1),\"operations\":[{\"type\":\"replaceRuns\",\"block\":\"c\",\"range\":{\"from\":\(from),\"to\":\(to)},\"runs\":[\(runs)]}]}"
+    view.deliver("{\"type\":\"remote\",\"patch\":\(patch)}")
+    revision += 1
+    expect(view.input.text == "above\n\(shown)\nbelow", "The code is shown as \(view.input.text ?? "")")
+    expect(edges() == lines, "Its lines stand as \(edges()) after \(shown.debugDescription)")
+  }
+  expect(view.input.text == "above\none\ntwo\nthree\nbelow" && edges() == "+- -- -+", "The code is shown as \(edges())")
+  change(0, 0, "\\u2028", "\none\ntwo\nthree", "+- -- -- -+")
+  change(14, 14, "\\u2028", "\none\ntwo\nthree\n", "+- -- -- -- -+")
+  change(4, 5, "", "\nonetwo\nthree\n", "+- -- -- -+")
+  change(0, 7, "", "\nthree\n", "+- -- -+")
+  change(1, 7, "four", "\nfour", "+- -+")
+  change(0, 5, "", "", "++")
+  change(0, 0, "a\\u2028b", "a\nb", "+- -+")
+
+  // The keyboard corrects nothing in it, and does again beside it.
+  func plain() -> Bool {
+    let input = view.input
+    let off = [input.autocorrectionType == .no, input.spellCheckingType == .no, input.smartQuotesType == .no, input.smartDashesType == .no,
+               input.smartInsertDeleteType == .no, input.inlinePredictionType == .no, input.autocapitalizationType == .none]
+    expect(Set(off).count == 1, "Only some of the keyboard's help is off: \(off)")
+    return off[0]
+  }
+  for (location, code) in [(2, false), (6, true), (9, true), (12, false), (8, true), (5, false)] {
+    view.input.selectedRange = NSRange(location: location, length: 0)
+    expect(plain() == code, "The keyboard's help at \(location) of \(view.input.text ?? "")")
+    let tab = view.input.keyCommands?.contains { $0.input == "\t" } ?? false
+    expect(tab == code, "The Tab key at \(location)")
+  }
+  // The menu offers no format, and Tab is one of the code's.
+  view.input.selectedRange = NSRange(location: 6, length: 1)
+  expect(view.editMenuItems(for: view.input.selectedRange).isEmpty, "The edit menu offers formats in code")
+  expect(!view.editMenuItems(for: NSRange(location: 0, length: 2)).isEmpty, "The edit menu offers no formats in a line of text")
+  Keyboard.type("\t", in: view.input)
+  expect(sent == ["indentCode"], "Tab in code sent \(sent)")
+}
 print("ok")

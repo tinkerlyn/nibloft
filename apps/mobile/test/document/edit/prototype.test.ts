@@ -33,7 +33,7 @@ test("the sample Document shows every family the checks name, and names survive 
   expect(document.block("task")).toMatchObject({ kind: "task", checked: true });
   expect(document.block("quote")).toMatchObject({ quote: 2 });
   expect(document.block("archive")).toMatchObject({ kind: "card", label: "Database" });
-  expect(document.block("code")).toMatchObject({ kind: "card", preview: "const depth = gauge.read();\nlog(depth);" });
+  expect(document.block("code")).toMatchObject({ kind: "codeBlock", label: "js", runs: [{ text: "const depth = gauge.read();\u2028log(depth);" }] });
   const mentions = document.block("mentions")!;
   expect(mentions.runs.filter((run) => run.atom).map((run) => run.atom)).toEqual([
     { kind: "known", label: "@Ada Lovelace" },

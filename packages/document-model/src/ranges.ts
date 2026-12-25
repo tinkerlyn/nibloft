@@ -1,6 +1,7 @@
 import { Fragment, Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { EditorState, Selection, TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
+import { contentFor, isCode } from "./code";
 import type { Placement, RefusalReason } from "./edits";
 import { offsetIsValid, type BlockRef, type Container, type Entry, type Inspection, type Piece, type Segment, type TextPoint } from "./projection";
 import { documentSchema as schema, validUnicode } from "./schema";
@@ -10,6 +11,8 @@ import { newElement, storedMarkAttrs } from "./wire";
  * Deleting or typing over a range that starts in one text block and ends in another. What the page looks like after it
  * is the web's own decision: ProseMirror's transform runs on a read-only copy. How it is written is decided here: the
  * block the range starts in stays and takes the rest of the last one, or, where the web keeps the last one, that stays.
+ * Between code and text the rest is written as the other holds it (`contentFor`). Where the web leaves a line below the
+ * code that has something code cannot hold, both stay.
  */
 
 /** Replaces everything from a point in one text block to a point in a later one by `text`, or deletes it. */
@@ -82,6 +85,8 @@ export function planAcrossBlocks(
   /** The blocks the edit changes or makes, for edit tracking: not those it only moves. */
   const edited: Element[] = [];
   let refusal: Refusal | undefined;
+  /** Where what the range leaves of the last block is found after the edit: it must be in one place. */
+  const restIn = new Set<Entry>();
 
   const keep = (entry: Entry, node: ProseMirrorNode) => {
     const y = entry.y as Element;
@@ -89,20 +94,27 @@ export function planAcrossBlocks(
     if (entry !== first && entry !== last) return visit(y, entry.children, node);
     edited.push(y);
     const size = entry.view.kind === "text-block" ? entry.view.length : 0;
+    const left = last.clean!.content.cut(to.offset);
     if (entry === last) {
-      if (!node.content.eq(entry.clean!.content.cut(to.offset))) refusal ??= { reason: "unsupported-structure" };
+      restIn.add(last);
+      if (!node.content.eq(left)) refusal ??= { reason: "unsupported-structure" };
       stretches.push({ entry, from: 0, to: to.offset });
       return void steps.push(() => removeUnits(entry, 0, to.offset));
     }
     const marks = typedMarks(first, from.offset, last, to.offset);
     const typed = text ? Fragment.from(schema.text(text, marks)) : Fragment.empty;
-    const rest = last.clean!.content.cut(to.offset);
-    if (!node.content.eq(entry.clean!.content.cut(0, from.offset).append(typed).append(rest))) refusal ??= { reason: "unsupported-structure" };
+    const own = entry.clean!.content.cut(0, from.offset).append(typed);
+    const alike = isCode(entry) === isCode(last);
+    const rest = contentFor(entry.clean!.type, last.clean!.copy(left));
+    // The web keeps the newlines of code as characters in a line of text.
+    const joined = !!rest && node.content.eq(own.append(isCode(entry) ? rest : left));
+    if (joined) restIn.add(first);
+    else if (!node.content.eq(own)) refusal ??= { reason: "unsupported-structure" };
     stretches.push({ entry, from: from.offset, to: size });
     steps.push(() => {
       removeUnits(entry, from.offset, size);
       if (cleared) for (const key of Object.keys(y.getAttributes())) y.removeAttribute(key);
-      append(entry, from.offset, [...(text ? [{ text, marks }] : []), ...piecesFrom(last, to.offset)]);
+      append(entry, from.offset, [...(text ? [{ text, marks }] : []), ...(joined ? (alike ? piecesFrom(last, to.offset) : asPieces(rest)) : [])]);
     });
   };
 
@@ -143,6 +155,8 @@ export function planAcrossBlocks(
   };
 
   visit(fragment, inspection.roots, result);
+  if (!to.offset && !restIn.size) result.descendants((node) => (node === last.clean ? !restIn.add(last) : !node.isTextblock));
+  if (!cleared && to.offset < last.clean!.content.size && restIn.size !== 1) refusal ??= { reason: "unsupported-structure" };
   if (refusal) return refusal;
   if (undoBytes(fragment.doc!, goes, stretches) > UNDO_LIMIT) return { reason: "unsupported-structure", tooLarge: true };
   // Everything the range cuts through, removes or copies lies in these.
@@ -157,6 +171,11 @@ export function planAcrossBlocks(
   }
   return () => {
     for (const step of steps) step();
+    // Where both stay, the web selects the gap between them, and after typed text puts the caret behind it.
+    if (edited[0] === first.y && restIn.has(last)) {
+      const point = { y: first.y as Element, offset: from.offset + text.length };
+      return { anchor: point, head: point, editedBlocks: edited };
+    }
     if (!caret) return;
     let y: Container = fragment;
     for (let depth = 0; depth < caret.$head.depth; depth++) y = y.get(caret.$head.index(depth)) as Element;
@@ -222,6 +241,8 @@ function readPage({ roots, parents }: Inspection) {
 
 /** Text with marks as they are stored, or an inline node to copy. */
 type Inline = { text: string; marks: readonly Mark[] } | { atom: ProseMirrorNode };
+
+const asPieces = ({ content }: Fragment): Inline[] => content.map((node) => (node.isText ? { text: node.text!, marks: node.marks } : { atom: node }));
 
 /** What a clean text block holds from an offset on. */
 function piecesFrom({ segments }: Entry, offset: number): Inline[] {

@@ -18,7 +18,8 @@ const list = (type: string, item: string, ...items: ContentNode[][]) =>
 const bullets = (...items: ContentNode[][]) => list("bulletList", "listItem", ...items);
 const callout = (...lines: ContentNode[]) => node("callout", { emoji: "🧭", color: "blue-bg" }, ...lines);
 const divider = node("horizontalRule");
-const code = node("codeBlock", {}, text("let x"));
+/** A block the iPad shows as a card. */
+const table = node("table", {}, node("tableRow", {}, node("tableCell", {}, p("cell"))));
 const mention = node("userMention", { id: "m", userId: "u", name: "Ada" });
 const br = node("hardBreak");
 
@@ -358,18 +359,18 @@ describe("dividers and cards", () => {
   });
 
   test("a card in the range refuses every edit and is named; one that it only touches is not in it", () => {
-    const session = open(p("top"), code, p("one"), p("two"), code, p("end"));
+    const session = open(p("top"), table, p("one"), p("two"), table, p("end"));
     applies(session, { type: "insert", at: point(session.ref(0), 0), text: "x" });
     const over = range(session, 0, 1, 2, 1);
     const card = { reason: "protected", name: session.replica.blocks[1].label } as const;
-    expect(card.name).toBe("Code block");
+    expect(card.name).toBe("Table");
     refuses(session, { type: "delete", range: over }, card);
     refuses(session, { type: "replace", range: over, text: "X" }, card);
     refuses(session, { type: "paste", range: over, text: "X\nY" }, card);
     refuses(session, { type: "delete", range: range(session, 1, 0, 3, 1) }, card);
     refuses(session, { type: "delete", range: range(session, 3, 1, 4, 1) }, card);
     applies(session, { type: "delete", range: range(session, 1, 1, 4, 0) });
-    expect(session.texts()).toEqual(["xtop", "[Code block]", "", "[Code block]", "end"]);
+    expect(session.texts()).toEqual(["xtop", "[Table]", "", "[Table]", "end"]);
   });
 
   test("a line holding something the iPad does not know refuses the edit, by how its text starts", () => {

@@ -53,6 +53,8 @@ export function inputLabels(): Record<string, string> {
   return {
     ...Object.fromEntries(labelKeys.map((key) => [key, t(`mobileDocumentInput.${key}` as MessageKey)])),
     callout: t("command.callout"),
+    codeBlock: t("command.code"),
+    plainText: t("documentReader.plainText"),
     cancel: t("common.cancel"),
     save: t("common.save"),
   };
@@ -147,6 +149,10 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
         calloutPadding: space[4],
         calloutEmojiSize: 20,
         calloutEmojiWidth: space[8],
+        // The read view's code block, whose corners are a callout's.
+        codePadding: space[4],
+        codeLanguageTop: space[2],
+        codeTop: space[1],
         // The read view's, so a page does not jump when it changes between reading and editing.
         spaceAbove: { heading1: headingGap[1], heading2: headingGap[2], heading3: headingGap[3], item: itemSpace, block: blockSpace },
         palette: Object.fromEntries(Object.entries(blockColor).map(([name, pair]) => [name, { text: pair.text[theme], background: pair.background[theme] }])),

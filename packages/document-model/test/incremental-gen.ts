@@ -55,6 +55,13 @@ function item(r: Rng, depth: number, name = "listItem") {
   if (r.chance(0.04)) attrs.futureAttribute = 1;
   return el(name, children, attrs);
 }
+/** Mostly what the web writes; now and then with a mark or a node in it, which keeps the whole block a card. */
+function code(r: Rng) {
+  const lines = Array.from({ length: r.int(4) }, () => r.pick(words)).join("\n") + r.pick(["", "\n", "\n\n"]);
+  const children: (Y.XmlElement | Y.XmlText)[] = lines || r.chance(0.5) ? [new Y.XmlText(lines)] : [];
+  if (r.chance(0.1)) children.push(r.chance(0.5) ? run(r) : atom(r));
+  return el("codeBlock", children, { wrap: r.chance(0.5), ...(r.chance(0.5) ? { language: "ts" } : {}), ...(r.chance(0.04) ? { futureAttribute: 1 } : {}) });
+}
 export function block(r: Rng, depth: number, listy = false): Y.XmlElement {
   const kind = r.int(listy ? 4 : 14);
   switch (kind) {
@@ -75,7 +82,7 @@ export function block(r: Rng, depth: number, listy = false): Y.XmlElement {
     case 4:
       return paragraph(r, "heading");
     case 5:
-      return el("horizontalRule");
+      return r.chance(0.5) ? el("horizontalRule") : code(r);
     case 6:
       return r.chance(0.5) ? item(r, depth) : el("paragraph", [el("paragraph", [run(r)])]); // invalid placements
     default:

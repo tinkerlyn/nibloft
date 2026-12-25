@@ -1,5 +1,5 @@
 import type { Block as ModelBlock, DocumentProjection, Inline, ProjectedMark, TextChange, TextSplice } from "../../reuse/document";
-import { blockColor, linkTarget, listMarker, type NumberingType } from "../read/model";
+import { blockColor, codeLanguageLabel, linkTarget, listMarker, type NumberingType } from "../read/model";
 import {
   atom,
   characters,
@@ -20,7 +20,8 @@ import {
 
 /**
  * The adapter turns the model's guarded projection into the input's display blocks and projection changes into display
- * patches. Display offsets are model offsets: UTF-16 text, one unit per hard break or inline atom. It reads the
+ * patches. Display offsets are model offsets: UTF-16 text, one unit per hard break or inline atom. In the display,
+ * characters that end a line of stored text are hard breaks, and U+FFFC is an atom's only (`displayText`). It reads the
  * projection only; edits go through the controller and the model.
  */
 
@@ -188,6 +189,18 @@ interface Inlines {
   readonly protected?: readonly Span[];
 }
 
+/**
+ * Stored text as the view can show it, at the same length. A character that would end the block's paragraph there breaks
+ * the line: code has newline characters, and so has a line of text that a browser made of code. U+FFFC is an atom's.
+ */
+function displayText(text: string) {
+  if (!/[\r\n\u2029\uFFFC]/.test(text)) return text;
+  return text
+    .replace(/\r(?=\n)/g, " ")
+    .replace(/[\r\n\u2029]/g, hardBreak)
+    .replaceAll(atom, "\uFFFD");
+}
+
 /** Display offsets equal model offsets: text keeps its UTF-16 length, a hard break or inline atom takes one unit. */
 function inlineRuns(block: Extract<ModelBlock, { kind: "text-block" }>, describe: Describe): Inlines {
   const runs: Run[] = [];
@@ -202,7 +215,8 @@ function inlineRuns(block: Extract<ModelBlock, { kind: "text-block" }>, describe
     switch (part.kind) {
       case "text": {
         const marks = part.marks.flatMap((mark) => displayMark(mark) ?? []);
-        runs.push(marks.length ? { text: part.text, marks } : { text: part.text });
+        const text = displayText(part.text);
+        runs.push(marks.length ? { text, marks } : { text });
         // Protected text of one shared text type is one span; an inline atom keeps its own.
         if (part.protected) protect(part.from, part.to, previousText);
         previousText = !!part.protected;
@@ -494,8 +508,10 @@ export class DisplayAdapter {
     // The item's first paragraph carries its marker or checkbox; its later blocks are continuations.
     const head = frame.first ? item : undefined;
     const level = block.attrs.level === 2 || block.attrs.level === 3 ? block.attrs.level : 1;
-    const kind: BlockKind = head ? head.kind : block.name === "heading" ? (`heading${level}` as const) : "paragraph";
+    const code = block.name === "codeBlock";
+    const kind: BlockKind = head ? head.kind : block.name === "heading" ? (`heading${level}` as const) : code ? "codeBlock" : "paragraph";
     const align = block.attrs.textAlign;
+    const { language } = block.attrs;
     const display: Block = compact({
       ref: block.ref,
       kind,
@@ -506,7 +522,9 @@ export class DisplayAdapter {
       marker: head ? frame.marker : undefined,
       continuation: item && !head ? true : undefined,
       align: align === "center" || align === "right" || align === "justify" ? align : undefined,
-      color: textColor(block.attrs.color) ?? frame.color,
+      // Code has the colour of code, whatever stands around it, as in the read view.
+      color: code ? undefined : (textColor(block.attrs.color) ?? frame.color),
+      label: code && typeof language === "string" ? (codeLanguageLabel(language) ?? undefined) : undefined,
       runs: inline.runs,
       protected: inline.protected,
     });

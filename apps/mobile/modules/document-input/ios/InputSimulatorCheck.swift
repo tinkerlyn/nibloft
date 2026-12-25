@@ -252,7 +252,7 @@ extension DocumentInputView {
       input.selectedTextRange = caret
     default: throw CheckError(message: "Unknown check command \(step.type)")
     }
-    let displayed = storage?.string ?? ""
+    let displayed = shown(0..<coordinates.entries.count)
     // The menu, the shortcut bar and the key commands cost a few milliseconds of main thread: only the "controls" step reads
     // them, so the inspections that poll while edits are in flight do not delay the frames being timed.
     let controls = step.type == "controls"
@@ -295,8 +295,25 @@ extension DocumentInputView {
 
   private func blockText(_ step: CheckCommand) -> Bool? {
     guard let ref = step.block, let expected = step.expectedText, step.type == "inspect", let index = coordinates.index(of: ref),
-          let storage else { return nil }
-    return (storage.string as NSString).substring(with: coordinates.entries[index].range).sameUTF16(as: expected)
+          storage != nil else { return nil }
+    return shown(index..<index + 1).sameUTF16(as: expected)
+  }
+
+  /// The displayed text of these blocks as the protocol has it: a line break in code, a paragraph of its own here, is U+2028.
+  private func shown(_ blocks: Range<Int>) -> String {
+    guard let text = storage?.string as NSString?, !blocks.isEmpty else { return "" }
+    var shown = ""
+    var end = coordinates.entries[blocks.lowerBound].range.location
+    for index in blocks where coordinates.entries[index].block.kind == .codeBlock {
+      let range = coordinates.entries[index].range
+      guard NSMaxRange(range) <= text.length else { break }
+      shown += text.substring(with: NSRange(location: end, length: range.location - end))
+      shown += text.substring(with: range).replacingOccurrences(of: "\n", with: "\u{2028}")
+      end = NSMaxRange(range)
+    }
+    // Marked text can make the display longer than the projection.
+    let last = blocks.upperBound == coordinates.entries.count ? text.length : NSMaxRange(coordinates.entries[blocks.upperBound - 1].range)
+    return shown + text.substring(with: NSRange(location: end, length: max(0, min(last, text.length) - end)))
   }
 
   private func cardView(_ ref: String, in view: UIView) -> CardView? {

@@ -18,6 +18,8 @@ export interface ProjectedMark {
   readonly attrs: Attributes;
 }
 
+export type TextBlockName = "paragraph" | "heading" | "codeBlock";
+
 export type Inline =
   | {
       readonly kind: "text";
@@ -37,7 +39,7 @@ export type Block =
   | {
       readonly kind: "text-block";
       readonly ref: BlockRef;
-      readonly name: "paragraph" | "heading";
+      readonly name: TextBlockName;
       readonly attrs: Attributes;
       readonly inline: readonly Inline[];
       readonly length: number;
@@ -279,7 +281,7 @@ function forTextBlock(y: Y.XmlElement, initial: Entry, node: ProseMirrorNode): E
   const content = Fragment.fromArray(children);
   return {
     ...initial,
-    view: { kind: "text-block", ref: initial.view.ref, name: y.nodeName as "paragraph" | "heading", attrs: { ...node.attrs }, inline, length: offset },
+    view: { kind: "text-block", ref: initial.view.ref, name: y.nodeName as TextBlockName, attrs: { ...node.attrs }, inline, length: offset },
     segments,
     clean: segments.some((segment) => segment.reason) || !node.type.validContent(content) ? undefined : node.copy(content),
   };
@@ -318,6 +320,8 @@ function readBlock(
   const node = type.create(attrs);
   if (type.isTextblock) {
     const entry = forTextBlock(y, opaque("invalid-content"), node);
+    // Code is text only, and the web removes a code block that holds anything else: it is left alone as a whole.
+    if (type.spec.code && !entry.clean) return opaque("invalid-content");
     return { ...entry, view: reuseView(entry.view) };
   }
   if (type.isLeaf && y.length) return opaque("invalid-content");

@@ -52,6 +52,7 @@ const known = new Set([
   "taskItem",
   "blockquote",
   "callout",
+  "codeBlock",
   "horizontalRule",
   "hardBreak",
   "linkChip",
@@ -101,7 +102,7 @@ const marks: Mark[] = [
   { type: "highlight", color: "yellow" },
   { type: "highlight", color: "green" },
 ];
-const blockTypes: TextBlockType[] = ["paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task"];
+const blockTypes: TextBlockType[] = ["paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task", "codeBlock"];
 
 function offsetIn(rnd: Random, text: string) {
   let offset = rnd.int(text.length + 1);
@@ -134,6 +135,11 @@ function singleEdit(rnd: Random, blocks: readonly Block[]): Edit {
     const b = offsetIn(rnd, text);
     return range(block.ref, Math.min(a, b), Math.max(a, b));
   };
+  // Tab, Shift-Tab and Shift-Return in a code block; anywhere else they are refused.
+  if (rnd.chance(block.kind === "codeBlock" ? 0.25 : 0.01)) {
+    const type = rnd.pick(["indentCode", "indentCode", "outdentCode", "exitCode"] as const);
+    return type === "exitCode" ? { type, at: point(block.ref, at) } : { type, range: rnd.chance(0.5) ? range(block.ref, at) : span() };
+  }
   const roll = rnd.next();
   if (roll < 0.08) return { type: "replace", range: span(), text: rnd.chance(0.1) ? "" : typed(rnd) };
   if (roll < 0.14) return { type: "split", at: point(block.ref, at) };
@@ -619,8 +625,9 @@ function run(seed: number) {
       peer.transact(() => text.format(from, 1 + rnd.int(text.length - from - 1), { futureMark: { tint: "peer" } }));
       keep(text);
     } else if (roll < 0.9) {
-      // An unknown attribute on a paragraph, list, list item, quote or callout.
-      const candidates = elements(fragment, new Set(["paragraph", "bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote", "callout"]));
+      // An unknown attribute on a paragraph, code block, list, list item, quote or callout.
+      const names = ["paragraph", "codeBlock", "bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote", "callout"];
+      const candidates = elements(fragment, new Set(names));
       if (!candidates.length) return;
       const element = rnd.pick(candidates);
       peer.transact(() => element.setAttribute("futureData", "peer"));
@@ -681,8 +688,14 @@ function run(seed: number) {
       if (block) expect(blockText(block)).toBe(expected);
       return;
     }
-    // Enter after the text: the two halves sit at the block's place, whichever kept its ref.
+    // Enter after the text: the two halves sit at the block's place, whichever kept its ref. In code they stay in one
+    // block, a line below the other, unless Enter ended the code at its second empty line.
     const at = now.findIndex((block) => block.ref === ref);
+    if (at >= 0 && now[at].kind === "codeBlock" && original.kind === "codeBlock") {
+      const ended = enter === expected.length && /(?:^|\u2028)\u2028$/u.test(expected) && blockText(now[at]) === expected.slice(0, -2);
+      if (!ended) expect(blockText(now[at])).toBe(`${expected.slice(0, enter)}\u2028${expected.slice(enter)}`);
+      return;
+    }
     const left = at >= 0 && blockText(now[at]) === expected.slice(0, enter) ? at : at - 1;
     expect(blockText(now[left])).toBe(expected.slice(0, enter));
     expect(blockText(now[left + 1])).toBe(expected.slice(enter));

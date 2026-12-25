@@ -66,11 +66,13 @@
   },
   {
     "ref": "#6",
-    "kind": "card",
-    "label": "Code block",
-    "icon": "chevron.left.forwardslash.chevron.right",
-    "preview": "let a = 1;\nlet b = 2;\nlet c = 3;",
-    "runs": []
+    "kind": "codeBlock",
+    "label": "ts",
+    "runs": [
+      {
+        "text": "let a = 1; let b = 2;  let c = 3; let d = 4;"
+      }
+    ]
   },
   {
     "ref": "#7",

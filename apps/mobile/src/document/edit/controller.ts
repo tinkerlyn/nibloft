@@ -124,7 +124,7 @@ export interface ControllerOptions {
   attempted?(sequences: readonly number[], accepted: boolean, typed?: string): void;
 }
 
-/** `typed`: what a mention, a date or a link chip put in the text, U+FFFC for the item itself. */
+/** `typed`: what a mention, a date or a link chip put in the text, U+FFFC for the item itself, and what went into code. */
 type Outcome = { ok: true; landing?: () => Selection | undefined; typed?: string } | ({ ok: false } & Refused);
 
 const refused = (reason: Refusal, name?: string): Outcome & { ok: false } => ({ ok: false, reason, ...(name && { name }) });
@@ -445,6 +445,11 @@ export class DocumentController {
       case "indent":
       case "outdent":
         return this.indent(edit.at, edit.type === "indent");
+      case "indentCode":
+      case "outdentCode":
+        return this.indentCode(edit);
+      case "exitCode":
+        return this.outcome(this.runner().apply({ type: "exitCode", block: edit.at.block }));
       case "toggleTask":
         return this.toggleTask(edit.at);
       case "toggleCallout":
@@ -558,6 +563,7 @@ export class DocumentController {
     if (!breaks) return this.outcome(this.runner().apply({ type: "replaceText", range, text }));
     const located = this.locate(range.from);
     if (typeof located === "string") return refused(located);
+    if (isCode(located.entry.model)) return this.intoCode(range, [text]);
     // A hard break is an element the model inserts in a clean block only: refuse before the text goes in.
     if (located.entry.block.protected?.length) return refused("protected");
     // The last hard break copies the text after it in its run once (see `insertText`), as Enter copies its block.
@@ -569,14 +575,16 @@ export class DocumentController {
 
   private paste(range: Selection, text: string): Outcome {
     const lines = text.split(/\r\n|\r|\n/u);
+    const code = isCode(this.adapter.entry(range.from.block)?.model);
     // Every line and hard break is two model intents: `fits` bounds the model's time, `tried` the update's size.
-    if (text.length > INSERT_LIMIT || lines.length > PASTE_LINE_LIMIT) return refused("too-large");
+    if (text.length > INSERT_LIMIT || (!code && lines.length > PASTE_LINE_LIMIT)) return refused("too-large");
     if (!lines.every(validText)) return refused("invalid-text");
     const breaks = lines.map((line) => line.split(hardBreak).length - 1);
     if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
       return this.fits(breaks) ? this.intoPlaceholder(range, lines) : refused("too-large");
     }
     if (range.from.block !== range.to.block) return this.replaceAcross(range, lines);
+    if (code) return this.intoCode(range, lines);
     if (lines.length === 1) return this.replace(range, lines[0]);
     const located = this.locate(range.from);
     if (typeof located === "string") return refused(located);
@@ -584,6 +592,13 @@ export class DocumentController {
     if (!this.fits(breaks, located.entry)) return refused("too-large");
     if (this.splitWeight(located.entry) + text.length + lines.length * COPY_ALLOWANCE.block > COPY_LIMIT) return refused("too-large");
     return this.tried((runner) => pasteLines(runner, range, lines));
+  }
+
+  /** Lines into one code block: plain text that the model writes in one go, whose line breaks are characters of it. */
+  private intoCode(range: Selection, lines: readonly string[]): Outcome {
+    const text = codeText(lines);
+    const outcome = this.outcome(this.runner().apply({ type: "replaceText", range, text }));
+    return outcome.ok ? { ...outcome, typed: text } : outcome;
   }
 
   /**
@@ -598,27 +613,31 @@ export class DocumentController {
     const empty = lines.length === 1 && !lines[0];
     if (!from || !to) return empty ? this.tried((runner) => deleteBlocks(runner, dividers)) : refused("unsupported");
     const [entry, last] = [this.adapter.entry(from.block)!, this.adapter.entry(to.block)!];
+    const code = isCode(entry.model);
+    const put = code ? [codeText(lines)] : lines;
     // Before anything is written, as a program given up halfway costs the undo history: what is left of the last block
     // is copied into the first one, with the lines. `tried` holds the rest to its limits.
     const rest = last.model?.kind === "text-block" ? last.model.inline.filter((part) => part.to > to.offset) : [];
-    const copied = rest.reduce((total, part) => total + part.to - Math.max(part.from, to.offset) + COPY_ALLOWANCE.atom, 0);
-    const text = lines.reduce((total, line) => total + line.length + COPY_ALLOWANCE.block, 0);
+    const breaks = isCode(last.model) ? characters(last.block.runs).slice(to.offset).split(hardBreak).length - 1 : 0;
+    const copied = rest.reduce((total, part) => total + part.to - Math.max(part.from, to.offset) + COPY_ALLOWANCE.atom, breaks * COPY_ALLOWANCE.atom);
+    const text = put.reduce((total, line) => total + line.length + COPY_ALLOWANCE.block, 0);
     if (
       copied + text > COPY_LIMIT ||
       !this.fits(
-        lines.map((line) => line.split(hardBreak).length - 1),
+        put.map((line) => line.split(hardBreak).length - 1),
         entry,
       )
     )
       return refused("too-large");
-    const whole = !from.offset && to.offset === blockText(last.block).length;
+    const whole = !code && !from.offset && to.offset === blockText(last.block).length;
     const blank = whole ? Math.max(0, lines.findIndex(Boolean)) : 0;
-    return this.tried((runner) => {
-      const result = pasteLines(runner, { from, to }, lines, blank);
+    const outcome = this.tried((runner) => {
+      const result = pasteLines(runner, { from, to }, put, blank);
       if (!result.ok || !dividers.length) return result;
       const deleted = deleteBlocks(runner, dividers);
       return deleted.ok ? result : deleted;
     }, typed);
+    return outcome.ok && code ? { ...outcome, typed: put[0] } : outcome;
   }
 
   /**
@@ -696,7 +715,8 @@ export class DocumentController {
       if (entry.parent !== null) return refused("unsupported");
       return this.outcome(this.runner().apply({ type: "insertBlock", blockType: "paragraph", before: this.nextRoot(entry.root) }));
     }
-    if (this.splitWeight(entry) > COPY_LIMIT) return refused("too-large");
+    // In code it is another line of the same block, or a new line below it: nothing is copied.
+    if (!isCode(entry.model) && this.splitWeight(entry) > COPY_LIMIT) return refused("too-large");
     return this.outcome(this.runner().apply({ type: "splitBlock", block: at.block, offset: at.offset }));
   }
 
@@ -717,7 +737,7 @@ export class DocumentController {
     const next = this.adapter.neighbor(at.block, 1);
     if (!next) return done;
     if (isAtom(next.block)) return refused(next.block.kind === "card" ? "protected" : "unsupported");
-    if (this.weight(located.entry.model) + this.weight(next.model) > COPY_LIMIT) return refused("too-large");
+    if (this.weight(located.entry.model) + this.convertedWeight(next.model) > COPY_LIMIT) return refused("too-large");
     return this.outcome(this.runner().apply({ type: "joinBlocks", block: at.block, next: next.block.ref }));
   }
 
@@ -731,6 +751,16 @@ export class DocumentController {
     const keep = this.keepCaret(at, entry.item.ref);
     const intent: EditIntent = { type: indent ? "indentListItem" : "outdentListItem", block: entry.item.ref };
     return this.outcome(this.runner().apply(intent), keep);
+  }
+
+  private indentCode({ type, range }: Extract<Edit, { type: "indentCode" | "outdentCode" }>): Outcome {
+    const length = () => {
+      const block = this.tree().get(range.from.block)?.block;
+      return block?.kind === "text-block" ? block.length : 0;
+    };
+    const before = length();
+    const outcome = this.outcome(this.runner().apply({ type, range }));
+    return outcome.ok ? { ...outcome, typed: " ".repeat(Math.max(0, length() - before)) } : outcome;
   }
 
   private toggleTask(at: Point): Outcome {
@@ -894,12 +924,12 @@ export class DocumentController {
         return this.outcome(this.runner().apply({ type: "outdentListItem", block: entry.item.ref }), this.keepCaret(at, entry.item.ref));
       }
     }
-    if (this.weight(entry.model) > COPY_LIMIT) return refused("too-large");
+    if (this.convertedWeight(entry.model) > COPY_LIMIT) return refused("too-large");
     const keep = this.keepCaret(at, at.block);
     if (listType) return this.outcome(this.runner().apply({ type: "convertToList", block: at.block, listType }), keep);
     const intent: EditIntent =
-      blockType === "paragraph"
-        ? { type: "setBlockType", block: at.block, blockType: "paragraph" }
+      blockType === "paragraph" || blockType === "codeBlock"
+        ? { type: "setBlockType", block: at.block, blockType }
         : { type: "setBlockType", block: at.block, blockType: "heading", level: blockType === "heading1" ? 1 : blockType === "heading2" ? 2 : 3 };
     return this.outcome(this.runner().apply(intent), keep);
   }
@@ -927,7 +957,8 @@ export class DocumentController {
       if (blockType === "quote" && !isAtom(entry.block)) return this.toggleQuote(at, entry);
       before = this.nextRoot(entry.root);
       // One that holds something this version does not know, which shows as nothing, stays.
-      emptyLine = entry.parent === null && entry.model?.kind === "text-block" && entry.model.length === 0 && !entry.block.protected?.length;
+      emptyLine =
+        entry.parent === null && entry.model?.kind === "text-block" && entry.model.length === 0 && !entry.block.protected?.length && !isCode(entry.model);
     }
     if (blockType === "divider") {
       const below = before === undefined ? undefined : this.tree().get(before)?.block;
@@ -1047,6 +1078,13 @@ export class DocumentController {
     return block ? copyWeight(block) : 0;
   }
 
+  /** The same where code can become a line of text: each of its line breaks is written as an element then. */
+  private convertedWeight(block: ModelBlock | undefined): number {
+    if (block?.kind !== "text-block" || !isCode(block)) return this.weight(block);
+    const breaks = block.inline.reduce((total, part) => total + (part.kind === "text" ? part.text.split("\n").length - 1 : 0), 0);
+    return this.weight(block) + breaks * COPY_ALLOWANCE.atom;
+  }
+
   private sum(blocks: readonly ModelBlock[]) {
     return blocks.reduce((total, block) => total + this.weight(block), 0);
   }
@@ -1092,18 +1130,26 @@ export class DocumentController {
     return COPY_ALLOWANCE.block + (item.index > 0 || leaf.index > 0 ? this.sum(list.children.slice(item.index + 1)) : 0);
   }
 
-  /** What Backspace at the start of a block copies: a lifted item, the enclosing quote or callout, or the two joined blocks. */
+  /**
+   * What Backspace at the start of a block copies: a lifted item, the enclosing quote or callout, or the two joined blocks.
+   * Empty code becomes a line outside everything that holds it, which copies what follows it there.
+   */
   private backspaceWeight(entry: Entry): number {
     const tree = this.tree();
     const leaf = tree.get(entry.block.ref);
     const parent = leaf?.parent;
-    let total = this.weight(entry.model);
+    if (parent && isCode(entry.model) && !characters(entry.block.runs)) return this.weight(tree.get(entry.root)?.block);
+    let total = this.convertedWeight(entry.model);
     if (parent?.kind === "block" && (parent.name === "listItem" || parent.name === "taskItem") && leaf!.index === 0) total += this.outdentWeight(parent.ref);
     if (isQuote(parent)) total += this.weight(parent);
     const previous = this.adapter.neighbor(entry.block.ref, -1);
     return total + this.weight(previous?.model);
   }
 }
+
+const isCode = (block: ModelBlock | undefined) => block?.kind === "text-block" && block.name === "codeBlock";
+/** Lines as code holds them: one text with newline characters. */
+const codeText = (lines: readonly string[]) => lines.join("\n").replaceAll(hardBreak, "\n");
 
 /** A quote or a callout, which the model edits alike. */
 const isQuote = (block: ModelBlock | null | undefined): block is ModelBlock =>

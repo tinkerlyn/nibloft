@@ -59,7 +59,7 @@ struct InputRun: Codable, Equatable {
 }
 
 enum BlockKind: String, Codable {
-  case paragraph, heading1, heading2, heading3, bullet, ordered, task, divider, card
+  case paragraph, heading1, heading2, heading3, bullet, ordered, task, codeBlock, divider, card
   var atom: Bool { self == .card || self == .divider }
   var list: Bool { self == .bullet || self == .ordered || self == .task }
 }
@@ -151,11 +151,12 @@ struct InputBlock: Codable, Equatable {
     return text.count > 40 ? text.prefix(40).trimmingCharacters(in: .whitespaces) + "…" : text
   }
 
-  /// Plain text for the pasteboard: atom labels and card previews in place of U+FFFC.
+  /// Plain text for the pasteboard: atom labels and card previews in place of U+FFFC, and the lines of code as they are stored.
   func plainText(_ from: Int, _ to: Int) -> String {
     switch kind {
     case .card: return preview ?? label ?? ""
     case .divider: return ""
+    case .codeBlock: return slice(from, to).map(\.text).joined().replacingOccurrences(of: "\u{2028}", with: "\n")
     default: return slice(from, to).map { $0.atom?.label ?? $0.text }.joined()
     }
   }
@@ -263,6 +264,7 @@ struct InputEdit: Codable {
   enum Kind: String, Codable {
     case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleCallout, toggleMark, undo, redo
     case setLink, paste, deleteBlock, setBlockType, insertBlock, insertInline, showLinkAs
+    case indentCode, outdentCode, exitCode
   }
   var type: Kind
   var at: InputPoint?

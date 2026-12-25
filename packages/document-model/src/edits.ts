@@ -1,9 +1,19 @@
 import { Fragment, Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { joinBackward, lift, liftEmptyBlock } from "@tiptap/pm/commands";
-import { EditorState, NodeSelection, TextSelection } from "@tiptap/pm/state";
+import { EditorState, NodeSelection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
-import { attributesReason, offsetIsValid, touchesProtected, type BlockRef, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
+import {
+  attributesReason,
+  offsetIsValid,
+  touchesProtected,
+  type BlockRef,
+  type Entry,
+  type Inspection,
+  type Segment,
+  type TextBlockName,
+  type TextRange,
+} from "./projection";
 import { planInsertInline, type InsertInline } from "./inlines";
 import { changeListKind } from "./listKind";
 import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
@@ -11,6 +21,7 @@ import { documentSchema as schema, validUnicode, type Attribute, type Attributes
 import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs, writeAttributes } from "./wire";
 import { planCallout } from "./callout";
 import { planMoveBlock, type MoveBlock } from "./moveBlock";
+import { clearNodes, clearsCode, codeToLine, contentFor, exitCode, isCode, leavesCode, planIndentCode, type IndentCode } from "./code";
 
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
@@ -25,10 +36,16 @@ export type EditIntent =
       attrs?: Attributes;
     }
   | { type: "setBlockAttribute"; block: BlockRef; key: string; value: Attribute }
-  | { type: "setBlockType"; block: BlockRef; blockType: "paragraph" | "heading"; level?: 1 | 2 | 3 }
-  /** Enter. With `stay`, as for a blank line of a pasted text, an empty line in a quote or callout is split and not taken out. */
+  | { type: "setBlockType"; block: BlockRef; blockType: TextBlockName; level?: 1 | 2 | 3 }
+  /**
+   * Enter. With `stay`, as for a blank line of a pasted text, an empty line in a quote or callout is split and not taken
+   * out. In code it makes a new line of the same block, and leaves the block at its end after two empty ones.
+   */
   | { type: "splitBlock"; block: BlockRef; offset: number; stay?: true }
   | { type: "insertHardBreak"; block: BlockRef; offset: number }
+  | IndentCode
+  /** Shift-Enter in code: a new line below the block. */
+  | { type: "exitCode"; block: BlockRef }
   | { type: "joinBlocks"; block: BlockRef; next: BlockRef }
   | { type: "indentListItem" | "outdentListItem"; block: BlockRef }
   | { type: "insertListItem"; list: BlockRef; before?: BlockRef; attrs?: Attributes }
@@ -275,6 +292,7 @@ function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { type: "re
   }
   if (end < start) return "invalid-range";
   if (touchesProtected(from, start, end)) return "protected-content";
+  if (intent.type === "toggleMark" && isCode(from)) return "unsupported-structure";
   read(from);
   const y = from.y as Y.XmlElement;
   if (intent.type === "replaceText") return withCaret(replace(from, start, end, intent.text), y, start + intent.text.length);
@@ -300,17 +318,18 @@ function setAttribute(entry: Entry, key: string, value: Attribute): Plan {
   return y.getAttribute(key) === value ? noChange : () => y.setAttribute(key, value as string);
 }
 
-function setBlockType(snapshot: Inspection, entry: Entry, type: "paragraph" | "heading", level?: number): Plan {
+function setBlockType(snapshot: Inspection, entry: Entry, type: TextBlockName, level?: number): Plan {
   if (entry.view.kind !== "text-block") return "unsupported-structure";
   if (!entry.clean) return "protected-content";
-  if (type !== "paragraph" && type !== "heading") return "unsupported-structure";
+  if (!["paragraph", "heading", "codeBlock"].includes(type)) return "unsupported-structure";
   if (entry.view.name === type) return type === "heading" && level !== undefined ? setAttribute(entry, "level", level) : noChange;
-  const attrs = { ...entry.clean.attrs };
-  delete attrs.level;
-  if (type === "heading" && level !== undefined) attrs.level = level;
   const target = schema.nodes[type];
+  const attrs = prose(entry.clean.attrs, Object.keys(target.spec.attrs ?? {}));
+  if (type === "heading" && level !== undefined) attrs.level = level;
   if (attributesReason(type, attrs, target.spec.attrs ?? {})) return "invalid-attribute";
-  const node = target.create(attrs, entry.clean.content);
+  const content = contentFor(target, entry.clean);
+  if (!content) return "unsupported-structure";
+  const node = target.create(attrs, content);
   if (!allows(snapshot, entry, 1, node)) return "unsupported-structure";
   const y = newElement(node);
   return () => {
@@ -662,7 +681,9 @@ function join(snapshot: Inspection, entry: Entry, next: Entry, read: ReadBlock):
       return caret(next.y as Y.XmlElement);
     };
   }
-  const merged = entry.clean.copy(entry.clean.content.append(next.clean.content));
+  const added = contentFor(entry.clean.type, next.clean);
+  if (!added) return "unsupported-structure";
+  const merged = entry.clean.copy(entry.clean.content.append(added));
   if (!allows(snapshot, entry, 2, merged)) return "unsupported-structure";
   const siblings = snapshot.parents.get(entry.parent)?.children ?? snapshot.roots;
   const hasAtom = [entry, next].some(({ segments }) => segments.some((part) => part.kind === "atom"));
@@ -679,7 +700,7 @@ function join(snapshot: Inspection, entry: Entry, next: Entry, read: ReadBlock):
       return caret(next.y as Y.XmlElement, offset);
     };
   }
-  return appendTextBlock(entry, next, () => entry.parent.delete(next.index, 1));
+  return appendTextBlock(entry, added, () => entry.parent.delete(next.index, 1));
 }
 
 function lastListItem(list: Entry): Entry {
@@ -694,20 +715,19 @@ export function lastInListAbove(inspection: Inspection, entry: Entry): Entry | u
   return above && isList(above.view.name) ? lastListItem(above).children.at(-1) : undefined;
 }
 
-function appendTextBlock(entry: Entry, next: Entry, remove: () => void): Plan {
+function appendTextBlock(entry: Entry, added: Fragment, remove: () => void): Plan {
   const y = entry.y as Y.XmlElement;
   const last = entry.segments.at(-1);
   const toAppend: ProseMirrorNode[] = [];
   let consumed = 0;
   if (last?.kind === "text") {
-    for (let i = 0; i < next.clean!.childCount; i++) {
-      const child = next.clean!.child(i);
+    for (const child of added.content) {
       if (!child.isText) break;
       toAppend.push(child);
       consumed += child.nodeSize;
     }
   }
-  const tail = newChildren(next.clean!.copy(next.clean!.content.cut(consumed)));
+  const tail = newChildren(entry.clean!.copy(added.cut(consumed)));
   return () => {
     if (last?.kind === "text") for (const node of toAppend) last.y.insert(last.y.length, node.text!, markAttrs(node.marks));
     if (tail.length) y.insert(y.length, tail);
@@ -890,7 +910,8 @@ function insertListItem(inspection: Inspection, intent: Extract<EditIntent, { ty
 function convertToList(inspection: Inspection, entry: Entry, name: ListName, read: ReadBlock): Plan {
   if (!entry.clean) return "protected-content";
   if (entry.view.kind !== "text-block" || !isList(name)) return "unsupported-structure";
-  const paragraph = schema.nodes.paragraph.create(entry.clean.attrs, entry.clean.content);
+  // As on the web, code loses the ID a link to it has.
+  const paragraph = schema.nodes.paragraph.create(isCode(entry) ? null : entry.clean.attrs, contentFor(schema.nodes.paragraph, entry.clean));
   const itemType = schema.nodes[name === "taskList" ? "taskItem" : "listItem"];
   const item = itemType.createChecked(null, paragraph);
   const list = schema.nodes[name].createChecked(null, item);
@@ -979,7 +1000,7 @@ function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Ent
 /** Whether Enter takes this line out of its quote or callout instead of splitting it: an empty one right inside it. */
 export function leavesQuote(inspection: Inspection, entry: Entry, { offset, stay }: Extract<EditIntent, { type: "splitBlock" }>): boolean {
   const empty = entry.view.kind === "text-block" && entry.view.length === 0 && offset === 0;
-  return empty && !stay && isQuote(inspection.parents.get(entry.parent)?.view.name);
+  return empty && !stay && !isCode(entry) && isQuote(inspection.parents.get(entry.parent)?.view.name);
 }
 
 function quoteEdit(
@@ -1009,7 +1030,28 @@ function quoteEdit(
     const before = siblings[first.index - 1];
     if (before && !before.clean) return "protected-content";
   }
+  return asOnTheWeb(fragment, inspection, entry, read, trailingParagraph, (doc, pos, node) => {
+    const selection = type === "deleteBlock" ? NodeSelection.create(doc, pos) : TextSelection.create(doc, pos + 1);
+    const state = EditorState.create({ doc, selection });
+    if (type === "deleteBlock") return state.tr.delete(pos, pos + node.nodeSize);
+    let tr: Transaction | undefined;
+    const command = type === "splitBlock" ? liftEmptyBlock : type === "liftFromQuote" ? lift : joinBackward;
+    command(state, (result) => {
+      tr = result;
+    });
+    return tr;
+  });
+}
 
+/** What `command` makes of the page, given the block and where it starts, written with as little as the web would write. */
+function asOnTheWeb(
+  fragment: Y.XmlFragment,
+  inspection: Inspection,
+  entry: Entry,
+  read: ReadBlock,
+  trailingParagraph: boolean,
+  command: (doc: ProseMirrorNode, pos: number, node: ProseMirrorNode) => Transaction | undefined,
+): Plan {
   // Use the web's transform on a read-only document. Keep unknown siblings
   // as placeholders, so the transform cannot copy or remove their content.
   const protectedNodes = new Set<ProseMirrorNode>();
@@ -1038,7 +1080,7 @@ function quoteEdit(
   const root = schema.topNodeType.create();
   const doc = root.copy(content(inspection.roots, root));
   const path = [entry.index];
-  for (let ancestor = holder; ancestor; ancestor = inspection.parents.get(ancestor.parent)) path.unshift(ancestor.index);
+  for (let ancestor = inspection.parents.get(entry.parent); ancestor; ancestor = inspection.parents.get(ancestor.parent)) path.unshift(ancestor.index);
   let node = doc;
   let pos = -1;
   for (const index of path) {
@@ -1046,17 +1088,8 @@ function quoteEdit(
     for (let i = 0; i < index; i++) pos += node.child(i).nodeSize;
     node = node.child(index);
   }
-  const selection = type === "deleteBlock" ? NodeSelection.create(doc, pos) : TextSelection.create(doc, pos + 1);
-  const state = EditorState.create({ doc, selection });
-  let tr = state.tr;
-  const command = type === "splitBlock" ? liftEmptyBlock : type === "liftFromQuote" ? lift : joinBackward;
-  if (type === "deleteBlock") tr.delete(pos, pos + node.nodeSize);
-  else if (
-    !command(state, (result) => {
-      tr = result;
-    })
-  )
-    return "unsupported-structure";
+  const tr = command(doc, pos, node);
+  if (!tr) return "unsupported-structure";
   // An unchanged tail may be a paragraph-shaped placeholder for another
   // block type. Append outside reconciliation so padding never displaces it.
   const unchangedTail = doc.lastChild === tr.doc.lastChild;
@@ -1284,8 +1317,37 @@ function prefersQuoteRight(left: Entry, leftNode: ProseMirrorNode, right: Entry,
   return a.mapped === b.mapped ? b.count > a.count : b.mapped;
 }
 
+/** Backspace in empty code, or in code at the start of the page: a line of text, out of all that holds it. */
+function clearCode(fragment: Y.XmlFragment, inspection: Inspection, entry: Entry, read: ReadBlock, trailingParagraph: boolean): Plan {
+  if (entry.view.kind === "text-block" && entry.view.length) return codeToLine(entry);
+  const plan = asOnTheWeb(fragment, inspection, entry, read, trailingParagraph, (doc, pos) =>
+    clearNodes(EditorState.create({ doc, selection: TextSelection.create(doc, pos + 1) }).tr),
+  );
+  if (typeof plan === "string") return plan;
+  return () => {
+    const placed = plan();
+    // What stood after the line can be a copy, and nobody edited that.
+    return placed?.anchor && { ...placed, editedBlocks: [placed.anchor.y] };
+  };
+}
+
+function newline(entry: Entry, offset: number): Plan {
+  if (!offsetIsValid(entry, offset)) return "invalid-range";
+  return withCaret(replace(entry, offset, offset, "\n"), entry.y as Y.XmlElement, offset + 1);
+}
+
+function moveBelow(above: Entry, entry: Entry): Plan {
+  const y = newElement(entry.clean!);
+  return () => {
+    entry.parent.delete(entry.index, 1);
+    above.parent.insert(above.index + 1, [y]);
+    return caret(y);
+  };
+}
+
 export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock, trailingParagraph = false): Plan | Refusal {
   if (intent.type === "insertInline") return planInsertInline(inspection, intent, read);
+  if (intent.type === "indentCode" || intent.type === "outdentCode") return planIndentCode(inspection, intent, read);
   if ("range" in intent) return rangeEdit(inspection, intent, read);
   if (intent.type === "replaceAcrossBlocks") return planAcrossBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "moveBlock") return planMoveBlock(fragment, inspection, intent, read, trailingParagraph);
@@ -1317,10 +1379,15 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
       return setAttribute(entry, intent.key, intent.value);
     case "setBlockType":
       return setBlockType(inspection, entry, intent.blockType, intent.level);
+    case "exitCode":
+      return exitCode(inspection, entry, 0);
     case "splitBlock":
+      if (leavesCode(entry, intent)) return exitCode(inspection, entry, 2);
+      if (isCode(entry)) return newline(entry, intent.offset);
       if (leavesQuote(inspection, entry, intent)) return quoteEdit(fragment, inspection, entry, intent.type, read, trailingParagraph)!;
       return split(inspection, entry, intent.offset, read);
     case "insertHardBreak":
+      if (isCode(entry)) return newline(entry, intent.offset);
       return withCaret(hardBreak(entry, intent.offset), entry.y as Y.XmlElement, intent.offset + 1);
     case "joinBlocks": {
       const next = inspection.entries.get(intent.next);
@@ -1330,6 +1397,7 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
       return quoteEdit(fragment, inspection, entry, intent.type, read, trailingParagraph) ?? deleteBlock(fragment, inspection, entry, read);
     case "backspaceAtBlockStart": {
       if (entry.view.kind !== "text-block") return "unsupported-structure";
+      if (clearsCode(entry, inspection)) return clearCode(fragment, inspection, entry, read, trailingParagraph);
       const quotePlan = quoteEdit(fragment, inspection, entry, intent.type, read, trailingParagraph);
       if (quotePlan !== undefined) return quotePlan;
       const holder = inspection.parents.get(entry.parent);
@@ -1344,7 +1412,10 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
         if (!entry.clean || !tail.clean) return "protected-content";
         if (tail.view.kind !== "text-block" || !allows(inspection, entry, 1)) return "unsupported-structure";
         read(tail);
-        return appendTextBlock(tail, entry, () => entry.parent.delete(entry.index, 1));
+        // As on the web, a line of text after code is no part of it.
+        if (isCode(tail) && !isCode(entry)) return moveBelow(tail, entry);
+        const added = contentFor(tail.clean.type, entry.clean);
+        return added ? appendTextBlock(tail, added, () => entry.parent.delete(entry.index, 1)) : "unsupported-structure";
       }
       return join(inspection, previous, entry, read);
     }

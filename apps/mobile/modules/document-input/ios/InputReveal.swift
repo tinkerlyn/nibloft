@@ -75,15 +75,19 @@ extension DocumentInputView {
     return true
   }
 
-  /// A block's lines in the text view, from the layout of its paragraph alone: TextKit 2 estimates what is above it.
+  /// A block's lines in the text view, from the layout of its own text alone: TextKit 2 estimates what is above it.
   private func frame(at index: Int) -> CGRect? {
     guard let layout = input.textLayoutManager, let content = layout.textContentManager else { return nil }
     let offset = coordinates.entries[index].range.location
     guard let start = content.location(content.documentRange.location, offsetBy: offset) else { return nil }
-    layout.ensureLayout(for: NSTextRange(location: start))
-    if let fragment = layout.textLayoutFragment(for: start), let first = fragment.textLineFragments.first, let last = fragment.textLineFragments.last {
-      let top = input.textContainerInset.top + fragment.layoutFragmentFrame.minY
-      return CGRect(x: 0, y: top + first.typographicBounds.minY, width: 1, height: max(1, last.typographicBounds.maxY - first.typographicBounds.minY))
+    // A code block has a fragment for each line.
+    let end = content.location(start, offsetBy: coordinates.entries[index].range.length) ?? start
+    layout.ensureLayout(for: NSTextRange(location: start, end: end) ?? NSTextRange(location: start))
+    if let fragment = layout.textLayoutFragment(for: start), let first = fragment.textLineFragments.first {
+      let closing = layout.textLayoutFragment(for: end) ?? fragment
+      let top = fragment.layoutFragmentFrame.minY + first.typographicBounds.minY
+      let bottom = closing.layoutFragmentFrame.minY + (closing.textLineFragments.last ?? first).typographicBounds.maxY
+      return CGRect(x: 0, y: input.textContainerInset.top + top, width: 1, height: max(1, bottom - top))
     }
     // An empty last block has no layout fragment of its own.
     guard let position = input.position(from: input.beginningOfDocument, offset: offset) else { return nil }

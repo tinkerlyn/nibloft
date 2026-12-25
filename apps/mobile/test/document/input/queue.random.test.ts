@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
-import { applyPatch, blockText, type Delivery, type Snapshot } from "../../../src/document/input/protocol";
+import { applyPatch, blockText, hardBreak, type Delivery, type Snapshot } from "../../../src/document/input/protocol";
 import { content } from "../../../src/document/input/prototypeDocument";
 import { createEditingContext } from "../../../src/document/edit/context";
 import { DocumentController } from "../../../src/document/edit/controller";
@@ -17,8 +17,9 @@ import { startInput, type InputAnswer } from "./swift";
  * a word that was not on the screen when the person asked for it.**
  */
 
-const { paragraph, node } = content;
+const { paragraph, node, text } = content;
 const p = (value: string) => paragraph(null, value);
+const code = (value: string) => node("codeBlock", {}, text(value));
 const RUNS = Number(process.env.QUEUE_RUNS ?? 40);
 const STEPS = 150;
 
@@ -59,6 +60,9 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       { body: [node("bulletList", {}, ...["one 1", "two 2"].map((line) => node("listItem", {}, p(line)))), p("three 3")], over: [1, 0, 3, 7], left: ["hello"] },
       { body: [table, p("one")], over: [1, 1, 2, 0], left: ["\ufffc", "helloone"] },
       { body: [p("one"), table], over: [1, 3, 2, 0], left: ["onehello", "\ufffc"] },
+      // Out of code, whose box and other lines stay, and into it.
+      { body: [code("zero\none 1"), p("three 3")], over: [1, 8, 2, 5], left: [`zero${hardBreak}onehello 3`] },
+      { body: [p("one 1"), code("two\nthree 3")], over: [1, 3, 2, 9], left: ["onehello 3"] },
     ];
     for (let seed = 1; seed <= RUNS; seed++) {
       const random = randomOf(seed);
@@ -141,6 +145,42 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       controller.destroy();
       context.destroy();
     }
+  });
+
+  it("lines cut from code and pasted in the same place are the same code again, their line breaks real ones on the pasteboard", async () => {
+    const lines = ["one", "", "\tthree", "four"];
+    const context = createEditingContext(contentDocument([p("above"), code(lines.join("\n")), p("below")]).getXmlFragment(DOCUMENT_FIELD), {
+      trailingParagraph: true,
+    });
+    const toView: Delivery[] = [];
+    const controller = new DocumentController(context, {
+      describe: documentDescriber(() => context.doc, describeOptions),
+      schedule: () => () => {},
+      send: (delivery) => void toView.push(delivery),
+    });
+    const page = () => context.doc.getXmlFragment(DOCUMENT_FIELD).toString();
+    const before = page();
+    const act = async (command: object) => {
+      const { revision, edits } = await ask(command);
+      controller.receive({ type: "edits", revision, edits });
+      let answer: InputAnswer | undefined;
+      for (const delivery of toView.splice(0)) answer = await ask({ deliver: delivery });
+      expect(answer?.refusals).toEqual([]);
+    };
+    const snapshot = controller.snapshot();
+    const at = (index: number, offset: number) => ({ block: snapshot.blocks[index].ref, offset });
+    await ask({ snapshot });
+    // From the line above into the code, and out of it into the line below.
+    expect((await ask({ select: { from: at(0, 3), to: at(1, 5) } })).copied).toBe("ve\none\n\n");
+    expect((await ask({ select: { from: at(1, 5), to: at(2, 2) } })).copied).toBe("\tthree\nfour\nbe");
+    const { copied } = await ask({ select: { from: at(1, 0), to: at(1, 12) } });
+    expect(copied).toBe("one\n\n\tthree\n");
+    await act({ action: "backward" });
+    expect(controller.snapshot().blocks.map(blockText)).toEqual(["above", "four", "below"]);
+    await act({ action: "paste", text: copied });
+    expect(page()).toBe(before);
+    controller.destroy();
+    context.destroy();
   });
 
   async function run(seed: number, seen: Record<"made" | "refused" | "taken", number>) {

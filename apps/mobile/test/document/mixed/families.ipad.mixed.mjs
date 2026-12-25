@@ -169,6 +169,39 @@ it("callouts written on the iPad: a line put in one, more lines and a list in it
   ]);
 });
 
+it("code written on the iPad: a line made code, more lines, a tab and a paste in it, leaving it, and code in a callout, opened by the web", async () => {
+  const steps = [
+    paste("Before code\ndef heron():\nBoots\nAfter code"),
+    (p) => [{ type: "setBlockType", at: at(p, "def heron():", 4), blockType: "codeBlock" }],
+    (p) => [{ type: "split", at: at(p, "def heron():") }],
+    (p) => [{ type: "indentCode", range: { from: at(p, "heron():\u2028"), to: at(p, "heron():\u2028") } }],
+    (p) => [{ type: "insert", at: at(p, "heron():\u2028  "), text: "return" }],
+    (p) => [{ type: "paste", range: { from: at(p, "return"), to: at(p, "return") }, text: ' "\\"\n\n# <b>&\n' }],
+    (p) => [{ type: "split", at: at(p, "<b>&\u2028") }],
+    (p) => [{ type: "split", at: at(p, "<b>&\u2028\u2028") }],
+    (p) => [{ type: "insert", at: { block: p.blocks()[2].ref, offset: 0 }, text: "ibelow" }],
+    (p) => [{ type: "toggleCallout", at: at(p, "Boots", 0) }],
+    (p) => [{ type: "setBlockType", at: at(p, "Boots", 0), blockType: "codeBlock" }],
+    (p) => [{ type: "exitCode", at: at(p, "Boo") }],
+    (p) => [{ type: "insert", at: { block: blockAfter(p, "Boots"), offset: 0 }, text: "ihat" }],
+  ];
+  const world = await ipadAuthored("ipad-code", steps);
+  expect(world.acks).toEqual(steps.map(() => ["applied"]));
+  const code = 'def heron():\n  return "\\"\n\n# <b>&';
+  expect(shown(world.pane.blocks())).toEqual([
+    "paragraph: Before code",
+    `codeBlock: ${code.replaceAll("\n", "\u2028")}`,
+    "paragraph: ibelow",
+    "codeBlock ~💡: Boots",
+    "paragraph ~💡: ihat",
+    "paragraph: After code",
+  ]);
+  await webOpensFirst(world, [
+    ...["paragraph: Before code", `codeBlock: ${code}`, "paragraph: ibelow"],
+    ...["callout{emoji=💡}", "  codeBlock: Boots", "  paragraph: ihat", "paragraph: After code"],
+  ]);
+});
+
 it("dividers written on the iPad: inserted, with Enter on one, opened by the web", async () => {
   const world = await ipadAuthored("ipad-dividers", [
     paste("Above\nBelow"),

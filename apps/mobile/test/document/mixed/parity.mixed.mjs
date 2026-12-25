@@ -124,6 +124,176 @@ for (const [title, block, presses, lines] of [
     });
   });
 
+// In code the keys write plain text into the block, and the third Enter at its end, or Shift-Enter, goes on below it.
+const coded = (text) => ({ type: "codeBlock", attrs: { language: "python" }, content: [{ type: "text", text }] });
+const CODE = "codeBlock{language=python}";
+const caretAt = (p, needle, caret) => ({ from: caret ?? at(p, needle), to: caret ?? at(p, needle) });
+const lineIn = (text) => ({ type: "bulletList", content: [{ type: "listItem", content: [paragraph("Item"), coded(text)] }] });
+const pastedLines = "one\n\ttwo";
+for (const [title, content, needle, atStart, edits, web, lines] of [
+  ["Enter in the middle of a line of code", [coded("Alpha beta")], "Alpha", false, [enterAt("Alpha")], keys("Enter"), [`${CODE}: Alpha\ntyped beta`]],
+  [
+    "Enter at the start of code",
+    [coded("Alpha")],
+    "Alpha",
+    true,
+    [(p) => ({ type: "split", at: at(p, "Alpha", 0) })],
+    keys("Enter"),
+    [`${CODE}: \ntypedAlpha`],
+  ],
+  ["Enter twice at the end of code", [coded("Alpha")], "Alpha", false, Array(2).fill(enterAt("Alpha")), keys("Enter", "Enter"), [`${CODE}: Alpha\n\ntyped`]],
+  ...[
+    ["", [coded("Alpha")], [`${CODE}: Alpha`, "paragraph: typed"]],
+    [
+      " in a callout",
+      [{ type: "callout", attrs: { emoji: "🧭", color: "blue-bg" }, content: [coded("Alpha")] }],
+      [CALLOUT, `  ${CODE}: Alpha`, "  paragraph: typed"],
+    ],
+    [
+      " in a quote",
+      [{ type: "blockquote", content: [coded("Alpha"), paragraph("Last")] }],
+      ["blockquote", `  ${CODE}: Alpha`, "  paragraph: typed", "  paragraph: Last"],
+    ],
+    [" in a list item", [lineIn("Alpha")], ["bulletList", "  listItem", "    paragraph: Item", `    ${CODE}: Alpha`, "    paragraph: typed"]],
+  ].map(([where, content, lines]) => [
+    `Enter three times at the end of code${where}`,
+    content,
+    "Alpha",
+    false,
+    Array(3).fill(enterAt("Alpha")),
+    keys("Enter", "Enter", "Enter"),
+    lines,
+  ]),
+  [
+    "Shift-Enter in code",
+    [coded("Alpha beta\n\n")],
+    "Alpha",
+    false,
+    [(p) => ({ type: "exitCode", at: at(p, "Alpha") })],
+    keys("Shift+Enter"),
+    [`${CODE}: Alpha beta\n\n`, "paragraph: typed"],
+  ],
+  [
+    "Tab in code",
+    [coded("Alpha beta")],
+    "Alpha",
+    false,
+    [(p) => ({ type: "indentCode", range: caretAt(p, "Alpha") })],
+    keys("Tab"),
+    [`${CODE}: Alpha  typed beta`],
+  ],
+  [
+    "Tab and Shift-Tab in code in a list item",
+    [lineIn("one\n    Alpha beta")],
+    "Alpha",
+    false,
+    [(p) => ({ type: "outdentCode", range: caretAt(p, "Alpha") }), (p, caret) => ({ type: "indentCode", range: caretAt(p, "Alpha", caret) })],
+    keys("Shift+Tab", "Tab"),
+    ["bulletList", "  listItem", "    paragraph: Item", `    ${CODE}: one\n  Alpha  typed beta`],
+  ],
+  [
+    "Backspace at the start of code below a line",
+    [paragraph("Above"), coded("Alpha")],
+    "Alpha",
+    true,
+    [(p) => ({ type: "joinBackward", at: at(p, "Alpha", 0) })],
+    keys("Backspace"),
+    ["paragraph: AbovetypedAlpha"],
+  ],
+  [
+    "Backspace at the start of code at the top of the page",
+    [coded("Alpha")],
+    "Alpha",
+    true,
+    [(p) => ({ type: "joinBackward", at: at(p, "Alpha", 0) })],
+    keys("Backspace"),
+    ["paragraph: typedAlpha"],
+  ],
+  [
+    "Backspace at the start of a line below code",
+    [coded("Alpha"), { type: "paragraph", content: [{ type: "text", text: "Beta", marks: [{ type: "bold" }] }] }],
+    "Beta",
+    true,
+    [(p) => ({ type: "joinBackward", at: at(p, "Beta", 0) })],
+    keys("Backspace"),
+    [`${CODE}: AlphatypedBeta`],
+  ],
+  [
+    "two lines pasted into code",
+    [coded("Alpha beta")],
+    "Alpha",
+    false,
+    [(p) => ({ type: "paste", range: caretAt(p, "Alpha"), text: pastedLines })],
+    (tab) => tab.paste(pastedLines, "<p><strong>one</strong></p><p>two</p>"),
+    [`${CODE}: Alphaone\n\ttwotyped beta`],
+  ],
+  [
+    "Code block on a line of text",
+    [paragraph("Alpha beta")],
+    "Alpha",
+    false,
+    [(p) => ({ type: "setBlockType", at: at(p, "Alpha"), blockType: "codeBlock" })],
+    async (tab) => expect(await tab.command("toggleCodeBlock")).toBe(true),
+    ["codeBlock: Alphatyped beta"],
+  ],
+  [
+    "Text on code",
+    [coded("Alpha beta")],
+    "Alpha",
+    false,
+    [(p) => ({ type: "setBlockType", at: at(p, "Alpha"), blockType: "paragraph" })],
+    async (tab) => expect(await tab.command("setParagraph")).toBe(true),
+    ["paragraph: Alphatyped beta"],
+  ],
+])
+  it(`parity with the web: ${title}, then typing`, () => {
+    const all = [...lines, "paragraph: End"];
+    return parity({
+      content: { type: "doc", content: [...content, paragraph("End")] },
+      needle,
+      atStart,
+      edit: thenType(...edits),
+      web: async (tab) => {
+        await web(tab);
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad: all, web: all }),
+    });
+  });
+// The first line is indented where the selection starts, on both sides.
+it.each([
+  ["Tab", "indentCode", "o  ne\n    two\n  three\nfour"],
+  ["Shift+Tab", "outdentCode", "one\ntwo\nthree\nfour"],
+])("parity with the web: %s over lines of code", (press, type, text) => {
+  const lines = [`${CODE}: ${text}`, "paragraph: End"];
+  return parity({
+    content: { type: "doc", content: [coded("one\n  two\nthree\nfour"), paragraph("End")] },
+    needle: "one",
+    atStart: true,
+    edit: (p) => [{ type, range: { from: at(p, "o", 1), to: at(p, "three") } }],
+    web: async (tab) => {
+      await tab.selectText("ne", "three");
+      await tab.press(press);
+    },
+    check: (result) => expect(result).toEqual({ ipad: lines, web: lines }),
+  });
+});
+// The web leaves newline characters in the line of text it makes of code, which it draws as line breaks and no other
+// command of its own writes; the iPad writes the web's line break.
+it('known difference (README, Known differences from the web: "Code"): code of several lines made a line of text', () =>
+  parity({
+    content: { type: "doc", content: [coded("Alpha\nbeta"), paragraph("End")] },
+    needle: "Alpha",
+    atStart: true,
+    edit: (p) => [{ type: "joinBackward", at: at(p, "Alpha", 0) }],
+    web: keys("Backspace"),
+    check: (result) =>
+      expect(result).toEqual({
+        ipad: ["paragraph: Alpha\u2028beta", "paragraph: End"],
+        web: ["paragraph: Alpha\nbeta", "paragraph: End"],
+      }),
+  }));
+
 // Quote takes the caret's line in, one with text or the empty one that Enter made, and takes a quoted line out. Divider
 // takes the place of an empty line. In a list or a quote, the iPad puts it below the whole list or quote instead.
 const insertAt = (blockType, needle) => (p, caret) => ({ type: "insertBlock", at: caret ?? at(p, needle), blockType });

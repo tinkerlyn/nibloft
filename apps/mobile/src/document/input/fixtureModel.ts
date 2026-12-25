@@ -5,6 +5,7 @@ import {
   at,
   blockText,
   characters,
+  hardBreak,
   isAtom,
   isList,
   scalarBoundary,
@@ -232,6 +233,10 @@ export class FixtureDocument {
       return applied(this.commit([{ type: "replaceBlocks", index: index + 1, count: 0, blocks: inserted }], target), selection(0, landing));
     }
     if (touchesProtection(block, range)) return refused("protected");
+    if (block.kind === "codeBlock") {
+      const answer = this.inCode(edit, block, index, range);
+      if (answer) return typeof answer === "string" ? refused(answer) : applied(this.commit(answer.operations, target), answer.selection);
+    }
 
     switch (edit.type) {
       case "insert":
@@ -317,7 +322,10 @@ export class FixtureDocument {
         const joined = { ...left, runs: [...left.runs, ...right.runs] };
         return applied(this.commit([{ type: "replaceBlocks", index: start, count: 2, blocks: [joined] }], target), selection(blockText(left).length, left.ref));
       }
-      // This model has text and marks only.
+      // This model has text and marks only, and takes what only code can have above.
+      case "indentCode":
+      case "outdentCode":
+      case "exitCode":
       case "insertInline":
       case "showLinkAs":
         return refused("unsupported");
@@ -348,6 +356,53 @@ export class FixtureDocument {
             : { ...block, depth: Math.min(6, Math.max(0, (block.depth ?? 0) + (edit.type === "indent" ? 1 : -1))) };
         return applied(this.commit([this.restyle(next)], target));
       }
+    }
+  }
+
+  /** What a key or a command does in a code block, where it is not what it does in any line of text. */
+  private inCode(edit: Edit, block: Block, index: number, range: Span): { operations: Operation[]; selection: Selection } | Refusal | undefined {
+    const { ref } = block;
+    const text = blockText(block);
+    const caret = (offset: number, to = offset): Selection => ({ from: { block: ref, offset }, to: { block: ref, offset: to } });
+    const put = (span: Span, inserted: string) => ({
+      operations: [this.splice(block, span, inserted ? [{ text: inserted }] : [])],
+      selection: caret(span.from + inserted.length),
+    });
+    const leave = (operations: Operation[]) => {
+      const below: Block = { ref: this.newRef(this.snapshot.blocks), kind: "paragraph", quote: block.quote, callouts: block.callouts, runs: [] };
+      return {
+        operations: [...operations, { type: "replaceBlocks" as const, index: index + 1, count: 0, blocks: [below] }],
+        selection: at({ block: below.ref, offset: 0 }),
+      };
+    };
+    switch (edit.type) {
+      case "paste": {
+        const pasted = edit.text.replace(/\r\n|\r|\n/gu, hardBreak);
+        if (pasted.length > insertLimit) return "too-large";
+        return validText(pasted) ? put(range, pasted) : "invalid-text";
+      }
+      case "split": {
+        const leaves = range.from === text.length && text.endsWith(hardBreak + hardBreak);
+        return leaves ? leave(put({ from: text.length - 2, to: text.length }, "").operations) : put(range, hardBreak);
+      }
+      case "exitCode":
+        return leave([]);
+      case "indentCode":
+      case "outdentCode": {
+        const { from, to } = range;
+        const empty = from === to;
+        const starts = [edit.type === "outdentCode" && empty ? text.lastIndexOf(hardBreak, from - 1) + 1 : from];
+        for (let next = text.indexOf(hardBreak, from); !empty && next >= 0 && next < to; next = text.indexOf(hardBreak, next + 1)) starts.push(next + 1);
+        const operations = starts.reverse().map((start) => {
+          const spaces = edit.type === "indentCode" ? 0 : /^ {0,2}/.exec(text.slice(start))![0].length;
+          return this.splice(block, { from: start, to: start + spaces }, edit.type === "indentCode" ? [{ text: "  " }] : []);
+        });
+        const moved = operations.reduce((sum, op) => sum + ("range" in op ? characters(op.runs).length + op.range.from - op.range.to : 0), 0);
+        return { operations, selection: empty ? caret(Math.max(starts[0]!, from + moved)) : caret(from, to + moved) };
+      }
+      case "toggleMark":
+      case "setLink":
+        return "unsupported";
     }
   }
 

@@ -1,21 +1,28 @@
 import { expect, it, onTestFinished } from "vitest";
+import { blockText } from "../../../src/document/input/protocol";
 import { hasSwift } from "../../ink/swift";
 import { startInput } from "../input/swift";
 import { pinnedFault } from "./expect.mjs";
 import { paragraph } from "./harness.mjs";
+import { elementsNamed } from "./model.mjs";
 import {
   applied,
   atOnce,
   BROWSER_FIRST,
+  emptyLine,
   expectSame,
   FAMILIES,
+  family,
   IPAD_FIRST,
+  isCode,
   isList,
   lines,
   names,
   onePage,
   ORDERS,
   onIpad,
+  PYTHON,
+  rangeNames,
   typedOnIpad,
   typedOnWeb,
   whole,
@@ -34,9 +41,9 @@ const texts = (k) => NAMES.slice(0, size(k)).map((name) => `${name}-${k} ${name}
 const last = (k) => NAMES[size(k) - 1];
 /** The words of a group, those of `gone` left out. */
 const wordsOf = (k, gone = []) => [...texts(k).flatMap((line) => line.split(" ")), `after-${k}`].filter((word) => !gone.includes(word));
-const keysOf = (edits, sizes = SIZES) => sizes.flatMap((count) => edits.flatMap((edit) => names.map((name) => `${count}${edit}${name}`)));
+const keysOf = (edits, sizes = SIZES) => sizes.flatMap((count) => edits.flatMap((edit) => rangeNames.map((name) => `${count}${edit}${name}`)));
 
-const pageOf = (keys) => onePage(keys.flatMap((k) => [...FAMILIES[k.slice(-3)].group(texts(k), k), paragraph(`after-${k}`)]));
+const pageOf = (keys) => onePage(keys.flatMap((k) => [...family(k).group(texts(k), k), paragraph(`after-${k}`)]));
 const typedAt = (k, place) => `${typedOnWeb(k)}${place}`;
 /** The web's typing in the line below each group. */
 const typeBelow = async (tab, keys, typed) => {
@@ -83,21 +90,26 @@ const EDITS = {
     own: (k) => [`ione${k}`],
     lines: (k, typed) => lines(k, `${head(k, typed)} ione${k} ${tail(k, typed)}`),
   },
-  // Each further line as if Enter had been pressed in the middle of the line, as text follows it: the same kind of block.
+  // Each further line as if Enter had been pressed in the middle of the line, as text follows it: the same kind of block,
+  // or a line of the same code.
   q: {
     edit: (pane, k) => pane.batch([{ type: "paste", range: inside(pane, k), text: ` ipaste${k}\nisecond${k}\nithird${k} ` }]),
     own: (k) => [`ipaste${k}`, `isecond${k}`, `ithird${k}`],
-    lines: (k, typed) => lines(k, `${head(k, typed)} ipaste${k}`, `isecond${k}`, `ithird${k} ${tail(k, typed)}`),
+    lines: (k, typed) => {
+      const all = [`${head(k, typed)} ipaste${k}`, `isecond${k}`, `ithird${k} ${tail(k, typed)}`];
+      return isCode(k) ? lines(k, all.join("\u2028")) : lines(k, ...all);
+    },
+  },
+  // Three words in one line, each with the ending every word of the group has.
+  r: {
+    edit: (pane, k) => pane.batch([{ type: "paste", range: inside(pane, k), text: ` ${EDITS.r.own(k).join(" ")} ` }]),
+    own: (k) => [`ipaste${k}`, `isecond${k}`, `ithird${k}`],
   },
 };
 const editOf = (k) => EDITS[k[1]];
 
-/**
- * Every group of `keys`: the iPad's edit, and the browser's typing at `places` of it. All that `expectSame` holds, holds
- * for the text that is on the page. Returns the typed words that are nowhere.
- */
-async function whileBrowserTypes(order, keys, places) {
-  const world = await pageOf(keys);
+/** Every group of `keys`: the iPad's edit, and the browser's typing at `places` of it. Returns what the browser typed. */
+async function bothEdit(world, order, keys, places) {
   const { pane, tab } = world;
   const at = {
     first: (k) => `alpha-${k}`,
@@ -117,6 +129,16 @@ async function whileBrowserTypes(order, keys, places) {
       for (const { needle, text } of typing) await tab.typeAt(needle, text);
     },
   });
+  return typing;
+}
+
+/**
+ * `bothEdit`, after which all that `expectSame` holds, holds for the text that is on the page. Returns the typed words
+ * that are nowhere.
+ */
+async function whileBrowserTypes(order, keys, places) {
+  const world = await pageOf(keys);
+  const typing = await bothEdit(world, order, keys, places);
   const text = world.w.serverText(world.pageId);
   const lost = typing.map(({ typed }) => typed).filter((typed) => !text.includes(typed));
   const shownAt = (k) => (place) => (places.includes(place) && !lost.includes(typedAt(k, place)) ? pressed(k, place) : "");
@@ -147,11 +169,16 @@ for (const [what, edits] of Object.entries(ACTIONS)) {
 // Decided: the deletion may win over typing in a line it takes away, as between two browsers. In the last line, whose
 // rest moves up, it is the window every join of the iPad's has.
 const ALL = Object.values(ACTIONS).flat();
+// The iPad compares the text of an edit it has just made to tell what the edit moved, and takes the words pasted here for
+// the ones they share an ending with. Three lines go into code in one edit; between paragraphs, only one line does.
+// By the group's key, the pasted word the browser's ends up in.
+const SPLIT = { "4rpar": "ithird", "4qcod": "isecond" };
+const MISTAKEN = Object.keys(SPLIT).filter((k) => rangeNames.includes(k.slice(-3)));
 for (const [order, places] of [
   [BROWSER_FIRST, ["middle"]],
   [IPAD_FIRST, ["middle", "last"]],
 ]) {
-  const keys = keysOf(ALL);
+  const keys = keysOf(ALL).filter((k) => order === IPAD_FIRST || !MISTAKEN.includes(k));
   const typedIn = (place) => keys.filter((k) => place !== "middle" || size(k) > 2).map((k) => typedAt(k, place));
   it.fails(
     `FAULT: the iPad deletes, types over or pastes over four blocks while the browser types in ${places.length > 1 ? "a middle or the last one" : "a middle one"}: ${order} (README, Not yet supported: "What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it")`,
@@ -165,6 +192,28 @@ for (const [order, places] of [
     ),
   );
 }
+
+it.skipIf(!MISTAKEN.length).fails(
+  `FAULT: the iPad pastes words that end like the text they replace while the browser types in a middle block: ${BROWSER_FIRST} (README, Not yet supported: "What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it")`,
+  pinnedFault(
+    {
+      what: "the browser's word stays, inside a pasted one",
+      correct: [],
+      observed: MISTAKEN.map((k) => `${SPLIT[k]}${typedAt(k, "middle")} ${k}`),
+    },
+    async (check) => {
+      const world = await pageOf(MISTAKEN);
+      await bothEdit(world, BROWSER_FIRST, MISTAKEN, ["middle"]);
+      const { server: text, ...sides } = await world.w.observe(world.pageId, world.ipad, world.pane, world.tab);
+      for (const side of ["stored", "browser", "ipadModel", "replica"]) expect(sides[side], side).toBe(text);
+      check(
+        MISTAKEN.filter((k) => !EDITS[k[1]].own(k).every((word) => text.split(/\s/).includes(word))).map(
+          (k) => text.match(`\\S*${typedAt(k, "middle")} \\S*`)?.[0],
+        ),
+      );
+    },
+  ),
+);
 
 // From one list, quote or callout into the next one: the lines after the range join the first, as on the web, and so are
 // written again there. A group's key ends in the family of the second; its first letters name that of the first.
@@ -231,8 +280,8 @@ for (const order of ORDERS) {
     await atOnce(world, order, {
       onIpad: () => {
         for (const k of keys) {
-          const [from, to] = [pane.find(`alpha-${k}`, true), pane.find(`${last(k)}end-${k}`)];
-          applied(pane.batch([{ type: "delete", range: { from: { block: from.block.ref, offset: 0 }, to: { block: to.block.ref, offset: to.offset } } }]));
+          const [from, to] = [pane.find(`alpha-${k}`).block, pane.find(`${last(k)}end-${k}`).block];
+          applied(pane.batch([{ type: "delete", range: { from: { block: from.ref, offset: 0 }, to: { block: to.ref, offset: blockText(to).length } } }]));
         }
       },
       onWeb: () => typeBelow(tab, keys, typedOnWeb),
@@ -241,7 +290,7 @@ for (const order of ORDERS) {
       world,
       withBelow(
         // One empty line stays, but of a list whose every item goes nothing does, as on the web.
-        whole(keys, (k) => (isList(k) ? [] : lines(k, "").map((line) => line.replace(/: $/, "")))),
+        whole(keys, (k) => (isList(k) ? [] : [emptyLine(k)])),
         (k) => ` ${typedOnWeb(k)}`,
       ),
       { once: keys.flatMap((k) => [`after-${k}`, typedOnWeb(k)]) },
@@ -283,6 +332,97 @@ for (const order of ORDERS) {
       ),
       { once: keys.flatMap((k) => [...wordsOf(k, insideWords(k)), typedOnWeb(k), `wmore${k}`]) },
     );
+  });
+}
+
+// From a line of text into code and from code into a line of text, past a code block that goes. Where the range starts
+// decides, as in the web's editor: code stays code, in its box, and takes the rest of the line; a line takes the rest of
+// the code, with a hard break for each newline. A range from the very start of a line leaves the code it ends in as it is.
+const [HEAD, TAIL] = [(k) => `lfirst${k} lgone${k}`, (k) => `lcut${k} llast${k}`];
+const program = (k) => `cone${k}\n\tctwo${k} cgone${k}\ncmid${k} cthree${k}\n\n\tcfour${k}\ncfive${k}`;
+const codeBlock = (text) => ({ type: "codeBlock", attrs: PYTHON, content: [{ type: "text", text }] });
+const between = (k) => codeBlock(`cbetween${k}\nx`);
+const CROSSING = {
+  into: {
+    group: (k) => [paragraph(HEAD(k)), between(k), codeBlock(program(k))],
+    range: (k) => [`lfirst${k}`, `cthree${k}`],
+    kept: (k, typed) => [`lfirst${k}${typed("first")}`, `cthree${k}\n\n\tcfour${k}\ncfive${k}${typed("last")}`],
+    last: (k) => `cfive${k}`,
+    shows: (texts) => texts.map((text) => `paragraph: ${text}`),
+  },
+  start: {
+    group: (k) => [paragraph(HEAD(k)), between(k), codeBlock(program(k))],
+    range: (k) => [undefined, `cthree${k}`],
+    kept: (k, typed) => ["", `cthree${k}\n\n\tcfour${k}\ncfive${k}${typed("last")}`],
+    last: (k) => `cfive${k}`,
+    // Something typed or pasted takes the place of the line's text, so only a deletion takes the line along.
+    edits: ["d"],
+    shows: (texts) => [`codeBlock (Python): ${texts.join("\n")}`],
+  },
+  outof: {
+    group: (k) => [codeBlock(program(k)), between(k), paragraph(TAIL(k))],
+    range: (k) => [`ctwo${k}`, `llast${k}`],
+    kept: (k, typed) => [`cone${k}\n\tctwo${k}${typed("first")}`, `llast${k}${typed("last")}`],
+    last: (k) => `llast${k}`,
+    shows: (texts) => [`codeBlock (Python): ${texts.join("\n")}`],
+  },
+};
+const PUT = { d: () => "", t: (k) => typedOnIpad(k), p: (k) => `ione${k}`, q: (k) => `ipaste${k}\n\tisecond${k}\nithird${k}` };
+for (const order of ORDERS) {
+  const places = order === BROWSER_FIRST ? ["first", "last", "beside"] : ["first", "beside"];
+  it(`the iPad deletes, types over and pastes over a range that starts or ends inside code, whose line breaks stay, while the browser types in the ${places.join(", ").replace("beside", "line below")}: ${order}`, async () => {
+    const groups = Object.entries(CROSSING).flatMap(([name, crossing]) =>
+      (crossing.edits ?? Object.keys(PUT)).map((edit) => ({ ...crossing, name, edit, k: `${edit}${name}` })),
+    );
+    const world = await onePage(groups.flatMap(({ k, group }) => [...group(k), paragraph(`after-${k}`)]));
+    const { w, pageId, pane, tab } = world;
+    /** What the browser types at a place of a group, where that place stays and it types there in this order. */
+    const typed = (name, k) => (place) => (places.includes(place) && !(name === "start" && place === "first") ? pressed(k, place) : "");
+    await atOnce(world, order, {
+      onIpad: () => {
+        for (const { k, edit, range: ends } of groups) {
+          const [from, to] = ends(k);
+          const start = from ? pane.find(from) : { ...pane.find(`lfirst${k}`), offset: 0 };
+          const end = pane.find(to, true);
+          const range = { from: { block: start.block.ref, offset: start.offset }, to: { block: end.block.ref, offset: end.offset } };
+          const text = PUT[edit](k);
+          applied(pane.batch([edit === "d" ? { type: "delete", range } : { type: edit === "t" ? "replace" : "paste", range, text }]));
+        }
+      },
+      onWeb: async () => {
+        for (const { name, k, range, last } of groups) {
+          const at = { first: range(k)[0], last: last(k), beside: `after-${k}` };
+          for (const place of places) if (typed(name, k)(place)) await tab.typeAt(at[place], typed(name, k)(place));
+        }
+      },
+    });
+    /** Each group's text after the edit, a line break of any kind as a newline character. */
+    const result = ({ name, k, edit, kept }) => kept(k, typed(name, k)).join(PUT[edit](k));
+    const pasted = (group) => (group.name === "into" && group.edit === "q" ? 2 : 0);
+    const texts = (group) => {
+      const all = result(group).split("\n");
+      // In a line of text, each further line of the paste is a line of its own.
+      return [...all.slice(0, pasted(group)), all.slice(pasted(group)).join("\n")];
+    };
+    await expectSame(
+      world,
+      groups.flatMap((group) => [
+        ...group.shows(texts(group)).map((line) => line.replaceAll("\n", "\u2028")),
+        `paragraph: after-${group.k}${typed(group.name, group.k)("beside")}`,
+      ]),
+      { once: groups.flatMap((group) => [...result(group).split(/\s+/).filter(Boolean), `after-${group.k}`]) },
+    );
+    // The body itself: code holds newline characters and keeps its attributes, a line of text holds hard breaks.
+    const body = w.serverDoc(pageId).getXmlFragment("default").toString();
+    expect(body).not.toContain("\u2028");
+    const inCode = groups.filter(({ name }) => name !== "into");
+    const codes = elementsNamed(w.serverDoc(pageId), "codeBlock");
+    expect(codes.map((node) => node.toArray().map(String).join(""))).toEqual(inCode.map(result));
+    expect(codes.map((node) => [node.getAttribute("language"), node.getAttribute("wrap")])).toEqual(inCode.map(() => Object.values(PYTHON)));
+    const breaks = groups.filter(({ name }) => name === "into").flatMap((group) => texts(group).map((text) => text.split("\n").length - 1));
+    const linesOfText = elementsNamed(w.serverDoc(pageId), "paragraph").filter((node) => !node.toString().includes("after-"));
+    expect(linesOfText.map((node) => node.toArray().filter(({ nodeName }) => nodeName === "hardBreak").length)).toEqual(breaks);
+    for (const node of linesOfText) expect(node.toString()).not.toContain("\n");
   });
 }
 

@@ -4,6 +4,8 @@ import {
   body,
   check,
   close,
+  code,
+  codeEdits,
   editCases,
   editTypes,
   equalBytes,
@@ -28,14 +30,15 @@ function fixture(type: Edit) {
   const doc = fresh(17);
   const previous = paragraph("before");
   const target = paragraph("edited");
-  const next = paragraph("after");
+  const next = codeEdits.has(type) ? code("  after") : paragraph("after");
   const priorItem = xml("listItem", previous);
   const item = xml("listItem", target, type === "liftFromCallout" ? xml("callout", next) : next);
   const list = xml("bulletList", priorItem, item, listItem("last"));
   const quote = xml("blockquote", list);
   body(doc).insert(0, [quote, paragraph("outside")]);
   // The first child of a list item must stay a paragraph.
-  const prose = ["setBlockType", "deleteBlock", "convertToList", "wrapInQuote", "wrapInCallout", "liftFromCallout"].includes(type) ? next : target;
+  const second = ["setBlockType", "deleteBlock", "convertToList", "wrapInQuote", "wrapInCallout", "liftFromCallout", ...codeEdits];
+  const prose = second.includes(type) ? next : target;
   const intent = editCases[type]({ first: ref(prose), next: ref(next), item: ref(item), list: ref(list), root: ref(quote), offset: 2 });
   return { doc, intent, quote, list, item, prose, neighbor: prose === target ? next : target };
 }
