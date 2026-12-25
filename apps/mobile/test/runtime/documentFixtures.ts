@@ -67,6 +67,8 @@ export function run(value: string) {
 
 export const paragraph = (value: string) => xml("paragraph", run(value));
 export const code = (value: string) => xml("codeBlock", run(value));
+export const title = (value: string) => xml("detailsSummary", run(value));
+export const toggle = (head: Y.XmlElement, ...held: Y.XmlElement[]) => xml("details", head, xml("detailsContent", ...held));
 export const listItem = (value: string) => xml("listItem", paragraph(value));
 
 /** Put every protected content shape beside an editable inline fixture. */
@@ -175,6 +177,8 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
   liftFromQuote: ({ first }) => ({ type: "liftFromQuote", block: first }),
   wrapInCallout: ({ first }) => ({ type: "wrapInCallout", block: first }),
   liftFromCallout: ({ first }) => ({ type: "liftFromCallout", block: first }),
+  wrapInToggle: ({ first }) => ({ type: "wrapInToggle", block: first, level: 2 }),
+  unwrapToggle: ({ first }) => ({ type: "unwrapToggle", block: first }),
   moveBlock: ({ first }) => ({ type: "moveBlock", block: first, direction: "down" }),
   deleteBlock: ({ first }) => ({ type: "deleteBlock", block: first }),
   backspaceAtBlockStart: ({ first }) => ({ type: "backspaceAtBlockStart", block: first }),

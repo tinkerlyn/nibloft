@@ -108,10 +108,19 @@ function holdsUnits({ content, countable, parent, parentSub }: Y.Item): boolean 
 
 /** A hard break shows what a newline character in code does: the one becomes the other when code becomes text or text code. */
 const LINE_BREAK = "\n";
+/** What a space in the title of a toggle shows: it can be a copy of a line break, which a title does not take. */
+const TITLE_SPACE = " in a title";
+/** Whether a unit shows the same as the one it is written for. */
+const showsAs = (shows: string, was: string) =>
+  shows === was || (shows === TITLE_SPACE && (was === " " || was === LINE_BREAK)) || (was === TITLE_SPACE && shows === " ");
 
 /** What each unit of an item shows: its character, or the name of its node. */
-function shownBy({ content }: Y.Item): (offset: number) => string {
-  if (content instanceof Y.ContentString) return (offset) => content.str[offset]!;
+function shownBy({ content, parent }: Y.Item): (offset: number) => string {
+  if (content instanceof Y.ContentString) {
+    const line = parent instanceof Y.XmlText ? parent.parent : undefined;
+    const title = line instanceof Y.XmlElement && line.nodeName === "detailsSummary";
+    return (offset) => (title && content.str[offset] === " " ? TITLE_SPACE : content.str[offset]!);
+  }
   const node = content instanceof Y.ContentType && content.type instanceof Y.XmlElement ? content.type.nodeName : undefined;
   const name = node === "hardBreak" ? LINE_BREAK : node ? `<${node}>` : "<embed>";
   return () => name;
@@ -151,7 +160,7 @@ function repairWritten({ doc }: Y.Transaction, report: RepairReport): Written {
   for (const { from, to, sources } of report.copied) {
     const copies = [...unitsIn(doc, { client: doc.clientID, clock: from }, to - from)];
     const copied = sources.flatMap((source) => [...unitsIn(doc, source, source.len ?? 1)]);
-    if (copies.length !== copied.length || copies.some(({ shows }, index) => shows !== copied[index]!.shows)) continue;
+    if (copies.length !== copied.length || copies.some(({ shows }, index) => !showsAs(shows, copied[index]!.shows))) continue;
     copies.forEach((copy, index) => addCopy(written.copies, copy, copied[index]!));
   }
   // The tracker can reach a copy by two ways, each from the same source.
@@ -297,7 +306,7 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
   const placeOf = new Map<Unit, number>();
   for (const [place, unit] of after.entries()) {
     const at = belongs(place);
-    if (unit.shows !== (at < 0 ? typed[-1 - at] : before[at]!.shows)) return undefined;
+    if (!showsAs(unit.shows, at < 0 ? typed[-1 - at]! : before[at]!.shows)) return undefined;
     if (unit.before && unit !== before[at]) placeOf.set(unit, place);
   }
   const written = nothing();

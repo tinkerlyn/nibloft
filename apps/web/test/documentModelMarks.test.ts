@@ -47,6 +47,8 @@ const hr = () => schema.node("horizontalRule");
 const br = () => schema.node("hardBreak");
 const mention = () => schema.node("userMention", { id: "m1", userId: "u1", name: "Ann", by: "u2" });
 const code = (value: string) => schema.node("codeBlock", { language: "ts" }, schema.text(value));
+const toggle = (title: PMNode[], ...held: PMNode[]) =>
+  schema.node("details", { level: 2 }, [schema.node("detailsSummary", null, title), schema.node("detailsContent", null, held)]);
 const image = () => schema.node("image", { src: "https://example.com/heron.jpg", alt: "A heron" });
 const equation = () => schema.node("mathBlock", { latex: "x^2" });
 const [href, other] = ["https://example.com/", "https://example.org/other"];
@@ -89,6 +91,7 @@ const pages: Record<string, PMNode> = {
   links: doc(p("ab", text("cd", ["link", { href }])), p(text("ef", ["link", { href }], ["bold"])), h(text("gh", ["link", { href: other, icon: "🐦" }]), "ij")),
   "atoms and line breaks": doc(p("ab", mention(), "cd"), p(mention()), p("ef", br(), text("gh", ["bold"])), p(br())),
   "blocks without text to mark": doc(p("ab"), hr(), p(text("cd", ["bold"])), code("let a"), image(), equation(), ul(li(p("ef"), code("let b"))), p("gh")),
+  toggles: doc(p("ab"), toggle([text("cd"), text("ef", ["bold"])], p("gh"), toggle([], p(text("ij", ["bold"])))), p("kl")),
 };
 
 /** The link dialog, opened on the selection and closed with an address, or with "Remove". */
@@ -248,11 +251,12 @@ test("marks over random ranges of random pages, one after another, are as the we
   const piece = () => (r(6) ? text("abc".slice(r(3)), ...marked()) : r(2) ? mention() : br());
   const line = () => (r(4) ? p : h)(...some(3, piece));
   const block = (depth: number): PMNode => {
-    const kind = r(depth ? 9 : 6);
+    const kind = r(depth ? 10 : 6);
     if (kind < 5) return line();
     if (kind === 5) return [hr, image, equation, () => code("let a")][r(4)]();
     const inside = () => [block(depth - 1), ...some(2, () => block(depth - 1))];
     if (kind === 6) return (r(2) ? bq : callout)(...inside());
+    if (kind === 9) return toggle(r(4) ? [text("abc".slice(r(3)), ...marked())] : [], ...inside());
     const items = [p("ab"), ...some(2, line)].map((first) => [first.type.name === "heading" ? p("cd") : first, ...some(1, () => block(depth - 1))]);
     return kind === 7 ? ul(...items.map((content) => li(...content))) : tl(...items.map((content) => ti(...content)));
   };

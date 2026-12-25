@@ -44,6 +44,17 @@ const nodes = {
     defining: true,
     attrs: { blockId, ...edited, language: { default: null }, wrap: { default: false } },
   },
+  // Its own children stand in it once each: nothing may ever put a second title or content box in.
+  details: {
+    content: "detailsSummary detailsContent",
+    group: "block",
+    defining: true,
+    isolating: true,
+    allowGapCursor: false,
+    attrs: { color, blockId, level: { default: null } },
+  },
+  detailsSummary: { content: "text*", defining: true, isolating: true, selectable: false, attrs: { blockId } },
+  detailsContent: { content: "block+", defining: true, selectable: false, attrs: { blockId } },
   horizontalRule: { group: "block", attrs: { blockId } },
   hardBreak: { group: "inline", inline: true, selectable: false, linebreakReplacement: true },
   ...inlineAtomNodes,
@@ -94,7 +105,7 @@ export function validUnicode(value: string): boolean {
 /** TipTap's generated specs mostly supply defaults. Enforce the web's stored primitive domains here too. */
 export function validAttribute(key: string, value: unknown, owner: string): value is Attribute {
   if (typeof value === "string" && !validUnicode(value)) return false;
-  if (value === null) return !["level", "start", "checked", "wrap"].includes(key);
+  if (value === null) return (key === "level" && owner === "details") || !["level", "start", "checked", "wrap"].includes(key);
   switch (key) {
     case "level":
       return value === 1 || value === 2 || value === 3;

@@ -204,7 +204,19 @@ subscriptions. The caller owns the Y.Doc.
   `outdentCode` put in or take out two spaces at the caret, or on each line of the
   range. `setBlockType` changes a text block to code and back. A line with an inline
   item does not become code, by that or by a join: the web drops the item.
-  Bind a web page body with `{ trailingParagraph: true }` as the third
+- A toggle (`toggle.ts`) is a block of two parts: its title, a text block named `detailsSummary` that holds text
+  and marks and nothing else, and the box with the blocks it holds. The web deletes the whole toggle, for everyone,
+  if its title holds a line break or a mention, or if it has a second title or box, so no edit and no repair writes one. A line
+  break in text that becomes a title turns into a space, and a line with an inline item does not become one.
+  `wrapInToggle` makes a toggle of a line, with an empty line in it; `unwrapToggle` on the title makes a line of
+  it again, with what the toggle held below. Backspace at the start of the title does the same.
+  Whether a toggle is open is not part of the page. Where a key goes by it, `open` on `splitBlock` and
+  `backspaceAtBlockStart` lists the open ones: Enter in the title of an open toggle goes to a new first line in it, of a closed
+  one to a new line below. Enter on the empty last line leaves the toggle. Backspace on an empty first line, or an
+  empty line below a toggle, takes the line away and puts the caret at the end of the text a person sees above it.
+  With `{ toggles: false }` in the options of `bindDocument` every toggle is an opaque block. The iPad's
+  editor binds that way until it can draw them.
+- Bind a web page body with `{ trailingParagraph: true }` as the third
   argument to `bindDocument`. Quote and callout commands then apply the same trailing
   paragraph rule as the web page. The default matches synced blocks,
   which can end in a quote.
@@ -230,7 +242,7 @@ subscriptions. The caller owns the Y.Doc.
   Three things are refused, and nothing is written then:
   - **A block the model does not fully know**, from the first block to the last,
     both of them whole: `protected-content`, with the block in the way as `block`.
-    That is any card (a table, a toggle) and a paragraph with a mark
+    That is any card (a table, an image) and a paragraph with a mark
     or a node of a later version. Dividers go. So is a range after which such a
     block would have to be copied, as the rest of a list that joins the first one.
   - **A deletion one undo could not bring back:** `unsupported-structure` with
@@ -241,6 +253,10 @@ subscriptions. The caller owns the Y.Doc.
     or 90 KB of prose. The limit is for one edit. A caller has to make it an undo
     step of its own.
   - **A range the wrong way round or inside one block:** `invalid-range`.
+
+  A toggle that lies whole in the range goes. One that an end of it lies in keeps its title and its box, emptied where
+  the range covers them. The model does not know which toggles are closed: a caller that shows them closed has to
+  refuse a range over text nobody sees.
 - `moveBlock` moves a block up or down past the one beside it, as the web's
   Mod+Shift+Arrow does. `block` can be any line: what moves is the innermost list
   item around it, with all it holds, or else the block of the page it is or is in.
@@ -613,6 +629,9 @@ give `undefined`, or a wrong answer where letters repeat. So
 after it. The word it was chosen for is gone, and the text written again behind it is
 `copies`.
 
+**A space in the title of a toggle** can be the copy of a line break, which a title does not take. It is the only copy
+that does not show what its source shows.
+
 **An edit across blocks** types, removes and moves at once: the typed text is in
 `typed`, what is left of the last block and what joins the first one with it are
 `copies`, and all between the two points is a removal, which no copy stands for. The
@@ -708,7 +727,7 @@ edit of a random walk with what follows from the characters: in documents where
 every character is another one, what each unit is follows from its character
 alone; in documents of three letters, equal letters change places. In both, what the
 copies say is read in order and compared with the character each place must hold,
-through undo and redo, with and without callouts, code and moves. Where each place went
+through undo and redo, with and without callouts, code, moves and toggles. Where each place went
 follows there from the kind of edit.
 `written.order.test.ts` takes nothing about the order for granted: it makes each edit
 on two pages of the same shape, one where every letter is another one and one where
@@ -739,13 +758,14 @@ Setting the number of seeds also prints what the run held.
 ## Coverage and extending the model
 
 Supported families include paragraphs, headings, code blocks, bullet/ordered/task lists and
-items, blockquotes, callouts, dividers, hard breaks, link chips, inline math, page links,
+items, blockquotes, callouts, toggles, dividers, hard breaks, link chips, inline math, page links,
 date mentions, user and group mentions, and the web's bold, italic,
 underline, strike, code, link, text color and highlight marks. Shared attrs
 include block IDs, alignment, colors, edit metadata and task repeat fields.
 Dividers and blockquotes support projection, insertion and their known
 attributes; callouts projection, wrapping and lifting, and the emoji, color
-and block ID the web stores. Lists support item indentation and lifting. Nested nodes with
+and block ID the web stores; toggles projection, making and unmaking, and their
+level, color and block ID. Lists support item indentation and lifting. Nested nodes with
 unsupported attributes, incompatible positions or unknown content they
 would have to move remain protected. Tables, columns, tabs, synced blocks,
 embedded databases and other block families remain opaque. The package
@@ -769,13 +789,13 @@ treated as opaque.
    release Hermes before shipping the family.
 
 Edits across blocks have their tests in `ranges*.test.ts`. The web's
-`documentModelRanges.test.ts` compares them with its own editor: every range of ten
+`documentModelRanges.test.ts` compares them with its own editor: every range of its
 pages, each kind of block at both ends and in between, and random pages
 (`RANGE_PAGES`, 60 by default). The iPad's `ranges.undo.test.ts` undoes the largest
 deletion that is let through.
 
 Marks have theirs in `marks.test.ts`. The web's `documentModelMarks.test.ts` compares
-them with its own commands and its link dialog: every range of seven pages, random pages
+them with its own commands and its link dialog: every range of eight pages, random pages
 (`MARK_PAGES`, 60 by default), and what two browsers make of the same edit and typing.
 
 Inserted items have theirs in `inlines.test.ts` and, with a browser typing in the same
@@ -783,9 +803,13 @@ line, in `inlines.moves.test.ts`. The web's `documentModelInlines.test.ts` compa
 them with its own commands: each kind at ten places of a line, and what a peer types
 in the line meanwhile.
 
+Toggles have theirs in `toggle.test.ts`, also for what a repair does where someone writes in a line that became a title.
+The web's `documentModelToggle.test.ts` compares each key and command with its own, open and closed, at every place a
+toggle can stand; those for ranges, marks and moves have toggles among their pages.
+
 Moves have theirs in `moveBlock.test.ts` and, beside someone else's edits, in
 `moveBlock.concurrent.test.ts`. The web's `documentModelMoveBlock.test.ts` compares them
-with its own key and its own selected blocks: every line of thirteen pages both ways,
+with its own key and its own selected blocks: every line of fourteen pages both ways,
 every run of blocks, and random pages with cards (`MOVE_PAGES`, 60 by default).
 
 Test the package with `pnpm --filter @nibloft/document-model test`. The

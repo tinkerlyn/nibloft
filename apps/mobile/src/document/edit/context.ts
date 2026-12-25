@@ -292,7 +292,7 @@ export class EditingContext implements UndoHistory {
   // The editing document
 
   private attach(doc: Y.Doc, fragment: Y.XmlFragment) {
-    const binding = bindDocument(fragment, this.tracking, { trailingParagraph: this.trailingParagraph });
+    const binding = bindDocument(fragment, this.tracking, { trailingParagraph: this.trailingParagraph, toggles: false });
     const manager = new Y.UndoManager(fragment, {
       trackedOrigins: new Set<unknown>([DOCUMENT_EDIT_ORIGIN]),
       captureTimeout: CAPTURE_WINDOW_MS,

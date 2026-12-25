@@ -46,6 +46,12 @@ const node =
     schema.node(name, attrs, content);
 const [doc, li, ul, bq] = [node("doc"), node("listItem"), node("bulletList"), node("blockquote")];
 const co = node("callout", { emoji: "🌧️", color: "blue-bg", blockId: "id-callout" });
+/** A toggle with every attribute it can have. */
+const tg = (title: string, ...held: PMNode[]) =>
+  schema.node("details", { level: 2, color: "green", blockId: `id-toggle-${title}` }, [
+    schema.node("detailsSummary", { blockId: `id-title-${title}` }, title ? text(title) : undefined),
+    schema.node("detailsContent", null, held),
+  ]);
 const [ol, tl] = [node("orderedList", { start: 3 }), node("taskList")];
 const ti = (checked: boolean, ...content: PMNode[]) => node("taskItem", { checked })(...content);
 const hr = () => schema.node("horizontalRule");
@@ -67,6 +73,14 @@ const pages: Record<string, PMNode> = {
   callouts: doc(co(p("c1"), h("c2"), ul(li(p("i1")), li(p("i2")))), p("mid"), co(p("d1"), co(p("e1")), p("d2")), ul(li(p("x"), co(p("y"), p("z")))), p("end")),
   "callouts and quotes": doc(co(p("only")), bq(p("q1"), co(p("q2"))), co(bq(p("r1")), p("r2")), p()),
   "a list first in a quote": doc(bq(ul(li(p("i1"), p("i2")))), bq(p("only")), ul(li(p("x"), bq(p("y"), p("z")))), p()),
+  toggles: doc(p("above"), tg("title", p("one"), h("two"), p()), p("mid"), tg("lone", p()), tg("", p("nt"), hr()), p("end")),
+  "toggles in a toggle": doc(tg("outer", p("x"), tg("inner", p("y"), p("z")), p("w")), tg("next", tg("only", p("v"))), p("end")),
+  "toggles in lists, quotes and callouts": doc(
+    ul(li(p("i1"), tg("t1", p("a1"), ul(li(p("b1")), li(p("b2"))))), li(p("i2"))),
+    bq(tg("t2", bq(p("c1")), p("c2"))),
+    co(p("d1"), tg("t3", p("d2"))),
+    p("end"),
+  ),
   dividers: doc(hr(), p("one"), hr(), hr(), ul(li(p("two"), hr(), p("three"))), hr(), p("four")),
   "inline content": doc(
     p("ab", mention("m1"), "cd", br(), "ef"),
@@ -80,9 +94,9 @@ const pages: Record<string, PMNode> = {
 
 /** The text blocks of a document, each with where its content starts. */
 function textBlocks(from: PMNode) {
-  const found: { start: number; size: number }[] = [];
+  const found: { block: PMNode; start: number; size: number }[] = [];
   from.descendants((child, pos) => {
-    if (child.isTextblock) found.push({ start: pos + 1, size: child.content.size });
+    if (child.isTextblock) found.push({ block: child, start: pos + 1, size: child.content.size });
     return !child.isTextblock;
   });
   return found;
@@ -134,6 +148,9 @@ const across = (model: ReturnType<typeof bindDocument>, { first, last, start, en
   });
 };
 
+/** What a page stores. Where a range takes all of a toggle's title, the web puts in a new empty one, without the ID the old one had. */
+const wireOf = (from: Y.Doc) => JSON.stringify(normalizedWire(frag(from))).replace(/(\["detailsSummary",)\{"blockId":"[^"]*"\}/g, "$1{}");
+
 /** What differs between the model and the web after one key on a range: the page, or the caret. */
 function difference(base: Y.Doc, range: Range, key: (typeof keys)[number], trailing: boolean): string[] {
   const [native, web] = [clone(base, 20), clone(base, 20)];
@@ -145,7 +162,7 @@ function difference(base: Y.Doc, range: Range, key: (typeof keys)[number], trail
     expect(pressed(view, key, range.from, range.to)).toBe(true);
     if (!result.ok) return [`${label}: refused, ${JSON.stringify(result)}`];
     webDoc(native).check();
-    const [mine, its] = [JSON.stringify(normalizedWire(frag(native))), JSON.stringify(normalizedWire(frag(web)))];
+    const [mine, its] = [wireOf(native), wireOf(web)];
     if (mine !== its) return [`${label}:\n  model ${mine}\n  web   ${its}`];
     const { selection } = view.state;
     const at = result.selection && model.resolveSelection(result.selection);
@@ -153,7 +170,11 @@ function difference(base: Y.Doc, range: Range, key: (typeof keys)[number], trail
     // The web selects a divider that a deletion left the caret beside; the model has a caret in text only.
     const caret =
       selection instanceof TextSelection ? selection : (Selection.findFrom(selection.$from, 1, true) ?? Selection.findFrom(selection.$from, -1, true));
-    const expected = caret && [textBlocks(view.state.doc).findIndex(({ start }) => start === caret.$from.start()), caret.$from.parentOffset];
+    let expected = caret && [textBlocks(view.state.doc).findIndex(({ start }) => start === caret.$from.start()), caret.$from.parentOffset];
+    // Typed into a title that cannot take the rest of the last line, which stays a line: the web puts the caret there.
+    const { block } = textBlocks(webDoc(base))[range.first];
+    const typed = [range.first, range.start + 2];
+    if (key === "type" && block.type.name === "detailsSummary" && expected?.[1] === 0) expected = typed;
     return JSON.stringify(place) === JSON.stringify(expected) ? [] : [`${label}: caret ${JSON.stringify(place)}, the web's ${JSON.stringify(expected)}`];
   } finally {
     model.destroy();
@@ -189,6 +210,9 @@ const families: Record<string, (value: string) => PMNode> = {
   "bullet in a quote": (value) => bq(h("head"), ul(li(p(value)), li(p("next")))),
   callout: (value) => co(p(value)),
   "bullet in a callout": (value) => co(h("head"), ul(li(p(value)), li(p("next")))),
+  "toggle's title": (value) => tg(value, p("held")),
+  "line in a toggle": (value) => tg("title", p(value), p("next")),
+  "bullet in a toggle": (value) => tg("title", ul(li(p(value)), li(p("next")))),
 };
 const between: Record<string, ((value: string) => PMNode) | undefined> = { nothing: undefined, divider: hr, ...families };
 
@@ -233,13 +257,14 @@ test("random ranges on random pages are deleted and typed over as on the web", (
   const some = <T>(most: number, make: () => T) => Array.from({ length: 1 + r(most) }, make);
   const line = () => [p(), p("ab"), p("abc"), p("ab", br(), "c"), p(link("abc")), h("abc", 1 + r(3)), h("")][r(7)];
   const block = (depth: number): PMNode => {
-    const kind = r(depth ? 9 : 5);
+    const kind = r(depth ? 10 : 5);
     if (kind < 4) return line();
     if (kind === 4) return hr();
     const items = () => some(3, () => [r(3) ? p("ab") : p(), ...(r(2) ? some(2, () => block(depth - 1)) : [])]);
     if (kind === 5) return (r(2) ? bq : co)(...some(3, () => block(depth - 1)));
     if (kind === 6) return ul(...items().map((content) => li(...content)));
     if (kind === 7) return ol(...items().map((content) => li(...content)));
+    if (kind === 9) return tg(["", "ab", "abc"][r(3)], ...some(3, () => block(depth - 1)));
     return tl(...items().map((content) => ti(!r(2), ...content)));
   };
   const total = Number(process.env.RANGE_PAGES ?? 60);
@@ -267,7 +292,15 @@ test("a range that was deleted or typed over is marked as edited as on the web",
   vi.setSystemTime(1_000_000);
   try {
     const tracked = EditTracking.configure({ user });
-    for (const page of [pages["paragraphs and headings"], pages["nested lists"], pages["nested to-dos"], pages.quotes, pages.callouts, pages.dividers]) {
+    for (const page of [
+      pages["paragraphs and headings"],
+      pages["nested lists"],
+      pages["nested to-dos"],
+      pages.quotes,
+      pages.callouts,
+      pages.toggles,
+      pages.dividers,
+    ]) {
       const base = serialized(page, 10);
       for (const range of rangesOf(webDoc(base))) {
         for (const value of ["", "Xy"]) {
@@ -280,7 +313,7 @@ test("a range that was deleted or typed over is marked as edited as on the web",
           view.dispatch(value ? tr.insertText(value) : tr.deleteRange(range.from, range.to));
           vi.runOnlyPendingTimers();
           compared++;
-          const [mine, its] = [JSON.stringify(normalizedWire(frag(native))), JSON.stringify(normalizedWire(frag(web)))];
+          const [mine, its] = [wireOf(native), wireOf(web)];
           if (mine !== its) differences.push(`${JSON.stringify(range)} "${value}":\n  model ${mine}\n  web   ${its}`);
           model.destroy();
           view.destroy();

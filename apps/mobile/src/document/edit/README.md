@@ -554,8 +554,8 @@ took 83 ms and 919 ms; in Node, rebuilding from the mirror takes about 70 % of t
 
 The session builds one `Y.Doc` per account and page: it creates the `default` fragment, applies the verified body
 from the download queue (`queue.readDocument`), then every `document_updates` row of the page in sequence order, and
-binds it with `bindDocument(fragment, { user, now }, { trailingParagraph: true })`. Each `Y.Doc` gets a fresh random
-client ID. If Yjs reports pending structs or deletions after loading, the state is incomplete: the editor opens
+binds it with `bindDocument(fragment, { user, now }, { trailingParagraph: true, toggles: false })`: the model knows
+toggles, the editor still shows one as a card. Each `Y.Doc` gets a fresh random client ID. If Yjs reports pending structs or deletions after loading, the state is incomplete: the editor opens
 read-only and the session fetches a full snapshot before allowing edits. Rows the server took that build on text no
 copy holds are left out as far as they wait for it, and the page takes edits once a read of the server's state shows
 that what is left is whole (Set-aside rows, under [The session as built](#the-session-as-built)). A body larger than the

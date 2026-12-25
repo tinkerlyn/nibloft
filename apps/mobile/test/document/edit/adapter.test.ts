@@ -35,7 +35,7 @@ function modelLeaves(blocks: readonly ModelBlock[]): ModelBlock[] {
 describe("display flattening of web-generated Documents", () => {
   test.each(families)("%s", async (name, update) => {
     const doc = loadDocument(bytes(update), 900);
-    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
+    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
     const projection = binding.project();
     const adapter = new DisplayAdapter(projection, { describe: goldenDescriber(doc) });
     const { blocks } = adapter.snapshot();
@@ -68,7 +68,7 @@ describe("display flattening of web-generated Documents", () => {
 describe("incremental updates", () => {
   test("an unchanged projection publishes no patch, and unchanged blocks keep their display objects", () => {
     const doc = loadDocument(bytes(editorFamilies.lists), 901);
-    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
+    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
     const adapter = new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, describeOptions) });
     binding.subscribe((_, changes) => adapter.record(changes.text));
     expect(adapter.update(binding.project())).toBeNull();
@@ -94,7 +94,7 @@ describe("incremental updates", () => {
 
   test("a change with no visible effect publishes no patch but moves the model revision it shows", () => {
     const doc = loadDocument(bytes(editorFamilies.prose), 902);
-    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
+    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
     const adapter = new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, describeOptions) });
     const revision = adapter.revision;
     // The edit tracking stamp is an attribute the display does not draw.

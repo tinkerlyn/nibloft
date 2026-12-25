@@ -62,8 +62,14 @@ function code(r: Rng) {
   if (r.chance(0.1)) children.push(r.chance(0.5) ? run(r) : atom(r));
   return el("codeBlock", children, { wrap: r.chance(0.5), ...(r.chance(0.5) ? { language: "ts" } : {}), ...(r.chance(0.04) ? { futureAttribute: 1 } : {}) });
 }
+/** Mostly what the web writes; now and then with a break in its title or without its box, which keeps the whole toggle a card. */
+function toggle(r: Rng, depth: number) {
+  const title = el("detailsSummary", r.chance(0.8) ? [run(r), ...(r.chance(0.08) ? [atom(r)] : [])] : []);
+  const held = Array.from({ length: 1 + r.int(2) }, () => (depth > 0 ? block(r, depth - 1) : paragraph(r)));
+  return el("details", r.chance(0.95) ? [title, el("detailsContent", held)] : [title], r.chance(0.3) ? { level: r.pick([1, 2, 3]) } : {});
+}
 export function block(r: Rng, depth: number, listy = false): Y.XmlElement {
-  const kind = r.int(listy ? 4 : 14);
+  const kind = r.int(listy ? 4 : 15);
   switch (kind) {
     case 0:
     case 1: {
@@ -85,6 +91,8 @@ export function block(r: Rng, depth: number, listy = false): Y.XmlElement {
       return r.chance(0.5) ? el("horizontalRule") : code(r);
     case 6:
       return r.chance(0.5) ? item(r, depth) : el("paragraph", [el("paragraph", [run(r)])]); // invalid placements
+    case 14:
+      return toggle(r, depth);
     default:
       return paragraph(r);
   }

@@ -63,7 +63,11 @@ const chip = () => schema.node("linkChip", { href: "https://example.com/", title
 const table = (cell = "cell") => schema.node("table", null, [schema.node("tableRow", null, [schema.node("tableCell", null, [p(cell)])])]);
 /** Every attribute the web gives a code block, none of them its default. */
 const code = (value = "") => schema.node("codeBlock", { language: "typescript", wrap: true, blockId: `id-${value}` }, value ? text(value) : undefined);
-const toggle = () => schema.node("details", null, [schema.node("detailsSummary", null, text("title")), schema.node("detailsContent", null, [p("held")])]);
+const toggle = (title: string, ...held: PMNode[]) =>
+  schema.node("details", { level: 2, blockId: `id-${title}` }, [
+    schema.node("detailsSummary", null, title ? text(title, ["bold"]) : undefined),
+    schema.node("detailsContent", null, held),
+  ]);
 const frag = (from: Y.Doc) => from.getXmlFragment("default");
 
 const pages: Record<string, PMNode> = {
@@ -83,6 +87,14 @@ const pages: Record<string, PMNode> = {
   "callouts and quotes": doc(co(p("only")), bq(p("q1"), co(p("q2"))), co(bq(p("r1")), p("r2")), p()),
   code: doc(code("a\n\tb\n"), p("one"), code(), ul(li(p("i1"), code("c\nd")), li(p("i2"))), co(code("e")), code("f"), p("end")),
   dividers: doc(hr(), p("one"), hr(), hr(), ul(li(p("two"), hr(), p("three")), li(p("five"))), hr(), p("four")),
+  toggles: doc(
+    toggle("a", p("a1"), h("a2"), toggle("b", p("b1"), p("b2")), code("a3")),
+    p("mid"),
+    ul(li(p("i1"), toggle("c", p("c1"), ul(li(p("c2")), li(p("c3"))))), li(p("i2"))),
+    co(toggle("d", p("d1"), p("d2")), p("e")),
+    toggle("", p()),
+    p("end"),
+  ),
   "inline content": doc(
     p("ab", mention("m1"), "cd", br(), "ef", chip()),
     p(math("x"), "gh", math("y")),
@@ -94,7 +106,7 @@ const pages: Record<string, PMNode> = {
 };
 
 /** What the iPad shows as a card: the model does not know it. */
-const CARDS = ["table", "details"];
+const CARDS = ["table"];
 /** Where the content of each text block starts, but for those in cards. */
 function lines(from: PMNode) {
   const found: number[] = [];
@@ -188,7 +200,7 @@ test("each line of every page moves its block as the web's key does", () => {
         for (const direction of DIRECTIONS) differences.push(...difference(base, line, direction, tally).map((what) => `${name}, ${what}`));
     }
     expect(differences.slice(0, 6)).toEqual([]);
-    expect(tally).toEqual({ moves: 110, stays: 70, refused: 0 });
+    expect(tally).toEqual({ moves: 138, stays: 84, refused: 0 });
   });
 });
 
@@ -207,7 +219,7 @@ test("the block of a random line of random pages moves as on the web", () => {
     const kind = r(depth ? 10 : 5);
     if (kind < 4) return line();
     if (kind === 4) return hr();
-    if (kind === 9) return r(2) ? table() : toggle();
+    if (kind === 9) return r(2) ? table() : toggle(["", "ab"][r(2)], ...some(3, () => block(depth - 1)));
     const items = () => some(3, () => [r(3) ? p("ab") : p(), ...(r(2) ? some(2, () => block(depth - 1)) : [])]);
     if (kind === 5) return (r(2) ? bq : co)(...some(3, () => block(depth - 1)));
     if (kind === 6) return ul(...items().map((content) => li(...content)));
@@ -223,7 +235,7 @@ test("the block of a random line of random pages moves as on the web", () => {
       const base = serialized(from, 10);
       for (const line of lines(webDoc(base)).keys()) {
         const direction = DIRECTIONS[r(2)];
-        const tracked = !/table|details/.test(String(from));
+        const tracked = !/table/.test(String(from));
         differences.push(...difference(base, line, direction, tally, { tracked }).map((what) => `page ${page}, ${from}: ${what}`));
       }
     }
@@ -267,6 +279,6 @@ test("blocks side by side move together as the web's selected blocks do", () => 
       }
     }
     expect(differences.slice(0, 6)).toEqual([]);
-    expect(tally).toEqual({ moves: 128, stays: 110, refused: 0 });
+    expect(tally).toEqual({ moves: 148, stays: 124, refused: 0 });
   });
 });

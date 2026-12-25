@@ -38,7 +38,7 @@ export function projectDocument(bytes: Uint8Array) {
   const doc = new Y.Doc();
   try {
     Y.applyUpdate(doc, bytes);
-    const model = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
+    const model = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
     try {
       return model.project().blocks;
     } finally {

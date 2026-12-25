@@ -22,8 +22,15 @@ const INDENT = "  ";
 export const isCode = ({ view }: Entry) => view.kind === "text-block" && view.name === "codeBlock";
 const textOf = ({ clean }: Entry) => clean!.textContent;
 
-/** What a line holds as a block of another type holds it, or null for code and a line with a mention or the like. */
+/**
+ * What a line holds as a block of another type holds it: code is text only, and the title of a toggle text with marks.
+ * Null for one of these and a line with a mention or the like. A line break is a newline in code and a space in a title.
+ */
 export function contentFor(type: NodeType, { type: from, content }: ProseMirrorNode): Fragment | null {
+  if (type === schema.nodes.detailsSummary && from !== type) {
+    if (content.content.some((node) => !node.isText && node.type !== schema.nodes.hardBreak)) return null;
+    return Fragment.fromArray(content.content.map((node) => schema.text(node.text?.replace(/[\r\n]/g, " ") ?? " ", node.marks)));
+  }
   if (!type.spec.code === !from.spec.code) return content;
   if (type.spec.code) {
     let text = "";

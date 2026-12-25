@@ -21,15 +21,19 @@ export const idsOf = ({ client, clock, len }: UnitRange) => Array.from({ length:
 const INLINE = new Set(["hardBreak", "mathInline", "dateMention"]);
 /** How a line break is shown: a hard break, and the newline character that stands for one in code. */
 export const LINE_BREAK = "<hardBreak>";
-/** The units of a document in document order, by ID, each with what it shows; with `all`, the deleted ones too. */
-export function units(doc: Y.Doc, all = false): Map<string, string> {
+/**
+ * The units of a document in document order, by ID, each with what it shows; with `all`, the deleted ones too. With
+ * `breaks`, a space shows a line break: the title of a toggle has one in its place, and the walks type no space.
+ */
+export function units(doc: Y.Doc, all = false, breaks = false): Map<string, string> {
   const found = new Map<string, string>();
   const visit = (type: { _start: Y.Item | null }) => {
     for (let item = type._start; item; item = item.right) {
       if (item.deleted && !all) continue;
       const { client, clock } = item.id;
       if (item.content instanceof Y.ContentString)
-        for (const [k, shown] of item.content.str.split("").entries()) found.set(idOf(client, clock + k), shown === "\n" ? LINE_BREAK : shown);
+        for (const [k, shown] of item.content.str.split("").entries())
+          found.set(idOf(client, clock + k), shown === "\n" || (breaks && shown === " ") ? LINE_BREAK : shown);
       else if (item.content instanceof Y.ContentType) {
         const node = item.content.type;
         if (node instanceof Y.XmlElement && INLINE.has(node.nodeName)) found.set(idOf(client, clock), `<${node.nodeName}>`);
@@ -58,8 +62,8 @@ export function enterInCode(block: TextBlock, offset: number) {
       .endsWith("\n\n");
   return leaves ? { offset: offset - 2, length: 2, typed: "" } : { offset, length: 0, typed: LINE_BREAK };
 }
-/** What else a random walk has: callouts in place of quotes, code among the lines, or blocks that move past others. */
-export type Extra = "callouts" | "code" | "moves";
+/** What else a random walk has: callouts or toggles in place of quotes, code among the lines, or blocks that move past others. */
+export type Extra = "callouts" | "code" | "moves" | "toggles";
 export const range = (block: BlockRef, from: number, to = from) => ({ from: { block, offset: from }, to: { block, offset: to } });
 
 const LISTS = new Set(["bulletList", "orderedList", "taskList"]);
@@ -110,6 +114,12 @@ export function anyEdit(
   const moving = (intent: EditIntent) => ({ intent, typed: "" });
   if (extra === "code" && !r(5)) return moving(r(5) ? { type: "setBlockType", block: ref, blockType: "codeBlock" } : { type: "exitCode", block: ref });
   if (extra === "callouts" && !r(5)) return moving({ type: r(2) ? "wrapInCallout" : "liftFromCallout", block: ref });
+  if (extra === "toggles" && !r(5)) {
+    const titles = texts.filter(({ name }) => name === "detailsSummary");
+    return moving(titles.length && r(2) ? { type: "unwrapToggle", block: titles[r(titles.length)]!.ref } : { type: "wrapInToggle", block: ref });
+  }
+  /** The toggles that are open, which some keys go by. */
+  const open = extra === "toggles" ? { open: all.filter(({ name }) => name === "details" && r(2)).map((toggle) => toggle.ref) } : {};
   if (extra === "moves" && !r(5)) return moving({ type: "moveBlock", block: ref, ...(r(3) ? {} : { to: next.ref }), direction: r(2) ? "up" : "down" });
   switch (r(20)) {
     case 0:
@@ -122,12 +132,12 @@ export function anyEdit(
       return moving({ type: "replaceText", range: range(ref, at, to), text: "" });
     case 5:
     case 6:
-      return { intent: { type: "splitBlock", block: ref, offset: at }, typed: enterInCode(block, at)?.typed ?? "" };
+      return { intent: { type: "splitBlock", block: ref, offset: at, ...open }, typed: enterInCode(block, at)?.typed ?? "" };
     case 7:
       return { intent: { type: "insertHardBreak", block: ref, offset: at }, typed: LINE_BREAK };
     case 8:
     case 9:
-      return moving({ type: "backspaceAtBlockStart", block: ref });
+      return moving({ type: "backspaceAtBlockStart", block: ref, ...open });
     case 10:
       return moving({ type: "joinBlocks", block: ref, next: next.ref });
     case 11:

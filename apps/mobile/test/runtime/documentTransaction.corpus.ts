@@ -20,6 +20,8 @@ import {
   rememberItems,
   snapshot,
   text,
+  title,
+  toggle,
   xml,
 } from "./documentFixtures";
 import { defineCorpus } from "./suite";
@@ -30,14 +32,25 @@ function fixture(type: Edit) {
   const doc = fresh(17);
   const previous = paragraph("before");
   const target = paragraph("edited");
-  const next = codeEdits.has(type) ? code("  after") : paragraph("after");
+  const next = codeEdits.has(type) ? code("  after") : type === "unwrapToggle" ? title("after") : paragraph("after");
+  const held = type === "liftFromCallout" ? xml("callout", next) : type === "unwrapToggle" ? toggle(next, paragraph("held")) : next;
   const priorItem = xml("listItem", previous);
-  const item = xml("listItem", target, type === "liftFromCallout" ? xml("callout", next) : next);
+  const item = xml("listItem", target, held);
   const list = xml("bulletList", priorItem, item, listItem("last"));
   const quote = xml("blockquote", list);
   body(doc).insert(0, [quote, paragraph("outside")]);
   // The first child of a list item must stay a paragraph.
-  const second = ["setBlockType", "deleteBlock", "convertToList", "wrapInQuote", "wrapInCallout", "liftFromCallout", ...codeEdits];
+  const second = [
+    "setBlockType",
+    "deleteBlock",
+    "convertToList",
+    "wrapInQuote",
+    "wrapInCallout",
+    "liftFromCallout",
+    "wrapInToggle",
+    "unwrapToggle",
+    ...codeEdits,
+  ];
   const prose = second.includes(type) ? next : target;
   const intent = editCases[type]({ first: ref(prose), next: ref(next), item: ref(item), list: ref(list), root: ref(quote), offset: 2 });
   return { doc, intent, quote, list, item, prose, neighbor: prose === target ? next : target };

@@ -23,6 +23,7 @@ import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs, wr
 import { planCallout } from "./callout";
 import { planMoveBlock, type MoveBlock } from "./moveBlock";
 import { clearNodes, clearsCode, codeToLine, contentFor, exitCode, isCode, leavesCode, planIndentCode, type IndentCode } from "./code";
+import { planToggle, type ToggleEdit } from "./toggle";
 
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
@@ -40,9 +41,10 @@ export type EditIntent =
   | { type: "setBlockType"; block: BlockRef; blockType: TextBlockName; level?: 1 | 2 | 3 }
   /**
    * Enter. With `stay`, as for a blank line of a pasted text, an empty line in a quote or callout is split and not taken
-   * out. In code it makes a new line of the same block, and leaves the block at its end after two empty ones.
+   * out. In code it makes a new line of the same block, and leaves the block at its end after two empty ones. In a
+   * toggle's title it makes a line in what the toggle holds if that is among `open`, the open ones, or else below it.
    */
-  | { type: "splitBlock"; block: BlockRef; offset: number; stay?: true }
+  | { type: "splitBlock"; block: BlockRef; offset: number; stay?: true; open?: readonly BlockRef[] }
   | { type: "insertHardBreak"; block: BlockRef; offset: number }
   | IndentCode
   /** Shift-Enter in code: a new line below the block. */
@@ -53,7 +55,10 @@ export type EditIntent =
   | { type: "convertToList"; block: BlockRef; listType: ListName }
   | { type: "wrapInQuote" | "liftFromQuote"; block: BlockRef }
   | { type: "wrapInCallout" | "liftFromCallout"; block: BlockRef }
-  | { type: "deleteBlock" | "backspaceAtBlockStart"; block: BlockRef };
+  | ToggleEdit
+  | { type: "deleteBlock"; block: BlockRef }
+  /** `open`: the open toggles. From an empty line below one the caret goes to the last text that shows. */
+  | { type: "backspaceAtBlockStart"; block: BlockRef; open?: readonly BlockRef[] };
 
 export type RefusalReason =
   | "stale-projection"
@@ -905,7 +910,7 @@ function convertToList(inspection: Inspection, entry: Entry, name: ListName, rea
 function wrapInQuote(inspection: Inspection, entry: Entry): Plan {
   if (!entry.clean) return "protected-content";
   if (entry.view.kind !== "text-block") return "unsupported-structure";
-  const quote = schema.nodes.blockquote.createChecked(null, entry.clean);
+  const quote = schema.nodes.blockquote.create(null, entry.clean);
   if (!allows(inspection, entry, 1, quote)) return "unsupported-structure";
   const y = newElement(quote);
   return () => {
@@ -928,14 +933,19 @@ function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Ent
       return caret(y);
     };
   }
-  // A wrapper that requires this sole child must go with it. Never widen across any sibling.
+  // A wrapper that requires this sole child must go with it. Never widen across any sibling. As on the web, a toggle stays.
   let target = entry;
+  const allOfToggle = ({ parent }: Entry) => {
+    const holder = inspection.parents.get(parent);
+    return holder?.view.name === "detailsContent" && holder.children.length === 1;
+  };
   for (let parent = inspection.parents.get(target.parent); parent && !allows(inspection, target, 1); parent = inspection.parents.get(target.parent)) {
+    if (allOfToggle(target)) break;
     if (!parent.clean) return "protected-content";
     if (parent.children.length !== 1) return "unsupported-structure";
     target = parent;
   }
-  const empty = target.parent === fragment && fragment.length === 1 ? new Y.XmlElement("paragraph") : null;
+  const empty = (target.parent === fragment && fragment.length === 1) || allOfToggle(target) ? new Y.XmlElement("paragraph") : null;
   const index = inspection.ordered.indexOf(target);
   const count = (node: Entry): number => 1 + node.children.reduce((sum, child) => sum + count(child), 0);
   const stop = index + count(target);
@@ -949,7 +959,7 @@ function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Ent
   return () => {
     target.parent.delete(target.index, 1);
     if (empty) {
-      fragment.insert(0, [empty]);
+      target.parent.insert(0, [empty]);
       return caret(empty);
     }
     if (next) return caret(next.y as Y.XmlElement);
@@ -1335,6 +1345,8 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
   }
   if (entry.view.kind === "opaque-block") return "protected-content";
   read(entry, intent.type === "setBlockAttribute" && entry.view.kind === "block" ? "attributes" : "subtree");
+  const atToggle = planToggle(fragment, inspection, entry, intent, read, trailingParagraph);
+  if (atToggle || intent.type === "wrapInToggle" || intent.type === "unwrapToggle") return atToggle ?? "unsupported-structure";
   switch (intent.type) {
     case "setBlockAttribute":
       return setAttribute(entry, intent.key, intent.value);
