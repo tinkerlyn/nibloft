@@ -3,6 +3,7 @@ import {
   bindDocument,
   DOCUMENT_EDIT_ORIGIN,
   DOCUMENT_METADATA_ORIGIN,
+  DOCUMENT_REPAIR_ORIGIN,
   writtenBy,
   type Block as ModelBlock,
   type DocumentBinding,
@@ -42,8 +43,8 @@ export type StepResult =
    */
   | { readonly status: "too-large" }
   /**
-   * Yjs produced a result other replicas would decode differently, or failed: the step's update was withheld, the
-   * editing document rebuilt as it was before the step, and both stacks cleared.
+   * Yjs produced a result other replicas would decode differently or one that loses text, or failed: the step's update
+   * was withheld, the editing document rebuilt as it was before the step, and both stacks cleared.
    */
   | { readonly status: "diverged" };
 
@@ -63,7 +64,19 @@ type UpdateListener = (update: Uint8Array, origin: unknown) => void;
 type WrittenListener = (written: Written | undefined) => void;
 type Type = Y.AbstractType<unknown>;
 
+/** What a step of the history reaches. */
+interface Reach {
+  readonly insertions: unknown;
+  readonly deletions: unknown;
+  /** The blocks it inserted, deleted or changed, and every copy of one that an undo or redo wrote in its place. */
+  readonly blocks: ReadonlySet<unknown>;
+  /** It only wrote or deleted characters and their marks: undone, it takes away the person's own characters alone. */
+  readonly typing: boolean;
+}
+
 const SELECTION = "nibloft:selection";
+/** The attributes an editor stamps on a block someone typed in: who edited it last, and when. */
+const STAMPS: ReadonlySet<string | null> = new Set(["editedBy", "editedByName", "editedAt"]);
 
 /**
  * What the controllers of one page edit: a bound Document, its undo history and the stream of updates that may leave
@@ -116,7 +129,10 @@ export class EditingContext implements UndoHistory {
   private held: { update: Uint8Array; origin: unknown }[] | undefined;
   private heldSize = 0;
   private stepTransactions: Y.Transaction[] = [];
-  private readonly affected = new WeakMap<StackItem, { insertions: unknown; deletions: unknown; types: Set<unknown> }>();
+  /** What each step reaches, until the next undo or redo writes copies. */
+  private reaches = new WeakMap<StackItem, Reach>();
+  /** The undo or redo step running now is typing alone. */
+  private typing = false;
   private destroyed = false;
 
   constructor(fragment: Y.XmlFragment, { tracking, trailingParagraph = true }: ContextOptions = {}) {
@@ -277,7 +293,13 @@ export class EditingContext implements UndoHistory {
 
   private attach(doc: Y.Doc, fragment: Y.XmlFragment) {
     const binding = bindDocument(fragment, this.tracking, { trailingParagraph: this.trailingParagraph });
-    const manager = new Y.UndoManager(fragment, { trackedOrigins: new Set<unknown>([DOCUMENT_EDIT_ORIGIN]), captureTimeout: CAPTURE_WINDOW_MS });
+    const manager = new Y.UndoManager(fragment, {
+      trackedOrigins: new Set<unknown>([DOCUMENT_EDIT_ORIGIN]),
+      captureTimeout: CAPTURE_WINDOW_MS,
+      // The first characters of an empty paragraph come with the text that holds them. Undoing them leaves that text,
+      // empty: someone else's characters may stand in it, or be on their way.
+      deleteFilter: (item) => !(this.typing && item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlText),
+    });
     const onUpdate = (update: Uint8Array, origin: unknown) => {
       if (this.held) {
         this.held.push({ update, origin });
@@ -345,17 +367,24 @@ export class EditingContext implements UndoHistory {
     const manager = this.current.manager;
     const items = direction === "undo" ? manager.undoStack : manager.redoStack;
     const rest = items.splice(0, items.length - 1);
+    const [step] = items;
+    this.typing = !!this.reachOf(step)?.typing;
+    // Yjs (13.6.33) looks up the copy of an item and deletes the whole of what it finds, also when the copy has merged
+    // with the text restored after it, which may be someone else's: tell it where the step's own copies start and end.
+    step.insertions = latest(this.current.doc.store, step.insertions);
     const run = this.holding(() => {
       try {
         return direction === "undo" ? manager.undo() : manager.redo();
       } finally {
+        this.typing = false;
+        this.reaches = new WeakMap();
         items.unshift(...rest);
         manager.stopCapturing();
       }
     });
     if (!run.failed && !run.value && !run.held.length) return undefined;
-    // Neither a step that failed nor one too large reached the mirror: it still holds the state from before.
-    if (run.failed) {
+    // None of these steps reached the mirror: it still holds the state from before.
+    if (run.failed || this.loses(step, run.transactions)) {
       this.restore("mirror");
       return { status: "diverged" };
     }
@@ -448,6 +477,26 @@ export class EditingContext implements UndoHistory {
   }
 
   /**
+   * Whether a step took away what it had not written, or brought back less than it had deleted: text would be lost, and
+   * maybe someone else's. The first cannot happen while `observe` drops the steps it should; the second can in Yjs
+   * 13.6.33, which forgets the end of a deleted item that it splits while it restores the text around it.
+   */
+  private loses(step: StackItem, transactions: readonly Y.Transaction[]): boolean {
+    const { store } = this.current.doc;
+    const taken = transactions.map(({ deleteSet }) => without(deleteSet, step.insertions));
+    const missing = latest(store, without(step.deletions, step.insertions));
+    let lost = false;
+    for (const set of [...taken, missing]) {
+      eachStruct(store, set, (struct) => {
+        // An empty text goes with its block: the one that undoing its first characters left (`deleteFilter`).
+        const text = struct.content instanceof Y.ContentType && struct.content.type instanceof Y.XmlText;
+        lost ||= struct.deleted && struct.countable && struct.parentSub === null && !text;
+      });
+    }
+    return lost;
+  }
+
+  /**
    * Applies the step's updates to the mirror and compares, for every type the step inserted into, the order of all its
    * items (deleted ones too, since later insertions refer to them), and for every attribute it set, the winning item.
    */
@@ -512,11 +561,7 @@ export class EditingContext implements UndoHistory {
       const deletedNow = Y.createDeleteSetFromStructStore(previous.store);
       // Copies: merging sorts and joins the ranges of the sets it is given.
       const deletedByStep = Y.mergeDeleteSets(source.map((transaction) => copyDeleteSet(transaction.deleteSet)));
-      const deletions = Y.createDeleteSet();
-      deletedNow.clients.forEach((ranges, client) => {
-        const kept = subtractRanges(ranges, deletedByStep.clients.get(client) ?? [], before.get(client) ?? 0);
-        if (kept.length) deletions.clients.set(client, kept as typeof ranges);
-      });
+      const deletions = without(deletedNow, deletedByStep, before);
       // createDocFromSnapshot refuses a document that collects garbage, since collected content cannot come back; here
       // nothing the snapshot shows was collected.
       previous.gc = false;
@@ -618,49 +663,92 @@ export class EditingContext implements UndoHistory {
   // A remote change to what the history would undo
 
   /**
-   * A remote change touching a block an undo or redo step affected clears both stacks: undoing a structural edit could
-   * delete a Yjs element together with content a peer added inside it.
+   * Drops the steps a change by someone else makes unsafe to undo or redo, each with the older ones, which can only run
+   * after it. Undoing an Enter deletes the paragraph it made with whatever someone typed in it, so a step goes as soon
+   * as a change touches a block it reached. A step that is typing alone stays while the change is typing too: Yjs knows
+   * the person's characters by their IDs, wherever they stand by now, and takes away or brings back no others.
    */
   private observe(transaction: Y.Transaction) {
     const { origin } = transaction;
     const manager = this.current.manager;
     if (origin === DOCUMENT_EDIT_ORIGIN || origin === DOCUMENT_METADATA_ORIGIN || origin === manager) return;
     if (!manager.canUndo() && !manager.canRedo()) return;
-    const touched = new Set<unknown>();
-    for (const type of transaction.changed.keys()) {
-      const block = nearestElement(type);
-      if (block && within(this.current.fragment, block)) touched.add(block);
-    }
-    // A deleted block counts as touched too: its parent is what the transaction lists as changed.
-    Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
-      if (struct instanceof Y.Item && struct.content instanceof Y.ContentType && struct.content.type instanceof Y.XmlElement) touched.add(struct.content.type);
-    });
-    if (!touched.size) return;
-    for (const item of [...manager.undoStack, ...manager.redoStack]) {
-      const types = this.typesOf(item);
-      if (!types) return manager.clear();
-      for (const block of touched) if (types.has(block)) return manager.clear();
-    }
+    const { typedIn, changed } = this.touched(transaction);
+    if (!typedIn.size && !changed.size) return;
+    const unsafe = (item: StackItem) => {
+      const reach = this.reachOf(item);
+      if (!reach || meets(changed, reach.blocks)) return true;
+      // Someone can have given the text a mark this device does not know, and nothing there may be edited then.
+      return meets(typedIn, reach.blocks) && !(reach.typing && this.editable(item));
+    };
+    const dropped = [manager.undoStack, manager.redoStack].flatMap((stack) => stack.splice(0, stack.findLastIndex(unsafe) + 1));
+    if (!dropped.length) return;
+    // Yjs may collect what only the dropped steps would have brought back.
+    const { store } = this.current.doc;
+    for (const item of dropped) eachStruct(store, item.deletions, (struct) => keep(struct, false));
+    for (const item of [...manager.undoStack, ...manager.redoStack]) eachStruct(store, item.deletions, (struct) => keep(struct, true));
+    for (const listener of [...this.stackListeners]) listener();
   }
 
-  /** The elements a step inserted, deleted or changed the children of; undefined if they cannot be read. */
-  private typesOf(item: StackItem): Set<unknown> | undefined {
-    const cached = this.affected.get(item);
-    if (cached && cached.insertions === item.insertions && cached.deletions === item.deletions) return cached.types;
-    const types = new Set<unknown>();
+  /**
+   * The blocks a transaction touched: `typedIn`, where only characters and their marks came or went (and the stamps an
+   * editor puts on a block for that), and `changed`, where anything else did, or the block itself went.
+   */
+  private touched(transaction: Y.Transaction) {
+    const typedIn = new Set<unknown>();
+    const changed = new Set<unknown>();
+    // A repair moves the person's own typing after text someone else moved.
+    const repair = transaction.origin === DOCUMENT_REPAIR_ORIGIN;
+    let structure = false;
+    for (const [type, keys] of transaction.changed) {
+      const text = type instanceof Y.XmlText;
+      structure ||= !text && keys.has(null);
+      const block = nearestElement(type);
+      if (!block || !within(this.current.fragment, block)) continue;
+      const typed = !repair && [...keys].every((key) => (text ? key === null : STAMPS.has(key)));
+      (typed ? typedIn : changed).add(block);
+    }
+    Y.iterateDeletedStructs(transaction, transaction.deleteSet, (struct) => {
+      if (!(struct instanceof Y.Item)) return;
+      // A deleted block: its parent is what the transaction lists as changed.
+      if (struct.content instanceof Y.ContentType && struct.content.type instanceof Y.XmlElement) changed.add(struct.content.type);
+      // Characters that went while blocks came or went may stand in another one now, as after someone's Enter.
+      else if (structure && struct.countable && struct.parent instanceof Y.XmlText) changed.add(nearestElement(struct.parent));
+    });
+    return { typedIn, changed };
+  }
+
+  /** What a step reaches; undefined if it cannot be read. */
+  private reachOf(item: StackItem): Reach | undefined {
+    const { insertions, deletions } = item;
+    const cached = this.reaches.get(item);
+    if (cached && cached.insertions === insertions && cached.deletions === deletions) return cached;
+    const { store } = this.current.doc;
+    const blocks = new Set<unknown>();
+    // A block with the copies of it: undoing an Enter after a join was undone deletes the paragraph that came back.
+    const reached = (element: Y.XmlElement) => {
+      blocks.add(element);
+      const copy = element._item?.redone && Y.getItem(store, element._item.redone);
+      if (copy instanceof Y.Item && copy.content instanceof Y.ContentType && copy.content.type instanceof Y.XmlElement) reached(copy.content.type);
+    };
+    // The text that the first characters of an empty paragraph came with counts as theirs: undoing them leaves it.
+    let typing = true;
     try {
-      for (const set of [item.insertions, item.deletions]) {
-        eachStruct(this.current.doc.store, set, (struct) => {
+      for (const set of [insertions, deletions]) {
+        eachStruct(store, set, (struct) => {
+          const type = struct.content instanceof Y.ContentType ? struct.content.type : undefined;
           const parent = nearestElement(struct.parent);
-          if (parent) types.add(parent);
-          if (struct.content instanceof Y.ContentType && struct.content.type instanceof Y.XmlElement) types.add(struct.content.type);
+          if (parent) reached(parent);
+          if (type instanceof Y.XmlElement) reached(type);
+          typing &&= type ? type instanceof Y.XmlText && set === insertions : struct.parent instanceof Y.XmlText && struct.parentSub === null;
         });
       }
     } catch {
       return undefined;
     }
-    this.affected.set(item, { insertions: item.insertions, deletions: item.deletions, types });
-    return types;
+    const reach = { insertions, deletions, blocks, typing };
+    this.reaches.set(item, reach);
+    return reach;
   }
 }
 
@@ -723,6 +811,40 @@ function eachStruct(store: Y.Doc["store"], set: DeleteSet, visit: (struct: Y.Ite
   });
 }
 
+/** The same items, or the last copy an undo or redo wrote of each: exactly their characters, however items merged since. */
+function latest(store: Y.Doc["store"], set: DeleteSet): DeleteSet {
+  const found = Y.createDeleteSet();
+  type Ranges = NonNullable<ReturnType<typeof found.clients.get>>;
+  const follow = (client: number, clock: number, end: number) => {
+    const structs = store.clients.get(client);
+    if (!structs) return;
+    for (let index = Y.findIndexSS(structs, clock); index < structs.length && structs[index].id.clock < end; index++) {
+      const struct = structs[index];
+      const from = Math.max(clock, struct.id.clock);
+      const to = Math.min(end, struct.id.clock + struct.length);
+      if (struct instanceof Y.Item && struct.redone) {
+        const { redone } = struct;
+        follow(redone.client, redone.clock + from - struct.id.clock, redone.clock + to - struct.id.clock);
+      } else {
+        const ranges = found.clients.get(client) ?? ([] as Ranges);
+        ranges.push({ clock: from, len: to - from } as Ranges[number]);
+        found.clients.set(client, ranges);
+      }
+    }
+  };
+  set.clients.forEach((ranges, client) => {
+    for (const { clock, len } of ranges) follow(client, clock, clock + len);
+  });
+  return Y.mergeDeleteSets([found]);
+}
+
+/** Sets whether Yjs keeps a deleted item, with what holds it, for an undo or redo to bring back. */
+function keep(struct: Y.Item, kept: boolean) {
+  for (let item: Y.Item | null = struct; item; item = (item.parent as Type)._item) item.keep = kept;
+}
+
+const meets = (a: ReadonlySet<unknown>, b: ReadonlySet<unknown>) => [...a].some((value) => b.has(value));
+
 /** The live type a deleted item would be restored into: its parent, or the copy of it an earlier step restored. */
 function liveParent(store: Y.Doc["store"], struct: Y.Item): Type | undefined {
   let parent = struct.parent as Type;
@@ -758,6 +880,16 @@ function itemRuns(type: Type): number[] {
 
 const sameOrder = (a: readonly number[], b: readonly number[]) => a.length === b.length && a.every((value, index) => value === b[index]);
 const idKey = (id: Y.ID | undefined) => (id ? `${id.client}:${id.clock}` : "");
+
+/** What is in `set` and not in `remove`; with `limits`, only what is below each client's clock there. */
+function without(set: DeleteSet, remove: DeleteSet, limits?: ReadonlyMap<number, number>): DeleteSet {
+  const rest = Y.createDeleteSet();
+  set.clients.forEach((ranges, client) => {
+    const kept = subtractRanges(ranges, remove.clients.get(client) ?? [], limits ? (limits.get(client) ?? 0) : Number.POSITIVE_INFINITY);
+    if (kept.length) rest.clients.set(client, kept as typeof ranges);
+  });
+  return rest;
+}
 
 /** Delete ranges below `limit`, less the ranges in `remove`. Both lists are sorted and do not overlap. */
 function subtractRanges(ranges: readonly { clock: number; len: number }[], remove: readonly { clock: number; len: number }[], limit: number) {

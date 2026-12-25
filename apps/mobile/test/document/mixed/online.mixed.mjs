@@ -118,19 +118,98 @@ it("undoes only the iPad's own typing after the browser typed in another paragra
   expect(w.web.errors).toEqual([]);
 });
 
-// Undo across a remote change to the same block is not supported yet (README, Undo: "Remote changes", and "Not yet
-// supported"): the browser's typing stamps the paragraph's edit attributes, which clears the iPad's undo stacks. What
-// must hold meanwhile: the undo is refused and nothing changes on any side.
-it("refuses to undo the iPad's typing after the browser typed in the same paragraph, and changes nothing", async () => {
+// The browser finds what was typed by comparing texts, so a letter typed beside an equal one can be the other's: here no
+// letter is typed in front of an equal one of the iPad's.
+it("undoes and redoes only the iPad's own typing after the browser typed inside it and beside it in the same paragraph", async () => {
   const { w, ipad, pageId, pane, tab } = await typedThenRemote(["Undo base line"], async (tab) => {
-    await tab.typeAt("iundoword", " wkeepword");
+    await tab.typeAt("base i", " wkeepword ");
     await tab.typeAt("line", " wotherword");
+    await tab.typeAt("Undo", " wfirstword");
   });
-  expect(pane.text()).toEqual(["Undo base iundoword wkeepword line wotherword"]);
-  expect(pane.batch([{ type: "undo" }])).toEqual([expect.objectContaining({ status: "refused", reason: "undo-unavailable" })]);
+  const typed = "Undo wfirstword base i wkeepword undoword line wotherword";
+  const undone = "Undo wfirstword base wkeepword  line wotherword";
+  expect(pane.text()).toEqual([typed]);
+  for (const [type, text] of [
+    ["undo", undone],
+    ["redo", typed],
+    ["undo", undone],
+  ]) {
+    expect(pane.batch([{ type }])).toEqual([expect.objectContaining({ status: "applied" })]);
+    expect(pane.text(), type).toEqual([text]);
+    await w.converge(pageId, ipad, tab);
+    const texts = await w.observe(pageId, ipad, pane, tab);
+    expectOnceInOrder(texts, [["Undo", "wfirstword", "base", "wkeepword", "line", "wotherword"]]);
+    for (const [side, shows] of Object.entries(texts)) expect(count(shows, "undoword"), `undoword in ${side} after ${type}`).toBe(type === "redo" ? 1 : 0);
+    expect(texts.browser).toBe(texts.server);
+    expect(texts.ipadModel).toBe(texts.server);
+  }
+  expect(w.web.errors).toEqual([]);
+});
+
+it("undoes the iPad's deletion after the browser typed on both sides of it", async () => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph("Undo gone line")], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  const block = pane.blocks()[0].ref;
+  const range = { from: { block, offset: 5 }, to: { block, offset: 10 } };
+  expect(pane.batch([{ type: "delete", range }])).toEqual([expect.objectContaining({ status: "applied" })]);
+  await w.converge(pageId, ipad, tab);
+  await tab.typeAt("Undo", "wfirstword");
+  await tab.typeAt("line", " wotherword");
+  await w.converge(pageId, ipad, tab);
+  expect(pane.text()).toEqual(["Undowfirstword line wotherword"]);
+  expect(pane.batch([{ type: "undo" }])).toEqual([expect.objectContaining({ status: "applied" })]);
   await w.converge(pageId, ipad, tab);
   const texts = await w.observe(pageId, ipad, pane, tab);
-  expectOnceInOrder(texts, [["Undo base", "iundoword", "wkeepword", "line", "wotherword"]]);
+  expectOnceInOrder(texts, [["Undo", "wfirstword", "gone", "line", "wotherword"]]);
+  expect(texts.browser).toBe(texts.server);
+  expect(texts.ipadModel).toBe(texts.server);
+  expect(w.web.errors).toEqual([]);
+});
+
+// Undoing these deletes or replaces the paragraph the browser typed in (README, Undo: "Changes by someone else"). The
+// iPad's typing before them goes from the history with them, and its typing after them stays.
+it.each([
+  ["Enter", (pane) => pane.splitAt("base"), ["Undo base", " line wkeepword iafter wotherword", "Last"]],
+  ["join of two paragraphs", (pane) => pane.joinBackward("Last"), ["Undo base lineLast wkeepword iafter wotherword"]],
+  [
+    "deletion over two paragraphs",
+    (pane) => pane.batch([{ type: "delete", range: { from: { block: pane.blocks()[0].ref, offset: 9 }, to: { block: pane.blocks()[1].ref, offset: 0 } } }]),
+    ["Undo baseLast wkeepword iafter wotherword"],
+  ],
+  [
+    "heading made of a paragraph",
+    (pane) => pane.batch([{ type: "setBlockType", at: { block: pane.blocks()[0].ref, offset: 0 }, blockType: "heading2" }]),
+    ["Undo base line wkeepword iafter wotherword", "Last"],
+  ],
+])("refuses to undo the iPad's %s after the browser typed in what it made, and changes nothing", async (_, edit, lines) => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph("Undo base line"), paragraph("Last")], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  expect(edit(pane).every(({ status }) => status === "applied")).toBe(true);
+  await w.converge(pageId, ipad, tab);
+  const last = lines.length === 1 ? "Last" : "line";
+  await tab.typeAt(last, " wkeepword");
+  await w.converge(pageId, ipad, tab);
+  expect(pane.typeAt("wkeepword", " iafter").every(({ status }) => status === "applied")).toBe(true);
+  await w.converge(pageId, ipad, tab);
+  await tab.typeAt("iafter", " wotherword");
+  await w.converge(pageId, ipad, tab);
+  expect(pane.text()).toEqual(lines);
+  expect(pane.batch([{ type: "undo" }])).toEqual([expect.objectContaining({ status: "applied" })]);
+  const left = lines.map((line) => line.replace(" iafter", ""));
+  expect(pane.text()).toEqual(left);
+  expect(pane.batch([{ type: "undo" }])).toEqual([expect.objectContaining({ status: "refused", reason: "undo-unavailable" })]);
+  expect(pane.text()).toEqual(left);
+  await w.converge(pageId, ipad, tab);
+  const texts = await w.observe(pageId, ipad, pane, tab);
+  expectOnceInOrder(texts, [["Undo base", ...(lines.join().includes("line") ? ["line"] : []), "wkeepword", "wotherword"], ["Last"]]);
   expect(texts.browser).toBe(texts.server);
   expect(texts.ipadModel).toBe(texts.server);
   expect(w.web.errors).toEqual([]);
