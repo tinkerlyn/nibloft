@@ -301,12 +301,12 @@ export class FixtureDocument {
       case "joinForward": {
         const backward = edit.type === "joinBackward";
         if (range.from !== (backward ? 0 : text.length)) return refused("invalid-range");
-        // Backspace at the start lifts a list item or a quoted line out before it joins, as on the web.
-        if (backward && (isList(block) || block.continuation || block.quote)) {
+        // Backspace at the start lifts a list item, a quoted line or a callout's line out before it joins, as on the web.
+        if (backward && (isList(block) || block.continuation || block.quote || block.callouts)) {
           const lifted: Block =
             isList(block) || block.continuation
               ? { ...block, kind: "paragraph", depth: undefined, checked: undefined, marker: undefined, continuation: undefined }
-              : { ...block, quote: block.quote! > 1 ? block.quote! - 1 : undefined };
+              : { ...block, callouts: undefined, quote: block.callouts ? block.quote : block.quote! > 1 ? block.quote! - 1 : undefined };
           return applied(this.commit([this.restyle(lifted)], target), selection(0));
         }
         const start = index - Number(backward);
@@ -333,6 +333,10 @@ export class FixtureDocument {
           continuation: undefined,
         };
         return applied(this.commit([this.restyle(next)], target), target);
+      }
+      case "toggleCallout": {
+        const callouts = block.callouts ? undefined : [{ ref: `${block.ref}:callout`, emoji: "💡", first: true as const, last: true as const }];
+        return applied(this.commit([this.restyle({ ...block, callouts })], target), target);
       }
       case "indent":
       case "outdent":
@@ -376,7 +380,12 @@ export class FixtureDocument {
     const next: Block = isList(block)
       ? { ...block, ref, checked: block.kind === "task" ? false : undefined, runs: tail, protected: undefined }
       : { ref, kind: "paragraph", quote: block.quote, continuation: block.continuation, depth: block.depth, runs: tail };
-    return [{ ...block, runs: sliceRuns(block.runs, 0, offset) }, next];
+    // The callouts go around both lines: the first keeps their tops, the second their bottoms.
+    const callouts = (edge: "first" | "last") => block.callouts?.map((callout) => ({ ...callout, [edge]: undefined }));
+    return [
+      { ...block, callouts: callouts("last"), runs: sliceRuns(block.runs, 0, offset) },
+      { ...next, callouts: callouts("first") },
+    ];
   }
 
   remoteText(ref: string, range: Span, text: string): Patch | undefined {

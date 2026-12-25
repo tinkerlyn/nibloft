@@ -41,6 +41,7 @@ const nodes = {
     attrs: { color, blockId, checked: { default: false }, repeat: { default: null }, repeatAt: { default: null } },
   },
   blockquote: { content: "block+", group: "block", defining: true, attrs: { color, blockId } },
+  callout: { content: "block+", group: "block", defining: true, attrs: { color, blockId, emoji: { default: "💡" } } },
   horizontalRule: { group: "block", attrs: { blockId } },
   hardBreak: { group: "inline", inline: true, selectable: false, linebreakReplacement: true },
   ...inlineAtomNodes,

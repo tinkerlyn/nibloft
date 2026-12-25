@@ -407,6 +407,20 @@ describe("presentation and commands", () => {
     expect(edit({ type: "paste", range: select("b", 0, 0), text: "a" + atom })).toMatchObject({ status: "refused", reason: "invalid-text" });
   });
 
+  it("puts a line in a callout, splits it there and lifts it out by the command or Backspace at its start", () => {
+    const { edit, block, model, display } = fixture([paragraph("a", "river bank"), paragraph("b", "end")]);
+    const edges = () => model.project().blocks.map((entry) => entry.callouts?.map(({ ref, first, last }) => [ref, !!first, !!last]));
+    const own = "a:callout";
+    expect(edit({ type: "toggleCallout", at: point("a", 2) })).toMatchObject({ status: "applied", selection: at(point("a", 2)) });
+    expect(block("a")!.callouts).toEqual([{ ref: own, emoji: "💡", first: true, last: true }]);
+    expect(edit({ type: "split", at: point("a", 5) })).toMatchObject({ status: "applied" });
+    expect(edges()).toEqual([[[own, true, false]], [[own, false, true]], undefined]);
+    expect(edit({ type: "toggleCallout", at: point("a", 0) })).toMatchObject({ status: "applied" });
+    expect(edit({ type: "joinBackward", at: point("fixture-1", 0) })).toMatchObject({ status: "applied" });
+    expect(edges()).toEqual([undefined, undefined, undefined]);
+    expect(display.current).toEqual(model.project());
+  });
+
   it("deletes a known atom as one character and refuses one under a protected span", () => {
     const { edit, block } = fixture([{ ref: "a", kind: "paragraph", runs: [{ text: "x" }, known, { text: "y" }, opaque], protected: [{ from: 3, to: 4 }] }]);
     expect(edit({ type: "delete", range: select("a", 3, 4) })).toMatchObject({ status: "refused", reason: "protected" });

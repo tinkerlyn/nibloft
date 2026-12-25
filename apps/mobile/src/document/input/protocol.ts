@@ -40,6 +40,21 @@ export type BlockKind = "paragraph" | "heading1" | "heading2" | "heading3" | "bu
 export type TextBlockType = "paragraph" | "heading1" | "heading2" | "heading3" | "bullet" | "ordered" | "task";
 export type Align = "left" | "center" | "right" | "justify";
 
+/** One callout around a block. Neighbouring blocks with the same `ref` at the same place share one box. */
+export interface Callout {
+  readonly ref: BlockRef;
+  /** Absent for a callout without one. */
+  readonly emoji?: string;
+  /** A palette colour name for the box; absent for the usual fill. */
+  readonly background?: string;
+  /** The quotes and the list nesting (from 0) around the callout, which indent its box. */
+  readonly quote?: number;
+  readonly depth?: number;
+  /** On the callout's first block, which shows the emoji, and on its last one. */
+  readonly first?: true;
+  readonly last?: true;
+}
+
 export interface BlockStyle {
   readonly kind: BlockKind;
   /** List nesting, from 0. */
@@ -47,6 +62,8 @@ export interface BlockStyle {
   readonly checked?: boolean;
   /** The number of enclosing quotes; one bar is drawn per quote. */
   readonly quote?: number;
+  /** The enclosing callouts, the outermost first. */
+  readonly callouts?: readonly Callout[];
   /** The list marker text ("•", "3.", "c."), computed in JavaScript. Absent on to-dos, which draw a checkbox. */
   readonly marker?: string;
   /** A later paragraph or heading of a list item: indented like the item, without a marker. */
@@ -86,7 +103,7 @@ export type Edit =
   | { readonly type: "insert"; readonly at: Point; readonly text: string }
   | { readonly type: "delete"; readonly range: Selection }
   | { readonly type: "replace"; readonly range: Selection; readonly text: string }
-  | { readonly type: "split" | "joinBackward" | "joinForward" | "indent" | "outdent" | "toggleTask"; readonly at: Point }
+  | { readonly type: "split" | "joinBackward" | "joinForward" | "indent" | "outdent" | "toggleTask" | "toggleCallout"; readonly at: Point }
   | { readonly type: "toggleMark"; readonly range: Selection; readonly mark: Mark }
   | { readonly type: "setLink"; readonly range: Selection; readonly href?: string | null }
   | { readonly type: "paste"; readonly range: Selection; readonly text: string }
@@ -279,13 +296,13 @@ export function applyPatch(snapshot: Snapshot, patch: Patch): Snapshot {
   return { revision: patch.revision, blocks };
 }
 
-function withStyle(block: Block, { kind, depth, checked, quote, marker, continuation, align, color, label, icon, preview }: BlockStyle): Block {
-  return { ...block, kind, depth, checked, quote, marker, continuation, align, color, label, icon, preview };
+function withStyle(block: Block, { kind, depth, checked, quote, callouts, marker, continuation, align, color, label, icon, preview }: BlockStyle): Block {
+  return { ...block, kind, depth, checked, quote, callouts, marker, continuation, align, color, label, icon, preview };
 }
 
 /** The style fields of a block, for an `attributes` operation. */
-export function styleOf({ kind, depth, checked, quote, marker, continuation, align, color, label, icon, preview }: Block): BlockStyle {
-  return { kind, depth, checked, quote, marker, continuation, align, color, label, icon, preview };
+export function styleOf({ kind, depth, checked, quote, callouts, marker, continuation, align, color, label, icon, preview }: Block): BlockStyle {
+  return { kind, depth, checked, quote, callouts, marker, continuation, align, color, label, icon, preview };
 }
 
 /** Map an anchor through a text splice. Affinity resolves an insertion at the anchor. */

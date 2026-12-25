@@ -183,9 +183,11 @@ subscriptions. The caller owns the Y.Doc.
   Deleting the sole paragraph of a quote through its handle clears the
   paragraph and keeps the quote. Backspace at the start can lift the line
   out of its quote. Backspace in the following line can move it into the
-  preceding quote as a separate paragraph.
+  preceding quote as a separate paragraph. A callout is edited as a quote
+  is. `wrapInCallout` puts a text block in a callout of its own, and
+  `liftFromCallout` takes one out of the callout that holds it.
   Bind a web page body with `{ trailingParagraph: true }` as the third
-  argument to `bindDocument`. Quote commands then apply the same trailing
+  argument to `bindDocument`. Quote and callout commands then apply the same trailing
   paragraph rule as the web page. The default matches synced blocks,
   which can end in a quote.
   Enter inside a list item can split it. At the end of a heading later in
@@ -210,7 +212,7 @@ subscriptions. The caller owns the Y.Doc.
   Three things are refused, and nothing is written then:
   - **A block the model does not fully know**, from the first block to the last,
     both of them whole: `protected-content`, with the block in the way as `block`.
-    That is any card (a table, a callout, a code block) and a paragraph with a mark
+    That is any card (a table, a toggle, a code block) and a paragraph with a mark
     or a node of a later version. Dividers go. So is a range after which such a
     block would have to be copied, as the rest of a list that joins the first one.
   - **A deletion one undo could not bring back:** `unsupported-structure` with
@@ -332,7 +334,9 @@ to retained XML nodes even when some of their original characters move.
 | `backspaceAtBlockStart` lifting the first paragraph of a quote | Recreates the lifted paragraph. A single-line quote is removed. With more lines, the quote can survive or be recreated with its remaining content, depending on the surrounding blocks. | Same with a first, following or nested quote and inside a list item. Adjacent quotes can join. |
 | `backspaceAtBlockStart` in the paragraph immediately after a quote | Keeps the preceding quote and recreates the following paragraph inside it. | Same at the root, in a list item and inside a nested quote. |
 | `backspaceAtBlockStart` in the last paragraph of a web page after a quote | Recreates the line inside the quote and reuses the original paragraph and text type for the page's blank last line. | Same with the web's trailing-node extension enabled. |
-| `splitBlock` on an empty line of a quote | Recreates the empty line outside the quote. In the middle of a quote, recreates it and the lines on one side of it in a second quote. | Same with a first, following or nested quote and inside a list item. |
+| `splitBlock` on an empty line of a quote or callout | Recreates the empty line outside it. In the middle, recreates the line and those on one side of it in a second quote or callout. | Same with a first, following or nested quote and inside a list item. |
+| `wrapInCallout` | Recreates the block inside a new callout. | Same with `wrapIn`. |
+| `liftFromCallout` | Recreates the lifted block. From the middle, the callout keeps the side with more content, and the other side is recreated in a second callout with the same emoji and colour, without the block ID. A side holding protected content is never recreated: with one on both sides the edit refuses. | The same document with `lift`. |
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |
@@ -680,12 +684,13 @@ Setting the number of seeds also prints what the run held.
 ## Coverage and extending the model
 
 Supported families include paragraphs, headings, bullet/ordered/task lists and
-items, blockquotes, dividers, hard breaks, link chips, inline math, page links,
+items, blockquotes, callouts, dividers, hard breaks, link chips, inline math, page links,
 date mentions, user and group mentions, and the web's bold, italic,
 underline, strike, code, link, text color and highlight marks. Shared attrs
 include block IDs, alignment, colors, edit metadata and task repeat fields.
 Dividers and blockquotes support projection, insertion and their known
-attributes. Lists support item indentation and lifting. Nested nodes with
+attributes; callouts projection, wrapping and lifting, and the emoji, color
+and block ID the web stores. Lists support item indentation and lifting. Nested nodes with
 unsupported attributes, incompatible positions or unknown content they
 would have to move remain protected. Tables, columns, tabs, synced blocks,
 embedded databases and other block families remain opaque. The package

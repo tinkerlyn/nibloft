@@ -18,7 +18,7 @@ const FOREIGN = ["qzxownertoken", "qzxcardtoken", "wbrowsertoken", "iackedtoken"
 /** The iPad's typing that never reached the server. */
 const OWN = ["iunsentone"];
 const TOKENS = [...FOREIGN, ...OWN];
-const callout = { type: "callout", attrs: { emoji: "💡" }, content: [paragraph("Card qzxcardtoken words")] };
+const tabs = { type: "tabsBlock", content: [{ type: "tabsPanel", attrs: { title: "Tab", id: "tab-1" }, content: [paragraph("Card qzxcardtoken words")] }] };
 const tokensIn = (value) => TOKENS.filter((token) => count(JSON.stringify(value) ?? "", token));
 
 /**
@@ -28,7 +28,7 @@ const tokensIn = (value) => TOKENS.filter((token) => count(JSON.stringify(value)
 async function openWithUnsent() {
   const w = await mixedWorld();
   const ipad = await w.device();
-  const pageId = await w.page([paragraph("Owner wrote qzxownertoken here"), callout, paragraph("Tail line")], ipad);
+  const pageId = await w.page([paragraph("Owner wrote qzxownertoken here"), tabs, paragraph("Tail line")], ipad);
   const pane = ipad.open(pageId);
   await ipad.settle();
   const tab = await w.web.open(pageId);

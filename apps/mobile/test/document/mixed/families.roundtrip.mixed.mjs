@@ -93,8 +93,8 @@ const FIXTURES = {
   marks: {},
   atoms: { json: atomsJson },
   opaque: { json: opaqueJson, without: ["card (Block not shown on iPad)"] },
+  callouts: {},
   // Enter in an item that holds a card would copy the item, and the card with it.
-  callouts: { refused: ["Second day"] },
   toggles: { refused: ["First stop"] },
   code: {},
   linkCards: {},
@@ -142,6 +142,7 @@ const LINES = [
   "Zeta item",
   "Marked bold italic under struck code link red yellow",
   "Broken line",
+  "Highlighted line",
   "Last line",
 ];
 const type = (needle, blockType) => (p) => [{ type: "setBlockType", at: at(p, needle, 0), blockType }];
@@ -172,6 +173,7 @@ const STEPS = [
   mark("yellow", { type: "highlight", color: "yellow" }),
   (p) => [{ type: "insert", at: at(p, "Broken"), text: "\u2028" }],
   (p) => [{ type: "insertBlock", at: at(p, "Broken", 0), blockType: "divider" }],
+  item("Highlighted", "toggleCallout"),
 ];
 
 it("every family the iPad can write: as the browser writes the same content, and the browser rewrites every block without changing the Document", async () => {
@@ -194,6 +196,7 @@ it("every family the iPad can write: as the browser writes the same content, and
     "paragraph: Marked [bold]{bold} [italic]{italic} [under]{underline} [struck]{strike} [code]{code} [link]{link(https://example.com/ipad)} [red]{color(red)} [yellow]{highlight(yellow)}",
     "paragraph: Broken\u2028 line",
     "divider",
+    "paragraph ~💡: Highlighted line",
     "paragraph: Last line",
   ]);
   const server = () => body(w.serverDoc(pageId));

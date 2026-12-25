@@ -7,7 +7,8 @@ extension DocumentInputView: UITextPasteDelegate {
   static let mentionSymbol = "at"
   static let blockTypes: [(name: String, symbol: String)] = [
     ("paragraph", "text.alignleft"), ("heading1", "1.square"), ("heading2", "2.square"), ("heading3", "3.square"),
-    ("bullet", "list.bullet"), ("ordered", "list.number"), ("task", "checklist"), ("quote", "text.quote"), ("divider", "minus"),
+    ("bullet", "list.bullet"), ("ordered", "list.number"), ("task", "checklist"), ("quote", "text.quote"),
+    ("callout", "lightbulb"), ("divider", "minus"),
   ]
 
   private func command(named name: String, symbol: String? = nil) -> UICommand {

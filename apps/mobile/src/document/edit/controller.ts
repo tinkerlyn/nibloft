@@ -444,6 +444,8 @@ export class DocumentController {
         return this.indent(edit.at, edit.type === "indent");
       case "toggleTask":
         return this.toggleTask(edit.at);
+      case "toggleCallout":
+        return this.toggleCallout(edit.at);
       case "toggleMark":
         return this.toggleMark(edit.range, edit.mark);
       case "setLink":
@@ -654,6 +656,25 @@ export class DocumentController {
     return this.outcome(this.runner().apply({ type: "setBlockAttribute", block: item.ref, key: "checked", value: !item.checked }));
   }
 
+  /** The caret's line into a callout of its own, or out of the callout that holds it. */
+  private toggleCallout(at: Point): Outcome {
+    if (at.block === PLACEHOLDER_REF) {
+      if (!this.adapter.entry(PLACEHOLDER_REF) || at.offset !== 0) return refused("invalid-range");
+      return this.tried((runner) => {
+        const created = runner.apply({ type: "insertBlock", blockType: "paragraph" });
+        return created.ok ? runner.apply({ type: "wrapInCallout", block: created.inserted[0] }) : created;
+      });
+    }
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    const { entry } = located;
+    if (isAtom(entry.block)) return refused(entry.block.kind === "card" ? "protected" : "unsupported");
+    const parent = entry.parent === null ? undefined : this.tree().get(entry.parent)?.block;
+    const inside = parent?.kind === "block" && parent.name === "callout";
+    if (this.weight(inside ? parent : entry.model) > COPY_LIMIT) return refused("too-large");
+    return this.outcome(this.runner().apply({ type: inside ? "liftFromCallout" : "wrapInCallout", block: at.block }), this.keepCaret(at, at.block));
+  }
+
   private toggleMark(range: Selection, mark: Mark): Outcome {
     if (mark.type === "link") return this.setLink(range, mark.href);
     if (range.from.block === range.to.block && range.from.offset === range.to.offset) return refused("unsupported");
@@ -842,7 +863,7 @@ export class DocumentController {
     if (entry.block.kind === "card") return refused("protected");
     if (entry.block.kind !== "divider") return refused("unsupported");
     const parent = entry.parent === null ? undefined : this.tree().get(entry.parent)?.block;
-    if (parent?.kind === "block" && parent.name === "blockquote" && this.weight(parent) > COPY_LIMIT) return refused("too-large");
+    if (isQuote(parent) && this.weight(parent) > COPY_LIMIT) return refused("too-large");
     return this.outcome(this.runner().apply({ type: "deleteBlock", block: ref }));
   }
 
@@ -950,13 +971,13 @@ export class DocumentController {
 
   /**
    * What Enter copies: the block, or in a list item the item, and the rest of the list when it lifts an empty item. On
-   * an empty line between others of a quote, the lines that go into the second quote.
+   * an empty line between others of a quote or callout, the lines that go into the second one.
    */
   private splitWeight(entry: Entry): number {
     const tree = this.tree();
     const leaf = tree.get(entry.block.ref);
     const holder = leaf?.parent;
-    if (leaf && holder?.kind === "block" && holder.name === "blockquote" && entry.model?.kind === "text-block" && entry.model.length === 0) {
+    if (leaf && holder?.kind === "block" && isQuote(holder) && entry.model?.kind === "text-block" && entry.model.length === 0) {
       const between = leaf.index > 0 && leaf.index < holder.children.length - 1;
       return between ? this.weight(holder) : this.weight(entry.model);
     }
@@ -971,18 +992,22 @@ export class DocumentController {
     return COPY_ALLOWANCE.block + (item.index > 0 || leaf.index > 0 ? this.sum(list.children.slice(item.index + 1)) : 0);
   }
 
-  /** What Backspace at the start of a block copies: a lifted item, the enclosing quote, or the two joined blocks. */
+  /** What Backspace at the start of a block copies: a lifted item, the enclosing quote or callout, or the two joined blocks. */
   private backspaceWeight(entry: Entry): number {
     const tree = this.tree();
     const leaf = tree.get(entry.block.ref);
     const parent = leaf?.parent;
     let total = this.weight(entry.model);
     if (parent?.kind === "block" && (parent.name === "listItem" || parent.name === "taskItem") && leaf!.index === 0) total += this.outdentWeight(parent.ref);
-    if (parent?.kind === "block" && parent.name === "blockquote") total += this.weight(parent);
+    if (isQuote(parent)) total += this.weight(parent);
     const previous = this.adapter.neighbor(entry.block.ref, -1);
     return total + this.weight(previous?.model);
   }
 }
+
+/** A quote or a callout, which the model edits alike. */
+const isQuote = (block: ModelBlock | null | undefined): block is ModelBlock =>
+  block?.kind === "block" && (block.name === "blockquote" || block.name === "callout");
 
 export function createDocumentController(context: EditingContext, options: ControllerOptions) {
   return new DocumentController(context, options);
@@ -1024,7 +1049,7 @@ function insertText(runner: Runner, range: TextRange, text: string): EditResult 
 
 /**
  * Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. A
- * blank line does not end the quote it is pasted into.
+ * blank line does not end the quote or callout it is pasted into.
  */
 function pasteLines(runner: Runner, range: TextRange, lines: readonly string[]): EditResult {
   let result = insertText(runner, range, lines[0]);

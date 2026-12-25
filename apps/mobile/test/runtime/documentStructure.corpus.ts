@@ -54,8 +54,8 @@ function addPayload(doc: Y.Doc, id: Y.ID, payload: Payload) {
   return items;
 }
 
-function exercise(scenario: Scenario, payload: Payload) {
-  const { source, intent } = structureFixture(scenario);
+function exercise(scenario: Scenario, payload: Payload, holder?: "callout") {
+  const { source, intent } = structureFixture(scenario, holder);
   const nodes = originalNodes(source);
   const removed = expectedRemovedNodes(scenario, nodes, "native");
   const expectedText = expectedRemovedCharacters(scenario, "native");
@@ -137,6 +137,12 @@ export const documentStructureCases = defineCorpus("Document model", (test) => {
   for (const scenario of [...structureScenarios, ...blockquoteScenarios]) {
     for (const payload of ["attribute", "child", "mark", "partial mark"] as const) {
       test(`structural identity / ${scenario.name} with a peer's unknown ${payload}`, () => exercise(scenario, payload));
+    }
+  }
+  // A callout is edited as a quote is: the same nodes stay and go.
+  for (const scenario of blockquoteScenarios) {
+    for (const payload of ["attribute", "child", "mark", "partial mark"] as const) {
+      test(`structural identity / ${scenario.name}, in a callout, with a peer's unknown ${payload}`, () => exercise(scenario, payload, "callout"));
     }
   }
   for (const scenario of emptyJoinScenarios.filter(({ name }) => name.endsWith("plain prose"))) {

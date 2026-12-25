@@ -186,16 +186,22 @@ export function toJson(fragment) {
 const markText = (mark) => (mark.type === "link" ? `link(${mark.href})` : mark.color ? `${mark.type}(${mark.color})` : mark.type);
 
 /**
- * One line per display block, as the iPad shows it: kind, list depth (`@`), quote level (`>`), marker, check,
- * continuation (`+`), alignment (`|`), colour (`#`), card label, then the runs: marked text as `[text]{marks}`, an
- * atom as `<label>` (`<?label>` when opaque), protected spans as `!from-to`.
+ * One line per display block, as the iPad shows it: kind, list depth (`@`), quote level (`>`), the callouts around it
+ * from the outside in (`~`, the emoji, `/` and the background; `~~` when it starts right below the end of another),
+ * marker, check, continuation (`+`), alignment (`|`), colour (`#`), card label, then the runs: marked text as
+ * `[text]{marks}`, an atom as `<label>` (`<?label>` when opaque), protected spans as `!from-to`.
  */
 export function shown(blocks) {
-  return blocks.map((block) => {
+  return blocks.map((block, index) => {
+    const callouts = (block.callouts ?? []).map(({ ref, emoji = "", background }, level) => {
+      const above = blocks[index - 1]?.callouts?.[level];
+      return `${above && above.ref !== ref ? "~~" : "~"}${emoji}${background ? `/${background}` : ""}`;
+    });
     const head = [
       block.kind,
       block.depth !== undefined && `@${block.depth}`,
       block.quote && `>${block.quote}`,
+      ...callouts,
       block.marker && block.marker,
       block.checked !== undefined && (block.checked ? "[x]" : "[ ]"),
       block.continuation && "+",
@@ -223,7 +229,22 @@ export function shown(blocks) {
 export const merged = (lines) =>
   lines.map((line) => line.replace(/\{([^}]*)\}\[(?=[^\]]*\]\{\1\})/g, "\u0000$1\u0000").replace(/\]\u0000[^\u0000]*\u0000/g, ""));
 
-const OUTLINE_ATTRS = ["level", "start", "type", "checked", "textAlign", "color", "backgroundColor", "title", "latex", "name", "date", "href", "futureData"];
+const OUTLINE_ATTRS = [
+  "emoji",
+  "level",
+  "start",
+  "type",
+  "checked",
+  "textAlign",
+  "color",
+  "backgroundColor",
+  "title",
+  "latex",
+  "name",
+  "date",
+  "href",
+  "futureData",
+];
 
 /**
  * ProseMirror JSON as indented lines: node type with the attributes that matter here, then its inline content, with

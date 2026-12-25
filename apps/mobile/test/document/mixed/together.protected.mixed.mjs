@@ -21,7 +21,7 @@ const callout = (word) => ({
   attrs: { emoji: "💡" },
   content: [paragraph(word), { type: "bulletList", content: [{ type: "listItem", content: [paragraph(`${word}item`)] }] }],
 });
-/** Beside the callout, which the iPad is meant to edit in place one day, a block that stays a card. */
+/** Beside the callout, which the iPad edits in place, a block that stays a card. */
 const tabs = (word) => ({ type: "tabsBlock", content: [{ type: "tabsPanel", attrs: { title: `${word} title`, id: word }, content: callout(word).content }] });
 const place = (name) => ({ data: JSON.stringify({ place: name }) });
 const PROTECTED = ["refused:protected"];
@@ -72,18 +72,14 @@ for (const order of ORDERS) {
         applied(pane.splitAt("tabmidone"));
         applied(pane.typeAt("itemthree", " ithird"));
         // What would move, delete or join such a block is refused, and changes nothing.
-        for (const label of ["Highlighted block", "Tabs"]) {
-          for (const { ref } of pane.blocks().filter((block) => block.label === label))
-            expect(statuses(pane.batch([{ type: "deleteBlock", block: ref }]))).toEqual(PROTECTED);
-        }
-        expect(statuses(pane.joinBackward("midone"))).toEqual(PROTECTED);
+        const tabCards = pane.blocks().filter((block) => block.label === "Tabs");
+        expect(tabCards).toHaveLength(3);
+        for (const { ref } of tabCards) expect(statuses(pane.batch([{ type: "deleteBlock", block: ref }]))).toEqual(PROTECTED);
         expect(statuses(pane.joinBackward("tabmidone"))).toEqual(PROTECTED);
         expect(statuses(pane.joinBackward("under"))).toEqual(PROTECTED);
-        for (const item of ["itemtwo", "itemthree"]) {
-          expect(statuses(pane.splitAt(item))).toEqual(PROTECTED);
-          expect(statuses(onIpad.item(pane, item, "indent"))).toEqual(PROTECTED);
-          expect(statuses(onIpad.setType(pane, item, "paragraph"))).toEqual(PROTECTED);
-        }
+        expect(statuses(pane.splitAt("itemthree"))).toEqual(PROTECTED);
+        expect(statuses(onIpad.item(pane, "itemthree", "indent"))).toEqual(PROTECTED);
+        expect(statuses(onIpad.setType(pane, "itemthree", "paragraph"))).toEqual(PROTECTED);
       },
       onWeb: async () => {
         await tab.typeAt("calloutwords", " winside");
@@ -108,17 +104,21 @@ for (const order of ORDERS) {
       world,
       [
         "paragraph: leadone ilead leadtwo wlead",
-        "card (Highlighted block: calloutwords winside\ncalloutwordsitem\nwnewitem)",
+        "paragraph ~🧭: calloutwords winside",
+        "bullet @0 ~🧭 •: calloutwordsitem",
+        "bullet @0 ~🧭 •: wnewitem",
         "paragraph: midone",
         "paragraph:  midtwo",
         "card (Table: headone · headtwo\ncellone wcell · celltwo)",
         "paragraph: under iunder wordsjoined words",
         "card (plugin_map__map)",
         "heading2: typed words",
-        "card (Highlighted block: untouched\nuntoucheditem)",
+        "paragraph ~💡: untouched",
+        "bullet @0 ~💡 •: untoucheditem",
         "bullet @0 •: itemone",
         "bullet @0 •: itemtwo iitem words",
-        "card @0 + (Highlighted block: nestedwords wnested\nnestedwordsitem)",
+        "paragraph @0 ~💡 +: nestedwords wnested",
+        "bullet @1 ~💡 •: nestedwordsitem",
         "bullet @0 •: itemthree ithird words",
         "card @0 + (Tabs: nestedtab title\nnestedtab wdeep\nnestedtabitem)",
         "paragraph: tableadone itablead tableadtwo",
@@ -129,11 +129,8 @@ for (const order of ORDERS) {
         "paragraph: tail wtail words",
       ],
       {
-        once: ["ilead", "iunder", "iitem", "itablead", "ithird", "wlead", "wtail"],
-        inCards: [
-          ...["winside", "wnewitem", "wcell", "wnested", "headone", "headtwo", "celltwo", "untoucheditem"],
-          ...["wtabitem", "wdeep", "nestedtabitem", "quiettabsitem"],
-        ],
+        once: ["ilead", "iunder", "iitem", "itablead", "ithird", "wlead", "wtail", "winside", "wnewitem", "wnested", "untoucheditem"],
+        inCards: ["wcell", "headone", "headtwo", "celltwo", "wtabitem", "wdeep", "nestedtabitem", "quiettabsitem"],
       },
     );
     expect(untouched()).toEqual(before);

@@ -117,7 +117,9 @@ An empty cancellation of the marked range restores the original slice.
 
 A block is a paragraph, a heading (`heading1`–`heading3`), a list item
 (`bullet`, `ordered`, `task`), a `divider` or a `card`. Its style adds `quote`
-(the number of enclosing quotes, one bar each), `depth` for list nesting,
+(the number of enclosing quotes, one bar each), `callouts` (the callouts around
+it, the outermost first, each with its emoji, its background and whether the
+block is its first or last), `depth` for list nesting,
 `marker` (the bullet or number, computed in JavaScript so numbering follows the
 model), `continuation` (a further paragraph of the list item above, without a
 marker), `checked`, `align` and a palette `color`. Checked to-dos are struck
@@ -144,7 +146,8 @@ These views cost what is on screen, not what is in the Document. On each
 layout pass the input lays out TextKit 2's viewport, walks only the layout
 fragments in it, and finds each fragment's block by its UTF-16 offset with a
 binary search. Markers, checkboxes, quote bars and cards are made only for
-those blocks, from the fragment's own frame and first line, and views that
+those blocks, from the fragment's own frame and first line. So is a callout's
+box, one for all its blocks on screen, laid under the text. Views that
 leave the viewport go back to a pool for the next pass. Nothing asks for
 layout outside the viewport, so TextKit 2 keeps estimating the rest. A
 checkbox stays a 44-point button with the to-do's label, value and hint, so
@@ -178,7 +181,8 @@ shows or announces, from `inputLabels()`. VoiceOver hears:
   separate "View, name" button;
 - a checkbox: the to-do's text with the value "Done" or "Not done" and a hint
   to toggle it (no hint and not enabled when read-only);
-- list markers and quote bars: nothing, as in the read view.
+- list markers, quote bars and a callout's box and emoji: nothing, as in the
+  read view.
 
 ## Edits, refusals and events
 
@@ -188,7 +192,7 @@ Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
 { at, blockType }`, `insertBlock { at, blockType: "divider" | "quote" }`,
 `insertInline { range, expected, inline }` for a choice in the
 ["@" list](../edit/README.md#the--list), `showLinkAs { at, style: "chip" | "link" }`,
-`indent`, `outdent`, `toggleTask`, `undo` and `redo`. JavaScript checks a link
+`indent`, `outdent`, `toggleTask`, `toggleCallout { at }`, `undo` and `redo`. JavaScript checks a link
 with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
 anything else as `invalid-text`.
 
@@ -203,8 +207,8 @@ before the caret, `listKey { key }` for the keys the open list takes, and
 `{ type: "state", canUndo, canRedo }`; the controller sends it only when either
 changes, since each delivery is a trip to the main thread.
 
-Backspace at the start of a list item or quoted line lifts it out one level
-instead of joining. Backspace after a divider, forward delete before one, or a
+Backspace at the start of a list item, a quoted line or a callout's first line
+lifts it out one level instead of joining. Backspace after a divider, forward delete before one, or a
 selection holding only a divider sends `deleteBlock`.
 
 ## Commands
@@ -223,7 +227,7 @@ system's own items:
 | Mention | "@" | | block menu |
 | Paragraph, headings | ⌘⌥0–3 | | block menu |
 | Bullet, numbered, to-do | ⌘⇧8, ⌘⇧7, ⌘⇧9 | | block menu |
-| Quote, divider | | | block menu |
+| Quote, callout, divider | | | block menu |
 | Indent, outdent | Tab, ⇧Tab in a list | | yes |
 | To-do check | | | yes, and the checkbox |
 | Line break | ⇧Return | | |

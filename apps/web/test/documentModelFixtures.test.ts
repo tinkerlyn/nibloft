@@ -26,6 +26,7 @@ const supported = [
   "taskList",
   "taskItem",
   "blockquote",
+  "callout",
   "horizontalRule",
   "hardBreak",
   "linkChip",

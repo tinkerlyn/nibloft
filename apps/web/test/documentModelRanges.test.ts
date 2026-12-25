@@ -45,6 +45,7 @@ const node =
   (...content: PMNode[]) =>
     schema.node(name, attrs, content);
 const [doc, li, ul, bq] = [node("doc"), node("listItem"), node("bulletList"), node("blockquote")];
+const co = node("callout", { emoji: "🌧️", color: "blue-bg", blockId: "id-callout" });
 const [ol, tl] = [node("orderedList", { start: 3 }), node("taskList")];
 const ti = (checked: boolean, ...content: PMNode[]) => node("taskItem", { checked })(...content);
 const hr = () => schema.node("horizontalRule");
@@ -63,6 +64,8 @@ const pages: Record<string, PMNode> = {
   "nested lists": doc(ul(li(p("one"), ul(li(p("n1"), ul(li(p("d1")))), li(p("n2"))), p("tail")), li(p("two"), p("twob")), li(p("six"))), p("end")),
   "nested to-dos": doc(tl(ti(true, p("t1"), tl(ti(true, p("i1")), ti(false, p("i2")))), ti(false, p("t2"), h("head"))), ol(li(p("n1"), tl(ti(true, p("x")))))),
   quotes: doc(bq(p("q1"), h("q2"), ul(li(p("i1")), li(p("i2")))), p("mid"), bq(p("r1"), bq(p("s1")), p("r2")), p("end")),
+  callouts: doc(co(p("c1"), h("c2"), ul(li(p("i1")), li(p("i2")))), p("mid"), co(p("d1"), co(p("e1")), p("d2")), ul(li(p("x"), co(p("y"), p("z")))), p("end")),
+  "callouts and quotes": doc(co(p("only")), bq(p("q1"), co(p("q2"))), co(bq(p("r1")), p("r2")), p()),
   "a list first in a quote": doc(bq(ul(li(p("i1"), p("i2")))), bq(p("only")), ul(li(p("x"), bq(p("y"), p("z")))), p()),
   dividers: doc(hr(), p("one"), hr(), hr(), ul(li(p("two"), hr(), p("three"))), hr(), p("four")),
   "inline content": doc(
@@ -162,12 +165,16 @@ function difference(base: Y.Doc, range: Range, key: (typeof keys)[number], trail
 
 const endsInText = (page: PMNode) => page.lastChild!.type.name === "paragraph";
 
-test.each(Object.entries(pages))("deletes and types over every range of a page as the web does: %s", (_, page) => {
-  const base = serialized(page, 10);
-  const cases = [...rangesOf(webDoc(base))].flatMap((range) => keys.map((key) => [range, key] as const));
-  expect(cases.length).toBeGreaterThan(50);
-  expect(cases.flatMap(([range, key]) => difference(base, range, key, endsInText(page))).slice(0, 8)).toEqual([]);
-});
+test.each(Object.entries(pages))(
+  "deletes and types over every range of a page as the web does: %s",
+  (_, page) => {
+    const base = serialized(page, 10);
+    const cases = [...rangesOf(webDoc(base))].flatMap((range) => keys.map((key) => [range, key] as const));
+    expect(cases.length).toBeGreaterThan(50);
+    expect(cases.flatMap(([range, key]) => difference(base, range, key, endsInText(page))).slice(0, 8)).toEqual([]);
+  },
+  60_000,
+);
 
 /** One line of text in each kind of block the iPad's editor edits, at the depths it can have there. */
 const families: Record<string, (value: string) => PMNode> = {
@@ -180,32 +187,38 @@ const families: Record<string, (value: string) => PMNode> = {
   "nested to-do": (value) => tl(ti(false, p("outer"), tl(ti(true, p(value)), ti(false, p("next"))))),
   quote: (value) => bq(p(value)),
   "bullet in a quote": (value) => bq(h("head"), ul(li(p(value)), li(p("next")))),
+  callout: (value) => co(p(value)),
+  "bullet in a callout": (value) => co(h("head"), ul(li(p(value)), li(p("next")))),
 };
 const between: Record<string, ((value: string) => PMNode) | undefined> = { nothing: undefined, divider: hr, ...families };
 
-test.each(Object.keys(families))("a range that starts in this kind of block and ends in each other, over each other: %s", (start) => {
-  const differences: string[] = [];
-  let compared = 0;
-  for (const end of Object.keys(families)) {
-    for (const [name, middle] of Object.entries(between)) {
-      const page = doc(p("before"), families[start]("alpha"), ...(middle ? [middle("middle")] : []), families[end]("omega"), p("after"));
-      const base = serialized(page, 10);
-      const lines: string[] = [];
-      page.descendants((child) => void (child.isTextblock && lines.push(child.textContent)));
-      const [first, last] = [lines.indexOf("alpha"), lines.indexOf("omega")];
-      for (const range of rangesOf(webDoc(base))) {
-        if (range.first !== first || range.last !== last || range.start === 1 || range.end === 1) continue;
-        for (const key of keys) {
-          if (key === "Delete") continue; // The same command as Backspace, compared on the pages above.
-          compared++;
-          differences.push(...difference(base, range, key, true).map((what) => `${start}, ${name}, ${end}: ${what}`));
+test.each(Object.keys(families))(
+  "a range that starts in this kind of block and ends in each other, over each other: %s",
+  (start) => {
+    const differences: string[] = [];
+    let compared = 0;
+    for (const end of Object.keys(families)) {
+      for (const [name, middle] of Object.entries(between)) {
+        const page = doc(p("before"), families[start]("alpha"), ...(middle ? [middle("middle")] : []), families[end]("omega"), p("after"));
+        const base = serialized(page, 10);
+        const lines: string[] = [];
+        page.descendants((child) => void (child.isTextblock && lines.push(child.textContent)));
+        const [first, last] = [lines.indexOf("alpha"), lines.indexOf("omega")];
+        for (const range of rangesOf(webDoc(base))) {
+          if (range.first !== first || range.last !== last || range.start === 1 || range.end === 1) continue;
+          for (const key of keys) {
+            if (key === "Delete") continue; // The same command as Backspace, compared on the pages above.
+            compared++;
+            differences.push(...difference(base, range, key, true).map((what) => `${start}, ${name}, ${end}: ${what}`));
+          }
         }
       }
     }
-  }
-  expect(compared).toBe(Object.keys(families).length * Object.keys(between).length * 9 * 2);
-  expect(differences.slice(0, 6)).toEqual([]);
-});
+    expect(compared).toBe(Object.keys(families).length * Object.keys(between).length * 9 * 2);
+    expect(differences.slice(0, 6)).toEqual([]);
+  },
+  60_000,
+);
 
 /** `RANGE_PAGES=2000` compares more of them. */
 test("random ranges on random pages are deleted and typed over as on the web", () => {
@@ -224,7 +237,7 @@ test("random ranges on random pages are deleted and typed over as on the web", (
     if (kind < 4) return line();
     if (kind === 4) return hr();
     const items = () => some(3, () => [r(3) ? p("ab") : p(), ...(r(2) ? some(2, () => block(depth - 1)) : [])]);
-    if (kind === 5) return bq(...some(3, () => block(depth - 1)));
+    if (kind === 5) return (r(2) ? bq : co)(...some(3, () => block(depth - 1)));
     if (kind === 6) return ul(...items().map((content) => li(...content)));
     if (kind === 7) return ol(...items().map((content) => li(...content)));
     return tl(...items().map((content) => ti(!r(2), ...content)));
@@ -254,7 +267,7 @@ test("a range that was deleted or typed over is marked as edited as on the web",
   vi.setSystemTime(1_000_000);
   try {
     const tracked = EditTracking.configure({ user });
-    for (const page of [pages["paragraphs and headings"], pages["nested lists"], pages["nested to-dos"], pages.quotes, pages.dividers]) {
+    for (const page of [pages["paragraphs and headings"], pages["nested lists"], pages["nested to-dos"], pages.quotes, pages.callouts, pages.dividers]) {
       const base = serialized(page, 10);
       for (const range of rangesOf(webDoc(base))) {
         for (const value of ["", "Xy"]) {

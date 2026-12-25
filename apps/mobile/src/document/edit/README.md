@@ -29,14 +29,15 @@ The adapter turns every editable text block into one display block and every oth
 
 | Content | Display | Editing |
 | --- | --- | --- |
-| Paragraphs and headings 1–3, at the root, in list items and in quotes | Text block with alignment and text colour | Full text editing and marks |
+| Paragraphs and headings 1–3, at the root, in list items, in quotes and in callouts | Text block with alignment and text colour | Full text editing and marks |
 | Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check |
 | Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out |
+| Callouts, also in a list item, in a quote and in each other | Their blocks in the box the read view draws: the emoji on the first line, the background of the callout's colour | As the blocks in it. **Highlighted block** in the Block type menu, the web's name for a callout, puts a line in one and takes it out again; Backspace lifts the first line out, and Enter on an empty line ends the callout. The emoji and the colour stay as they are stored: only the web changes them. |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
 | Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | People, groups, pages and dates inserted from [the "@" list](#the--list); a link shown as a chip and back; deleted as a unit; not editable inside |
 | Text with an unknown mark or attribute, opaque inline content | Visible text or a labelled inline atom, marked protected | Edits that touch it are refused |
-| Every other block: tables, images, callouts, toggles, code, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
+| Every other block: tables, images, toggles, code, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
 Cards are `NSTextAttachmentViewProvider` views inside the one text view. Each occupies one character, so a selection
 across several blocks can include them; the model refuses edits that cross them. Card previews come from the read model
@@ -73,9 +74,11 @@ conflict.
 **Runs.** A run may be an atom: `{ text: "\uFFFC", atom: { kind: "known" | "opaque", label } }`. U+FFFC is valid only
 in atom runs. Opaque atoms are covered by a protected span.
 
-**Block styles.** `BlockStyle` adds `quote` (the number of enclosing quotes), `marker` (the list marker text, computed
-in JavaScript), `continuation` (a later paragraph or heading of a list item), `align`, `color`, and for cards `icon`
-and `preview`. Checked to-dos are struck through and dimmed, as in the read view.
+**Block styles.** `BlockStyle` adds `quote` (the number of enclosing quotes), `callouts` (the enclosing callouts, the
+outermost first, each with its ref, emoji, background, the depth and quote level it stands at, and whether the block is
+its first or last), `marker` (the list marker text, computed in JavaScript), `continuation` (a later paragraph or heading
+of a list item), `align`, `color`, and for cards `icon` and `preview`. Checked to-dos are struck through and dimmed, as in
+the read view.
 
 **Edits.** `deleteBlock { block }` deletes a divider. `setBlockType { at, blockType }` takes `paragraph`, `heading1`
 to `heading3`, `bullet`, `ordered` or `task`. `insertBlock { at, blockType }` takes `divider` or `quote`.
@@ -101,12 +104,12 @@ the ordinary replacement path. The timing samples stay in prototype builds only.
 ## Adapter
 
 **Flattening.** The adapter walks the projection: a text block becomes a display block whose ref is the model's leaf
-ref, with its list and quote context as style; a divider or any opaque block becomes an atom block with its own ref.
-It keeps each leaf's parent list item, so task, indent and outdent commands target the item. Display offsets are model
-offsets: UTF-16 text, one unit per hard break or inline atom. Flattened blocks are cached by projected block object
-and their place (quote level, list depth, item, marker, colour); the model reuses frozen block objects for unchanged
-content, so after a transaction the adapter re-flattens only the blocks whose object or place changed, which includes
-the other leaves of an edited item and ordered items whose index moved.
+ref, with its list, quote and callout context as style; a divider or any opaque block becomes an atom block with its
+own ref. It keeps each leaf's parent list item, so task, indent and outdent commands target the item. Display offsets
+are model offsets: UTF-16 text, one unit per hard break or inline atom. Flattened blocks are cached by projected block
+object and their place (quote level, callouts, list depth, item, marker, colour); the model reuses frozen block objects
+for unchanged content, so after a transaction the adapter re-flattens only the blocks whose object or place changed,
+which includes the other leaves of an edited item and ordered items whose index moved.
 
 **Patches and revisions.** The controller subscribes to the binding and hands each published projection to the
 adapter, which merges the old and new display lists by ref (surviving Yjs siblings never reorder) and emits block
@@ -143,11 +146,12 @@ document moved in between. The adapter therefore keeps no table from display rev
 | --- | --- |
 | `insert`, `replace`, `delete` in one block | `replaceText` |
 | `paste` | `replaceText` for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
-| `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
-| `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list or quote) |
+| `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote or callout as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
+| `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list, quote or callout) |
 | `joinForward` | `joinBlocks` with the next leaf |
 | `indent`, `outdent` | `indentListItem`, `outdentListItem` on the leaf's item |
 | `toggleTask` | `setBlockAttribute(item, "checked", !checked)` |
+| `toggleCallout` | `liftFromCallout` on a leaf that stands in a callout, else `wrapInCallout`. A line of a list or a quote inside a callout goes into one of its own there; the first line of a list item is refused as `unsupported`, as the web's command does nothing there. |
 | `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
@@ -192,7 +196,7 @@ controller compares the block text with what the view predicted; if they differ,
 | --- | --- |
 | Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists, ⌘Z, ⌘⇧Z, ⇧Return |
 | Edit menu on a selection | Bold, Italic, Link, Underline, Strikethrough, Code; Open Link inside a link. Before the system's own items |
-| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Divider), indent, outdent, to-do check, undo, redo |
+| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Highlighted block, Divider), indent, outdent, to-do check, undo, redo |
 | Checkbox | Toggles the to-do |
 
 The link prompt is a native alert. JavaScript validates the address with the read view's link rules.
@@ -2908,18 +2912,21 @@ create them. All pass.
 | Headings 1–3 | Type changes both ways, Enter at start and end | The same |
 | Bulleted, numbered, to-do lists | Check, indent, outdent, Enter on an empty item, Backspace at the start | Items made with Enter, indent, check, Enter on an empty item |
 | Quotes | Enter, Backspace lift, a new quote, typing in a quoted list | A new quote, Enter inside it, a list in it |
+| Callouts, in all their forms (colour, no emoji, holding a list, nested, in a list item) | Typing, Enter, Backspace, a type change and a list inside; a line put in one and taken out; every emoji and colour kept | A line put in one, two more taken in with Backspace, a to-do in it, a line taken out of its middle |
 | Dividers | Insertion, deletion, Enter on a divider | Insertion, Enter on one |
 | Hard breaks and marks | Toggles, overlapping marks, links, colour, a hard break, typing in a mark | Overlapping marks and a hard break |
 | Inline atoms | Mentions, dates, page links, link chips and inline maths: deleted as a unit, text typed beside them, the others kept; Enter between atoms and before a page link splits each paragraph once | — |
 | Mentions of a group | Typed beside, split, joined, made a heading and plain text: every attribute kept | — |
 | Cards | Every block the iPad shows as a card: kept item for item (fingerprint), Enter after one, deletes refused | — |
-| Callouts, toggles, code, link cards, contents, in all their forms (colour, no emoji, nested, in a list item, heading toggles, empty, over 200 lines) | Shown as cards: an edit above and below each one, Enter on it; deleting it, writing in it and joining into it refused; kept item for item and with every attribute | Text that looks like one stays text |
+| Toggles, code, link cards, contents, in all their forms (nested, in a list item, heading toggles, empty, over 200 lines) | Shown as cards: an edit above and below each one, Enter on it; deleting it, writing in it and joining into it refused; kept item for item and with every attribute | Text that looks like one stays text |
 | Content of a newer web version | Unknown marks, attributes, inline nodes and blocks, stored through the server: kept item for item, edits on them refused | — |
 
 **Parity with the web.** `parity` makes the same edit on two copies of a fixture, on the iPad as an `edits` intent and
 in the browser with keys or the web's command, and compares the two documents: Enter at the start and end of a
 heading, Enter at the end of a list item and in a quote, Backspace at the start of a paragraph, of a later list item
-and of a quote inside an item, Tab and Shift-Tab. All pass but the list join below.
+and of a quote inside an item, Tab and Shift-Tab. In and beside callouts: Enter, Backspace at the start of the first
+line, of the line after one and right below a nested one, and the menu's Callout on a paragraph, on a heading and in one.
+All pass but the list join below.
 
 **Known faults.** Each is reduced to its smallest sequence in the scenario's comment and kept asserting the correct
 behaviour as `it.fails`, through `pinnedFault` (`test/document/mixed/expect.mjs`): the scenario ends by passing one
@@ -4852,7 +4859,8 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   it. At the start of the paragraph after a quote, the iPad takes the paragraph into the quote as a line of its own, and
   the web joins its text to the quote's last line. No text is lost either way. TipTap's quote handles the key itself;
   the model does what ProseMirror's own join does, which is what the comparison tests in `apps/web` call, so they see no
-  difference. Pinned in `parity.mixed.mjs`, "known difference ... Backspace beside a quote".
+  difference. Pinned in `parity.mixed.mjs`, "known difference ... Backspace beside a quote". Beside a callout the two do
+  the same, which is what the iPad does beside a quote.
 - **Quote and Divider in the block type menu.** On an empty line of the page, Quote takes the line in, as on the web. On
   a line with text the web puts the quote around that line; the iPad leaves the line and adds an empty quote below it.
   Divider on an empty line takes the line's place on the web; on the iPad the empty line stays above the divider. Both go
@@ -4989,13 +4997,17 @@ edit of the same lines. These a person can meet in ordinary use:
   the model's `ranges.concurrent.test.ts`, "FAULT: what someone types in a block between the two ends ...", "FAULT:
   typing in the last block ..." and "FAULT: what is left of the last block ...". No scenario with a real server has it
   yet, as nothing in the app makes such an edit.
-- Editing callouts, toggles and code blocks; inserting link cards and formulas.
+- Editing toggles and code blocks; choosing a callout's emoji or colour; inserting link cards and formulas.
 - **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
   found by their email address either, as the iPad is not told the addresses.
 - **A link chip keeps the link's text as its name.** The web fetches the title of the address; the route for that is not open
   to devices.
 - Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF
   quotes. They stay visible as cards and intact.
+- **A line taken out of the middle of a callout leaves two**, the one below or above, whichever holds less, written anew
+  with the emoji and colour the iPad knew. A browser that changes them at the same moment changes the other one alone.
+  Held in `together.callouts.mixed.mjs`, "the iPad takes a line out of the middle of a callout ...". A line cannot be
+  taken out from between two blocks the model does not know: one of them would have to be copied.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
 - **The iPad's formatting is lost when a browser moves its line: known fault, not yet cured.** The
   person makes a word bold, links it or checks a to-do on the iPad. A browser that has not seen it joins that line to
