@@ -357,8 +357,9 @@ struct InputQueue {
       if normalized.isEmpty { return point == target.to ? nil : InputEdit(type: .delete, range: target) }
       return point == target.to ? InputEdit(type: .insert, at: point, text: normalized) : InputEdit(type: .replace, range: target, text: normalized)
     case .paste(let text, let copied):
+      if text.utf16.count > Self.formLimit { throw InputRefusal.tooLarge }
       let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-      // How much of it goes in is JavaScript's to say: it can be less than its text.
+      // How much of a copy goes in is JavaScript's to say: it can be less than its text.
       if let copied { return InputEdit(type: .paste, range: target, text: lines, fragment: copied.fragment, html: copied.html) }
       if lines.contains("\u{fffc}") { throw InputRefusal.invalidText }
       // In code the lines are text of one block.
@@ -399,6 +400,8 @@ struct InputQueue {
   /// The most UTF-16 units one edit may insert and the most lines one paste may hold, as JavaScript refuses.
   static let insertLimit = 24_000
   static let pasteLineLimit = 200
+  /// The most of any form of a copy that crosses to JavaScript, its text included.
+  static let formLimit = 1 << 20
 
   /// Edits that dividers and cards take: Enter adds a paragraph after either, deleting a divider deletes it whole,
   /// and a selection that covers only a divider deletes it. Nil when the request is not one of these.

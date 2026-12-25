@@ -287,7 +287,8 @@ with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
 anything else as `invalid-text`.
 
 Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
-200 lines, which Swift refuses itself but for a paste into code and one with its structure, and a paste over the
+200 lines, which Swift refuses itself but for a paste into code and one with its structure, whose text may take 1 MiB,
+and a paste over the
 [paste budget](../edit/README.md#plain-text), which JavaScript refuses),
 `read-only`, `changed` ([above](#a-range-over-several-blocks)), `closed` (the range
 goes over a [closed toggle](../edit/README.md#toggles), which Swift refuses itself for
@@ -388,7 +389,8 @@ makes rich text of any HTML, and Safari reads that before the HTML, without
 quotes, to-dos, colours and mentions, but a web archive before both.
 A paste takes along `com.nibloft.document-fragment`, and HTML with
 `data-pm-slice`, up to 1 MiB each, and leaves to JavaScript what they are worth
-([Paste](../edit/README.md#paste)). Paste and Match Style and a drop send the
+([Paste](../edit/README.md#paste)). Longer text beside them refuses the paste, as
+longer text alone does. Paste and Match Style and a drop send the
 text alone.
 Find works on the displayed text, and Replace goes through the ordinary
 replacement path as a `replace` edit. UIKit keeps the places of what it has

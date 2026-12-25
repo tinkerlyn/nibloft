@@ -522,7 +522,7 @@ function TabsBlock({ block }: { block: Extract<ReadBlock, { kind: "tabs" }> }) {
 
 function FileQuoteBlock({ block }: { block: Extract<ReadBlock, { kind: "fileQuote" }> }) {
   const { scheme, t } = useReader();
-  const mark = annotationColor[(block.color in annotationColor ? block.color : "yellow") as AnnotationColor];
+  const mark = annotationColor[(Object.hasOwn(annotationColor, block.color) ? block.color : "yellow") as AnnotationColor];
   return (
     <View style={[styles.fileQuote, { borderLeftColor: mark, backgroundColor: mark + "17" }]}>
       <Text selectable dynamicTypeRamp="body" style={[typeStyle(body), { color: scheme === "dark" ? tw.neutral300 : tw.neutral700 }]}>

@@ -366,3 +366,19 @@ it.each(["cancel", "unmount"])("discards a late image after %s", async (reason) 
   banner.ref.current = null;
   banner.state = "idle";
 });
+
+it.each(["__proto__", "constructor", "toString"])("draws code in a language, and a file's quote in a colour, called %s", (word) => {
+  const { tree } = render(
+    readBlocks({
+      type: "doc",
+      content: [
+        { type: "codeBlock", attrs: { language: word }, content: [{ type: "text", text: "x" }] },
+        { type: "fileQuote", attrs: { quote: "words", color: word } },
+      ],
+    }),
+  );
+  expect(text(tree)).toContain(word);
+  const styles = all(tree, (node) => node.type === "View").flatMap((node) => [node.props.style].flat(9) as ({ borderLeftColor?: unknown } | undefined)[]);
+  // As any colour that is none: yellow.
+  expect(styles.flatMap((style) => style?.borderLeftColor ?? [])).toContain("#facc15");
+});

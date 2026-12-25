@@ -12,6 +12,8 @@ import type { Attributes, InlineAtomName } from "./schema";
 export const HTML_LIMIT = 1024 * 1024;
 /** The deepest nesting of elements: a to-do has three for its two blocks, and marks nest in each other. */
 const ELEMENT_DEPTH = 4 * FRAGMENT_DEPTH;
+/** The most elements and pieces of text that are read: several times what the most that is pasted (`COPY_LIMIT`) needs. */
+export const HTML_PARTS = 20_000;
 
 // Writing
 
@@ -171,14 +173,20 @@ const unescaped = (text: string) =>
     return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : "";
   });
 
-/** The elements of some HTML; undefined if they nest too deep. Reads each character a fixed number of times. */
+/** The elements of some HTML; undefined if they nest too deep or are too many. Reads each character a fixed number of times. */
 function parse(html: string): Element | undefined {
   const root: Element = { name: "", attrs: new Map(), children: [] };
   const open = [root];
+  let parts = 0;
   const attribute = /[\s/]*([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/y;
-  const say = (text: string) => void (text && open.at(-1)!.children.push(unescaped(text)));
+  const say = (text: string) => {
+    if (!text) return;
+    parts++;
+    open.at(-1)!.children.push(unescaped(text));
+  };
   let at = 0;
   while (at < html.length) {
+    if (parts > HTML_PARTS) return undefined;
     const start = html.indexOf("<", at);
     if (start < 0) break;
     say(html.slice(at, start));
@@ -217,6 +225,7 @@ function parse(html: string): Element | undefined {
     const end = html.indexOf(">", at);
     at = end < 0 ? html.length : end + 1;
     const element: Element = { name: found, attrs, children: [] };
+    parts++;
     open.at(-1)!.children.push(element);
     if (EMPTY.has(found)) continue;
     if (SILENT.has(found) && found !== "head") {
@@ -331,27 +340,28 @@ const isSpace = ({ name, attrs, children }: Element) =>
   children[0] === "\u00a0" &&
   (attrs.get("class") === "Apple-converted-space" || (!attrs.has("class") && !attrs.has("style")));
 
-/** The nodes of an element's children. `line`: they stand in a line of text, not among blocks. */
-function nodesOf(parent: Element, marks: readonly Raw[], line: boolean): Raw[] {
-  return parent.children.flatMap((child, index): Raw[] => {
-    if (typeof child === "string") return line || /\S/.test(child) ? [{ type: "text", text: child, marks }] : [];
-    if (SILENT.has(child.name)) return [];
+/** The nodes of an element's children, put behind those of `nodes`. `line`: they stand in a line of text, not among blocks. */
+function nodesOf(parent: Element, marks: readonly Raw[], line: boolean, nodes: Raw[] = []): Raw[] {
+  parent.children.forEach((child, index) => {
+    if (typeof child === "string") return void ((line || /\S/.test(child)) && nodes.push({ type: "text", text: child, marks }));
+    if (SILENT.has(child.name)) return;
     // One that ends a block only keeps it from being empty, as ProseMirror reads it.
-    if (child.name === "br") return index === parent.children.length - 1 && !INLINE.has(parent.name) ? [] : [{ type: "hardBreak" }];
+    if (child.name === "br") return void ((index < parent.children.length - 1 || INLINE.has(parent.name)) && nodes.push({ type: "hardBreak" }));
     // Such as the charset that browsers put before all of it: a block without content would be its first one.
-    if (EMPTY.has(child.name) && child.name !== "hr") return [];
-    if (isSpace(child)) return [{ type: "text", text: " ", marks }];
+    if (EMPTY.has(child.name) && child.name !== "hr") return;
+    if (isSpace(child)) return void nodes.push({ type: "text", text: " ", marks });
     const atom = atomOf(child);
-    if (atom) return [{ ...atom, content: [{ type: "text", text: textOf(child), marks }] }];
-    if (child.name === "html" || child.name === "body") return nodesOf(child, marks, line);
+    if (atom) return void nodes.push({ ...atom, content: [{ type: "text", text: textOf(child), marks }] });
+    if (child.name === "html" || child.name === "body") return void nodesOf(child, marks, line, nodes);
     const mark = markOf(child);
-    if (INLINE.has(child.name)) return nodesOf(child, mark ? [...marks, mark] : marks, line || !!mark);
+    if (INLINE.has(child.name)) return void nodesOf(child, mark ? [...marks, mark] : marks, line || !!mark, nodes);
     const block = blockOf(child);
     // A to-do's checkbox is no text, and its content has an element of its own, as that of a code block has.
     const wrapper = block.type === "taskItem" ? "div" : block.type === "codeBlock" ? "code" : undefined;
     const holder = wrapper ? { ...child, children: child.children.flatMap((inner) => unwrapped(inner, wrapper)) } : child;
-    return [{ ...block, content: nodesOf(holder, marks, ["paragraph", "heading", "codeBlock", "detailsSummary"].includes(block.type)) }];
+    nodes.push({ ...block, content: nodesOf(holder, marks, ["paragraph", "heading", "codeBlock", "detailsSummary"].includes(block.type)) });
   });
+  return nodes;
 }
 
 const unwrapped = (child: Element | string, wrapper: string) => {

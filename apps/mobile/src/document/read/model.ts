@@ -215,10 +215,10 @@ const codeLanguages: Record<string, string> = {
   mermaid: "Mermaid",
 };
 
-/** The label of a code block's language; null for plain text. */
+/** The label of a code block's language; null for plain text. A page can name any: `__proto__` is a word like another. */
 export function codeLanguageLabel(language: string | null): string | null {
   if (!language || language === "plaintext") return null;
-  return codeLanguages[language] ?? language;
+  return Object.hasOwn(codeLanguages, language) ? codeLanguages[language]! : language;
 }
 
 /** Plain text of inline content, for labels, summaries and the table of contents. */

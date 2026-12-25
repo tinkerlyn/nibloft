@@ -15,7 +15,7 @@ extension DocumentInputView {
   /// raises it by itself a moment after a copy.
   static let copyType = "com.nibloft.document-copy"
   /// The most UTF-8 bytes of either form that a paste takes along, as JavaScript reads no more.
-  static let formLimit = 1 << 20
+  static let formLimit = InputQueue.formLimit
 
   /// Whether the text of the range is on the pasteboard now.
   @discardableResult func copy(_ range: NSRange) -> Bool {

@@ -1,6 +1,6 @@
 import * as Y from "yjs";
-import { afterEach, describe, expect, test } from "vitest";
-import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { DOCUMENT_FIELD, readFragment } from "../../../src/reuse/document";
 import { content, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { hardBreak, plainText, sliceRuns, type Acknowledgment, type Edit, type Refusal, type Selection } from "../../../src/document/input/protocol";
 import { canonicalState, contentDocument, editing, point, range } from "./helpers";
@@ -302,6 +302,18 @@ describe("what is on the pasteboard is not trusted", () => {
     expect(stored(session)).toEqual(stored(open(code("aAda"), p(""))));
   });
 
+  test.each(["__proto__", "constructor", "toString", "hasOwnProperty"])("code in a language called %s is shown under that name", (language) => {
+    const written = `<pre data-pm-slice="0 0 []"><code class="language-${language}">x</code></pre>`;
+    for (const forms of [{ fragment: fragment([{ type: "codeBlock", attrs: { language }, content: [{ type: "text", text: "x" }] }], 0) }, { html: written }]) {
+      const session = open(p(""));
+      const { patch } = applies(session, { type: "paste", range: between(session, [0, 0], [0, 0]), text: "?", ...forms });
+      // As the view gets them: it can read a label that is a text, and nothing else.
+      const sent = JSON.parse(JSON.stringify([patch, session.controller.snapshot().blocks[0]])) as unknown[];
+      expect(sent[1]).toMatchObject({ kind: "codeBlock", label: language });
+      expect(JSON.stringify(sent[0])).toContain(`"label":"${language}"`);
+    }
+  });
+
   test("a toggle, whole or broken, is pasted as the lines in it: this editor would show one it made as a card", () => {
     const [title, box] = [
       { type: "detailsSummary", content: [{ type: "text", text: "title" }] },
@@ -337,6 +349,103 @@ describe("what is on the pasteboard is not trusted", () => {
     expect(date).toEqual({ date: "2026-12-31" });
     // The title is the page's own, as it is now.
     expect(page).toEqual({ pageId: "p1", title: "Plans for 2027" });
+  });
+});
+
+describe("what cannot be pasted with its structure is pasted as text, and the steps before it can still be undone", () => {
+  const two = fragment(json({ type: "text", text: "own" }), 1);
+  const steps = (session: Session) => session.context.undoManager.undoStack.length;
+  /** A page with an undo step, the paste, and what it says after each undo. */
+  function pasted(forms: Pasted, fail: (session: Session) => void = () => {}, ...body: ContentNode[]) {
+    const session = open(p("a "), ...body);
+    applies(session, { type: "insert", at: point(session.ref(0), 2), text: "b " });
+    pause(session);
+    fail(session);
+    paste(session, [0, 4], forms);
+    return session;
+  }
+  const undone = (session: Session) => {
+    expect(steps(session)).toBe(2);
+    for (const text of ["a b ", "a "]) {
+      applies(session, { type: "undo" });
+      expect(session.texts()[0]).toBe(text);
+    }
+  };
+
+  test("a page with a very long text takes both, structured", () => {
+    for (const block of [p("x".repeat(126_000)), code("x".repeat(126_000))]) {
+      const lines = [...json({ type: "text", text: "one", marks: [{ type: "bold" }] }), ...json({ type: "text", text: "two" })];
+      const session = pasted({ text: "?", fragment: fragment(lines) }, undefined, block);
+      expect(session.texts().slice(0, 2)).toEqual(["a b one", "two"]);
+      undone(session);
+    }
+  });
+
+  test("a form that fails while it is read leaves the other one, and both leave the text", () => {
+    const web = html("<strong>web</strong>");
+    const failing = (times: number) => (session: Session) => {
+      const copying = (session.controller as unknown as { copying: { repeat: unknown } }).copying;
+      const real = copying.repeat as (rule: string) => string | null;
+      copying.repeat = (rule: string) => {
+        if (times-- > 0) throw new RangeError("Too much");
+        return real(rule);
+      };
+    };
+    const item = { type: "taskList", content: [{ type: "taskItem", attrs: { repeat: "1w" }, content: json({ type: "text", text: "own" }) }] };
+    const own = fragment([item], 0);
+    const both = pasted({ text: "plain", fragment: own, html: web }, failing(1));
+    expect(both.texts()).toEqual(["a b web"]);
+    undone(both);
+    const neither = pasted({ text: "plain", fragment: own }, failing(1));
+    expect(neither.texts()).toEqual(["a b plain"]);
+    undone(neither);
+  });
+
+  test("so does an edit that fails before it writes; one that fails later is taken back first", () => {
+    const failing = (late: boolean) => (session: Session) => {
+      const { binding } = session.context;
+      const apply = binding.apply.bind(binding);
+      vi.spyOn(binding, "apply").mockImplementation((intent, revision) => {
+        if (intent.type !== "insertFragment") return apply(intent, revision);
+        if (late) apply(intent, revision);
+        throw new RangeError("Too much");
+      });
+    };
+    const early = pasted({ text: "plain", fragment: two }, failing(false));
+    expect(early.texts()).toEqual(["a b plain"]);
+    undone(early);
+    const late = pasted({ text: "plain", fragment: two }, failing(true));
+    expect(late.texts()).toEqual(["a b plain"]);
+  });
+
+  test("marks and addresses of more bytes than one edit may write", () => {
+    const colours = ["textColor", "highlight"].map((type) => ({ type, attrs: { color: "red" } }));
+    const marks = [...["bold", "italic", "underline", "strike"].map((type) => ({ type })), ...colours];
+    const link = [{ type: "link", attrs: { href: "https://a.example" } }];
+    // On both sides of the limit, and close to it: the structure goes in, or the text does, and never at the cost of a step.
+    const kinds = new Set<string>();
+    for (let count = 400; count <= 520; count += 5) {
+      const runs = Array.from({ length: count }, (_, index) => ({ type: "text", text: "x", marks: index % 2 ? marks : link }));
+      // It is the bytes that decide: all of these can be read.
+      expect(readFragment(JSON.parse(fragment(json(...runs))), { address: (href) => href, repeat: () => null, page: () => null })).toBeDefined();
+      const session = pasted({ text: "plain", fragment: fragment(json(...runs)) });
+      const [first] = session.texts();
+      expect(["a b plain", `a b ${"x".repeat(count)}`]).toContain(first);
+      kinds.add(first === "a b plain" ? "text" : "structure");
+      undone(session);
+    }
+    expect(kinds.size).toBe(2);
+  });
+
+  test("text over the limit is refused before it is taken apart", () => {
+    const session = open(p("alpha"));
+    const split = vi.spyOn(String.prototype, "split");
+    try {
+      refuses(session, { type: "paste", range: range(session.ref(0), 1), text: "x\n".repeat(500_000), fragment: "{" }, "too-large");
+      expect(split.mock.contexts.filter((text) => String(text).length > 24_000)).toEqual([]);
+    } finally {
+      split.mockRestore();
+    }
   });
 });
 

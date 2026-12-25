@@ -673,7 +673,8 @@ export class DocumentController {
 
   /**
    * Content that a Nibloft editor copied, with its structure, as the web's editor pastes it. Undefined where there is none
-   * to be read, and where the model cannot put it in: its text is pasted then. In code only the text is, as on the web.
+   * to be read, and where the model cannot put it in, or fails to: its text is pasted then. In code only the text is, as
+   * on the web.
    */
   private pasteCopied({ range, fragment, html }: Extract<Edit, { type: "paste" }>): Outcome | undefined {
     if (isCode(this.adapter.entry(range.from.block)?.model)) return undefined;
@@ -681,7 +682,14 @@ export class DocumentController {
     if (!content) return undefined;
     // With more than a line of text in its title, the web cuts a toggle in two, and what it held goes on without a title.
     if (isTitle(this.adapter.entry(range.from.block)?.model) && !content.isLineOfText) return undefined;
-    const insert = (runner: Runner, range: TextRange) => runner.apply({ type: "insertFragment", range, fragment: content });
+    const insert = (runner: Runner, range: TextRange): EditResult => {
+      try {
+        return runner.apply({ type: "insertFragment", range, fragment: content });
+      } catch {
+        // `tried` takes back what was written, if anything was: the model plans the whole edit before it writes.
+        return { ok: false, reason: "unsupported-structure" };
+      }
+    };
     let outcome: Outcome | undefined;
     if (range.from.block === PLACEHOLDER_REF) outcome = this.atPlaceholder(range, insert);
     else if (range.from.block === range.to.block) outcome = this.tried((runner) => insert(runner, range));
@@ -700,20 +708,24 @@ export class DocumentController {
 
   /** What the pasteboard holds of a copy, read by the account's rules: this app's own form first, then the web editor's HTML. */
   private copied(fragment?: string, html?: string): CleanFragment | undefined {
-    let own: unknown;
-    try {
-      own = fragment && JSON.parse(fragment);
-    } catch {
-      // Not what this app writes there.
-    }
-    return readFragment(own, this.copying) ?? (html ? readFragment(readHtml(html), this.copying) : undefined);
+    const read = (form: () => unknown) => {
+      try {
+        return readFragment(form(), this.copying);
+      } catch {
+        // Not what this app writes there.
+        return undefined;
+      }
+    };
+    return (fragment ? read(() => JSON.parse(fragment)) : undefined) ?? (html ? read(() => readHtml(html)) : undefined);
   }
 
   private paste(range: Selection, text: string): Outcome {
+    // First of all: beside a form that turned out to be none, the text can be much longer than text alone may be.
+    if (text.length > INSERT_LIMIT) return refused("too-large");
     const lines = text.split(/\r\n|\r|\n/u);
     const code = isCode(this.adapter.entry(range.from.block)?.model);
     // Every line and hard break is two model intents: `fits` bounds the model's time, `tried` the update's size.
-    if (text.length > INSERT_LIMIT || (!code && lines.length > PASTE_LINE_LIMIT)) return refused("too-large");
+    if (!code && lines.length > PASTE_LINE_LIMIT) return refused("too-large");
     if (!lines.every(validText)) return refused("invalid-text");
     if (lines[0].includes(hardBreak) && isTitle(this.adapter.entry(range.from.block)?.model)) {
       lines[0] = titleText(lines[0]);

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { bindDocument, COPY_LIMIT, FRAGMENT_DEPTH, HTML_LIMIT, readFragment, readHtml, type CopyRules } from "../src/index";
+import { HTML_PARTS } from "../src/html";
 import clipboard from "./fixtures/clipboard.json";
 import { body, bullets, callout, divider, FAMILIES, item, numbers, open, p, pageOf, quote, textBlocks, toDo, toDos, toggle, type Node } from "./ranges-fixture";
 
@@ -312,16 +313,25 @@ describe("mentions, dates and pages", () => {
     expect(atom("dateMention", attrs)!.attrs).toEqual({ id: null, date: "2026-12-31T09:30", reminder: null, remindAt: null, remindUser: null });
     expect(atom("dateMention", { date: "soon" })!.text).toBe("soon");
   });
+  test("a date is one of the calendar, and a time one of the clock", () => {
+    for (const date of ["2028-02-29", "0001-01-01", "9999-12-31", "2026-12-31T00:00", "2026-12-31T23:59"]) {
+      expect([date, atom("dateMention", { date })!.attrs?.date]).toEqual([date, date]);
+    }
+    for (const date of ["2026-99-99", "2026-02-29", "2026-04-31", "2026-00-10", "2026-01-00", "2026-13-01", "2026-12-31T24:00", "2026-12-31T09:60"]) {
+      expect([date, atom("dateMention", { date })!.text]).toEqual([date, date]);
+    }
+  });
   test("a page of this server is linked by its ID, one of another server by its address", () => {
     const page = (attrs: Json) => atom("pageLink", { title: "Title", ...attrs })!;
-    expect(page({ pageId: "p-1" }).attrs).toEqual({ pageId: "p-1", title: "Title" });
     expect(page({ pageId: "p-1", href: "https://notes.example/page/p-1" }).attrs).toEqual({ pageId: "p-1", title: "Title" });
     // One that names another page than it leads to, and one of a server where the same ID is another page.
     for (const href of ["https://notes.example/page/p-2", "https://other.example/page/p-1"]) {
       expect([page({ pageId: "p-1", href }).text, page({ pageId: "p-1", href }).marks[0]!.attrs.href]).toEqual(["Title", href]);
     }
     expect([page({ pageId: "p-1", href: "javascript:x" }).text, page({ pageId: "p-1", href: "javascript:x" }).marks]).toEqual(["Title", []]);
-    expect(page({ pageId: "../admin" }).text).toBe("Title");
+    // An ID without an address does not say on which server the page is.
+    for (const pageId of ["../admin", "p-1"]) expect([page({ pageId }).text, page({ pageId }).marks]).toEqual(["Title", []]);
+    // One that the person who copied it could not see names no page, on the web too.
     expect(page({}).attrs).toEqual({ pageId: null, title: "Title" });
   });
   test("an inline node nobody knows leaves its text", () => {
@@ -437,6 +447,30 @@ describe("HTML", () => {
     expect(readHtml(small + " ".repeat(HTML_LIMIT - small.length + 1))).toBeUndefined();
     expect(readHtml(html("<div>".repeat(300) + "x"))).toBeUndefined();
     expect(of("<ul><li>".repeat(40) + "x")).toBeUndefined();
+  });
+
+  test("elements and pieces of text are counted while they are read, before anything is made of them", () => {
+    const of = (parts: number, part: string) => html(`<p>${part.repeat(parts)}</p>`);
+    for (const [part, count] of [
+      ["<", 1],
+      ["<br>", 1],
+      ["<b></b>", 1],
+      ["<i> </i>", 2],
+      ["x<br>", 2],
+    ] as const) {
+      expect([part, readHtml(of(HTML_PARTS / count - 10, part)) !== undefined]).toEqual([part, true]);
+      expect([part, readHtml(of(HTML_PARTS / count + 10, part))]).toEqual([part, undefined]);
+    }
+    // At the length that is read, inside as many marks: each piece was copied again for each of them.
+    for (const part of ["<", "<i> </i>"]) {
+      const start = `${html("<p>x</p>")}<p>${"<b>".repeat(250)}`;
+      const value = start + part.repeat((HTML_LIMIT - start.length) / part.length);
+      expect([part, value.length > HTML_LIMIT - 10, readHtml(value)]).toEqual([part, true, undefined]);
+    }
+    // The most that is pasted has far fewer, however it is marked.
+    const run = "<strong><em><u><s><a href='https://example.org'>x</a></s></u></em></strong>";
+    const most = read(readHtml(html(`<ul>${`<li><p>${run}y</p></li>`.repeat(100)}</ul>`)));
+    expect(most!.content.firstChild!.childCount).toBe(100);
   });
 
   test("HTML made to be slow is read as fast as any", () => {
