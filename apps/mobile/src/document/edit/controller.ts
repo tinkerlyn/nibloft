@@ -33,6 +33,7 @@ import {
   type EditBatch,
   type InputEvent,
   type Mark,
+  type Patch,
   type Point,
   type Refusal,
   type Refused,
@@ -103,6 +104,7 @@ export const CARD_REFRESH_MS = 1_000;
 
 const refusals: Record<RefusalReason, Refusal> = {
   "protected-content": "protected",
+  "hidden-content": "closed",
   "missing-block": "invalid-range",
   "invalid-range": "invalid-range",
   "invalid-text": "invalid-text",
@@ -120,6 +122,8 @@ export interface ControllerOptions {
   /** The account's rules for what is copied and pasted with its structure. */
   copying?: CopyRules;
   readOnly?: boolean;
+  /** The refs of the open toggles, which the controller keeps up to date; none at first. */
+  openToggles?: Set<string>;
   /** Runs a callback later; returns a cancel function. Defaults to `setTimeout`. */
   schedule?(run: () => void, ms: number): () => void;
   /**
@@ -132,10 +136,11 @@ export interface ControllerOptions {
 }
 
 /**
+ * `place`: where the edit left the caret, in the model: the toggles around it open. `landing`: the same on display.
  * `typed`: what a mention, a date or a link chip put in the text, U+FFFC for the item itself, what went into code, and what
  * a paste with its structure put in.
  */
-type Outcome = { ok: true; landing?: () => Selection | undefined; typed?: string } | ({ ok: false } & Refused);
+type Outcome = { ok: true; place?: () => TextRange | null; landing?: () => Selection | undefined; typed?: string } | ({ ok: false } & Refused);
 
 const refused = (reason: Refusal, name?: string): Outcome & { ok: false } => ({ ok: false, reason, ...(name && { name }) });
 const done: Outcome = { ok: true };
@@ -165,6 +170,8 @@ export class DocumentController {
   private destroyed = false;
   private published = { canUndo: false, canRedo: false };
   private cardTimer: (() => void) | undefined;
+  /** The toggles that Find opened to look in them, while it is open. */
+  private searched: string[] = [];
   /** What the refresh the timer stands for describes again. */
   private cardScope: CardScope = "contents";
   /** While a batch runs: remote patches that must follow its acknowledgments (see `applyBatch`). */
@@ -180,7 +187,7 @@ export class DocumentController {
     this.readOnly = options.readOnly ?? false;
     const describe = options.describe ?? documentDescriber(() => context.doc);
     this.copying = options.copying ?? copyRules(describe);
-    this.adapter = new DisplayAdapter(context.binding.project(), { describe });
+    this.adapter = new DisplayAdapter(context.binding.project(), { describe, open: options.openToggles });
     this.history = context.history;
     this.cleanup.push(
       context.subscribe((projection, changes) => {
@@ -258,6 +265,50 @@ export class DocumentController {
     if (event.type === "edits") this.applyBatch(event);
     else if (event.type === "resync") this.options.send({ type: "snapshot", snapshot: this.adapter.snapshot() });
     else if (event.type === "copy") this.copy(event);
+    else if (event.type === "disclose") this.disclose(event.block, event.open);
+    else if (event.type === "find") this.find(event.active, event.block);
+  }
+
+  // Toggles: which are open is this view's own, and no part of the Document. The view hears of it as of a remote change.
+
+  /** Opens or closes the toggle whose title `block` is. */
+  private disclose(block: string, open: boolean) {
+    const entry = this.adapter.entry(block);
+    if (!isTitle(entry?.model) || entry!.parent === null) return;
+    this.searched = this.searched.filter((ref) => ref !== entry!.parent);
+    this.send(this.adapter.disclose(this.context.binding.project(), [entry!.parent], open));
+  }
+
+  /** Opens the toggles around the first of these blocks that the page holds, so that the view can show it. */
+  reveal(refs: readonly string[]) {
+    const projection = this.context.binding.project();
+    for (const ref of refs) {
+      const around = this.adapter.around(projection, ref);
+      if (!around) continue;
+      // What a person was led to stays open when Find ends.
+      this.searched = this.searched.filter((toggle) => !around.includes(toggle));
+      this.send(this.adapter.disclose(projection, around, true));
+      return;
+    }
+  }
+
+  /** Find searches the text the view holds: closed toggles are open while it is. The one with the selection stays so. */
+  private find(active: boolean, block?: string) {
+    const projection = this.context.binding.project();
+    const refs = active ? this.adapter.closedToggles : this.searched;
+    this.searched = active ? [...this.searched, ...refs] : [];
+    const kept = active || block === undefined ? [] : (this.adapter.around(projection, block) ?? []);
+    this.send(
+      this.adapter.disclose(
+        projection,
+        refs.filter((ref) => !kept.includes(ref)),
+        active,
+      ),
+    );
+  }
+
+  private send(patch: Patch | null) {
+    if (patch) this.options.send({ type: "remote", patch });
   }
 
   /** What the person copied, with its structure: the same of the page as the text that is on the pasteboard already. */
@@ -419,7 +470,9 @@ export class DocumentController {
       this.history.before = null;
     }
     this.options.attempted?.(members, outcome.ok, outcome.ok ? outcome.typed : undefined);
-    let patch = this.adapter.update(this.context.binding.project()) ?? undefined;
+    const place = outcome.ok ? outcome.place?.() : undefined;
+    const shows = place ? [place.from.block, place.to.block] : [];
+    let patch = this.adapter.update(this.context.binding.project(), { own: edit.type === "toggleDetails" ? "new" : "edit", shows }) ?? undefined;
     // After a rebuild during this member, the rebind patch waits for the batch's acknowledgments: anything shown since
     // goes after it. The rebuilt document holds what the display showed before the member, so this is no change of its.
     if (patch && this.deferred?.length) {
@@ -480,6 +533,8 @@ export class DocumentController {
         return this.toggleTask(edit.at);
       case "toggleCallout":
         return this.toggleCallout(edit.at);
+      case "toggleDetails":
+        return this.toggleDetails(edit.at);
       case "toggleMark":
         return this.toggleMark(edit.range, edit.mark);
       case "setLink":
@@ -508,7 +563,9 @@ export class DocumentController {
       apply: (intent) => {
         const revision = this.expected ?? binding.project().revision;
         this.expected = undefined;
-        return binding.apply(intent, revision);
+        // Enter in the title of an open toggle, and Backspace below one, differ from those of a closed one.
+        const open = intent.type === "splitBlock" || intent.type === "backspaceAtBlockStart" ? { open: this.adapter.openToggles } : undefined;
+        return binding.apply({ ...intent, ...open }, revision);
       },
       select: (range) => binding.createSelection(range),
       resolve: (selection) => (selection ? binding.resolveSelection(selection) : null),
@@ -519,14 +576,20 @@ export class DocumentController {
   private outcome(result: EditResult, adjust?: (range: TextRange) => Selection | undefined): Outcome {
     if (!result.ok) return this.refusal(result);
     const { selection, text } = result;
+    const landing = this.landing(selection, adjust);
     // What a paste with its structure put in is told by the model: some of its text can be new, such as a title.
-    const typed = text === undefined ? undefined : { typed: text };
-    if (!selection) return { ok: true, ...typed };
+    return text === undefined ? landing : { ...landing, typed: text };
+  }
+
+  /** Where an edit or an undo step that was applied leaves the caret, resolved once the model and then the display show it. */
+  private landing(selection: RelativeSelection | null, adjust?: (range: TextRange) => Selection | undefined): Outcome & { ok: true } {
+    if (!selection) return { ok: true };
+    const place = () => this.context.binding.resolveSelection(selection);
     return {
       ok: true,
-      ...typed,
+      place,
       landing: () => {
-        const range = this.context.binding.resolveSelection(selection);
+        const range = place();
         if (!range || !this.adapter.entry(range.from.block) || !this.adapter.entry(range.to.block)) return undefined;
         return adjust?.(range) ?? range;
       },
@@ -592,10 +655,12 @@ export class DocumentController {
     if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
       return this.fits([breaks]) ? this.intoPlaceholder(range, [text]) : refused("too-large");
     }
+    if (text === hardBreak && isTitle(this.adapter.entry(range.from.block)?.model)) return refused("unsupported");
     if (range.from.block !== range.to.block) return this.replaceAcross(range, [text], text !== "");
     if (!breaks) return this.outcome(this.runner().apply({ type: "replaceText", range, text }));
     const located = this.locate(range.from);
     if (typeof located === "string") return refused(located);
+    if (isTitle(located.entry.model)) return this.intoTitle(range, text);
     if (isCode(located.entry.model)) return this.intoCode(range, [text]);
     // A hard break is an element the model inserts in a clean block only: refuse before the text goes in.
     if (located.entry.block.protected?.length) return refused("protected");
@@ -614,6 +679,8 @@ export class DocumentController {
     if (isCode(this.adapter.entry(range.from.block)?.model)) return undefined;
     const content = this.copied(fragment, html);
     if (!content) return undefined;
+    // With more than a line of text in its title, the web cuts a toggle in two, and what it held goes on without a title.
+    if (isTitle(this.adapter.entry(range.from.block)?.model) && !content.isLineOfText) return undefined;
     const insert = (runner: Runner, range: TextRange) => runner.apply({ type: "insertFragment", range, fragment: content });
     let outcome: Outcome | undefined;
     if (range.from.block === PLACEHOLDER_REF) outcome = this.atPlaceholder(range, insert);
@@ -648,6 +715,11 @@ export class DocumentController {
     // Every line and hard break is two model intents: `fits` bounds the model's time, `tried` the update's size.
     if (text.length > INSERT_LIMIT || (!code && lines.length > PASTE_LINE_LIMIT)) return refused("too-large");
     if (!lines.every(validText)) return refused("invalid-text");
+    if (lines[0].includes(hardBreak) && isTitle(this.adapter.entry(range.from.block)?.model)) {
+      lines[0] = titleText(lines[0]);
+      const outcome = this.paste(range, lines.join("\n"));
+      return outcome.ok ? { ...outcome, typed: lines.join("\n") } : outcome;
+    }
     const breaks = lines.map((line) => line.split(hardBreak).length - 1);
     if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
       return this.fits(breaks) ? this.intoPlaceholder(range, lines) : refused("too-large");
@@ -661,6 +733,13 @@ export class DocumentController {
     if (!this.fits(breaks, located.entry)) return refused("too-large");
     if (this.splitWeight(located.entry) + text.length + lines.length * COPY_ALLOWANCE.block > COPY_LIMIT) return refused("too-large");
     return this.tried((runner) => pasteLines(runner, range, lines));
+  }
+
+  /** Text into the title of a toggle, which has no line breaks: a space stands for each. */
+  private intoTitle(range: Selection, text: string): Outcome {
+    const line = titleText(text);
+    const outcome = this.replace(range, line);
+    return outcome.ok ? { ...outcome, typed: line } : outcome;
   }
 
   /** Lines into one code block: plain text that the model writes in one go, whose line breaks are characters of it. */
@@ -683,7 +762,8 @@ export class DocumentController {
     if (!from || !to) return empty ? this.tried((runner) => deleteBlocks(runner, dividers)) : refused("unsupported");
     const [entry, last] = [this.adapter.entry(from.block)!, this.adapter.entry(to.block)!];
     const code = isCode(entry.model);
-    const put = code ? [codeText(lines)] : lines;
+    const title = isTitle(entry.model);
+    const put = code ? [codeText(lines)] : title ? [titleText(lines[0]), ...lines.slice(1)] : lines;
     // Before anything is written, as a program given up halfway costs the undo history: what is left of the last block
     // is copied into the first one, with the lines. `tried` holds the rest to its limits.
     const rest = last.model?.kind === "text-block" ? last.model.inline.filter((part) => part.to > to.offset) : [];
@@ -698,7 +778,8 @@ export class DocumentController {
       )
     )
       return refused("too-large");
-    const whole = !code && !from.offset && to.offset === blockText(last.block).length;
+    // Enter at the start of a title makes no line above it.
+    const whole = !code && !title && !from.offset && to.offset === blockText(last.block).length;
     const blank = whole ? Math.max(0, lines.findIndex(Boolean)) : 0;
     const outcome = this.tried((runner) => {
       const result = pasteLines(runner, { from, to }, put, blank);
@@ -706,7 +787,7 @@ export class DocumentController {
       const deleted = deleteBlocks(runner, dividers);
       return deleted.ok ? result : deleted;
     }, typed);
-    return outcome.ok && code ? { ...outcome, typed: put[0] } : outcome;
+    return outcome.ok && (code || title) ? { ...outcome, typed: put.join("\n") } : outcome;
   }
 
   /**
@@ -721,6 +802,8 @@ export class DocumentController {
     const blocks = this.adapter.blocks();
     const [start, end] = [range.from, range.to].map(({ block }) => blocks.findIndex(({ ref }) => ref === block));
     if (start >= end) return refused("invalid-range");
+    const closed = this.closedWithin(range);
+    if (closed) return closed;
     const covered = blocks.slice(range.from.offset && isAtom(blocks[start]) ? start + 1 : start, !range.to.offset && isAtom(blocks[end]) ? end : end + 1);
     const card = covered.find(({ kind }) => kind === "card");
     if (card) return refused("protected", blockName(card));
@@ -735,6 +818,17 @@ export class DocumentController {
         }),
       dividers: dividers.map(({ ref }) => ref),
     };
+  }
+
+  /**
+   * The refusal of a range that runs over a closed toggle: what that holds would change with the rest, and nobody saw it. A
+   * range that ends in its title does not.
+   */
+  private closedWithin({ from, to }: Selection): (Outcome & { ok: false }) | undefined {
+    const blocks = this.adapter.blocks();
+    const [start, end] = [from, to].map(({ block }) => blocks.findIndex(({ ref }) => ref === block));
+    const closed = blocks.slice(Math.max(0, start), Math.max(0, end)).find(({ toggle }) => toggle === "closed");
+    return closed && refused("closed", blockName(closed));
   }
 
   /** Whether lines holding `breaks[i]` hard breaks each, pasted into `entry` (or the placeholder), fit the budget. */
@@ -790,8 +884,8 @@ export class DocumentController {
       if (entry.parent !== null) return refused("unsupported");
       return this.outcome(this.runner().apply({ type: "insertBlock", blockType: "paragraph", before: this.nextRoot(entry.root) }));
     }
-    // In code it is another line of the same block, or a new line below it: nothing is copied.
-    if (!isCode(entry.model) && this.splitWeight(entry) > COPY_LIMIT) return refused("too-large");
+    // In code it is another line of the same block, or a new line below it, and in a title a new line: nothing is copied.
+    if (!isCode(entry.model) && !isTitle(entry.model) && this.splitWeight(entry) > COPY_LIMIT) return refused("too-large");
     return this.outcome(this.runner().apply({ type: "splitBlock", block: at.block, offset: at.offset }));
   }
 
@@ -812,8 +906,21 @@ export class DocumentController {
     const next = this.adapter.neighbor(at.block, 1);
     if (!next) return done;
     if (isAtom(next.block)) return refused(next.block.kind === "card" ? "protected" : "unsupported");
+    if (isTitle(next.model) && this.emptyAbove(located.entry, next)) {
+      // As on the web, an empty line above a toggle goes, and the caret to the title.
+      const result = this.runner().apply({ type: "deleteBlock", block: at.block });
+      return this.outcome(result.ok ? { ...result, selection: this.context.binding.createSelection(caretAt(next.block.ref, 0)) } : result);
+    }
     if (this.weight(located.entry.model) + this.convertedWeight(next.model) > COPY_LIMIT) return refused("too-large");
     return this.outcome(this.runner().apply({ type: "joinBlocks", block: at.block, next: next.block.ref }));
+  }
+
+  /** Whether a block is an empty line right above the toggle with this title, beside it. */
+  private emptyAbove({ block, model }: Entry, title: Entry) {
+    const tree = this.tree();
+    const [line, toggle] = [tree.get(block.ref), title.parent === null ? undefined : tree.get(title.parent)];
+    if (model?.kind !== "text-block" || model.length || block.protected?.length || isTitle(model)) return false;
+    return !!line && line.parent?.ref === toggle?.parent?.ref && line.index + 1 === toggle?.index;
   }
 
   private indent(at: Point, indent: boolean): Outcome {
@@ -905,11 +1012,32 @@ export class DocumentController {
     return { from: end.block !== from.block && length > 0 && from.offset === length ? point(next, 0) : from, to: end };
   }
 
+  /** The caret's line into a toggle, as its title, or the title of one back into a line with what the toggle held below it. */
+  private toggleDetails(at: Point): Outcome {
+    if (at.block === PLACEHOLDER_REF) {
+      if (!this.adapter.entry(PLACEHOLDER_REF) || at.offset !== 0) return refused("invalid-range");
+      return this.tried((runner) => {
+        const created = runner.apply({ type: "insertBlock", blockType: "paragraph" });
+        return created.ok ? runner.apply({ type: "wrapInToggle", block: created.inserted[0] }) : created;
+      });
+    }
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    const { entry } = located;
+    if (isAtom(entry.block)) return refused(entry.block.kind === "card" ? "protected" : "unsupported");
+    const title = isTitle(entry.model);
+    if (this.weight(title ? this.holder(entry) : entry.model) > COPY_LIMIT) return refused("too-large");
+    if (title) return this.outcome(this.runner().apply({ type: "unwrapToggle", block: at.block }), this.keepCaret(at, at.block));
+    return this.outcome(this.runner().apply({ type: "wrapInToggle", block: at.block }));
+  }
+
   /** A mark on a range, or off it. Over several blocks it is an undo step of its own, within the limits of one update. */
   private toggleMark(range: Selection, mark: Mark): Outcome {
     if (mark.type === "link") return this.setLink(range, mark.href);
     if (isCaret(range)) return refused("unsupported");
     const name = mark.type === "color" ? "textColor" : mark.type;
+    const closed = this.closedWithin(range);
+    if (closed) return closed;
     const toggle = (runner: Runner) => runner.apply({ type: "toggleMark", range, mark: name, ...("color" in mark && { attrs: { color: mark.color } }) });
     return range.from.block === range.to.block ? this.outcome(toggle(this.runner())) : this.tried(toggle);
   }
@@ -919,6 +1047,8 @@ export class DocumentController {
     if (isCaret(range)) return refused("unsupported");
     const target = href == null ? null : typedAddress(href);
     if (href != null && !target) return refused("invalid-text");
+    const closed = this.closedWithin(range);
+    if (closed) return closed;
     const set = (runner: Runner) => runner.apply({ type: "setMark", range, mark: "link", attrs: target ? { href: target } : null });
     return range.from.block === range.to.block ? this.outcome(this.program(set)) : this.tried(set);
   }
@@ -998,6 +1128,8 @@ export class DocumentController {
     const { entry } = located;
     if (isAtom(entry.block)) return refused(entry.block.kind === "card" ? "protected" : "unsupported");
     if (!entry.model) return refused("unsupported");
+    // Text on a title takes the toggle away; no other type goes with one.
+    if (isTitle(entry.model)) return blockType === "paragraph" ? this.toggleDetails(at) : refused("unsupported");
     const listType = blockType === "bullet" ? "bulletList" : blockType === "ordered" ? "orderedList" : blockType === "task" ? "taskList" : undefined;
     if (entry.item) {
       // A line of a quote inside the item starts a list there, below.
@@ -1021,7 +1153,8 @@ export class DocumentController {
 
   /** What `setBlockType` and the like do for one line, for the lines of several blocks: an undo step of its own. */
   private formatBlocks(range: Selection, format: BlockFormat): Outcome {
-    const outcome = this.tried((runner) => runner.apply({ type: "formatBlocks", range, ...modelFormat(format) }));
+    const closed = this.adapter.closedToggles;
+    const outcome = this.tried((runner) => runner.apply({ type: "formatBlocks", range, closed, ...modelFormat(format) }));
     // The page would not grow; the lines are too many for one edit.
     return !outcome.ok && outcome.reason === "too-large" ? refused("range-too-large") : outcome;
   }
@@ -1109,15 +1242,7 @@ export class DocumentController {
     if (result.status === "protected") return refused("protected");
     if (result.status === "too-large") return refused("too-large");
     if (result.status !== "applied") return refused("undo-unavailable");
-    const { selection } = result;
-    if (!selection) return done;
-    return {
-      ok: true,
-      landing: () => {
-        const range = this.context.binding.resolveSelection(selection);
-        return range && this.adapter.entry(range.from.block) && this.adapter.entry(range.to.block) ? range : undefined;
-      },
-    };
+    return this.landing(result.selection);
   }
 
   // Places
@@ -1161,6 +1286,11 @@ export class DocumentController {
       if (start < 0 || !target || isAtom(target) || characters(target.runs) !== text) return undefined;
       return { from: point(target.ref, at.offset), to: point(target.ref, at.offset) };
     };
+  }
+
+  /** The projected block that holds a display block. */
+  private holder({ parent }: Entry): ModelBlock | undefined {
+    return parent === null ? undefined : this.tree().get(parent)?.block;
   }
 
   // What structural edits copy
@@ -1223,7 +1353,8 @@ export class DocumentController {
   }
 
   /**
-   * What Backspace at the start of a block copies: a lifted item, the enclosing quote or callout, or the two joined blocks.
+   * What Backspace at the start of a block copies: a lifted item, the enclosing quote or callout, or the two joined blocks;
+   * at the start of a title the toggle.
    * Empty code becomes a line outside everything that holds it, which copies what follows it there.
    */
   private backspaceWeight(entry: Entry): number {
@@ -1231,6 +1362,7 @@ export class DocumentController {
     const leaf = tree.get(entry.block.ref);
     const parent = leaf?.parent;
     if (parent && isCode(entry.model) && !characters(entry.block.runs)) return this.weight(tree.get(entry.root)?.block);
+    if (isTitle(entry.model)) return this.weight(this.holder(entry));
     let total = this.convertedWeight(entry.model);
     if (parent?.kind === "block" && (parent.name === "listItem" || parent.name === "taskItem") && leaf!.index === 0) total += this.outdentWeight(parent.ref);
     if (isQuote(parent)) total += this.weight(parent);
@@ -1240,6 +1372,9 @@ export class DocumentController {
 }
 
 const isCode = (block: ModelBlock | undefined) => block?.kind === "text-block" && block.name === "codeBlock";
+/** The title of a toggle: text with marks, and nothing else. */
+const isTitle = (block: ModelBlock | undefined) => block?.kind === "text-block" && block.name === "detailsSummary";
+const titleText = (line: string) => line.replaceAll(hardBreak, " ");
 /** Lines as code holds them: one text with newline characters. */
 const codeText = (lines: readonly string[]) => lines.join("\n").replaceAll(hardBreak, "\n");
 

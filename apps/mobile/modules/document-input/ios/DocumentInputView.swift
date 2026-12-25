@@ -44,6 +44,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private var spareBars: [UIView] = []
   private var spareLabels: [MarkerLabel] = []
   private var spareBoxes: [CheckboxButton] = []
+  private var spareArrows: [DisclosureButton] = []
   /// Set when colours, fonts, labels or width change, so the card views are made again.
   private var cardsStale = false
   private var lastWidth: CGFloat = 0
@@ -259,6 +260,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     case .remote:
       guard let patch = delivery.patch, apply(patch, by: .others) else { requestSnapshot(); return }
       refreshMention()
+      if patch.operations.contains(where: { $0.type == .replaceBlocks }) { refreshFound() }
     case .copied: addStructure(delivery)
     case .state:
       undoForwarder.canUndoNow = delivery.canUndo ?? false
@@ -288,6 +290,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         #endif
       }
       requests.finish()
+      input.findSession?.refreshReplaced()
       if signTyped { beginMention() } else { refreshMention() }
       submitChoice()
     }
@@ -443,7 +446,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     return false
   }
 
-  func submit(_ action: InputAction, range: NSRange? = nil) {
+  /// `captured`: the range is meant as it is, also if it is the selection, and does not follow the caret.
+  func submit(_ action: InputAction, range: NSRange? = nil, captured: Bool = false) {
     if readOnly { refuse(.readOnly); return }
     if markedOverlay != nil { finishComposition() }
     // While the view writes, UIKit can name a range that the text no longer has. The key is not lost: it takes what is selected.
@@ -452,9 +456,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       refuse(.invalidRange)
       return
     }
-    let follow = action != .task && (range == nil || range == input.selectedRange) && (mutating || requests.busy)
+    let follow = !captured && action != .task && (range == nil || range == input.selectedRange) && (mutating || requests.busy)
     requests.add(InputRequest(action: action, target: target, generation: requests.generation, received: CACurrentMediaTime(), followsCaret: follow,
-                              replacement: range != nil && range != input.selectedRange))
+                              replacement: range != nil && (captured || range != input.selectedRange)))
     sendNext()
   }
 
@@ -501,6 +505,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       submit(.blockType(command))
     case "quote", "divider": submit(.insertBlock(command))
     case "callout": submit(.callout)
+    case "toggle": submit(.details)
     case "moveUp": submit(.moveUp)
     case "moveDown": submit(.moveDown)
     case "toggleTask": toggleTaskAtSelection()
@@ -566,7 +571,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
   }
 
-  fileprivate func finishComposition(replacement: String? = nil, alreadyUnmarked: Bool = false) {
+  func finishComposition(replacement: String? = nil, alreadyUnmarked: Bool = false) {
     guard let overlay = markedOverlay, let storage else { return }
     let ended = CACurrentMediaTime()
     let candidate = replacement ?? (storage.string as NSString).substring(with: overlay.range)
@@ -634,7 +639,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
   }
 
-  /// Draws what sits beside the text: list markers, to-do checkboxes, one bar per enclosing quote, the boxes and emoji of
+  /// Draws what sits beside the text: list markers, to-do checkboxes, the arrows of toggles, one bar per enclosing quote, the boxes and emoji of
   /// callouts, the boxes of code, and cards over their characters. Only for the blocks TextKit 2 has laid out in its viewport (the visible area
   /// and its overdraw): the views of blocks that leave it are recycled, and nothing here asks TextKit to lay out text
   /// outside it.
@@ -762,9 +767,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         let below = next.map {
           input.textContainerInset.top + $0.layoutFragmentFrame.minY + ($0.textLineFragments.first?.typographicBounds.minY ?? 0)
         } ?? end
-        // A quote inside a callout stands in its box; one around callouts reaches from edge to edge of theirs.
+        // A quote inside a callout or a toggle stands in it; one around callouts reaches from edge to edge of theirs.
         let callouts = block.callouts ?? []
         let outer = callouts.filter { ($0.quote ?? 0) <= level }.reduce(0) { $0 + renderer.calloutIndent($1) }
+          + renderer.toggleIndent(block) { ($0.quote ?? 0) <= level }
         let boxed = callouts.filter { ($0.quote ?? 0) > level }
         let opens = item.index == 0 || (coordinates.entries[item.index - 1].block.quote ?? 0) <= level
         // What the boxes of callouts and of code take above the first line and below the last one.
@@ -775,12 +781,33 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         let bottom = continues || !item.ends ? below : lastBottom + (lower > 0 ? sink(lastLine) + lower : 0)
         bar.frame = CGRect(x: left + outer + renderer.quoteIndent * CGFloat(level), y: start, width: 4, height: max(1, bottom - start))
       }
-      guard block.kind.list else { continue }
+      guard block.kind.list || block.toggle != nil else { continue }
       let key = "\(block.ref)#marker"
       keep.insert(key)
       let textStart = left + renderer.leading(block)
       let column = textStart - renderer.markerWidth
-      if block.kind == .task {
+      if block.toggle != nil {
+        if markerViews[key] != nil && !(markerViews[key] is DisclosureButton) { markerViews.removeValue(forKey: key)?.removeFromSuperview() }
+        let button = decoration(key, spare: &spareArrows) {
+          let button = DisclosureButton(type: .custom)
+          button.addAction(UIAction { [weak self, weak button] _ in
+            guard let ref = button?.ref else { return }
+            self?.disclose(ref)
+          }, for: .touchUpInside)
+          return button
+        }
+        let own = renderer.font(of: block)
+        let middle = baseline - (own.ascender + own.descender) / 2
+        layoutArrow(button, of: block, textStart: textStart, middle: middle, renderer: renderer)
+        guard entry.range.length == 0, markedOverlay?.target.from.block != block.ref else { continue }
+        keep.insert("\(block.ref)#placeholder")
+        let placeholder = decoration("\(block.ref)#placeholder") { TitlePlaceholder() }
+        placeholder.isAccessibilityElement = false
+        placeholder.text = labels["togglePlaceholder"]
+        placeholder.font = own
+        placeholder.textColor = renderer.arrowColor
+        placeholder.frame = CGRect(x: textStart, y: middle - own.lineHeight / 2, width: max(1, renderer.width - renderer.leading(block)), height: ceil(own.lineHeight))
+      } else if block.kind == .task {
         if markerViews[key] != nil && !(markerViews[key] is CheckboxButton) { markerViews.removeValue(forKey: key)?.removeFromSuperview() }
         let button = decoration(key, spare: &spareBoxes) {
           let button = CheckboxButton(type: .system)
@@ -845,8 +872,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       view.removeFromSuperview()
       switch view {
       case let box as CheckboxButton: spareBoxes.append(box)
+      case let arrow as DisclosureButton: spareArrows.append(arrow)
       case let label as MarkerLabel: spareLabels.append(label)
-      case is CardView, is CalloutBox, is CalloutEmoji, is CodeBox: break
+      case is CardView, is CalloutBox, is CalloutEmoji, is CodeBox, is TitlePlaceholder: break
       default: spareBars.append(view)
       }
     }
@@ -862,7 +890,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     submit(.task, range: range)
   }
 
-  /// The checkbox drawn for a to-do, for the scripted check.
+  /// The checkbox drawn for a to-do, or the arrow for a title.
   func checkbox(_ ref: String) -> UIButton? { markerViews["\(ref)#marker"] as? UIButton }
 }
 
@@ -989,8 +1017,10 @@ final class DocumentTextView: UITextView {
   /// Autocorrect, dictation, Find's Replace and plain replacements all arrive here, with a captured range.
   override func replace(_ range: UITextRange, withText text: String) {
     guard let owner, !owner.handlingMarked, activeMarkedRange == nil else { super.replace(range, withText: text); return }
+    if let findSession, !findSession.mayReplace(self.text(in: range) ?? "") { return }
     let location = offset(from: beginningOfDocument, to: range.start)
-    owner.submit(.text(text), range: NSRange(location: location, length: offset(from: range.start, to: range.end)))
+    owner.submit(.text(text), range: NSRange(location: location, length: offset(from: range.start, to: range.end)),
+                 captured: findSession != nil) // Replace All sends many at once, and the match on show is selected.
   }
 
   override var keyCommands: [UIKeyCommand]? {

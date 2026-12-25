@@ -384,6 +384,12 @@ describe("refusals write nothing", () => {
   });
 });
 
+/** The same blocks with every toggle one of a later version, which is a card. */
+const later = ([name, attrs, ...content]: Node): Node => [
+  name,
+  name === "details" ? { ...attrs, futureAttribute: 1 } : attrs,
+  ...content.map((part): Part => (typeof part === "string" || "text" in part ? part : later(part))),
+];
 /** `PASTE_SEEDS=5000` tries more pages. */
 it("random copies put over random ranges of pages with cards leave the rest as it is, or name a card in the way", () => {
   const { env } = (globalThis as typeof globalThis & { process: { env: Record<string, string | undefined> } }).process;
@@ -393,9 +399,10 @@ it("random copies put over random ranges of pages with cards leave the rest as i
   const textOf = (model: DocumentBinding) => textBlocks(model).map(lineOf).join("");
   for (let seed = 1; seed <= seeds; seed++) {
     const r = random(seed);
-    // Every other seed has toggles, on a page whose editor shows them or not.
+    // Every other seed has toggles, on a page where they are cards or not. One that is copied comes as a toggle or as its lines.
     const [toggles, shown] = [seed % 2 === 0, seed % 4 === 0];
-    const [source, target] = [page(...randomPage(r, toggles)), pageWith({ toggles: shown }, randomPage(r, toggles))];
+    const [from, into] = [randomPage(r, toggles), randomPage(r, toggles)];
+    const [source, target] = [page(...from), pageWith({ toggles: seed % 8 === 0 }, shown ? into : into.map(later))];
     const spot = (model: DocumentBinding) => {
       const known = textBlocks(model).filter((block) => !isCard(block));
       const first = r(known.length);

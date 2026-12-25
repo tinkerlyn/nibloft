@@ -54,6 +54,10 @@ export function inputLabels(): Record<string, string> {
   return {
     ...Object.fromEntries(labelKeys.map((key) => [key, t(`mobileDocumentInput.${key}` as MessageKey)])),
     callout: t("command.callout"),
+    toggle: t("command.toggle"),
+    togglePlaceholder: t("toggle.placeholder"),
+    expand: t("toggle.expand"),
+    collapse: t("toggle.collapse"),
     codeBlock: t("command.code"),
     plainText: t("documentReader.plainText"),
     moveUp: t("block.moveUp"),
@@ -152,6 +156,10 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
         calloutPadding: space[4],
         calloutEmojiSize: 20,
         calloutEmojiWidth: space[8],
+        // The read view's toggle: its arrow, in a column of its own.
+        toggleIndent: 24 + space[1],
+        toggleArrow: 10,
+        toggleArrowColor: colors.labelTertiary[theme],
         // The read view's code block, whose corners are a callout's.
         codePadding: space[4],
         codeLanguageTop: space[2],

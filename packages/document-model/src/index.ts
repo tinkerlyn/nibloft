@@ -4,7 +4,6 @@ import { isCode, leavesCode } from "./code";
 import { lastInListAbove, leavesQuote, noChange, planEdit, type EditIntent, type Placement, type RefusalReason } from "./edits";
 import {
   entryIsCurrent,
-  EVERYTHING,
   inspect,
   projectionChanges,
   transactionWindow,
@@ -60,7 +59,7 @@ export interface DocumentEditTracking {
 export interface DocumentBindingOptions {
   /** Apply the web page's trailing paragraph rule to quote and callout commands. */
   trailingParagraph?: boolean;
-  /** False for a caller that cannot show a toggle: one is then a block the model does not know, and no edit changes it. */
+  /** False: `insertFragment` puts in the lines of a toggle, and no toggle. */
   toggles?: boolean;
 }
 
@@ -265,9 +264,8 @@ export function bindDocument(
 ) {
   const doc = fragment.doc;
   if (!doc) throw new TypeError("Bind an integrated Y.XmlFragment");
-  const knows = toggles ? EVERYTHING : { toggles };
   let revision = 0;
-  let current = inspect(fragment, revision, undefined, knows);
+  let current = inspect(fragment, revision);
   let destroyed = false;
   const observed = new WeakSet<Y.Transaction>();
   const listeners = new Set<ProjectionListener>();
@@ -282,7 +280,7 @@ export function bindDocument(
     invalidated.clear();
     if (!dirty.size) return;
     const previous = current;
-    const snapshot = inspect(fragment, ++revision, { previous, dirty }, knows);
+    const snapshot = inspect(fragment, ++revision, { previous, dirty });
     current = snapshot;
     const fresh = transactions.filter((transaction) => !covered.has(transaction));
     for (const transaction of transactions) covered.add(transaction);
@@ -329,12 +327,12 @@ export function bindDocument(
   doc.on("afterTransaction", observe);
   doc.on("afterAllTransactions", finish);
   const read = () => {
-    if (destroyed) return inspect(fragment, revision, undefined, knows);
+    if (destroyed) return inspect(fragment, revision);
     if (!doc._transactionCleanups.length) return current;
     // An earlier observer can read after a write but before the binding
     // sees it. Project the live transaction without publishing its revision.
     const dirty = pendingDirty();
-    return dirty.size ? inspect(fragment, revision, { previous: current, dirty }, knows) : current;
+    return dirty.size ? inspect(fragment, revision, { previous: current, dirty }) : current;
   };
   return {
     project: () => read().projection,
@@ -378,7 +376,7 @@ export function bindDocument(
         // The journal checks positions and identities. Validate the plan's
         // content as well, since Yjs can split strings outside that journal.
         for (const [entry, scope] of inputs) {
-          if (entryIsCurrent(entry, scope, knows) || !(entry.y instanceof Y.XmlElement)) continue;
+          if (entryIsCurrent(entry, scope) || !(entry.y instanceof Y.XmlElement)) continue;
           markDirty(fragment, invalidated, entry.y);
           if (scope === "subtree") markSubtreeDirty(entry, invalidated);
         }

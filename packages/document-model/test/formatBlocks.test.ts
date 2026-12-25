@@ -271,6 +271,37 @@ describe("toggles among the lines", () => {
       expect(apply(over("title", 1, "one", 2), how), how.format).toEqual({ ok: false, reason: "unsupported-structure" });
     expect(page()).toEqual(listed);
   });
+
+  // The web clears every line of the selection where the first one cannot start an item, also what a toggle holds.
+  describe("closed, what it holds never changes", () => {
+    const held = [h1("big"), quote(p("quoted")), bullets(item(p("listed"))), toggle("inner", p("deep"))];
+    const inPlace = ["blockquote", "callout"];
+    const list = ["bulletList", "orderedList", "taskList"];
+    it.each<[string, Node[], readonly string[]]>([
+      ["below text", [p("alpha")], [...inPlace, ...list]],
+      ["below a heading", [h1("alpha")], inPlace],
+      ["below a quote", [quote(p("alpha"))], inPlace],
+      ["below code", [code("alpha")], inPlace],
+      ["below a list", [bullets(item(p("alpha")))], inPlace],
+    ])("%s", (_, above, taken) => {
+      for (const how of HOW) {
+        const { page, over, apply, model, line } = scene(...above, toggle("title", ...held), p("omega"));
+        const before = page();
+        const closed = flat(model.project().blocks).flatMap(({ name, ref }) => (name === "details" ? [ref] : []));
+        const result = apply(over("alpha", 1, "omega", 2), { ...how, closed });
+        expect(JSON.stringify(page()), how.format).toContain(JSON.stringify(toggle("title", ...held)));
+        if (taken.includes(how.format)) expect(result, how.format).toMatchObject({ ok: true });
+        else {
+          expect(page(), how.format).toEqual(before);
+          const depth = how.format === "indent" || how.format === "outdent";
+          expect(result, how.format).toEqual({
+            ok: false,
+            ...(depth ? { reason: "unsupported-structure" } : { reason: "hidden-content", block: line("title").ref }),
+          });
+        }
+      }
+    });
+  });
 });
 
 describe("refusals", () => {

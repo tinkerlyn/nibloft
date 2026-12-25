@@ -43,19 +43,24 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
   afterAll(() => input.stop());
 
   it.each([
-    ["", false],
-    [", with Move up and Move down among the edits", true],
-  ])("no edit over several blocks takes away or marks a word the person had not seen%s", { timeout: 120_000 }, async (_name, moves) => {
-    const seen = { made: 0, refused: 0, taken: 0, moved: 0, marked: 0, formatted: 0 };
-    for (let seed = 1; seed <= RUNS; seed++) await run(seed, seen, moves);
+    ["", false, false],
+    [", with Move up and Move down among the edits", true, false],
+    [", with a toggle that opens and closes", false, true],
+    [", with a toggle, Move up and Move down", true, true],
+  ])("no edit over several blocks takes away or marks a word the person had not seen%s", { timeout: 120_000 }, async (_name, moves, toggle) => {
+    const seen = { made: 0, refused: 0, taken: 0, moved: 0, marked: 0, formatted: 0, closed: 0 };
+    for (let seed = 1; seed <= RUNS; seed++) await run(seed, seen, moves, toggle);
     if (process.env.QUEUE_RUNS) process.stdout.write(`${JSON.stringify(seen)}\n`);
     // The runs do meet both ends: edits made that take seen words away, and edits refused for a change.
     expect(seen.made).toBeGreaterThan(RUNS * 3);
     expect(seen.refused).toBeGreaterThan(RUNS);
     expect(seen.taken).toBeGreaterThan(RUNS);
-    expect(seen.marked).toBeGreaterThan(RUNS);
+    // A closed toggle in the range refuses some of the marks.
+    expect(seen.marked).toBeGreaterThan(toggle ? RUNS / 2 : RUNS);
     expect(seen.moved > RUNS).toBe(moves);
     expect(seen.formatted).toBeGreaterThan(RUNS);
+    // Refused for the closed toggle in the way.
+    expect(seen.closed > RUNS / 2).toBe(toggle);
   });
 
   it("a word typed quickly over several blocks is whole, whatever someone else types beside them meanwhile", async () => {
@@ -200,13 +205,23 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     context.destroy();
   });
 
-  async function run(seed: number, seen: Record<"made" | "refused" | "taken" | "moved" | "marked" | "formatted", number>, moves: boolean) {
+  async function run(
+    seed: number,
+    seen: Record<"made" | "refused" | "taken" | "moved" | "marked" | "formatted" | "closed", number>,
+    moves: boolean,
+    toggle: boolean,
+  ) {
     const random = randomOf(seed);
     const items = ["four", "five"].map((line) => node("listItem", {}, p(line)));
-    const doc = contentDocument([p("one"), p("two two"), node("horizontalRule"), p("three"), node("bulletList", {}, ...items), p("six"), p("seven")]);
+    const details = node("details", {}, node("detailsSummary", {}, text("title")), node("detailsContent", {}, p("inner"), p("inmost")));
+    const doc = contentDocument([
+      ...[p("one"), p("two two"), node("horizontalRule"), p("three"), ...(toggle ? [details] : [])],
+      ...[node("bulletList", {}, ...items), p("six"), p("seven")],
+    ]);
     const context = createEditingContext(doc.getXmlFragment(DOCUMENT_FIELD), { trailingParagraph: true });
     const toView: Delivery[] = [];
-    const toModel: { answer: InputAnswer }[] = [];
+    /** What the view sent and has not arrived: a batch, or the toggle opened or closed. */
+    const toModel: ({ answer: InputAnswer } | { block: string; open: boolean })[] = [];
     const attempts: { sequences: readonly number[]; accepted: boolean; after: string }[] = [];
     const body = () => context.doc.getXmlFragment(DOCUMENT_FIELD).toJSON();
     const controller = new DocumentController(context, {
@@ -232,6 +247,7 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     const heard = (answer: InputAnswer, what: string) => {
       log.push(`${what}${answer.refusals.length ? `: refused ${answer.refusals}` : ""}`);
       seen.refused += answer.refusals.filter((reason) => reason === "changed").length;
+      seen.closed += answer.refusals.filter((reason) => reason === "closed").length;
       if (answer.edits.length) toModel.push({ answer });
       return answer;
     };
@@ -243,6 +259,12 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     let words = 0;
 
     const person = async (time: number) => {
+      const title = view.blocks.find((block) => block.toggle);
+      if (title && random.chance(0.15)) {
+        toModel.push({ block: title.ref, open: title.toggle === "closed" });
+        log.push(`${title.toggle === "closed" ? "open" : "close"} the toggle`);
+        return;
+      }
       const place = () => {
         const { ref, ...block } = view.blocks[random.below(view.blocks.length)];
         return { block: ref, offset: random.below(blockText({ ref, ...block }).length + 1) };
@@ -276,7 +298,7 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       const lines: Y.XmlElement[] = [];
       const collect = (parent: Y.XmlFragment | Y.XmlElement) => {
         for (const child of parent.toArray())
-          if (child instanceof Y.XmlElement) /^(paragraph|heading)$/.test(child.nodeName) ? lines.push(child) : collect(child);
+          if (child instanceof Y.XmlElement) /^(paragraph|heading|detailsSummary)$/.test(child.nodeName) ? lines.push(child) : collect(child);
       };
       collect(fragment);
       const line = lines[random.below(lines.length)];
@@ -293,7 +315,13 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     };
     /** The controller takes one batch. Words that go must have been on the screen when the edit that takes them was asked for. */
     const model = () => {
-      const { answer } = toModel.shift()!;
+      const next = toModel.shift()!;
+      if ("block" in next) {
+        controller.receive({ type: "disclose", ...next });
+        log.push("model: disclose");
+        return;
+      }
+      const { answer } = next;
       const member = answer.edits.at(-1)!;
       const { edit } = member;
       const across = "range" in edit && edit.range.from.block !== edit.range.to.block;

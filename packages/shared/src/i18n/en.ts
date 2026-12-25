@@ -4990,6 +4990,8 @@ export const en = {
   "mobileDocumentEditor.refused.protected": "This part of the page can’t be edited on iPad. Edit it on the web.",
   "mobileDocumentEditor.refused.tooLarge": "That change would make the page too large.",
   "mobileDocumentEditor.refused.protectedBlock": "“{name}” can’t be edited on iPad, so the selection stays as it is. Select the text around it, or edit it on the web.",
+  "mobileDocumentEditor.refused.closedToggle": "“{name}” is closed, and this would change what it holds. Open it first, then try again.",
+  "mobileDocumentEditor.refused.closedToggleUnnamed": "A closed toggle is part of the selection, and this would change what it holds. Open it first, then try again.",
   "mobileDocumentEditor.refused.rangeChanged": "The selected text has just changed, so nothing was done. Check the selection and try again.",
   "mobileDocumentEditor.refused.rangeTooLarge": "That’s too much to change at once: it couldn’t be undone. Select less text.",
   "mobileDocumentEditor.refused.readOnly": "This page can’t be edited right now.",

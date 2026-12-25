@@ -5041,6 +5041,8 @@ export const de: Catalogue = {
   "mobileDocumentEditor.refused.protected": "Dieser Teil der Seite lässt sich auf dem iPad nicht bearbeiten. Bearbeite ihn im Web.",
   "mobileDocumentEditor.refused.tooLarge": "Durch diese Änderung würde die Seite zu groß.",
   "mobileDocumentEditor.refused.protectedBlock": "„{name}“ lässt sich auf dem iPad nicht bearbeiten, daher bleibt die Auswahl unverändert. Wähle den Text darum herum aus oder bearbeite sie im Web.",
+  "mobileDocumentEditor.refused.closedToggle": "„{name}“ ist eingeklappt, und diese Änderung beträfe auch den Inhalt. Klappe den Block zuerst aus und versuche es dann noch einmal.",
+  "mobileDocumentEditor.refused.closedToggleUnnamed": "In der Auswahl liegt ein eingeklappter Block, und diese Änderung beträfe auch dessen Inhalt. Klappe ihn zuerst aus und versuche es dann noch einmal.",
   "mobileDocumentEditor.refused.rangeChanged": "Der ausgewählte Text hat sich gerade geändert, daher ist nichts passiert. Prüfe die Auswahl und versuche es noch einmal.",
   "mobileDocumentEditor.refused.rangeTooLarge": "Das ist zu viel auf einmal: Es ließe sich nicht widerrufen. Wähle weniger Text aus.",
   "mobileDocumentEditor.refused.readOnly": "Diese Seite lässt sich gerade nicht bearbeiten.",

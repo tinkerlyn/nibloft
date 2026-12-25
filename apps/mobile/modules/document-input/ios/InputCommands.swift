@@ -8,7 +8,7 @@ extension DocumentInputView: UITextPasteDelegate {
   static let blockTypes: [(name: String, symbol: String)] = [
     ("paragraph", "text.alignleft"), ("heading1", "1.square"), ("heading2", "2.square"), ("heading3", "3.square"),
     ("bullet", "list.bullet"), ("ordered", "list.number"), ("task", "checklist"), ("quote", "text.quote"),
-    ("callout", "lightbulb"), ("codeBlock", "chevron.left.forwardslash.chevron.right"), ("divider", "minus"),
+    ("callout", "lightbulb"), ("toggle", "chevron.right.square"), ("codeBlock", "chevron.left.forwardslash.chevron.right"), ("divider", "minus"),
   ]
 
   static let moveCommands: [(name: String, symbol: String)] = [("moveUp", "arrow.up"), ("moveDown", "arrow.down")]
@@ -68,7 +68,7 @@ extension DocumentInputView: UITextPasteDelegate {
     let chip = linkChip(at: range) != nil
     let link = linkHref(at: range) != nil
     if chip || link { items.append(command(named: "openLink")) }
-    if !readOnly && link { items.append(command(named: "showAsChip")) }
+    if !readOnly && link && takesItems(at: range) { items.append(command(named: "showAsChip")) }
     if !readOnly && chip { items.append(command(named: "showAsLink")) }
     return items
   }
@@ -96,7 +96,7 @@ extension DocumentInputView: UITextPasteDelegate {
       return .init(preview: nil, menu: UIMenu(children: linkActions(url) + link))
     }
     guard case .link(let url) = textItem.content else { return .init(menu: defaultMenu) }
-    let chip = readOnly ? [] : [UIAction(title: labels["showAsChip"], image: UIImage(systemName: "capsule")) { [weak self] _ in
+    let chip = readOnly || !takesItems(at: place) ? [] : [UIAction(title: labels["showAsChip"], image: UIImage(systemName: "capsule")) { [weak self] _ in
       self?.submit(.showLinkAs("chip"), range: place)
     }]
     return .init(preview: nil, menu: UIMenu(children: linkActions(url) + chip))
@@ -114,6 +114,10 @@ extension DocumentInputView: UITextPasteDelegate {
     UIAction(title: labels["openLink"], image: UIImage(systemName: "arrow.up.forward")) { [weak self] _ in
       self?.emit(NativeEvent(type: "openLink", href: url.absoluteString))
     }
+  }
+
+  private func takesItems(at range: NSRange) -> Bool {
+    coordinates.point(range.location).flatMap { coordinates.index(of: $0.block) }.map { projection.blocks[$0].takesItems } ?? false
   }
 
   /// The href of the link at the start of the range, or just before a caret.

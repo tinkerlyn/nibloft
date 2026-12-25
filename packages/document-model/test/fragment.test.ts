@@ -501,7 +501,7 @@ describe("a copy", () => {
       }
   });
 
-  test("a toggle, whole or cut at either end, and its text where a caller cannot show one", () => {
+  test("a toggle, whole or cut at either end, and its text where the model does not know one", () => {
     const nodes = [p("before"), toggle("title", p("held"), toggle("", p("inner"))), p("after")];
     const { model } = page(...nodes);
     const blocks = textBlocks(model);
@@ -514,10 +514,9 @@ describe("a copy", () => {
     expect(copied(0, 3, 1, 2)).toBe('<paragraph("ore"), details(detailsSummary("ti"))>(1,2)');
     expect(copied(1, 1, 5, 1)).toBe(`<details(detailsSummary("itle"), detailsContent(paragraph("held"), ${inner})), paragraph("a")>(2,1)`);
     expect(copied(2, 1, 4, 2)).toBe('<details(detailsContent(paragraph("eld"), details(detailsSummary, detailsContent(paragraph("in")))))>(3,5)');
-    const cards = bindDocument(body(open(pageOf(...nodes))), undefined, { toggles: false });
-    const [first, last] = [textBlocks(cards)[0]!, textBlocks(cards).at(-1)!];
-    const range = { from: { block: first.ref, offset: 0 }, to: { block: last.ref, offset: 5 } };
-    expect(both(cards.copy(range, rules)!).toString()).toBe('<paragraph("before"), paragraph("[details]"), paragraph("after")>(1,1)');
+    const [before, [name, attrs, ...parts], after] = nodes as [Node, Node, Node];
+    const later = page(before, [name, { ...attrs, futureAttribute: 1 }, ...parts], after);
+    expect(both(later.all(0, 5)!).toString()).toBe('<paragraph("before"), paragraph("[details]"), paragraph("after")>(1,1)');
   });
 
   test("a card and a table leave their stand-in or their text, and no block of their kind", () => {

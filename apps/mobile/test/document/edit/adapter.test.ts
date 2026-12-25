@@ -32,12 +32,18 @@ function modelLeaves(blocks: readonly ModelBlock[]): ModelBlock[] {
   });
 }
 
+/** The refs of the toggles among blocks and in them. */
+function toggles(blocks: readonly ModelBlock[]): string[] {
+  return blocks.flatMap((block) => (block.kind === "block" ? [...(block.name === "details" ? [block.ref] : []), ...toggles(block.children)] : []));
+}
+
 describe("display flattening of web-generated Documents", () => {
   test.each(families)("%s", async (name, update) => {
     const doc = loadDocument(bytes(update), 900);
-    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
+    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
     const projection = binding.project();
-    const adapter = new DisplayAdapter(projection, { describe: goldenDescriber(doc) });
+    // Every toggle open: all of the page shows.
+    const adapter = new DisplayAdapter(projection, { describe: goldenDescriber(doc), open: new Set(toggles(projection.blocks)) });
     const { blocks } = adapter.snapshot();
     await expect(JSON.stringify(readable(blocks), null, 2) + "\n").toMatchFileSnapshot(`golden/${name}.json`);
 
@@ -68,7 +74,7 @@ describe("display flattening of web-generated Documents", () => {
 describe("incremental updates", () => {
   test("an unchanged projection publishes no patch, and unchanged blocks keep their display objects", () => {
     const doc = loadDocument(bytes(editorFamilies.lists), 901);
-    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
+    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
     const adapter = new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, describeOptions) });
     binding.subscribe((_, changes) => adapter.record(changes.text));
     expect(adapter.update(binding.project())).toBeNull();
@@ -94,7 +100,7 @@ describe("incremental updates", () => {
 
   test("a change with no visible effect publishes no patch but moves the model revision it shows", () => {
     const doc = loadDocument(bytes(editorFamilies.prose), 902);
-    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, { toggles: false });
+    const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
     const adapter = new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, describeOptions) });
     const revision = adapter.revision;
     // The edit tracking stamp is an attribute the display does not draw.

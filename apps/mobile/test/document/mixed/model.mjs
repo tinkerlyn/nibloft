@@ -187,7 +187,8 @@ const markText = (mark) => (mark.type === "link" ? `link(${mark.href})` : mark.c
 
 /**
  * One line per display block, as the iPad shows it: kind, list depth (`@`), quote level (`>`), the callouts around it
- * from the outside in (`~`, the emoji, `/` and the background; `~~` when it starts right below the end of another),
+ * from the outside in (`~`, the emoji, `/` and the background; `~~` when it starts right below the end of another), the
+ * toggles it is held in (`^` for each; a title has `▸` for its own toggle while that is closed, `▾` while it is open),
  * marker, check, continuation (`+`), alignment (`|`), colour (`#`), card label, then the runs: marked text as
  * `[text]{marks}`, an atom as `<label>` (`<?label>` when opaque), protected spans as `!from-to`.
  */
@@ -202,6 +203,7 @@ export function shown(blocks) {
       block.depth !== undefined && `@${block.depth}`,
       block.quote && `>${block.quote}`,
       ...callouts,
+      block.toggles && `${"^".repeat(block.toggles.length - (block.toggle ? 1 : 0))}${{ closed: "▸", open: "▾" }[block.toggle] ?? ""}`,
       block.marker && block.marker,
       block.checked !== undefined && (block.checked ? "[x]" : "[ ]"),
       block.continuation && "+",

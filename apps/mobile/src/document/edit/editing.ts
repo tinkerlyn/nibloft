@@ -89,6 +89,7 @@ export class DocumentEditing {
       session: pane.session,
       receive: (event) => pane.receive(event),
       snapshot: () => pane.snapshot(),
+      reveal: (refs) => pane.reveal(refs),
       close: () => {
         pane.close();
         stop();

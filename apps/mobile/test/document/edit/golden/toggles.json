@@ -10,14 +10,31 @@
   },
   {
     "ref": "#1",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Birds\nHeron",
-    "runs": []
+    "kind": "heading1",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "Birds"
+      }
+    ]
   },
   {
     "ref": "#2",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Heron"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
     "kind": "paragraph",
     "runs": [
       {
@@ -26,15 +43,47 @@
     ]
   },
   {
-    "ref": "#3",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Water birds\nGrebe\nCoot",
-    "runs": []
+    "ref": "#4",
+    "kind": "heading2",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "color": "green",
+    "runs": [
+      {
+        "text": "Water birds"
+      }
+    ]
   },
   {
-    "ref": "#4",
+    "ref": "#5",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "color": "green",
+    "runs": [
+      {
+        "text": "Grebe"
+      }
+    ]
+  },
+  {
+    "ref": "#6",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "color": "green",
+    "runs": [
+      {
+        "text": "Coot"
+      }
+    ]
+  },
+  {
+    "ref": "#7",
     "kind": "paragraph",
     "runs": [
       {
@@ -43,15 +92,32 @@
     ]
   },
   {
-    "ref": "#5",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Ducks\nTeal",
-    "runs": []
+    "ref": "#8",
+    "kind": "heading3",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "Ducks"
+      }
+    ]
   },
   {
-    "ref": "#6",
+    "ref": "#9",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Teal"
+      }
+    ]
+  },
+  {
+    "ref": "#10",
     "kind": "paragraph",
     "runs": [
       {
@@ -60,15 +126,28 @@
     ]
   },
   {
-    "ref": "#7",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Under no title",
+    "ref": "#11",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
     "runs": []
   },
   {
-    "ref": "#8",
+    "ref": "#12",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Under no title"
+      }
+    ]
+  },
+  {
+    "ref": "#13",
     "kind": "paragraph",
     "runs": [
       {
@@ -77,15 +156,28 @@
     ]
   },
   {
-    "ref": "#9",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Nothing inside",
+    "ref": "#14",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "Nothing inside"
+      }
+    ]
+  },
+  {
+    "ref": "#15",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
     "runs": []
   },
   {
-    "ref": "#10",
+    "ref": "#16",
     "kind": "paragraph",
     "runs": [
       {
@@ -94,15 +186,71 @@
     ]
   },
   {
-    "ref": "#11",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Outer\nBefore the inner one\nInner",
-    "runs": []
+    "ref": "#17",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "Outer"
+      }
+    ]
   },
   {
-    "ref": "#12",
+    "ref": "#18",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Before the inner one"
+      }
+    ]
+  },
+  {
+    "ref": "#19",
+    "kind": "paragraph",
+    "toggles": [
+      {},
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "Inner"
+      }
+    ]
+  },
+  {
+    "ref": "#20",
+    "kind": "paragraph",
+    "toggles": [
+      {},
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Innermost line"
+      }
+    ]
+  },
+  {
+    "ref": "#21",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "After the inner one"
+      }
+    ]
+  },
+  {
+    "ref": "#22",
     "kind": "paragraph",
     "runs": [
       {
@@ -111,7 +259,7 @@
     ]
   },
   {
-    "ref": "#13",
+    "ref": "#23",
     "kind": "ordered",
     "depth": 0,
     "marker": "1.",
@@ -122,17 +270,36 @@
     ]
   },
   {
-    "ref": "#14",
-    "kind": "card",
+    "ref": "#24",
+    "kind": "paragraph",
     "depth": 0,
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
     "continuation": true,
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Details of the stop\nBridge",
-    "runs": []
+    "runs": [
+      {
+        "text": "Details of the stop"
+      }
+    ]
   },
   {
-    "ref": "#15",
+    "ref": "#25",
+    "kind": "paragraph",
+    "depth": 0,
+    "toggles": [
+      {}
+    ],
+    "continuation": true,
+    "runs": [
+      {
+        "text": "Bridge"
+      }
+    ]
+  },
+  {
+    "ref": "#26",
     "kind": "ordered",
     "depth": 0,
     "marker": "2.",
@@ -143,7 +310,7 @@
     ]
   },
   {
-    "ref": "#16",
+    "ref": "#27",
     "kind": "paragraph",
     "runs": [
       {
@@ -152,15 +319,52 @@
     ]
   },
   {
-    "ref": "#17",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "See all the maps\nFolded",
-    "runs": []
+    "ref": "#28",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "See "
+      },
+      {
+        "text": "all",
+        "marks": [
+          {
+            "type": "bold"
+          }
+        ]
+      },
+      {
+        "text": " the "
+      },
+      {
+        "text": "maps",
+        "marks": [
+          {
+            "type": "link",
+            "href": "https://example.com/maps"
+          }
+        ]
+      }
+    ]
   },
   {
-    "ref": "#18",
+    "ref": "#29",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Folded"
+      }
+    ]
+  },
+  {
+    "ref": "#30",
     "kind": "paragraph",
     "runs": [
       {

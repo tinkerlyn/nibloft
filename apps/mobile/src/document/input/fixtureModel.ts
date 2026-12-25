@@ -367,6 +367,8 @@ export class FixtureDocument {
       case "setBlockType": {
         return applied(this.commit([this.restyle(ofKind(block, edit.blockType))], target), target);
       }
+      case "toggleDetails":
+        return refused("unsupported");
       case "toggleCallout": {
         const callouts = block.callouts ? undefined : [{ ref: `${block.ref}:callout`, emoji: "💡", first: true as const, last: true as const }];
         return applied(this.commit([this.restyle({ ...block, callouts })], target), target);

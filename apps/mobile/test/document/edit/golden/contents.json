@@ -36,27 +36,73 @@
   },
   {
     "ref": "#4",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Afternoon\nLunch\nBy the water",
-    "runs": []
+    "kind": "heading2",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "Afternoon"
+      }
+    ]
   },
   {
     "ref": "#5",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "Not a heading\nPlain toggle",
-    "runs": []
+    "kind": "heading3",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Lunch"
+      }
+    ]
   },
   {
     "ref": "#6",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "By the water"
+      }
+    ]
+  },
+  {
+    "ref": "#7",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "Not a heading"
+      }
+    ]
+  },
+  {
+    "ref": "#8",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Plain toggle"
+      }
+    ]
+  },
+  {
+    "ref": "#9",
     "kind": "heading2",
     "runs": []
   },
   {
-    "ref": "#7",
+    "ref": "#10",
     "kind": "heading3",
     "runs": [
       {
@@ -73,7 +119,7 @@
     ]
   },
   {
-    "ref": "#8",
+    "ref": "#11",
     "kind": "paragraph",
     "runs": [
       {

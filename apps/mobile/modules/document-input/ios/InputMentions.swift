@@ -28,8 +28,8 @@ extension DocumentInputView {
 
   /// The person typed an "@", alone or with more after it: the list opens for it at the start of a word, as on the web.
   func beginMention() {
-    guard !readOnly, let caret = selection?.from, let index = coordinates.index(of: caret.block), !projection.blocks[index].kind.atom,
-          projection.blocks[index].kind != .codeBlock else { return }
+    guard !readOnly, let caret = selection?.from, let index = coordinates.index(of: caret.block),
+          projection.blocks[index].takesItems else { return }
     let before = (projection.blocks[index].text as NSString).substring(to: caret.offset) as NSString
     let sign = before.range(of: "@", options: .backwards)
     guard sign.location != NSNotFound else { return }

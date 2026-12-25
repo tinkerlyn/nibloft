@@ -183,7 +183,9 @@ A block is a paragraph, a heading (`heading1`–`heading3`), a list item
 (`bullet`, `ordered`, `task`), a `codeBlock`, a `divider` or a `card`. Its style adds `quote`
 (the number of enclosing quotes, one bar each), `callouts` (the callouts around
 it, the outermost first, each with its emoji, its background and whether the
-block is its first or last), `depth` for list nesting,
+block is its first or last), `toggles` (the toggles it is held in, a title's own
+among them) and, on a title, `toggle` (`open` or `closed`; what a closed one holds
+is not among the blocks, only its text, in `preview`), `depth` for list nesting,
 `marker` (the bullet or number, computed in JavaScript so numbering follows the
 model), `continuation` (a further paragraph of the list item above, without a
 marker), `checked`, `align` and a palette `color`. Checked to-dos are struck
@@ -212,7 +214,9 @@ fragments in it, and finds each fragment's block by its UTF-16 offset with a
 binary search. Markers, checkboxes, quote bars and cards are made only for
 those blocks, from the fragment's own frame and first line. So is a callout's
 box, one for all its blocks on screen, laid under the text, and the box of
-code, with its language as the label. Views that
+code, with its language as the label. The arrow of a toggle is a button beside its
+title, at least 44 points high and wide, and an empty title shows the web's
+placeholder. Views that
 leave the viewport go back to a pool for the next pass. Nothing asks for
 layout outside the viewport, so TextKit 2 keeps estimating the rest. A
 checkbox stays a button of at least 44 points with the to-do's label, value and hint, so
@@ -256,6 +260,8 @@ shows or announces, from `inputLabels()`. VoiceOver hears:
   separate "View, name" button;
 - a checkbox: the to-do's text with the value "Done" or "Not done" and a hint
   to toggle it (no hint and not enabled when read-only);
+- the arrow of a toggle: its title's text, "expanded" or "collapsed", and a hint
+  to open or close it, also when read-only;
 - list markers, quote bars, a callout's box and emoji, and the box of code:
   nothing, as in the read view. The language is read as a text of its own.
 
@@ -274,7 +280,7 @@ or an outdent [over several
 blocks](../edit/README.md#block-types-quotes-callouts-and-depth-over-several-blocks),
 `insertInline { range, expected, inline }` for a choice in the
 ["@" list](../edit/README.md#the--list), `showLinkAs { at, style: "chip" | "link" }`,
-`indent`, `outdent`, `toggleTask`, `toggleCallout { at }`,
+`indent`, `outdent`, `toggleTask`, `toggleCallout { at }`, `toggleDetails { at }`,
 `indentCode { range }`, `outdentCode { range }` and `exitCode { at }` for Tab,
 ⇧Tab and ⇧Return [in code](../edit/README.md#code), `undo` and `redo`. JavaScript checks a link
 with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
@@ -283,14 +289,18 @@ anything else as `invalid-text`.
 Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
 200 lines, which Swift refuses itself but for a paste into code and one with its structure, and a paste over the
 [paste budget](../edit/README.md#plain-text), which JavaScript refuses),
-`read-only`, `changed` ([above](#a-range-over-several-blocks)) and
+`read-only`, `changed` ([above](#a-range-over-several-blocks)), `closed` (the range
+goes over a [closed toggle](../edit/README.md#toggles), which Swift refuses itself for
+all but marks, links and formats) and
 `range-too-large` (undo could not bring back what the edit deletes, or the
 lines to format are more than one update holds). A refusal
 can carry the `name` of the block in the way: a card's label, or how its text
 starts. Events add
 `open { block }` from a card, `openLink { href }` from Open Link or a tap on a
 link or a link chip, `mention { mention? }` while an "@" and a word stand
-before the caret, `listKey { key }` for the keys the open list takes, and
+before the caret, `listKey { key }` for the keys the open list takes,
+`disclose { block, open }` from the arrow of a toggle, once everything typed before
+is answered, `find { active, block? }` as the system's find bar comes and goes, and
 `scroll { offset }` when scrolling settles. Deliveries add
 `{ type: "state", canUndo, canRedo }`; the controller sends it only when either
 changes, since each delivery is a trip to the main thread.
@@ -303,8 +313,10 @@ then calls `deleteBackward`. With text selected, over one line or several, it is
 Backspace over the selection. The scripted check calls `deleteBackward` itself, so
 only a key pressed on the simulator or a device covers this.
 
-Backspace at the start of a list item, a quoted line or a callout's first line
-lifts it out one level instead of joining. Backspace after a divider, forward delete before one, or a
+Backspace at the start of a list item or of a line in a quote, a callout or a toggle
+sends `joinBackward` whatever stands above, since it can lift the line out instead of
+joining it. So does the start of a toggle's title, also below a divider. Backspace after a
+divider elsewhere, forward delete before one, or a
 selection holding only a divider sends `deleteBlock`.
 
 ## Commands
@@ -323,7 +335,7 @@ system's own items:
 | Mention | "@" | | block menu |
 | Paragraph, headings | ⌘⌥0–3 | | block menu |
 | Bullet, numbered, to-do | ⌘⇧8, ⌘⇧7, ⌘⇧9 | | block menu |
-| Quote, callout, code block, divider | | | block menu |
+| Quote, callout, toggle, code block, divider | | | block menu |
 | Indent, outdent | Tab, ⇧Tab in a list or in code | | yes |
 | Move up, move down | ⌘⇧↑, ⌘⇧↓ | | block menu, and VoiceOver's actions |
 | To-do check | | | yes, and the checkbox |
@@ -379,7 +391,11 @@ A paste takes along `com.nibloft.document-fragment`, and HTML with
 ([Paste](../edit/README.md#paste)). Paste and Match Style and a drop send the
 text alone.
 Find works on the displayed text, and Replace goes through the ordinary
-replacement path as a `replace` edit.
+replacement path as a `replace` edit. UIKit keeps the places of what it has
+found, so `DocumentFindSession` searches again once a replacement is on the page
+or blocks came or went, and Replace writes nothing over text that is no longer
+what was searched for. A replacement by Find keeps its place, also where that is
+the selection, and does not follow the caret as a key does.
 
 ## Props
 

@@ -424,17 +424,6 @@ describe("a toggle the web would not take, or the model does not know, stays a c
     model.destroy();
     refuses(source, { type: "deleteBlock", block: ref(elementAt(source, [1])) }, "protected-content");
   });
-  test("every toggle, for a caller that cannot show one", () => {
-    const source = serialized(schema.node("doc", null, [p("head"), toggle("title", p("one")), quote(toggle("inner", p("two"))), p("tail")]), 19);
-    const model = bindDocument(body(source), undefined, { toggles: false });
-    const blocks = model.project().blocks;
-    expect(blocks[1]).toEqual({ kind: "opaque-block", name: "details", reason: "unknown-node", ref: ref(elementAt(source, [1])) });
-    expect(blocks[2]).toMatchObject({ kind: "block", children: [{ kind: "opaque-block", name: "details", reason: "unknown-node" }] });
-    for (const type of ["deleteBlock", "backspaceAtBlockStart"] as const) {
-      expect(apply(model, { type, block: blocks[1].ref })).toMatchObject({ ok: false, reason: "protected-content" });
-    }
-    model.destroy();
-  });
 });
 
 describe("every edit that writes a copy of a toggle keeps all of it", () => {

@@ -5040,6 +5040,8 @@ export const fr: Messages = {
   "mobileDocumentEditor.refused.protected": "Cette partie de la page ne peut pas être modifiée sur iPad. Modifiez-la sur le Web.",
   "mobileDocumentEditor.refused.tooLarge": "Cette modification rendrait la page trop volumineuse.",
   "mobileDocumentEditor.refused.protectedBlock": "« {name} » ne peut pas être modifié sur iPad, la sélection reste donc telle quelle. Sélectionnez le texte autour ou modifiez-la sur le Web.",
+  "mobileDocumentEditor.refused.closedToggle": "« {name} » est replié et cette modification toucherait aussi son contenu. Dépliez-le d’abord, puis réessayez.",
+  "mobileDocumentEditor.refused.closedToggleUnnamed": "La sélection contient un bloc replié et cette modification toucherait aussi son contenu. Dépliez-le d’abord, puis réessayez.",
   "mobileDocumentEditor.refused.rangeChanged": "Le texte sélectionné vient de changer, rien n’a donc été fait. Vérifiez la sélection et réessayez.",
   "mobileDocumentEditor.refused.rangeTooLarge": "C’est trop en une seule fois : la modification ne pourrait pas être annulée. Sélectionnez moins de texte.",
   "mobileDocumentEditor.refused.readOnly": "Cette page ne peut pas être modifiée pour le moment.",

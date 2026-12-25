@@ -49,6 +49,10 @@ struct InputAppearance: Decodable {
   var calloutPadding: CGFloat
   var calloutEmojiSize: CGFloat
   var calloutEmojiWidth: CGFloat
+  /// The column of a toggle's arrow, and the arrow's size.
+  var toggleIndent: CGFloat
+  var toggleArrow: CGFloat
+  var toggleArrowColor: String
   /// In a code block's box: its padding, the space above the language, and between that and the code.
   var codePadding: CGFloat
   var codeLanguageTop: CGFloat
@@ -124,10 +128,12 @@ struct InputRenderer {
   /// TextKit leaves it out above the Document's first block.
   private func spaceAbove(_ block: InputBlock) -> CGFloat {
     guard let space = appearance?.spaceAbove else { return 8 }
+    // The read view and the web set a heading that is a toggle's title closer to what is above it.
+    let closer = block.toggle == nil ? 0 : space.block
     switch block.kind {
-    case .heading1: return space.heading1
-    case .heading2: return space.heading2
-    case .heading3: return space.heading3
+    case .heading1: return space.heading1 - closer
+    case .heading2: return space.heading2 - closer
+    case .heading3: return space.heading3 - closer
     default: return block.kind.list ? space.item : space.block
     }
   }
@@ -156,9 +162,9 @@ struct InputRenderer {
     return (token?.metrics ?? UIFontMetrics(forTextStyle: .body)).scaledFont(for: font, compatibleWith: traits)
   }
 
-  /// Where the text of a block starts: one step per enclosing quote and callout, then the list marker column and its nesting.
+  /// Where the text of a block starts: one step per enclosing quote, callout and toggle, then the list marker column and its nesting.
   func leading(_ block: InputBlock) -> CGFloat {
-    let frames = quoteIndent * CGFloat(block.quote ?? 0) + (block.callouts ?? []).reduce(0) { $0 + calloutIndent($1) }
+    let frames = quoteIndent * CGFloat(block.quote ?? 0) + (block.callouts ?? []).reduce(0) { $0 + calloutIndent($1) } + toggleIndent(block)
     guard block.listIndented else { return frames }
     return frames + markerWidth + indent * CGFloat(block.depth ?? 0)
   }
@@ -179,15 +185,16 @@ struct InputRenderer {
   func calloutInsets(_ block: InputBlock, level: Int) -> (left: CGFloat, right: CGFloat) {
     let callouts = block.callouts ?? []
     let lists = callouts[level].depth.map { markerWidth + indent * CGFloat($0) } ?? 0
-    return (quoteIndent * CGFloat(callouts[level].quote ?? 0) + lists + callouts[..<level].reduce(0) { $0 + calloutIndent($1) },
+    let toggles = toggleIndent(block) { ($0.callouts ?? 0) <= level }
+    return (quoteIndent * CGFloat(callouts[level].quote ?? 0) + lists + toggles + callouts[..<level].reduce(0) { $0 + calloutIndent($1) },
             calloutPadding * CGFloat(level))
   }
 
-  /// Where a card or divider starts and ends: across the text, or inside the innermost callout.
+  /// Where a card or divider starts and ends: across the text, or inside the innermost callout or toggle.
   func atomInsets(_ block: InputBlock) -> (left: CGFloat, right: CGFloat) {
-    guard let callouts = block.callouts, let last = callouts.last else { return (0, 0) }
+    guard let callouts = block.callouts, let last = callouts.last else { return (toggleIndent(block), 0) }
     let box = calloutInsets(block, level: callouts.count - 1)
-    return (box.left + calloutIndent(last), box.right + calloutPadding)
+    return (box.left + calloutIndent(last) + toggleIndent(block) { ($0.callouts ?? 0) >= callouts.count }, box.right + calloutPadding)
   }
 
   func atomWidth(_ block: InputBlock) -> CGFloat {

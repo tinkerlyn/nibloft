@@ -44,4 +44,6 @@ it("gives headings and paragraphs in the editor the space above that the read vi
     block: blockGap({ kind: "paragraph" } as ReadBlock),
   });
   expect(spaceAbove).toEqual({ heading1: 32, heading2: 24, heading3: 16, item: 2, block: 8 });
+  // The text view takes the space of a block off that of a heading that is a toggle's title (`spaceAbove` in InputRendering.swift).
+  for (const level of [1, 2, 3] as const) expect(blockGap({ kind: "toggle", level } as ReadBlock)).toBe(spaceAbove[`heading${level}`] - spaceAbove.block);
 });

@@ -9,7 +9,6 @@ import {
   mentionsJson,
   opaqueJson,
   paste,
-  statuses,
   storedJson,
   webAuthored,
   webOpens,
@@ -32,11 +31,11 @@ const middle = (value) => [...value].slice(0, Math.ceil([...value].length / 2)).
 
 /**
  * The iPad types and deletes a word at the end of every block, and presses Enter in the middle of it, then Backspace. In
- * a list or a quote, where Backspace can take the new line out instead of joining it, it undoes the Enter. `refused` has
- * the lines, by their text, where Enter is refused. Edits within half a second are one undo step: `ends` ends the step,
- * so that an undo takes back the edits of its own line alone.
+ * a list or a quote, where Backspace can take the new line out instead of joining it, and in the title of a toggle, where
+ * Enter adds an empty line below instead of dividing it, it undoes the Enter. Edits within half a second are one undo
+ * step: `ends` ends the step, so that an undo takes back the edits of its own line alone.
  */
-function rewriteOnIpad(pane, ends, refused = []) {
+function rewriteOnIpad(pane, ends) {
   const display = () => merged(shown(pane.blocks()));
   const before = display();
   for (let index = 0; index < before.length; index++) {
@@ -48,13 +47,15 @@ function rewriteOnIpad(pane, ends, refused = []) {
     applied(pane.typeEnd(index, " there"));
     applied(pane.batch([{ type: "delete", range: { from: { block: block().ref, offset: end }, to: { block: block().ref, offset: end + " there".length } } }]));
     if (end < 2) continue;
-    const undone = block().depth !== undefined || block().quote;
-    const enter = pane.batch([{ type: "split", at: { block: block().ref, offset: middle(value) } }]);
-    if (refused.includes(value)) {
-      expect(statuses(enter)).toEqual(["refused:protected"]);
+    const undone = block().depth !== undefined || block().quote || block().toggle;
+    applied(pane.batch([{ type: "split", at: { block: block().ref, offset: middle(value) } }]));
+    // In the title of a toggle that holds one empty line, Enter goes to that line and adds none.
+    const depth = block().toggles?.length ?? 0;
+    const [held, next] = pane.blocks().slice(index + 1, index + 3);
+    if (block().toggle && editable(held) && !text(held) && (next?.toggles?.length ?? 0) < depth) {
+      expect(display()).toEqual(before);
       continue;
     }
-    applied(enter);
     // In code Enter adds a line to the block, and Backspace deletes that line break as any character.
     const code = block().kind === "codeBlock";
     expect(pane.blocks()).toHaveLength(before.length + (code ? 0 : 1));
@@ -74,8 +75,7 @@ const FIXTURES = {
   atoms: { json: atomsJson },
   opaque: { json: opaqueJson, without: ["card (Block not shown on iPad)"] },
   callouts: {},
-  // Enter in an item that holds a card would copy the item, and the card with it.
-  toggles: { refused: ["First stop"] },
+  toggles: {},
   code: {},
   linkCards: {},
   contents: {},
@@ -83,7 +83,7 @@ const FIXTURES = {
 };
 it.each(Object.entries(FIXTURES))(
   "%s written on the web: the iPad reads them item for item, writes nothing by opening them, and rewrites every block without changing the Document",
-  async (name, { json: made, refused, ...options }) => {
+  async (name, { json: made, ...options }) => {
     const w = await mixedWorld();
     const json = (await made?.(w)) ?? fixtureJson(name);
     const { ipad, pageId, pane, tab } = await webAuthored(name, { world: w, json, ...options });
@@ -98,7 +98,7 @@ it.each(Object.entries(FIXTURES))(
     const untouched = cards();
     expect(untouched).toHaveLength(pane.blocks().filter((block) => block.kind === "card").length);
 
-    rewriteOnIpad(pane, () => ipad.sessions.sessions.get(pageId).context.undoManager.stopCapturing(), refused);
+    rewriteOnIpad(pane, () => ipad.sessions.sessions.get(pageId).context.undoManager.stopCapturing());
     await w.converge(pageId, ipad, tab);
     expect((await local()).length).toBeGreaterThan(0);
     expect(written(server())).toEqual(before);
@@ -125,6 +125,7 @@ const LINES = [
   "Broken line",
   "Highlighted line",
   "Program line",
+  "Folded line",
   "Last line",
 ];
 const type = (needle, blockType) => (p) => [{ type: "setBlockType", at: at(p, needle, 0), blockType }];
@@ -156,6 +157,7 @@ const STEPS = [
   (p) => [{ type: "insertBlock", at: at(p, "Broken", 0), blockType: "divider" }],
   item("Highlighted", "toggleCallout"),
   type("Program", "codeBlock"),
+  item("Folded", "toggleDetails"),
 ];
 
 it("every family the iPad can write: as the browser writes the same content, and the browser rewrites every block without changing the Document", async () => {
@@ -180,6 +182,8 @@ it("every family the iPad can write: as the browser writes the same content, and
     "divider",
     "paragraph ~💡: Highlighted line",
     "codeBlock: Program line",
+    "paragraph ▾: Folded line",
+    "paragraph ^",
     "paragraph: Last line",
   ]);
   const server = () => body(w.serverDoc(pageId));

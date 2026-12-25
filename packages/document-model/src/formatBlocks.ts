@@ -7,7 +7,7 @@ import * as Y from "yjs";
 import { asOnTheWeb, isItem, isList, noChange, writtenAt, type ListName, type Plan, type ReadBlock } from "./edits";
 import { isCode } from "./code";
 import { newItems, numbering } from "./listKind";
-import { endIsValid, type Entry, type Inspection, type TextRange } from "./projection";
+import { endIsValid, type BlockRef, type Entry, type Inspection, type TextRange } from "./projection";
 import { isUnknown, unknownIn, type Refusal } from "./ranges";
 import { documentSchema as schema } from "./schema";
 import { COPY_LIMIT, nodeWeight } from "./weight";
@@ -24,8 +24,10 @@ import { COPY_LIMIT, nodeWeight } from "./weight";
  * And the newlines of code that a list makes text of become line breaks, as everywhere here (`code.ts`); the web leaves them
  * as characters, which look the same. Where no list can be made, because a toggle's title would be in it, nothing changes;
  * the web still takes the lines out of what holds them.
+ *
+ * `closed`: the closed toggles. An edit that would change what one holds is refused, and names its title.
  */
-export type FormatBlocks = { type: "formatBlocks"; range: TextRange } & (
+export type FormatBlocks = { type: "formatBlocks"; range: TextRange; closed?: readonly BlockRef[] } & (
   { format: "paragraph" | ListName | "blockquote" | "callout" | "indent" | "outdent" } | { format: "heading"; level: 1 | 2 | 3 }
 );
 
@@ -74,6 +76,7 @@ export function planFormatBlocks(
   let before: ProseMirrorNode | undefined;
   let copied = 0;
   let beside: Entry | undefined;
+  let hidden: Entry | undefined;
   const plan = asOnTheWeb(
     fragment,
     inspection,
@@ -94,11 +97,15 @@ export function planFormatBlocks(
         for (const entry of becomes!) made.setNodeMarkup(startOf(entry), type, attrsFor(type!, entry.clean!, level));
       } else if (listed) made = clearNodes(state.tr, ({ type }) => isItem(type.name) || isList(type.name));
       else made = COMMANDS[intent.format](state, level);
-      if (made) breakLines(made, doc);
-      return made?.docChanged ? made : undefined;
+      if (!made?.docChanged) return undefined;
+      breakLines(made, doc);
+      const changed = changedToggles(doc, made.doc);
+      hidden = intent.closed?.map((ref) => inspection.entries.get(ref)).find((toggle) => toggle && changed.has(startOf(toggle)));
+      return hidden ? undefined : made;
     },
     { linesStay: true, copied: (node) => (copied += nodeWeight(node)), inTheWay: (entry) => (beside = entry) },
   );
+  if (hidden) return { reason: "hidden-content", block: hidden.children[0].view.ref };
   // Something beside the lines that would have to be written anew with them.
   if (beside) return { reason: "protected-content", block: unknownIn(beside) };
   if (typeof plan === "string") return plan;
@@ -129,14 +136,21 @@ function attrsFor(type: NodeType, { attrs }: ProseMirrorNode, level?: number) {
   return { ...Object.fromEntries(kept.map((name) => [name, attrs[name]])), ...(level !== undefined && { level }) };
 }
 
-/** The text blocks of a page, and where each starts. No edit here adds one or takes one away. */
-function linesOf(doc: ProseMirrorNode) {
+/** The nodes of a kind in a page, and where each starts. No edit here adds a text block or a toggle, or takes one away. */
+function nodesOf(doc: ProseMirrorNode, matches: (node: ProseMirrorNode) => boolean) {
   const found: { node: ProseMirrorNode; pos: number }[] = [];
   doc.descendants((node, pos) => {
-    if (node.isTextblock) found.push({ node, pos });
+    if (matches(node)) found.push({ node, pos });
     return !node.isTextblock;
   });
   return found;
+}
+const linesOf = (doc: ProseMirrorNode) => nodesOf(doc, (node) => node.isTextblock);
+
+/** Where the toggles start that hold something else after an edit. */
+function changedToggles(before: ProseMirrorNode, after: ProseMirrorNode): ReadonlySet<number> {
+  const [old, now] = [before, after].map((doc) => nodesOf(doc, ({ type }) => type === schema.nodes.details));
+  return new Set(old.flatMap(({ node, pos }, index) => (node.eq(now[index].node) ? [] : [pos])));
 }
 
 /** Where the lines start that have another type, other attributes or other content after an edit. */

@@ -58,14 +58,31 @@
   },
   {
     "ref": "#5",
-    "kind": "card",
-    "label": "Toggle",
-    "icon": "chevron.right.square",
-    "preview": "More readings\nHidden line",
-    "runs": []
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "toggle": "open",
+    "runs": [
+      {
+        "text": "More readings"
+      }
+    ]
   },
   {
     "ref": "#6",
+    "kind": "paragraph",
+    "toggles": [
+      {}
+    ],
+    "runs": [
+      {
+        "text": "Hidden line"
+      }
+    ]
+  },
+  {
+    "ref": "#7",
     "kind": "codeBlock",
     "label": "ts",
     "runs": [
@@ -75,7 +92,7 @@
     ]
   },
   {
-    "ref": "#7",
+    "ref": "#8",
     "kind": "card",
     "label": "Equation",
     "icon": "function",
@@ -83,7 +100,7 @@
     "runs": []
   },
   {
-    "ref": "#8",
+    "ref": "#9",
     "kind": "card",
     "label": "Columns",
     "icon": "rectangle.split.2x1",
@@ -91,7 +108,7 @@
     "runs": []
   },
   {
-    "ref": "#9",
+    "ref": "#10",
     "kind": "card",
     "label": "Tabs",
     "icon": "rectangle.stack",
@@ -99,28 +116,28 @@
     "runs": []
   },
   {
-    "ref": "#10",
+    "ref": "#11",
     "kind": "card",
     "label": "Database",
     "icon": "tablecells",
     "runs": []
   },
   {
-    "ref": "#11",
+    "ref": "#12",
     "kind": "card",
     "label": "Table of contents",
     "icon": "list.bullet.indent",
     "runs": []
   },
   {
-    "ref": "#12",
+    "ref": "#13",
     "kind": "card",
     "label": "Block not shown on iPad",
     "icon": "questionmark.square.dashed",
     "runs": []
   },
   {
-    "ref": "#13",
+    "ref": "#14",
     "kind": "paragraph",
     "runs": [
       {

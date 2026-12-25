@@ -5035,6 +5035,8 @@ export const es: Catalogue = {
   "mobileDocumentEditor.refused.protected": "Esta parte de la página no se puede editar en iPad. Edítala en la web.",
   "mobileDocumentEditor.refused.tooLarge": "Ese cambio haría la página demasiado grande.",
   "mobileDocumentEditor.refused.protectedBlock": "«{name}» no se puede editar en iPad, así que la selección queda como está. Selecciona el texto de alrededor o edítala en la web.",
+  "mobileDocumentEditor.refused.closedToggle": "«{name}» está contraído y este cambio afectaría a su contenido. Expándelo primero e inténtalo de nuevo.",
+  "mobileDocumentEditor.refused.closedToggleUnnamed": "La selección incluye un desplegable contraído y este cambio afectaría a su contenido. Expándelo primero e inténtalo de nuevo.",
   "mobileDocumentEditor.refused.rangeChanged": "El texto seleccionado acaba de cambiar, así que no se ha hecho nada. Revisa la selección e inténtalo de nuevo.",
   "mobileDocumentEditor.refused.rangeTooLarge": "Es demasiado para un solo cambio: no se podría deshacer. Selecciona menos texto.",
   "mobileDocumentEditor.refused.readOnly": "Esta página no se puede editar en este momento.",
