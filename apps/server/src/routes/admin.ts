@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
-import { createInvitationInput, tIn, updateUserInput, type InvitationInfo, type Locale } from "@nibloft/shared";
+import { createInvitationInput, deleteUserInput, tIn, updateUserInput, type InvitationInfo, type Locale } from "@nibloft/shared";
 import { and, count, desc, eq, isNull, ne } from "drizzle-orm";
 import { deleteUserSessions } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
@@ -8,6 +8,7 @@ import { invitations, pagePermissions, pages, users } from "../db/schema.js";
 import { accountSpace, createStarterSpace } from "../own-space.js";
 import { HttpError, notFound, parseBody, requireAdmin } from "../http.js";
 import { administrativeProvisioningState, assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
+import { deleteAccountAsAdministrator, describeAccountDeletion } from "../mobile/parity/account-admin/delete-account.js";
 import { mobileMembershipInput } from "../mobile/parity/account-admin/inputs.js";
 import { clearTwoFactor } from "./two-factor.js";
 import { audit, personTarget } from "../audit.js";
@@ -117,6 +118,17 @@ export const adminRoutes: FastifyPluginAsync = async (app) => {
       audit(app.db, req, { action: input.disabled ? "user.disabled" : "user.enabled", target: who, details: waiting });
     }
     return { user: req.mobilePrincipal ? operatorUser(updated) : toPublicUser(updated) };
+  });
+
+  // What goes with an account, and what the administrator has to decide first.
+  app.get<{ Params: { id: string } }>("/users/:id/deletion", { exposeHeadRoute: false }, async (req) => ({
+    deletion: app.db.transaction((tx) => describeAccountDeletion(tx, req.params.id)),
+  }));
+
+  // Deletes someone's account, for example when they ask for it and can't sign in. One's own is deleted under My account.
+  app.delete<{ Params: { id: string } }>("/users/:id", { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } }, async (req) => {
+    deleteAccountAsAdministrator(req, req.params.id, parseBody(deleteUserInput, req.body));
+    return { ok: true };
   });
 
   // For someone who lost both their phone and their recovery codes: their password alone signs them in again.

@@ -12,7 +12,7 @@ import * as images from "../src/images.js";
 import { revokeDevices } from "../src/mobile/sessions/store.js";
 import { hashToken } from "../src/auth/tokens.js";
 import { currentStep, totpCode } from "../src/auth/totp.js";
-import { apiTokens, auditEvents, passkeys, ssoIdentities, users, workspaceMembers, workspaces } from "../src/db/schema.js";
+import { apiTokens, auditEvents, passkeys, ssoIdentities, teamMembers, teams, users, workspaceMembers, workspaces } from "../src/db/schema.js";
 import { s256 } from "../src/oauth.js";
 import { avatarsDir, createUser } from "../src/users.js";
 import { admittedAccountAdmin, inventory } from "./account-admin-inventory.js";
@@ -359,6 +359,21 @@ it("keeps the existing deletion guards and ends all sessions on success", async 
   const browserRefusal = expectStatus(await browser.request("DELETE", "/api/auth/me", { password: memberInput.password }), 409).json();
   expect(browserRefusal).toEqual({ error: "sole_owner", message: refusal.message });
   app.db.update(workspaceMembers).set({ role: "owner" }).where(eq(workspaceMembers.userId, adminId)).run();
+  // As a team's only owner the person has to ask an administrator. Released apps show the message when no spaces are listed.
+  const team = { id: randomUUID(), name: "Research" };
+  app.db.insert(teams).values(team).run();
+  app.db
+    .insert(teamMembers)
+    .values([
+      { teamId: team.id, userId: memberId, role: "owner" },
+      { teamId: team.id, userId: adminId, role: "member" },
+    ])
+    .run();
+  const teamRefusal = expectStatus(await device(token, "DELETE", ACCOUNT), 409).json();
+  expect(teamRefusal).toEqual({ error: "sole_owner", message: expect.stringContaining("Research"), spaces: [] });
+  const browserTeamRefusal = expectStatus(await browser.request("DELETE", "/api/auth/me", { password: memberInput.password }), 409).json();
+  expect(browserTeamRefusal).toEqual({ error: "sole_owner", message: teamRefusal.message });
+  app.db.update(teamMembers).set({ role: "owner" }).where(eq(teamMembers.userId, adminId)).run();
   const done = expectStatus(await device(token, "DELETE", ACCOUNT), 200);
   expect(done.json()).toEqual({ ok: true, purgeLocalData: true });
   for (const current of [token, second]) {

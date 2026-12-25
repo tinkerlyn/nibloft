@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { pageRoleLabel } from "../lib/labels";
 import { pageTitle } from "../lib/tree";
 import { Button, ErrorText } from "../components/ui";
+import { AdminUserDeletion } from "../components/AdminUserDeletion";
 import { AdminUserEmail } from "../components/AdminUserEmail";
 
 const settingsKey = ["admin", "settings"];
@@ -56,7 +57,7 @@ export function GuestsAdmin() {
         <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 text-sm dark:divide-neutral-800 dark:border-neutral-800">
           {guests.data.map((g) => (
             <li key={g.id} className="flex flex-wrap items-start justify-between gap-3 px-3 py-3" data-guest={g.email}>
-              <div className="min-w-0 flex-1">
+              <div className="min-w-40 flex-1">
                 <div className="font-medium">
                   {g.name}
                   {g.disabled && <span className="ml-2 text-xs font-normal text-neutral-500">{t("guest.disabled")}</span>}
@@ -81,7 +82,7 @@ export function GuestsAdmin() {
                   )}
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <AdminUserEmail user={g} />
                 <Button
                   variant="ghost"
@@ -95,6 +96,7 @@ export function GuestsAdmin() {
                 <Button variant={g.disabled ? "ghost" : "danger"} onClick={() => update.mutate({ id: g.id, patch: { disabled: !g.disabled } })}>
                   {g.disabled ? t("admin.enable") : t("admin.disable")}
                 </Button>
+                <AdminUserDeletion user={g} />
               </div>
             </li>
           ))}

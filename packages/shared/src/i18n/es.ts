@@ -122,6 +122,26 @@ export const es: Catalogue = {
   "admin.backupFilesInBucket":
     "Los archivos adjuntos se guardan en <b>{bucket}</b>: las copias de seguridad contienen todo lo demás y una nota que indica dónde están los archivos. Haz la copia del bucket por su lado (versionado, replicación).",
   "admin.createLink": "Crear enlace",
+  "admin.deleteAccount": "Eliminar cuenta",
+  "admin.deleteTitle": "Eliminar la cuenta de {name}",
+  "admin.deleteGoes": "Esto se elimina definitivamente y nadie puede recuperarlo:",
+  "admin.deleteGoesAccount": "la cuenta de {name}, con su Inicio, sus sesiones y sus aplicaciones conectadas",
+  "admin.deleteGoesSpaces": {
+    one: "{count} espacio en el que no hay nadie más, con sus páginas y archivos",
+    other: "{count} espacios en los que no hay nadie más, con sus páginas y archivos",
+  },
+  "admin.deleteGoesWork":
+    "sus comentarios, automatizaciones, plantillas recurrentes y formularios públicos, también en espacios compartidos con otras personas",
+  "admin.deleteGoesKeys": "las claves de máquina que emitió dejan de funcionar",
+  "admin.deleteStays":
+    "Las páginas y los archivos que creó en espacios compartidos y de equipo se quedan, sin su nombre. El registro de actividad conserva su nombre y dirección.",
+  "admin.deleteNextOwner": "Próximo propietario del equipo «{team}»",
+  "admin.deleteNextSpaceOwner": "Próximo propietario de espacios del equipo «{team}»",
+  "admin.deleteNextOwnerSpaces": "Pasa a ser propietario de: {names}",
+  "admin.deleteChooseOwner": "Elige una persona…",
+  "admin.deleteTeam": "Eliminar también el equipo «{team}»",
+  "admin.deleteTeamHelp": "No hay nadie más en él.",
+  "admin.deleteTeamSpaces": "No hay nadie más en él. Sus espacios también se eliminan, con sus páginas y archivos: {names}",
   "admin.disable": "Desactivar",
   "admin.emailAssignment": "Guarda los cambios después de comprobar que la dirección de correo pertenece a {name}.",
   "admin.emailOwn": "Cambia tu propia dirección de correo en Mi cuenta.",
@@ -252,6 +272,8 @@ export const es: Catalogue = {
   "audit.detail.member": "miembro: {value}",
   "audit.detail.name": "«{value}»",
   "audit.detail.pages": { one: "{count} página", other: "{count} páginas" },
+  "audit.detail.newOwners": "nuevo propietario de equipo: {value}",
+  "audit.detail.teamsDeleted": "equipos eliminados: {value}",
   "audit.detail.password": "contraseña",
   "audit.detail.readOnly": "solo lectura",
   "audit.detail.removed": "quitado",
@@ -1477,6 +1499,19 @@ export const es: Catalogue = {
   "error.invalidInvitation": "Invitación no válida o caducada.",
   "error.invalidValue": "Valor no válido para «{name}».",
   "error.invitationEmail": "Esta invitación es para otra dirección de correo.",
+  "error.soleTeamOwner":
+    "Eres el único propietario de un equipo ({names}). Pide a un administrador de este servidor que elimine tu cuenta. No se ha eliminado nada.",
+  "error.selfDelete": "Elimina tu propia cuenta en Mi cuenta.",
+  "error.deleteConfirmation": "Esta no es la dirección de correo de la cuenta. No se ha eliminado nada.",
+  "error.deleteSoleOwner":
+    "{name} es el único propietario de espacios que usan otras personas y que no pertenecen a ningún equipo: {names}. Antes, {name} tiene que hacer propietaria a otra persona o quitar a las demás.",
+  "error.deleteTeamMembers":
+    "El equipo «{team}» tiene otros miembros, así que no se puede eliminar. Uno de ellos tiene que estar activo para ser el próximo propietario.",
+  "error.deleteTeamShared":
+    "No hay nadie más en el equipo «{team}», pero otras personas todavía tienen acceso a sus espacios. Ese acceso tiene que terminar antes.",
+  "error.deleteTeamDecision": "Decide primero qué pasa con el equipo «{team}».",
+  "error.deleteNextOwner": "Esta persona no puede ser la próxima propietaria del equipo «{team}». Elige un miembro activo.",
+  "error.deletionChanged": "Los equipos de esta cuenta han cambiado. Revisa tus elecciones e inténtalo de nuevo.",
   "error.lastAdmin": "Debe haber al menos un administrador activo.",
   "error.lastAdminDelete": "Eres el último administrador: haz administrador a otra persona antes de eliminar tu cuenta.",
   "error.lastOwner": "El espacio debe conservar al menos un propietario.",

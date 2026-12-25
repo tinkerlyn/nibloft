@@ -110,6 +110,40 @@ export type UpdateUserInput = z.infer<typeof updateUserInput>;
 /** Deleting one's own account asks for the password again. */
 export const deleteMeInput = z.object({ password: z.string().min(1).max(200) });
 
+const idField = z.string().min(1).max(64);
+/** An administrator deletes someone's account: their address typed again, and a decision for each team in `AccountDeletionInfo`. */
+export const deleteUserInput = z.strictObject({
+  email: z.string().trim().toLowerCase().min(1).max(254),
+  teams: z
+    .array(z.union([z.strictObject({ teamId: idField, nextOwnerId: idField }), z.strictObject({ teamId: idField, deleteTeam: z.literal(true) })]))
+    .max(1000)
+    .default([]),
+});
+export type DeleteUserInput = z.input<typeof deleteUserInput>;
+
+type Named = { id: string; name: string };
+
+/** What deleting someone's account takes along, and what has to be decided first. */
+export interface AccountDeletionInfo {
+  /** Spaces nobody else is in: they go with the account. */
+  spaceCount: number;
+  /** Spaces outside teams that other people use, with this person as their only owner. They keep the account from being deleted. */
+  blockingSpaces: Named[];
+  /** Teams of which this person is the only owner, or the only owner of some of their spaces. */
+  teams: {
+    id: string;
+    name: string;
+    /** Whether the team itself needs another owner. If not, only its `spaces` do. */
+    needsOwner: boolean;
+    /** The spaces that go to the next owner or, with nobody to choose, all the team's spaces. */
+    spaces: Named[];
+    /** The team's other active members. */
+    nextOwners: { id: string; name: string; email: string }[];
+    /** With nobody to choose: why the team can't be deleted along with the account, or null when it can. */
+    keptBecause: "members" | "shared" | null;
+  }[];
+}
+
 /** Changes to one's own account. Changing the email or the password requires the current password. */
 export const updateMeInput = z
   .object({

@@ -19,6 +19,7 @@ import { t, type PublicUser, type MemberRole } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
 import { Button, ErrorText, Rich } from "../components/ui";
+import { AdminUserDeletion } from "../components/AdminUserDeletion";
 import { AdminUserEmail } from "../components/AdminUserEmail";
 import { PluginsAdmin } from "./PluginsAdmin";
 import { BackupsAdmin } from "./BackupsAdmin";
@@ -139,7 +140,8 @@ function UsersAdmin() {
     <section>
       <h2 className="mb-3 text-lg font-semibold">{t("admin.users")}</h2>
       <ErrorText error={updateUser.error} />
-      <div className="overflow-hidden rounded-lg border border-neutral-200 dark:border-neutral-800">
+      {/* Wider than a phone: it scrolls sideways to the buttons. */}
+      <div className="overflow-x-auto rounded-lg border border-neutral-200 dark:border-neutral-800">
         <table className="w-full text-sm">
           <thead className="bg-neutral-50 text-left text-neutral-500 dark:bg-neutral-950">
             <tr>
@@ -219,6 +221,7 @@ function UsersAdmin() {
                         {t("twoFactor.adminReset")}
                       </Button>
                     )}
+                    {u.id !== me?.id && <AdminUserDeletion user={u} />}
                   </td>
                 </tr>
               ))}

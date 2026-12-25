@@ -91,6 +91,8 @@ export function auditDetails(e: AuditEvent): string[] {
   else if (d.from && d.role) out.push(t("audit.detail.roleChange", { from: roleLabel(d.from), to: roleLabel(d.role) }));
   if ((e.action === "page.guest_invited" || e.action === "account.email_confirmed") && d.email) out.push(t("audit.detail.email", { value: String(d.email) }));
   if (Array.isArray(d.keys) && d.keys.length) out.push(t("audit.detail.keys", { value: d.keys.join(", ") }));
+  if (Array.isArray(d.newOwners)) out.push(t("audit.detail.newOwners", { value: d.newOwners.join(", ") }));
+  if (Array.isArray(d.teamsDeleted)) out.push(t("audit.detail.teamsDeleted", { value: d.teamsDeleted.join(", ") }));
   if (d.removed) out.push(t("audit.detail.removed"));
   if (typeof d.pages === "number" && d.pages > 1) out.push(t("audit.detail.pages", { count: d.pages }));
   if (d.password) out.push(t("audit.detail.password"));
