@@ -773,7 +773,7 @@ describe("public forms", () => {
       const { page, put } = await hers(target.id, target.title);
       const made = (await put()).json().link;
       const { token } = made;
-      expect(made.formsOff).toBe(false);
+      expect(made).not.toHaveProperty("formsOff");
       expect((await submit(token, "Pique-nique")).statusCode).toBe(200);
       const { revision } = (await anon.get(`/api/forms/${token}`)).json();
 

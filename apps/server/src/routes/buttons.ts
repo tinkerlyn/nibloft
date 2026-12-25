@@ -116,7 +116,7 @@ export const buttonRoutes: FastifyPluginAsync = async (app) => {
         ...protectionInfo(link),
         stale: !config?.form || configHash(config) !== link.configHash,
         // Visitors are refused though the page's own space allows forms: another space the form writes to doesn't.
-        formsOff: !!config?.form && !formTargetsAllowed(db, config),
+        ...(config?.form && !formTargetsAllowed(db, config) ? { formsOff: true } : {}),
         canRepublish: link.userId === userId,
       },
     };
