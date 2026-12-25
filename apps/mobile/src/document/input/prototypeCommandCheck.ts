@@ -51,6 +51,7 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
     check(state.shortcuts.includes(name), `No ${name} shortcut`);
   }
   for (const name of ["bold", "italic", "underline", "strike", "code", "link"]) check(state.menu.includes(name), `No ${name} menu item`);
+  check(state.menu.slice(0, 3).join() === "bold,italic,link" && state.menu.at(-1) === "system", "The edit menu does not start with Bold, Italic and Link");
   // Each block type is an action in the shortcut bar's menu, which works outside the text view's responder chain.
   for (const name of ["blockType", "indent", "outdent", "toggleTask", "undo", "redo", "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task", "quote", "divider"]) {
     check(state.bar.includes(name), `No ${name} in the shortcut bar`);
@@ -66,7 +67,7 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
     await run("menu", name, () => marks("intro", 0).includes(name));
     await run("menu", name, () => !marks("intro", 0).includes(name));
   }
-  cases.push("Bold, Italic, Underline, Strikethrough and Code in the edit menu add and remove the marks");
+  cases.push("Bold, Italic, Underline, Strikethrough and Code in the edit menu add and remove the marks, before the system's own items");
 
   // The link prompt, then Open Link inside the link.
   await step("key", { name: "link" });

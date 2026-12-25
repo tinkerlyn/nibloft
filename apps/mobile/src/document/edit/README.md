@@ -185,7 +185,7 @@ controller compares the block text with what the view predicted; if they differ,
 | Where | Commands |
 | --- | --- |
 | Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists, ⌘Z, ⌘⇧Z, ⇧Return |
-| Edit menu on a selection | Bold, Italic, Underline, Strikethrough, Code, Link; Open Link inside a link |
+| Edit menu on a selection | Bold, Italic, Link, Underline, Strikethrough, Code; Open Link inside a link. Before the system's own items |
 | Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Divider), indent, outdent, to-do check, undo, redo |
 | Checkbox | Toggles the to-do |
 

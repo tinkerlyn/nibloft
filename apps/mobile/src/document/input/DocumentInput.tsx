@@ -72,6 +72,7 @@ export interface CheckState {
   editable: boolean;
   pasteboard?: string;
   linkPrompt: boolean;
+  /** The edit menu's commands in their order, with "system" for the system's own items. */
   menu: string[];
   /** The caret is as tall as its block's font. */
   caretFitsFont: boolean;

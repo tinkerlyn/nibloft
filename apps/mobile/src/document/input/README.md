@@ -197,7 +197,8 @@ selection holding only a divider sends `deleteBlock`.
 
 ## Commands
 
-Hardware shortcuts, the edit menu and the shortcut bar send the same intents:
+Hardware shortcuts, the edit menu and the shortcut bar send the same intents. In the edit menu they come before the
+system's own items:
 
 | Command | Keys | Edit menu | Shortcut bar |
 | --- | --- | --- | --- |
