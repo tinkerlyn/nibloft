@@ -120,8 +120,8 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   another; make a nested item plain text in one step, or the first line of an item a heading; paste rich text. It refuses
   the middle ones as `unsupported` and changes nothing.
 - `online` "both clients type in the same and in neighbouring paragraphs" adds a seeded random order of typing, online.
-- `parity` compares the result of single edits with what the browser's own keys and commands do: 33 cases, one side at a
-  time, three of them known differences. Many more are compared without a browser, in
+- `parity` compares the result of single edits with what the browser's own keys and commands do, one side at a
+  time; four are known differences. Many more are compared without a browser, in
   `apps/web/test/documentModelDifferential.test.ts` and `documentModelBlockTypes.test.ts`.
 
 ## Marks, links and what sits inside a line
@@ -286,8 +286,8 @@ with live rooms, except those that say they need the page's room closed or are a
 | Cards (table, image, toggle, equation, columns, tabs, database, contents)       | yes                    | new                                 | –          | –                           |
 | Content of a newer version                                                      | yes, without a browser | no: today's browser cannot write it | –          | –                           |
 
-"New" fixtures came with this file. The iPad cannot create atoms, cards or unknown content, so those have none of its own;
-nor can it set alignment or colour of a block.
+"New" fixtures came with this file. The iPad cannot create maths, cards or unknown content, so those have none of its own;
+nor can it set alignment or colour of a block. The mentions, dates, page links and link chips it makes are in `together.mentions`.
 
 ## Expected failures
 
@@ -327,15 +327,15 @@ from the web".
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `parity` "known difference ... Backspace" (2)                           | Backspace at the start of a quote's later line, and of the paragraph after a quote, does one thing on the iPad and another on the web. No text is lost. | "Backspace beside a quote": **the owner still has to decide which is wanted** |
 | `parity` "known difference ... Divider" (1)                             | Divider on an empty line of a quote goes below the whole quote on the iPad, and in the place of the line on the web. No text is lost.                   | "Divider in the block type menu"                                              |
+| `parity` "known difference ... Code" (1)                                | Code of several lines made a line of text keeps newline characters on the web and gets line breaks on the iPad. The two look the same.                  | "Code"                                                                        |
 | `together.moves` "known difference" (2, both orders)                    | What the iPad types in a list item the browser swaps with another stands once, at the start of the other item's text.                                   | "Typing in a list item the browser moves"                                     |
 | `online` "known difference" (2: the case, and a list the browser wrote) | The browser writes default attributes that content stored through the API lacks, and the iPad's undo is refused.                                        | "Missing default attributes"                                                  |
 
 ## Not yet claimed by any pull request
 
-The pull requests open on 24 December 2026 that change the editor are 78, 91, 92, 98, 100, 101, 102, 103, 105, 106 and 108.
-Going by their descriptions, **none is meant to cure any of the faults above.** 78, 98, 101, 102, 103 and 105 came to `main`
-together with these tests, and with them every pin still fails as it did before. Nothing was tried on the branches of the
-others: whoever merges one runs `test:mixed` on top of it, and a pin that turns red says which fault changed.
+**No pull request merged up to 25 December 2026 cures any of the faults above:** every pin still fails as it did before.
+Of those the table names, 91, 92, 100 and 102 are on `main`; 106 was closed without a merge. Whoever changes the move
+tracker or the sender runs `test:mixed`, and a pin that turns red says which fault changed.
 
 | Fault                                                                                                    | Pins                             | Where a cure would have to be                                                                                                                | The nearest pull request, and why it is not this                                                                                                                    |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -347,7 +347,7 @@ others: whoever merges one runs `test:mixed` on top of it, and a pin that turns 
 | A comment loses its passage when its line is moved                                                       | 4, and 1 for the browser's Enter | Server, iPad and web together: the README entry says what it takes                                                                           | None                                                                                                                                                                |
 | A link stored before with fewer attributes cannot be taken off while a browser types in its line         | 2                                | Web: y-tiptap keeps the stored attributes of an unchanged mark. Or the server completes stored links once, which changes pages nobody edited | None                                                                                                                                                                |
 | A link's address changed on one side and the link taken off on the other: the rest of the line is linked | 2                                | Yjs, or both editors: each ends a changed link itself                                                                                        | None                                                                                                                                                                |
-| A line with a mention or a line break in it that both sides join: the text stays, that unit goes         | None here                        | iPad: the move tracker, which carries text alone                                                                                             | 92 found it, pins it in `known-losses.test.ts` on its branch and leaves it uncured                                                                                  |
+| A line with a mention or a line break in it that both sides join: the text stays, that unit goes         | None here                        | iPad: the move tracker, which carries text alone                                                                                             | 92 found it, pins it in `known-losses.test.ts` and leaves it uncured                                                                                  |
 | An empty line beside text both sides moved                                                               | 1                                | iPad: a settle that takes the empty block along                                                                                              | 92, 100, 102 and 106 change when a copy goes, not the block it was in                                                                                               |
 | Today's web deletes content of a newer version                                                           | 1                                | Web                                                                                                                                          | None                                                                                                                                                                |
 | A join in one browser loses what another browser typed                                                   | 1                                | Web: it has no move tracker                                                                                                                  | None                                                                                                                                                                |
