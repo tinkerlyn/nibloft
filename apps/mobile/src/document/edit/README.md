@@ -4898,7 +4898,19 @@ edit of the same lines. These a person can meet in ordinary use:
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
   repairing them, as on `main` (walk seed 346, [What remains](#what-remains)).
 - Selection, replacement, paste and deletion across several blocks; moving blocks; undo kept across remote edits;
-  live reads, presence and remote carets.
+  live reads, presence and remote carets. The model can delete and type over a range across blocks
+  (`replaceAcrossBlocks`, [its README](../../../../../packages/document-model/README.md#api)); nothing in the app calls
+  that yet.
+- **What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it: known
+  fault, not yet cured** (decided: the deletion may win, as between two browsers). A person selects from the middle of
+  one paragraph to the middle of a later one and deletes that or types over it; someone else is typing in a paragraph in
+  between and neither has seen the other's edit. Those words are on no device afterwards, in both orders, and nothing
+  says so. Typing before the range, where it begins and after it stays. Typing in what is left of the last paragraph
+  follows it, as after a join: not when it arrives after the deletion. What is left of the last paragraph goes as well
+  when someone deletes the first one at that moment, as it does today after deleting its start and joining it. Pinned in
+  the model's `ranges.concurrent.test.ts`, "FAULT: what someone types in a block between the two ends ...", "FAULT:
+  typing in the last block ..." and "FAULT: what is left of the last block ...". No scenario with a real server has it
+  yet, as nothing in the app makes such an edit.
 - Editing callouts, toggles and code blocks; inserting link chips, cards and mentions; jumps to headings and contents.
 - **Undo of an edit that copied a mention, a page link, a link chip, a date or a formula is refused as `protected`, which
   clears both undo stacks: known fault, not yet cured.** The check asks for the block of each attribute the step wrote

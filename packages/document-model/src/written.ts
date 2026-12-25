@@ -30,11 +30,16 @@ export type Written = {
 };
 
 type Type = Y.AbstractType<unknown>;
-/** What an edit means for the units: text or a hard break put in place of `length` units, a block removed, or content only moved or formatted (`joined`: a block's to the end of another one, past what lies between). */
+/**
+ * What an edit means for the units: text or a hard break put in place of `length` units, a block removed, text put in place
+ * of all from a point in one block to a point in a later one (`across`: what is left of the later one can move to the first),
+ * or content only moved or formatted (`joined`: a block's to the end of another one, past what lies between).
+ */
 export type EditMeaning =
   | { kind: "typed"; block: Type; offset: number; length: number; text: string }
   | { kind: "hardBreak"; block: Type; offset: number }
   | { kind: "removed"; block: Type }
+  | { kind: "across"; from: { block: Type; offset: number }; to: { block: Type; offset: number }; text: string }
   | { kind: "moved"; joined?: { block: Type; into: Type } };
 
 const MEANING = Symbol("nibloft.meaning");
@@ -160,7 +165,7 @@ type Spans = Map<unknown, { from: number; to: number }>;
 
 /**
  * The items whose units showed before the transaction or show after it, in document order: those of the text block that was
- * typed in, or else those of the top-level blocks the transaction changed and of the one that holds the removed block.
+ * typed in, or else those of the top-level blocks the transaction changed and of those that hold the blocks it names.
  * `count`: how many units showed before.
  */
 function piecesOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): { pieces: Piece[]; spans: Spans; count: number } {
@@ -188,7 +193,8 @@ function piecesOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: 
     return { pieces, spans, count };
   }
   const touched = new Set<Y.Item>();
-  for (const type of [...transaction.changed.keys(), ...(meaning.kind === "removed" ? [meaning.block] : [])]) {
+  const named = meaning.kind === "removed" ? [meaning.block] : meaning.kind === "across" ? [meaning.from.block, meaning.to.block] : [];
+  for (const type of [...transaction.changed.keys(), ...named]) {
     let item = (type as Type)._item;
     while (item && item.parent !== fragment) item = (item.parent as Type)._item;
     if (item) touched.add(item);
@@ -221,7 +227,12 @@ function unitsOf(pieces: readonly Piece[]): Unit[] {
 function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): Written | undefined {
   const { pieces, spans, count } = piecesOf(fragment, transaction, meaning);
   let [from, to] = [count, count];
-  if (meaning.kind !== "moved") {
+  if (meaning.kind === "across") {
+    const [first, last] = [spans.get(meaning.from.block), spans.get(meaning.to.block)];
+    if (!first || !last) return undefined;
+    [from, to] = [first.from + meaning.from.offset, last.from + meaning.to.offset];
+    if (from > first.to || to > last.to || first.to > last.from) return undefined;
+  } else if (meaning.kind !== "moved") {
     const span = spans.get(meaning.block);
     if (!span) return undefined;
     [from, to] = meaning.kind === "removed" ? [span.from, span.to] : [span.from + meaning.offset, span.from + meaning.offset];
@@ -248,7 +259,7 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
     before.splice(into.to, 0, ...before.splice(block.from, block.to - block.from));
   }
   const after = units.filter((unit) => unit.after);
-  const typed = meaning.kind === "typed" ? meaning.text.split("") : meaning.kind === "hardBreak" ? ["<hardBreak>"] : [];
+  const typed = meaning.kind === "typed" || meaning.kind === "across" ? meaning.text.split("") : meaning.kind === "hardBreak" ? ["<hardBreak>"] : [];
   if (after.length !== before.length - (to - from) + typed.length) return undefined;
   /** The unit before the edit that belongs at a place after it, or the typed one: -1 is the first. */
   const belongs = (place: number) => (place < from ? place : place < from + typed.length ? from - place - 1 : place - typed.length + (to - from));
@@ -354,7 +365,7 @@ function tell(fragment: Y.XmlFragment, transaction: Y.Transaction): Written | un
   if (transaction.origin instanceof Y.UndoManager) return undoWritten(transaction, transaction.origin);
   const typing = meaning?.kind === "typed" && meaning.text ? meaning : undefined;
   const items = [...insertedUnits(transaction)];
-  const deletes = meaning?.kind === "removed" || (meaning?.kind === "typed" && meaning.length > 0);
+  const deletes = meaning?.kind === "removed" || meaning?.kind === "across" || (meaning?.kind === "typed" && meaning.length > 0);
   // A mark, an empty paragraph, who edited one. Of a deletion, only that it took equal letters elsewhere has to be told.
   if (!items.length && !typing && !deletes) return nothing();
   if (!meaning) return undefined;

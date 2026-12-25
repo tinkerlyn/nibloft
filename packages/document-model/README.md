@@ -192,6 +192,29 @@ subscriptions. The caller owns the Y.Doc.
   empty line out of its list, or creates a new blank item in the outer list
   when TipTap does. A known block with opaque
   descendants cannot be deleted. Multi-block paste is outside this API.
+- `replaceAcrossBlocks` deletes, or replaces with text, everything from a point
+  in one text block (`from`) to a point in a later one (`to`). The page ends as
+  the web's editor leaves it for the same selection and key: the first block is
+  cut off, the whole blocks in between go, and the first one takes what is left
+  of the last one. As on the web, a deletion from the start of the first block
+  leaves the last one instead, with its own type and attributes; what is left of
+  a last list joins the first one where it fits; and a page deleted from its
+  first character to its last is one plain paragraph. Marks stay as they are
+  stored on both sides of the cut. `replaceText` over two blocks still refuses.
+  Three things are refused, and nothing is written then:
+  - **A block the model does not fully know**, from the first block to the last,
+    both of them whole: `protected-content`, with the block in the way as `block`.
+    That is any card (a table, a callout, a code block) and a paragraph with a mark
+    or a node of a later version. Dividers go. So is a range after which such a
+    block would have to be copied, as the rest of a list that joins the first one.
+  - **A deletion one undo could not bring back:** `unsupported-structure` with
+    `tooLarge: true`. The iPad's editor takes at most 96 KiB in one undo step
+    (`UNDO_LIMIT` here) and forgets its history with a larger one. The size is an
+    upper estimate, never too low. What it lets through takes 45 to 95 KB to undo:
+    about 1,600 lines of two letters, 260 lines with bold text and a link in each,
+    or 90 KB of prose. The limit is for one edit. A caller has to make it an undo
+    step of its own.
+  - **A range the wrong way round or inside one block:** `invalid-range`.
 - Enter copies the source attributes on a mid-prose split as TipTap does,
   including an existing block ID. At the end it carries the alignment
   to a new paragraph. At the start of a nonempty heading it inserts an
@@ -297,6 +320,8 @@ to retained XML nodes even when some of their original characters move.
 | `backspaceAtBlockStart` in the last paragraph of a web page after a quote | Recreates the line inside the quote and reuses the original paragraph and text type for the page's blank last line. | Same with the web's trailing-node extension enabled. |
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
+| `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |
+| `replaceAcrossBlocks` that deletes from the start of the first block | Deletes the first block and those in between. Keeps the last one, whose text nodes only lose the characters in the range. | Same document. Where the range ends inside the last block, the web keeps the first block's items and copies the text of the last one: typing in the last block stays with the model and goes on the web, typing in the first one the other way round. |
 | `deleteBlock` clearing the only required paragraph in the document | Keeps the paragraph and its sole text type. Deletes the paragraph's existing characters. | Same. |
 
 ### Which of two equal characters a deletion takes
@@ -356,6 +381,12 @@ document in each case.
 The model matches the web in both update and client-ID orders in these
 fixtures. Both also lose a peer's newly added unknown attribute, mark or
 child when its original XML parent is recreated.
+
+`replaceAcrossBlocks` loses what someone else types at the same moment in a block
+between the two ends, as two browsers do, and with a `MoveTracker` too: nothing says
+where on the page it would belong. What is left of the last block goes when someone
+else deletes the first one at that moment. `ranges.concurrent.test.ts` pins both as
+`FAULT:`.
 
 A `MoveTracker` narrows these losses for the device that runs it (see Moves):
 it copies a peer's text out of the nodes its own edits recreated, if it reads
@@ -505,6 +536,11 @@ told is right there too. An edit that changed the order without saying so would
 give `undefined`, or a wrong answer where letters repeat. So
 `written.order.test.ts` tries every edit that can move content on every small page.
 
+**An edit across blocks** types, removes and moves at once: the typed text is in
+`typed`, what is left of the last block and what joins the first one with it are
+`copies`, and all between the two points is a removal, which no copy stands for. The
+edit gives both points, and its units are lined up around them.
+
 **Where letters repeat**, the inline reconciler can keep an old letter in the place
 of an equal one. What is told follows the place, not the letter. In someone
 else's "The place", a hard break and "x", type "The plan" at the start and press
@@ -599,6 +635,8 @@ through undo and redo. Where each place went follows there from the kind of edit
 `written.order.test.ts` takes nothing about the order for granted: it makes each edit
 on two pages of the same shape, one where every letter is another one and one where
 all lines are equal, and the first shows where everything went.
+`ranges.written.test.ts` does the same for the edits across blocks, for each kind of
+block at both ends.
 `written.moves.test.ts` walks two editors that move each other's text, with a
 tracker: with and without anyone asking, every update and answer is the same, and
 every unit of a repair is told. The iPad's `record.test.ts` and
@@ -650,6 +688,12 @@ treated as opaque.
    refusal, neighboring Y identities, both directions of web exchange and
    any affected anchor. Add the case to the portable suite and run it in
    release Hermes before shipping the family.
+
+Edits across blocks have their tests in `ranges*.test.ts`. The web's
+`documentModelRanges.test.ts` compares them with its own editor: every range of ten
+pages, each kind of block at both ends and in between, and random pages
+(`RANGE_PAGES`, 60 by default). The iPad's `ranges.undo.test.ts` undoes the largest
+deletion that is let through.
 
 Test the package with `pnpm --filter @nibloft/document-model test`. The
 incremental fuzzer defaults to 10 seeds and 80 steps. Set `FUZZ_SEEDS` and
