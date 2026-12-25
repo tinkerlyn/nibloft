@@ -1057,8 +1057,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   Released, the rows are sent before the page's body has been downloaded again. If one of them moves text, the sender
   opens the page on one read of the server's full state instead (`repairStored`, and the strict round the same), as a
   session would on the new body: sent unrepaired, the move would take along what a browser typed into that text
-  meanwhile. Rows that only type take no such read. While the account's policy has not been read, at launch and after the connection changed, the sender tries
-  nothing (`sendable`): the sync that reads it flushes the sender when it is done.
+  meanwhile. Rows that only type take no such read. While the account's policy has not been read, at launch and after
+  the connection changed, the sender tries nothing (`sendable`): the sync that reads it flushes the sender when it is
+  done.
   An edit is the person's own only by the record it left when it was typed (`document_personal_origins`,
   `recordPersonalDocumentOrigin`): in a workspace the live policy confirmed as the account's own, for a database row the
   one its database is in. When a catalog drops a page, only the person's own work reaches "Access ends" below.
@@ -2673,7 +2674,7 @@ Actions is off for this repository). A change to the editor session, the journal
   (`apps/mobile/vitest.mixed.config.mts`, files `test/document/mixed/*.mixed.mjs`), outside the default `pnpm test`.
   Chromium comes from Playwright's cache, not the repository: install it once with
   `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`. Each file and each scenario runs
-  alone (`test:mixed <file> -t <name>`). A whole run is 214 scenarios, three files at a time. On an Apple M3 Pro kept busy
+  alone (`test:mixed <file> -t <name>`). A whole run is 222 scenarios, three files at a time. On an Apple M3 Pro kept busy
   by other work (load average 10 to 25), it took 10 to 20 minutes warm (Chromium installed; every run builds the web app
   again). It was not timed on an idle Mac since it had 96 scenarios, which took 114–116 seconds. A
   cold run was not timed separately: it also reads everything from disk, and the first one on a machine needs the
