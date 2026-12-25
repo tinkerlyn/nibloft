@@ -53,7 +53,8 @@ is.
 
 Each edit is made on each side while the other types in the same block. H1 to H3 are the heading levels, Nested is a
 bulleted list inside an item. The callout has an emoji and a background. Tests are in `together.text` (T),
-`together.moves` (V), `together.inline` (I), `together.links` (L), `together.mentions` (N).
+`together.moves` (V), `together.inline` (I), `together.links` (L), `together.mentions` (N),
+`together.ranges` (R).
 
 | Edit                                                                                   | Paragraph | H1  | H2  | H3  | Heading in an item | Bullets | Numbers | Nested | To-do | Quote | Callout | Divider | Test                                                                                                                              |
 | -------------------------------------------------------------------------------------- | --------- | --- | --- | --- | ------------------ | ------- | ------- | ------ | ----- | ----- | ------- | ------- | --------------------------------------------------------------------------------------------------------------------------------- |
@@ -76,6 +77,11 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 | The same Enter on both sides                                                           | B         | B   | B   | B   | B                  | B1      | B1      | B1     | B1    | B     | B       | –       | T "both sides press Enter at the same place"; V "both sides make the same edit"                                                   |
 | The same join, type, indent or outdent on both sides: the text                         | B1        | B1  | B1  | B1  | B1                 | B1      | B1      | B1     | B1    | B1    | B1      | –       | V "both sides make the same edit that moves text"                                                                                 |
 | The same type, indent or outdent on both sides, the browser's first: no line left over | F         | –   | –   | F   | F                  | F       | F       | F      | F     | F     | F       | –       | V "… and no empty line is left"                                                                                                   |
+| One edit over two or four blocks, on the iPad; typing in the first one, or below       | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "deletes or cuts", "types over", "pastes one line over", "pastes three lines over"                                              |
+| The same, typing in the last one, whose rest moves up                                  | B1        | B1  | B1  | B1  | B1                 | B1      | B1      | B1     | B1    | B1    | B1      | –       | R the same; "FAULT: … (or the last one)"                                                                                          |
+| The same, typing in a middle one, which goes                                           | F         | F   | F   | F   | F                  | F       | F       | F      | F     | F     | F       | –       | R "FAULT: the iPad deletes, types over or pastes over four blocks"                                                                |
+| Two and four whole lines cut, on the iPad; typing in the line below                    | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "cuts two and four whole lines"                                                                                                 |
+| Undo and redo of the iPad's deletion of two and four blocks; typing in the line below  | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "undo and redo on the iPad of a deletion"                                                                                       |
 
 - A paragraph changes into heading 2, a bullet, a number and a to-do; heading 3 and each list into a paragraph; a quoted
   paragraph and one in a callout into a heading; a heading in an item into a paragraph of the item.
@@ -92,7 +98,13 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   and changes nothing (`online` "refuses to undo the iPad's typing after the browser typed in the same paragraph"), and so
   is one after the browser gave the block another type, indented it, took it out of its list, joined or split it.
 - The iPad pastes plain text only.
-- **What the iPad cannot do at all**, so no row has it as the iPad's edit: move a block past another; put lines into a quote
+- "One edit over blocks" is a deletion, typing over them, and a paste of one line and of three. A cut reaches the iPad's
+  TypeScript as a deletion; the view puts the copy on the pasteboard first.
+- **An edit over several blocks that the iPad's view has not sent yet when the browser's edit arrives** is refused, and
+  nothing is deleted: R "a deletion over three lines waits in the iPad's view", one order, with the view's own queue
+  (Swift, on a Mac alone) between the person and the TypeScript. The rule itself is held by `test/document/input`: unit
+  tests in Swift, and a random run of that queue against the controller.
+- **What the iPad cannot do at all**, so no row has it as the iPad's edit: format several blocks at once; move a block past another; put lines into a quote
   or a list line into another kind of list; make a nested item plain text in one step, or the first line of an item a heading; paste
   rich text. It refuses the middle ones as `unsupported` and changes nothing.
 - `online` "both clients type in the same and in neighbouring paragraphs" adds a seeded random order of typing, online.
@@ -278,6 +290,7 @@ trip while both are online; while a browser is offline it is as long as the brow
 | `FAULT:` in `together.moves` (2): against a server without strict updates, the iPad only types  | The browser's first: what the iPad typed into text the browser joined, retyped, indented, outdented or swapped is lost.                                                            | What remains, "Typing sent into a node the server had deleted"                    | 1, with plain updates only                              |
 | `FAULT:` in `together.moves` and `together.inline` (2): the same edit on both sides             | iPad's first: the text both sides moved shows twice.                                                                                                                               | What remains, "A browser that edits without reading"                              | 2                                                       |
 | `FAULT:` in `together.inline` (2): the browser formats a line the iPad moves                    | Both orders: the browser's mark or check is lost.                                                                                                                                  | What remains, "Formatting"                                                        | 1, for formatting                                       |
+| `FAULT:` in `together.ranges` (2): the iPad deletes, types over or pastes over four blocks      | Both orders: what the browser typed in a middle line goes with it (decided). iPad's first: the same for the last line, whose rest moves up.                                        | Not yet supported, "What someone else types in a paragraph that a deletion …"     | 1                                                       |
 | `FAULT:` in `together.inline` (2): the iPad formats a line the browser moves                    | Both orders: the iPad's bold, link or check is lost, and nothing says so.                                                                                                          | Not yet supported, "The iPad's formatting is lost when a browser moves its line"  | 1, for formatting                                       |
 | `FAULT:` in `together.comments` (4)                                                             | Both orders, and on either side alone: the comment covers nothing any more.                                                                                                        | Not yet supported, "A comment loses its passage when its line is moved"           | The comment anchor, on both                             |
 | `FAULT:` in `together.links` (2): the iPad takes off a link stored without all its attributes   | Both orders: the link is back; after a single key the rest of the line is linked too.                                                                                              | Known faults, "The iPad takes a link off that an earlier server wrote"            | 1, for formatting                                       |
@@ -335,8 +348,8 @@ The two pins of the browser's Enter before the iPad's unsent typing need no cure
 - A swap in the browser by dragging a block, or of several selected blocks at once.
 - Two people online with the iPad's edit arriving inside the one round trip between the browser's read and its send:
   the order is made with a browser that is offline.
-- Everything the native view does: these tests drive the iPad's TypeScript, from the messages the view sends to the
-  database file. Selection, the keyboard, autocorrection and the pasteboard need a device.
+- Everything the native view does but its queue of edits (one scenario of `together.ranges`): these tests drive the iPad's
+  TypeScript, from the messages the view sends to the database file. Selection, the keyboard, autocorrection and the pasteboard need a device.
 
 ## Running
 

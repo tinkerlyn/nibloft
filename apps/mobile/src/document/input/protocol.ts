@@ -153,11 +153,32 @@ export interface CompositionEvent {
   readonly markedLength: number;
 }
 
-export type Refusal = "stale" | "conflict" | "protected" | "invalid-range" | "invalid-text" | "unsupported" | "undo-unavailable" | "too-large" | "read-only";
+/**
+ * `changed`: someone else changed one of the blocks an edit over several of them was for. `range-too-large`: such an edit
+ * deletes more than undo could bring back.
+ */
+export type Refusal =
+  | "stale"
+  | "conflict"
+  | "changed"
+  | "protected"
+  | "invalid-range"
+  | "invalid-text"
+  | "unsupported"
+  | "undo-unavailable"
+  | "too-large"
+  | "range-too-large"
+  | "read-only";
+
+/** Why an edit is refused, and what to call the block in the way, if the refusal is about one (`blockName`). */
+export interface Refused {
+  readonly reason: Refusal;
+  readonly name?: string;
+}
 
 export type Acknowledgment =
   | { readonly sequence: number; readonly status: "applied"; readonly patch?: Patch; readonly selection?: Selection }
-  | { readonly sequence: number; readonly status: "refused"; readonly reason: Refusal };
+  | ({ readonly sequence: number; readonly status: "refused" } & Refused);
 
 export type Delivery =
   | { readonly type: "remote"; readonly patch: Patch }
@@ -185,7 +206,7 @@ export type InputEvent =
   | ({ readonly type: "edits" } & EditBatch)
   | { readonly type: "selection"; readonly selectionIntent: SelectionIntent }
   | { readonly type: "composition"; readonly event: CompositionEvent }
-  | { readonly type: "refused"; readonly reason: Refusal }
+  | ({ readonly type: "refused" } & Refused)
   | { readonly type: "resync" }
   | { readonly type: "open"; readonly block: BlockRef }
   | { readonly type: "openLink"; readonly href: string }
@@ -202,6 +223,13 @@ export const blockText = (block: Block) => (isAtom(block) ? atom : characters(bl
 export const isAtom = (block: Pick<Block, "kind">) => block.kind === "card" || block.kind === "divider";
 export const isList = (block: Pick<Block, "kind">) => block.kind === "bullet" || block.kind === "ordered" || block.kind === "task";
 export const at = (point: Point): Selection => ({ from: point, to: point });
+
+/** What a refusal calls a block: a card's label, or how its text starts. Swift's `InputBlock.name`. */
+export function blockName(block: Block): string | undefined {
+  if (block.kind === "card") return block.label;
+  const text = [...plainText([block]).trim()];
+  return text.length > 40 ? `${text.slice(0, 40).join("").trimEnd()}…` : text.join("") || undefined;
+}
 
 /** Text edits inside one block: the members a batch may hold before its last one. */
 export function textEditBlock(edit: Edit): BlockRef | undefined {

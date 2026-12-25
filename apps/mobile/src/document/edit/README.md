@@ -62,7 +62,7 @@ These additions to [the bridge](../input/README.md) keep its revision, ordering 
 **Batches.** Swift sends queued requests together in one `edits` event, `{ revision, edits: [{ sequence, edit }] }`,
 as soon as the previous batch is acknowledged. A batch holds text insertions, replacements and deletions inside one
 block, grapheme deletions that stay inside a block and soft breaks, followed by at most one other edit (split, join,
-mark, block command, paste, undo). Swift computes each member's target against a scratch copy of the block text with
+mark, block command, paste, undo, or an edit over several blocks). Swift computes each member's target against a scratch copy of the block text with
 the earlier members applied. The scratch copy is never drawn; it is the seam for optimistic display that the bridge
 names. JavaScript applies the members in order in one turn, coalescing consecutive insertions that continue at the
 previous landing point, and consecutive backward deletions, into one model edit. It replies with one `acks` delivery
@@ -145,7 +145,8 @@ document moved in between. The adapter therefore keeps no table from display rev
 | Display edit | Model intent |
 | --- | --- |
 | `insert`, `replace`, `delete` in one block | `replaceText` |
-| `paste` | `replaceText` for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
+| `replace`, `delete` over several blocks | `replaceAcrossBlocks`, and `deleteBlock` for each divider at an end of the range ([below](#a-range-over-several-blocks)) |
+| `paste` | `replaceText` (or `replaceAcrossBlocks`) for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
 | `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote or callout as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
 | `joinBackward` | `backspaceAtBlockStart` on the leaf (joins, lifts out of a list, quote or callout) |
 | `joinForward` | `joinBlocks` with the next leaf |
@@ -164,7 +165,8 @@ document moved in between. The adapter therefore keeps no table from display rev
 
 Model refusals map to display refusals: `protected-content` to `protected`; `missing-block` and `invalid-range` to
 `invalid-range`; `invalid-text` to `invalid-text`; `invalid-attribute`, `invalid-mark` and `unsupported-structure` to
-`unsupported`; `stale-projection` and `active-transaction` to `stale`. The controller never calls `apply` from a
+`unsupported`, or to `range-too-large` when it is about the size (`tooLarge`); `stale-projection` and
+`active-transaction` to `stale`. The controller never calls `apply` from a
 subscriber; remote changes arrive in their own turn.
 
 **Size.** No accepted edit may produce an update over 96 KiB, which keeps each journal row under the server's 128 KiB
@@ -201,12 +203,41 @@ controller compares the block text with what the view predicted; if they differ,
 
 The link prompt is a native alert. JavaScript validates the address with the read view's link rules.
 
+## A range over several blocks
+
+Backspace, a typed key, a cut and a paste over a selection of several blocks take the whole range away and put the text
+in its place. The first block keeps its type, and what is left of the last one moves up into it, as on the web
+(`replaceAcrossBlocks` in [the model](../../../../../packages/document-model/README.md)). A range deleted from the very
+start of its first block takes that block along: what is left of the last one stays where it is, with its own type. A list
+whose every item is taken whole goes altogether.
+
+A callout is treated like a quote. One that lies whole in the range goes with it. One that the range starts or ends in
+keeps its box, emoji and colour, and loses the lines in the range.
+
+- **One undo step.** Each such edit is an undo step of its own, never joined with typing just before or after it. Only
+  typing over a selection takes the keys after the first along, as long as they follow within the [capture
+  window](#undo) and the undo so far writes less than half of what the server takes: one undo gives the selected lines
+  back in place of the word typed over them.
+- **All or nothing.** It runs as one [attempt](#guarded-steps), a paste of 200 lines too. If any part is refused, the
+  Document is as it was.
+- **Refused, and why.** A card in the range (a table, a toggle, code, an embed, a callout with an attribute this version
+  does not know, anything the iPad cannot edit) refuses the edit as `protected`, and the message names the card; dividers go with the range. So does protected text in
+  a line. An edit whose undo would write more than 96 KiB is refused as `range-too-large`: what undo cannot bring back
+  is not deleted. A card or a divider the selection only touches at its edge stays and is in nobody's way.
+- **Someone else's edit in the range** that arrives before this one is applied refuses it as `changed`
+  ([the rule](../input/README.md#a-range-over-several-blocks)): words the person never saw are not deleted.
+- **Size.** Before anything is written, the rest of the last block and the new lines are held to the copy limit, and the
+  lines to the [paste budget](#paste).
+
+Setting a mark, a link, a block type or a depth over several blocks is still refused as `unsupported`.
+
 ## Paste
 
 Paste inserts the pasteboard's plain text. Each line after the first becomes a new block, exactly as if Enter had been
 pressed, so lines pasted into a list item become items. A blank line pasted into a quote stays in it, where Enter on an
-empty line would end the quote. Rich text from other apps and Nibloft's own copies paste as
-their plain text. Rich and multi-block paste need a fragment intent in the model and are later work.
+empty line would end the quote. Rich text from other apps and Nibloft's own copies paste as their plain text: a bulleted
+list copied over a selection comes back as lines without bullets, and no words are lost. Rich paste needs a fragment
+intent in the model and is later work.
 
 Each further line is one `splitBlock` and one `replaceText`, and each soft break one `insertHardBreak` and one
 `replaceText`. Every intent costs about the same: the model re-reads the root block it changed, and the model and the
@@ -5026,10 +5057,8 @@ edit of the same lines. These a person can meet in ordinary use:
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
   repairing them, as on `main` (walk seed 346, [What remains](#what-remains)).
-- Selection, replacement, paste and deletion across several blocks; moving blocks; undo kept across remote edits;
-  live reads, presence and remote carets. The model can delete and type over a range across blocks
-  (`replaceAcrossBlocks`, [its README](../../../../../packages/document-model/README.md#api)); nothing in the app calls
-  that yet.
+- Formatting over several blocks, and pasting formatting; moving blocks; undo kept across remote edits; live reads,
+  presence and remote carets.
 - **What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it: known
   fault, not yet cured** (decided: the deletion may win, as between two browsers). A person selects from the middle of
   one paragraph to the middle of a later one and deletes that or types over it; someone else is typing in a paragraph in
@@ -5038,8 +5067,10 @@ edit of the same lines. These a person can meet in ordinary use:
   follows it, as after a join: not when it arrives after the deletion. What is left of the last paragraph goes as well
   when someone deletes the first one at that moment, as it does today after deleting its start and joining it. Pinned in
   the model's `ranges.concurrent.test.ts`, "FAULT: what someone types in a block between the two ends ...", "FAULT:
-  typing in the last block ..." and "FAULT: what is left of the last block ...". No scenario with a real server has it
-  yet, as nothing in the app makes such an edit.
+  typing in the last block ..." and "FAULT: what is left of the last block ...", and with a real server and browser in
+  `together.ranges.mixed.mjs`, "FAULT: the iPad deletes, types over or pastes over four blocks ...". A change that
+  arrives on the iPad before the edit is applied refuses the edit instead
+  ([A range over several blocks](#a-range-over-several-blocks)).
 - Editing toggles and code blocks; choosing a callout's emoji or colour; inserting link cards and formulas.
 - **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
   found by their email address either, as the iPad is not told the addresses.

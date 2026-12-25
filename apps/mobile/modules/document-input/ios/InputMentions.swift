@@ -11,16 +11,6 @@ struct TypedMention {
   var chosen: String?
 }
 
-/// What JavaScript is told of it (`MentionQuery` in protocol.ts), in points of this view.
-struct NativeMention: Codable, Equatable {
-  var id: Int
-  var query: String
-  var x: Double
-  var top: Double
-  var height: Double
-  var bottom: Double
-}
-
 extension DocumentInputView {
   /// The longest word the list searches for, in UTF-16 units.
   private static var longestQuery: Int { 60 }
@@ -73,7 +63,7 @@ extension DocumentInputView {
   /// a choice would replace characters the person did not type.
   func followMention(_ op: InputOperation, before: [InputBlock], next: [InputBlock], remote: Bool) {
     guard let word = mention?.word else { return }
-    if let mapped = mapSelection(word, through: op, before: before, next: next, mode: remote ? .edit : .selection), mapped.from.block == word.from.block {
+    if let mapped = mapSelection(word, through: op, before: before, next: next, mode: remote ? .edit(by: .others) : .selection), mapped.from.block == word.from.block {
       mention?.word = mapped
     } else {
       endMention()

@@ -11,6 +11,8 @@ struct InputSelection: Codable, Equatable {
 
   init(_ point: InputPoint) { self.init(from: point, to: point) }
   init(from: InputPoint, to: InputPoint) { self.from = from; self.to = to }
+
+  var acrossBlocks: Bool { from.block != to.block }
 }
 
 struct InputSpan: Codable, Equatable {
@@ -141,6 +143,14 @@ struct InputBlock: Codable, Equatable {
     return nil
   }
 
+  /// What a refusal calls the block: a card's label, or how its text starts.
+  var name: String? {
+    if kind == .card { return label }
+    let text = plainText(0, length).trimmingCharacters(in: .whitespacesAndNewlines)
+    if text.isEmpty { return nil }
+    return text.count > 40 ? text.prefix(40).trimmingCharacters(in: .whitespaces) + "…" : text
+  }
+
   /// Plain text for the pasteboard: atom labels and card previews in place of U+FFFC.
   func plainText(_ from: Int, _ to: Int) -> String {
     switch kind {
@@ -217,6 +227,14 @@ struct InputPatch: Codable {
 enum InputRefusal: String, Codable, Error {
   case stale, conflict, protected, invalidRange = "invalid-range", invalidText = "invalid-text", unsupported, undoUnavailable = "undo-unavailable"
   case tooLarge = "too-large", readOnly = "read-only"
+  /// Someone else changed the blocks of an edit over several of them; a deletion over blocks that undo could not bring back.
+  case changed, rangeTooLarge = "range-too-large"
+}
+
+/// A refusal to report, with the name of the block in the way if there is one.
+struct RefusedInput: Error, Equatable {
+  var reason: InputRefusal
+  var name: String?
 }
 
 struct InputAcknowledgment: Codable {
@@ -226,6 +244,7 @@ struct InputAcknowledgment: Codable {
   var patch: InputPatch?
   var selection: InputSelection?
   var reason: InputRefusal?
+  var name: String?
 }
 
 struct InputDelivery: Codable {
@@ -286,6 +305,16 @@ struct NativeSelection: Codable {
   var focused: Bool
 }
 
+/// What JavaScript is told of the "@" being typed (`MentionQuery` in protocol.ts), in points of the view.
+struct NativeMention: Codable, Equatable {
+  var id: Int
+  var query: String
+  var x: Double
+  var top: Double
+  var height: Double
+  var bottom: Double
+}
+
 struct NativeComposition: Codable {
   enum Phase: String, Codable { case begin, update, end }
   var phase: Phase
@@ -301,6 +330,7 @@ struct NativeEvent: Codable {
   var selectionIntent: NativeSelection?
   var event: NativeComposition?
   var reason: InputRefusal?
+  var name: String?
   var sequence: Int?
   var milliseconds: Double?
   var block: String?
@@ -312,16 +342,42 @@ struct NativeEvent: Codable {
 
 enum InputFailure: Error { case invalidPatch }
 
-enum SelectionMapping { case selection, edit, composition }
+/// Whose change a patch shows: the person's own edits come back with their acknowledgments, everyone else's by themselves.
+enum Author { case person, others }
+
+enum SelectionMapping: Equatable {
+  case selection, edit(by: Author), composition
+  var isEdit: Bool { if case .edit = self { return true } else { return false } }
+}
+
+
+/// Whether an operation is in the way of an edit from one block to a later one. By others, every change to one of these
+/// blocks is, wherever in it, and so is a new block between them: the edit would delete what the person never saw. By the
+/// person themselves (typing that shows only after they selected), a change between the two ends is, as in one block.
+private func conflicts(_ op: InputOperation, across target: InputSelection, before: [InputBlock], by author: Author) -> Bool {
+  guard let first = before.firstIndex(where: { $0.ref == target.from.block }),
+        let last = before.firstIndex(where: { $0.ref == target.to.block }), first < last else { return true }
+  if op.type == .replaceBlocks {
+    guard let index = op.index, let count = op.count else { return true }
+    return count == 0 ? index > first && index <= last : index <= last && index + count > first
+  }
+  guard let changed = before.firstIndex(where: { $0.ref == op.block }) else { return true }
+  guard (first...last).contains(changed) else { return false }
+  if author == .others { return true }
+  guard op.type == .replaceRuns, let span = op.range else { return false }
+  if changed == first { return span.to > target.from.offset }
+  return changed < last || span.from < target.to.offset
+}
 
 /// Maps a selection or a request's target through one patch operation. Edit targets whose interior changed, or whose
-/// block a structural operation removed or rewrote, map to nil.
+/// block a structural operation removed or rewrote, map to nil, and so do those over several blocks that it `conflicts` with.
 func mapSelection(_ target: InputSelection, through op: InputOperation, before: [InputBlock], next: [InputBlock], mode: SelectionMapping) -> InputSelection? {
   let collapsed = target.from == target.to
+  if case .edit(let author) = mode, target.acrossBlocks, conflicts(op, across: target, before: before, by: author) { return nil }
   if op.type == .replaceRuns, let span = op.range, let ref = op.block, let runs = op.runs {
     let inserted = runs.reduce(0) { $0 + $1.text.utf16.count }
     let overlaps = target.from.block == ref && target.to.block == ref && span.overlaps(InputSpan(from: target.from.offset, to: target.to.offset))
-    if overlaps && mode == .edit { return nil }
+    if overlaps && mode.isEdit { return nil }
     var result = target
     if target.from.block == ref { result.from.offset = span.map(target.from.offset, inserted: inserted, after: true) }
     if collapsed || (overlaps && mode == .composition) { return InputSelection(result.from) }
@@ -526,5 +582,19 @@ struct BlockRefusals {
     }
     return nil
   }
+  /// Why an edit from one block to a later one is refused, and the block in the way: a card or protected content. Dividers
+  /// go with the rest. The model joins what is left of the first and the last block, so protected content anywhere in
+  /// those counts; a card does not where the range only touches its edge.
+  func refusal(across target: InputSelection) -> RefusedInput? {
+    guard let first = index(of: target.from.block), let last = index(of: target.to.block), first < last,
+          blocks[first].text.scalarBoundary(target.from.offset), blocks[last].text.scalarBoundary(target.to.offset) else {
+      return RefusedInput(reason: .invalidRange)
+    }
+    for index in first...last {
+      let block = blocks[index]
+      let touched = (index == first && target.from.offset == block.length) || (index == last && target.to.offset == 0)
+      if block.kind == .card ? !touched : block.protected?.isEmpty == false { return RefusedInput(reason: .protected, name: block.name) }
+    }
+    return nil
+  }
 }
-
