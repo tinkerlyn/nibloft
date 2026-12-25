@@ -1,5 +1,5 @@
 import { useLayoutEffect, useSyncExternalStore } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { notifyManager, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { matchPath, parsePath } from "react-router-dom";
 import type { PageDetail } from "@nibloft/shared";
 import { getFocusedPanePath, subscribeToPanePath } from "../lib/panes";
@@ -24,8 +24,10 @@ export function setPluginPageCache(cache: QueryClient | null): () => void {
     changed();
     return () => {};
   }
+  // Told apart from the change: a page adds its own query while it renders, when nothing else may be drawn.
+  const changedLater = notifyManager.batchCalls(changed);
   const stop = cache.getQueryCache().subscribe(({ query, type }) => {
-    if (query.queryKey[0] === "page" && (type === "added" || type === "updated" || type === "removed")) changed();
+    if (query.queryKey[0] === "page" && (type === "added" || type === "updated" || type === "removed")) changedLater();
   });
   changed();
   return () => {
@@ -52,7 +54,7 @@ export function currentPage(): PluginPageInfo | null {
   return info;
 }
 
-function subscribe(listener: () => void) {
+export function subscribeCurrentPage(listener: () => void) {
   listeners.add(listener);
   const stop = subscribeToPanePath(listener);
   return () => {
@@ -62,5 +64,5 @@ function subscribe(listener: () => void) {
 }
 
 export function useCurrentPage(): PluginPageInfo | null {
-  return useSyncExternalStore(subscribe, currentPage);
+  return useSyncExternalStore(subscribeCurrentPage, currentPage);
 }
