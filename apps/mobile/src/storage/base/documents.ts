@@ -2,9 +2,13 @@ import { encodeStateVectorFromUpdate, mergeUpdates } from "yjs";
 import { documentEditsHeld } from "../../policy/document-access";
 import { storageTransaction, type Task, type WriteTransaction } from "../transaction";
 
+/**
+ * `written`: what an editor row's update wrote (`document_updates.written`, migration 608), or null for one without a
+ * record. Every other row leaves it out, and its statement does not name the column.
+ */
 export function* appendDocumentUpdate(
   tx: WriteTransaction,
-  update: { pageId: string; operationId: string; bytes: Uint8Array; origin: "local" | "remote" },
+  update: { pageId: string; operationId: string; bytes: Uint8Array; origin: "local" | "remote"; written?: Uint8Array | null },
 ): Task<number> {
   const change = { table: "document_updates", key: update.pageId };
   const existing = yield* tx.all<{ sequence: number; bytes: Uint8Array; origin: string }>(
@@ -18,10 +22,11 @@ export function* appendDocumentUpdate(
     }
     return stored.sequence;
   }
+  const { written } = update;
   const result = yield* storageTransaction(tx).runInternal(
     change,
-    "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, coalesce(?, x''), ?, ?)",
-    [update.pageId, update.operationId, update.bytes, update.origin, update.origin === "remote" ? 1 : 0],
+    `INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged${written === undefined ? "" : ", written"}) VALUES (?, ?, coalesce(?, x''), ?, ?${written === undefined ? "" : ", ?"})`,
+    [update.pageId, update.operationId, update.bytes, update.origin, update.origin === "remote" ? 1 : 0, ...(written === undefined ? [] : [written])],
   );
   return result.lastInsertRowId;
 }
@@ -67,21 +72,24 @@ export function* compactDocument(tx: WriteTransaction, pageId: string): Task<voi
   );
 }
 
-type LocalRow = { sequence: number; operation_id: string; bytes: Uint8Array };
+type LocalRow = { sequence: number; operation_id: string; bytes: Uint8Array; written: Uint8Array | null };
 
 function* pendingLocalRows(tx: WriteTransaction, pageId: string): Task<LocalRow[]> {
   return yield* tx.all<LocalRow>(
-    "SELECT sequence, operation_id, bytes FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 ORDER BY sequence",
+    "SELECT sequence, operation_id, bytes, written FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 ORDER BY sequence",
     [pageId],
   );
 }
 
-/** Replaces adjacent unacknowledged local rows of a page with one row at the first row's sequence. */
+/**
+ * Replaces adjacent unacknowledged local rows of a page with one row at the first row's sequence, whose `written` says
+ * what its bytes wrote.
+ */
 export function* replaceLocalDocumentUpdates(
   tx: WriteTransaction,
   pageId: string,
   operationIds: readonly string[],
-  replacement: { operationId: string; bytes: Uint8Array },
+  replacement: { operationId: string; bytes: Uint8Array; written: Uint8Array | null },
 ): Task<void> {
   const [first] = operationIds;
   if (first === undefined) throw new Error("Expected document operations to replace.");
@@ -102,9 +110,10 @@ export function* replaceLocalDocumentUpdates(
   for (const id of operationIds.slice(1)) {
     yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ?", [pageId, id]);
   }
-  yield* writer.runInternal(change, "UPDATE document_updates SET operation_id = ?, bytes = ? WHERE page_id = ? AND operation_id = ?", [
+  yield* writer.runInternal(change, "UPDATE document_updates SET operation_id = ?, bytes = ?, written = ? WHERE page_id = ? AND operation_id = ?", [
     replacement.operationId,
     replacement.bytes,
+    replacement.written,
     pageId,
     first,
   ]);
@@ -124,18 +133,22 @@ export function* renumberLocalDocumentUpdate(tx: WriteTransaction, pageId: strin
 }
 
 /**
- * Puts a new local row ahead of the page's pending local rows, which keep their IDs, bytes and order. The new row goes
+ * Puts a new local row ahead of the page's pending local rows, which keep their IDs, bytes, records and order. The new row goes
  * in first and each pending row is deleted and inserted again after it, so the page has an unsent row at every step: a
  * trigger that acts once a page's last unsent row goes (migration 606's row holds) does not fire.
  */
-export function* prependLocalDocumentUpdate(tx: WriteTransaction, pageId: string, update: { operationId: string; bytes: Uint8Array }): Task<void> {
+export function* prependLocalDocumentUpdate(
+  tx: WriteTransaction,
+  pageId: string,
+  update: { operationId: string; bytes: Uint8Array; written: Uint8Array | null },
+): Task<void> {
   const rows = yield* pendingLocalRows(tx, pageId);
   const writer = storageTransaction(tx);
   const change = { table: "document_updates", key: pageId };
-  const insert = "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged) VALUES (?, ?, ?, 'local', 0)";
-  yield* writer.runInternal(change, insert, [pageId, update.operationId, update.bytes]);
-  for (const { operation_id, bytes } of rows) {
+  const insert = "INSERT INTO document_updates(page_id, operation_id, bytes, origin, acknowledged, written) VALUES (?, ?, ?, 'local', 0, ?)";
+  yield* writer.runInternal(change, insert, [pageId, update.operationId, update.bytes, update.written]);
+  for (const { operation_id, bytes, written } of rows) {
     yield* writer.runInternal(change, "DELETE FROM document_updates WHERE page_id = ? AND operation_id = ?", [pageId, operation_id]);
-    yield* writer.runInternal(change, insert, [pageId, operation_id, bytes]);
+    yield* writer.runInternal(change, insert, [pageId, operation_id, bytes, written]);
   }
 }

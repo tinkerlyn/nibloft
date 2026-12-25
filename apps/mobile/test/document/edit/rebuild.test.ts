@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { afterEach, describe, expect, test } from "vitest";
-import { DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD, type Written } from "../../../src/reuse/document";
 import { createEditingContext, type EditingContext } from "../../../src/document/edit/context";
 import { DocumentController } from "../../../src/document/edit/controller";
 import { documentDescriber } from "../../../src/document/edit/describe";
@@ -215,4 +215,88 @@ describe("a rebuild in the middle of a batch", () => {
       expect(view.revision).toBe(controller.revision);
     },
   );
+});
+
+describe("what the context says its own transactions wrote (`onWritten`)", () => {
+  /** Everything a session said, in order: "written" with the letters typed, and "update". */
+  const listen = (context: EditingContext) => {
+    const said: { written?: Written; update?: Uint8Array }[] = [];
+    context.onWritten((written) => said.push({ written }));
+    context.onUpdate((update) => said.push({ update }));
+    return said;
+  };
+  const kinds = (said: ReturnType<typeof listen>) => said.map((entry) => ("update" in entry ? "update" : "written"));
+  const typed = (said: ReturnType<typeof listen>) =>
+    said.reduce((sum, { written }) => sum + (written?.typed ?? []).reduce((length, { len }) => length + len, 0), 0);
+
+  test("comes before the updates of an edit, once the edit is kept", () => {
+    const { session } = open([p("alpha"), p("beta")]);
+    const said = listen(session.context);
+    expect(session.edit({ type: "insert", at: point(session.ref(0), 5), text: "xyz" }).status).toBe("applied");
+    expect(kinds(said).indexOf("written")).toBeLessThan(kinds(said).indexOf("update"));
+    expect(typed(said)).toBe(3);
+    // An undo step is held while it is checked; what it wrote is told when it is released.
+    expect(session.edit({ type: "delete", range: range(session.ref(0), 0, 5) }).status).toBe("applied");
+    said.length = 0;
+    expect(session.edit({ type: "undo" }).status).toBe("applied");
+    expect(kinds(said)).toEqual(["written", "update"]);
+    expect(said[0]!.written).toMatchObject({ undone: true, copies: [{ len: 5 }] });
+  });
+
+  test("is said of an edit that releases nothing: a letter typed over the same one, beside a hard break", () => {
+    const { session } = open([node("paragraph", {}, text("alpha"), node("hardBreak"), text("beta"))], false);
+    const said = listen(session.context);
+    expect(session.edit({ type: "replace", range: range(session.ref(0), 0, 1), text: "a" }).status).toBe("applied");
+    expect(kinds(said)).not.toContain("update");
+    expect(typed(said)).toBe(1);
+    expect(said.flatMap(({ written }) => written?.typed ?? [])).toMatchObject([{ len: 1, inserted: false }]);
+  });
+
+  test("is nothing for an attempt or a step that is taken back, and for what another replica wrote", () => {
+    const { session } = open([p("alpha"), p("beta")]);
+    expect(session.edit({ type: "insert", at: point(session.ref(0), 5), text: "!" }).status).toBe("applied");
+    const said = listen(session.context);
+    const { doc } = session;
+    const insert = (value: string) => ((doc.getXmlFragment(DOCUMENT_FIELD).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, value);
+    expect(
+      session.context.attempt(
+        () => doc.transact(() => insert("x"), DOCUMENT_EDIT_ORIGIN),
+        () => false,
+      ).kept,
+    ).toBe(false);
+    expect(said).toEqual([]);
+    divergeNextStep(session.context);
+    expect(session.edit({ type: "insert", at: point(session.ref(0), 0), text: "?" }).status).toBe("applied");
+    said.length = 0;
+    expect(session.edit({ type: "undo" }).status).toBe("refused");
+    // Binding the rebuilt document can take a transaction, which writes nothing.
+    expect(said.map(({ written }) => written)).toEqual(said.map(() => ({ typed: [], copies: [], gone: [], undone: false })));
+    said.length = 0;
+    const peer = new Y.Doc();
+    Y.applyUpdate(peer, session.context.encodeReleased());
+    const before = Y.encodeStateVector(peer);
+    ((peer.getXmlFragment(DOCUMENT_FIELD).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "theirs ");
+    Y.applyUpdate(session.context.doc, Y.encodeStateAsUpdate(peer, before), "remote");
+    peer.destroy();
+    expect(session.text(0)).toContain("theirs ");
+    expect(kinds(said)).not.toContain("written");
+  });
+
+  test("goes on after the document was replaced, and stops with its listener", () => {
+    const { session } = open([p("alpha")]);
+    const { doc } = session;
+    session.context.attempt(
+      () => doc.transact(() => ((doc.getXmlFragment(DOCUMENT_FIELD).get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "x"), DOCUMENT_EDIT_ORIGIN),
+      () => false,
+    );
+    expect(session.doc).not.toBe(doc);
+    const said: (Written | undefined)[] = [];
+    const stop = session.context.onWritten((written) => said.push(written));
+    expect(session.edit({ type: "insert", at: point(session.ref(0), 0), text: "ab" }).status).toBe("applied");
+    expect(said.flatMap((written) => written?.typed ?? [])).toMatchObject([{ len: 2 }]);
+    stop();
+    said.length = 0;
+    expect(session.edit({ type: "insert", at: point(session.ref(0), 0), text: "c" }).status).toBe("applied");
+    expect(said).toEqual([]);
+  });
 });

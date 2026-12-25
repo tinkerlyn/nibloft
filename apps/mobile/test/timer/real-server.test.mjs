@@ -1846,9 +1846,7 @@ it("saves an offline edited review and restarts before send and after a lost rec
   await d.close();
   d = await f.open();
   expect((await d.tracking.pickerColumns(tracker.id, false)).properties.some(({ id }) => id === propertyId)).toBe(true);
-  expect(await d.engine.readNotSent()).toEqual([]);
   f.offline(false);
-  await d.engine.refreshSpaceCatalog(true);
   const [record] = await d.engine.readNotSent();
   expect(record.reason).toBe("timer_log_review");
   const { id } = record.command;
@@ -1863,7 +1861,6 @@ it("saves an offline edited review and restarts before send and after a lost rec
   await d.close();
   await crashAtClaim(f, [id, JSON.stringify(review)]);
   d = await f.open();
-  await d.engine.refreshSpaceCatalog(true);
   const [unapproved] = await d.engine.readNotSent();
   expect(unapproved).toMatchObject({ reason: record.reason, command: record.command });
   const approved = await Promise.allSettled([d.engine.reviewTimerLog(id, review), d.engine.reviewTimerLog(id, review)]);
@@ -2220,8 +2217,6 @@ it("keeps an expired log on an older server and fences a previously renewed comm
   await d.engine.markUnsupportedTimerReviewShown(record.command.id);
   await d.close();
   d = await f.open();
-  expect(await d.engine.readNotSent()).toEqual([]);
-  await d.engine.refreshSpaceCatalog(true);
   const expiredLogs = (await d.engine.readNotSent()).filter(({ command }) => command.type === "timer.log");
   expect(expiredLogs).toMatchObject([{ reason: "timer_log_expired", timerLog: { unsupportedReviewShown: true } }]);
   expect(logRequests(f)).toHaveLength(0);

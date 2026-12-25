@@ -95,16 +95,14 @@ it("retains a pinned row and its offline edit through upgrade, pane closure and 
   }
   await downloads.settled();
   await expect(downloads.removeDownloads(pin)).rejects.toMatchObject({ reason: "unsent" });
-  const kept = (store) => store.read("SELECT body FROM download_pages WHERE page_id = ?", [row.id]);
-  expect(await downloads.readDocument(row.id)).toBeNull();
-  expect(await kept(replica)).toEqual([{ body: Uint8Array.of(0, 0) }]);
+  expect((await downloads.readDocument(row.id)).body).toEqual(Uint8Array.of(0, 0));
   expect(await replica.read("SELECT * FROM sync_outbox")).toEqual(pending);
   f.instance.setOffline(false);
   f.dropReply();
   expect(await upgraded.engine.sync()).toMatchObject({ phase: "retry", reason: "timeout" });
   expect(f.calls[0].request.commands).toMatchObject([{ id, payload: { values: { [amount]: 17 } } }]);
   await downloads.settled();
-  expect((await downloads.readDocument(row.id))?.body).toEqual(Uint8Array.of(0, 0));
+  expect(await downloads.readDocument(row.id)).toBeTruthy();
   await close();
   await replica.close();
 
@@ -112,8 +110,7 @@ it("retains a pinned row and its offline edit through upgrade, pane closure and 
   const restored = await f.open(credentials, root);
   const { queue: resumed } = offlineQueue(restored.replica);
   await resumed.settled();
-  expect(await resumed.readDocument(row.id)).toBeNull();
-  expect(await kept(restored.replica)).toEqual([{ body: Uint8Array.of(0, 0) }]);
+  expect(await resumed.readDocument(row.id)).toBeTruthy();
   const view = restored.model.openView(selection, { rowPageId: row.id });
   try {
     const window = await view.readRowWindow(row.id);

@@ -43,8 +43,12 @@ it.each(["body", "refresh"] as const)("locks pending Document edits as soon as t
   }
   const bytes = recoveryUpdate("Queued Document bytes");
   await f.replica.write((tx) => appendDocumentUpdate(tx, { pageId: doc.id, operationId: "pending", bytes, origin: "local" }));
+  let refused = 0;
+  f.wire.bodies.get("document")!.fetch = async () => {
+    refused++;
+    throw new ConnectionError("api_error", { status: 404, serverCode: "not_found" });
+  };
   if (mode === "body") {
-    f.wire.bodies.get("document")!.fetch = async () => { throw new ConnectionError("api_error", { status: 404, serverCode: "not_found" }); };
     await f.queue.pin(pin(doc.id), true);
   } else {
     f.wire.changes = async () => ({ changed: [], unavailable: [doc.id] });
@@ -52,7 +56,10 @@ it.each(["body", "refresh"] as const)("locks pending Document edits as soon as t
   }
   await f.queue.settled();
   expect(await f.replica.read("SELECT page_id, workspace_id FROM document_edit_holds")).toEqual([{ page_id: doc.id, workspace_id: doc.workspaceId }]);
-  expect(await f.replica.read("SELECT body FROM download_pages WHERE page_id = ?", [doc.id])).toEqual([]);
+  expect(await f.replica.read("SELECT body FROM download_pages WHERE page_id = ? AND body IS NOT NULL", [doc.id])).toEqual([]);
+  expect(await f.queue.readDocument(doc.id)).toBeNull();
+  // Asked for once more, in case the page can still be read, and then only as any failed download.
+  expect(refused).toBeLessThanOrEqual(2);
   const recovery = new AccountRecovery(f.manager, f.account, { load: async () => null, save: async () => undefined, remove: async () => undefined });
   const share = vi.fn(async () => true);
   expect(await recovery.exportBeforeDeletion(share, String)).toBe(false);

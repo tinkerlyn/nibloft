@@ -3,7 +3,8 @@ import * as Y from "yjs";
 import { ConnectionError } from "../../../src/connection/errors";
 import { serverStateFirst } from "../../../src/document/edit/access";
 import { followBody } from "../../../src/document/edit/bodies";
-import { appendDocumentEdit, UPDATE_LIMIT as ROW_LIMIT } from "../../../src/document/edit/journal";
+import { appendDocumentEdit, readRecords, UPDATE_LIMIT as ROW_LIMIT } from "../../../src/document/edit/journal";
+import { emptyRecord } from "../../../src/document/edit/record";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { DOCUMENT_REQUESTS_PER_MINUTE } from "../../../src/document/edit/send";
 import type { Edit } from "../../../src/document/input/protocol";
@@ -13,6 +14,7 @@ import { appendDocumentUpdate } from "../../../src/storage";
 import { page } from "../../downloads/fixtures";
 import { saveBody } from "../../search/fixtures";
 import { refuse } from "./fake-server";
+import { untold } from "./record-fixture";
 import { author, paragraphs, RESTORED, world, type Launch, type TestPane, type World } from "./session-fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
@@ -249,6 +251,26 @@ describe("the read before a send, when it fails or its rows meet trouble", () =>
       expect(await remoteRows(next)).toBe(before);
     });
   }
+
+  it("no pane open: the sender's repair is stored with a record that tells what it wrote again", async () => {
+    const { w, next } = await killedAfterJoin();
+    w.fault.send = () => refuse(500, "internal");
+    await next.send();
+    const records = (await next.replica.readSnapshot((tx) => readRecords(tx, "p"))).map(({ record }) => record!);
+    expect(records.map(({ kind, complete }) => [kind, complete])).toEqual([
+      ["edit", true],
+      ["repair", true],
+    ]);
+    // The browser's " wjoinlost", which the repair wrote after the joined text: a copy of the units the browser wrote.
+    const [joined, repair] = records;
+    const server = w.server.doc("p");
+    const lost = ((server.getXmlFragment(DOCUMENT_FIELD).get(1) as Y.XmlElement).get(0) as Y.XmlText)._start!;
+    const units: Y.Item[] = [];
+    for (let item: Y.Item | null = lost; item; item = item.right) units.push(item);
+    const { client, clock } = units.at(-1)!.id;
+    expect(repair).toMatchObject({ typed: [], copies: [{ len: " wjoinlost".length, source: { client, clock } }], moved: [], back: [] });
+    expect(joined!.copies.map(({ len }) => len)).toEqual(["Beta line".length]);
+  });
 
   it("the reply to the join and its rescue is lost: the retry sends the same rows, and every text shows once", async () => {
     const w = await world(cleanup);
@@ -987,7 +1009,9 @@ describe("repair rows through the journal's merging, renumbering, a split reques
     const target = { session: joinRow!.session!, generation: joinRow!.generation! };
     // Server state the iPad sends on the server's behalf (as `restoreLost` journals it): here, the browser's typing.
     const state = Y.encodeStateAsUpdate(w.server.doc("p"));
-    await d.replica.write((tx) => appendDocumentEdit(tx, { pageId: "p", ...target, update: state, typed: "", server: true, operationId: "server-state" }));
+    await d.replica.write((tx) =>
+      appendDocumentEdit(tx, { pageId: "p", ...target, update: state, typed: "", record: emptyRecord("server"), server: true, operationId: "server-state" }),
+    );
     const moved = await d.replica.write((tx) => serverStateFirst(tx, "p", target));
     expect(moved).toBe(true);
     expect(await operationIds(d)).toEqual(["server-state", joinRow!.operationId, rescueRow!.operationId]);
@@ -1353,9 +1377,10 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       seeded?: ContentNode[];
       typing?: (a: TestPane) => void;
       act?: (web: ReturnType<typeof browser>) => void;
+      records?: boolean;
     } = {},
   ) {
-    const w = await world(cleanup, undefined, { strict: options.strict });
+    const w = await world(cleanup, undefined, { strict: options.strict, records: options.records });
     seed(w, options.seeded ?? [p("Alpha line"), p("Beta line")]);
     const d = await w.launch({ realQueue: options.realQueue });
     await d.download();
@@ -1400,6 +1425,12 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       // The typing's row, then the repair the newer body called for, with nothing typed of its own.
       expect((await d.edits()).map(({ typed }) => typed)).toEqual([" ipadtyped", ""]);
       expect(await d.recovered()).toBeUndefined();
+      const [typing, repair] = (await d.replica.readSnapshot((tx) => readRecords(tx, "p"))).map(({ record }) => record!);
+      expect(typing).toMatchObject({ kind: "edit", complete: true, typed: [{ len: " ipadtyped".length }] });
+      expect(repair).toMatchObject({ kind: "repair", complete: true, typed: [] });
+      expect(repair!.copies).toContainEqual(
+        expect.objectContaining({ len: typing!.typed[0]!.len, source: { client: typing!.typed[0]!.client, clock: typing!.typed[0]!.clock } }),
+      );
       d.sendContext.online = senderOnline;
       const b = await reopen(w, d);
       expect(b.text()).toEqual(["Alpha lineBeta line ipadtyped"]);
@@ -1415,6 +1446,10 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
       expect(await d.recovered()).toBe(" ipadtyped");
       // The typing's row keeps its update and no longer its text; the naming row deletes the units the server collected.
       expect((await d.edits()).map(({ typed }) => typed)).toEqual(["", ""]);
+      // The records say the same: the units left `typed` for `moved`, and the naming row has its reason for each.
+      const [typing, naming] = (await d.replica.readSnapshot((tx) => readRecords(tx, "p"))).map(({ record }) => record!);
+      expect(typing).toMatchObject({ kind: "edit", complete: true, typed: [], moved: [{ len: " ipadtyped".length }] });
+      expect(naming).toMatchObject({ kind: "naming", complete: true, typed: [], gone: [] });
       d.sendContext.online = senderOnline;
       const b = await reopen(w, d);
       expect(b.text()).toEqual([longer]);
@@ -2171,6 +2206,7 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
           generation: edit!.generation,
           update: secondHalf(),
           typed: "",
+          record: untold(),
           operationId: "waiting-row",
         }),
       );
@@ -2283,7 +2319,8 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
           });
 
     it("a build that a stored row breaks: the body write neither repairs nor recovers", async () => {
-      const { d } = await closedJoin();
+      // The check of every row's record reads the row's bytes, which nobody can here.
+      const { d } = await closedJoin({ records: false });
       // A row of the page's own, after the typing, that no build can apply.
       const [edit] = await d.edits();
       await d.replica.write((tx) =>
@@ -2293,6 +2330,7 @@ describe("typing in a paragraph the browser joins away, when the join comes in a
           generation: edit!.generation,
           update: Uint8Array.of(1, 2, 3, 4),
           typed: "",
+          record: untold(),
           operationId: "broken-row",
         }),
       );

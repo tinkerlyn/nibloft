@@ -8,7 +8,7 @@ import { holdFilesAtAccountEnd } from "../../file/queue";
 import { quarantinedRecoveryFiles, readRecoveryFiles, type RecoveryFiles } from "../../file/recovery";
 import { purgeInk } from "../../ink/sync/cache";
 import { countInk, readInkExport, salvageInkExport } from "../../ink/sync/recovery";
-import { deadlineScopesTable, readFileDeadlineScopes, rememberFileDeadlineScopes } from "../../policy/file-access";
+import { deadlineScopesTable, readOfflineLimits, refuseOfflineUse, storeOfflineLimits } from "../../policy/file-access";
 import { fenceDocumentsForPolicy, hasDocumentEditHolds, personalDocumentsForSignOut, visibleDocumentEdits } from "../../policy/document-access";
 import { purgeReplicaDerivedData, ReplicaError, type AccountIdentity, type QuarantineSalvage, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import type { ReplicaManager } from "../../storage/manager";
@@ -226,6 +226,7 @@ export class AccountRecovery {
             yield* endDraftAccess(tx, pageId, "access", true);
           }
         }
+        if (accessEnded(intent!.reason)) yield* refuseOfflineUse(tx, replica);
         yield* holdFilesAtAccountEnd(tx, intent!.reason);
         yield* reconcilePendingEdits(tx, replica, undefined, false, accessEnded(intent!.reason));
         yield* fenceRecoveryDocuments(tx, replica, intent!.reason);
@@ -442,12 +443,12 @@ export class AccountRecovery {
     const expiredSession = (await this.journal.load())?.expiredSession;
     if (!intent.scrubbed) {
       await replica.write(function* (tx) {
-        const fileDeadlineScopes = yield* readFileDeadlineScopes(tx);
+        const offlineLimits = yield* readOfflineLimits(tx);
         const editHolds = yield* readPendingEditHolds(tx);
         yield* endAccountDocumentAccess(tx);
         yield* tx.run({ table: "sync_recovery" }, "UPDATE sync_recovery SET phase = 'choice'");
         yield* purgeReplicaDerivedData(tx);
-        yield* rememberFileDeadlineScopes(tx, fileDeadlineScopes);
+        yield* storeOfflineLimits(tx, offlineLimits);
         yield* rememberPendingEditHolds(tx, editHolds);
         yield* tx.run({ table: "sync_catalog" }, "DELETE FROM sync_catalog");
         yield* tx.run({ table: "sync_frames" }, "DELETE FROM sync_frames");

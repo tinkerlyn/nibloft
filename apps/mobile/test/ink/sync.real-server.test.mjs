@@ -889,12 +889,6 @@ for (const mode of ["favorite removal", "leaving Recents", "other database revoc
     expect(await a.refresh()).toBe("current");
     f.setOffline(true);
     await f.relaunch();
-    const expired = a.open();
-    await Promise.all(expired.map((r) => r.load()));
-    expectHiddenInk(expired);
-    f.setOffline(false);
-    await catalogSync(f);
-    f.setOffline(true);
     const fresh = a.open();
     await Promise.all(fresh.map((r) => r.load()));
     expect(fresh.map((r) => r.view().map((item) => item.id))).toEqual(expected.map((id) => [id]));
@@ -1158,7 +1152,7 @@ test.each([
       await f.relaunch();
       const offline = c.open();
       await Promise.all(offline.map((r) => r.load()));
-      expectHiddenInk(offline);
+      expect(ids(offline)).toEqual(expected);
       f.setOffline(false);
     }
     await catalogSync(f, transport);

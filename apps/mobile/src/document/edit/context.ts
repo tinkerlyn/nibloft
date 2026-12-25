@@ -3,12 +3,14 @@ import {
   bindDocument,
   DOCUMENT_EDIT_ORIGIN,
   DOCUMENT_METADATA_ORIGIN,
+  writtenBy,
   type Block as ModelBlock,
   type DocumentBinding,
   type DocumentEditTracking,
   type DocumentProjection,
   type ProjectionListener,
   type RelativeSelection,
+  type Written,
 } from "../../reuse/document";
 import { bytesToBase64 } from "../../reuse/surface";
 
@@ -57,6 +59,7 @@ export interface UndoHistory {
 
 type StackItem = (typeof Y.UndoManager.prototype.undoStack)[number];
 type UpdateListener = (update: Uint8Array, origin: unknown) => void;
+type WrittenListener = (written: Written | undefined) => void;
 type Type = Y.AbstractType<unknown>;
 
 const SELECTION = "nibloft:selection";
@@ -104,6 +107,7 @@ export class EditingContext implements UndoHistory {
   /** Every update released so far, and nothing else: what other replicas have or will have. */
   private mirror: Y.Doc;
   private readonly updateListeners = new Set<UpdateListener>();
+  private readonly writtenListeners = new Set<WrittenListener>();
   private readonly replaceListeners = new Set<(previous: Y.Doc) => void>();
   private readonly projectionListeners = new Set<ProjectionListener>();
   private readonly stackListeners = new Set<() => void>();
@@ -155,6 +159,16 @@ export class EditingContext implements UndoHistory {
   onUpdate(listener: UpdateListener) {
     this.updateListeners.add(listener);
     return () => void this.updateListeners.delete(listener);
+  }
+
+  /**
+   * What this device's own transactions wrote (`writtenBy` of the document model), in order, each before the update it
+   * made, if it made one; undefined for one the model cannot tell. Only of what is released: a step or an attempt that
+   * is taken back wrote nothing. Returns an unsubscribe function.
+   */
+  onWritten(listener: WrittenListener) {
+    this.writtenListeners.add(listener);
+    return () => void this.writtenListeners.delete(listener);
   }
 
   /** The released state a replica with `stateVector` lacks: what syncing it may send. */
@@ -239,7 +253,15 @@ export class EditingContext implements UndoHistory {
     this.destroyed = true;
     this.current.release();
     this.mirror.destroy();
-    for (const set of [this.updateListeners, this.replaceListeners, this.projectionListeners, this.stackListeners, this.settledListeners]) set.clear();
+    for (const set of [
+      this.updateListeners,
+      this.writtenListeners,
+      this.replaceListeners,
+      this.projectionListeners,
+      this.stackListeners,
+      this.settledListeners,
+    ])
+      set.clear();
   }
 
   // The editing document
@@ -254,8 +276,14 @@ export class EditingContext implements UndoHistory {
       } else this.release(update, origin);
     };
     const onTransaction = (transaction: Y.Transaction) => {
-      if (this.held) this.stepTransactions.push(transaction);
-      else this.observe(transaction);
+      if (this.held) {
+        // Told now, while the transaction lists what it deleted, and kept with it until it is released.
+        if (transaction.local) writtenBy(fragment, transaction);
+        this.stepTransactions.push(transaction);
+      } else {
+        this.wrote(transaction);
+        this.observe(transaction);
+      }
     };
     const stack = () => {
       for (const listener of [...this.stackListeners]) listener();
@@ -290,6 +318,12 @@ export class EditingContext implements UndoHistory {
         binding.destroy();
       },
     };
+  }
+
+  private wrote(transaction: Y.Transaction) {
+    if (!transaction.local) return;
+    const written = writtenBy(this.current.fragment, transaction);
+    for (const listener of [...this.writtenListeners]) listener(written);
   }
 
   private release(update: Uint8Array, origin: unknown) {
@@ -395,6 +429,7 @@ export class EditingContext implements UndoHistory {
    * the held transactions deleted, as it would have in their cleanup.
    */
   private releaseHeld(held: readonly { update: Uint8Array; origin: unknown }[], transactions: readonly Y.Transaction[], mirrored = false) {
+    for (const transaction of transactions) this.wrote(transaction);
     for (const { update, origin } of held) {
       if (mirrored) for (const listener of [...this.updateListeners]) listener(update, origin);
       else this.release(update, origin);

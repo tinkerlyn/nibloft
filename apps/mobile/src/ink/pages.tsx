@@ -555,7 +555,8 @@ function FileBody({ engine, pageId, scheme, t, identity, focused = true }: PageP
         localFile={localFile!}
         dark={scheme === "dark"}
         // The outline sheet covers the page: the canvas lets go of the tool picker, which would sit over the sheet.
-        focused={focused && !navigation.outlineOpen}
+        // So does a page whose unsent ink is locked, which is read-only.
+        focused={focused && !navigation.outlineOpen && !engine.access.locked}
         palette={paletteConfig("file", t, true)}
         reader={{ ...navigation.viewProps, ...marks.viewProps }}
         onJournalled={state.syncNow}

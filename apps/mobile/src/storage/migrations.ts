@@ -2,6 +2,7 @@ import { documentDraftLifecycleMigration, documentDraftMigration, documentDraftT
 import {
   documentDraftBodyMigration,
   documentEditMigration,
+  documentRecordMigration,
   documentRowSourceMigration,
   documentServerStateMigration,
   documentTrashMigration,
@@ -121,6 +122,7 @@ export const replicaMigrations: readonly Migration[] = [
   teamInkDraftMigration,
   documentEditHoldMigration,
   teamDocumentDraftMigration,
+  documentRecordMigration,
 ];
 
 export function validateMigrations(migrations: readonly Migration[]): void {

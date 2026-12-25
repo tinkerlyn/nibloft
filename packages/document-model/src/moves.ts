@@ -1709,7 +1709,10 @@ export class MoveTracker {
       for (const [client, ranges] of rangesOf(transaction.deleteSet)) {
         if (this.own.has(client)) continue;
         for (const { item, from, to } of itemsIn(this.doc, client, ranges)) {
-          if (!Y.isDeleted(ds, Y.createID(client, item.id.clock + from))) this.candidates.add(client, item.id.clock + from, to - from);
+          // Character by character: what the replica typed right after text this row deleted can be one item with that text.
+          for (let at = from; at < to; at++) {
+            if (!Y.isDeleted(ds, Y.createID(client, item.id.clock + at))) this.candidates.add(client, item.id.clock + at, 1);
+          }
         }
       }
     }

@@ -22,6 +22,8 @@ import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import { connectionTransport } from "../../../src/sync/wire";
 import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
+import { emptyRecord } from "../../../src/document/edit/record";
+import { typedIn } from "./record-fixture";
 import { scanReplica } from "./replica-scan";
 
 const DAY = 86_400_000;
@@ -239,7 +241,7 @@ async function fixture() {
             return updates.pop();
           },
           queue(update, typed = "") {
-            return drafts.journal.queue({ pageId, session: state.session, generation, update, typed });
+            return drafts.journal.queue({ pageId, session: state.session, generation, update, typed, record: typedIn(update, typed) });
           },
           type(text) {
             return this.queue(this.edit(text), text);
@@ -704,7 +706,7 @@ it("after signing in again, reconciles the rows of the earlier session against t
 
 // A row that carries server state is a copy of what the iPad stored, journaled because the server lost it: that copy
 // cannot show that the server has the text again. The row goes once under the new session, whether or not it does.
-// Signing in again locks a shared page and takes the stored copy until its access is confirmed: it is downloaded again.
+// The stored copy stays through a new sign-in.
 it.each([true, false])("after signing in again, sends a row of lost server state exactly once, and a server that holds it (%s) keeps its body as it was", async (holds) => {
   const f = await fixture();
   const ipad = await f.device();
@@ -716,13 +718,12 @@ it.each([true, false])("after signing in again, sends a row of lost server state
   const lostState = (await f.wire.snapshot(id, generation)).update;
   await ipad.download(id);
   const earlier = (await ipad.catalogState()).session;
-  const row = await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation, update: lostState, typed: "", server: true });
+  const row = await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation, update: lostState, typed: "", record: emptyRecord("server"), server: true });
   await f.signInAgain();
   expect(await ipad.engine.resumeExpiredSession(earlier)).toMatchObject({ phase: "idle" });
   const { session } = await ipad.catalogState();
   expect(await ipad.replica.read("SELECT 1 FROM document_edit_holds")).toEqual([]);
-  expect(await ipad.replica.read("SELECT 1 FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
-  await ipad.download(id);
+  expect(await ipad.replica.read("SELECT 1 FROM download_pages WHERE page_id = ? AND body IS NOT NULL", [id])).toHaveLength(1);
   if (!holds) f.rollback(id, backup);
   const before = { sent: f.sent.length, body: f.body(id), text: f.serverText(id), versions: f.versions(id) };
   f.advance(61_000);
@@ -758,15 +759,11 @@ it.each([true, false])("after signing in again without a stored copy, a row of l
   await ipad.download(id);
   const whole = f.serverText(id);
   if (!holds) f.rollback(id, backup);
-  await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation: watermark.incarnation, update: lostState, typed: "", server: true });
-  const locked = [];
-  const stop = ipad.replica.subscribe(({ changes }) => locked.push(...changes.filter(({ table }) => table === "document_edit_holds").map(({ key }) => key)));
+  await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation: watermark.incarnation, update: lostState, typed: "", record: emptyRecord("server"), server: true });
   await f.signInAgain();
   expect(await ipad.engine.resumeExpiredSession(earlier)).toMatchObject({ phase: "idle" });
-  stop();
-  expect(locked).toContain(id);
   expect(await ipad.replica.read("SELECT 1 FROM document_edit_holds")).toEqual([]);
-  expect(await ipad.replica.read("SELECT 1 FROM download_pages WHERE page_id = ?", [id])).toEqual([]);
+  await ipad.replica.write((tx) => tx.run({ table: "download_pages", key: id }, "DELETE FROM download_pages WHERE page_id = ?", [id]));
   const before = { sent: f.sent.length, body: f.body(id), versions: f.versions(id) };
   for (let i = 0; i < 2; i++) {
     f.advance(61_000);
@@ -1157,7 +1154,8 @@ it("sends a draft's rows before later editor rows, in sequence order", async () 
     const paragraph = new XmlElement("paragraph");
     paragraph.insert(0, [new XmlText(text)]);
     doc.getXmlFragment("default").push([paragraph]);
-    await ipad.drafts.journal.queue({ pageId: id, session: state.session, generation: state.watermark.incarnation, update: updates.pop(), typed: text });
+    const update = updates.pop();
+    await ipad.drafts.journal.queue({ pageId: id, session: state.session, generation: state.watermark.incarnation, update, typed: text, record: typedIn(update, text) });
   }
   expect((await ipad.rows(id)).map(({ edit }) => edit)).toEqual([0, 0, 1, 1]);
   // Nothing is sent before the server has created the page.
@@ -1300,11 +1298,11 @@ it("keeps a shared page's draft locked while the list that would prove its grant
   };
   await expectLocked();
   expect(await holds()).toEqual([]);
-  // Started again, the iPad has no confirmed policy either, so the edits are locked until the server's exact proof.
+  // Started again, the same: that the iPad has no policy yet locks nothing by itself.
   await ipad.close();
   ipad = await f.device();
   await expectLocked();
-  expect(await holds()).toEqual([{ page_id: id }]);
+  expect(await holds()).toEqual([]);
 
   f.setOutage(undefined);
   f.advance(61_000);

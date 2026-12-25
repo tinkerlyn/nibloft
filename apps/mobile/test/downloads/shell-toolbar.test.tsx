@@ -22,6 +22,7 @@ import { markReset, replaceCatalog } from "../../src/sync/catalog";
 import { readSidebarSnapshot } from "../../src/sync/view";
 import { makeWindow, openBeside, openTab } from "../../src/tabs/model";
 import { fakeProjection, selection } from "../database/fixture";
+import { untold } from "../document/edit/record-fixture";
 import { DB, rowFrames, schema } from "../document/edit/row-fixture";
 import { catalog, fixture, identity, generation, now, page, space } from "./fixtures";
 import { independentAsset, linkedAsset, linkedAttachment } from "./linked-attachment";
@@ -346,7 +347,7 @@ it("lists the typing of a held row once under what was not sent, opens it, and l
   // A database row with typing from the editor and from its draft, which the trash holds: nothing in the catalog names it.
   await act(async () => {
     await f.replica.write(function* (tx) {
-      const entry = { pageId: "r1", session: "session", generation };
+      const entry = { pageId: "r1", session: "session", generation, record: untold("typed in the row") };
       yield* appendDocumentEdit(tx, { ...entry, operationId: "edit-1", update: new Uint8Array([0, 0]), typed: "typed in the row" });
       yield* tx.run(
         { table: "document_drafts", key: "r1" },

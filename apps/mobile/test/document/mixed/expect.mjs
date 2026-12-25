@@ -24,6 +24,9 @@ export function expectOnceInOrder(texts, chains) {
   }
 }
 
+/** The state of an editing session that takes edits. */
+export const seesOpen = (state) => expect(state).toEqual({ status: "open", readOnly: null });
+
 class PinnedFault extends Error {}
 class NotTheFault extends Error {}
 

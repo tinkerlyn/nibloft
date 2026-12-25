@@ -702,7 +702,8 @@ it("releases a moved attachment's partial stage and keeps pending Document edits
   expect(f.calls.chunks).toEqual([0, 1024 ** 2]);
   expect(await f.replica.read("SELECT operation_id FROM document_updates")).toEqual([{ operation_id: "pending" }]);
   expect(await f.replica.read("SELECT page_id, workspace_id FROM document_edit_holds")).toEqual([{ page_id: "file", workspace_id: "w" }]);
-  expect(await f.queue.readDocument("file")).toBeNull();
+  // The page can be read where it is now, without the locked edit.
+  expect(await f.queue.readDocument("file")).toEqual({ body: Uint8Array.of(0, 0), version: "1", shown: "1" });
   expect(await f.replica.read("SELECT stage FROM download_assets WHERE stage IS NOT NULL")).toEqual([]);
   await finishFilePurges(f.replica);
   expect(await readdir(join(f.replica.accountDirectory, "staging"))).toEqual([]);

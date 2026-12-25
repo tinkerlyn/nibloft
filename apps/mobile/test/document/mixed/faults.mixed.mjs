@@ -458,11 +458,12 @@ async function lostThenSignedInAgain() {
 
 it("after signing in again with the editor closed, keeps the text the server lost and sends it once; the page shows it once when it opens", async () => {
   const { w, ipad, pageId, other, second } = await lostThenSignedInAgain();
-  // Nothing lost: the iPad's own copy (body and rows) holds the text while the editor is closed. (A byte search of the
-  // replica is no proof either way: the browser's keystrokes can reach the iPad as separate Yjs items.)
-  const copy = await ipad.stored(pageId);
-  expect(count(plainText(copy.getXmlFragment("default")), "wlostword")).toBe(1);
-  copy.destroy();
+  // Nothing lost while the editor is closed. A new sign-in takes the stored copy of a page from the iPad and keeps only
+  // what was never sent (README, "Access lost, edits locked"): the row that restores the text, which the server has by now, once.
+  expect(count(w.storedText(pageId), "wlostword")).toBe(1);
+  expect(w.sentRows()).toHaveLength(1);
+  expect(w.receipts()).toHaveLength(1);
+  expect((await ipad.rows(pageId)).filter((row) => row.origin === "local" && row.acknowledged === 0)).toEqual([]);
   const pane = ipad.open(pageId);
   await ipad.settle();
   await ipad.poll();
@@ -475,6 +476,7 @@ it("after signing in again with the editor closed, keeps the text the server los
   ]);
   expect(texts.browser).toBe(texts.server);
   expect(texts.ipadModel).toBe(texts.server);
+  expect(w.sentRows()).toHaveLength(1);
   expect(other.errors).toEqual([]);
 });
 

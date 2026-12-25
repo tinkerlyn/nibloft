@@ -11,6 +11,7 @@ import { appendDocumentEdit, DocumentJournal } from "../../src/document/edit/jou
 import { discardRefusedInk, readRefusedInk } from "../../src/ink/sync/refused";
 import { holdDocumentEdits } from "../../src/policy/document-access";
 import { readCatalogState } from "../../src/sync/catalog";
+import { untold } from "../document/edit/record-fixture";
 import { cells, fixture, ok } from "./cell-edit-fixture.mjs";
 
 const cleanup = [];
@@ -128,7 +129,7 @@ it("holds an expired File through a missing deadline and restart, then rechecks 
     if (path === workspacePolicy(workspaceId) && deadline !== undefined) {
       // Shorten the workspace deadline at the HTTP boundary while the real server
       // continues to supply the account and catalog authorization.
-      return { ...response, headers: deadline ? { "nibloft-server-time": "1000", "nibloft-offline-authorized-until": deadline } : {} };
+      return { ...response, headers: deadline ? { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": deadline } : { "nibloft-offline-authorization": "enabled" } };
     }
   });
   let { engine, replica } = await f.open(signedIn);
@@ -162,7 +163,7 @@ it("holds an expired File through a missing deadline and restart, then rechecks 
   expect(await engine.filePages.visible(id)).toMatchObject({ id, failure: { message: "typedCreate.disabled" } });
 });
 
-it("rechecks policy with a renewed bearer before dispatching queued PDF bytes", async () => {
+it("rechecks policy with a renewed bearer before dispatching queued PDF bytes, where offline use is limited", async () => {
   const uploads = [];
   const f = await fixture(cleanup, {
     async uploadFilePage() {
@@ -170,6 +171,7 @@ it("rechecks policy with a renewed bearer before dispatching queued PDF bytes", 
       return { status: 413, headers: {}, body: '{"error":"storage_limit"}' };
     },
   });
+  f.instance.app.config.deviceOfflineAuthorization = true;
   const workspaceId = await f.browser.personalWorkspace();
   ok(await f.browser.put("/api/admin/settings", { pageTypes: { file: true } }));
   const signedIn = await f.connect();
@@ -291,7 +293,7 @@ it("keeps team drafts locked after membership removal and retains independent pe
     const catalog = yield* readCatalogState(tx);
     yield* appendDocumentEdit(tx, {
       pageId: teamPage, operationId: documentOperation, session: catalog.session, generation: catalog.watermark.incarnation,
-      update: documentUpdate, typed: "Pending team typing",
+      update: documentUpdate, typed: "Pending team typing", record: untold("Pending team typing"),
     });
   });
   expect((await machine("DELETE", membership)).statusCode).toBe(204);
@@ -342,7 +344,7 @@ it("keeps a malformed Document grant proof local to the held page and syncs inde
   await replica.write(function* (tx) {
     const catalog = yield* readCatalogState(tx);
     const generation = catalog.watermark.incarnation;
-    yield* appendDocumentEdit(tx, { pageId, operationId, session: catalog.session, generation, update, typed: "Original update" });
+    yield* appendDocumentEdit(tx, { pageId, operationId, session: catalog.session, generation, update, typed: "Original update", record: untold("Original update") });
     yield* holdDocumentEdits(tx, { pageId, workspaceId }, generation);
   });
   const independent = { id: crypto.randomUUID(), workspaceId, parentId: null, title: "Other work still syncs" };
@@ -390,7 +392,7 @@ it("offers only verified personal typing at sign-out when the same owner also ed
   const journal = new DocumentJournal(replica, { newId: () => crypto.randomUUID() });
   const original = recoveryUpdate("Previously visible server text and new typing");
   for (const pageId of [ownPage, teamPage]) {
-    await journal.queue({ pageId, session: catalog.session, generation: catalog.watermark.incarnation, update: original, typed: "Only new typing" });
+    await journal.queue({ pageId, session: catalog.session, generation: catalog.watermark.incarnation, update: original, typed: "Only new typing", record: untold("Only new typing") });
   }
   expect(await replica.read("SELECT page_id, workspace_id FROM document_personal_origins")).toEqual([{ page_id: ownPage, workspace_id: within }]);
   const { issuer, instanceId, userId } = credentials.identity;
@@ -428,7 +430,7 @@ it("retains and hides pending commands after workspace deadline expiry, across r
     if (path === workspacePolicy(workspaceId) && deadline !== undefined) {
       return {
         status: 200,
-        headers: deadline ? { "nibloft-server-time": "1000", "nibloft-offline-authorized-until": deadline } : {},
+        headers: deadline ? { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": deadline } : { "nibloft-offline-authorization": "enabled" },
         body: JSON.stringify({ revision: 0, instanceRevision: 0, limits: {}, features: {}, storage: null }),
       };
     }
@@ -481,7 +483,7 @@ it("holds an uncatalogued row edit until its editor revision is confirmed again"
     if (path === workspacePolicy(workspaceId) && elapsed) {
       return {
         status: 200,
-        headers: { "nibloft-server-time": "1000", "nibloft-offline-authorized-until": "1000" },
+        headers: { "nibloft-offline-authorization": "enabled", "nibloft-server-time": "1000", "nibloft-offline-authorized-until": "1000" },
         body: JSON.stringify({ revision: 0, instanceRevision: 0, limits: {}, features: {}, storage: null }),
       };
     }

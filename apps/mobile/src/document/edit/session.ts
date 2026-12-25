@@ -3,7 +3,7 @@ import * as Y from "yjs";
 import { ConnectionError } from "../../connection/errors";
 import type { EditingHold, FetchedBody } from "../../downloads/queue";
 import { DownloadFenced, readableDocument, readableRows } from "../../downloads/store";
-import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, type DocumentEditTracking, type MoveTracker } from "../../reuse/document";
+import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, type DocumentEditTracking, type MoveTracker, type Written } from "../../reuse/document";
 import { appendDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit, storageTransaction } from "../../storage/transaction";
 import { finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../../sync/catalog";
@@ -16,6 +16,7 @@ import { createEditingContext, type EditingContext } from "./context";
 import { DocumentController, type ControllerOptions } from "./controller";
 import { setHeadBlock, UPDATE_LIMIT as ROW_LIMIT, type Block, type JournalAdmit, type JournalRead } from "./journal";
 import { adds, covers, dropWaiting, openTracked, readStoredRows, serverSnapshot, type StoredRow } from "./moves";
+import { emptyRecord, joinRecords, recordOf, TypedHere, type RowKind, type RowRecord } from "./record";
 import { DocumentPoller, SessionRequests, SNAPSHOT_LIMIT, VECTOR_LIMIT, type PolledPage, type RemoteSnapshot, type RemoteWire } from "./remote";
 import { RepairUnstored, type DependencyRepair, type DocumentSnapshot, type MoveRepair } from "./send";
 
@@ -306,17 +307,18 @@ function typedText(batch: EditBatch, sequences: readonly number[]): string {
     .join("");
 }
 
-/** What one attempt of a batch released, and the text the person typed in it if the model accepted it. */
-export type Member = { updates: Uint8Array[]; typed: string };
+/** What one attempt of a batch released, the text the person typed in it if the model accepted it, and its record. */
+export type Member = { updates: Uint8Array[]; typed: string; record: RowRecord };
 
 /**
  * The rows a batch's members become: consecutive members share a row while it stays within the journal's row limit,
  * and a member is never split, so a paste or an undo step is sent, or becomes recovery text, whole. Each member is
- * within the context's 96 KiB, so it fits a row of 128 KiB.
+ * within the context's 96 KiB, so it fits a row of 128 KiB. A row's record joins its members' (`joinRecords`).
  */
-export function rowsOf(members: readonly Member[]): { update: Uint8Array; typed: string }[] {
-  const rows: { update: Uint8Array; typed: string }[] = [];
-  for (const { updates, typed } of members) {
+export function rowsOf(members: readonly Member[]): { update: Uint8Array; typed: string; record: RowRecord }[] {
+  const rows: { update: Uint8Array; typed: string; members: Member[] }[] = [];
+  for (const member of members) {
+    const { updates, typed } = member;
     if (!updates.length) continue;
     const update = updates.length === 1 ? updates[0]! : Y.mergeUpdates(updates);
     const last = rows.at(-1);
@@ -324,9 +326,10 @@ export function rowsOf(members: readonly Member[]): { update: Uint8Array; typed:
     if (last && merged!.length <= ROW_LIMIT) {
       last.update = merged!;
       last.typed += typed;
-    } else rows.push({ update, typed });
+      last.members.push(member);
+    } else rows.push({ update, typed, members: [member] });
   }
-  return rows;
+  return rows.map(({ update, typed, members }) => ({ update, typed, record: members.length === 1 ? members[0]!.record : joinRecords(members)! }));
 }
 
 class Pane implements DocumentPane {
@@ -431,6 +434,10 @@ export class DocumentSession {
    */
   private chain = { broken: false, refused: false };
   private batch?: { event: EditBatch; members: Member[]; updates: Uint8Array[] };
+  /** What this device wrote since the last record (`EditingContext.onWritten`): the next one tells it (`recorded`). */
+  private writes: (Written | undefined)[] = [];
+  /** What the person typed in this build, for the records of undo steps (`RowRecord.back`). */
+  private here = new TypedHere();
   /**
    * What the server is known to hold: the body and the acknowledged rows the build opened with, and every snapshot
    * and newer body it applied since. The server's state only grows within a restore generation, so a snapshot that
@@ -478,7 +485,7 @@ export class DocumentSession {
   private tooLarge = false;
   private failed = false;
   /** While a read is applied and repaired against (`storeServerState`): what the editing document releases, for its group. */
-  private reading?: Uint8Array[];
+  private reading?: Member[];
   /**
    * The repairs that are not stored, one mark each: from the turn the editing document released it until its write
    * commits, and after a failed write until a later read is stored, whatever build follows. Meanwhile no row of the page
@@ -592,7 +599,7 @@ export class DocumentSession {
       controller.applyBatch(event);
     } finally {
       if (this.batch === batch) this.batch = undefined;
-      if (batch.updates.length) batch.members.push({ updates: batch.updates, typed: "" });
+      if (batch.updates.length) batch.members.push({ updates: batch.updates, typed: "", record: this.recorded("") });
       this.record(batch.members);
     }
   }
@@ -602,7 +609,15 @@ export class DocumentSession {
     const batch = this.batch;
     if (!batch) return;
     // An attempt the model refused types nothing, even when it left a change behind (acknowledged as applied).
-    batch.members.push({ updates: batch.updates.splice(0), typed: accepted ? typedText(batch.event, sequences) : "" });
+    const typed = accepted ? typedText(batch.event, sequences) : "";
+    batch.members.push({ updates: batch.updates.splice(0), typed, record: this.recorded(typed) });
+  }
+
+  /** The record of what was written since the last one: one attempt's, or a repair's. */
+  private recorded(typed: string, kind: RowKind = "edit"): RowRecord {
+    // Without a context the build is gone, and the row with it (`record`).
+    if (!this.context) return { ...emptyRecord(kind), complete: false };
+    return recordOf(this.context.doc, this.writes.splice(0), typed, kind, this.here);
   }
 
   /** Ends the session: the last pane closed, or the account's slot closes. */
@@ -731,7 +746,10 @@ export class DocumentSession {
     const context = createEditingContext(fragment, { tracking, trailingParagraph: true });
     this.context = context;
     this.tracker = tracker;
+    this.writes = [];
+    this.here = new TypedHere();
     this.releases.push(
+      context.onWritten((written) => this.writes.push(written)),
       context.onUpdate((update, origin) => this.released(update, origin)),
       // The context leaves the replaced document to the session; its listeners may still be running.
       context.onReplace((previous) => queueMicrotask(() => previous.destroy())),
@@ -829,9 +847,13 @@ export class DocumentSession {
   private released(update: Uint8Array, origin: unknown) {
     // Server state is journaled by the code that applied it (`storeServerState`), or stored before it was applied.
     if (origin === SESSION_REMOTE_ORIGIN) return;
-    if (this.reading) this.reading.push(update);
-    else if (this.batch) this.batch.updates.push(update);
-    else this.record([{ updates: [update], typed: "" }], false, origin === DOCUMENT_REPAIR_ORIGIN);
+    const repair = origin === DOCUMENT_REPAIR_ORIGIN;
+    if (this.batch && !this.reading) this.batch.updates.push(update);
+    else {
+      const member: Member = { updates: [update], typed: "", record: this.recorded("", repair ? "repair" : "edit") };
+      if (this.reading) this.reading.push(member);
+      else this.record([member], false, repair);
+    }
   }
 
   /**
@@ -853,8 +875,8 @@ export class DocumentSession {
     const pageId = this.pageId;
     const admit = this.admits(chain);
     const { journal } = this.registry.options.drafts;
-    for (const { update, typed } of rows) {
-      journal.queue({ pageId, session: edited.session, generation: edited.generation, update, typed, server }, admit, repair).then(
+    for (const { update, typed, record } of rows) {
+      journal.queue({ pageId, session: edited.session, generation: edited.generation, update, typed, record, server }, admit, repair).then(
         () => void this.unstored.delete(mark),
         () => {
           chain.broken = true;
@@ -1101,7 +1123,7 @@ export class DocumentSession {
     const head = "sequence" in snapshot ? snapshot : undefined;
     // Applied first, in this turn: what the editing document releases meanwhile (the repair) is stored after the read,
     // in the same write, so a kill keeps the read with its repair or neither, and typing queues behind both.
-    const repair: Uint8Array[] = [];
+    const repair: Member[] = [];
     this.reading = repair;
     try {
       if (server) this.tracker?.serverHolds(server.sv);
@@ -1184,11 +1206,11 @@ export class DocumentSession {
    * the server would apply the move it belongs to, and the next read could no longer make it. Resolves with whether the
    * read was stored.
    */
-  private recordRead(edited: Target, updates: readonly Uint8Array[], read: (tx: WriteTransaction) => Task<void>): Promise<boolean> {
+  private recordRead(edited: Target, repair: readonly Member[], read: (tx: WriteTransaction) => Task<void>): Promise<boolean> {
     const chain = this.chain;
     const epoch = this.epoch;
     // Stored, this read ends the wait for its own repair and for every repair lost before it.
-    if (updates.length) this.unstored.add({});
+    if (repair.length) this.unstored.add({});
     const marks = [...this.unstored];
     if (chain.broken) {
       this.stop(chain, epoch);
@@ -1209,7 +1231,8 @@ export class DocumentSession {
       yield* read(tx);
       return true;
     };
-    const entries = updates.map((update) => ({ pageId, session: edited.session, generation: edited.generation, update, typed: "" }));
+    const target = { pageId, session: edited.session, generation: edited.generation };
+    const entries = repair.flatMap(({ updates, typed, record }) => updates.map((update) => ({ ...target, update, typed, record })));
     const { journal } = this.registry.options.drafts;
     return journal.queueRead(pageId, store, entries, admit).then(
       () => {
@@ -1217,7 +1240,7 @@ export class DocumentSession {
         else {
           for (const mark of marks) this.unstored.delete(mark);
           // Beside its own, a mark of a write that failed before: the page's rows waited for this read.
-          if (marks.length > (updates.length ? 1 : 0)) this.registry.options.drafts.sender.resumePage(pageId);
+          if (marks.length > (repair.length ? 1 : 0)) this.registry.options.drafts.sender.resumePage(pageId);
         }
         return stored;
       },
@@ -1425,7 +1448,7 @@ export class DocumentSession {
     // Larger than a row: not yet supported (the README, "Not yet supported").
     if (missing.length > ROW_LIMIT || epoch !== this.epoch || this.closed || !sameTarget(this.edited, edited)) return;
     // Marked as server state: it belongs to this restore generation (`reconcileDocumentRows`).
-    this.record([{ updates: [missing], typed: "" }], true);
+    this.record([{ updates: [missing], typed: "", record: emptyRecord("server") }], true);
   }
 
   /** Applies stored server state to the editing document, if it is still the one of that build. */
@@ -1542,7 +1565,7 @@ export class DocumentSession {
             applied = true;
             const storing = (this.storing = new Promise<void>((resolve) => (over = resolve)));
             void storing.then(() => this.storing === storing && (this.storing = undefined));
-            const repair: Uint8Array[] = [];
+            const repair: Member[] = [];
             this.reading = repair;
             try {
               if (body.version !== this.bodyVersion) this.applyBody(epoch, edited, body);
@@ -1550,7 +1573,8 @@ export class DocumentSession {
               this.reading = undefined;
             }
             if (repair.length) this.unstored.add(mark);
-            return repair.map((update) => ({ pageId, session: edited.session, generation: edited.generation, update, typed: "" }));
+            const target = { pageId, session: edited.session, generation: edited.generation };
+            return repair.flatMap(({ updates, typed, record }) => updates.map((update) => ({ ...target, update, typed, record })));
           },
           after: function* (tx) {
             yield* recoverPlaceless(tx, replica, pageId, body.bytes, newId, undefined, previous?.body);

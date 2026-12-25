@@ -572,10 +572,10 @@ it("offers neither Add again nor Discard while the account is leaving the iPad",
   expect(await account.uploads.discardHeld(held.id)).toBe(false);
   expect(await account.uploads.held()).toEqual([]);
   expect(await recovery.finish()).toBe(false);
-  const share = async () => { throw new Error("Held file must never reach the share callback"); };
-  expect(await recovery.export(share, String)).toBe(false);
-  await recovery.confirmation(true);
-  expect(await recovery.getIntent()).toMatchObject({ phase: "choice" });
+  // Leaving the iPad offers the file itself instead: it is the person's own unsent work.
+  const shared = [];
+  expect(await recovery.export(async (value) => void shared.push(value), String)).toBe(false);
+  expect(shared).toHaveLength(1);
   expect(await keptRows(account)).toMatchObject([{ id: held.id }]);
   await expect(access(await account.replica.originalPath(chosen[0].hash))).resolves.toBeUndefined();
 }, 60_000);

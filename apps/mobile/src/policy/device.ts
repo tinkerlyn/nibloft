@@ -1,6 +1,5 @@
 import { ConnectionError, isTerminal, record } from "../connection/errors";
-import type { ClockReading } from "../connection/credentials";
-import { deadlineDuration, elapsedBetween, type DeadlineHeaders, type PolicyClock } from "./deadline";
+import { noOfflineUse, offlineLimit, spendLimit, type DeadlineHeaders, type OfflineLimit, type PolicyClock } from "./deadline";
 
 type Policy = {
   revision: number;
@@ -17,7 +16,6 @@ export type ReadDevicePolicy = (
 ) => Promise<unknown>;
 type WorkspacePolicy = Policy | { retryAt: number };
 const probeDelay = 30_000;
-type Bound = { received: ClockReading; remaining: number; lastElapsed: number };
 
 const isCount = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 const isBoolean = (value: unknown): value is boolean => typeof value === "boolean";
@@ -55,17 +53,19 @@ export function policyAccessEnded(error: unknown) {
       error.code === "identity_mismatch");
 }
 
-/** Policy snapshots and the last confirmed deadlines for one pinned device authorization. */
+/** Policy snapshots for one pinned device authorization, and what the server last said about offline use. */
 export class DevicePolicies {
   private session?: string;
   private reads = new AbortController();
   private account?: Policy | "unsupported" | "guest";
   private workspaces = new Map<string, WorkspacePolicy>();
   private readonly pluginPolicies = new Map<string, Pick<Policy, "features" | "pluginAllowlist">>();
-  private readonly bounds = new Map<string, Bound>();
-  private readonly scopes = new Set<string>();
+  /**
+   * The limit of offline use per scope, the account ("") or a workspace. `null`: the server's last answer sets none. A
+   * scope that isn't here had no answer yet in this launch or a stored one before it, and has no limit either.
+   */
+  private readonly limits = new Map<string, OfflineLimit | null>();
   private readonly fresh = new Set<string>();
-  private readonly denied = new Set<string>();
   private readonly ownedWorkspaces = new Set<string>();
   private ownershipGeneration?: string;
   private bearer?: number;
@@ -77,7 +77,7 @@ export class DevicePolicies {
     private readonly now: () => number,
     private readonly clock?: PolicyClock,
     private readonly bearerRevision?: () => number,
-    private readonly deadlineChanged?: () => void,
+    private readonly limitChanged?: () => void,
   ) {}
 
   invalidate(recheckBeforeReplay = true) {
@@ -89,54 +89,76 @@ export class DevicePolicies {
     if (recheckBeforeReplay) this.fresh.clear();
   }
 
-  enrolledScopes() {
-    return [...this.scopes];
+  /** Takes over the limits an earlier launch stored, except where this one already has the server's answer. */
+  adopt(stored: ReadonlyMap<string, OfflineLimit>) {
+    for (const [scope, limit] of stored) if (!this.limits.has(scope)) this.limits.set(scope, limit);
   }
 
-  hasDeadline(scope: string) {
-    return this.scopes.has(scope);
+  /** Every scope with an answer, and what is left of its limit now. */
+  offlineLimits(): ReadonlyMap<string, OfflineLimit | null> {
+    for (const scope of this.limits.keys()) this.remaining(scope);
+    return this.limits;
   }
 
-  refuses(scope: string) {
-    return this.denied.has(scope);
+  /** Whether the server has said how long the scope may be used offline, with or without a limit. */
+  knowsLimit(scope: string) {
+    return this.limits.has(scope);
+  }
+
+  hasLimit(scope: string) {
+    return !!this.limits.get(scope);
+  }
+
+  /** Access to the scope has ended. Nothing but a later answer of the server gives it back. */
+  refuse(scope: string) {
+    this.limits.set(scope, noOfflineUse);
   }
 
   endSession(accessEnded = false) {
     this.invalidate();
     this.session = undefined;
-    this.bounds.clear();
-    this.denied.clear();
     this.pluginPolicies.clear();
-    if (accessEnded) this.denied.add("");
+    if (accessEnded) this.refuse("");
   }
 
-  permits(session: string, scope: string, replay: boolean) {
-    return this.session === session && (!replay || (this.fresh.has(scope) && this.bearer === this.bearerRevision?.())) &&
-      this.remaining(scope) > 0;
+  /**
+   * Whether the scope may be used now. A scope the server hasn't answered for yet keeps its stored limit, or none.
+   * `replay`: before a write leaves, the limit has to be the answer to this session's current credential. Without a
+   * session, a limit has nobody it could apply to.
+   */
+  permits(session: string | undefined, scope: string, replay: boolean) {
+    const limit = this.limits.get(scope);
+    return !limit || (session !== undefined && (!replay || this.answered(session, scope)) && this.remaining(scope) > 0);
+  }
+
+  /** The server answered for the scope to this session's current credential. */
+  private answered(session: string, scope: string) {
+    return this.session === session && this.bearer === this.bearerRevision?.() && this.fresh.has(scope);
+  }
+
+  private confirms(session: string, scope: string) {
+    return this.answered(session, scope) && this.permits(session, scope, true);
   }
 
   /**
    * A guest has no policy to read. The refusal, received by this session and credential, confirms the account scope
-   * alone, and only while the catalog lists no spaces: a guest is never in one. A scope that ever had a deadline
-   * still needs a current one (`devicePolicyCheck`).
+   * alone, and only while the catalog lists no spaces: a guest is never in one.
    */
   confirmsDocumentScope(session: string, scope: string) {
     return this.session === session && this.bearer === this.bearerRevision?.() &&
-      (this.account === "unsupported" || (this.account === "guest" && scope === "" && !this.memberships) || this.permits(session, scope, true));
+      (this.account === "unsupported" || (this.account === "guest" && scope === "" && !this.memberships) || this.confirms(session, scope));
   }
 
   nextExpiry() {
-    return Math.min(...[...this.bounds.keys()].map((scope) => this.remaining(scope)).filter((remaining) => remaining > 0));
+    return Math.min(...[...this.limits.keys()].map((scope) => this.remaining(scope)).filter((remaining) => remaining > 0));
   }
 
   private remaining(scope: string) {
-    const bound = this.bounds.get(scope);
-    if (!bound || !this.clock) return 0;
-    const current = this.clock();
-    const elapsed = elapsedBetween(bound.received, current);
-    if (elapsed === undefined || elapsed < bound.lastElapsed) bound.remaining = 0;
-    else bound.lastElapsed = elapsed;
-    return bound.remaining - bound.lastElapsed;
+    const limit = this.limits.get(scope);
+    if (!limit) return Infinity;
+    const current = spendLimit(limit, this.clock?.());
+    this.limits.set(scope, current);
+    return current.remaining;
   }
 
   private async probe(session: string, id: string | undefined, signal: AbortSignal) {
@@ -146,15 +168,11 @@ export class DevicePolicies {
     if (signal.aborted || this.bearer !== this.bearerRevision?.()) throw new ConnectionError("cancelled");
     const policy = decode(data);
     const scope = id ?? "";
-    const duration = deadlineDuration(headers);
-    const received = this.clock?.();
-    if (duration !== undefined || headers.serverTime !== undefined || headers.authorizedUntil !== undefined) this.scopes.add(scope);
-    const elapsed = start && received ? elapsedBetween(start, received) : undefined;
-    if (duration === undefined || elapsed === undefined || !received) this.bounds.delete(scope);
-    else this.bounds.set(scope, { received, remaining: duration - elapsed, lastElapsed: 0 });
-    this.denied.delete(scope);
+    const limit = offlineLimit(headers, start, this.clock?.());
+    const changed = limit || this.limits.get(scope);
+    this.limits.set(scope, limit);
     this.fresh.add(scope);
-    if (this.scopes.has(scope)) this.deadlineChanged?.();
+    if (changed) this.limitChanged?.();
     return policy;
   }
 
@@ -166,7 +184,7 @@ export class DevicePolicies {
   }
 
   permitsWorkspacePlugin(session: string, id: string, plugin: string) {
-    if (this.denied.has(id) || this.denied.has("")) return false;
+    if (this.remaining(id) <= 0 || this.remaining("") <= 0) return false;
     return this.workspacePluginDecision(session, id, plugin) ?? true;
   }
 
@@ -184,12 +202,12 @@ export class DevicePolicies {
 
   confirmsWorkspaceOwnership(session: string, generation: string, id: string) {
     return this.ownershipGeneration === generation && this.ownedWorkspaces.has(id) &&
-      this.permits(session, "", true) && this.permits(session, id, true);
+      this.confirms(session, "") && this.confirms(session, id);
   }
 
   /** The account's own hidden workspace has no policy of its own: the live account policy speaks for it. */
   confirmsAccount(session: string, generation: string) {
-    return this.ownershipGeneration === generation && typeof this.account === "object" && this.permits(session, "", true);
+    return this.ownershipGeneration === generation && typeof this.account === "object" && this.confirms(session, "");
   }
 
   clearWorkspaceOwnership() {
@@ -217,7 +235,7 @@ export class DevicePolicies {
     const { signal } = this.reads;
     const superseded = () => signal.aborted || bearer !== this.bearerRevision?.();
     if (this.now() < this.probeAfter) return [];
-    if (this.account === undefined || (typeof this.account !== "string" && this.scopes.has(""))) {
+    if (this.account === undefined || (typeof this.account !== "string" && this.hasLimit(""))) {
       try {
         const account = await this.probe(session, undefined, signal);
         if (!superseded()) this.account = account;
@@ -227,12 +245,12 @@ export class DevicePolicies {
           const { status, serverCode } = error.details;
           if ((status === 403 && serverCode === "mobile_route_not_allowed") || (status === 404 && serverCode === "not_found")) {
             this.account = "unsupported";
-            this.bounds.clear();
+            for (const scope of this.limits.keys()) this.limits.set(scope, null);
             this.fresh.clear();
           }
           else if (status === 403 && serverCode === "guest_forbidden") {
             this.account = "guest";
-            this.bounds.clear();
+            this.limits.set("", null);
             return [...ids];
           }
           else this.failed(error);
@@ -261,17 +279,16 @@ export class DevicePolicies {
           const { status, serverCode } = error.details;
           if (status === 404 && serverCode === "not_found" && this.account !== "guest") {
             if (!("retryAt" in (this.workspaces.get(id) ?? {}))) lost.push(id);
-            this.bounds.delete(id);
+            this.refuse(id);
             this.fresh.delete(id);
-            this.denied.add(id);
             this.pluginPolicies.delete(id);
             this.workspaces.set(id, { retryAt: this.now() + Math.max(probeDelay, error.details.retryAfterMs ?? 0) });
-            this.deadlineChanged?.();
+            this.limitChanged?.();
           } else if (status === 403 && serverCode === "guest_forbidden") {
             guest = true;
             this.account = "guest";
             this.workspaces.clear();
-            this.bounds.clear();
+            this.limits.set("", null);
             this.ownedWorkspaces.clear();
           } else this.failed(error);
         }
@@ -284,7 +301,7 @@ export class DevicePolicies {
     if (error.code === "cancelled") return;
     if (policyAccessEnded(error)) {
       this.invalidate();
-      this.bounds.clear();
+      this.refuse("");
       throw error;
     }
     if (error.details.status === 401) {

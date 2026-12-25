@@ -1,11 +1,11 @@
 import { confirmsPersonalOrigin, documentDeadlineGuard, documentEditHolds, documentEditsHeld, fenceRefusedDocument, supportsDocumentHolds, visibleDocumentEdits } from "../../policy/document-access";
-import { applyUpdate, diffUpdate, Doc, encodeStateVector, mergeUpdates } from "yjs";
+import { applyUpdate, createID, decodeUpdate, diffUpdate, Doc, encodeStateVector, isDeleted, mergeUpdates, type Transaction } from "yjs";
 import { mobileApiPrefix, type ConnectionClient, type RequestOptions } from "../../connection/client";
 import { ConnectionError, isTerminal } from "../../connection/errors";
 import type { AccountIdentity } from "../../connection/types";
 import { readableDocument, readableRows } from "../../downloads/store";
 import { MOBILE_DOCUMENT_VECTOR_LIMIT as VECTOR_LIMIT, mobileDocumentSnapshotSchema, mobileDocumentUpdatesResultSchema } from "../../reuse/contracts";
-import { DOCUMENT_REPAIR_ORIGIN } from "../../reuse/document";
+import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, writtenBy, type Written } from "../../reuse/document";
 import { appendDocumentUpdate, renumberLocalDocumentUpdate, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../../storage";
 import { guardCommit } from "../../storage/transaction";
 import { base64url, finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../../sync/catalog";
@@ -31,6 +31,7 @@ import {
   prependDocumentEdit,
   readHeadBlock,
   readPendingRows,
+  readRecords,
   renumberDocumentEdit,
   setHeadBlock,
   UPDATE_LIMIT,
@@ -40,6 +41,7 @@ import {
 } from "./journal";
 import { recoverPlaceless, storedServerState } from "./bodies";
 import { adds, covers, mayMove, openInOrder, openTracked, pending, readStoredRows, serverSnapshot } from "./moves";
+import { emptyRecord, recordOf, recordsAfterNaming } from "./record";
 import { namingGuard, planNames, type BatchRow, type NamingPlan } from "./strict";
 
 /** Server limits: 16 updates and 256 KiB of decoded updates per request. */
@@ -901,12 +903,30 @@ export class DocumentSender {
     }
   }
 
+  /**
+   * Whether the policy lets anything of the page leave now. At launch and after the connection changed it does not until
+   * the account's next sync has read the policy again, which flushes the sender when it is done: the rows wait for that.
+   * Trying a read meanwhile would never let it leave, and would use up the requests the page needs then.
+   */
+  private sendable(id: string): Promise<boolean> {
+    const replica = this.replica;
+    return replica.readSnapshot(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      return !catalog || (yield* documentDeadlineGuard(tx, replica, id, catalog.session))();
+    });
+  }
+
   private async sendCurrentPage(id: string, state: PageState, context: SendContext, currentAccess: () => boolean): Promise<Outcome> {
     const settled = (edits: number) => {
       if (state.edits !== edits) return;
       state.firstEdit = undefined;
       state.due = Infinity;
     };
+    const { edits } = state;
+    if (!(await this.sendable(id))) {
+      settled(edits);
+      return "done";
+    }
     const reconciled = await this.reconcile(id, state, context, currentAccess);
     if (reconciled) return reconciled;
     const moved = await this.repairMoves(id, state, context, currentAccess);
@@ -1120,7 +1140,8 @@ export class DocumentSender {
    * remote row and an editor row with no typed text, provided the page's rows did not change meanwhile and no session
    * opened the page. A page created on this iPad has no other replica's edits until it is sent, so it is left out. With
    * `behind`, the same write turns typing whose place the server no longer has into recovery text, as the newer body
-   * would have (`followBody`).
+   * would have (`followBody`). With no stored body, one read of the server's full state stands in for it when a row moves
+   * text.
    */
   private async repairStored(
     id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>, currentAccess: () => boolean, options: MoveRepairOptions = {},
@@ -1132,22 +1153,26 @@ export class DocumentSender {
       const plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length || plan.draft || !plan.writable || isBlocked(plan)) return;
       const rows = yield* readStoredRows(tx, id);
-      // Decided from the rows first: the document is built only when an unsent row may move text or need a read.
-      if (!always && !rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes, strict))) return;
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
-      if (!downloaded) return;
-      return { plan, body: downloaded.body, rows };
+      // Decided from the rows first: the document is built only when an unsent row may move text or need a read. With no
+      // stored body the build itself takes a read, so only a row that moves text is worth one; typing goes without.
+      const moves = (only: boolean) => rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes, only));
+      if (downloaded ? !always && !moves(strict) : !full && !moves(true)) return;
+      return { plan, body: downloaded?.body, rows };
     });
     if (!found || this.moveRepairs.has(id)) return;
     const { plan, rows } = found;
     plan.currentAccess = currentAccess;
-    const { doc, tracker, known, broken, aside } = openTracked(found.body, rows);
+    // The stored body goes when the page's edits are locked (the README, "Access lost, edits locked"). Unlocked, they are
+    // opened on what the server holds now, as a session opens them on the body it downloads again.
+    const base = found.body ? undefined : await read(plan.generation);
+    const { doc, tracker, known, broken, aside } = openTracked(found.body ?? base?.update, rows);
     try {
       // Rows set aside can be half of a move: nothing is repaired on such a document, as in the session (`torn`).
       if (broken || !known || pending(doc) || aside.length) return;
       if (!always && !(strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
       const vector = encodeStateVector(doc);
-      const snapshot = await read(plan.generation, !full && vector.length <= VECTOR_LIMIT ? vector : undefined);
+      const snapshot = base ?? (await read(plan.generation, !full && vector.length <= VECTOR_LIMIT ? vector : undefined));
       // Stored as what the document lacks of the reply, whether the server answered with all it holds or the rest.
       const update = diffUpdate(snapshot.update, vector);
       const server = serverSnapshot(update, snapshot.stateVector);
@@ -1157,17 +1182,25 @@ export class DocumentSender {
       applyUpdate(doc, update);
       if (pending(doc)) return;
       const repaired: Uint8Array[] = [];
-      const record = (bytes: Uint8Array, origin: unknown) => {
+      const writes: (Written | undefined)[] = [];
+      const updated = (bytes: Uint8Array, origin: unknown) => {
         if (origin === DOCUMENT_REPAIR_ORIGIN) repaired.push(bytes);
       };
-      doc.on("update", record);
+      const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
+      const told = (transaction: Transaction) => {
+        if (transaction.origin === DOCUMENT_REPAIR_ORIGIN) writes.push(writtenBy(fragment, transaction));
+      };
+      doc.on("afterTransaction", told);
+      doc.on("update", updated);
       try {
         // Own copies go only for what this reply says, and not when it shows that the server lost something, as in the session.
         tracker.repair(server, covers(server, known) ? server : null);
       } finally {
-        doc.off("update", record);
+        doc.off("afterTransaction", told);
+        doc.off("update", updated);
       }
       const repair = repaired.length ? mergeUpdates(repaired) : undefined;
+      const record = recordOf(doc, writes, "", "repair");
       const recovers = behind && !(repair && repair.length > UPDATE_LIMIT);
       // Larger than a row: not repaired (the README, "Edits that move text").
       if ((!store && !repair && !recovers) || (repair && repair.length > UPDATE_LIMIT)) return;
@@ -1187,7 +1220,8 @@ export class DocumentSender {
           if (!available() || !deadline() || sessions.has(id)) throw new ContextChanged();
         });
         if (store) yield* appendDocumentUpdate(tx, { pageId: id, operationId: remote, bytes: update, origin: "remote" });
-        if (repair) yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: repair, typed: "", operationId });
+        if (repair)
+          yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: repair, typed: "", record, operationId });
         if (!recovers) return;
         const held = yield* storedServerState(tx, id, plan);
         if (held) yield* recoverPlaceless(tx, replica, id, held, newId, undefined, found.body);
@@ -1711,7 +1745,7 @@ export class DocumentSender {
     // long as the row is unacknowledged, which every row of the batch is.
     const batch: BatchRow[] = plan.sendable.map(({ operationId, bytes, typed, edit, server: carries }) => ({ operationId, bytes, typed, own: edit && !carries }));
     let naming: NamingPlan | undefined;
-    const { doc, tracker, broken } = openInOrder(found.body, found.stored);
+    const { doc, tracker, broken } = openInOrder(found.body ?? server.update, found.stored);
     try {
       if (!broken) naming = planNames({ server: server.update, rows: batch, doc, copiedFrom: (unit) => tracker.copiedFrom(unit) });
     } catch {
@@ -1728,11 +1762,14 @@ export class DocumentSender {
     const nameId = naming.names ? newId() : undefined;
     if (nameId || naming.recovered || naming.typed.size) {
       const replica = this.replica;
+      const deletions = decodeUpdate(server.update).ds;
       await this.amend(id, plan, plan.sendable, function* (tx) {
         const personal = yield* confirmsPersonalOrigin(tx, replica, id, plan);
-        yield* moveTypedToRecovery(tx, id, plannedNames.typed, plannedNames.recovered, { personal });
+        const records = recordsAfterNaming(yield* readRecords(tx, id), plannedNames, ({ client, clock }) => isDeleted(deletions, createID(client, clock)));
+        yield* moveTypedToRecovery(tx, id, records.rows, plannedNames.recovered, { personal });
         if (nameId) {
-          yield* appendDocumentEdit(tx, { pageId: id, session: plan.session, generation: plan.generation, update: plannedNames.names!, typed: "", operationId: nameId });
+          const target = { pageId: id, session: plan.session, generation: plan.generation };
+          yield* appendDocumentEdit(tx, { ...target, update: plannedNames.names!, typed: "", record: records.naming, operationId: nameId });
         }
       });
       if (nameId) this.counts.named++;
@@ -1852,7 +1889,7 @@ export class DocumentSender {
       base = update?.length ? mergeUpdates([server.update, update]) : server.update;
       // A new row that has never been sent, ahead of the rows. The rows behind it keep their IDs.
       if (update?.length) {
-        entry = { ...target, pageId: id, update, typed: "", operationId: this.options.newId() };
+        entry = { ...target, pageId: id, update, typed: "", record: emptyRecord("server"), operationId: this.options.newId() };
         repaired = { operationId: entry.operationId, server: server.update };
       }
     }
@@ -1889,7 +1926,8 @@ export class DocumentSender {
       const update = await repair(id, await this.readSnapshotForPlan(id, plan, context));
       if (update?.length) {
         // A new row that has never been sent, ahead of the rows. The rows behind it keep their IDs.
-        const entry = { pageId: id, session: plan.session, generation: plan.generation, update, typed: "", operationId: this.options.newId() };
+        const target = { pageId: id, session: plan.session, generation: plan.generation };
+        const entry = { ...target, update, typed: "", record: emptyRecord("server"), operationId: this.options.newId() };
         await this.amend(id, plan, [], (tx) => prependDocumentEdit(tx, entry));
         return "again";
       }

@@ -6,6 +6,7 @@ import { content, writeContent } from "../../../src/document/input/prototypeDocu
 import { documentEditHolds, holdDocumentEdits, releaseDocumentEdits } from "../../../src/policy/document-access";
 import { attachFilePolicies } from "../../../src/policy/file-access";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { purgeHeldDocumentCaches } from "../../../src/sync/catalog";
 import { saveBody } from "../../search/fixtures";
 import { author, paragraphs, world, type Launch, type World } from "./session-fixture";
 
@@ -48,7 +49,7 @@ async function joined(owned = false) {
   save(() => writeContent(lines, ["Alpha line", "Mid line"].map((line) => content.paragraph(null, line))));
   const d = await w.launch();
   if (owned) {
-    const own = { refuses: () => false, hasDeadline: () => false, permits: () => true, confirmsWorkspaceOwnership: () => true, confirmsAccount: () => true };
+    const own = { refuses: () => false, adopt: () => {}, permits: () => true, confirmsWorkspaceOwnership: () => true, confirmsAccount: () => true };
     attachFilePolicies(d.replica, own as never);
   }
   await d.download();
@@ -226,4 +227,81 @@ describe("Discard", () => {
     await d.drafts.discard("p");
     expect((await kept(d)).map((rows) => rows.length).slice(1)).toEqual([0, 0, 0]);
   });
+});
+
+/** The iPad joins "Mid line" into "Alpha line" offline and closes the page; a browser types at the end of "Mid line". */
+async function joinedHere(strict: boolean) {
+  const w = await world(cleanup, undefined, { team: true, strict });
+  const web = author(2);
+  cleanup.push(async () => web.destroy());
+  const lines = web.doc.getXmlFragment(DOCUMENT_FIELD);
+  const save = (change: () => void) => {
+    const before = Y.encodeStateVector(web.doc);
+    web.doc.transact(change);
+    w.server.web("p", Y.encodeStateAsUpdate(web.doc, before));
+  };
+  save(() => writeContent(lines, ["Alpha line", "Mid line"].map((line) => content.paragraph(null, line))));
+  const d = await w.launch();
+  await d.download();
+  const pane = d.open();
+  await d.settle();
+  d.setOnline(() => false);
+  d.sendContext.online = () => false;
+  expect(pane.edit({ type: "joinBackward", at: { block: pane.view!.blocks[1]!.ref, offset: 0 } }).status).toBe("applied");
+  await d.settle();
+  pane.close();
+  await d.settle();
+  const browserTypes = () =>
+    save(() => {
+      const mid = (lines.get(1) as Y.XmlElement).get(0) as Y.XmlText;
+      mid.insert(mid.length, " typed since");
+    });
+  const connect = async () => {
+    d.setOnline(() => true);
+    d.sendContext.online = () => d.alive();
+    d.drafts.sender.resume();
+    await d.send();
+    await d.settle();
+  };
+  return { w, d, browserTypes, connect };
+}
+
+// A lock takes the page's stored body away and keeps its unsent edits. Unlocked, they are sent before anything downloads
+// the body again: the sender then opens them on the server's state, as a session would on the new body.
+it.each([true, false])("a join sent after a lock took the page's body away keeps what a browser typed into the joined line (strict: %s)", async (strict) => {
+  const { w, d, browserTypes, connect } = await joinedHere(strict);
+  await lock(w, d);
+  await d.replica.write((tx) => purgeHeldDocumentCaches(tx, ["p"], 0));
+  expect(await d.replica.read("SELECT 1 FROM download_pages")).toEqual([]);
+  expect((await kept(d))[1]).toHaveLength(1);
+  browserTypes();
+  await unlock(d);
+  await connect();
+  expect(paragraphs(w.server.doc("p"))).toEqual(["Alpha lineMid line typed since"]);
+  expect(await d.rows()).toEqual([]);
+  expect(await d.recovered()).toBeUndefined();
+  expect(d.strictCounts().fallbacks).toMatchObject({ unaccounted: 0 });
+});
+
+// At launch, and after the connection changed, nothing may leave until the policy was read again. A pass that tried its
+// read all the same went round without a pause, and each time took one of the requests the page may make in a minute.
+it("asks nothing and uses up no request while the policy is not read yet, and sends at once when it is", async () => {
+  const { w, d, browserTypes, connect } = await joinedHere(true);
+  let read = false;
+  const policy = { refuses: () => false, adopt: () => {}, permits: (_session: string, _scope: string, replay: boolean) => read || !replay };
+  attachFilePolicies(d.replica, policy as never);
+  browserTypes();
+  const take = vi.spyOn(d.drafts.requests, "take");
+  await connect();
+  await w.time.advance(1_000);
+  await d.settle();
+  expect(take).not.toHaveBeenCalled();
+  expect(w.sent).toEqual([]);
+
+  read = true;
+  await d.send();
+  await d.settle();
+  expect(w.sent).not.toEqual([]);
+  expect(await d.rows()).toEqual([]);
+  expect(paragraphs(w.server.doc("p"))).toEqual(["Alpha lineMid line typed since"]);
 });

@@ -314,6 +314,8 @@ export type NamingPlan = {
   recovered: string;
   /** New typed text of each row that gave typing to `recovered`, by operation ID. */
   typed: Map<string, string>;
+  /** The units whose text `recovered` holds, by the operation ID of the row whose typed text gave it. */
+  moved: Map<string, StrictRange[]>;
   /** Units no rule accounts for, with the rule's reason: the batch stays refused. */
   unaccounted: { range: StrictRange; why: Unaccounted }[];
   /** The batch with the naming row is predicted to be taken. */
@@ -353,7 +355,15 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
     server,
     rows.map(({ bytes }) => bytes),
   );
-  const empty: NamingPlan = { named: [], recovered: "", typed: new Map(), unaccounted: [], taken: !check.refusal && !check.pending, pending: check.pending };
+  const empty: NamingPlan = {
+    named: [],
+    recovered: "",
+    typed: new Map(),
+    moved: new Map(),
+    unaccounted: [],
+    taken: !check.refusal && !check.pending,
+    pending: check.pending,
+  };
   if (check.pending || !check.unnamed.length) return empty;
   const serverState = Y.decodeStateVector(Y.encodeStateVectorFromUpdate(server));
   const serverDs = Y.decodeUpdate(server).ds;
@@ -569,8 +579,14 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
     }
   }
   const pieces: { text: string; joined: boolean }[] = [];
+  const moved = new Map<string, StrictRange[]>();
   for (const run of runs) {
-    if (found.has(run)) pieces.push({ text: textOf(run), joined: run.joined });
+    if (found.has(run)) {
+      pieces.push({ text: textOf(run), joined: run.joined });
+      const { operationId } = rows[run.row]!;
+      if (!moved.has(operationId)) moved.set(operationId, []);
+      for (const { id } of run.units) moved.get(operationId)!.push({ client: id.client, clock: id.clock, len: 1 });
+    }
     for (const { id } of run.units) {
       if (found.has(run)) accounted.add(key(id));
       else fail(id, "not-typed");
@@ -611,7 +627,7 @@ export function planNames(input: { server: Uint8Array; rows: readonly BatchRow[]
     const again = hiddenContent(server, [...rows.map(({ bytes }) => bytes), ...(row ? [row] : [])]);
     taken = !again.refusal && !again.pending;
   }
-  return { named, names: row, recovered, typed: rowTyped, unaccounted: compact(unaccounted), taken };
+  return { named, names: row, recovered, typed: rowTyped, moved, unaccounted: compact(unaccounted), taken };
 }
 
 /**

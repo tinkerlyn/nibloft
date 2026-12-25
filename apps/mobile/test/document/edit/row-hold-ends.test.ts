@@ -15,6 +15,8 @@ import { author, device, RESTORED } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { database, DB, rowsDevice, SERVER } from "./row-fixture";
 import { expectAccessLocked, expectEnded, expectHeld, expectSentAfterRestore, TYPED, unsentRow, type UnsentRow } from "./row-hold-fixture";
+import { emptyRecord } from "../../../src/document/edit/record";
+import { untold } from "./record-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -199,7 +201,7 @@ describe("the release triggers keep a hold that still has something to keep", ()
   async function editorRow(d: UnsentRow, text: string) {
     const operationId = d.newId();
     await d.replica.write((tx) =>
-      appendDocumentEdit(tx, { pageId: "r1", operationId, update: d.ipad.append(text), session: d.session(), generation, typed: text }),
+      appendDocumentEdit(tx, { pageId: "r1", operationId, update: d.ipad.append(text), session: d.session(), generation, typed: text, record: untold(text) }),
     );
     return operationId;
   }
@@ -246,7 +248,15 @@ describe("the release triggers keep a hold that still has something to keep", ()
     const d = await unsentRow("editor");
     await holdBy(d, routes[0]![1]);
     await d.replica.write((tx) =>
-      prependDocumentEdit(tx, { pageId: "r1", operationId: d.newId(), update: author().append("repair"), session: d.session(), generation, typed: "" }),
+      prependDocumentEdit(tx, {
+        pageId: "r1",
+        operationId: d.newId(),
+        update: author().append("repair"),
+        session: d.session(),
+        generation,
+        typed: "",
+        record: emptyRecord("server"),
+      }),
     );
     expect((await d.unsent()).map(({ operation_id }) => operation_id).slice(1)).toEqual(d.before);
     expect(await d.held()).toBe(true);

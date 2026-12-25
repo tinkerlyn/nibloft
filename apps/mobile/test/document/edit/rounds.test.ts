@@ -19,6 +19,8 @@ import { refuse } from "./fake-server";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { filesNow } from "./row-fixture";
 import { author, occurrences, paragraphs, world, type Launch, type TestPane, type World } from "./session-fixture";
+import { emptyRecord } from "../../../src/document/edit/record";
+import { untold } from "./record-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -557,6 +559,7 @@ describe("a stored row of the server's that nothing can place", () => {
       generation: w.catalog.generation,
       update: ghost.extend(1, " typed"),
       typed: " typed",
+      record: untold(" typed"),
     });
     d.open();
     await d.settle();
@@ -841,6 +844,7 @@ describe("a stored row of the server's that nothing can place", () => {
       generation: w.catalog.generation,
       update: ghost.extend(1, " typed"),
       typed: " typed",
+      record: untold(" typed"),
     });
     const b = d.open();
     await d.settle();
@@ -1261,7 +1265,14 @@ describe("a second loss while the first one's row waits for its reply", () => {
     const other = from().append("other");
     const covered = placed;
     const queue = async (update: Uint8Array, typed: string, options: { server?: boolean; dispatched?: boolean } = {}) => {
-      const id = await d.drafts.journal.queue({ ...target, pageId: "p", update, typed, server: options.server ?? false });
+      const id = await d.drafts.journal.queue({
+        ...target,
+        pageId: "p",
+        update,
+        typed,
+        record: options.server ? emptyRecord("server") : untold(typed),
+        server: options.server ?? false,
+      });
       if (options.dispatched) await d.replica.write((tx) => markDispatched(tx, "p", [id]));
       return id;
     };
@@ -1277,7 +1288,8 @@ describe("a second loss while the first one's row waits for its reply", () => {
     const before = new Map((await d.rows()).map((row) => [row.operationId, Buffer.from(row.bytes).toString("hex")]));
     const base = repaired ? Y.mergeUpdates([server, repair]) : server;
     const changed = await d.replica.write(function* (tx) {
-      if (repaired) yield* prependDocumentEdit(tx, { ...target, pageId: "p", update: repair, typed: "", operationId: ids.repair });
+      if (repaired)
+        yield* prependDocumentEdit(tx, { ...target, pageId: "p", update: repair, typed: "", record: emptyRecord("server"), operationId: ids.repair });
       return yield* serverStateFirst(tx, "p", target, base, repaired ? { operationId: ids.repair, server } : undefined);
     });
     expect(changed).toBe(true);
@@ -1315,14 +1327,14 @@ describe("a second loss while the first one's row waits for its reply", () => {
       ["first", first],
       ["second", second],
     ] as const) {
-      const id = await d.drafts.journal.queue({ ...target, pageId: "p", update, typed: "", server: true });
+      const id = await d.drafts.journal.queue({ ...target, pageId: "p", update, typed: "", record: emptyRecord("server"), server: true });
       await d.replica.write((tx) => markDispatched(tx, "p", [id]));
       names.set(id, name);
     }
     const operationId = w.newId();
     names.set(operationId, "repair");
     await d.replica.write(function* (tx) {
-      yield* prependDocumentEdit(tx, { ...target, pageId: "p", update: repair, typed: "", operationId });
+      yield* prependDocumentEdit(tx, { ...target, pageId: "p", update: repair, typed: "", record: emptyRecord("server"), operationId });
       return yield* serverStateFirst(tx, "p", target, Y.mergeUpdates([server, repair]), { operationId, server });
     });
     const rows = await d.rows();
@@ -1392,7 +1404,14 @@ describe("a second loss while the first one's row waits for its reply", () => {
     cleanup.push(async () => ghost.destroy());
     ghost.append("ghost");
     const bytes = ghost.extend(0, " lost");
-    await d.drafts.journal.queue({ pageId: "p", session: w.catalog.session, generation: w.catalog.generation, update: bytes, typed: " lost" });
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: w.catalog.session,
+      generation: w.catalog.generation,
+      update: bytes,
+      typed: " lost",
+      record: untold(" lost"),
+    });
     for (let i = 0; i < 60 && (await d.recovered()) === undefined; i++) {
       await d.send();
       await w.time.advance(1_000);
@@ -1610,6 +1629,7 @@ describe("what the server lost, after signing in again", () => {
       generation: w.catalog.generation,
       update: other.extend(2, " typed"),
       typed: " typed",
+      record: untold(" typed"),
     });
     w.fault.send = undefined;
     await signInAgain(d);

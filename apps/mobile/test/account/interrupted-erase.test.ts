@@ -225,7 +225,7 @@ describe("an erase that stops after the data is gone", () => {
   it("removes the account when a confirmed discard stopped there", async () => {
     const { device, app } = await deletedWithOwnWork();
     device.editEntry({ status: "needs_sign_in", deletionIntent: undefined, deletedElsewhere: true });
-    device.journals.set(accountKey(account), JSON.stringify({ reason: "session_revoked", phase: "purge" }));
+    device.journals.set(accountKey(account), JSON.stringify({ reason: "sign_out", phase: "purge" }));
     await app.quit();
     const failing = device.launch();
     expect(await settle(failing)).toBe(false);

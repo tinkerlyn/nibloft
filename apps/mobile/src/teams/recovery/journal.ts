@@ -1,4 +1,4 @@
-import { readFileDeadlineScopes } from "../../policy/file-access";
+import { offlineUseKnown } from "../../policy/file-access";
 import { editHeld, pageDeadlineCheck, pendingAccessChange } from "../../policy/pending";
 import type { Change, ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import type { InkCommit } from "../../ink/store";
@@ -73,8 +73,7 @@ export function* captureContext(tx: ReadTransaction, replica: Replica, pageId: s
   }
   const permitted = yield* pageDeadlineCheck(tx, replica, pageId, row.session);
   if (!permitted()) return;
-  const enrolled = yield* readFileDeadlineScopes(tx);
-  return { session: row.session, workspace: row.workspace, permitted, bounded: enrolled.includes("") && enrolled.includes(row.workspace) };
+  return { session: row.session, workspace: row.workspace, permitted, offline: offlineUseKnown(replica, ["", row.workspace]) };
 }
 
 export function* bindNewInk(tx: WriteTransaction, replica: Replica, intent: InkAdmission, journalId: string): Task<void> {

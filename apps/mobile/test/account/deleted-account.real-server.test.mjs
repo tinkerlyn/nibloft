@@ -147,12 +147,8 @@ it("keeps everything locked and erases it only when asked, through a full disk a
   const engine = await first.native.openAccountSync(identity);
   await vi.waitFor(async () => expect(await engine.sync()).toEqual({ phase: "idle" }), { timeout: 10_000 });
   const replica = await first.manager.open(partition);
-  // The server's deadline for the whole account is enrolled.
-  await vi.waitFor(async () =>
-    expect(await replica.read("SELECT scope FROM replica_cursors WHERE stream = 'file-offline-authorization'")).toContainEqual({
-      scope: "file-offline-authorization:",
-    }),
-  );
+  // The server sets no limit on offline use.
+  expect(await replica.read("SELECT scope FROM replica_cursors WHERE stream = 'file-offline-authorization'")).toEqual([]);
   await replica.write((tx) => first.appendDocumentUpdate(tx, { pageId, operationId: "typed", bytes: recoveryUpdate("Private typing"), origin: "local" }));
 
   // The account is deleted in the browser while the iPad's disk is full. Whichever request hears of it first, the
@@ -171,7 +167,7 @@ it("keeps everything locked and erases it only when asked, through a full disk a
   disk.full = false;
   const second = await launch(deps);
   expect(second.client.getSnapshot().accounts).toMatchObject([{ state: "needs_sign_in", deletedElsewhere: true }]);
-  // Even the person's own typing is past the account's deadline, so there is nothing to export.
+  // The account's access has ended, for the person's own typing too, so there is nothing to export.
   await vi.waitFor(() => expect(second.native.getRecoverySnapshot()).toEqual([{ identity, phase: "choice", locked: true, nothingToExport: true }]), {
     timeout: 10_000,
   });

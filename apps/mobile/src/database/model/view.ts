@@ -3,6 +3,7 @@ import { filterKind, formulaCalcInput, rollupCalcInput } from "../../reuse/datab
 import type { CellValue, DatabaseProperty, DatabaseRow, DatabaseViewInfo, RelatedRow, ViewConfig, ViewContext } from "../../reuse/database";
 import type { Commit, ReadTransaction, Replica, Task } from "../../storage";
 import { Queue } from "../../storage/transaction";
+import { pendingAccessChange } from "../../policy/pending";
 import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked, targetId } from "../../sync/outbox";
 import { evaluateRows, readEvaluationContext, relationRef, type Evaluated, type EvaluationContext } from "./evaluate";
@@ -315,6 +316,9 @@ export class DatabaseView {
         layout = true;
       } else if (table === directoryTable && (!key || key === (this.selection.rowId ?? this.selection.databaseId))) {
         // The kept person list names people chosen here before the server does (see readEvaluationContext).
+        pending.reset = touched = true;
+      } else if (table === pendingAccessChange) {
+        // An unsent edit was locked, and shows no longer, or it was released.
         pending.reset = touched = true;
       } else if (table === "sync_frames" && this.supportsViewCommands() && (!key || key === "page:" + this.selection.databaseId || key === "page:" + this.selection.owner?.pageId)) {
         // Catalog changes can lock a page before the next database projection.

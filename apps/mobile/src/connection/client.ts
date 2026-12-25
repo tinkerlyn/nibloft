@@ -1083,6 +1083,7 @@ export class ConnectionClient {
       const current = this.accessExpiry.get(key);
       if (current && current.token !== credentials.accessToken) throw new ConnectionError("cancelled");
       options.observeOfflineDeadline({
+        mode: response.headers["nibloft-offline-authorization"],
         serverTime: response.headers["nibloft-server-time"],
         authorizedUntil: response.headers["nibloft-offline-authorized-until"],
       });

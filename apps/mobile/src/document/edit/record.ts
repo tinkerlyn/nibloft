@@ -4,8 +4,9 @@ import { hardBreak } from "../input/protocol";
 
 /**
  * What the units a journal row inserted are, told by the edits themselves (`writtenBy` of the document model) and never
- * found by comparing text. IDs only, no text. Nothing writes or reads one yet: see "Records of edits" in this folder's
- * README. The model's README says what each part means and how it is stored.
+ * found by comparing text. IDs only, no text. Every editor row is written with one (`document_updates.written`), and
+ * nothing decides by one yet: see "Records of edits" in this folder's README. The model's README says what each part
+ * means and how it is stored.
  */
 export type RowRecord = {
   kind: RowKind;
@@ -20,7 +21,7 @@ export type RowRecord = {
   /**
    * Units that stand for another unit from this row on: Enter, a join, a block made another one, an undo, a repair. Most
    * are the row's own; one that was there can take an equal one's place. In order: each names what its source stood for
-   * until then. No range names what it wrote itself, so one can be read as a whole.
+   * until then. No range names what it wrote earlier in itself, so one can be read as a whole.
    */
   copies: CopyRange[];
   /** Units the row deletes only because the unit they are a copy of is gone from the server's state. */
@@ -145,14 +146,25 @@ type Typed = { own: Id; shown: Id };
  * order, undefined for one the model could not tell; `text`: what the person typed in it; `here`: what was typed since
  * the page was opened, for `back`, to which this adds what the attempt typed.
  *
- * It checks itself: units that do not show exactly `text` are written as `UNKNOWN`, and the record is not complete.
+ * It checks itself: units that do not show exactly `text` are written as `UNKNOWN`, and the record is not complete. An
+ * error in it gives such a record too, and never reaches the edit.
  */
 export function recordOf(doc: Y.Doc, writes: readonly (Written | undefined)[], text: string, kind: RowKind = "edit", here?: TypedHere): RowRecord {
+  try {
+    return told(doc, writes, text, kind, here);
+  } catch {
+    if (here) here.lost = true;
+    return { ...emptyRecord(kind), complete: false, typed: unknownText(text) };
+  }
+}
+
+function told(doc: Y.Doc, writes: readonly (Written | undefined)[], text: string, kind: RowKind, here: TypedHere | undefined): RowRecord {
   const record = emptyRecord(kind);
   /** The characters each write typed. */
   const typed: Typed[][] = [];
   /** The typed characters by the unit that shows each now: a later step of a paste can move what an earlier one typed. */
   const shown = new Map<string, Typed>();
+  const moves = writes.some((written) => written?.copies.length);
   for (const written of writes) {
     if (!written) {
       record.complete = false;
@@ -182,14 +194,18 @@ export function recordOf(doc: Y.Doc, writes: readonly (Written | undefined)[], t
         const unit = { client, clock: clock + offset };
         const character = { own: inserted ? unit : nowhere, shown: unit };
         characters.push(character);
-        shown.set(keyOf(unit), character);
+        if (moves) shown.set(keyOf(unit), character);
       }
     }
     if (characters.length) typed.push(characters);
   }
   const units = lineUp(doc, typed, text);
   record.typed = units ?? unknownText(text);
-  if (!units) record.complete = false;
+  if (!units) {
+    record.complete = false;
+    // Something was typed here that this does not name, so an undo of its undo could not say what it brings back.
+    if (here) here.lost = true;
+  }
   here?.add(record);
   return record;
 }
@@ -276,6 +292,134 @@ export function joinRecords(rows: readonly { record?: RowRecord; typed: string }
     for (const range of record.back) push(joined.back, range);
   }
   return joined;
+}
+
+/** A row of a page as it is stored: its typed text and, when it has one that can be read, its record. */
+export type RecordedRow = { operationId: string; typed: string; record?: RowRecord };
+
+/**
+ * What a naming plan (strict.ts, `planNames`) does to the rows it was made for, which it finds by comparing text.
+ * `typed`: the new typed text of each row that gave some to the recovery text, by operation ID; `moved`: the units whose
+ * text that is, by the row it was taken from; `named`: every unit the naming row names.
+ */
+export type NamingMoves = {
+  typed: ReadonlyMap<string, string>;
+  moved: ReadonlyMap<string, readonly UnitRange[]>;
+  named: readonly UnitRange[];
+};
+
+/**
+ * The records after a naming plan, for the write that carries it out: of each row in `plan.typed`, whose units leave
+ * `typed` and enter `moved`, and of the naming row. `rows`: every unacknowledged row of the page when the plan is carried
+ * out, in order, so also what was typed since it was made: that can only make a record incomplete without need.
+ * `deleted`: whether the server's state has a unit and shows it deleted.
+ *
+ * The naming row's `gone` pairs a copy it names with the unit that copy stands for, when that is gone from the server's
+ * state. It is complete if that or recovery text is the reason for every unit it names; a block is no unit, and goes with
+ * what it held.
+ *
+ * The plan compares text, and the records say what each unit is. A record is complete only where the two agree: they
+ * can take two equal letters for each other. Nor is one where a row of the page has no complete record.
+ */
+export function recordsAfterNaming(
+  rows: readonly RecordedRow[],
+  plan: NamingMoves,
+  deleted: (unit: Id) => boolean,
+): { rows: Map<string, { text: string; record: RowRecord }>; naming: RowRecord } {
+  const whole = recorded(rows.map(({ record }) => record));
+  const copies = rows.flatMap(({ record }) => record?.copies ?? []);
+  const naming = { ...emptyRecord("naming"), complete: whole };
+  const changed = new Map<string, { text: string; record: RowRecord }>();
+  /** Typing that is recovery text, of this plan and earlier ones. */
+  const recovery = rows.flatMap(({ record }) => record?.moved ?? []);
+  const stored = new Map(rows.map((row) => [row.operationId, row]));
+  for (const [operationId, text] of plan.typed) {
+    const { typed: before = "", record } = stored.get(operationId) ?? {};
+    // The plan names them one by one; joined first, the lists below are gone through once per run, not once per character.
+    const ranges: UnitRange[] = [];
+    for (const range of plan.moved.get(operationId) ?? []) push(ranges, range);
+    const units = ranges.flatMap((range) => standsFor(copies, range).map(({ source }) => source));
+    const parts = record && whole ? without(record.typed, before, units) : undefined;
+    if (record && parts?.text === text) {
+      const moved = [...record.moved];
+      for (const range of parts.taken) push(moved, range);
+      recovery.push(...parts.taken);
+      changed.set(operationId, { text, record: { ...record, typed: parts.left, moved } });
+    } else {
+      naming.complete = false;
+      changed.set(operationId, { text, record: { ...(record ?? emptyRecord()), complete: false, typed: unknownText(text) } });
+    }
+  }
+  const typed = rows.flatMap(({ record }) => record?.typed ?? []);
+  for (const range of plan.named) {
+    for (const { unit, source } of standsFor(copies, range)) {
+      for (let offset = 0; offset < source.len; offset++) {
+        const at = { client: source.client, clock: source.clock + offset };
+        const copy = { client: unit.client, clock: unit.clock + offset };
+        if (within(recovery, at)) continue;
+        if (within(typed, at)) naming.complete = false;
+        // Neither typed nor a copy: a block.
+        else if (keyOf(at) === keyOf(copy)) continue;
+        else if (deleted(at)) pushCopy(naming.gone, { ...copy, len: 1, source: at });
+        else naming.complete = false;
+      }
+    }
+  }
+  return { rows: changed, naming };
+}
+
+const within = (ranges: readonly UnitRange[], { client, clock }: Id) =>
+  ranges.some((range) => range.client === client && range.clock <= clock && clock < range.clock + range.len);
+
+/**
+ * What each unit of a range stands for after all of `copies`, read in order: from the last back, the latest one that
+ * names a unit says what it stands for, and that what it stood for until then.
+ */
+function standsFor(copies: readonly CopyRange[], { client, clock, len }: UnitRange): { unit: Id; source: UnitRange }[] {
+  let parts = [{ unit: { client, clock }, source: { client, clock, len } }];
+  for (let index = copies.length - 1; index >= 0; index--) {
+    const copy = copies[index]!;
+    const end = copy.clock + copy.len;
+    if (!parts.some(({ source }) => source.client === copy.client && source.clock < end && copy.clock < source.clock + source.len)) continue;
+    parts = parts.flatMap(({ unit, source }) => {
+      if (source.client !== copy.client) return [{ unit, source }];
+      const cut = (from: number, to: number, base: Id) =>
+        to > from
+          ? [{ unit: { client: unit.client, clock: unit.clock + from - source.clock }, source: { client: base.client, clock: base.clock, len: to - from } }]
+          : [];
+      const last = source.clock + source.len;
+      const from = Math.min(Math.max(source.clock, copy.clock), last);
+      const to = Math.max(from, Math.min(last, end));
+      return [
+        ...cut(source.clock, from, source),
+        ...cut(from, to, { client: copy.source.client, clock: copy.source.clock + from - copy.clock }),
+        ...cut(to, last, { client: source.client, clock: to }),
+      ];
+    });
+  }
+  return parts;
+}
+
+/**
+ * A row's typed text without the characters some units show, and the units on both sides; undefined unless each of
+ * `units` shows one of its own.
+ */
+function without(typed: readonly UnitRange[], text: string, units: readonly UnitRange[]): { text: string; left: UnitRange[]; taken: UnitRange[] } | undefined {
+  const wanted = new Set(units.flatMap(({ client, clock, len }) => Array.from({ length: len }, (_, offset) => keyOf({ client, clock: clock + offset }))));
+  if (wanted.size !== lengthOf(units)) return undefined;
+  const [left, taken]: [UnitRange[], UnitRange[]] = [[], []];
+  let [rest, at] = ["", 0];
+  for (const { client, clock, len } of typed) {
+    for (let offset = 0; offset < len; offset++, at++) {
+      const unit = { client, clock: clock < 0 ? clock : clock + offset, len: 1 };
+      if (clock >= 0 && wanted.delete(keyOf(unit))) push(taken, unit);
+      else {
+        push(left, unit);
+        rest += text[at];
+      }
+    }
+  }
+  return wanted.size ? undefined : { text: rest, left, taken };
 }
 
 const VERSION = 1;

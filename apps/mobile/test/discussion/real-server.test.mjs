@@ -631,11 +631,8 @@ it("replays an offline thread and edited reply exactly once across restarts", as
   f.loseReply();
   expect(await f.engine.sync()).toMatchObject({ phase: "retry" });
   await f.reopen();
-  expect((await f.project()).threads.some((thread) => thread.id === id)).toBe(false);
-  const sent = f.requests.length;
-  await f.engine.refreshSpaceCatalog(true);
-  expect(f.requests).toHaveLength(sent);
-  // Edit both again after rechecking access, while the first send is unconfirmed.
+  expect((await f.project()).threads.some((thread) => thread.id === id)).toBe(true);
+  // Edit both again while the first send is unconfirmed.
   await f.queue({ type: "comment.edit", commentId: first.id, body: "v3" }, id);
   const projected = (await f.project()).threads.find((thread) => thread.id === id);
   const replyLocal = projected.comments.at(-1);

@@ -9,6 +9,7 @@ import type { MobileCatalogEntry } from "../../src/reuse/contracts";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, type SyncTransport } from "../../src/sync";
 import { uuid7 } from "../../src/sync/outbox";
+import { untold } from "../document/edit/record-fixture";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 /**
@@ -114,7 +115,7 @@ async function setup(entries = member) {
       if (workspaceId !== undefined && !cloud.entries.some((entry) => entry.type === "space" && entry.id === workspaceId)) {
         throw apiError(404, { error: "not_found" });
       }
-      observe?.({ serverTime: String(cloud.now), authorizedUntil: String(cloud.now + HOUR) });
+      observe?.({ mode: "enabled", serverTime: String(cloud.now), authorizedUntil: String(cloud.now + HOUR) });
       const ownedByCurrentAccount = workspaceId !== undefined && cloud.owned.has(workspaceId);
       return { revision: 1, instanceRevision: 1, limits: {}, features: {}, storage: null, ...(ownedByCurrentAccount && { ownedByCurrentAccount }) };
     },
@@ -172,7 +173,7 @@ async function setup(entries = member) {
     /** Types into a downloaded page. The update carries the server's text too, as a structural edit's can. */
     async type(pageId: string, typed = TYPED) {
       const update = recoveryUpdate(SERVER_TEXT + typed);
-      const operationId = await app.drafts.journal.queue({ pageId, session: cloud.session, generation, update, typed });
+      const operationId = await app.drafts.journal.queue({ pageId, session: cloud.session, generation, update, typed, record: untold(typed) });
       return { operation_id: operationId, bytes: update };
     },
     stored: (pageId: string) =>
@@ -283,13 +284,17 @@ describe("a page deleted while its edits were locked", () => {
     const { device, publish } = await setup();
     const rows = [await device.type(deleted.id)];
     await device.restart();
+    expect(await device.locked()).toEqual([]);
+    await device.expire();
     await expectLocked(device, deleted.id, rows);
     publish(without(deleted));
     await device.sync(2);
     await expectRecoveryText(device, deleted.id);
 
-    // The text stays available through the next restart, once the server confirms the account again.
+    // The text stays available through the next restart, and again once the server renews a limit that ran out.
     await device.restart();
+    await expectRecoveryText(device, deleted.id);
+    await device.expire();
     expect(await device.drafts.read(deleted.id)).toBeUndefined();
     await device.sync();
     await expectRecoveryText(device, deleted.id);
@@ -415,7 +420,7 @@ it("keeps recovery text of unknown origin locked after the account is confirmed 
   expect(await device.replica.read("SELECT bytes FROM sync_detached_updates")).toEqual([{ bytes }]);
 });
 
-it("does not take a guest refusal for a deadline the account had as a member", async () => {
+it("ends a former member's limit once the server answers them as a guest, and sends what they typed on a page they may still edit", async () => {
   const { cloud, device, publish } = await setup();
   const shared = page("shared-note", team.id, { role: "editor", tree: { ...inSpace, section: "shared", spaceRow: null, sharedGrant: "0:1" } });
   publish([...member, shared]);
@@ -424,5 +429,7 @@ it("does not take a guest refusal for a deadline the account had as a member", a
   cloud.guest = true;
   publish([{ ...sidebar, homePageId: null }, shared]);
   await device.sync(3);
-  await expectLocked(device, shared.id, rows);
+  await expectReleased(device, shared.id, rows);
+  await device.expire();
+  expect(await device.locked()).toEqual([]);
 });
