@@ -203,6 +203,85 @@ it("parity with the web: a paragraph after a bulleted list made a bullet joins t
     check: (result) => expect(result).toEqual({ ipad: joinedByWeb, web: joinedByWeb }),
   }));
 
+// Another list kind chosen in a list changes the whole list the caret is in, its nested lists too when to-dos are made or
+// unmade, and it joins a list of the new kind beside it.
+const listOf = (list, ...items) => ({ type: list, content: items });
+const itemOf = (text, ...content) => ({ type: "listItem", content: [paragraph(text), ...content] });
+const todoOf = (checked, text, ...content) => ({ type: "taskItem", attrs: { checked }, content: [paragraph(text), ...content] });
+const nestedBullets = listOf("bulletList", itemOf("Alpha"), itemOf("Beta", listOf("bulletList", itemOf("Deep"))));
+const nestedTodos = listOf("taskList", todoOf(true, "Alpha"), todoOf(false, "Beta", listOf("taskList", todoOf(true, "Deep"))));
+for (const [title, content, blockType, command, lines] of [
+  [
+    "bullets made numbers",
+    [nestedBullets],
+    "ordered",
+    "toggleOrderedList",
+    [
+      "orderedList{start=1}",
+      "  listItem",
+      "    paragraph: Alpha",
+      "  listItem",
+      "    paragraph: Betatyped",
+      "    bulletList",
+      "      listItem",
+      "        paragraph: Deep",
+    ],
+  ],
+  [
+    "bullets made to-dos",
+    [nestedBullets],
+    "task",
+    "toggleTaskList",
+    [
+      "taskList",
+      "  taskItem{checked=false}",
+      "    paragraph: Alpha",
+      "  taskItem{checked=false}",
+      "    paragraph: Betatyped",
+      "    taskList",
+      "      taskItem{checked=false}",
+      "        paragraph: Deep",
+    ],
+  ],
+  [
+    "to-dos made bullets",
+    [nestedTodos],
+    "bullet",
+    "toggleBulletList",
+    [
+      "bulletList",
+      "  listItem",
+      "    paragraph: Alpha",
+      "  listItem",
+      "    paragraph: Betatyped",
+      "    bulletList",
+      "      listItem",
+      "        paragraph: Deep",
+    ],
+  ],
+  [
+    "bullets below numbers made numbers",
+    [listOf("orderedList", itemOf("Alpha")), listOf("bulletList", itemOf("Beta"))],
+    "ordered",
+    "toggleOrderedList",
+    ["orderedList{start=1}", "  listItem", "    paragraph: Alpha", "  listItem", "    paragraph: Betatyped"],
+  ],
+])
+  it(`parity with the web: ${title}, then typing`, () => {
+    const all = [...lines, "paragraph: End"];
+    return parity({
+      content: { type: "doc", content: [...content, paragraph("End")] },
+      needle: "Beta",
+      atStart: false,
+      edit: thenType((p) => ({ type: "setBlockType", at: at(p, "Beta"), blockType })),
+      web: async (tab) => {
+        expect(await tab.command(command)).toBe(true);
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad: all, web: all }),
+    });
+  });
+
 /** Two bulleted lists with a paragraph between them. */
 const betweenLists = {
   type: "doc",
@@ -277,8 +356,8 @@ it(`${DIFFERS}: at the start of the paragraph after a quote, the iPad takes it i
   }));
 
 // What the iPad does not do, and what the browser makes of it: it takes a list item's first line out of the list as a
-// heading, takes one level off a nested item, and makes the whole list one of the other kind.
-it("the iPad refuses to make a list item's first line a heading, a nested item a paragraph and an item one of another list, and changes nothing", async () => {
+// heading, and takes one level off a nested item. (The browser alone changes the last list's kind here.)
+it("the iPad refuses to make a list item's first line a heading and a nested item a paragraph, and changes nothing", async () => {
   const item = (...content) => ({ type: "listItem", content });
   const bullets = (...items) => ({ type: "bulletList", content: items });
   const world = await onePage([
@@ -291,8 +370,6 @@ it("the iPad refuses to make a list item's first line a heading, a nested item a
   for (const [needle, blockType] of [
     ["headtwo", "heading2"],
     ["nesttwo", "paragraph"],
-    ["kindtwo", "ordered"],
-    ["kindtwo", "task"],
   ])
     expect(statuses(onIpad.setType(pane, needle, blockType)), `${needle}: ${blockType}`).toEqual(["refused:unsupported"]);
   await expectSame(world, before);

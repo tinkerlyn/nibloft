@@ -5,9 +5,10 @@ import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
 import { attributesReason, offsetIsValid, touchesProtected, type BlockRef, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
 import { planInsertInline, type InsertInline } from "./inlines";
+import { changeListKind } from "./listKind";
 import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
-import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs } from "./wire";
+import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs, writeAttributes } from "./wire";
 import { planCallout } from "./callout";
 
 export type EditIntent =
@@ -498,16 +499,6 @@ function reconcileInline(entry: Entry, updated: ProseMirrorNode) {
 
 function rewriteSplitSuffix(entry: Entry, right: ProseMirrorNode, offset: number) {
   return offset === 0 ? noChange : reconcileInline(entry, right);
-}
-
-/** Only used on a verified clean element whose type is unchanged. */
-function writeAttributes(y: Y.XmlElement, node: ProseMirrorNode) {
-  const element = y as Y.XmlElement<Record<string, Attribute>>;
-  for (const [key, value] of Object.entries(node.attrs)) {
-    const previous = element.getAttribute(key);
-    if (value === null && previous !== undefined) element.removeAttribute(key);
-    else if (value !== null && value !== previous) element.setAttribute(key, value);
-  }
 }
 
 function split(snapshot: Inspection, entry: Entry, offset: number, read: ReadBlock): Plan {
@@ -1355,6 +1346,8 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
       return join(inspection, previous, entry, read);
     }
     case "convertToList":
+      if (entry.view.name === intent.listType) return noChange;
+      if (isList(entry.view.name) && isList(intent.listType)) return changeListKind(inspection, entry, intent.listType, read);
       return convertToList(inspection, entry, intent.listType, read);
     case "wrapInQuote":
       return wrapInQuote(inspection, entry);

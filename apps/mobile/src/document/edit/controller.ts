@@ -872,10 +872,10 @@ export class DocumentController {
     const { entry } = located;
     if (isAtom(entry.block)) return refused(entry.block.kind === "card" ? "protected" : "unsupported");
     if (!entry.model) return refused("unsupported");
-    const list = blockType === "bullet" || blockType === "ordered" || blockType === "task";
+    const listType = blockType === "bullet" ? "bulletList" : blockType === "ordered" ? "orderedList" : blockType === "task" ? "taskList" : undefined;
     if (entry.item) {
-      // Changing a list's type has no model intent.
-      if (list) return blockType === entry.item.kind ? done : refused("unsupported");
+      // A line of a quote inside the item starts a list there, below.
+      if (listType && entry.parent === entry.item.ref) return blockType === entry.item.kind ? done : this.changeListKind(at, entry.item.list, listType);
       if (entry.first && blockType === "paragraph") {
         // Text on a top-level item lifts it out of its list; a nested item would only move to the outer list.
         if (entry.item.depth > 0) return refused("unsupported");
@@ -885,15 +885,20 @@ export class DocumentController {
     }
     if (this.weight(entry.model) > COPY_LIMIT) return refused("too-large");
     const keep = this.keepCaret(at, at.block);
-    if (list) {
-      const listType = blockType === "bullet" ? "bulletList" : blockType === "ordered" ? "orderedList" : "taskList";
-      return this.outcome(this.runner().apply({ type: "convertToList", block: at.block, listType }), keep);
-    }
+    if (listType) return this.outcome(this.runner().apply({ type: "convertToList", block: at.block, listType }), keep);
     const intent: EditIntent =
       blockType === "paragraph"
         ? { type: "setBlockType", block: at.block, blockType: "paragraph" }
         : { type: "setBlockType", block: at.block, blockType: "heading", level: blockType === "heading1" ? 1 : blockType === "heading2" ? 2 : 3 };
     return this.outcome(this.runner().apply(intent), keep);
+  }
+
+  /** Makes the whole list the caret's item is in one of another kind, as the web's commands do. */
+  private changeListKind(at: Point, ref: string, listType: "bulletList" | "orderedList" | "taskList"): Outcome {
+    const list = this.tree().get(ref)?.block;
+    if (list?.kind !== "block") return refused("unsupported");
+    if (this.weight(list) > COPY_LIMIT) return refused("too-large");
+    return this.outcome(this.runner().apply({ type: "convertToList", block: ref, listType }), this.keepCaret(at, list.children[0].ref));
   }
 
   /**

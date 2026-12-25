@@ -367,13 +367,58 @@ describe("structure", () => {
       // A retyped block is a new element: the caret keeps its offset there. A heading level change keeps the element.
       expect(ack.selection ?? range(ref(), 2)).toEqual(range(ref(), 2));
     }
-    refuses(session, { type: "setBlockType", at: point(ref(), 2), blockType: "bullet" }, "unsupported");
     applies(session, { type: "setBlockType", at: point(ref(), 2), blockType: "ordered" });
     refuses(session, { type: "setBlockType", at: point(session.ref(2), 0), blockType: "paragraph" }, "unsupported");
     refuses(session, { type: "setBlockType", at: point(session.ref(1), 0), blockType: "heading1" }, "unsupported");
     refuses(session, { type: "setBlockType", at: point(session.ref(3), 0), blockType: "heading1" }, "protected");
     applies(session, { type: "setBlockType", at: point(session.ref(1), 0), blockType: "paragraph" });
     expect(session.replica.blocks[1]).toMatchObject({ kind: "paragraph" });
+  });
+
+  test("another list kind changes the whole list, in one step, with the caret where it was", () => {
+    const task = (checked: boolean, ...children: ContentNode[]) => node("taskItem", { checked }, ...children);
+    const shown = (session: ReturnType<typeof open>) =>
+      session.replica.blocks.map(
+        (block, i) =>
+          `${"  ".repeat(block.depth ?? 0)}${block.continuation ? "+" : block.kind === "task" ? (block.checked ? "[x]" : "[ ]") : block.marker} ${session.text(i)}`,
+      );
+    const nested = node("bulletList", {}, item(p("one"), p("more")), item(p("two"), node("bulletList", {}, item(p("deep")))), item(p("three")));
+    const tasks = node("taskList", {}, task(true, p("done")), task(false, p("open"), node("taskList", {}, task(true, p("in")))));
+    for (const [body, at, blockType, after] of [
+      [[nested], 2, "ordered", ["1. one", "+ more", "2. two", "  • deep", "3. three"]],
+      [[nested], 1, "task", ["[ ] one", "+ more", "[ ] two", "  [ ] deep", "[ ] three"]],
+      // On a line of the nested list, that one alone.
+      [[nested], 3, "ordered", ["• one", "+ more", "• two", "  1. deep", "• three"]],
+      [[tasks], 0, "bullet", ["• done", "• open", "  • in"]],
+      [[tasks], 2, "ordered", ["[x] done", "[ ] open", "  1. in"]],
+      // One of the new kind right above or below it takes the items in.
+      [[node("orderedList", { start: 3 }, item(p("a"))), nested], 1, "ordered", ["3. a", "4. one", "+ more", "5. two", "  • deep", "6. three"]],
+      [[tasks, nested], 0, "bullet", ["• done", "• open", "  • in", "• one", "+ more", "• two", "  • deep", "• three"]],
+    ] as const) {
+      const session = open([...body, p("end")], { trailingParagraph: true });
+      const before = session.replica.blocks.map(({ ref: _, ...block }) => block);
+      const { selection } = applies(session, { type: "setBlockType", at: point(session.ref(at), 2), blockType });
+      expect(shown(session).slice(0, -1)).toEqual(after);
+      expect(selection).toEqual(range(session.ref(at), 2));
+      applies(session, { type: "undo" });
+      expect(session.replica.blocks.map(({ ref: _, ...block }) => block)).toEqual(before);
+    }
+  });
+
+  test("another list kind: refused with a card in the list and where it would copy too much, a new list in an item's quote", () => {
+    const session = open([
+      node("bulletList", {}, item(p("one"), node("futureBlock", {}, p("x"))), item(p("two"))),
+      p("between"),
+      node("bulletList", {}, item(p("w".repeat(13_000))), item(p("w".repeat(13_000)))),
+      p("between"),
+      node("bulletList", {}, item(p("three"), node("blockquote", {}, p("said")))),
+    ]);
+    const at = (text: string) => session.replica.blocks.findIndex((_, i) => session.text(i).startsWith(text));
+    refuses(session, { type: "setBlockType", at: point(session.ref(at("two")), 0), blockType: "ordered" }, "protected");
+    refuses(session, { type: "setBlockType", at: point(session.ref(at("www")), 0), blockType: "ordered" }, "too-large");
+    applies(session, { type: "setBlockType", at: point(session.ref(at("said")), 0), blockType: "ordered" });
+    expect(session.block(at("said"))).toMatchObject({ kind: "ordered", quote: 1, depth: 1 });
+    expect(session.block(at("three"))).toMatchObject({ kind: "bullet", depth: 0 });
   });
 
   test("a divider goes after the root block holding the caret, a quote around its line, and the page never ends with either", () => {

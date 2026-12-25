@@ -250,15 +250,16 @@ const IN_AN_ITEM: Record<string, string> = {
   "above: plain text": "protected",
   "above: indent": "protected",
   "above: outdent": "protected",
+  // These would copy the whole list, and the card with it.
+  "above: to-do": "protected",
+  "below: numbers": "protected",
   "above: heading 2": "unsupported",
-  "above: to-do": "unsupported",
   // As on the web: an item starts with a line of its own.
   "above: a quote": "unsupported",
   "on it: Enter": "unsupported",
   // The next item's line goes to the end of this item, after the card.
   "below: Backspace at the start": "applied",
   "below: heading 2": "unsupported",
-  "below: numbers": "unsupported",
   "below: indent": "applied",
 };
 const without = (table: Record<string, string>, ...places: string[]) =>

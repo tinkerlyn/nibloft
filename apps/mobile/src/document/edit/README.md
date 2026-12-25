@@ -30,7 +30,7 @@ The adapter turns every editable text block into one display block and every oth
 | Content | Display | Editing |
 | --- | --- | --- |
 | Paragraphs and headings 1–3, at the root, in list items, in quotes and in callouts | Text block with alignment and text colour | Full text editing and marks |
-| Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check |
+| Bulleted, numbered and to-do list items | Their paragraphs, indented by depth, with the marker or checkbox the read view draws (`listMarker` for `start` and `a`, `A`, `i`, `I`). Later paragraphs of an item are indented continuations without a marker. | Text, Enter, Backspace, indent, outdent, check; another kind for the whole list |
 | Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out; Quote in the block type menu puts a line in and takes it out |
 | Callouts, also in a list item, in a quote and in each other | Their blocks in the box the read view draws: the emoji on the first line, the background of the callout's colour | As the blocks in it. **Highlighted block** in the Block type menu, the web's name for a callout, puts a line in one and takes it out again; Backspace lifts the first line out, and Enter on an empty line ends the callout. The emoji and the colour stay as they are stored: only the web changes them. |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root, in the place of an empty line |
@@ -156,7 +156,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `toggleCallout` | `liftFromCallout` on a leaf that stands in a callout, else `wrapInCallout`. A line of a list or a quote inside a callout goes into one of its own there; the first line of a list item is refused as `unsupported`, as the web's command does nothing there. |
 | `toggleMark`, `setLink` | `toggleMark` (a link change removes the old link, then adds the new one, in one undo step) |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
-| `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
+| `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change, and another kind is `convertToList` on the list: the whole list the item is in changes, as on the web. Refused as `protected` with a card in the list, and as `too-large` for a list beyond the limit of one edit |
 | `insertBlock` | For a quote on a line of text, `wrapInQuote`, or `liftFromQuote` on a line that is in a quote; the caret stays where it was in the line. A quote whose rest would be copied beyond the limit of one edit is refused as `too-large`, and a list item's first line as `unsupported`: the web's command does nothing there. For a divider, and for a quote beside a card or a divider, `insertBlock` before the next root block, and `deleteBlock` on the caret's line when that is an empty line of the page; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
 | `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
 | `insertInline` | `insertInline` with a space after the item, as an undo step of its own; refused as `conflict` when other characters than `expected` stand in the range |
@@ -3000,9 +3000,9 @@ create them. All pass.
 **Parity with the web.** `parity` makes the same edit on two copies of a fixture, on the iPad as an `edits` intent and
 in the browser with keys or the web's command, and compares the two documents: Enter at the start and end of a
 heading, Enter at the end of a list item and in a quote, Backspace at the start of a paragraph, of a later list item
-and of a quote inside an item, Tab and Shift-Tab. In and beside callouts: Enter, Backspace at the start of the first
-line, of the line after one and right below a nested one, and the menu's Callout on a paragraph, on a heading and in one.
-All pass but the list join below.
+and of a quote inside an item, Tab and Shift-Tab, and the block type menu's quote, divider and list kinds. In and beside
+callouts: Enter, Backspace at the start of the first line, of the line after one and right below a nested one, and the
+menu's Callout on a paragraph, on a heading and in one. All pass but the list join below.
 
 **Known faults.** Each is reduced to its smallest sequence in the scenario's comment and kept asserting the correct
 behaviour as `it.fails`, through `pinnedFault` (`test/document/mixed/expect.mjs`): the scenario ends by passing one
@@ -4939,6 +4939,10 @@ its rows alone decide and for all of them, and what opening takes, with limits a
 - **Divider in the block type menu.** In a list, a quote or a callout, the iPad puts it below the whole of it, also when
   the caret's line is empty; the web puts it where the caret is, inside. Pinned in `parity.mixed.mjs`, "known difference
   ... Divider". In the middle of a line with text the web cuts the line in two around it; the iPad leaves the line whole.
+- **The kind a list already is**, chosen again, takes the item out of its list on the web. On the iPad it changes nothing;
+  Text takes a top-level item out.
+- **A list between two lists of the kind it is made** joins only the one above it on the iPad, and both on the web, as a
+  paragraph made a list item does ("A paragraph between two bulleted lists made a bullet", under Known faults).
 - **Typing in a list item the browser moves** is shown once, in another place. When a browser swaps two list items,
   y-tiptap writes each item's new text into the item that was there. What the iPad typed meanwhile stays with the item
   it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.
@@ -5082,7 +5086,6 @@ edit of the same lines. These a person can meet in ordinary use:
   with the emoji and colour the iPad knew. A browser that changes them at the same moment changes the other one alone.
   Held in `together.callouts.mixed.mjs`, "the iPad takes a line out of the middle of a callout ...". A line cannot be
   taken out from between two blocks the model does not know: one of them would have to be copied.
-- Changing a list's type. The model has no intent for it.
 - **The iPad's formatting is lost when a browser moves its line: known fault, not yet cured.** The
   person makes a word bold, links it or checks a to-do on the iPad. A browser that has not seen it joins that line to
   the one above, gives it another type, indents it, or presses Enter in front of the word. The text is there once, and

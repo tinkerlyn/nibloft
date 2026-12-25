@@ -268,6 +268,26 @@ describe("recording", () => {
     expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
   });
 
+  it("journals and sends a list made one of another kind, and undo takes it back", async () => {
+    const task = (checked: boolean, text: string) => content.node("taskItem", { checked }, p(text));
+    const { w, d, a } = await opened([content.node("taskList", {}, task(true, "alpha"), task(false, "beta")), p("end")]);
+    const kinds = () => freshFlattening(w.server.doc("p")).map((block) => [block.kind, block.checked, blockText(block)]);
+    const before = kinds();
+    expect(a.edit({ type: "setBlockType", at: { block: a.view!.blocks[1]!.ref, offset: 2 }, blockType: "ordered" }).status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(await d.rows()).toEqual([]);
+    expect(kinds()).toEqual([
+      ["ordered", undefined, "alpha"],
+      ["ordered", undefined, "beta"],
+      ["paragraph", undefined, "end"],
+    ]);
+    expect(a.undo().status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(kinds()).toEqual(before);
+  });
+
   it("journals and sends a divider in the place of an empty line, and undo takes it back", async () => {
     const { w, d, a } = await opened([p("alpha"), p(""), p("end")]);
     const kinds = () => freshFlattening(w.server.doc("p")).map((block) => [block.kind, blockText(block)]);

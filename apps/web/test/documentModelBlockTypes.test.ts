@@ -56,7 +56,7 @@ type Case = {
   command: string;
   intents: (line: Block, around: Block[], model: DocumentBinding) => EditIntent[];
   only?: (line: Block, around: Block[]) => boolean;
-  sameItems?: boolean;
+  sameItems?: boolean | "fewer";
 };
 
 /** Makes the edit on every line in both editors, and takes the model's back in one step. Returns how many lines changed. */
@@ -85,7 +85,9 @@ function compareEveryLine({ name, document, command, intents, only = () => true,
       label,
     ).toBe(done);
     expect(normalizedWire(body(native)), label).toEqual(normalizedWire(body(web)));
-    if (sameItems) expect(deletedItemClocks(base, native), label).toEqual(deletedItemClocks(base, web));
+    const [gone, goneOnWeb] = [native, web].map((doc) => deletedItemClocks(base, doc));
+    if (sameItems === "fewer") expect(goneOnWeb, label).toEqual(expect.arrayContaining(gone));
+    else if (sameItems) expect(gone, label).toEqual(goneOnWeb);
     if (done) {
       changed++;
       undo.undo();
@@ -139,4 +141,51 @@ test.each([
 ])("Divider on every empty line writes what the web's command writes: %s", (name, document, changed, sameItems) => {
   const only = (line: Block, around: Block[]) => line.kind === "text-block" && !line.length && !around.length;
   expect(compareEveryLine({ name, document, command: "setHorizontalRule", intents: divide, only, sameItems }).changed).toBe(changed);
+});
+
+const kinds = { toggleBulletList: "bulletList", toggleOrderedList: "orderedList", toggleTaskList: "taskList" } as const;
+const isItem = (block?: Block) => block?.name === "listItem" || block?.name === "taskItem";
+const task = (attrs: Record<string, unknown> | null, ...content: PMNode[]) => node("taskItem", attrs, ...content);
+const tasks = (...content: PMNode[]) => node("taskList", null, ...content);
+
+test.each<[string, PMNode, number[], Case["sameItems"]?]>([
+  [
+    "bullets with a nested list, colours and further paragraphs",
+    doc(p("one"), ul(li(rich(), p("more")), node("listItem", { color: "red", blockId: "item" }, p("two"), ul(li(p("deep")), li(p())))), p("end")),
+    [0, 5, 5],
+  ],
+  [
+    "a list of every kind inside another",
+    doc(ol({ start: 3, type: "a", blockId: "list" }, li(p("one"), tasks(task({ checked: true }, p("done"))), ul(li(p("deep")))), li(p("two"))), p("end")),
+    [3, 2, 3],
+  ],
+  [
+    "to-dos, checked, repeated and nested",
+    doc(
+      tasks(task({ checked: true, color: "blue" }, p("one"), tasks(task({ checked: true }, p("in")))), task({ repeat: "daily" }, p("two"), quote(p("said")))),
+      p("end"),
+    ),
+    [3, 3, 0],
+  ],
+  // The first of each two becomes one list with the one after it, the second with the one before it. The web's binding
+  // writes more of the neighbour anew than the model.
+  [
+    "bullets below numbers and to-dos",
+    doc(ol({ start: 4 }, li(p("a"))), ul(li(p("b")), li(p("c"))), p("x"), tasks(task(null, p("d"))), ul(li(p("e"))), p("end")),
+    [2, 4, 4],
+    "fewer",
+  ],
+  // Numbers of another style stay a list of their own.
+  ["beside a list lettered a, b, c", doc(ol({ type: "a" }, li(p("a"))), ul(li(p("b"))), ol({ type: "1", start: 7 }, li(p("c"))), p("end")), [2, 1, 3], "fewer"],
+  ["lists in quotes, and a quote with a list in an item", doc(quote(ul(li(p("a"))), p("b")), ul(li(p("c"), quote(ul(li(p("d")))))), p("end")), [0, 3, 3]],
+  ["a list in a callout", doc(callout(p("above"), ul(li(p("one"), ul(li(p("deep")))), li(p("two")))), p("end")), [0, 3, 3]],
+])("a list made one of another kind is what the web's toggle writes, from every line in it: %s", (name, document, changed, sameItems = true) => {
+  const all = (Object.keys(kinds) as (keyof typeof kinds)[]).map((command) => {
+    const listType = kinds[command];
+    // For the kind it already is, the web takes the item out of the list and the model does nothing.
+    const only = (_: Block, [item, list]: Block[]) => isItem(item) && list.name !== listType;
+    const intents = (_: Block, [, list]: Block[]): EditIntent[] => [{ type: "convertToList", block: list.ref, listType }];
+    return compareEveryLine({ name: `${name}, ${command}`, document, command, intents, only, sameItems }).changed;
+  });
+  expect(all).toEqual(changed);
 });

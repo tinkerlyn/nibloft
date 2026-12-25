@@ -94,6 +94,7 @@ function open(state: Uint8Array) {
 function editsAt(all: readonly Block[], index: number): EditIntent[] {
   const { ref: block, name } = all[index]!;
   const edits: EditIntent[] = [{ type: "deleteBlock", block }];
+  if (name === "bulletList") edits.push({ type: "convertToList", block, listType: "orderedList" }, { type: "convertToList", block, listType: "taskList" });
   if (name === "listItem") edits.push({ type: "indentListItem", block }, { type: "outdentListItem", block });
   if (!isText(all[index]!)) return edits;
   const next = all.slice(index + 1).find(isText);

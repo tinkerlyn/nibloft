@@ -2,7 +2,7 @@ import { Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { createEncoder, toUint8Array, writeAny } from "lib0/encoding";
 import { digest } from "lib0/hash/sha256";
 import * as Y from "yjs";
-import { documentSchema, validAttribute } from "./schema";
+import { documentSchema, validAttribute, type Attribute } from "./schema";
 
 const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -83,6 +83,16 @@ export const markAttrs = (marks: readonly Mark[]) => Object.fromEntries(marks.ma
 
 /** The same for text that shares a stored run's format: a mark read from the document as it is stored there. */
 export const storedMarkAttrs = (marks: readonly Mark[]) => Object.fromEntries(marks.map((mark) => [markKey(mark), storedAttrs.get(mark) ?? mark.attrs]));
+
+/** Only used on a verified clean element whose type is unchanged. */
+export function writeAttributes(y: Y.XmlElement, node: ProseMirrorNode) {
+  const element = y as Y.XmlElement<Record<string, Attribute>>;
+  for (const [key, value] of Object.entries(node.attrs)) {
+    const previous = element.getAttribute(key);
+    if (value === null && previous !== undefined) element.removeAttribute(key);
+    else if (value !== null && value !== previous) element.setAttribute(key, value);
+  }
+}
 
 /** Serialize only newly constructed or verified clean content, never a native projection. */
 export function newElement(node: ProseMirrorNode): Y.XmlElement {

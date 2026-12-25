@@ -2,7 +2,7 @@ import { type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { prosemirrorToYXmlFragment } from "@tiptap/y-tiptap";
 import { expect, test } from "vitest";
 import * as Y from "yjs";
-import { bindDocument, type Block, type DocumentBinding, type EditIntent } from "../src/index";
+import { bindDocument, DOCUMENT_EDIT_ORIGIN, type Block, type DocumentBinding, type EditIntent } from "../src/index";
 import { documentSchema as schema } from "../src/schema";
 import { body, element, textType } from "./fixtures";
 
@@ -96,6 +96,48 @@ test("a known divider can be removed, a protected block cannot, and a paragraph 
   expect(apply(model, { type: "convertToList", block: paragraph.ref, listType: "taskList" })).toMatchObject({ ok: true, removed: [paragraph.ref] });
   expect(model.project().blocks.map((block) => block.name)).toEqual(["taskList", "futureBlock"]);
   expect(texts(model.project().blocks)).toEqual(["prose"]);
+});
+
+test("a list becomes one of another kind in one step to undo, with the caret in its first item; the same kind changes nothing", () => {
+  const doc = documentWith(p("above"), ul(li(p("one"), ul(li(p("deep")))), li(p("two"))), p("below"));
+  const model = bindDocument(body(doc));
+  const undo = new Y.UndoManager(body(doc), { trackedOrigins: new Set([DOCUMENT_EDIT_ORIGIN]), captureTimeout: 0 });
+  const names = () => model.project().blocks.map((block) => block.name);
+  for (const listType of ["orderedList", "taskList", "bulletList"] as const) {
+    const list = model.project().blocks[1];
+    const result = apply(model, { type: "convertToList", block: list.ref, listType });
+    expect(result).toMatchObject({ ok: true, removed: expect.arrayContaining([list.ref]) });
+    expect(names()).toEqual(["paragraph", listType, "paragraph"]);
+    expect(texts(model.project().blocks)).toEqual(["above", "one", "deep", "two", "below"]);
+    if (!result.ok) continue;
+    const start = { block: children(children(model.project().blocks[1])[0])[0].ref, offset: 0 };
+    expect(model.resolveSelection(result.selection!)).toEqual({ from: start, to: start });
+  }
+  const vector = Y.encodeStateVector(doc);
+  expect(apply(model, { type: "convertToList", block: model.project().blocks[1].ref, listType: "bulletList" })).toMatchObject({ ok: true, changed: [] });
+  expect(Y.encodeStateVector(doc)).toEqual(vector);
+  for (const name of ["taskList", "orderedList", "bulletList"]) {
+    undo.undo();
+    expect(names()).toEqual(["paragraph", name, "paragraph"]);
+    expect(texts(model.project().blocks)).toEqual(["above", "one", "deep", "two", "below"]);
+  }
+});
+
+test("a list with something this version does not know in it keeps its kind, and one beside it joins it without touching it", () => {
+  const doc = documentWith(ul(li(p("one"))), ul(li(p("two"))));
+  const known = element(body(doc), 0);
+  element(known, 0).push([new Y.XmlElement("futureBlock")]);
+  const model = bindDocument(body(doc));
+  const [first] = model.project().blocks;
+  expect(apply(model, { type: "convertToList", block: first.ref, listType: "taskList" })).toEqual({ ok: false, reason: "protected-content" });
+  expect(apply(model, { type: "convertToList", block: model.project().blocks[1].ref, listType: "orderedList" })).toMatchObject({ ok: true });
+  expect(apply(model, { type: "convertToList", block: model.project().blocks[1].ref, listType: "bulletList" })).toMatchObject({
+    ok: true,
+    removed: expect.not.arrayContaining([first.ref]),
+  });
+  expect(model.project().blocks.map((block) => block.ref)).toEqual([first.ref]);
+  expect(texts(model.project().blocks)).toEqual(["one", "two"]);
+  expect(element(known, 0).get(1)).toMatchObject({ nodeName: "futureBlock" });
 });
 
 test("Backspace lifts the first line of an item and deleting the last item removes its empty list", () => {

@@ -102,7 +102,7 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   await drain(() => !marks("intro", 0).includes("link"));
   cases.push("⌘K asks for an address in a native alert, sets and removes the link; Open Link reports it");
 
-  // Block types from the shortcuts and the shortcut bar. A list's type cannot change: Text lifts the item out first.
+  // Block types from the shortcuts and the shortcut bar. Text lifts the item out of its list.
   await step("select", { selection: selection("intro", 3) });
   for (const name of ["heading1", "heading2", "heading3", "paragraph", "bullet", "paragraph", "ordered", "paragraph", "task", "paragraph"] as const) {
     await run("key", name, (find) => find("intro")?.kind === name && !find("intro")?.depth);
@@ -110,10 +110,15 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   }
   await run("key", "bullet", (find) => find("intro")?.kind === "bullet");
   await step("select", { selection: selection("intro", 3) });
-  const listType = deliveries.length;
-  await step("key", { name: "ordered" });
-  await drain(() => refusedAck(listType, "unsupported"));
-  check(block("intro")?.kind === "bullet", "Changing a list's type changed the Document");
+  const words = text("intro");
+  for (const name of ["ordered", "task", "bullet"] as const) {
+    await run("bar", name, (find) => find("intro")?.kind === name && text("intro") === words);
+    await step("select", { selection: selection("intro", 3) });
+  }
+  const headingInList = deliveries.length;
+  await step("key", { name: "heading1" });
+  await drain(() => refusedAck(headingInList, "unsupported"));
+  check(block("intro")?.kind === "bullet", "A refused heading in a list changed the Document");
   await run("key", "paragraph", (find) => find("intro")?.kind === "paragraph");
   // An item indents under the item before it.
   await step("select", { selection: selection("ordered-next", 3) });
@@ -135,13 +140,12 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   }
   cases.push("⌘⌥0–3, ⌘⇧7–9, Tab and ⇧Tab, and the shortcut bar's block menu, indent and outdent change the block");
   cases.push("The block menu's Callout puts the line in a callout and takes it out again");
-  cases.push("Changing a list's type is refused and leaves the Document as it was");
+  cases.push("The shortcut bar's block menu makes a list one of another kind, with its text; a heading in a list is refused");
 
   await step("select", { selection: selection("intro", 3) });
-  const intro = text("intro");
-  await run("bar", "quote", (find) => find("intro")?.quote === 1 && text("intro") === intro);
+  await run("bar", "quote", (find) => find("intro")?.quote === 1 && text("intro") === words);
   await step("select", { selection: selection("intro", 3) });
-  await run("bar", "quote", (find) => !find("intro")?.quote && text("intro") === intro);
+  await run("bar", "quote", (find) => !find("intro")?.quote && text("intro") === words);
   await step("select", { selection: selection("intro", 3) });
   await run("bar", "divider", () => after("intro")?.kind === "divider");
   const inserted = after("intro")!.ref;
