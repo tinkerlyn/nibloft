@@ -1,4 +1,4 @@
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AccessibilityInfo, Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import Constants from "expo-constants";
 import { copyShellText } from "../../../modules/shell";
@@ -12,10 +12,12 @@ import type { MessageKey } from "../../reuse/i18n";
 import { ShellContext } from "../../shell/context";
 import { DocumentInput, type DocumentInputHandle } from "../input/DocumentInput";
 import type { Delivery, InputEvent, Refusal, Snapshot } from "../input/protocol";
+import { pageAt, type Place } from "../places";
 import { DocumentBlock } from "../read/blocks";
 import { linkTarget, type ReadBlock } from "../read/model";
 import { ReaderContext, typeStyle, type Reader } from "../read/Prose";
 import { usePageImages } from "../read/usePageImages";
+import { ScrollerContext, useScroller } from "../../tabs/scroller";
 import type { Block } from "./journal";
 import type { DocumentEditing } from "./editing";
 import type { DocumentPane, SessionState } from "./session";
@@ -129,14 +131,19 @@ type Props = {
   flush: () => void;
   /** The catalog frame locks a page the person may otherwise edit. */
   locked?: boolean;
+  /** Where in the page to open it: shown once the document is. A page that no longer holds it opens at its top. */
+  place?: Place;
   style?: StyleProp<ViewStyle>;
 };
+
+/** How long after opening a place the page does not hold yet is looked for again as newer changes arrive. */
+const PLACE_WAIT_MS = 10_000;
 
 /**
  * The native editor for one page in one pane. It opens the page's session while it is mounted (only while the page is
  * on screen) and closes it when it unmounts. Hardware keyboard, IME, Scribble and VoiceOver belong to the native view.
  */
-export function DocumentEditor({ pageId, editing, readView, flush, locked = false, style }: Props) {
+export function DocumentEditor({ pageId, editing, readView, flush, locked = false, place, style }: Props) {
   const { t, scheme } = useAccountPresentation();
   const shell = useContext(ShellContext);
   const input = useRef<DocumentInputHandle>(null);
@@ -150,6 +157,29 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const [notice, setNotice] = useState<MessageKey>();
   const [sheet, setSheet] = useState<{ block: ReadBlock; label: string }>();
   const timing = useTimingRecorder();
+  const scroller = useScroller();
+
+  // The place to show, until it is shown, the person moves on or it is not found in time.
+  const wanted = useRef<{ place: Place; until?: number }>(undefined);
+  const showPlace = useCallback(
+    (at: Place) => {
+      const refs = channel.current.ready === channel.current.key ? editing.place(pageId, at) : undefined;
+      if (refs) void input.current?.show(refs).catch(() => undefined);
+      return !!refs && !!input.current;
+    },
+    [editing, pageId],
+  );
+  const seek = useCallback(() => {
+    const goal = wanted.current;
+    if (!goal || channel.current.ready !== channel.current.key) return;
+    goal.until ??= Date.now() + PLACE_WAIT_MS;
+    if (Date.now() > goal.until || showPlace(goal.place)) wanted.current = undefined;
+  }, [showPlace]);
+  const placeKey = place && JSON.stringify(place);
+  useEffect(() => {
+    wanted.current = placeKey ? { place: JSON.parse(placeKey) as Place } : undefined;
+    seek();
+  }, [placeKey, seek]);
 
   useEffect(() => {
     const current = channel.current;
@@ -180,6 +210,8 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
       }
       if (current.ready === current.key && input.current) void input.current.deliver(delivery).catch(() => undefined);
       else current.queue.push(delivery);
+      // A copy older than the search result or task that led here: the block can come with the page's next changes.
+      if (delivery.type === "remote") seek();
     };
     let opened: DocumentPane;
     try {
@@ -204,7 +236,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
       current.queue = [];
       opened.close();
     };
-  }, [editing, pageId]);
+  }, [editing, pageId, seek]);
 
   // The view for a snapshot is mounted: what followed the snapshot goes to it, in order.
   useEffect(() => {
@@ -213,7 +245,8 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
     current.ready = shown.key;
     const queued = current.queue.splice(0);
     for (const delivery of queued) void input.current?.deliver(delivery).catch(() => undefined);
-  }, [shown]);
+    seek();
+  }, [shown, seek]);
 
   // The head's block: a clock wait, a sender's too-large or a second 404. And edits that wait for a smaller page.
   useEffect(() => {
@@ -306,6 +339,18 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   };
   const actions = banner?.actions.filter((action) => action !== "copy" || !!typed) ?? [];
 
+  // A link to a block of this page moves within it; any other opens its page, at the block it names.
+  const openPage = useMemo(
+    () =>
+      shell
+        ? (id: string, block?: string) => {
+            if (!block || id !== pageId) shell.open(pageAt(id, block));
+            else showPlace({ block });
+          }
+        : undefined,
+    [shell, pageId, showPlace],
+  );
+
   const onEvent = (event: InputEvent) => {
     switch (event.type) {
       case "open": {
@@ -315,7 +360,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
       }
       case "openLink": {
         const target = linkTarget(event.href);
-        if (target?.kind === "page") shell?.open({ type: "page", id: target.pageId });
+        if (target?.kind === "page") openPage?.(target.pageId, target.block);
         else if (target) void Linking.openURL(target.href).catch(() => Alert.alert(t("mobileSidebar.loadFailed")));
         return;
       }
@@ -331,8 +376,10 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
         timing?.(event.milliseconds);
         return;
       case "scroll":
+        wanted.current = undefined;
         return;
       default:
+        if (event.type === "edits") wanted.current = undefined;
         pane.current?.receive(event);
     }
   };
@@ -372,24 +419,49 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
       {open ? (
         <DocumentInput key={shown.key} ref={input} initial={shown.snapshot} onEvent={onEvent} readOnly={state.readOnly !== null} style={styles.input} />
       ) : (
-        <ScrollView style={styles.input} contentContainerStyle={styles.read}>
-          {readView}
-        </ScrollView>
+        <ScrollerContext.Provider value={scroller}>
+          <ScrollView
+            ref={scroller.view}
+            style={styles.input}
+            contentContainerStyle={styles.read}
+            onLayout={({ nativeEvent }) => {
+              scroller.height = nativeEvent.layout.height;
+            }}
+            onScrollBeginDrag={scroller.dragged}
+          >
+            {readView}
+          </ScrollView>
+        </ScrollerContext.Provider>
       )}
-      {sheet && <CardSheet pageId={pageId} card={sheet} onClose={() => setSheet(undefined)} />}
+      {sheet && <CardSheet pageId={pageId} card={sheet} openPage={openPage} showBlock={(key) => showPlace({ block: key })} onClose={() => setSheet(undefined)} />}
     </View>
   );
 }
 
-/** A card's block, drawn by the read view in a sheet. */
-function CardSheet({ pageId, card, onClose }: { pageId: string; card: { block: ReadBlock; label: string }; onClose: () => void }) {
+type CardSheetProps = {
+  pageId: string;
+  card: { block: ReadBlock; label: string };
+  openPage: Reader["openPage"];
+  /** Shows a block of the page under the sheet, by the ref a contents entry has as its key (`readCard`). */
+  showBlock: (key: string) => void;
+  onClose: () => void;
+};
+
+/** A card's block, drawn by the read view in a sheet. What leads out of it, a link or a contents entry, closes it first. */
+function CardSheet({ pageId, card, openPage, showBlock, onClose }: CardSheetProps) {
   const presentation = useAccountPresentation();
-  const shell = useContext(ShellContext);
   const plugins = usePluginCatalog();
   const queue = useDownloadQueue();
   const readiness = usePageReadiness(pageId);
   const blocks = useMemo(() => [card.block], [card.block]);
   const images = usePageImages(queue, pageId, readiness, blocks);
+  const leave = useCallback(
+    (then: () => void) => {
+      onClose();
+      then();
+    },
+    [onClose],
+  );
   const reader = useMemo<Reader>(
     () => ({
       scheme: presentation.scheme,
@@ -397,16 +469,12 @@ function CardSheet({ pageId, card, onClose }: { pageId: string; card: { block: R
       locale: presentation.locale,
       dateOrder: presentation.dateOrder,
       pageId,
-      openPage: shell
-        ? (id: string) => {
-            onClose();
-            shell.open({ type: "page", id });
-          }
-        : undefined,
+      openPage: openPage && ((id, block) => leave(() => openPage(id, block))),
+      showBlock: (key) => leave(() => showBlock(key)),
       images,
       plugins,
     }),
-    [presentation, pageId, shell, images, plugins, onClose],
+    [presentation, pageId, openPage, leave, showBlock, images, plugins],
   );
   return (
     <Sheet

@@ -38,11 +38,13 @@ The adapter turns every editable text block into one display block and every oth
 | Every other block: tables, images, callouts, toggles, code, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
 Cards are `NSTextAttachmentViewProvider` views inside the one text view. Each occupies one character, so a selection
-across several blocks can include them; the model refuses edits that cross them. Card previews come from the read
-model (`readBlocks` over the editing document), located by the block's ref, and refresh at most once a second after
-remote changes. A list item the model protects is read inside a list of its own kind, so its card is named like the
-list. Opaque inline content is labelled as the read view labels it: its text, else its plugin's name, else its wire
-name. Images inside cards, and richer native drawing of individual families, are later work.
+across several blocks can include them; the model refuses edits that cross them. Card previews come from the read model
+(`readBlocks` over the editing document), located by the block's ref, and refresh at most once a second after remote
+changes. A contents card reads the headings of the whole page instead: it shows the first three, and **View** lists all
+of them. It also refreshes after the person's own edits, at most once a second. A list item the model protects is read
+inside a list of its own kind, so its card is named like the list. Opaque inline content is labelled as the read view
+labels it: its text, else its plugin's name, else its wire name. Images inside cards, and richer native drawing of
+individual families, are later work.
 
 **Labels that change without an edit.** A relative date ("Today", "Tomorrow") depends on the day and a page link's
 title on the catalog. The describer reports a label version made of the local day and the catalog's version; the
@@ -2593,6 +2595,14 @@ describer's labels and the cards' readings; the slot closes it when the account 
   before the state becomes `open`. When the account's slot is closed or replaced, the screen asks for the slot's editing
   once per close and mounts the page in the new one (`EditablePage`); the slot never hands out a destroyed one, so this
   cannot loop.
+- **Opening at a place.** `place` is the block a search result, a task or a link leads to
+  ([Opening at a place](../read/README.md#opening-at-a-place)). Once the input is mounted, `DocumentEditing.place` finds
+  it in the editing document and gives the refs it can be shown by, the best first: its own, those of the blocks around
+  it (a line of a table is part of a card), then its first line (a list is no block of the display). `show` hands them to
+  the native view ([Showing a block](../input/README.md#showing-a-block)). A block the page does not hold is looked for
+  again as changes arrive, for ten seconds and until the person scrolls or types, since search can know a newer version
+  than the session opened with. After that the page stays at its top. Contents entries in a card's sheet and links to a
+  block of the same page close the sheet, if there is one, and go the same way. Nothing here writes to the document.
 - **Banner.** One plain banner above the text for each read-only reason, announced to VoiceOver. Its message is one
   element labelled "Page status: …", read once; its actions follow as buttons of their own. The page stays readable
   and selectable behind it.
@@ -4911,15 +4921,11 @@ edit of the same lines. These a person can meet in ordinary use:
   the model's `ranges.concurrent.test.ts`, "FAULT: what someone types in a block between the two ends ...", "FAULT:
   typing in the last block ..." and "FAULT: what is left of the last block ...". No scenario with a real server has it
   yet, as nothing in the app makes such an edit.
-- Editing callouts, toggles and code blocks; inserting link chips, cards and mentions; jumps to headings and contents.
+- Editing callouts, toggles and code blocks; inserting link chips, cards and mentions.
 - **Undo of an edit that copied a mention, a page link, a link chip, a date or a formula is refused as `protected`, which
   clears both undo stacks: known fault, not yet cured.** The check asks for the block of each attribute the step wrote
   (`editableType` in `context.ts`), and that of an inline item's attribute is the item, which is no block. Pinned in
   `block-families.test.ts` of the edit tests, "FAULT: undo takes back an edit that copied a mention: ...".
-- **The read view's contents leave out toggle headings and list a heading without text as "Untitled": known fault, not yet
-  cured.** The web lists toggle headings and no empty heading. Pinned in `block-families.test.ts` of the read tests.
-- **A contents card in the editor, and its sheet, list no headings: known fault, not yet cured.** `readCard` reads the
-  block alone, without the page around it. Pinned in `block-families.test.ts` of the edit tests.
 - **A link card's emoji is not shown, in the read view and on the card's sheet: known fault, not yet cured.** The web draws
   it before the title. Pinned in `block-families.test.ts` of the read tests.
 - Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF

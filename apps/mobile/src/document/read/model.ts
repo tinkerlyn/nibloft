@@ -14,8 +14,8 @@ export const blockColors = ["gray", "brown", "orange", "yellow", "green", "blue"
 export type BlockColor = (typeof blockColors)[number];
 export type Align = "left" | "center" | "right" | "justify";
 
-/** Where a link leads: a page of this server, or an address the system opens. */
-export type LinkTarget = { kind: "page"; pageId: string } | { kind: "web"; href: string };
+/** Where a link leads: a page of this server, at a block of it if the link names one, or an address the system opens. */
+export type LinkTarget = { kind: "page"; pageId: string; block?: string } | { kind: "web"; href: string };
 
 export type Span =
   | {
@@ -82,6 +82,9 @@ export function readLinkCards(value: unknown, key: string, issuer?: string): Lin
   };
 }
 
+/** An entry of a contents block: a heading of the page, or a toggle heading. `key` is its block's. */
+export type Heading = { key: string; level: 1 | 2 | 3; text: string };
+
 export type ReadBlock =
   | { kind: "paragraph"; key: string; prose: Prose }
   | { kind: "heading"; key: string; level: 1 | 2 | 3; prose: Prose }
@@ -107,13 +110,15 @@ export type ReadBlock =
   | { kind: "tabs"; key: string; tabs: readonly { key: string; title: string; children: readonly ReadBlock[] }[] }
   | { kind: "fileQuote"; key: string; quote: string; page: number; color: string }
   | { kind: "math"; key: string; latex: string }
-  | { kind: "contents"; key: string; headings: readonly { key: string; level: 1 | 2 | 3; text: string }[] }
+  | { kind: "contents"; key: string; headings: readonly Heading[] }
   | LinkCardsBlock
   | { kind: "fallback"; key: string; type: FallbackKind; name: string; title: string; pageId: string | null; href: string | null };
 
 export type NumberingType = "1" | "a" | "A" | "i" | "I";
 
 const PAGE_HREF = /^(?:https?:\/\/[^/]+)?\/page\/([0-9a-f-]{36})(?:[/?#].*)?$/i;
+/** The end of the web's "Copy link" to a block (apps/web/src/editor/PageEditor.tsx). */
+const BLOCK_HASH = /#block-([\w-]+)$/;
 const ATTACHMENT_SRC = /^(?:https?:\/\/[^/]+)?\/(?:api\/attachments|file)\/([A-Za-z0-9-]{1,64})(?:[?#].*)?$/;
 
 const isColor = (value: unknown): value is BlockColor => typeof value === "string" && (blockColors as readonly string[]).includes(value);
@@ -133,7 +138,10 @@ export function linkTarget(href: unknown): LinkTarget | null {
   const safe = safeHref(href);
   if (!safe) return null;
   const page = PAGE_HREF.exec(safe);
-  if (page) return { kind: "page", pageId: page[1]!.toLowerCase() };
+  if (page) {
+    const block = BLOCK_HASH.exec(safe)?.[1];
+    return { kind: "page", pageId: page[1]!.toLowerCase(), ...(block && { block }) };
+  }
   return /^(?:https?:|mailto:|tel:)/i.test(safe) ? { kind: "web", href: safe } : null;
 }
 
@@ -422,7 +430,14 @@ function fallback(node: ProseMirrorNode, key: string): ReadBlock {
   return { kind: "fallback", key, type, name: node.type, title: type === "widget" ? string(attrs.label) || string(attrs.name) : "", pageId: null, href: null };
 }
 
-type Context = { issuer?: string; headings: { key: string; level: 1 | 2 | 3; text: string }[]; contents: boolean };
+/** `headings` fills as the page is read, `contents` is what its contents blocks list: the same, unless they were given. */
+type Context = { issuer?: string; headings: Heading[]; contents: readonly Heading[] };
+
+/** A heading for the page's contents, which lists no blank one, as on the web. */
+function list(context: Context, key: string, level: Heading["level"], prose: Prose) {
+  const text = proseText(prose);
+  if (text.trim()) context.headings.push({ key, level, text });
+}
 
 function keyOf(node: ProseMirrorNode, path: string) {
   const id = node.attrs?.blockId ?? node.attrs?.id;
@@ -442,7 +457,7 @@ function block(node: ProseMirrorNode, path: string, context: Context): ReadBlock
       return { kind: "paragraph", key, prose: prose(node) };
     case "heading": {
       const value = { kind: "heading" as const, key, level: level(attrs.level) ?? 1, prose: prose(node) };
-      context.headings.push({ key, level: value.level, text: proseText(value.prose) });
+      list(context, key, value.level, value.prose);
       return value;
     }
     case "bulletList":
@@ -523,12 +538,15 @@ function block(node: ProseMirrorNode, path: string, context: Context): ReadBlock
     case "details": {
       const summary = node.content?.find(({ type }) => type === "detailsSummary");
       const content = node.content?.find(({ type }) => type === "detailsContent");
+      const title: Prose = summary ? prose(summary) : { spans: [] };
+      const heading = level(attrs.level);
+      if (heading) list(context, key, heading, title);
       return {
         kind: "toggle",
         key,
-        level: level(attrs.level),
+        level: heading,
         ...blockColor(attrs.color),
-        summary: summary ? prose(summary) : { spans: [] },
+        summary: title,
         children: children(content?.content, `${path}.c`, context),
       };
     }
@@ -566,8 +584,7 @@ function block(node: ProseMirrorNode, path: string, context: Context): ReadBlock
     case "mathBlock":
       return { kind: "math", key, latex: string(attrs.latex) };
     case "tableOfContents":
-      context.contents = true;
-      return { kind: "contents", key, headings: [] };
+      return { kind: "contents", key, headings: context.contents };
     case "linkCards":
       return readLinkCards(attrs.cards, key, context.issuer);
     default:
@@ -575,30 +592,25 @@ function block(node: ProseMirrorNode, path: string, context: Context): ReadBlock
   }
 }
 
-/** The blocks of a Document, from its TipTap JSON (`{ type: "doc", content }`). */
-export function readBlocks(doc: ProseMirrorNode | undefined, issuer?: string): ReadBlock[] {
-  const context: Context = { issuer, headings: [], contents: false };
-  const blocks = children(doc?.content, "b", context);
-  // A table of contents lists every heading of the page, before and after it.
-  const fill = (list: ReadBlock[]): ReadBlock[] =>
-    list.map((item) => {
-      switch (item.kind) {
-        case "contents":
-          return { ...item, headings: context.headings };
-        case "quote":
-        case "callout":
-        case "toggle":
-          return { ...item, children: fill([...item.children]) };
-        case "columns":
-          return { ...item, columns: item.columns.map((column) => ({ ...column, children: fill([...column.children]) })) };
-        case "tabs":
-          return { ...item, tabs: item.tabs.map((tab) => ({ ...tab, children: fill([...tab.children]) })) };
-        default:
-          return item;
-      }
-    });
-  return context.contents ? fill(blocks) : blocks;
+/**
+ * The blocks of a Document, from its TipTap JSON (`{ type: "doc", content }`). Its contents blocks list every heading
+ * of the page, before and after them: those of `doc`, or `headings` when `doc` is only a part of the page.
+ */
+export function readBlocks(doc: ProseMirrorNode | undefined, issuer?: string, headings?: readonly Heading[]): ReadBlock[] {
+  const found: Heading[] = [];
+  return children(doc?.content, "b", { issuer, headings: found, contents: headings ?? found });
 }
+
+/** The heading a node is in the page's contents: a heading or a toggle heading, unless it is blank. */
+export function readHeading(node: ProseMirrorNode): Omit<Heading, "key"> | undefined {
+  const context: Context = { headings: [], contents: [] };
+  block(node, "b", context);
+  const [first] = context.headings;
+  return first && { level: first.level, text: first.text };
+}
+
+/** The path of a block, a list item, a cell or a tab in the page: its key without the ID that can follow it. */
+export const pathOf = (key: string) => key.split(":", 1)[0]!;
 
 /** Every attachment an image of the Document shows, so a reader can ask for them all at once. */
 export function imageAttachments(blocks: readonly ReadBlock[], found = new Set<string>()): Set<string> {

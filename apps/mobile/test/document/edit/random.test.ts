@@ -337,9 +337,13 @@ function newerFirst(rnd: Random, candidates: readonly Y.XmlText[]) {
 function pane(context: EditingContext, totals: Totals) {
   // The view exists only once the controller has a snapshot; nothing is sent before then.
   const views: ViewModel[] = [];
+  let due: (() => void) | undefined;
   const controller = new DocumentController(context, {
     describe: documentDescriber(() => context.doc, describeOptions),
-    schedule: () => () => {},
+    schedule(run) {
+      due = run;
+      return () => (due = undefined);
+    },
     send(delivery) {
       if (delivery.type === "remote") totals.remote++;
       views[0]?.receive(delivery);
@@ -347,7 +351,13 @@ function pane(context: EditingContext, totals: Totals) {
   });
   const view = new ViewModel(controller.snapshot());
   views.push(view);
-  return { controller, view };
+  /** Runs the cards' refresh that is due, as a second without another would: a contents card follows the headings. */
+  const refreshCards = () => {
+    const run = due;
+    due = undefined;
+    run?.();
+  };
+  return { controller, view, refreshCards };
 }
 
 function run(seed: number) {
@@ -465,7 +475,8 @@ function run(seed: number) {
 
   /** Every pane shows the model; the live document equals its own encoded state, the stream and the released state. */
   const verify = () => {
-    for (const { controller, view } of panes) {
+    for (const { controller, view, refreshCards } of panes) {
+      refreshCards();
       expect(view.revision).toBe(controller.revision);
       expect(view.blocks.map(normalizeBlock)).toEqual(freshDisplay(device(), context.binding).map(normalizeBlock));
       expect(controller.unplacedTextChanges).toBe(0);

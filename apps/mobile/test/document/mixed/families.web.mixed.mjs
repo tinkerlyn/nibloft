@@ -565,14 +565,16 @@ it.each(["callouts", "toggles", "code", "linkCards", "contents"])(
     expect(before).toHaveLength(pane.blocks().filter((block) => block.kind === "card").length);
     editAroundCards(pane);
     const lines = await settled(world);
-    expect(shown(pane.blocks())).toEqual(linesAround(shown(golden(name))));
+    // The contents card lists the headings as the iPad's typing left them.
+    const listed = (line) => (line.startsWith("card (Table of contents") ? "card (Table of contents: Field notes iabove1\nMorning iabove2\nAfternoon)" : line);
+    expect(shown(pane.blocks())).toEqual(linesAround(shown(golden(name))).map(listed));
     expect(cards()).toEqual(before);
     expect(storedJson(body())).toEqual(jsonAround(content));
     expect(lines).toEqual(outline({ content: jsonAround(content) }));
     const other = await webOpens(w, pageId, lines);
     if (name !== "contents") return;
     // The browser lists the headings of the page with the iPad's typing, toggle headings among them, and no empty one.
-    // The iPad's read view leaves toggle headings out and lists the empty one (pinned in ../read/block-families.test.ts).
+    // The iPad lists the same (../read/block-families.test.ts and ../edit/block-families.test.ts).
     for (const page of [tab.page, other.page])
       expect(await page.locator(".table-of-contents button").allInnerTexts()).toEqual([
         "Field notes iabove1",

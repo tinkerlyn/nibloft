@@ -3,10 +3,12 @@ import type { ProseMirrorNode } from "../../reuse/discovery";
 import type { Block as ModelBlock } from "../../reuse/document";
 import { displayHref } from "../../reuse/content";
 import { t as translate, type MessageKey } from "../../reuse/i18n";
-import { base64ToBytes } from "../../reuse/surface";
 import { formatMentionDate } from "../../reuse/tasks";
-import { proseText, readBlocks, type ReadBlock } from "../read/model";
+import { elementRef, headingElements, valueForRef } from "../places";
+import { proseText, readBlocks, readHeading, type Heading, type ReadBlock } from "../read/model";
 import type { CardDescription, Describe } from "./adapter";
+
+export { valueForRef } from "../places";
 
 /** The most lines of text a card shows, and the most characters of each. */
 const previewLines = 3;
@@ -79,23 +81,6 @@ export function documentDescriber(source: Y.Doc | (() => Y.Doc), options: Descri
   };
 }
 
-/** The Yjs value a projected block's ref names, read without a transaction. */
-export function valueForRef(doc: Y.Doc, ref: string): unknown {
-  const bytes = base64ToBytes(ref);
-  if (!bytes) return;
-  let position: Y.AbsolutePosition | null;
-  try {
-    const relative = Y.decodeRelativePosition(bytes);
-    // A block's ref names the element itself; other refs name an item inside its parent.
-    if (!relative.type || relative.item) return;
-    position = Y.createAbsolutePositionFromRelativePosition(relative, doc);
-  } catch {
-    return;
-  }
-  return position?.type;
-}
-
-/** TipTap JSON of a Yjs element: the read view's reading (`library/document.ts`), for one block. */
 /** The inline element at an offset of a text block: text counts its UTF-16 units, every element one. */
 function inlineNode(doc: Y.Doc, ref: string, offset: number): Y.XmlElement | undefined {
   const block = valueForRef(doc, ref);
@@ -114,6 +99,7 @@ function plainText(node: ProseMirrorNode): string {
   return (node.content ?? []).map(plainText).join("");
 }
 
+/** TipTap JSON of a Yjs element: the read view's reading (`library/document.ts`), for one block. */
 function nodeJSON(node: Y.XmlElement | Y.XmlText): ProseMirrorNode[] {
   if (node instanceof Y.XmlText) {
     return (node.toDelta() as { insert: unknown; attributes?: Record<string, Record<string, unknown> | null> }[]).flatMap(({ insert, attributes }) =>
@@ -162,9 +148,27 @@ const icons: Record<string, string> = {
   unknown: "questionmark.square.dashed",
 };
 
+const holdsContents = (nodes: readonly ProseMirrorNode[]): boolean =>
+  nodes.some((node) => node.type === "tableOfContents" || holdsContents(node.content ?? []));
+
+/** What a contents block of the page lists, each heading under the ref of its element. */
+function pageHeadings(doc: Y.Doc): Heading[] {
+  return headingElements(doc).flatMap((element) => {
+    // A toggle heading's own line, without the blocks in it.
+    const own = element.toArray().filter((child) => child instanceof Y.XmlText || (child instanceof Y.XmlElement && child.nodeName !== "detailsContent"));
+    const heading = readHeading({
+      type: element.nodeName,
+      attrs: element.getAttributes(),
+      content: own.flatMap((child) => nodeJSON(child as Y.XmlElement | Y.XmlText)),
+    });
+    return heading ? [{ key: elementRef(element), ...heading }] : [];
+  });
+}
+
 /**
  * The read view's reading of the block a card stands for, located by its ref in the editing document: what the card
- * summarizes and what its sheet draws. A list item the model protects is read inside a list of its own kind.
+ * summarizes and what its sheet draws. A list item the model protects is read inside a list of its own kind; a contents
+ * block lists the headings of the whole page.
  */
 export function readCard(doc: Y.Doc, ref: string, issuer?: string): ReadBlock | undefined {
   const value = valueForRef(doc, ref);
@@ -174,7 +178,7 @@ export function readCard(doc: Y.Doc, ref: string, issuer?: string): ReadBlock | 
   if ((value.nodeName === "listItem" || value.nodeName === "taskItem") && parent instanceof Y.XmlElement) {
     content = [{ type: parent.nodeName, attrs: parent.getAttributes(), content }];
   }
-  return readBlocks({ type: "doc", content }, issuer)[0];
+  return readBlocks({ type: "doc", content }, issuer, holdsContents(content) ? pageHeadings(doc) : undefined)[0];
 }
 
 function describeCard(doc: Y.Doc, block: ModelBlock, t: (key: MessageKey) => string, pluginName?: (name: string) => string | undefined): CardDescription {

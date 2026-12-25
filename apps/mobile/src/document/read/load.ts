@@ -1,5 +1,7 @@
+import * as Y from "yjs";
 import { readReferenceDocument } from "../../library/document";
 import type { DownloadQueue } from "../../downloads/queue";
+import { locate, readPath, type Place } from "../places";
 import { readBlocks, type ReadBlock } from "./model";
 
 type Queue = Pick<DownloadQueue, "readDocument">;
@@ -32,4 +34,24 @@ export async function loadDocument(queue: Queue, pageId: string, issuer?: string
   if (pages.size >= CACHED_PAGES) pages.delete(pages.keys().next().value!);
   pages.set(key, loaded);
   return loaded;
+}
+
+/**
+ * The path of a place in the copy of the page on screen (`shown` of its `LoadedDocument`), or undefined when that copy
+ * does not hold it or is no longer the one stored. A place can be a Yjs ID, which the read view's blocks do not keep:
+ * the body is decoded once more for it.
+ */
+export async function findPlace(queue: Queue, pageId: string, shown: string, place: Place): Promise<string | undefined> {
+  const snapshot = await queue.readDocument(pageId);
+  if (snapshot?.shown !== shown) return;
+  const doc = new Y.Doc();
+  try {
+    Y.applyUpdate(doc, snapshot.body);
+    const element = locate(doc, place);
+    return element && readPath(element);
+  } catch {
+    return;
+  } finally {
+    doc.destroy();
+  }
 }

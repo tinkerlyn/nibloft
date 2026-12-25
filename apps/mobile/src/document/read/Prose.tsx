@@ -7,7 +7,7 @@ import type { tIn } from "../../reuse/i18n";
 import { documentPlugin } from "../../plugins/fallback/document";
 import type { PluginCatalog } from "../../plugins/fallback/catalog";
 import type { cardPreviews } from "./cardPreview";
-import type { LinkTarget, Prose, Span } from "./model";
+import { linkTarget, type LinkTarget, type Prose, type Span } from "./model";
 
 export type Translate = (key: Parameters<typeof tIn>[1], values?: Parameters<typeof tIn>[2]) => string;
 
@@ -20,8 +20,10 @@ export type Reader = {
   pageId: string;
   /** Current account catalog. The downloaded document can predate a rename. */
   pages?: ReadonlyMap<string, { title: string }>;
-  /** Opens another page of this account, in the same pane. Absent where no shell can navigate. */
-  openPage?: (pageId: string) => void;
+  /** Opens a page of this account in the same pane, at a block of it if one is named. Absent where no shell can navigate. */
+  openPage?: (pageId: string, block?: string) => void;
+  /** Shows a block of this page, by its key: an entry of the contents block. Absent where the page itself is not shown. */
+  showBlock?: (key: string) => void;
   /** File paths of the downloaded images of this page, by attachment ID; null when known missing. */
   images: ReadonlyMap<string, string | null>;
   previews?: ReturnType<typeof cardPreviews>;
@@ -48,7 +50,8 @@ export function typeStyle(token: TypeToken): TextStyle {
 
 export function openLink(target: LinkTarget, reader: Reader) {
   if (target.kind === "page") {
-    reader.openPage?.(target.pageId);
+    if (target.block) reader.openPage?.(target.pageId, target.block);
+    else reader.openPage?.(target.pageId);
     return;
   }
   void Linking.openURL(target.href).catch(() => Alert.alert(reader.t("mobileSidebar.loadFailed")));
@@ -134,7 +137,7 @@ function spanText(span: Span, reader: Reader, key: number, inherited: Inherited)
         <Text
           key={key}
           accessibilityRole="link"
-          onPress={() => openLink(/^\/page\//.test(href) ? { kind: "page", pageId: href.slice(6, 42) } : { kind: "web", href }, reader)}
+          onPress={() => openLink((href.startsWith("/") && linkTarget(href)) || { kind: "web", href }, reader)}
           style={[styles.chip, { color: colors.labelPrimary[scheme], backgroundColor: colors.fillSecondary[scheme] }]}
         >
           {" " + (span.title || displayHref(href)) + " "}

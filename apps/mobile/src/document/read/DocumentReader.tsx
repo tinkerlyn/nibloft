@@ -9,11 +9,15 @@ import { ReaderActions, usePageReader } from "../../downloads/ReaderActions";
 import { reasons } from "../../downloads/messages";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import { ShellContext } from "../../shell/context";
+import { ScrollerContext, type Scroller } from "../../tabs/scroller";
+import { pageAt, type Place } from "../places";
 import { blockGap, DocumentBlock } from "./blocks";
+import { JumpBody, useJump, type Jump } from "./jump";
 import { loadDocument, type LoadedDocument } from "./load";
-import type { ReadBlock } from "./model";
+import { pathOf, type ReadBlock } from "./model";
 import { useCardPreviews, usePageImages } from "./usePageImages";
 import { ReaderContext, typeStyle, type Reader } from "./Prose";
+import { Spot } from "./reveal";
 import { readerState } from "./state";
 
 /** Blocks drawn with the first frame; the rest follow a batch per frame, so a long page opens at once. */
@@ -35,6 +39,10 @@ type Props = {
    * below the page's cover and title.
    */
   fill?: boolean;
+  /** Where in the page to open it: a search result, a task or a link to a block. The top when the page has no such place. */
+  place?: Place;
+  /** The scroll view the body is in, where the pane's own (`ScrollerContext`) is not it. */
+  scroller?: Scroller;
 };
 
 /**
@@ -72,11 +80,11 @@ function ReadPage(props: Props) {
 function EditableRoute(props: Props) {
   const access = usePageReader(props.pageId);
   return (
-    <EditablePage pageId={props.pageId} pages={props.pages} fill={props.fill} queue={access.queue} read={(local) => <ReadBody {...props} access={access} local={local} />} />
+    <EditablePage pageId={props.pageId} pages={props.pages} fill={props.fill} queue={access.queue} place={props.place} read={(local) => <ReadBody {...props} access={access} local={local} />} />
   );
 }
 
-function ReadBody({ pageId, pages, otherwise, access, local = true }: Props & { access: ReturnType<typeof usePageReader>; local?: boolean }) {
+function ReadBody({ pageId, pages, otherwise, place, scroller: own, access, local = true }: Props & { access: ReturnType<typeof usePageReader>; local?: boolean }) {
   const { queue, readiness } = access;
   const presentation = useAccountPresentation();
   const plugins = usePluginCatalog();
@@ -107,6 +115,9 @@ function ReadBody({ pageId, pages, otherwise, access, local = true }: Props & { 
   const images = usePageImages(queue, pageId, readiness, document?.blocks);
 
   const previews = useCardPreviews(queue, pageId, document?.version);
+  const pane = useContext(ScrollerContext);
+  const scroller = own ?? pane;
+  const { jump, settled, jumpTo, jumpToKey } = useJump(queue, pageId, document, place, scroller);
   const reader = useMemo<Reader>(
     () => ({
       scheme: presentation.scheme,
@@ -115,12 +126,14 @@ function ReadBody({ pageId, pages, otherwise, access, local = true }: Props & { 
       dateOrder: presentation.dateOrder,
       pageId,
       pages,
-      openPage: shell ? (id: string) => shell.open({ type: "page", id }) : undefined,
+      // A link to a block of this page moves within it.
+      openPage: shell ? (id, block) => (block && id === pageId ? jumpTo({ block }) : shell.open(pageAt(id, block))) : undefined,
+      showBlock: jumpToKey,
       images,
       previews,
       plugins,
     }),
-    [presentation, pageId, pages, shell, images, previews, plugins],
+    [presentation, pageId, pages, shell, jumpTo, jumpToKey, images, previews, plugins],
   );
 
   const state = readerState({ queue: !!queue, document, readiness });
@@ -134,7 +147,7 @@ function ReadBody({ pageId, pages, otherwise, access, local = true }: Props & { 
             {t(reasons[readiness.reason])}
           </Text>
         )}
-        <DocumentBody key={document!.shown} blocks={document!.blocks} />
+        <DocumentBody key={document!.shown} blocks={document!.blocks} jump={jump} scroller={scroller} settled={settled} />
       </ReaderContext.Provider>
     );
   }
@@ -162,7 +175,7 @@ function formatBytes(bytes: number) {
 }
 
 /** The page's blocks, mounted a batch per frame after the first screenful. */
-function DocumentBody({ blocks }: { blocks: readonly ReadBlock[] }) {
+function DocumentBody({ blocks, ...to }: { blocks: readonly ReadBlock[]; jump: Jump | undefined; scroller: Scroller | undefined; settled: () => void }) {
   const { scheme, t } = useContext(ReaderContext)!;
   const [shown, setShown] = useState(Math.min(blocks.length, FIRST_BATCH));
   useEffect(() => {
@@ -174,13 +187,13 @@ function DocumentBody({ blocks }: { blocks: readonly ReadBlock[] }) {
     return <Text style={[typeStyle(typography.stateMessage), { color: colors.labelTertiary[scheme] }]}>{t("documentReader.empty")}</Text>;
   }
   return (
-    <View style={styles.body}>
+    <JumpBody {...to} style={styles.body}>
       {blocks.slice(0, shown).map((block, index) => (
-        <View key={block.key} style={index ? { marginTop: blockGap(block) } : undefined}>
+        <Spot key={block.key} path={pathOf(block.key)} style={index ? { marginTop: blockGap(block) } : undefined}>
           <DocumentBlock block={block} />
-        </View>
+        </Spot>
       ))}
-    </View>
+    </JumpBody>
   );
 }
 

@@ -31,6 +31,16 @@ describe("scene restoration", () => {
     expect(shownEntry(restored!.state.navigation.side!).target.id).toBe("page-b");
   });
 
+  it("keeps the rank of a to-do a page was opened at, and nothing else in its place", () => {
+    const at = (task: unknown) => ({ type: "page" as const, id: "page-a", locator: { pageId: "page-a", task: task as number } });
+    const restored = (task: unknown) => {
+      const navigation = updatePane(makeWindow(), "main", (pane) => follow(pane, at(task)));
+      return shownEntry(restoreScene(encodeScene(identity, { ...scene(), navigation }), identity, () => true)!.state.navigation.main).target;
+    };
+    expect(restored(3)).toEqual(at(3));
+    for (const task of ["Private to-do", -1, 1.5]) expect(restored(task)).toEqual({ type: "page", id: "page-a", locator: { pageId: "page-a" } });
+  });
+
   it("remembers which pane is pinned, and drops a pin that has no side pane or a made-up one", () => {
     const state = scene();
     const pinned = { ...state, navigation: togglePanePinned(state.navigation, "side") };

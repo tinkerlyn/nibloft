@@ -10,6 +10,7 @@ import type { PageRole } from "../../reuse/sharing";
 import { flushDocumentDrafts, openDocumentDrafts, openDocumentEditing } from "../../sync/native";
 import { PaneHeightContext } from "../../tabs/PaneScroll";
 import type { DocumentDrafts } from "../drafts";
+import type { Place } from "../places";
 import { typeStyle } from "../read/Prose";
 import { DocumentEditor } from "./DocumentEditor";
 import type { DocumentEditing } from "./editing";
@@ -20,6 +21,8 @@ type Props = {
   /** The editor fills its parent instead of the rest of the pane below the page's cover and title. */
   fill?: boolean;
   queue: DownloadQueue | undefined;
+  /** Where in the page to open it. */
+  place?: Place;
   /** The read view: with `LocalDocument` as before (`true`), or alone, under the editor. */
   read: (local: boolean) => ReactNode;
 };
@@ -38,7 +41,7 @@ function sameChoice(a: Choice | undefined, b: Choice) {
  * The editable page: the native editor, or `LocalDocument` as before for a page created on this iPad whose draft has
  * not retired. Text typing could not keep (recovery text) is offered above the editor.
  */
-export function EditablePage({ pageId, pages, fill, queue, read }: Props) {
+export function EditablePage({ pageId, pages, fill, queue, place, read }: Props) {
   const { account } = useAccountPreferences();
   const identity = account?.identity;
   const presentation = useAccountPresentation();
@@ -139,7 +142,7 @@ export function EditablePage({ pageId, pages, fill, queue, read }: Props) {
   return frame(
     <>
       {choice.recovered && <RecoveredText pageId={pageId} drafts={choice.drafts} recovered={choice.recovered} />}
-      <DocumentEditor pageId={pageId} editing={choice.editing} flush={flush} locked={locked} readView={read(false)} />
+      <DocumentEditor pageId={pageId} editing={choice.editing} flush={flush} locked={locked} place={place} readView={read(false)} />
     </>,
   );
 }

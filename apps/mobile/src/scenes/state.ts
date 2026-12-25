@@ -24,14 +24,20 @@ function targetOf(value: unknown): Target | undefined {
   if (target.type === "destination") return { type: target.type, id: target.id };
   if (target.type !== "page") return;
   const locator = record(target.locator);
-  const { block, file, annotation } = locator ?? {};
+  const { block, task, file, annotation } = locator ?? {};
   // Search terms and titles can contain page text. Only opaque locators belong in the activity.
   return {
     type: "page",
     id: target.id,
     ...(id(target.databaseId) && { databaseId: target.databaseId }),
     ...(locator?.pageId === target.id && {
-      locator: { pageId: target.id, ...(id(block) && { block }), ...(id(file) && { file }), ...(id(annotation) && { annotation }) },
+      locator: {
+        pageId: target.id,
+        ...(id(block) && { block }),
+        ...(typeof task === "number" && Number.isSafeInteger(task) && task >= 0 && { task }),
+        ...(id(file) && { file }),
+        ...(id(annotation) && { annotation }),
+      },
     }),
   };
 }

@@ -72,6 +72,11 @@ export interface Entry {
   readonly parent: string | null;
 }
 
+/** Which cards to describe again: every one, or those of contents blocks. */
+export type CardScope = "all" | "contents";
+const inScope = ({ block, model }: Entry, scope: CardScope) =>
+  block.kind === "card" && (scope === "all" || (model?.kind === "opaque-block" && model.name === "tableOfContents"));
+
 /** The one display block of a Document without blocks: it exists only in the display. */
 export const PLACEHOLDER_REF = "nibloft:empty";
 
@@ -299,8 +304,8 @@ export class DisplayAdapter {
     return index < 0 ? undefined : this.entries[index + step];
   }
 
-  hasCards() {
-    return this.entries.some((entry) => entry.block.kind === "card");
+  hasCards(only: CardScope = "all") {
+    return this.entries.some((entry) => inScope(entry, only));
   }
 
   /** Brings the display to `projection`. */
@@ -322,12 +327,13 @@ export class DisplayAdapter {
 
   /**
    * Describes every card again: changes inside an opaque block leave its projected object, and so its card, as they
-   * were. Returns the patch for the previews that changed.
+   * were. With "contents", only the cards of contents blocks, which list headings that stand elsewhere on the page.
+   * Returns the patch for the previews that changed.
    */
-  refreshCards(projection: DocumentProjection): Patch | null {
+  refreshCards(projection: DocumentProjection, only: CardScope = "all"): Patch | null {
     let changed = false;
     for (const entry of this.entries) {
-      if (entry.block.kind !== "card" || !entry.model) continue;
+      if (!inScope(entry, only) || !entry.model) continue;
       const description = this.describe.card(entry.model);
       const previous = this.cards.get(entry.model);
       if (previous && previous.label === description.label && previous.icon === description.icon && previous.preview === description.preview) continue;

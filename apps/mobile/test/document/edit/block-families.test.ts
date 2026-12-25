@@ -176,17 +176,20 @@ function outcomes(name: Family, index: number) {
         expect(opaqueElements(doc.getXmlFragment(DOCUMENT_FIELD))).toHaveLength(opaque.length);
       }
     };
-    const cards = () => session.replica.blocks.filter((block) => block.kind === "card");
+    // A contents card lists the page's headings, which the edit can change: `verify` checks what it shows then.
+    const cards = () =>
+      session.replica.blocks.flatMap(({ kind, label, preview }) => (kind === "card" ? [[label, label === "Table of contents" ? "headings" : preview]] : []));
     const shown = cards();
     const edit = beside(session.replica.blocks, index);
     if (!edit) continue;
     const texts = session.texts();
     const ack = session.edit(edit);
     results[title] = ack.status === "applied" ? "applied" : ack.reason;
+    session.refreshCards();
     session.verify();
     released.check();
     unchanged("the edit");
-    expect(cards().map(({ label, preview }) => [label, preview])).toEqual(shown.map(({ label, preview }) => [label, preview]));
+    expect(cards()).toEqual(shown);
     if (ack.status !== "applied") {
       expect(released.updates, title).toBe(0);
       expect(session.texts()).toEqual(texts);
@@ -194,6 +197,7 @@ function outcomes(name: Family, index: number) {
     }
     if (!released.updates) continue;
     expect(session.edit({ type: "undo" }), title).toMatchObject({ status: "applied" });
+    session.refreshCards();
     session.verify();
     released.check();
     unchanged("the undo");
@@ -325,6 +329,43 @@ describe("an edit beside a block the model does not know leaves its bytes", () =
   });
 });
 
+describe("a contents card follows the headings the person edits", () => {
+  const { heading, node, paragraph } = content;
+  function page(...contents: Parameters<typeof contentDocument>[0]) {
+    const doc = contentDocument([...contents, heading("one", 1, "First"), paragraph("text", "Below")]);
+    const session = editing(doc);
+    const at = (word: string) => session.replica.blocks.find((block) => blockText(block).startsWith(word))!;
+    const edit = (made: Edit) => {
+      session.edit(made);
+      session.context.undoManager.stopCapturing();
+      const due = session.refreshCards();
+      session.verify();
+      return due;
+    };
+    return { session, at, edit, preview: () => session.replica.blocks.find((block) => block.label === "Table of contents")?.preview };
+  }
+  test.each([
+    ["at the root", node("tableOfContents")],
+    ["in a list item", node("bulletList", {}, node("listItem", {}, paragraph(null, "Item"), node("tableOfContents")))],
+  ])("%s: renamed, added and removed headings, each once a refresh is due", (_where, contents) => {
+    const { session, at, edit, preview } = page(contents);
+    expect(preview()).toBe("First");
+    session.edit({ type: "insert", at: point(at("First").ref, 5), text: " l" });
+    expect(preview()).toBe("First");
+    edit({ type: "insert", at: point(at("First").ref, 7), text: "ight" });
+    expect(preview()).toBe("First light");
+    edit({ type: "setBlockType", at: point(at("Below").ref, 0), blockType: "heading2" });
+    expect(preview()).toBe("First light\nBelow");
+    edit({ type: "undo" });
+    expect(preview()).toBe("First light");
+    expect(session.refreshCards()).toBe(false);
+  });
+  test("a page without a contents block refreshes no card after the person's own edits", () => {
+    const { at, edit } = page(node("callout", {}, paragraph(null, "Note")));
+    expect(edit({ type: "insert", at: point(at("First").ref, 5), text: "x" })).toBe(false);
+  });
+});
+
 describe("a card's sheet", () => {
   /** The blocks the editor shows as cards, as the read view draws them on the page, in order and without their keys. */
   const drawn = (blocks: readonly ReadBlock[]): ReadBlock[] =>
@@ -342,18 +383,13 @@ describe("a card's sheet", () => {
     expect(cards).toHaveLength(page.length);
     return cards.map((card, index) => ({ sheet: keyless(readCard(session.doc, card.ref, issuer)), page: keyless(page[index]) }));
   }
-  test.each(["callouts", "toggles", "code", "linkCards"] as const)("%s: draws what the read view draws in the page", (name) => {
+  test.each(["callouts", "toggles", "code", "linkCards", "contents"] as const)("%s: draws what the read view draws in the page", (name) => {
     for (const { sheet, page } of sheets(name)) expect(sheet).toEqual(page);
   });
-  test("a contents card and its sheet list nothing: the card is read alone, without the page's headings", () => {
-    const [contents, ...toggles] = sheets("contents");
-    expect(contents!.sheet).toEqual({ kind: "contents", headings: [] });
-    for (const { sheet, page } of toggles) expect(sheet).toEqual(page);
-    expect(open("contents").session.replica.blocks[1]).toMatchObject({ kind: "card", label: "Table of contents" });
-    expect(open("contents").session.replica.blocks[1]!.preview).toBeUndefined();
-  });
-  test.fails("FAULT: a contents card's sheet lists the headings the read view lists", () => {
+  test("a contents card shows the page's first headings, and its sheet all that the read view lists", () => {
     const [contents] = sheets("contents");
+    expect(contents!.sheet).toMatchObject({ kind: "contents", headings: [{ text: "Field notes" }, {}, {}, {}, {}] });
     expect(contents!.sheet).toEqual(contents!.page);
+    expect(open("contents").session.replica.blocks[1]).toMatchObject({ kind: "card", label: "Table of contents", preview: "Field notes\nMorning\nAfternoon" });
   });
 });

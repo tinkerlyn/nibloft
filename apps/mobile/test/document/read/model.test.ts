@@ -195,6 +195,13 @@ it("finds attachments and page links by their web addresses", () => {
   expect(attachmentIdOf("https://notes.example/file/abc?download=1")).toBe("abc");
   expect(attachmentIdOf("https://elsewhere.example/a.png")).toBeNull();
   expect(linkTarget(`/page/${ids.page}#block`)).toEqual({ kind: "page", pageId: ids.page });
+  // The web's "Copy link" to a block, whole or as the web writes it into a page.
+  expect(linkTarget(`/page/${ids.page}#block-a1_B-2`)).toEqual({ kind: "page", pageId: ids.page, block: "a1_B-2" });
+  expect(linkTarget(`https://notes.example/page/${ids.page.toUpperCase()}?x=1#block-abc`)).toEqual({ kind: "page", pageId: ids.page, block: "abc" });
+  for (const hash of ["#block-", "#block-a b", "#find=word", "#task-3"]) {
+    expect(linkTarget(`/page/${ids.page}${hash}`)).toEqual({ kind: "page", pageId: ids.page });
+  }
+  expect(linkTarget("https://example.com/#block-abc")).toEqual({ kind: "web", href: "https://example.com/#block-abc" });
   expect(linkTarget("javascript:alert(1)")).toBeNull();
   expect(linkTarget("mailto:a@example.com")).toEqual({ kind: "web", href: "mailto:a@example.com" });
   expect([...imageAttachments(blocks())]).toEqual([ids.attachment]);

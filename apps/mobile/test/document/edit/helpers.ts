@@ -61,20 +61,24 @@ export function goldenDescriber(doc: Y.Doc) {
 
 /**
  * A controller over a document, with a replica of the view that changes only through the patches the controller
- * sends, and the deliveries it sent.
+ * sends, and the deliveries it sent. Cards are described again only by `refreshCards`, not after a time.
  */
 export function editing(doc: Y.Doc, options: ContextOptions = {}) {
   const context = createEditingContext(doc.getXmlFragment(DOCUMENT_FIELD), options);
   const deliveries: Delivery[] = [];
   let replica: Snapshot;
   let sequence = 0;
+  let due: (() => void) | undefined;
   const take = (patch: Patch | undefined) => {
     if (patch) replica = applyPatch(replica, patch);
   };
   const controller = new DocumentController(context, {
     // The context can replace the editing document (a refused undo step): read the current one.
     describe: documentDescriber(() => context.doc, describeOptions),
-    schedule: () => () => {},
+    schedule(run) {
+      due = run;
+      return () => (due = undefined);
+    },
     send(delivery) {
       deliveries.push(delivery);
       if (delivery.type === "remote") take(delivery.patch);
@@ -102,6 +106,13 @@ export function editing(doc: Y.Doc, options: ContextOptions = {}) {
     },
     batch(edits: readonly Edit[], revision = replica.revision): Acknowledgment[] {
       return controller.applyBatch({ revision, edits: edits.map((edit) => ({ sequence: ++sequence, edit })) });
+    },
+    /** Runs the cards' refresh that is due; whether one was. */
+    refreshCards() {
+      const run = due;
+      due = undefined;
+      run?.();
+      return !!run;
     },
     /** The replica equals a fresh flattening of the model, at the controller's revision. Runs compare merged. */
     verify() {

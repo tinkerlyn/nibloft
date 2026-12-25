@@ -1,7 +1,8 @@
-import { createContext, useRef, useState, type ReactNode } from "react";
-import { ScrollView, StyleSheet, type LayoutChangeEvent, type ScrollViewInstance } from "react-native";
+import { createContext, useState, type ReactNode } from "react";
+import { ScrollView, StyleSheet, type LayoutChangeEvent, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { layout, space } from "../design/tokens";
 import { usePageInsetStyle } from "../shell/GutterFrame";
+import { ScrollerContext, useScroller } from "./scroller";
 import { useScrollPosition } from "./useScrollPosition";
 
 type Props = {
@@ -18,25 +19,33 @@ type Props = {
 export const PaneHeightContext = createContext<number | undefined>(undefined);
 
 export function PaneScroll({ label, initialOffset, saveOffset, children }: Props) {
-  const scroll = useRef<ScrollViewInstance>(null);
+  const scroller = useScroller(initialOffset > 0);
   const inset = usePageInsetStyle();
   const [height, setHeight] = useState<number>();
-  const position = useScrollPosition(initialOffset, (y) => scroll.current?.scrollTo({ y, animated: false }), saveOffset);
+  const position = useScrollPosition(initialOffset, (y) => scroller.view.current?.scrollTo({ y, animated: false }), saveOffset);
   const onLayout = (event: LayoutChangeEvent) => {
+    scroller.height = event.nativeEvent.layout.height;
     setHeight(event.nativeEvent.layout.height);
     position.onLayout(event);
   };
+  const onScrollBeginDrag = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+    scroller.dragged();
+    position.onScrollBeginDrag(event);
+  };
   return (
     <ScrollView
-      ref={scroll}
+      ref={scroller.view}
       style={styles.scroll}
       contentContainerStyle={{ ...paneContentStyle, ...inset }}
       accessibilityLabel={label}
       scrollEventThrottle={64}
       {...position}
       onLayout={onLayout}
+      onScrollBeginDrag={onScrollBeginDrag}
     >
-      <PaneHeightContext.Provider value={height}>{children}</PaneHeightContext.Provider>
+      <ScrollerContext.Provider value={scroller}>
+        <PaneHeightContext.Provider value={height}>{children}</PaneHeightContext.Provider>
+      </ScrollerContext.Provider>
     </ScrollView>
   );
 }

@@ -18,6 +18,8 @@ import { PluginPage } from "../plugins/fallback/PluginPage";
 import { fallbackPageType } from "../plugins/fallback/page";
 import { hasDocumentBody } from "../reuse/sidebar";
 import { commitDatabaseCell, optionCreator } from "./writes";
+import type { Place } from "../document/places";
+import { useScroller } from "../tabs/scroller";
 import type { NotSent } from "../sync";
 import { nativePageId } from "../sync/native";
 import type { DatabaseSelection, RelatedRowDraft } from "./model";
@@ -41,6 +43,8 @@ type Props = {
       pages: CatalogPages;
       pendingFileTitle?: string;
       offline: boolean;
+      /** Where in the row's page to open it. */
+      place?: Place;
       renderSurface: (pageId: string, type: "file" | "notebook" | "whiteboard") => ReactNode;
     }
 );
@@ -65,6 +69,7 @@ export function DatabaseRowPage(props: Props) {
   const [editing, setEditing] = useState<{ propertyId: string }>();
   const retainDraft = useCallback(() => model?.protectViewing(selection) ?? (() => undefined), [model, selection]);
   const editor = useRef<CellEditorHandle>(null);
+  const scroller = useScroller();
   const window = state?.window;
   const latestInfo = useRef(window?.info);
   latestInfo.current = window?.info;
@@ -132,6 +137,8 @@ export function DatabaseRowPage(props: Props) {
         pages={props.pages}
         otherwise={<Text style={secondary}>{t(props.offline ? "mobileDownloads.unavailableOffline" : "mobileSidebar.notAvailable")}</Text>}
         fill={editable}
+        place={props.place}
+        scroller={scroller}
       />
     ) : null;
   // The editor is the page's one scroller of its text, so the properties scroll on their own above it, as above a canvas.
@@ -213,6 +220,11 @@ export function DatabaseRowPage(props: Props) {
   );
   const content = (
     <ScrollView
+      ref={scroller.view}
+      onLayout={({ nativeEvent }) => {
+        scroller.height = nativeEvent.layout.height;
+      }}
+      onScrollBeginDrag={scroller.dragged}
       style={surface || bodyEditor ? styles.surfaceProperties : styles.flex}
       contentContainerStyle={openFull ? styles.preview : { ...styles.content, ...framed }}
       keyboardShouldPersistTaps="handled"

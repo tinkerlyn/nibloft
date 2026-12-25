@@ -1,8 +1,10 @@
 import { createRequire } from "node:module";
-import { act, useId, useImperativeHandle, useLayoutEffect, type ReactNode } from "react";
+import { act, useContext, useId, useImperativeHandle, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Delivery, InputEvent, Snapshot } from "../../../src/document/input/protocol";
+import type { Place } from "../../../src/document/places";
 import type { SessionState } from "../../../src/document/edit/session";
+import type { Reader } from "../../../src/document/read/Prose";
 
 /**
  * The editor screen with a stand-in session: what it shows for every state, the actions that end each read-only reason,
@@ -13,6 +15,7 @@ type Node = { kind: string; children?: ReactNode; [prop: string]: unknown };
 const ui = vi.hoisted(() => ({
   nodes: new Map<string, Node>(),
   deliver: vi.fn(async (_delivery: unknown) => undefined),
+  show: vi.fn(async (_refs: readonly string[]) => undefined),
   alert: vi.fn(),
   copy: vi.fn(async (_text: string) => undefined),
   announce: vi.fn(),
@@ -20,6 +23,7 @@ const ui = vi.hoisted(() => ({
   openPage: vi.fn(),
   writeCheckResult: vi.fn(async (_json: string) => undefined),
   extra: {} as Record<string, unknown>,
+  reader: undefined as Reader | undefined,
 }));
 function record(kind: string, props: object) {
   const id = useId();
@@ -86,19 +90,24 @@ vi.mock("../../../src/downloads/context", () => ({ useDownloadQueue: () => undef
 vi.mock("../../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () => undefined }));
 vi.mock("../../../src/document/input/DocumentInput", () => ({
   DocumentInput: (props: { ref?: unknown }) => {
-    useImperativeHandle(props.ref as never, () => ({ deliver: ui.deliver, command: vi.fn(), checkStep: vi.fn() }));
+    useImperativeHandle(props.ref as never, () => ({ deliver: ui.deliver, show: ui.show, command: vi.fn(), checkStep: vi.fn() }));
     record("input", props);
     return null;
   },
 }));
 vi.mock("../../../src/document/read/blocks", () => ({
   DocumentBlock: (props: object) => {
+    ui.reader = useContext(ReaderContext) ?? undefined;
     record("block", props);
     return null;
   },
 }));
 vi.mock("../../../src/document/read/model", () => ({
-  linkTarget: (href: string) => (href.startsWith("/page/") ? { kind: "page", pageId: href.slice(6) } : { kind: "web", href }),
+  linkTarget: (href: string) => {
+    if (!href.startsWith("/page/")) return { kind: "web", href };
+    const [pageId, block] = href.slice(6).split("#block-");
+    return { kind: "page", pageId, ...(block && { block }) };
+  },
 }));
 vi.mock("../../../src/document/read/Prose", async () => ({
   ReaderContext: (await import("react")).createContext(null),
@@ -108,6 +117,7 @@ vi.mock("../../../src/document/read/usePageImages", () => ({ usePageImages: () =
 
 const { DocumentEditor, discardMessage, editorBanner, refusalMessage } = await import("../../../src/document/edit/DocumentEditor");
 const { ShellContext } = await import("../../../src/shell/context");
+const { ReaderContext } = await import("../../../src/document/read/Prose");
 
 const { createRoot } = createRequire(new URL("../../../../web/package.json", import.meta.url))("react-dom/client") as {
   createRoot: (container: unknown) => { render(node: ReactNode): void; unmount(): void };
@@ -136,6 +146,7 @@ function fakeEditing() {
       return { session, receive: pane.receive, snapshot: () => undefined, close: pane.close };
     }),
     card: vi.fn(),
+    place: vi.fn((_pageId: string, _place: Place): string[] | undefined => undefined),
     drafts: {
       editorBlock: vi.fn(async () => ({ ...head })),
       editorTyped: vi.fn(async () => " typed"),
@@ -158,8 +169,8 @@ let root: ReturnType<typeof createRoot>;
 let fake: ReturnType<typeof fakeEditing>;
 const flush = vi.fn();
 
-async function show(pageId = "p", shell?: { open: (target: unknown) => void }) {
-  const editor = <DocumentEditor pageId={pageId} editing={fake.editing as never} readView="the read view" flush={flush} />;
+async function show(pageId = "p", shell?: { open: (target: unknown) => void }, place?: Place) {
+  const editor = <DocumentEditor pageId={pageId} editing={fake.editing as never} readView="the read view" flush={flush} place={place} />;
   await act(async () => root.render(shell ? <ShellContext.Provider value={shell as never}>{editor}</ShellContext.Provider> : editor));
 }
 const input = () => recorded("input")[0] as (Node & { initial: Snapshot; readOnly: boolean; onEvent: (event: InputEvent) => void }) | undefined;
@@ -380,6 +391,93 @@ describe("the editor", () => {
     await act(async () => input()!.onEvent({ type: "openLink", href: "https://example.com" }));
     expect(ui.openURL).toHaveBeenCalledWith("https://example.com");
     expect(fake.panes[0]!.receive).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("places", () => {
+  const opened = (text = "alpha") => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot(text) });
+    fake.session.state = { status: "open", readOnly: null };
+  };
+  const remote: Delivery = { type: "remote", patch: { base: 0, revision: 1, operations: [] } };
+
+  it("shows the place it was opened at once the document is there, and only once", async () => {
+    fake.editing.place.mockReturnValue(["item", "paragraph"]);
+    await show("p", undefined, { block: "item", find: "word", visit: 0 });
+    expect(ui.show).not.toHaveBeenCalled();
+    await act(async () => {
+      fake.panes[0]!.send({ type: "snapshot", snapshot: snapshot("alpha") });
+      fake.set({ status: "open", readOnly: null });
+    });
+    expect(fake.editing.place).toHaveBeenCalledWith("p", { block: "item", find: "word", visit: 0 });
+    expect(ui.show.mock.calls).toEqual([[["item", "paragraph"]]]);
+    // A later change, a redraw and a view built again leave the person where they are.
+    await act(async () => fake.panes[0]!.send(remote));
+    await show("p", undefined, { block: "item", find: "word", visit: 0 });
+    await act(async () => fake.set({ status: "reconciling" }));
+    await act(async () => {
+      fake.panes[0]!.send({ type: "snapshot", snapshot: snapshot("alpha") });
+      fake.set({ status: "open", readOnly: null });
+    });
+    expect(ui.show).toHaveBeenCalledTimes(1);
+    // The same result opened again shows its block again.
+    await show("p", undefined, { block: "item", find: "word", visit: 1 });
+    expect(ui.show).toHaveBeenCalledTimes(2);
+  });
+
+  it("opens at the top, with nothing to say, when the block has gone or no place was named", async () => {
+    opened();
+    await show("p", undefined, { block: "gone" });
+    expect(fake.editing.place).toHaveBeenCalled();
+    expect(ui.show).not.toHaveBeenCalled();
+    expect(ui.alert).not.toHaveBeenCalled();
+    expect(texts()).toEqual([]);
+    fake.editing.place.mockClear();
+    await show("p");
+    expect(fake.editing.place).not.toHaveBeenCalled();
+  });
+
+  it("finds a block that arrives with the page's next changes, unless the person has moved on", async () => {
+    opened();
+    await show("p", undefined, { task: 3 });
+    fake.editing.place.mockReturnValue(["late"]);
+    await act(async () => fake.panes[0]!.send(remote));
+    expect(ui.show.mock.calls).toEqual([[["late"]]]);
+
+    fake.editing.place.mockReturnValue(undefined);
+    await show("p", undefined, { task: 4 });
+    fake.editing.place.mockReturnValue(["later"]);
+    await act(async () => input()!.onEvent({ type: "scroll", offset: 200 }));
+    await act(async () => fake.panes[0]!.send(remote));
+    expect(ui.show).toHaveBeenCalledTimes(1);
+  });
+
+  it("moves within the page for a link to a block of it, and opens any other page at its block", async () => {
+    opened();
+    await show("p", { open: ui.openPage });
+    fake.editing.place.mockReturnValue(["here"]);
+    await act(async () => input()!.onEvent({ type: "openLink", href: "/page/p#block-abc" }));
+    expect(fake.editing.place).toHaveBeenCalledWith("p", { block: "abc" });
+    expect(ui.show.mock.calls).toEqual([[["here"]]]);
+    expect(ui.openPage).not.toHaveBeenCalled();
+    await act(async () => input()!.onEvent({ type: "openLink", href: "/page/other#block-abc" }));
+    expect(ui.openPage).toHaveBeenCalledWith({ type: "page", id: "other", locator: { pageId: "other", block: "abc" } });
+    await act(async () => input()!.onEvent({ type: "openLink", href: "/page/p" }));
+    expect(ui.openPage).toHaveBeenLastCalledWith({ type: "page", id: "p" });
+    expect(ui.show).toHaveBeenCalledTimes(1);
+  });
+
+  it("closes the contents sheet for an entry and shows its heading", async () => {
+    opened();
+    fake.editing.card.mockReturnValue({ block: { kind: "contents", key: "b.0", headings: [] }, label: "Contents" });
+    fake.editing.place.mockReturnValue(["heading"]);
+    await show("p", { open: ui.openPage });
+    await act(async () => input()!.onEvent({ type: "open", block: "b" }));
+    expect(recorded("sheet")).toHaveLength(1);
+    await act(async () => ui.reader!.showBlock!("heading-ref"));
+    expect(recorded("sheet")).toEqual([]);
+    expect(fake.editing.place).toHaveBeenCalledWith("p", { block: "heading-ref" });
+    expect(ui.show.mock.calls).toEqual([[["heading"]]]);
   });
 });
 

@@ -5,6 +5,7 @@ import { useAccountPresentation } from "../account/preferences/AccountProvider";
 import type { AccountIdentity } from "../connection/types";
 import { colors, hitTarget, layout, radius, space, typography } from "../design/tokens";
 import { DocumentBlock } from "../document/read/blocks";
+import { pageAt } from "../document/places";
 import { ReaderContext } from "../document/read/Prose";
 import { useCardPreviews, usePageImages } from "../document/read/usePageImages";
 import { ReaderActions } from "../downloads/ReaderActions";
@@ -99,7 +100,7 @@ function HomeBlocks(props: HomeViewProps & { homePageId: string | undefined }) {
     <ReaderContext.Provider
       value={
         props.homePageId
-          ? { ...presentation, pageId: props.homePageId, images, previews: props.online ? previews : undefined, openPage: (id) => open({ type: "page", id }) }
+          ? { ...presentation, pageId: props.homePageId, images, previews: props.online ? previews : undefined, openPage: (id, block) => open(pageAt(id, block)) }
           : null
       }
     >

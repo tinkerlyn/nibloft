@@ -40,6 +40,9 @@ const noSyncState = () => undefined;
 
 export function taskLocator({ pageId, value }: TaskRow): SearchLocator | undefined {
   if (value.key.startsWith("b:")) return { pageId, block: value.key.slice(2), find: value.text };
+  // Most to-dos have no ID of their own: their rank finds them, as on the web (`findTaskByRank`).
+  const rank = /^i:(\d+)$/.exec(value.key)?.[1];
+  if (rank) return { pageId, task: Number(rank) };
 }
 
 export function TasksView(props: Props) {

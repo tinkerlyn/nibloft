@@ -5,6 +5,7 @@ import type { NativeSyntheticEvent, ViewProps } from "react-native";
 export interface NativeDocumentInputHandle {
   deliver(json: string): Promise<void>;
   command(command: string): Promise<void>;
+  show(refs: readonly string[]): Promise<void>;
   checkStep(json: string): Promise<string>;
 }
 
