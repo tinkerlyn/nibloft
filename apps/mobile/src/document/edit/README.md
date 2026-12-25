@@ -1057,7 +1057,7 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   Released, the rows are sent before the page's body has been downloaded again. If one of them moves text, the sender
   opens the page on one read of the server's full state instead (`repairStored`, and the strict round the same), as a
   session would on the new body: sent unrepaired, the move would take along what a browser typed into that text
-  meanwhile. While the account's policy has not been read, at launch and after the connection changed, the sender tries
+  meanwhile. Rows that only type take no such read. While the account's policy has not been read, at launch and after the connection changed, the sender tries
   nothing (`sendable`): the sync that reads it flushes the sender when it is done.
   An edit is the person's own only by the record it left when it was typed (`document_personal_origins`,
   `recordPersonalDocumentOrigin`): in a workspace the live policy confirmed as the account's own, for a database row the

@@ -1138,7 +1138,8 @@ export class DocumentSender {
    * remote row and an editor row with no typed text, provided the page's rows did not change meanwhile and no session
    * opened the page. A page created on this iPad has no other replica's edits until it is sent, so it is left out. With
    * `behind`, the same write turns typing whose place the server no longer has into recovery text, as the newer body
-   * would have (`followBody`). With no stored body, one read of the server's full state stands in for it.
+   * would have (`followBody`). With no stored body, one read of the server's full state stands in for it when a row moves
+   * text.
    */
   private async repairStored(
     id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>, currentAccess: () => boolean, options: MoveRepairOptions = {},
@@ -1150,9 +1151,11 @@ export class DocumentSender {
       const plan = yield* readPlan(tx, id, policy);
       if (!plan?.sendable.length || plan.draft || !plan.writable || isBlocked(plan)) return;
       const rows = yield* readStoredRows(tx, id);
-      // Decided from the rows first: the document is built only when an unsent row may move text or need a read.
-      if (!always && !rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes, strict))) return;
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
+      // Decided from the rows first: the document is built only when an unsent row may move text or need a read. With no
+      // stored body the build itself takes a read, so only a row that moves text is worth one; typing goes without.
+      const moves = (only: boolean) => rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes, only));
+      if (downloaded ? !always && !moves(strict) : !full && !moves(true)) return;
       return { plan, body: downloaded?.body, rows };
     });
     if (!found || this.moveRepairs.has(id)) return;
