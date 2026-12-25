@@ -1149,7 +1149,8 @@ have no access to page content. Responses from matched machine and machine-key a
 
 ### Machine keys
 
-Key administration requires a live instance administrator's browser session cookie. For browser writes, send
+Key administration requires a live instance administrator's browser session cookie. The one exception is an
+integration that may [make keys for the teams it created](#keys-for-a-team-you-created). For browser writes, send
 the instance origin if sending an `Origin` header. The API returns `403 bad_origin` for untrusted write origins,
 including on the machine routes.
 
@@ -1191,6 +1192,7 @@ Combining identity verification with another action for a staged account returns
 
 `prefix` is the first 10 characters of the secret. The complete secret is returned only on issue and rotation.
 Only its hash is stored. `status` is `active`, `expired` or `revoked` (which takes precedence over expiry).
+A key made by another key also has [`issuedBy`](#when-the-key-that-made-them-ends).
 The timestamps are ISO 8601 UTC strings when present. `lastUsedAt` is approximate, updated at most about once a
 minute, and discovery may report the preceding value. `rotatedFrom` is the predecessor key ID or `null`.
 
@@ -1211,6 +1213,7 @@ Issue a separate key per integration with the scopes and actions it needs.
 | `accounts:write` | instance | Create and activate staged members, create active members, invite by email, revoke invitations, disable and restore accounts. |
 | `accounts:identity-check` | instance, account | Verify a supplied sign-in identity against a known account and the current SSO configuration. |
 | `teams:write` | instance | Create a team. |
+| `team-keys:write` | instance | [Make, list, rotate and revoke keys](#keys-for-a-team-you-created) for the teams that this key created, with any team action except backups. That includes approving new members and changing limits. |
 | `members:read` | instance, team | List a team's members and pending invitations. |
 | `members:match` | team | Together with `members:read`, tell [which waiting requests belong to the same account](#someone-who-waits-twice). This can reveal who accepted an invitation. It allows nothing by itself. |
 | `members:write` | instance, team | Add members, change roles, remove members, create and revoke team invitations. It doesn't include [approving new members](#approval-of-new-members). |
@@ -1229,7 +1232,7 @@ An instance key reaches resources enabled for its actions. Group actions, approv
 including for instance keys. A team
 or account key reaches only the exact team or account it was
 issued for, including when it holds `policy:write`. Select `policy:write` explicitly when issuing a key, and
-`members:match` too: no other action includes it.
+`members:match` and `team-keys:write` too: no other action includes them.
 Already-issued keys keep their actions, including on rotation. Team and account roles do not grant these actions
 or the ability to issue machine keys.
 
@@ -1238,6 +1241,98 @@ or the ability to issue machine keys.
 resource IDs. The machine API has no team list or team-detail route.
 
 All paths below are relative to `/api/machine/v1` unless shown in full.
+
+### Keys for a team you created
+
+An integration that creates teams can also make the keys to manage them, so that nobody has to issue them by hand. It
+needs an instance key with both `teams:write` and `team-keys:write`. No other action includes `team-keys:write`, and
+rotation doesn't add it to an existing key. An administrator selects it when issuing a new one.
+
+| Request | Input and success response |
+| --- | --- |
+| `GET /teams/:teamId/keys` | `200 { keys: [Key, ...] }`. The team's active keys that were made this way, newest first. |
+| `POST /teams/:teamId/keys` | `{ name, actions, expiresInDays? }` → `201 { key: Key, secret }`. The key's scope is this team. |
+| `POST /teams/:teamId/keys/:keyId/rotate` | `{ overlapMinutes?, expiresInDays? }` → `201 { key: Key, secret }`. The same rules as [rotation by an administrator](#machine-keys). |
+| `DELETE /teams/:teamId/keys/:keyId` | `204` with an empty body. The key stops at once. |
+
+All of them need `team-keys:write`, and both POSTs an `Idempotency-Key`. `name` and `expiresInDays` work as for
+[keys that an administrator issues](#machine-keys).
+
+- **Which teams:** only those created with `POST /teams` by this key, or by a key that it was [rotated](#machine-keys)
+  from or to. Any other team answers `404 not_found`, like one that doesn't exist. That includes teams created before the
+  server had this feature, because it didn't record who created them. An administrator can issue keys for those.
+- **Which actions:** `members:read`, `members:match`, `members:write`, `groups:read`, `groups:write`, `policy:read`,
+  `policy:write`, `usage:read` and `audit:read`. The new key can have actions that the key making it doesn't have.
+  Anything else is `400 invalid_input`: backups, `team-keys:write`, and every action for the instance or accounts.
+- **How many:** 10 active keys per team made this way. A replaced key counts until its overlap ends. One more is
+  `409 team_key_limit`. Revoke a key first, or rotate with `overlapMinutes: 0`.
+
+**Adding and approving members stay separate** if you make one key with `members:write` and another with `policy:write`,
+and give them to different systems. See [Approval of new members](#approval-of-new-members). The key that makes them can
+make either, so keep it away from both, for example in the job that sets up teams.
+
+#### When the key that made them ends
+
+A team key works as long as the key that made it. In `Key`, `issuedBy` has that key's ID. Keys issued by an
+administrator don't have this field.
+
+- **Rotated:** nothing changes for its team keys. They keep working, and the new key manages them. They depend on all the
+  keys rotated from one another, and work while at least one of those does.
+- **Revoked or expired:** if no other key of that rotation still works, all its team keys stop at once and for good. The
+  administrator's list shows them as `revoked`, without a `revokedAt`.
+- **Its administrator** is no longer an active administrator: its team keys stop with it, and work again if the
+  administrator returns. If another administrator rotates the key, their account counts from then on.
+
+**If a key with `team-keys:write` may have leaked, revoke it instead of rotating it.** Rotation keeps the team keys, also
+those that somebody else made with it. A new key can't manage the teams of a revoked one, so an administrator has to
+issue keys for them.
+
+#### When the answer with a secret is lost
+
+The secret is in the first answer only and is never stored. Send the same request again with the same `Idempotency-Key`
+within 24 hours: the answer is the same `201` and `key`, with `"secret": null` and `Idempotent-Replayed: true`. No second
+key is made. Revoke that key by its `id`, then make another with a new `Idempotency-Key`. If the lost answer was a
+rotation, you can also rotate the new key once more. After 24 hours, or once you use a rotated key, look in
+`GET /teams/:teamId/keys` first, because the same request would make another key.
+
+#### Example
+
+Create a team, with an instance key that has `teams:write` and `team-keys:write`:
+
+```sh
+API=https://nibloft.example.com/api/machine/v1
+curl -X POST $API/teams -H "Authorization: Bearer $SETUP_KEY" -H "Idempotency-Key: customer-42-team" \
+  -H "Content-Type: application/json" -d '{ "name": "Customer 42" }'
+# 201 { "team": { "id": "team_a", … } }
+```
+
+Make its two keys, and store each `secret` where it is used:
+
+```sh
+curl -X POST $API/teams/team_a/keys -H "Authorization: Bearer $SETUP_KEY" -H "Idempotency-Key: customer-42-members" \
+  -H "Content-Type: application/json" -d '{ "name": "Members", "actions": ["members:read", "members:write"] }'
+curl -X POST $API/teams/team_a/keys -H "Authorization: Bearer $SETUP_KEY" -H "Idempotency-Key: customer-42-policy" \
+  -H "Content-Type: application/json" \
+  -d '{ "name": "Policy", "actions": ["policy:read", "policy:write", "usage:read"], "expiresInDays": 365 }'
+# 201 { "key": { "id": "key_b", "issuedBy": "…", … }, "secret": "nmk_…" }
+```
+
+Use them:
+
+```sh
+curl $API/teams/team_a/members -H "Authorization: Bearer $MEMBERS_KEY"
+curl -X PATCH $API/teams/team_a/policy -H "Authorization: Bearer $POLICY_KEY" -H 'If-Match: "0"' \
+  -H "Content-Type: application/json" -d '{ "limits": { "activeMembers": 25 } }'
+```
+
+Replace one with an hour to switch over, and end one:
+
+```sh
+curl -X POST $API/teams/team_a/keys/key_b/rotate -H "Authorization: Bearer $SETUP_KEY" \
+  -H "Idempotency-Key: customer-42-policy-2" -H "Content-Type: application/json" \
+  -d '{ "overlapMinutes": 60, "expiresInDays": 365 }'
+curl -X DELETE $API/teams/team_a/keys/key_b -H "Authorization: Bearer $SETUP_KEY"
+```
 
 ### Policy
 
@@ -2106,6 +2201,9 @@ has to wait is `team_invitation.waiting` in the instance's activity log, once pe
 that ended because its person [joined another way](#invitations-of-people-who-already-joined) is `team_invitation.closed`
 there, with the offered `role` and the `memberRole` they have. The machine log's `member.added` or `member.activated` then
 names it as `closedInvitationId`, with the `offeredRole`.
+[Keys made for a team](#keys-for-a-team-you-created) are `team_key.issued`, `team_key.rotated` and `team_key.revoked`. The
+line's `key` made the change, its `target` is the team key, and the details have the `actions` and `expiresAt` of a new
+one. They are also in the instance's activity log as `settings.changed`.
 Requests rejected before machine authentication, including an invalid key, have no machine audit entry.
 Reads of the machine log can themselves add entries. Keep secrets out of key names, idempotency keys
 and reason text. The log stores request metadata and selected facts. Retention follows the instance's
@@ -2199,6 +2297,8 @@ Policy writes and conditional team writes, whether PATCH, POST, PUT or DELETE, c
 2. Whether it is still current, only if there is no stored answer. A repeat with the original tag is therefore replayed
    although the first write made that tag stale. The same tag with a new `Idempotency-Key` gets the `412`.
 
+The secret of a [new team key](#when-the-answer-with-a-secret-is-lost) is the one thing a replay leaves out.
+
 A replayed DELETE is `204` again, with an empty body, the original `ETag` and `Cache-Control: no-store`. The key of an
 [approval of a new member](#when-the-answer-to-an-approval-is-lost) stays taken after the 24 hours.
 
@@ -2222,12 +2322,13 @@ Use the status and code for handling, and treat message text as display text.
 | 409 | `email_taken`, `invitation_pending`, `mail_unavailable`, `sso_only`, `team_owner_protected`, `last_owner`, `guest_not_allowed`, `account_disabled` | State conflicts described by the applicable routes. |
 | 409 | `team_member_limit`, `team_request_ended` | The team is full or approves new members first, or a retried request to join it no longer waits. See [Member limit](#member-limit). |
 | 409 | `already_member` | The team invitation is for someone who [already belongs to the team](#invitations-of-people-who-already-joined). |
+| 409 | `team_key_limit` | The team has the most active [keys made by another key](#keys-for-a-team-you-created). |
 | 409 | `team_approval_off` | The team doesn't ask for [approvals](#approval-of-new-members). |
 | 412 | `policy_revision_conflict` | Stale policy write. Body includes the current `revision`. |
 | 412 | `team_revision_conflict` | Stale membership, invitation or group write. Read the team's latest state and ETag. |
 | 422 | `idempotency_key_reused` | Stored receipt for a different request, or an approval was already given with this key. |
 | 428 | `precondition_required` | Policy or machine group write, member activation or approval change, without `If-Match`. |
-| 428 | `idempotency_key_required` | Member activation or approval, staged account write or backup request without `Idempotency-Key`. |
+| 428 | `idempotency_key_required` | Member activation or approval, making or rotating a team key, staged account write or backup request without `Idempotency-Key`. |
 | 429 | `too_many_requests` | Machine key's request rate exceeded. Use `Retry-After: 60` (seconds). |
 | 500 | `internal` | Unhandled server error. |
 

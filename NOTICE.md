@@ -129,3 +129,5 @@ Newest last. Keep this list up to date with each significant change.
   and no longer ask for a key.
 - 2026-12-24: the welcome tour and the Assistant's description say what is sent: the selected text from the menu, and the
   page's title and text with the conversation from the page's chat.
+- 2026-12-25: an integration can make, rotate and revoke machine keys for the teams it created, with a separate action that
+  no key has unless it is selected.

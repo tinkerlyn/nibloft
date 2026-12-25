@@ -135,7 +135,7 @@ describe("issuing a key", () => {
     const form = must(tree, (el) => el.tag === "form", "form").children;
     expect(field(form, t("machineKeys.form.name")).props.value).toBe("");
     expect(findAll(form, (el) => el.props.type === "checkbox").every((el) => el.props.checked === false)).toBe(true);
-    expect(findAll(form, (el) => el.props.type === "checkbox")).toHaveLength(13);
+    expect(findAll(form, (el) => el.props.type === "checkbox")).toHaveLength(14);
     expect(text(form)).toContain(t("machineKeys.action.policyWrite"));
     expect(text(form)).toContain(t("machineKeys.action.accountsIdentityCheck"));
     expect(text(form)).toContain(t("machineKeys.action.aiVerifyActor"));
@@ -362,6 +362,48 @@ describe("issuing a key", () => {
     submit(must(m.ui(), (el) => el.tag === "form", "issue form"));
     await m.settle();
     expect(m.server.keys()[0]).toMatchObject({ scope: { kind, id }, actions: ["policy:write"] });
+  });
+
+  it("offers making team keys for the whole instance only, with a warning of what it allows", async () => {
+    const m = await loaded([]);
+    await m.press(t("machineKeys.issue"));
+    const warning = t("machineKeys.form.teamKeysWarning");
+    expect(text(m.ui())).toContain(t("machineKeys.action.teamKeysWrite"));
+    expect(field(m.ui(), "team-keys:write").props.checked).toBe(false);
+    expect(text(m.ui())).not.toContain(warning);
+    change(field(m.ui(), "team-keys:write"), true);
+    expect(text(m.ui())).toContain(warning);
+    for (const scope of ["machineKeys.form.scopeTeam", "machineKeys.form.scopeAccount"] as const) {
+      change(field(m.ui(), t(scope)), true);
+      expect(m.controller.getState().form!.actions).toEqual([]);
+      expect(text(m.ui())).not.toContain("team-keys:write");
+      expect(text(m.ui())).not.toContain(warning);
+    }
+  });
+
+  it("names the key that made a team key, and shows that it stopped with that key", async () => {
+    const m = await loaded([
+      makeKey("setup", { name: "Setup", actions: ["teams:write", "team-keys:write"] }),
+      makeKey("child", { name: "Members", scope: { kind: "team", id: "team_a" }, actions: ["members:read"], issuedBy: "setup" }),
+      makeKey("plain", { name: "Plain" }),
+    ]);
+    const by = t("machineKeys.issuedBy", { name: "Setup" });
+    expect(text(listItem(m.ui(), "child"))).toContain(by);
+    expect(text(listItem(m.ui(), "plain"))).not.toContain(by);
+
+    await m.press(t("machineKeys.rotateKey", { name: "Setup" }));
+    expect(text(listItem(m.ui(), "setup"))).toContain(t("machineKeys.rotate.teamKeys"));
+    await m.press(t("machineKeys.revokeKey", { name: "Plain" }));
+    expect(text(dialog(m.ui())!)).not.toContain(t("machineKeys.revoke.teamKeys"));
+    m.controller.cancelRevoke();
+    await m.press(t("machineKeys.revokeKey", { name: "Setup" }));
+    expect(text(dialog(m.ui())!)).toContain(t("machineKeys.revoke.teamKeys"));
+    await m.press(t("machineKeys.revoke.confirm"));
+    const child = listItem(m.ui(), "child");
+    expect(child.props["data-status"]).toBe("revoked");
+    expect(text(child)).toContain(t("machineKeys.endedWithIssuer"));
+    expect(hasButton(child.children, t("machineKeys.rotateKey", { name: "Members" }))).toBe(false);
+    expect(hasButton(child.children, t("machineKeys.revokeKey", { name: "Members" }))).toBe(false);
   });
 
   it("offers the lifetimes and warns about a key that never expires", async () => {
