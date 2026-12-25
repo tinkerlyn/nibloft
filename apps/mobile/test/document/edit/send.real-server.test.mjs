@@ -22,6 +22,8 @@ import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
 import { connectionTransport } from "../../../src/sync/wire";
 import { startConnectionServers } from "../../connection/real-server.mjs";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
+import { emptyRecord } from "../../../src/document/edit/record";
+import { typedIn } from "./record-fixture";
 import { scanReplica } from "./replica-scan";
 
 const DAY = 86_400_000;
@@ -239,7 +241,7 @@ async function fixture() {
             return updates.pop();
           },
           queue(update, typed = "") {
-            return drafts.journal.queue({ pageId, session: state.session, generation, update, typed });
+            return drafts.journal.queue({ pageId, session: state.session, generation, update, typed, record: typedIn(update, typed) });
           },
           type(text) {
             return this.queue(this.edit(text), text);
@@ -716,7 +718,7 @@ it.each([true, false])("after signing in again, sends a row of lost server state
   const lostState = (await f.wire.snapshot(id, generation)).update;
   await ipad.download(id);
   const earlier = (await ipad.catalogState()).session;
-  const row = await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation, update: lostState, typed: "", server: true });
+  const row = await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation, update: lostState, typed: "", record: emptyRecord("server"), server: true });
   await f.signInAgain();
   expect(await ipad.engine.resumeExpiredSession(earlier)).toMatchObject({ phase: "idle" });
   const { session } = await ipad.catalogState();
@@ -757,7 +759,7 @@ it.each([true, false])("after signing in again without a stored copy, a row of l
   await ipad.download(id);
   const whole = f.serverText(id);
   if (!holds) f.rollback(id, backup);
-  await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation: watermark.incarnation, update: lostState, typed: "", server: true });
+  await ipad.drafts.journal.queue({ pageId: id, session: earlier, generation: watermark.incarnation, update: lostState, typed: "", record: emptyRecord("server"), server: true });
   await f.signInAgain();
   expect(await ipad.engine.resumeExpiredSession(earlier)).toMatchObject({ phase: "idle" });
   expect(await ipad.replica.read("SELECT 1 FROM document_edit_holds")).toEqual([]);
@@ -1152,7 +1154,8 @@ it("sends a draft's rows before later editor rows, in sequence order", async () 
     const paragraph = new XmlElement("paragraph");
     paragraph.insert(0, [new XmlText(text)]);
     doc.getXmlFragment("default").push([paragraph]);
-    await ipad.drafts.journal.queue({ pageId: id, session: state.session, generation: state.watermark.incarnation, update: updates.pop(), typed: text });
+    const update = updates.pop();
+    await ipad.drafts.journal.queue({ pageId: id, session: state.session, generation: state.watermark.incarnation, update, typed: text, record: typedIn(update, text) });
   }
   expect((await ipad.rows(id)).map(({ edit }) => edit)).toEqual([0, 0, 1, 1]);
   // Nothing is sent before the server has created the page.

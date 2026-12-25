@@ -42,7 +42,8 @@ function seed(w: World, body: readonly ContentNode[]) {
 }
 
 async function measure(body: readonly ContentNode[]) {
-  const w = await world(cleanup);
+  // Without the fixture's check of every row's record, which reads the page's rows and body in each write.
+  const w = await world(cleanup, undefined, { records: false });
   seed(w, body);
   const d = await w.launch();
   await d.download();

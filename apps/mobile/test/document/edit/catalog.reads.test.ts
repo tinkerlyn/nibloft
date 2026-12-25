@@ -4,6 +4,7 @@ import { appendDocumentEdit } from "../../../src/document/edit/journal";
 import type { Edit } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { untold } from "./record-fixture";
 import { author, RESTORED, world, type Launch, type TestPane, type World } from "./session-fixture";
 
 /**
@@ -303,6 +304,7 @@ describe("a read stored with its repair after a sign-in, then the reconciliation
                 generation: row.generation ?? w.catalog.generation,
                 update,
                 typed: "qearlier",
+                record: untold("qearlier"),
               }),
             );
             return d.publish({ session: "session-2" });
@@ -319,7 +321,15 @@ describe("a read stored with its repair after a sign-in, then the reconciliation
           cleanup.push(async () => other.destroy());
           const update = other.append("qearlier");
           void d.replica.write((tx) =>
-            appendDocumentEdit(tx, { pageId: "p", operationId: w.newId(), session: "session", generation: "an earlier generation", update, typed: "qearlier" }),
+            appendDocumentEdit(tx, {
+              pageId: "p",
+              operationId: w.newId(),
+              session: "session",
+              generation: "an earlier generation",
+              update,
+              typed: "qearlier",
+              record: untold("qearlier"),
+            }),
           );
           const changing = d.publish({ session: "session-2" });
           w.server.restore("p", backup);

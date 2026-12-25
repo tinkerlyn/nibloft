@@ -6,6 +6,7 @@ import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement } 
 import { ConnectionError } from "../../src/connection/errors";
 import { LocalDocument } from "../../src/document/LocalDocument";
 import { draftParagraphs, draftText, editDraft } from "../../src/document/draftText";
+import { emptyRecord } from "../../src/document/edit/record";
 import { DOCUMENT_FIELD } from "../../src/reuse/document";
 import { LOCALES, tIn } from "../../src/reuse/i18n";
 import { page } from "../downloads/fixtures";
@@ -234,7 +235,8 @@ it("asks about the person's own unsent image, which Discard deletes with the tex
   await d.type(encodeStateAsUpdate(ipad, before), "");
   const browser = author();
   browser.receive(d.server.snapshot("p").update);
-  await d.drafts.journal.queue({ pageId: "p", session: d.session(), generation: d.generation(), update: browser.append("The server lost this"), typed: "", server: true });
+  const target = { pageId: "p", session: d.session(), generation: d.generation() };
+  await d.drafts.journal.queue({ ...target, update: browser.append("The server lost this"), typed: "", record: emptyRecord("server"), server: true });
   await d.drafts.journal.settled();
   await d.publish([], { trash: ["p"] });
   expect(await d.rows()).toHaveLength(2);

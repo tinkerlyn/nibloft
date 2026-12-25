@@ -3,7 +3,7 @@ import { DOCUMENT_FIELD, writtenBy, type UnitRange, type Written } from "../../.
 import { createEditingContext } from "../../../src/document/edit/context";
 import { DocumentController } from "../../../src/document/edit/controller";
 import { documentDescriber } from "../../../src/document/edit/describe";
-import { recordOf, TypedHere, type RowRecord } from "../../../src/document/edit/record";
+import { emptyRecord, recordOf, TypedHere, UNKNOWN, type RowRecord } from "../../../src/document/edit/record";
 import { applyPatch, hardBreak, type Edit, type Snapshot } from "../../../src/document/input/protocol";
 import { describeOptions } from "./helpers";
 
@@ -82,6 +82,23 @@ export function recordingEditor(doc: Y.Doc, attempted: (attempt: Attempt) => voi
       context.destroy();
     },
   };
+}
+
+/** The record of a row that a test wrote with no edit to tell what it is: its typed text is unknown. */
+export const untold = (typed = ""): RowRecord => ({
+  ...emptyRecord(),
+  complete: false,
+  typed: typed ? [{ client: 0, clock: UNKNOWN, len: typed.length }] : [],
+});
+
+/** The record of a row that a test wrote with Yjs alone: the typed text is where `update` inserts it, in one piece. */
+export function typedIn(update: Uint8Array, typed: string): RowRecord {
+  for (const struct of Y.decodeUpdate(update).structs) {
+    if (!(struct instanceof Y.Item) || !(struct.content instanceof Y.ContentString) || !struct.content.str.includes(typed)) continue;
+    const clock = struct.id.clock + struct.content.str.indexOf(typed);
+    return { ...emptyRecord(), typed: typed ? [{ client: struct.id.client, clock, len: typed.length }] : [] };
+  }
+  return untold(typed);
 }
 
 export const idOf = (client: number, clock: number) => `${client}:${clock}`;

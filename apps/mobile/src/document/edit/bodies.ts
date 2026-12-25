@@ -1,13 +1,14 @@
 import * as Y from "yjs";
 import { readableDocument } from "../../downloads/store";
-import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN } from "../../reuse/document";
+import { DOCUMENT_FIELD, DOCUMENT_REPAIR_ORIGIN, writtenBy, type Written } from "../../reuse/document";
 import { confirmsPersonalOrigin } from "../../policy/document-access";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
 import { readCatalogState } from "../../sync/catalog";
 import { recoveryLocked } from "../../sync/outbox";
 import { knownServerState, moveTypedToRecovery } from "./access";
-import { appendDocumentEdit, readPendingRows, UPDATE_LIMIT, type PendingRow } from "./journal";
+import { appendDocumentEdit, readPendingRows, readRecords, UPDATE_LIMIT, type PendingRow } from "./journal";
 import { covers, openInOrder, openTracked, pending, serverSnapshot, setAside, type StoredRow, readStoredRows } from "./moves";
+import { recordOf, recordsAfterNaming, type RowRecord } from "./record";
 import { namingGuard, namingUpdate, type StrictRange } from "./strict";
 
 /**
@@ -53,7 +54,12 @@ function union(a: Y.Snapshot, b: Y.Snapshot): Y.Snapshot {
  * aside (half of a move can wait in one: nothing is repaired on such a document, as in the session and the sender), or
  * when the repair is larger than a row. `meanwhile` are the page's unacknowledged rows that left after the body was asked for.
  */
-function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint8Array, meanwhile: readonly Uint8Array[]): Uint8Array | undefined {
+function bodyRepair(
+  previous: Uint8Array,
+  rows: readonly StoredRow[],
+  body: Uint8Array,
+  meanwhile: readonly Uint8Array[],
+): { update: Uint8Array; record: RowRecord } | undefined {
   const { doc, tracker, known, broken, aside } = openTracked(previous, rows);
   try {
     if (broken || !known || pending(doc) || aside.length) return;
@@ -62,10 +68,16 @@ function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint
     Y.applyUpdate(doc, Y.diffUpdate(body, Y.encodeStateVector(doc)));
     if (pending(doc)) return;
     const repaired: Uint8Array[] = [];
-    const record = (update: Uint8Array, origin: unknown) => {
+    const writes: (Written | undefined)[] = [];
+    const updated = (update: Uint8Array, origin: unknown) => {
       if (origin === DOCUMENT_REPAIR_ORIGIN) repaired.push(update);
     };
-    doc.on("update", record);
+    const fragment = doc.getXmlFragment(DOCUMENT_FIELD);
+    const told = (transaction: Y.Transaction) => {
+      if (transaction.origin === DOCUMENT_REPAIR_ORIGIN) writes.push(writtenBy(fragment, transaction));
+    };
+    doc.on("afterTransaction", told);
+    doc.on("update", updated);
     try {
       // Own copies go only for what the newest known state deleted (`MoveTracker.repair`): the body's, unless a stored
       // read is newer than it. Or an own row can be: it left while the body was on its way, and the body lacks it. The
@@ -73,10 +85,11 @@ function bodyRepair(previous: Uint8Array, rows: readonly StoredRow[], body: Uint
       const newest = covers(server, known) && meanwhile.every((row) => Y.snapshotContainsUpdate(server, row));
       tracker.repair(union(known, server), newest ? server : null);
     } finally {
-      doc.off("update", record);
+      doc.off("afterTransaction", told);
+      doc.off("update", updated);
     }
-    const repair = repaired.length ? Y.mergeUpdates(repaired) : undefined;
-    return repair && repair.length <= UPDATE_LIMIT ? repair : undefined;
+    const update = repaired.length ? Y.mergeUpdates(repaired) : undefined;
+    return update && update.length <= UPDATE_LIMIT ? { update, record: recordOf(doc, writes, "", "repair") } : undefined;
   } catch {
     return undefined;
   } finally {
@@ -106,7 +119,7 @@ export function* followBody(
   if (previous) {
     const meanwhile = rows.flatMap((row) => (row.dispatched && !row.server && !left.has(row.operationId) ? [row.bytes] : []));
     const repair = bodyRepair(previous.body, yield* readStoredRows(tx, pageId), body, meanwhile);
-    if (repair) yield* appendDocumentEdit(tx, { pageId, ...target, update: repair, typed: "", operationId: newId() });
+    if (repair) yield* appendDocumentEdit(tx, { pageId, ...target, ...repair, typed: "", operationId: newId() });
   }
   yield* recoverPlaceless(tx, replica, pageId, body, newId, target, previous?.body);
 }
@@ -237,6 +250,7 @@ export function* recoverPlaceless(
   const pieces = placeless(server, yield* readStoredRows(tx, pageId), rows, before);
   if (!pieces?.length) return false;
   const typed = new Map<string, string>();
+  const moved = new Map<string, StrictRange[]>();
   const named: Y.ID[] = [];
   let recovered = "";
   let last: Y.ID | undefined;
@@ -252,14 +266,19 @@ export function* recoverPlaceless(
     const joined = !!last && last.client === ids[0]!.client && last.clock + 1 === ids[0]!.clock;
     recovered += recovered && !joined ? `\n${text}` : text;
     named.push(...ids);
+    moved.set(row.operationId, [...(moved.get(row.operationId) ?? []), ...rangesOf(ids)]);
     last = ids[ids.length - 1];
   }
   if (!named.length) return false;
   const ranges = rangesOf(named);
   if (namingGuard({ server, rows: rows.map(({ bytes, edit, server: carries }) => ({ bytes, own: edit && !carries })), named: ranges })) return false;
   const personal = yield* confirmsPersonalOrigin(tx, replica, pageId, target);
-  yield* moveTypedToRecovery(tx, pageId, typed, recovered, { personal });
-  yield* appendDocumentEdit(tx, { pageId, ...target, update: namingUpdate(ranges), typed: "", operationId: newId() });
+  const deletions = Y.decodeUpdate(server).ds;
+  const records = recordsAfterNaming(yield* readRecords(tx, pageId), { typed, moved, named: ranges }, ({ client, clock }) =>
+    Y.isDeleted(deletions, Y.createID(client, clock)),
+  );
+  yield* moveTypedToRecovery(tx, pageId, records.rows, recovered, { personal });
+  yield* appendDocumentEdit(tx, { pageId, ...target, update: namingUpdate(ranges), typed: "", record: records.naming, operationId: newId() });
   return true;
 }
 

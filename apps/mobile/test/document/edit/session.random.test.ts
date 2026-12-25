@@ -12,7 +12,8 @@ import { page } from "../../downloads/fixtures";
 import { refuse } from "./fake-server";
 import { canonicalState, rerunnable } from "./helpers";
 import { scanReplica } from "./replica-scan";
-import { freshFlattening, world, type Device, type Launch, type TestPane, type World } from "./session-fixture";
+import { describeRecords } from "./record-check";
+import { foundRecords, freshFlattening, world, type Device, type Launch, type TestPane, type World } from "./session-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -935,6 +936,7 @@ async function run(seed: number, steps: number) {
     }
     for (const ipad of ipads) {
       if (!ipad.launch?.alive()) continue;
+      await ipad.launch.checkRecords().catch((error: Error) => violate(`${ipad.name}: ${error.message}`));
       await note(ipad);
       const current = state(ipad);
       if (current?.status !== "open") continue;
@@ -1454,6 +1456,7 @@ it.runIf(SEEDS.length >= 6)("generated every case the session must handle, and m
   console.log(
     `Session random run: ${SEEDS.length} seeds × ${STEPS} steps; typed ${delivery.typed}, on the server at the end ${delivery.onServer} (${((100 * delivery.onServer) / delivery.typed).toFixed(1)} %), delivered ${delivery.reached} (${((100 * delivery.reached) / delivery.typed).toFixed(1)} %), deleted ${delivery.deleted}, hidden by a rewrite ${delivery.hiddenByRewrite}, marks carried away ${delivery.marksCarriedAway}`,
   );
+  console.log(describeRecords(foundRecords));
   if (process.env.NIBLOFT_SESSION_EVENTS) console.log(JSON.stringify({ ...events, delivery }, null, 1));
   const missed = required.filter((event) => !events[event]);
   if (DEFAULT_SEEDS) expect(missed, JSON.stringify(events)).toEqual([]);

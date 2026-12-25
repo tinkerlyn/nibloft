@@ -4,6 +4,7 @@ import { DocumentDrafts } from "../../../src/document/drafts";
 import { endAccountDocumentAccess } from "../../../src/document/edit/access";
 import { clearSelection } from "../../../src/database/model/purge";
 import { selectionKey } from "../../../src/database/model/selection";
+import { emptyRecord } from "../../../src/document/edit/record";
 import { appendDocumentUpdate } from "../../../src/storage";
 import { SyncEngine, type SyncTransport } from "../../../src/sync";
 import { markReset, purgeConfirmedPermanentDelete } from "../../../src/sync/catalog";
@@ -354,7 +355,7 @@ async function giveBack(d: Pick<Device, "drafts" | "server" | "session" | "gener
   lost.receive(d.server.snapshot(id).update);
   const added = lost.append(LOST);
   const update = erased ? lost.erase(LOST) : added;
-  await d.drafts.journal.queue({ pageId: id, session: d.session(), generation: d.generation(), update, typed: "", server: true });
+  await d.drafts.journal.queue({ pageId: id, session: d.session(), generation: d.generation(), update, typed: "", record: emptyRecord("server"), server: true });
   await d.drafts.journal.settled();
 }
 

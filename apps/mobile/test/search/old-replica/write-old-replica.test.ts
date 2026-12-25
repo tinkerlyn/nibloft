@@ -26,7 +26,11 @@ function* saveBody(tx: WriteTransaction, id: string, bytes: Uint8Array): Task<vo
   const { passages, targets } = indexableDocument(bytes);
   yield* indexAtRecordedCommit(tx, id, passages, targets);
 }
-// The signature at the recorded commit (README.md), which is the only code this file runs with.
+// The signatures at the recorded commit (README.md), which is the only code this file runs with.
+const appendAtRecordedCommit = appendDocumentEdit as unknown as (
+  tx: WriteTransaction,
+  entry: { pageId: string; operationId: string; session: string; generation: string; update: Uint8Array; typed: string },
+) => Task<void>;
 const indexAtRecordedCommit = indexDocumentEntries as unknown as (
   tx: WriteTransaction,
   pageId: string,
@@ -64,7 +68,7 @@ it.runIf(out)("writes an old replica", async () => {
       [generation],
     );
     // An unsent Document edit: its journal row and its update bytes, and a page whose sending is held back.
-    yield* appendDocumentEdit(tx, { pageId: "pg01", operationId: "unsent", session: "session", generation, update: Uint8Array.of(0, 0), typed: "" });
+    yield* appendAtRecordedCommit(tx, { pageId: "pg01", operationId: "unsent", session: "session", generation, update: Uint8Array.of(0, 0), typed: "" });
     yield* setHeadBlock(tx, "pg02", generation, "locked", null);
   });
   await new CaptureQueue(replica).confirm({ text: "Unsent capture" }, "capture");

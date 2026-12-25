@@ -460,6 +460,7 @@ describe("migrations", () => {
       { id: 703, owner: "Surface", checksum: "a9cd8b2109b78fa47e6542643c07282a4147fdeefdaafa58c5c555b20d9c7b65" },
       { id: 104, owner: "R02", checksum: "f8b23c9e9c82b8933882dff5b4ba9399a0ef1208844c7095a93670fe9ed81002" },
       { id: 704, owner: "Surface", checksum: "e3e000edbf36e252ced59a082b115a0a5a3f77d538a724208acbff143fd04fe0" },
+      { id: 608, owner: "Document", checksum: "99a92bab8c9700becb25a0d0ee8ddf77a7a9a6af740157072e5018036000f254" },
     ]);
   });
 

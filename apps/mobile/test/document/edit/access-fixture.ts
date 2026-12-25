@@ -17,6 +17,7 @@ import { readSidebarSnapshot } from "../../../src/sync/view";
 import { generation, identity, page, space } from "../../downloads/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer } from "./fake-server";
+import { untold } from "./record-fixture";
 
 /** The iPad replica, catalog and update route that the access, reconciliation and draft tests share. */
 
@@ -243,7 +244,8 @@ export async function device(pages: PageFrame[] = [page("p")], options: { regist
     session: () => session,
     generation: () => catalogGeneration,
     /** Queues an editor row typed into the page in the catalog's current session and generation. */
-    type: (update: Uint8Array, typed: string, pageId = "p") => drafts.journal.queue({ pageId, session, generation: catalogGeneration, update, typed }),
+    type: (update: Uint8Array, typed: string, pageId = "p") =>
+      drafts.journal.queue({ pageId, session, generation: catalogGeneration, update, typed, record: untold(typed) }),
     /** Lets time pass, then runs one sending pass. */
     async flush(ms = 61_000) {
       real += ms;

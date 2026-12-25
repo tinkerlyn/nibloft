@@ -22,6 +22,8 @@ import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { author, cleanup, device, HOME, RESTORED, type Device } from "./access-fixture";
 import { scanFiles, scanReplica } from "./replica-scan";
 import { saveBody } from "../../search/fixtures";
+import { emptyRecord } from "../../../src/document/edit/record";
+import { untold } from "./record-fixture";
 
 vi.mock("expo-crypto", () => ({
   getRandomValues: (bytes: Uint8Array) => {
@@ -196,7 +198,15 @@ describe("reconciliation after a restore", () => {
     const current = await d.type(ipad.append("current"), "current");
     await d.replica.write(function* (tx) {
       yield* appendDocumentUpdate(tx, { pageId: "q", operationId: "draft-row", bytes: author().append("draft"), origin: "local" });
-      yield* appendDocumentEdit(tx, { pageId: "q", operationId: "q-stale", session: "session", generation, update: author().append("q"), typed: "q" });
+      yield* appendDocumentEdit(tx, {
+        pageId: "q",
+        operationId: "q-stale",
+        session: "session",
+        generation,
+        update: author().append("q"),
+        typed: "q",
+        record: untold("q"),
+      });
     });
     const renumbered = await d.replica.write((tx) =>
       reconcileDocumentRows(tx, "p", new Uint8Array([0, 0]), { session: "session", generation: RESTORED }, d.newId),
@@ -371,7 +381,15 @@ describe("reconciliation after a restore", () => {
         ),
       );
       d.server.web("p", web.append("web"));
-      await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.extend(1, " server"), typed: "", server: true });
+      await d.drafts.journal.queue({
+        pageId: "p",
+        session: "session",
+        generation,
+        update: web.extend(1, " server"),
+        typed: "",
+        record: emptyRecord("server"),
+        server: true,
+      });
       await d.type(ipad.append("typed"), "typed");
       await d.drafts.journal.settled();
       await d.publish([page("p")], { session: "session-2" });
@@ -573,7 +591,15 @@ describe("reconciliation after a restore", () => {
     // Server state the old generation lost, written by another client than the browser that edits on after the restore.
     const lost = author();
     lost.receive(base);
-    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: lost.extend(0, " lost"), typed: "", server: true });
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: "session",
+      generation,
+      update: lost.extend(0, " lost"),
+      typed: "",
+      record: emptyRecord("server"),
+      server: true,
+    });
     await d.type(ipad.append("old"), "old");
     await d.drafts.journal.settled();
     d.server.restoreGeneration(RESTORED, new Map([["p", d.server.snapshot("p").update]]));
@@ -655,7 +681,15 @@ describe("reconciliation after a restore", () => {
     ipad.receive(web.append("lost web"));
     // Server state in the earlier session (what the server lost, or a repair: the browser's) into a paragraph the base
     // lacks, then typing.
-    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.extend(1, " server"), typed: "", server: true });
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: "session",
+      generation,
+      update: web.extend(1, " server"),
+      typed: "",
+      record: emptyRecord("server"),
+      server: true,
+    });
     await d.type(ipad.prepend("typed"), "typed");
     await d.drafts.journal.settled();
     expect((await d.rows()).map(({ server, typed }) => [server, typed])).toEqual([
@@ -687,7 +721,15 @@ describe("reconciliation after a restore", () => {
     ipad.receive(web.append("lost web"));
     // Typing, then server state into a paragraph the base lacks, then typing into the first typing.
     await d.type(ipad.prepend("typed"), "typed");
-    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.extend(1, " server"), typed: "", server: true });
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: "session",
+      generation,
+      update: web.extend(1, " server"),
+      typed: "",
+      record: emptyRecord("server"),
+      server: true,
+    });
     await d.type(ipad.extend("typed", " more"), " more");
     await d.drafts.journal.settled();
     expect((await d.rows()).map(({ server, typed }) => [server, typed])).toEqual([
@@ -727,7 +769,15 @@ describe("reconciliation after a restore", () => {
     );
     // A web paragraph the downloaded body lacks and the server holds; server state into it the server lacks.
     d.server.web("p", web.append("web"));
-    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.extend(1, " server"), typed: "", server: true });
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: "session",
+      generation,
+      update: web.extend(1, " server"),
+      typed: "",
+      record: emptyRecord("server"),
+      server: true,
+    });
     await d.drafts.journal.settled();
     await d.publish([page("p")], { session: "session-2" });
     const snapshot = vi.spyOn(d.server, "snapshot");
@@ -746,7 +796,15 @@ describe("reconciliation after a restore", () => {
     ipad.receive(base);
     ipad.receive(web.append("lost web"));
     await d.type(ipad.extend(1, " typed"), " typed");
-    await d.drafts.journal.queue({ pageId: "p", session: "session", generation, update: web.prepend("server"), typed: "", server: true });
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: "session",
+      generation,
+      update: web.prepend("server"),
+      typed: "",
+      record: emptyRecord("server"),
+      server: true,
+    });
     await d.drafts.journal.settled();
     await d.publish([page("p")], { session: "session-2" });
     const result = await d.replica.write((tx) => reconcileDocumentRows(tx, "p", base, { session: "session-2", generation }, d.newId));

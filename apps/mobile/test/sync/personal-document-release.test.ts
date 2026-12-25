@@ -9,6 +9,7 @@ import type { MobileCatalogEntry } from "../../src/reuse/contracts";
 import { ReplicaManager } from "../../src/storage/manager";
 import { SyncEngine, type SyncTransport } from "../../src/sync";
 import { uuid7 } from "../../src/sync/outbox";
+import { untold } from "../document/edit/record-fixture";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
 /**
@@ -172,7 +173,7 @@ async function setup(entries = member) {
     /** Types into a downloaded page. The update carries the server's text too, as a structural edit's can. */
     async type(pageId: string, typed = TYPED) {
       const update = recoveryUpdate(SERVER_TEXT + typed);
-      const operationId = await app.drafts.journal.queue({ pageId, session: cloud.session, generation, update, typed });
+      const operationId = await app.drafts.journal.queue({ pageId, session: cloud.session, generation, update, typed, record: untold(typed) });
       return { operation_id: operationId, bytes: update };
     },
     stored: (pageId: string) =>

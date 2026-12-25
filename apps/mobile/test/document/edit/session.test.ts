@@ -3,15 +3,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { ConnectionError } from "../../../src/connection/errors";
 import { endDocumentBody, recoverUnplaceableRows, serverStateFirst } from "../../../src/document/edit/access";
-import { appendDocumentEdit, setHeadBlock, UPDATE_LIMIT as ROW_LIMIT } from "../../../src/document/edit/journal";
+import { appendDocumentEdit, readRecords, setHeadBlock, UPDATE_LIMIT as ROW_LIMIT } from "../../../src/document/edit/journal";
 import { normalizeBlock } from "../../../src/document/edit/adapter";
+import type { EditingContext } from "../../../src/document/edit/context";
 import { UPDATE_REFUSALS } from "../../../src/document/edit/send";
 import { held, rowsOf, SESSION_REMOTE_ORIGIN, type SessionState } from "../../../src/document/edit/session";
 import { readShownDocument } from "../../../src/document/edit/shown";
 import { PROBE_INTERVAL, RequestsFull, SESSION_REQUESTS_PER_MINUTE, SessionRequests } from "../../../src/document/edit/remote";
 import { blockText, type Acknowledgment } from "../../../src/document/input/protocol";
 import { content, writeContent, type ContentNode } from "../../../src/document/input/prototypeDocument";
-import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { finishSearchPurges } from "../../../src/search/indexing";
 import { SidebarEdits } from "../../../src/sidebar/edits";
 import { appendDocumentUpdate } from "../../../src/storage";
@@ -22,6 +23,9 @@ import { refuse } from "./fake-server";
 import { canonicalState } from "./helpers";
 import { scanReplica } from "./replica-scan";
 import { author, freshFlattening, occurrences, paragraphs, RESTORED, world, type Launch, type TestPane, type World } from "./session-fixture";
+import { emptyRecord } from "../../../src/document/edit/record";
+import { typedIn, untold } from "./record-fixture";
+import { ViewModel } from "./view";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -126,7 +130,14 @@ describe("opening", () => {
     const remote = Y.encodeStateAsUpdate(web.doc, Y.encodeStateVector(typing.doc));
     await d.replica.write((tx) => appendDocumentUpdate(tx, { pageId: "p", operationId: "web-row", bytes: remote, origin: "remote" }));
     typing.receive(remote);
-    await d.drafts.journal.queue({ pageId: "p", session: w.catalog.session, generation: w.catalog.generation, update: typing.append("gamma"), typed: "gamma" });
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: w.catalog.session,
+      generation: w.catalog.generation,
+      update: typing.append("gamma"),
+      typed: "gamma",
+      record: untold("gamma"),
+    });
     const a = d.open();
     const b = d.open();
     await d.settle();
@@ -286,6 +297,129 @@ describe("recording", () => {
     await d.send();
     expect(paragraphs(w.server.doc("p"))).toEqual([first, "after one two"]);
     expect(await d.rows()).toEqual([]);
+  });
+
+  it("records with each row what its batch wrote, and in an undo's what was typed since the page was opened", async () => {
+    const { d, a } = await opened([p("alpha")]);
+    const records = async () => {
+      await d.settle();
+      return (await d.replica.readSnapshot((tx) => readRecords(tx, "p"))).map(({ record }) => record!);
+    };
+    // Each batch is an undo step of its own.
+    const steps = () => {
+      const { context } = d.sessions.session("p") as unknown as { context: { current: { manager: { captureTimeout: number } } } };
+      context.current.manager.captureTimeout = 0;
+    };
+    const cut = (pane: TestPane) => {
+      const { ref } = pane.view!.blocks[0]!;
+      const deleted = pane.edit({ type: "delete", range: { from: { block: ref, offset: 5 }, to: { block: ref, offset: 9 } } });
+      expect([deleted, pane.undo()]).toMatchObject([{ status: "applied" }, { status: "applied" }]);
+      expect(pane.text()).toEqual(["alpha one"]);
+    };
+    steps();
+    expect(a.type(" one").status).toBe("applied");
+    cut(a);
+    const own = live(d).clientID;
+    const [typed, deleted, undone] = await records();
+    expect(typed).toEqual({ ...emptyRecord(), typed: [{ client: own, clock: expect.any(Number) as number, len: 4 }] });
+    expect(deleted).toEqual(emptyRecord());
+    const [copy] = undone!.copies;
+    expect(undone).toMatchObject({ complete: true, copies: [{ client: own, len: 4, source: { client: own, clock: typed!.typed[0]!.clock } }] });
+    expect(undone!.back).toEqual([{ client: own, clock: copy!.clock, len: 4 }]);
+    // Another build has another undo history: after a write failed, and after the page was closed.
+    const write = d.replica.write.bind(d.replica);
+    d.replica.write = (() => {
+      d.replica.write = write;
+      return Promise.reject(new Error("SQLITE_FULL: injected"));
+    }) as typeof d.replica.write;
+    expect(a.type(" lost").status).toBe("applied");
+    await d.settle();
+    d.sessions.session("p")!.retry();
+    await d.settle();
+    steps();
+    cut(a);
+    const failed = (await records()).at(-1)!;
+    expect(failed).toMatchObject({ complete: true, copies: [{ len: 4, source: { client: own, clock: copy!.clock } }] });
+    expect(failed.back).toEqual([]);
+    a.close();
+    await d.settle();
+    const b = d.open();
+    await d.settle();
+    steps();
+    cut(b);
+    const closed = (await records()).at(-1)!;
+    expect(closed).toMatchObject({ complete: true, copies: [{ len: 4 }] });
+    expect(closed.back).toEqual([]);
+  });
+
+  /** What `write` adds to the document while the acknowledgments of a batch leave, after its last attempt and in its turn. */
+  async function afterAttempts(write: (context: EditingContext, d: Launch) => void) {
+    const w = await world(cleanup, undefined, { records: false });
+    seed(w, [p("alpha")]);
+    const d = await w.launch();
+    await d.download();
+    let view: ViewModel | undefined;
+    let once: typeof write | undefined = write;
+    const pane = d.sessions.open("p", (delivery) => {
+      if (delivery.type === "snapshot") view = new ViewModel(delivery.snapshot);
+      else view!.receive(delivery);
+      if (delivery.type !== "acks") return;
+      const run = once;
+      once = undefined;
+      run?.((d.sessions.session("p") as unknown as { context: EditingContext }).context, d);
+    });
+    await d.settle();
+    let sequence = 0;
+    const type = async (text: string) => {
+      const { ref } = view!.blocks[0]!;
+      pane.receive({
+        type: "edits",
+        revision: view!.revision,
+        edits: [{ sequence: ++sequence, edit: { type: "insert", at: { block: ref, offset: 5 }, text } }],
+      });
+      await d.settle();
+      return (await d.replica.readSnapshot((tx) => readRecords(tx, "p"))).at(-1);
+    };
+    return { d, type };
+  }
+  const enterAt = (binding: EditingContext["binding"], offset: number) => {
+    const { blocks, revision } = binding.project();
+    expect(binding.apply({ type: "splitBlock", block: blocks[0]!.ref, offset }, revision).ok).toBe(true);
+  };
+  const typedOnly = (len: number) => ({ ...emptyRecord(), typed: [{ client: expect.any(Number) as number, clock: expect.any(Number) as number, len }] });
+
+  it("tells what was written in a batch's turn after its last attempt", async () => {
+    const enter = await afterAttempts(({ binding }) => {
+      enterAt(binding, 2);
+    });
+    const moved = await enter.type("one");
+    expect(paragraphs(live(enter.d))).toEqual(["al", "phaone"]);
+    // The row holds both: "one" typed, and "al", which Enter wrote again above the new break.
+    expect(moved).toMatchObject({ typed: "one", record: { complete: true, typed: [{ len: 3 }] } });
+    expect(moved!.record!.copies.map(({ len }) => len)).toEqual([2]);
+  });
+
+  it("does not call a record complete when text nobody typed was written after the batch's last attempt", async () => {
+    const text = await afterAttempts(({ doc, fragment }) =>
+      doc.transact(() => ((fragment.get(0) as Y.XmlElement).get(0) as Y.XmlText).insert(0, "stray "), DOCUMENT_EDIT_ORIGIN),
+    );
+    const stray = await text.type("one");
+    expect(paragraphs(live(text.d))).toEqual(["stray alphaone"]);
+    expect(stray).toMatchObject({ typed: "one", record: { ...typedOnly(3), complete: false } });
+  });
+
+  it("tells nothing of what a build wrote that is gone, when the page is rebuilt in the same turn", async () => {
+    const { d, type } = await afterAttempts(({ binding }, launch) => {
+      enterAt(binding, 2);
+      // The build goes with its rows unqueued.
+      const session = launch.sessions.session("p") as unknown as { epoch: number; rebuild(epoch: number): void };
+      session.rebuild(session.epoch);
+    });
+    expect(await type("lost")).toBeUndefined();
+    expect(paragraphs(live(d))).toEqual(["alpha"]);
+    const next = await type("one");
+    expect(paragraphs(live(d))).toEqual(["alphaone"]);
+    expect(next).toMatchObject({ typed: "one", record: typedOnly(3) });
   });
 
   it("never journals server state", async () => {
@@ -1138,8 +1272,8 @@ describe("batches over a row", () => {
       text.insert(70_000, "b".repeat(second));
       doc.destroy();
       return [
-        { updates: [updates[0]!], typed: "a" },
-        { updates: [updates[1]!], typed: "b" },
+        { updates: [updates[0]!], typed: "a", record: typedIn(updates[0]!, "a") },
+        { updates: [updates[1]!], typed: "b", record: typedIn(updates[1]!, "b") },
       ];
     };
     const merged = (second: number) => Y.mergeUpdates(members(second).map(({ updates }) => updates[0]!)).length;
@@ -1147,12 +1281,16 @@ describe("batches over a row", () => {
     while (merged(second + 1) <= ROW_LIMIT) second++;
     expect(merged(second)).toBe(ROW_LIMIT);
     const fits = rowsOf(members(second));
-    expect(fits.map(({ update, typed }) => [update.length, typed])).toEqual([[ROW_LIMIT, "ab"]]);
+    const [a, b] = [0, 70_000].map((clock) => ({ client: 7, clock, len: 1 }));
+    expect(fits.map(({ update, typed, record }) => [update.length, typed, record.typed])).toEqual([[ROW_LIMIT, "ab", [a, b]]]);
     const over = rowsOf(members(second + 1));
-    expect(over.map(({ typed }) => typed)).toEqual(["a", "b"]);
+    expect(over.map(({ typed, record }) => [typed, record.typed])).toEqual([
+      ["a", [a]],
+      ["b", [b]],
+    ]);
     expect(over.every(({ update }) => update.length <= ROW_LIMIT)).toBe(true);
     // A member is one row even over the limit: the context keeps each within 96 KiB, so this never reaches the journal.
-    expect(rowsOf([{ updates: members(70_000).flatMap(({ updates }) => updates), typed: "ab" }])).toHaveLength(1);
+    expect(rowsOf([{ updates: members(70_000).flatMap(({ updates }) => updates), typed: "ab", record: untold("ab") }])).toHaveLength(1);
   });
 
   it("keeps whole members when a kill falls between the rows of one batch, and the server gets each once", async () => {
@@ -2049,7 +2187,15 @@ describe("server state the server lost", () => {
     let lost: Promise<string> | undefined;
     w.fault.send = () => {
       w.fault.send = undefined;
-      lost = d.drafts.journal.queue({ pageId: "p", session: w.catalog.session, generation: w.catalog.generation, update: missing, typed: "", server: true });
+      lost = d.drafts.journal.queue({
+        pageId: "p",
+        session: w.catalog.session,
+        generation: w.catalog.generation,
+        update: missing,
+        typed: "",
+        record: emptyRecord("server"),
+        server: true,
+      });
       return refuse(409, "document_dependencies_missing");
     };
     d.drafts.sender.resume();
@@ -2080,7 +2226,7 @@ describe("server state the server lost", () => {
     cleanup.push(async () => lost.destroy());
     lost.receive(w.server.snapshot("p").update);
     const target = { session: w.catalog.session, generation: w.catalog.generation };
-    const entry = { ...target, pageId: "p", update: lost.append("lost"), typed: "", server: true };
+    const entry = { ...target, pageId: "p", update: lost.append("lost"), typed: "", record: emptyRecord("server"), server: true };
     const first = await d.drafts.journal.queue(entry);
     w.fault.send = () => refuse(500, "internal");
     await d.send();
@@ -3369,8 +3515,8 @@ describe("refusals and blocks", () => {
     cleanup.push(async () => typing.destroy());
     typing.receive(w.server.snapshot("p").update);
     const target = { pageId: "p", session: w.catalog.session, generation: w.catalog.generation };
-    await d.drafts.journal.queue({ ...target, update: inside, typed: "", server: true });
-    const typed = await d.drafts.journal.queue({ ...target, update: typing.extend(0, " typed"), typed: " typed" });
+    await d.drafts.journal.queue({ ...target, update: inside, typed: "", record: emptyRecord("server"), server: true });
+    const typed = await d.drafts.journal.queue({ ...target, update: typing.extend(0, " typed"), typed: " typed", record: untold(" typed") });
     await refusalRounds(w, d, 6);
     expect(await d.rows()).toEqual([]);
     expect(await d.recovered()).toBeUndefined();
@@ -3496,6 +3642,7 @@ describe("refusals and blocks", () => {
       generation: w.catalog.generation,
       update: lost.append("lost"),
       typed: "",
+      record: emptyRecord("server"),
       server: true,
     });
     for (let i = 0; i < 60; i++) {
@@ -3530,6 +3677,7 @@ describe("refusals and blocks", () => {
       generation: w.catalog.generation,
       update: lost.append("lost"),
       typed: "",
+      record: emptyRecord("server"),
       server: true,
     });
     await w.time.advance(10_000);
@@ -3666,8 +3814,16 @@ describe("refusals and blocks", () => {
     cleanup.push(async () => lost.destroy());
     lost.receive(w.server.snapshot("p").update);
     const target = { session: w.catalog.session, generation: w.catalog.generation };
-    await d.drafts.journal.queue({ ...target, pageId: "p", update: ghost.extend(1, " typed"), typed: " typed" });
-    await d.drafts.journal.queue({ ...target, session: "an earlier session", pageId: "p", update: lost.append("lost"), typed: "", server: true });
+    await d.drafts.journal.queue({ ...target, pageId: "p", update: ghost.extend(1, " typed"), typed: " typed", record: untold(" typed") });
+    await d.drafts.journal.queue({
+      ...target,
+      session: "an earlier session",
+      pageId: "p",
+      update: lost.append("lost"),
+      typed: "",
+      record: emptyRecord("server"),
+      server: true,
+    });
     const before = await d.rows();
     const base = w.server.snapshot("p").update;
     expect(await d.replica.write((tx) => serverStateFirst(tx, "p", target, base))).toBe(false);
@@ -3687,7 +3843,7 @@ describe("refusals and blocks", () => {
     cleanup.push(async () => typist.destroy());
     typist.receive(w.server.snapshot("p").update);
     const target = { session: w.catalog.session, generation: w.catalog.generation };
-    await d.drafts.journal.queue({ ...target, pageId: "p", update: typist.extend(0, " typed"), typed: " typed" });
+    await d.drafts.journal.queue({ ...target, pageId: "p", update: typist.extend(0, " typed"), typed: " typed", record: untold(" typed") });
     // A repair built on an item neither it nor the snapshot holds.
     const gap = author();
     cleanup.push(async () => gap.destroy());
@@ -3755,7 +3911,15 @@ describe("refusals and blocks", () => {
     cleanup.push(async () => other.destroy());
     const update = other.append("other");
     await d.replica.write((tx) =>
-      appendDocumentEdit(tx, { pageId: "p", operationId: w.newId(), session: "an earlier session", generation: w.catalog.generation, update, typed: "other" }),
+      appendDocumentEdit(tx, {
+        pageId: "p",
+        operationId: w.newId(),
+        session: "an earlier session",
+        generation: w.catalog.generation,
+        update,
+        typed: "other",
+        record: untold("other"),
+      }),
     );
     // The sender waits, so the row waits: it would reconcile it.
     d.sendContext.online = () => false;
@@ -3902,8 +4066,8 @@ describe("drafts", () => {
     cleanup.push(async () => lost.destroy());
     lost.receive(w.server.snapshot(id).update);
     const entry = { pageId: id, session: w.catalog.session, generation: w.catalog.generation };
-    await d.drafts.journal.queue({ ...entry, update: ghost.extend(1, " typed"), typed: " typed" });
-    await d.drafts.journal.queue({ ...entry, update: lost.append("lost"), typed: "", server: true });
+    await d.drafts.journal.queue({ ...entry, update: ghost.extend(1, " typed"), typed: " typed", record: untold(" typed") });
+    await d.drafts.journal.queue({ ...entry, update: lost.append("lost"), typed: "", record: emptyRecord("server"), server: true });
     const before = await d.rows(id);
     expect(before.map(({ edit, server }) => [edit, server])).toEqual([
       [true, false],

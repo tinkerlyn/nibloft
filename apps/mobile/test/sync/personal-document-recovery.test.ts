@@ -16,6 +16,7 @@ import { base64url, readFrames } from "../../src/sync/catalog";
 import { uuid7 } from "../../src/sync/outbox";
 import { fakeProjection, selection } from "../database/fixture";
 import { refuse } from "../document/edit/fake-server";
+import { untold } from "../document/edit/record-fixture";
 import { rowFrames, schema } from "../document/edit/row-fixture";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
 
@@ -229,7 +230,7 @@ async function ipad(cloud: ReturnType<typeof server>) {
     },
     /** Types into a downloaded page. The update carries the server's text too, as a structural edit's can. */
     async type(pageId: string, typed: string, update = recoveryUpdate(SERVER_TEXT + typed)) {
-      const operationId = await app.drafts.journal.queue({ pageId, session, generation, update, typed });
+      const operationId = await app.drafts.journal.queue({ pageId, session, generation, update, typed, record: untold(typed) });
       return { operationId, update };
     },
     /** The unsent rows as stored, locked or not. */

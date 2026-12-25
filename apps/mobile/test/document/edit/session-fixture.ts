@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { afterAll } from "vitest";
 import * as Y from "yjs";
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { ConnectionError } from "../../../src/connection/errors";
@@ -25,7 +26,14 @@ import { saveBody } from "../../search/fixtures";
 import { nodeFiles, nodeSql } from "../../storage/node-driver";
 import { FakeServer, refuse } from "./fake-server";
 import { describeOptions, freshDisplay } from "./helpers";
+import { describeRecords, recordCounts, RecordWatch } from "./record-check";
 import { ViewModel } from "./view";
+
+/** The rows of page "p" found on disk in this file's tests, with their records (`RecordWatch`); NIBLOFT_RECORDS=show prints them. */
+export const foundRecords = recordCounts();
+afterAll(() => {
+  if (process.env.NIBLOFT_RECORDS === "show" && foundRecords.rows) console.log(describeRecords(foundRecords));
+});
 
 export const START = 1_800_000_000_000;
 export const RESTORED = "c".repeat(32);
@@ -183,7 +191,7 @@ export type Fault = {
  * refusals"); a launch can say otherwise. `team`: the pages are in a shared space, not one of the account's own.
  */
 export async function world(
-  cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number; team?: boolean; strict?: boolean } = {},
+  cleanup: (() => Promise<unknown>)[], pages: PageFrame[] = [page("p")], options: { clientIds?: () => number; team?: boolean; strict?: boolean; records?: boolean } = {},
 ) {
   const time = manualTime();
   const server = new FakeServer(() => time.real());
@@ -196,7 +204,7 @@ export async function world(
 
 function ipad(
   cleanup: (() => Promise<unknown>)[], time: ManualTime, server: FakeServer, newId: () => string, pages: PageFrame[],
-  { clientIds, team = false, strict: strictDefault = false }: { clientIds?: () => number; team?: boolean; strict?: boolean },
+  { clientIds, team = false, strict: strictDefault = false, records: checked = true }: { clientIds?: () => number; team?: boolean; strict?: boolean; records?: boolean },
 ) {
   const seeded = new WeakSet<Y.Doc>();
   const root = makeTestTempDir("nibloft-session-");
@@ -215,6 +223,9 @@ function ipad(
    * stores, and the sender's other reads (`sender`), which leave its document as it was. A read with a lower head than
    * a send (`sent`) came before it.
    */
+  // Every row's record is checked at the end of each write. `records: false` leaves that out, for a test that measures
+  // the write; so does NIBLOFT_RECORDS=0, to run these tests on sources that write none.
+  const records = !checked || process.env.NIBLOFT_RECORDS === "0" ? undefined : new RecordWatch(foundRecords);
   const reads: { kind: "session" | "body" | "moves" | "sender"; pageId: string; order: number }[] = [];
 
   /**
@@ -266,6 +277,7 @@ function ipad(
             const snapshot = server.snapshotAt(pageId, wireGeneration, stateVector);
             if (failure === "lose") throw new ConnectionError("timeout", { delivery: "unknown" });
             reads.push({ kind: stateVector ? "moves" : "sender", pageId, order: Number(server.sequence(pageId)) });
+            if (!stateVector && pageId === "p") records?.senderRead(snapshot.update);
             // As `documentUpdateWire` answers it: without the page's sequence and revision.
             return { update: snapshot.update, stateVector: snapshot.stateVector };
           };
@@ -401,6 +413,12 @@ function ipad(
       sessions.destroy();
       detachSender();
     });
+    records?.watch({ drafts, sessions });
+    const writeFaults = records?.checkWrites(replica);
+    const checkRecords = async () => {
+      const faults = [...(writeFaults?.() ?? []), ...(alive ? ((await records?.check(replica)) ?? []) : [])];
+      if (faults.length) throw new Error(`Records on disk:\n${faults.join("\n")}`);
+    };
 
     async function publish(update: Partial<Omit<typeof catalog, "seq">> = {}) {
       Object.assign(catalog, update);
@@ -565,6 +583,7 @@ function ipad(
         await drafts.journal.settled();
         await queue?.settled();
         await time.advance(0);
+        await checkRecords();
       },
       /** The real download queue, with `realQueue`. */
       queue,
@@ -575,6 +594,8 @@ function ipad(
         files.invalidate();
       },
       alive: () => alive,
+      /** Throws when a row of page "p" on disk has no record that agrees with it. */
+      checkRecords,
       rows: (pageId = "p") => replica.readSnapshot((tx) => readPendingRows(tx, pageId)),
       allRows: (pageId = "p") =>
         replica.read<{ sequence: number; operation_id: string; origin: string; acknowledged: number; bytes: Uint8Array }>(

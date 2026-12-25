@@ -153,18 +153,21 @@ function repairWritten({ doc }: Y.Transaction, report: RepairReport): Written {
 
 /** One unit: what it shows (its character, or its node's name), and whether it showed before the transaction and shows after it. */
 type Unit = { client: number; clock: number; shows: string; before: boolean; after: boolean };
+/** An item that holds units, with the same. */
+type Piece = { item: Y.Item; before: boolean; after: boolean };
 /** Where a type's units lie among all units that showed before the transaction. */
 type Spans = Map<unknown, { from: number; to: number }>;
 
 /**
- * The units that showed before the transaction or show after it, in document order: those of the text block that was
+ * The items whose units showed before the transaction or show after it, in document order: those of the text block that was
  * typed in, or else those of the top-level blocks the transaction changed and of the one that holds the removed block.
+ * `count`: how many units showed before.
  */
-function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): { units: Unit[]; spans: Spans } {
+function piecesOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): { pieces: Piece[]; spans: Spans; count: number } {
   // Yjs splits items at the edges of what a transaction deletes, so an item went whole or not at all.
   const showed = (item: Y.Item) =>
     item.id.clock < (transaction.beforeState.get(item.id.client) ?? 0) && (!item.deleted || Y.isDeleted(transaction.deleteSet, item.id));
-  const units: Unit[] = [];
+  const pieces: Piece[] = [];
   const spans: Spans = new Map();
   let count = 0;
   const visit = (type: Type, was: boolean, is: boolean) => {
@@ -174,9 +177,7 @@ function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: E
       const after = is && !item.deleted;
       if (!before && !after) continue;
       if (holdsUnits(item)) {
-        const shows = shownBy(item);
-        for (let offset = 0; offset < item.length; offset++)
-          units.push({ client: item.id.client, clock: item.id.clock + offset, shows: shows(offset), before, after });
+        pieces.push({ item, before, after });
         if (before) count += item.length;
       } else if (item.content instanceof Y.ContentType) visit(item.content.type, before, after);
     }
@@ -184,7 +185,7 @@ function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: E
   };
   if (meaning.kind === "typed" || meaning.kind === "hardBreak") {
     visit(meaning.block, true, true);
-    return { units, spans };
+    return { pieces, spans, count };
   }
   const touched = new Set<Y.Item>();
   for (const type of [...transaction.changed.keys(), ...(meaning.kind === "removed" ? [meaning.block] : [])]) {
@@ -198,7 +199,17 @@ function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: E
     const after = !item.deleted;
     if (touched.has(item) || before !== after) visit(item.content.type, before, after);
   }
-  return { units, spans };
+  return { pieces, spans, count };
+}
+
+function unitsOf(pieces: readonly Piece[]): Unit[] {
+  const units: Unit[] = [];
+  for (const { item, before, after } of pieces) {
+    const { client, clock } = item.id;
+    const shows = shownBy(item);
+    for (let offset = 0; offset < item.length; offset++) units.push({ client, clock: clock + offset, shows: shows(offset), before, after });
+  }
+  return units;
 }
 
 /**
@@ -208,7 +219,28 @@ function unitsOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: E
  * can end up in another one's place. It then stands for that one, and the new unit in its old place for what it was.
  */
 function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: EditMeaning): Written | undefined {
-  const { units, spans } = unitsOf(fragment, transaction, meaning);
+  const { pieces, spans, count } = piecesOf(fragment, transaction, meaning);
+  let [from, to] = [count, count];
+  if (meaning.kind !== "moved") {
+    const span = spans.get(meaning.block);
+    if (!span) return undefined;
+    [from, to] = meaning.kind === "removed" ? [span.from, span.to] : [span.from + meaning.offset, span.from + meaning.offset];
+    if (meaning.kind === "typed") to += meaning.length;
+    if (to > span.to) return undefined;
+  }
+  // What stands at both ends and stayed keeps its place, and is not looked at unit by unit: every Enter of a paste has
+  // the text after the caret behind it.
+  if (meaning.kind !== "moved" || !meaning.joined) {
+    const stays = (piece: Piece | undefined) => piece?.before && piece.after;
+    let [first, end, ahead, behind] = [0, pieces.length, 0, count];
+    for (; stays(pieces[first]) && ahead + pieces[first]!.item.length <= from; first++) ahead += pieces[first]!.item.length;
+    if (meaning.kind === "moved") to = from = ahead;
+    for (; end > first && stays(pieces[end - 1]) && behind - pieces[end - 1]!.item.length >= to; end--) behind -= pieces[end - 1]!.item.length;
+    pieces.splice(end);
+    pieces.splice(0, first);
+    [from, to] = [from - ahead, to - ahead];
+  }
+  const units = unitsOf(pieces);
   const before = units.filter((unit) => unit.before);
   if (meaning.kind === "moved" && meaning.joined) {
     const [block, into] = [spans.get(meaning.joined.block), spans.get(meaning.joined.into)];
@@ -217,14 +249,6 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
   }
   const after = units.filter((unit) => unit.after);
   const typed = meaning.kind === "typed" ? meaning.text.split("") : meaning.kind === "hardBreak" ? ["<hardBreak>"] : [];
-  let [from, to] = [before.length, before.length];
-  if (meaning.kind !== "moved") {
-    const span = spans.get(meaning.block);
-    if (!span) return undefined;
-    [from, to] = meaning.kind === "removed" ? [span.from, span.to] : [span.from + meaning.offset, span.from + meaning.offset];
-    if (meaning.kind === "typed") to += meaning.length;
-    if (to > span.to) return undefined;
-  }
   if (after.length !== before.length - (to - from) + typed.length) return undefined;
   /** The unit before the edit that belongs at a place after it, or the typed one: -1 is the first. */
   const belongs = (place: number) => (place < from ? place : place < from + typed.length ? from - place - 1 : place - typed.length + (to - from));

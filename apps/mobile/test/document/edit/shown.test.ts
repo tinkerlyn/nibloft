@@ -16,6 +16,7 @@ import { page } from "../../downloads/fixtures";
 import { refuse } from "./fake-server";
 import { legacyDevice } from "./legacy-device";
 import { author, paragraphs, world, type Launch, type World } from "./session-fixture";
+import { untold } from "./record-fixture";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -242,6 +243,7 @@ describe("pages a build without the editor can hold read as on main", () => {
         generation,
         update: writer.append("old session"),
         typed: "old session",
+        record: untold("old session"),
       });
       yield* appendDocumentEdit(tx, {
         pageId: "p",
@@ -250,6 +252,7 @@ describe("pages a build without the editor can hold read as on main", () => {
         generation: "g-earlier",
         update: writer.append("old gen"),
         typed: "old gen",
+        record: untold("old gen"),
       });
       yield* appendDocumentUpdate(tx, { pageId: "p", operationId: "remote-1", bytes: writer.append("remote"), origin: "remote" });
     });
@@ -337,7 +340,7 @@ describe("a page with editor rows", () => {
       return { ...read, text: text(read.body) };
     };
     const edit = (update: Uint8Array, typed = "", session = w.catalog.session, generation = w.catalog.generation) =>
-      d.drafts.journal.queue({ pageId: "p", session, generation, update, typed });
+      d.drafts.journal.queue({ pageId: "p", session, generation, update, typed, record: untold(typed) });
     return { w, d, writer, fresh, shown, edit, queue, cache };
   }
 
@@ -481,7 +484,14 @@ describe("the layered reads the download queue keeps", () => {
     const writer = author();
     cleanup.push(async () => writer.destroy());
     writer.receive(w.server.snapshot("p").update);
-    await d.drafts.journal.queue({ pageId: "p", session: w.catalog.session, generation: w.catalog.generation, update: writer.append("typed"), typed: "typed" });
+    await d.drafts.journal.queue({
+      pageId: "p",
+      session: w.catalog.session,
+      generation: w.catalog.generation,
+      update: writer.append("typed"),
+      typed: "typed",
+      record: untold("typed"),
+    });
     await d.drafts.journal.settled();
     expect(text((await d.queue!.readDocument("p"))!.body)).toEqual(["alpha", "typed"]);
     expect(cached(d)).toEqual(["p"]);
