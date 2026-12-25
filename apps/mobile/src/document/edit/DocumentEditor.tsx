@@ -11,7 +11,7 @@ import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import type { MessageKey } from "../../reuse/i18n";
 import { ShellContext } from "../../shell/context";
 import { DocumentInput, type DocumentInputHandle } from "../input/DocumentInput";
-import type { Delivery, InputEvent, Refusal, Snapshot } from "../input/protocol";
+import type { Delivery, InputEvent, Refusal, Refused, Snapshot } from "../input/protocol";
 import { LivePeople, usePeers } from "../live/LivePeople";
 import { PageStatus } from "../UnsentStatus";
 import type { LivePane } from "../live/rooms";
@@ -106,14 +106,21 @@ export function discardMessage(t: (key: MessageKey) => string, serverRows: boole
   return serverRows ? `${message} ${t("mobileDocumentEditor.confirmDiscardServer")}` : message;
 }
 
-/** The message for an edit the model or the view refused; none for the refusals the view queues again by itself. */
-export function refusalMessage(reason: Refusal): MessageKey | undefined {
+/**
+ * The message for an edit the model or the view refused; none for the refusals the view queues again by itself. `named`:
+ * the refusal says which block is in the way.
+ */
+export function refusalMessage(reason: Refusal, named = false): MessageKey | undefined {
   switch (reason) {
     case "stale":
     case "conflict":
       return;
     case "protected":
-      return "mobileDocumentEditor.refused.protected";
+      return named ? "mobileDocumentEditor.refused.protectedBlock" : "mobileDocumentEditor.refused.protected";
+    case "changed":
+      return "mobileDocumentEditor.refused.rangeChanged";
+    case "range-too-large":
+      return "mobileDocumentEditor.refused.rangeTooLarge";
     case "too-large":
       return "mobileDocumentEditor.refused.tooLarge";
     case "read-only":
@@ -125,6 +132,13 @@ export function refusalMessage(reason: Refusal): MessageKey | undefined {
     default:
       return "mobileDocumentEditor.refused.other";
   }
+}
+
+/** What a refusal shows and announces. */
+type Notice = { readonly key: MessageKey; readonly name?: string };
+function noticeOf({ reason, name }: Refused): Notice | undefined {
+  const key = refusalMessage(reason, !!name);
+  return key && { key, name };
 }
 
 type Props = {
@@ -161,7 +175,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const [shown, setShown] = useState<{ key: number; snapshot: Snapshot }>();
   const [head, setHead] = useState<HeadBlock>();
   const [typed, setTyped] = useState<string>();
-  const [notice, setNotice] = useState<MessageKey>();
+  const [notice, setNotice] = useState<Notice>();
   const [sheet, setSheet] = useState<{ block: ReadBlock; label: string }>();
   const [live, setLive] = useState<LivePane>();
   const peers = usePeers(live);
@@ -195,7 +209,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   useEffect(() => {
     const current = channel.current;
     let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-    const notify = (message: MessageKey | undefined) => {
+    const notify = (message: Notice | undefined) => {
       if (!message) return;
       clearTimeout(noticeTimer);
       setNotice(message);
@@ -210,7 +224,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
     const send = (delivery: Delivery) => {
       if (delivery.type === "acks") {
         const refused = delivery.acks.find((ack) => ack.status === "refused" && refusalMessage(ack.reason));
-        if (refused?.status === "refused") notify(refusalMessage(refused.reason));
+        if (refused?.status === "refused") notify(noticeOf(refused));
       }
       // A snapshot for a view that is not showing yet mounts one with it; a showing view takes it as a delivery.
       if (delivery.type === "snapshot" && current.ready !== current.key) {
@@ -311,7 +325,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   useEffect(() => {
     if (message) AccessibilityInfo.announceForAccessibility(message);
   }, [message]);
-  const noticeText = notice && t(notice);
+  const noticeText = notice && t(notice.key, notice.name ? { name: notice.name } : undefined);
   useEffect(() => {
     if (noticeText) AccessibilityInfo.announceForAccessibility(noticeText);
   }, [noticeText]);
@@ -381,7 +395,8 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
         return;
       }
       case "refused": {
-        const refused = mentions.refused() && event.reason === "conflict" ? "mobileDocumentEditor.refused.changed" : refusalMessage(event.reason);
+        const refused: Notice | undefined =
+          mentions.refused() && event.reason === "conflict" ? { key: "mobileDocumentEditor.refused.changed" } : noticeOf(event);
         if (refused) {
           setNotice(refused);
           setTimeout(() => setNotice((current) => (current === refused ? undefined : current)), 5_000);

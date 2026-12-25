@@ -17,6 +17,7 @@ import {
   scalarBoundary,
   textEditBlock,
   validText,
+  blockName,
   type Acknowledgment,
   type BatchMember,
   type Delivery,
@@ -26,6 +27,7 @@ import {
   type Mark,
   type Point,
   type Refusal,
+  type Refused,
   type Selection,
   type Snapshot,
   type TextBlockType,
@@ -123,9 +125,9 @@ export interface ControllerOptions {
 }
 
 /** `typed`: what a mention, a date or a link chip put in the text, U+FFFC for the item itself. */
-type Outcome = { ok: true; landing?: () => Selection | undefined; typed?: string } | { ok: false; reason: Refusal };
+type Outcome = { ok: true; landing?: () => Selection | undefined; typed?: string } | ({ ok: false } & Refused);
 
-const refused = (reason: Refusal): Outcome => ({ ok: false, reason });
+const refused = (reason: Refusal, name?: string): Outcome & { ok: false } => ({ ok: false, reason, ...(name && { name }) });
 const done: Outcome = { ok: true };
 
 /** Applies model intents to the editing document, and resolves the selections they return. */
@@ -407,7 +409,8 @@ export class DocumentController {
         this.diverged = true;
         return { sequence, status: "applied", patch };
       }
-      return { sequence, status: "refused", reason: outcome.reason };
+      const { reason, name } = outcome;
+      return { sequence, status: "refused", reason, ...(name && { name }) };
     }
     if (predicted !== undefined && target !== undefined) {
       const after = this.adapter.entry(target);
@@ -478,7 +481,7 @@ export class DocumentController {
 
   /** The outcome of a model result: its selection, resolved once the display shows the result. */
   private outcome(result: EditResult, adjust?: (range: TextRange) => Selection | undefined): Outcome {
-    if (!result.ok) return refused(refusals[result.reason]);
+    if (!result.ok) return this.refusal(result);
     const { selection } = result;
     if (!selection) return done;
     return {
@@ -491,6 +494,11 @@ export class DocumentController {
     };
   }
 
+  private refusal({ reason, block, tooLarge }: EditResult & { ok: false }): Outcome {
+    const entry = block === undefined ? undefined : this.adapter.entry(block);
+    return refused(tooLarge ? "range-too-large" : refusals[reason], entry && blockName(entry.block));
+  }
+
   /** A text block of the display at a valid offset, or the refusal for it. */
   private locate(at: Point): { entry: Entry; text: string } | Refusal {
     const entry = this.adapter.entry(at.block);
@@ -500,30 +508,41 @@ export class DocumentController {
     return { entry, text };
   }
 
-  /** Several model intents as one undo step. */
-  private program(run: (runner: Runner) => EditResult): EditResult {
-    return this.history.group(() => run(this.runner()));
+  /** Several model intents as one undo step; `open` lets the typing right after it join, as it joins other typing. */
+  private program(run: (runner: Runner) => EditResult, open = false): EditResult {
+    return this.history.group(() => run(this.runner()), open);
   }
 
   /**
    * A program run all or nothing: its updates are held until it ends, and released only if the model accepted every
-   * intent and they add up to no more than `UPDATE_LIMIT` bytes; otherwise the editing document is rebuilt as it was
-   * (see `EditingContext.attempt`). The run stops at the first intent past the limit.
+   * intent, they add up to no more than `UPDATE_LIMIT` bytes and so do those of its undo; otherwise the editing document
+   * is rebuilt as it was (see `EditingContext.attempt`). The run stops at the first intent past the limit. An `open` step
+   * stays so only while its undo is far below the limit, so that the edits that join it cannot take it past that.
    */
-  private tried(run: (runner: Runner) => EditResult): Outcome {
+  private tried(run: (runner: Runner) => EditResult, open = false): Outcome {
     const runner = this.runner();
-    const { result, kept, bytes } = this.context.attempt(
+    let size = { bytes: 0, undo: 0 };
+    const { result, kept } = this.context.attempt(
       () =>
-        this.program(() =>
-          run({
-            apply: (intent) => (this.context.heldBytes > UPDATE_LIMIT ? { ok: false, reason: "unsupported-structure" } : runner.apply(intent)),
-            resolve: runner.resolve,
-          }),
+        this.program(
+          () =>
+            run({
+              apply: (intent) => (this.context.heldBytes > UPDATE_LIMIT ? { ok: false, reason: "unsupported-structure" } : runner.apply(intent)),
+              resolve: runner.resolve,
+            }),
+          open,
         ),
-      (result, bytes) => result.ok && bytes <= UPDATE_LIMIT,
+      (result, written) => {
+        size = written;
+        return result.ok && size.bytes <= UPDATE_LIMIT && size.undo <= UPDATE_LIMIT;
+      },
     );
-    if (kept) return this.outcome(result);
-    return refused(bytes > UPDATE_LIMIT ? "too-large" : result.ok ? "unsupported" : refusals[result.reason]);
+    if (kept) {
+      if (open && size.undo > UPDATE_LIMIT / 2) this.history.closeStep();
+      return this.outcome(result);
+    }
+    if (size.bytes > UPDATE_LIMIT) return refused("too-large");
+    return result.ok ? refused("range-too-large") : this.refusal(result);
   }
 
   private replace(range: Selection, text: string): Outcome {
@@ -534,6 +553,7 @@ export class DocumentController {
     if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
       return this.fits([breaks]) ? this.intoPlaceholder(range, [text]) : refused("too-large");
     }
+    if (range.from.block !== range.to.block) return this.replaceAcross(range, [text], text !== "");
     if (!breaks) return this.outcome(this.runner().apply({ type: "replaceText", range, text }));
     const located = this.locate(range.from);
     if (typeof located === "string") return refused(located);
@@ -555,6 +575,7 @@ export class DocumentController {
     if (range.from.block === PLACEHOLDER_REF || range.to.block === PLACEHOLDER_REF) {
       return this.fits(breaks) ? this.intoPlaceholder(range, lines) : refused("too-large");
     }
+    if (range.from.block !== range.to.block) return this.replaceAcross(range, lines);
     if (lines.length === 1) return this.replace(range, lines[0]);
     const located = this.locate(range.from);
     if (typeof located === "string") return refused(located);
@@ -562,6 +583,59 @@ export class DocumentController {
     if (!this.fits(breaks, located.entry)) return refused("too-large");
     if (this.splitWeight(located.entry) + text.length + lines.length * COPY_ALLOWANCE.block > COPY_LIMIT) return refused("too-large");
     return this.tried((runner) => pasteLines(runner, range, lines));
+  }
+
+  /**
+   * Deletes a range that ends in a later block than it starts in and puts lines in its place, none for an empty one: all
+   * or nothing, and one undo step, never joined with the typing before it. When the lines are `typed`, the keys after the
+   * first join it, so that one undo takes back what a person typed over a selection.
+   */
+  private replaceAcross(range: Selection, lines: readonly string[], typed = false): Outcome {
+    const target = this.textRange(range);
+    if ("ok" in target) return target;
+    const { from, to, dividers } = target;
+    const empty = lines.length === 1 && !lines[0];
+    if (!from || !to) return empty ? this.tried((runner) => deleteBlocks(runner, dividers)) : refused("unsupported");
+    const [entry, last] = [this.adapter.entry(from.block)!, this.adapter.entry(to.block)!];
+    // Before anything is written, as a program given up halfway costs the undo history: what is left of the last block
+    // is copied into the first one, with the lines. `tried` holds the rest to its limits.
+    const rest = last.model?.kind === "text-block" ? last.model.inline.filter((part) => part.to > to.offset) : [];
+    const copied = rest.reduce((total, part) => total + part.to - Math.max(part.from, to.offset) + COPY_ALLOWANCE.atom, 0);
+    const text = lines.reduce((total, line) => total + line.length + COPY_ALLOWANCE.block, 0);
+    if (copied + text > COPY_LIMIT || !this.fits(lines.map((line) => line.split(hardBreak).length - 1), entry)) return refused("too-large");
+    return this.tried((runner) => {
+      const result = pasteLines(runner, { from, to }, lines);
+      if (!result.ok || !dividers.length) return result;
+      const deleted = deleteBlocks(runner, dividers);
+      return deleted.ok ? result : deleted;
+    }, typed);
+  }
+
+  /**
+   * The part of a range over several blocks that starts and ends in text, and the dividers around that part, which go
+   * with it. A card in the range refuses it; a card or a divider that the range only touches at its edge is not in it.
+   */
+  private textRange(range: Selection): { from?: Point; to?: Point; dividers: string[] } | (Outcome & { ok: false }) {
+    for (const end of [range.from, range.to]) {
+      const located = this.locate(end);
+      if (typeof located === "string") return refused(located);
+    }
+    const blocks = this.adapter.blocks();
+    const [start, end] = [range.from, range.to].map(({ block }) => blocks.findIndex(({ ref }) => ref === block));
+    if (start >= end) return refused("invalid-range");
+    const covered = blocks.slice(range.from.offset && isAtom(blocks[start]) ? start + 1 : start, !range.to.offset && isAtom(blocks[end]) ? end : end + 1);
+    const card = covered.find(({ kind }) => kind === "card");
+    if (card) return refused("protected", blockName(card));
+    const texts = covered.filter((block) => !isAtom(block));
+    const [first, last] = [texts[0], texts.at(-1)];
+    const dividers = covered.filter((block, index) => isAtom(block) && (!first || index < covered.indexOf(first) || index > covered.indexOf(last!)));
+    return {
+      ...(first && last && {
+        from: first.ref === range.from.block ? range.from : point(first.ref, 0),
+        to: last.ref === range.to.block ? range.to : point(last.ref, characters(last.runs).length),
+      }),
+      dividers: dividers.map(({ ref }) => ref),
+    };
   }
 
   /** Whether lines holding `breaks[i]` hard breaks each, pasted into `entry` (or the placeholder), fit the budget. */
@@ -1025,10 +1099,12 @@ export function createDocumentController(context: EditingContext, options: Contr
  */
 function insertText(runner: Runner, range: TextRange, text: string): EditResult {
   const pieces = text.split(hardBreak);
-  const block = range.from.block;
-  let result: EditResult = runner.apply({ type: "replaceText", range, text: pieces[0] });
+  let result: EditResult = replaceRange(runner, range, pieces[0]);
   if (!result.ok || pieces.length === 1) return result;
-  let offset = range.from.offset + pieces[0].length;
+  const end = textEnd(runner, range, pieces[0], result);
+  if (!end) return { ok: false, reason: "unsupported-structure" };
+  const { block } = end;
+  let { offset } = end;
   const last = runner.apply({ type: "insertHardBreak", block, offset });
   if (!last.ok) return last;
   result = last;
@@ -1047,15 +1123,34 @@ function insertText(runner: Runner, range: TextRange, text: string): EditResult 
   return runner.apply({ type: "replaceText", range: caretAt(block, offset + 1), text: final });
 }
 
+/** One intent that replaces a range, in one block or over several, by text without hard breaks. */
+function replaceRange(runner: Runner, range: TextRange, text: string): EditResult {
+  if (range.from.block === range.to.block) return runner.apply({ type: "replaceText", range, text });
+  return runner.apply({ type: "replaceAcrossBlocks", from: range.from, to: range.to, text });
+}
+
+/** Where text put in place of a range ends: over several blocks the model may leave it in another one than the first. */
+function textEnd(runner: Runner, { from, to }: TextRange, text: string, result: EditResult & { ok: true }): Point | undefined {
+  return from.block === to.block ? point(from.block, from.offset + text.length) : runner.resolve(result.selection)?.to;
+}
+
+/** Deletes dividers. */
+function deleteBlocks(runner: Runner, blocks: readonly string[]): EditResult {
+  let result: EditResult = { ok: true, inserted: [], changed: [], removed: [], selection: null };
+  for (const block of blocks) if (!(result = runner.apply({ type: "deleteBlock", block })).ok) break;
+  return result;
+}
+
 /**
  * Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. A
  * blank line does not end the quote or callout it is pasted into.
  */
 function pasteLines(runner: Runner, range: TextRange, lines: readonly string[]): EditResult {
   let result = insertText(runner, range, lines[0]);
-  if (!result.ok) return result;
-  let block = range.from.block;
-  let caret = range.from.offset + lines[0].length;
+  if (!result.ok || lines.length === 1) return result;
+  const end = textEnd(runner, range, lines[0], result);
+  if (!end) return { ok: false, reason: "unsupported-structure" };
+  let { block, offset: caret } = end;
   for (const line of lines.slice(1)) {
     result = runner.apply({ type: "splitBlock", block, offset: caret, stay: true });
     if (!result.ok) return result;

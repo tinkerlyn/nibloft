@@ -54,7 +54,8 @@ export interface UndoHistory {
   canUndo(): boolean;
   canRedo(): boolean;
   step(direction: "undo" | "redo"): StepResult;
-  group<T>(run: () => T): T;
+  group<T>(run: () => T, open?: boolean): T;
+  closeStep(): void;
 }
 
 type StackItem = (typeof Y.UndoManager.prototype.undoStack)[number];
@@ -226,26 +227,34 @@ export class EditingContext implements UndoHistory {
     return { status: "unavailable" };
   }
 
-  /** Runs several model edits as one undo step: the first opens a step, the rest join it whatever their timing. */
-  group<T>(run: () => T): T {
+  /**
+   * Runs several model edits as one undo step: the first opens a step, the rest join it whatever their timing. `open`:
+   * edits within the capture window after them join it as well, as they join any other.
+   */
+  group<T>(run: () => T, open = false): T {
     const manager = this.current.manager;
     manager.stopCapturing();
     const timeout = manager.captureTimeout;
     let opened = false;
-    const open = () => {
+    const added = () => {
       if (!opened && manager.undoStack.length) {
         opened = true;
         manager.captureTimeout = Number.POSITIVE_INFINITY;
       }
     };
-    manager.on("stack-item-added", open);
+    manager.on("stack-item-added", added);
     try {
       return run();
     } finally {
-      manager.off("stack-item-added", open);
+      manager.off("stack-item-added", added);
       manager.captureTimeout = timeout;
-      manager.stopCapturing();
+      if (!open) manager.stopCapturing();
     }
+  }
+
+  /** The next edit starts an undo step of its own. */
+  closeStep() {
+    this.current.manager.stopCapturing();
   }
 
   destroy() {
@@ -368,20 +377,19 @@ export class EditingContext implements UndoHistory {
    * under the same contract, with both stacks cleared) and nothing leaves this device. `heldBytes` tells `run` how
    * much it has written so far, so that it can stop early.
    */
-  attempt<T>(run: () => T, keep: (result: T, bytes: number) => boolean): { readonly result: T; readonly kept: boolean; readonly bytes: number } {
+  attempt<T>(run: () => T, keep: (result: T, size: AttemptSize) => boolean): { readonly result: T; readonly kept: boolean } {
     const attempt = this.holding(run);
     if (attempt.failed) {
       this.restore("mirror");
       throw attempt.error;
     }
     const result = attempt.value as T;
-    const { bytes } = attempt;
-    if (!keep(result, bytes)) {
+    if (!keep(result, { bytes: attempt.bytes, undo: restoredBytes(this.current.doc.store, attempt.transactions) })) {
       if (attempt.held.length) this.restore("mirror");
-      return { result, kept: false, bytes };
+      return { result, kept: false };
     }
     this.releaseHeld(attempt.held, attempt.transactions);
-    return { result, kept: true, bytes };
+    return { result, kept: true };
   }
 
   /** The bytes of the updates held back so far by the step or attempt running now. */
@@ -674,6 +682,32 @@ function copyDeleteSet(set: DeleteSet): DeleteSet {
   const copy = Y.createDeleteSet();
   set.clients.forEach((ranges, client) => copy.clients.set(client, ranges.map(({ clock, len }) => ({ clock, len })) as typeof ranges));
   return copy;
+}
+
+/** The bytes an attempt wrote, and at most how many the undo of it writes. */
+export interface AttemptSize {
+  readonly bytes: number;
+  readonly undo: number;
+}
+
+/**
+ * At most how many bytes an undo writes to bring back what these transactions deleted of the document before them. As the
+ * model's `undoBytes`, which knows this before anything is written, for one deletion alone.
+ */
+function restoredBytes(store: Y.Doc["store"], transactions: readonly Y.Transaction[]): number {
+  if (!transactions.length) return 0;
+  const encoder = new Y.UpdateEncoderV1();
+  const before = transactions[0].beforeState;
+  const furthest = Y.createID(0xffffffff, 2 * Math.max(...[...store.clients.keys()].map((client) => Y.getState(store, client))));
+  eachStruct(store, Y.mergeDeleteSets(transactions.map(({ deleteSet }) => copyDeleteSet(deleteSet))), (item) => {
+    if (item.id.clock >= (before.get(item.id.client) ?? 0)) return;
+    encoder.writeInfo(0);
+    encoder.writeLeftID(furthest);
+    encoder.writeRightID(furthest);
+    if (item.parentSub !== null) encoder.writeString(item.parentSub);
+    item.content.write(encoder, 0);
+  });
+  return encoder.toUint8Array().length;
 }
 
 function eachStruct(store: Y.Doc["store"], set: DeleteSet, visit: (struct: Y.Item) => void) {

@@ -41,16 +41,38 @@ function validRange(blocks: readonly Block[], selection: Selection) {
   return from < to || (from === to && selection.from.offset <= selection.to.offset);
 }
 
+/** Whose change a patch shows, for an edit that waits: `.edit(by: .person)` and `.edit(by: .others)`. */
+export type Mapping = "selection" | "own edit" | "edit";
+
 /**
- * `mapSelection(_:through:before:next:mode:)`. In edit mode a target whose interior a text operation changed, or whose
- * block a structural operation removed or rewrote, maps to null: Swift refuses it as a conflict.
+ * `conflicts(_:across:before:by:)`: any change of others to a block from the first to the last one of a range, or
+ * between them; of the person's own, one between the two ends.
  */
-export function mapSelection(target: Selection, op: Operation, before: readonly Block[], next: readonly Block[], mode: "selection" | "edit"): Selection | null {
+function conflicts(target: Selection, op: Operation, before: readonly Block[], own: boolean) {
+  const place = (ref: string) => before.findIndex((block) => block.ref === ref);
+  const [first, last] = [place(target.from.block), place(target.to.block)];
+  if (first < 0 || last <= first) return true;
+  if (op.type === "replaceBlocks") return op.count ? op.index <= last && op.index + op.count > first : op.index > first && op.index <= last;
+  const changed = place(op.block);
+  if (changed < 0) return true;
+  if (changed < first || changed > last) return false;
+  if (!own) return true;
+  if (op.type !== "replaceRuns") return false;
+  return changed === first ? op.range.to > target.from.offset : changed < last || op.range.from < target.to.offset;
+}
+
+/**
+ * `mapSelection(_:through:before:next:mode:)`. For an edit, a target whose interior a text operation changed, whose
+ * block a structural operation removed or rewrote, or over several blocks what `conflicts` with it, maps to null: Swift
+ * refuses it as a conflict.
+ */
+export function mapSelection(target: Selection, op: Operation, before: readonly Block[], next: readonly Block[], mode: Mapping): Selection | null {
   const collapsed = samePoint(target.from, target.to);
+  if (mode !== "selection" && target.from.block !== target.to.block && conflicts(target, op, before, mode === "own edit")) return null;
   if (op.type === "replaceRuns") {
     const inserted = op.runs.reduce((total, run) => total + run.text.length, 0);
     const overlaps = target.from.block === op.block && target.to.block === op.block && op.range.from < target.to.offset && target.from.offset < op.range.to;
-    if (overlaps && mode === "edit") return null;
+    if (overlaps && mode !== "selection") return null;
     let from = target.from;
     let to = target.to;
     if (target.from.block === op.block) from = { block: from.block, offset: mapAnchor(op.range, from.offset, inserted, true) };
@@ -119,13 +141,13 @@ export class ViewModel {
     else if (delivery.type === "snapshot") this.snapshot = delivery.snapshot;
     else if (delivery.type === "acks") {
       for (const ack of delivery.acks) {
-        if (ack.status === "applied" && ack.patch) this.apply(ack.patch);
+        if (ack.status === "applied" && ack.patch) this.apply(ack.patch, "own edit");
       }
     }
   }
 
   /** Applies a patch operation by operation, rebasing the caret (selection mode) and waiting targets (edit mode). */
-  apply(patch: Patch) {
+  apply(patch: Patch, mode: Exclude<Mapping, "selection"> = "edit") {
     if (patch.base !== this.snapshot.revision) throw new Error(`Display revision gap: ${patch.base} after ${this.snapshot.revision}`);
     let blocks = this.snapshot.blocks;
     for (const op of patch.operations) {
@@ -140,7 +162,7 @@ export class ViewModel {
       }
       for (const request of this.waiting) {
         if (request.conflict) continue;
-        const mapped = mapSelection(request.target, op, before, blocks, "edit");
+        const mapped = mapSelection(request.target, op, before, blocks, mode);
         if (mapped) request.target = mapped;
         else request.conflict = true;
       }

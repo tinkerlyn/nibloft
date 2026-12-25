@@ -13,6 +13,8 @@ func expect(_ condition: Bool, _ message: String) {
 enum Keyboard {
   /// The keys each coming move of the caret finishes, in order.
   static var waiting: [[String]] = []
+  /// The range they come with, when that is not what is selected as they come.
+  static var captured: NSRange?
 
   static func install() {
     let selector = #selector(setter: UITextView.selectedRange)
@@ -22,12 +24,20 @@ enum Keyboard {
     let moved: @convention(block) (UITextView, NSRange) -> Void = { view, range in
       original(view, selector, range)
       guard !waiting.isEmpty else { return }
-      for key in waiting.removeFirst() { type(key, in: view) }
+      for key in waiting.removeFirst() { type(key, in: view, replacing: captured) }
     }
     method_setImplementation(method, imp_implementationWithBlock(moved))
   }
 
+  /// The on-screen Delete, which asks to remove what is selected or the character before the caret.
+  static let delete = "\u{8}"
+
   static func type(_ key: String, in view: UITextView, replacing range: NSRange? = nil) {
+    if key == delete {
+      let selected = view.selectedRange
+      let before = NSRange(location: max(0, selected.location - 1), length: min(1, selected.location))
+      return type("", in: view, replacing: selected.length > 0 ? selected : before)
+    }
     let range = range ?? view.selectedRange
     if view.delegate?.textView?(view, shouldChangeTextInRanges: [NSValue(range: range)], replacementText: key) == true {
       view.textStorage.replaceCharacters(in: range, with: key)
@@ -39,14 +49,20 @@ enum Keyboard {
 final class Editor {
   let view = DocumentInputView()
   private(set) var lines: [String]
+  private var refs: [String]
+  /// The reasons of the refusals the view reports, which only some checks expect.
+  private(set) var refusals: [String] = []
+  var mayRefuse = false
   private var revision = 0
   private var unanswered: [[String: Any]] = []
 
   init(_ lines: [String]) {
     self.lines = lines
+    refs = lines.indices.map(String.init)
     view.onInputEvent.handler = { [unowned self] payload in
       let event = Self.object(payload["json"] as! String)
       if event["type"] as? String == "edits" { unanswered.append(event) }
+      if mayRefuse, event["type"] as? String == "refused" { refusals.append(event["reason"] as! String); return }
       expect(event["type"] as? String != "refused" && event["type"] as? String != "resync", "The view sent \(event)")
     }
     view.frame = CGRect(x: 0, y: 0, width: 800, height: 600)
@@ -69,6 +85,12 @@ final class Editor {
   /// A tap: the caret at an offset of a line.
   func tap(_ line: Int, _ offset: Int) { view.input.selectedRange = NSRange(location: start(line) + offset, length: 0) }
 
+  /// The selection from one line to another, as the person makes it.
+  func select(_ from: (line: Int, offset: Int), to: (line: Int, offset: Int)) {
+    let location = start(from.line) + from.offset
+    view.input.selectedRange = NSRange(location: location, length: start(to.line) + to.offset - location)
+  }
+
   func type(_ text: String) { for key in text { Keyboard.type(String(key), in: view.input) } }
 
   func answer() {
@@ -79,9 +101,12 @@ final class Editor {
       let range = edit["range"] as? [String: Any]
       let from = (edit["at"] ?? range?["from"]) as! [String: Any]
       let to = (edit["at"] ?? range?["to"]) as! [String: Any]
-      let line = Int(from["block"] as! String)!
-      let patch = splice(line, from["offset"] as! Int, to["offset"] as! Int, edit["text"] as? String ?? "")
-      let caret: [String: Any] = ["block": "\(line)", "offset": from["offset"] as! Int + (edit["text"] as? String ?? "").utf16.count]
+      let line = refs.firstIndex(of: from["block"] as! String)!
+      let last = refs.firstIndex(of: to["block"] as! String)!
+      let text = edit["text"] as? String ?? ""
+      let patch = last == line ? splice(line, from["offset"] as! Int, to["offset"] as! Int, text)
+        : join(line, from["offset"] as! Int, last, to["offset"] as! Int, text)
+      let caret: [String: Any] = ["block": refs[line], "offset": from["offset"] as! Int + text.utf16.count]
       return ["sequence": member["sequence"]!, "status": "applied", "patch": patch, "selection": ["from": caret, "to": caret]]
     }
     view.deliver(Self.json(["type": "acks", "acks": acks]))
@@ -103,11 +128,26 @@ final class Editor {
   }
 
   private func splice(_ line: Int, _ from: Int, _ to: Int, _ text: String) -> [String: Any] {
+    patch([replace(line, from, to, text)])
+  }
+
+  /// A range over several lines: the text and what is left of the last line go into the first, and the others go.
+  private func join(_ line: Int, _ from: Int, _ last: Int, _ to: Int, _ text: String) -> [String: Any] {
+    let first = replace(line, from, lines[line].utf16.count, text + (lines[last] as NSString).substring(from: to))
+    lines.removeSubrange(line + 1...last)
+    refs.removeSubrange(line + 1...last)
+    return patch([first, ["type": "replaceBlocks", "index": line + 1, "count": last - line, "blocks": [Any]()]])
+  }
+
+  private func replace(_ line: Int, _ from: Int, _ to: Int, _ text: String) -> [String: Any] {
     lines[line] = (lines[line] as NSString).replacingCharacters(in: NSRange(location: from, length: to - from), with: text)
-    revision += 1
     let runs: [[String: Any]] = text.isEmpty ? [] : [["text": text]]
-    return ["base": revision - 1, "revision": revision,
-            "operations": [["type": "replaceRuns", "block": "\(line)", "range": ["from": from, "to": to], "runs": runs] as [String: Any]]]
+    return ["type": "replaceRuns", "block": refs[line], "range": ["from": from, "to": to], "runs": runs]
+  }
+
+  private func patch(_ operations: [[String: Any]]) -> [String: Any] {
+    revision += 1
+    return ["base": revision - 1, "revision": revision, "operations": operations]
   }
 
   private func start(_ line: Int) -> Int { lines[..<line].reduce(0) { $0 + $1.utf16.count + 1 } }
@@ -194,5 +234,95 @@ do {
   editor.tap(1, 4)
   Keyboard.type("", in: editor.view.input, replacing: NSRange(location: 14, length: 1))
   expect(editor.asked == ["delete 1:3"], "Delete in a line asked for \(editor.asked)")
+}
+
+// Several lines are selected. A key that UIKit hands over while the view applies a delivery was pressed over what the
+// person saw before it, and never deletes lines by a selection from another moment.
+let lines = ["first line", "red tent", "blue lake", "green hill", "last line"]
+func selected() -> Editor {
+  let editor = Editor(lines)
+  editor.select((1, 3), to: (3, 5))
+  return editor
+}
+
+// Letters after the one that takes the lines' place: in the view's first move of the caret, in its second, and after.
+for (first, keys) in [("x", [["y", "z"]]), ("x", [[], ["y", "z"]]), ("x", [["y"], ["z"]]), ("", [["x", "y"], ["z"]]), ("", [[], ["x", "y", "z"]])] {
+  let editor = selected()
+  if first.isEmpty { editor.view.input.deleteBackward() } else { editor.type(first) }
+  Keyboard.waiting = keys
+  editor.answerAll()
+  expect(Keyboard.waiting.isEmpty, "The keyboard still holds \(Keyboard.waiting)")
+  editor.type("!")
+  editor.answerAll()
+  expect(editor.lines.count == 3, "Keys \(keys) after \(first.isEmpty ? "Backspace" : first) over three lines left \(editor.lines)")
+  editor.check("redxyz! hill", line: 1, caret: 7, "Keys \(keys) after \(first.isEmpty ? "Backspace" : first) over three lines")
+}
+
+// Delete on the on-screen keyboard takes the lines, and a second one the character before them, whenever it comes.
+for keys in [[], [[Keyboard.delete]], [[], [Keyboard.delete]]] {
+  let editor = selected()
+  editor.type(Keyboard.delete)
+  expect(editor.asked == ["delete 1:3"], "Delete over three lines asked for \(editor.asked)")
+  if keys.isEmpty { editor.type(Keyboard.delete) }
+  Keyboard.waiting = keys
+  editor.answerAll()
+  editor.check("re hill", line: 1, caret: 2, "Two deletes over three lines, the second \(keys)")
+  expect(editor.lines == ["first line", "re hill", "last line"], "Two deletes over three lines left \(editor.lines)")
+}
+
+// A letter with the range UIKit took before the answer. It would reach into the line below.
+do {
+  let editor = selected()
+  Keyboard.captured = editor.view.input.selectedRange
+  editor.type("x")
+  Keyboard.waiting = [["y"]]
+  editor.answerAll()
+  Keyboard.captured = nil
+  editor.check("redxy hill", line: 1, caret: 5, "A key with the range the lines had")
+  expect(editor.lines == ["first line", "redxy hill", "last line"], "A key with the range the lines had left \(editor.lines)")
+}
+
+// Someone else changes a selected line, and the key that waited comes as the view applies that: nothing is deleted.
+for line in 1...3 {
+  let editor = selected()
+  editor.mayRefuse = true
+  Keyboard.waiting = [["x", "y"]]
+  editor.remote(line, 0, 0, "very ")
+  editor.answerAll()
+  var expected = lines
+  expected[line] = "very " + lines[line]
+  expect(editor.lines == expected, "A key during a change to selected line \(line) left \(editor.lines)")
+  expect(editor.refusals == ["changed", "changed"], "It was refused as \(editor.refusals)")
+  expect(editor.view.input.text == editor.text && editor.view.input.selectedRange.length > 0, "The lines stay selected")
+}
+
+// Beside the selection, the change is in nobody's way: the lines go, where they are now.
+do {
+  let editor = selected()
+  Keyboard.waiting = [["x", "y"]]
+  editor.remote(0, 0, 0, "very ")
+  editor.answerAll()
+  editor.check("redxy hill", line: 1, caret: 5, "Keys during a change above the selected lines")
+}
+
+// The text is drawn again: the lines are still what the person saw selected.
+do {
+  let editor = selected()
+  Keyboard.waiting = [["x", "y"]]
+  editor.view.setLabels("{}")
+  editor.answerAll()
+  editor.check("redxy hill", line: 1, caret: 5, "Keys as the text is drawn again")
+}
+
+// Composing over the lines deletes them first. The word goes there, then the key behind it, whenever the answer comes.
+for answered in [false, true] {
+  let editor = selected()
+  editor.view.input.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0))
+  if answered { editor.answer() }
+  Keyboard.waiting = [["x"]]
+  editor.view.input.unmarkText()
+  editor.answerAll()
+  editor.check("redにx hill", line: 1, caret: 5, "A key finished as a composition over the lines ends")
+  expect(editor.lines == ["first line", "redにx hill", "last line"], "Composing over the lines left \(editor.lines)")
 }
 print("ok")

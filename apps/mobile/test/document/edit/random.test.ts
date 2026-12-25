@@ -149,9 +149,13 @@ function singleEdit(rnd: Random, blocks: readonly Block[]): Edit {
   if (roll < 0.86) return { type: rnd.chance(0.6) ? "undo" : "redo" };
   if (roll < 0.88) return { type: "toggleCallout", at: point(block.ref, at) };
   if (roll < 0.94) return { type: "insert", at: point(block.ref, at), text: typed(rnd) };
-  // Across blocks: the model refuses, and nothing may change.
-  const other = rnd.pick(blocks);
-  return { type: "delete", range: { from: point(block.ref, at), to: point(other.ref, offsetIn(rnd, blockText(other))) } };
+  // From one block to another, mostly a near one and in the order of the page: deleted, typed over or pasted over.
+  const start = blocks.indexOf(block);
+  const other = rnd.chance(0.7) ? blocks[Math.min(blocks.length - 1, start + 1 + rnd.int(3))] : rnd.pick(blocks);
+  const across: Selection = { from: point(block.ref, at), to: point(other.ref, offsetIn(rnd, blockText(other))) };
+  const how = rnd.next();
+  if (how < 0.5) return { type: "delete", range: across };
+  return how < 0.8 ? { type: "replace", range: across, text: typed(rnd) } : { type: "paste", range: across, text: pasted(rnd) };
 }
 
 /** A burst of typing at one place, sometimes ending with Enter: one batch, as Swift sends it. */
@@ -548,7 +552,8 @@ function run(seed: number) {
   const tally = (edits: readonly Edit[], acks: readonly Acknowledgment[]) =>
     edits.forEach((edit, index) => {
       const ack = acks[index];
-      const key = `${edit.type} ${ack.status === "applied" ? "applied" : ack.reason}`;
+      const across = "range" in edit && edit.range.from.block !== edit.range.to.block ? " over blocks" : "";
+      const key = `${edit.type}${across} ${ack.status === "applied" ? "applied" : ack.reason}`;
       byOutcome.set(key, (byOutcome.get(key) ?? 0) + 1);
     });
 
@@ -890,6 +895,11 @@ test(`random edits from two panes against a concurrent peer keep every replica, 
   }
   // Pastes are refused as too large, over the budget or midway once their copies add up (in any run of ten seeds or more).
   if (seeds.length >= 10) expect(byOutcome.get("paste too-large")).toBeGreaterThan(0);
+  // Edits over several blocks are made, and refused for a card or protected text in the range.
+  if (seeds.length >= 10) {
+    for (const type of ["delete", "replace", "paste"]) expect(byOutcome.get(`${type} over blocks applied`)).toBeGreaterThan(0);
+    expect(byOutcome.get("delete over blocks protected")).toBeGreaterThan(0);
+  }
 }, 600_000);
 
 const { paragraph, node } = content;

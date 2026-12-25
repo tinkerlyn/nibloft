@@ -350,6 +350,9 @@ describe("banners", () => {
     expect(refusalMessage("unsupported")).toBe("mobileDocumentEditor.refused.unsupported");
     expect(refusalMessage("undo-unavailable")).toBe("mobileDocumentEditor.refused.undo");
     expect(refusalMessage("invalid-range")).toBe("mobileDocumentEditor.refused.other");
+    expect(refusalMessage("protected", true)).toBe("mobileDocumentEditor.refused.protectedBlock");
+    expect(refusalMessage("changed")).toBe("mobileDocumentEditor.refused.rangeChanged");
+    expect(refusalMessage("range-too-large")).toBe("mobileDocumentEditor.refused.rangeTooLarge");
   });
 });
 
@@ -454,6 +457,21 @@ describe("the editor", () => {
     expect(texts()).toContain("mobileDocumentEditor.refused.readOnly");
     await act(async () => input()!.onEvent({ type: "refused", reason: "protected" }));
     expect(texts()).toContain("mobileDocumentEditor.refused.protected");
+  });
+
+  it("names the block that keeps an edit over several blocks from being made, on screen and to VoiceOver", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("alpha") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    // The fake `t` gives back the key and the name put into it.
+    const named = /^mobileDocumentEditor\.refused\.protectedBlock.*Table/;
+    await act(async () => fake.panes[0]!.send({ type: "acks", acks: [{ sequence: 1, status: "refused", reason: "protected", name: "Table" }] }));
+    expect(texts()).toContainEqual(expect.stringMatching(named));
+    expect(ui.announce).toHaveBeenCalledWith(expect.stringMatching(named));
+    await act(async () => input()!.onEvent({ type: "refused", reason: "changed", name: "alpha" }));
+    expect(texts()).toContainEqual(expect.stringMatching(/^mobileDocumentEditor\.refused\.rangeChanged/));
+    await act(async () => input()!.onEvent({ type: "refused", reason: "protected", name: "Table" }));
+    expect(texts()).toContainEqual(expect.stringMatching(named));
   });
 
   it("puts what is chosen after an @ in the text, and says when the word had changed meanwhile", async () => {

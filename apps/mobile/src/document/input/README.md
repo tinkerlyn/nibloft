@@ -17,8 +17,8 @@ the display projection and never submits the contents of the text view.
 - Points use a block ref and UTF-16 offset. The newline separating two blocks
   belongs to neither, so the end of one block and the start of the next are
   distinct points. A soft break is U+2028 and an atom occupies one U+FFFC.
-  A selection can span several blocks. The prototype declines multi-block
-  replacement except for an explicit join across one separator.
+  A selection can span several blocks, and so can a deletion, a replacement
+  and a paste ([below](#a-range-over-several-blocks)).
 - Reject isolated surrogates and endpoints inside a surrogate pair. UIKit moves
   the caret by grapheme and handles text-interaction gestures. Swift uses
   composed-character ranges for backspace and forward delete. IMEs and
@@ -90,6 +90,41 @@ it. A structural splice that removes or rewrites an edited block invalidates
 the pending edit. The current projection and its selection remain visible
 through a refusal.
 
+The queue itself has no UIKit in it (`InputQueue.swift`), so the rules above
+and the next one have unit tests that run on the Mac (`test/document/input`).
+
+### A range over several blocks
+
+Backspace, a typed key, Return, a cut and a paste over a selection of several
+blocks are one `delete`, `replace` or `paste` edit with the whole range. It is
+always the last member of its batch. Two rules differ from an edit in one block:
+
+- **Any change by someone else to a block from the first to the last one of the
+  range, or a block added between them, that arrives between the person's action
+  and its application is a conflict.** It does not matter where in the block the
+  change is. JavaScript refuses the edit as `stale` when such a change reached
+  the model first, since the batch names an older revision, and Swift then finds
+  the conflict as it applies the change's patch.
+- **An edit with a conflict is refused as `changed`, not applied and not cut
+  down to a part of the range:** nothing is deleted, the selection stays, and a
+  message says so. A change outside the range moves it, as with one block.
+
+An earlier key of the same person conflicts only if it changes something between
+the two ends. If it took the range's place (two backspaces in a row), the second
+follows the caret like any other key. A key pressed at a caret or in one block
+never spreads over several blocks because the selection changed meanwhile. Keys
+typed within a second after a `changed` refusal over the same selection are
+refused as well, so that the rest of a word does not go where its first letter
+was refused.
+
+A key that UIKit hands over while Swift applies a delivery (see above) counts as
+pressed over what was selected when the delivery arrived, not over what the
+view has selected halfway, which can reach over text the person never selected.
+So after the answer to a deletion it goes to the caret, and with someone else's
+change in the range it is refused as `changed`. If the place of its caret is
+gone, or UIKit names a range the text no longer has, it goes to the caret the
+view shows, and no selected text goes with it.
+
 The harness measures from receipt of a UIKit command to the first display-link
 tick after the acknowledged mutation, including queue and bridge time. This
 approximates presentation and excludes hardware event delivery and scanout.
@@ -112,6 +147,17 @@ mapped start, preserving remote text and submitting the candidate once. If a
 structural edit removes or rewrites the composing block, or the destination
 becomes protected, Swift reports a refusal without applying the candidate.
 An empty cancellation of the marked range restores the original slice.
+
+The Japanese and Chinese keyboards ask the delegate about each letter before
+they mark it. Swift allows it for them, and the letter arrives in
+`setMarkedText`; refused there, it would go into the text uncomposed. List
+markers and cards below the marked text move with their lines meanwhile.
+
+Over several blocks, composing starts with an ordinary deletion of the range,
+sent before the overlay is drawn, and the composed text is inserted where that
+deletion leaves the caret. So the deletion follows the rule above, a cancelled
+composition leaves the lines deleted, and undo takes two steps: the text, then
+the deletion. If the deletion is refused, so is the text.
 
 ## What the input draws
 
@@ -198,8 +244,11 @@ anything else as `invalid-text`.
 
 Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
 200 lines, which Swift refuses itself, and a paste over the
-[paste budget](../edit/README.md#paste), which JavaScript refuses) and
-`read-only`. Events add
+[paste budget](../edit/README.md#paste), which JavaScript refuses),
+`read-only`, `changed` ([above](#a-range-over-several-blocks)) and
+`range-too-large` (undo could not bring back what the edit deletes). A refusal
+can carry the `name` of the block in the way: a card's label, or how its text
+starts. Events add
 `open { block }` from a card, `openLink { href }` from Open Link or a tap on a
 link or a link chip, `mention { mention? }` while an "@" and a word stand
 before the caret, `listKey { key }` for the keys the open list takes, and
@@ -211,7 +260,8 @@ The keyboard's Delete key does not call `deleteBackward` first: it asks the text
 view's delegate to remove the character before the caret. At the start of a line
 that range spans the end of the line above, and the view takes it as Backspace.
 At the start of the page the range is empty; the delegate allows it, and UIKit
-then calls `deleteBackward`. The scripted check calls `deleteBackward` itself, so
+then calls `deleteBackward`. With text selected, over one line or several, it is
+Backspace over the selection. The scripted check calls `deleteBackward` itself, so
 only a key pressed on the simulator or a device covers this.
 
 Backspace at the start of a list item, a quoted line or a callout's first line
@@ -269,6 +319,7 @@ Paste sends the pasteboard's plain text as one `paste` edit; JavaScript turns
 each further line into a new block as Enter would, in one patch. A text drop is
 a paste at the drop point. Text dragging and Writing Tools are off. Copy and
 cut write plain text with atom labels and card previews in place of U+FFFC.
+Cut deletes only once the pasteboard holds the copy.
 Find works on the displayed text, and Replace goes through the ordinary
 replacement path as a `replace` edit.
 

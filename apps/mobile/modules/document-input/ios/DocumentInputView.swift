@@ -1,34 +1,11 @@
 import ExpoModulesCore
 import UIKit
 
-enum InputAction: Equatable {
-  case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, callout, undo, redo
-  /// A paste of plain text; a link to set (nil removes it); a text block type; a divider or quote after the block.
-  case paste(String), link(String?), blockType(String), insertBlock(String)
-  /// What was chosen for an "@" and the word after it, as JSON; the link at a point as a chip, or the chip there as a link.
-  case inline(String, expected: String), showLinkAs(String)
-}
-
-struct InputRequest {
-  var action: InputAction
-  var target: InputSelection
-  var generation: Int
-  var received: CFTimeInterval
-  var followsCaret = false
-  var replacement = false
-  var retry = false
-  var conflict = false
-}
-
-private struct PendingMember {
-  var request: InputRequest
-  var sequence: Int
-  /// Earlier members of the batch whose inserted text this member's range covers.
-  var dependencies: Set<Int>
-}
-
 private struct MarkedOverlay {
   var target: InputSelection
+  /// The selection spanned several blocks: its deletion was sent as composing began, and the text goes where the caret is
+  /// after it.
+  var deletes = false
   var original: NSAttributedString
   var range: NSRange
   var revision: Int
@@ -77,11 +54,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private var deferred: [InputDelivery] = []
   private var drainingDeferred = false
   private var resyncing = false
-  private var queue: [InputRequest] = []
-  /// The batch in flight. Its members' requests keep targets in displayed coordinates, rebased by every patch.
-  private var pending: [PendingMember]?
-  private var sequence = 0
-  private var generation = 0
+  private var requests = InputQueue()
   private var lastSelection: InputSelection?
   private var textFocused = false
   private var reportedFocus = false
@@ -225,8 +198,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     onInputEvent(["json": String(decoding: data, as: UTF8.self)])
   }
 
-  func refuse(_ reason: InputRefusal) {
-    emit(NativeEvent(type: "refused", reason: reason))
+  func refuse(_ reason: InputRefusal) { refuse(RefusedInput(reason: reason)) }
+
+  private func refuse(_ refusal: RefusedInput) {
+    emit(NativeEvent(type: "refused", reason: refusal.reason, name: refusal.name))
   }
 
   private func requestSnapshot() {
@@ -240,8 +215,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     let retained = selection
     endMention()
     projection = snapshot
-    pending = nil
-    queue.removeAll()
+    requests.clear()
     resyncing = false
     write { $0.setAttributedString(renderer.blocks(snapshot.blocks[...], trailingSeparator: false)) }
     let usable = retained.flatMap { coordinates.range($0) == nil ? nil : $0 }
@@ -273,11 +247,13 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   private func receive(_ delivery: InputDelivery) {
+    requests.beginDelivery(over: selection)
+    defer { requests.endDelivery() }
     switch delivery.type {
     case .snapshot:
       if let snapshot = delivery.snapshot { reset(snapshot) }
     case .remote:
-      guard let patch = delivery.patch, apply(patch, remote: true) else { requestSnapshot(); return }
+      guard let patch = delivery.patch, apply(patch, by: .others) else { requestSnapshot(); return }
       refreshMention()
     case .state:
       undoForwarder.canUndoNow = delivery.canUndo ?? false
@@ -286,54 +262,34 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       if barItems["undo"]?.isEnabled != undoForwarder.canUndoNow { barItems["undo"]?.isEnabled = undoForwarder.canUndoNow }
       if barItems["redo"]?.isEnabled != undoForwarder.canRedoNow { barItems["redo"]?.isEnabled = undoForwarder.canRedoNow }
     case .acks:
-      guard let acks = delivery.acks, let batch = pending, acks.map(\.sequence) == batch.map(\.sequence) else { return }
-      var refused = false
-      var dropped = Set<Int>()
-      var again: [InputRequest] = []
+      guard let acks = delivery.acks, requests.awaits(acks) else { return }
       var signTyped = false
       for (index, ack) in acks.enumerated() {
-        if let patch = ack.patch, !apply(patch) { requestSnapshot(); return }
+        if let patch = ack.patch, !apply(patch, by: .person) { requestSnapshot(); return }
         // The patch above rebased the members still waiting.
-        guard let member = pending?[index] else { return }
-        let request = member.request
-        if ack.status == .applied {
-          if let landing = ack.selection, request.generation == generation {
-            setSelection(landing)
-            if markedOverlay == nil { input.scrollRangeToVisible(input.selectedRange) }
-            if case .text(let text) = request.action, text.contains("@") { signTyped = true }
-          }
-          #if DEBUG || NIBLOFT_DOCUMENT_INPUT_PROTOTYPE
-          millisecondsAtNextFrame(sequence: member.sequence, from: request.received)
-          #endif
-        } else if refused {
-          // Refused as stale only because an earlier member was. Queue it again against the displayed state, unless
-          // its range was computed from text a dropped member inserted.
-          if ack.reason != .stale { dropped.insert(index); refuse(ack.reason ?? .unsupported) }
-          else if member.dependencies.isDisjoint(with: dropped) { again.append(request) }
-          else { dropped.insert(index); refuse(.conflict) }
-        } else {
-          refused = true
-          if ack.reason == .stale && !request.retry && !request.conflict {
-            var retry = request
-            retry.retry = true
-            // Only the first member's target is its resolved target in displayed coordinates.
-            if index == 0 { retry.followsCaret = false }
-            again.append(retry)
-          } else {
-            dropped.insert(index)
-            refuse(request.conflict ? .conflict : ack.reason ?? .unsupported)
-          }
+        guard let member = requests.pending?[index] else { return }
+        if ack.status == .refused {
+          if let refusal = requests.settle(ack, at: index, now: CACurrentMediaTime()) { refuse(refusal) }
+          continue
         }
+        if let landing = ack.selection, member.request.generation == requests.generation {
+          setSelection(landing)
+          if markedOverlay == nil { input.scrollRangeToVisible(input.selectedRange) }
+          if case .text(let text) = member.request.action, text.contains("@") { signTyped = true }
+        }
+        #if DEBUG || NIBLOFT_DOCUMENT_INPUT_PROTOTYPE
+        millisecondsAtNextFrame(sequence: member.sequence, from: member.request.received)
+        #endif
       }
-      pending = nil
-      queue.insert(contentsOf: again, at: 0)
+      requests.finish()
       if signTyped { beginMention() } else { refreshMention() }
       submitChoice()
     }
     if !drainingDeferred { sendNext() }
   }
 
-  private func apply(_ patch: InputPatch, remote: Bool = false) -> Bool {
+  private func apply(_ patch: InputPatch, by author: Author) -> Bool {
+    let remote = author == .others
     guard !resyncing, patch.base == projection.revision, patch.revision == patch.base + 1 else { return false }
     var next = projection.blocks
     var steps: [(InputOperation, [InputBlock], [InputBlock])] = []
@@ -356,17 +312,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     write { storage in
       for (op, before, next) in steps {
         if let selected = retained { retained = mapSelection(selected, through: op, before: before, next: next, mode: .selection) }
+        requests.rebase(through: op, before: before, next: next, by: author)
         followMention(op, before: before, next: next, remote: remote)
-        for index in queue.indices {
-          let request = queue[index]
-          queue[index] = rebased(request, op, before: before, next: next)
-        }
-        if var members = pending {
-          for index in members.indices {
-            members[index].request = rebased(members[index].request, op, before: before, next: next)
-          }
-          pending = members
-        }
         render(op, old: current, before: before, next: next, storage: storage)
         let changed = op.type == .replaceBlocks ? nil : op.block.flatMap(current.index(of:))
         current = changed.flatMap { current.updating(next, changed: [$0]) } ?? DocumentCoordinates(next)
@@ -417,16 +364,6 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
   }
 
-  private func rebased(_ request: InputRequest, _ op: InputOperation, before: [InputBlock], next: [InputBlock]) -> InputRequest {
-    var result = request
-    if let target = mapSelection(request.target, through: op, before: before, next: next, mode: .edit) {
-      result.target = target
-    } else {
-      result.conflict = true
-    }
-    return result
-  }
-
   var selection: InputSelection? { coordinates.selection(input.selectedRange) }
 
   private func setSelection(_ selection: InputSelection?) {
@@ -459,7 +396,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
 
   func textViewDidChangeSelection(_ textView: UITextView) {
     guard !mutating, !handlingMarked, markedOverlay == nil else { return }
-    if selection != lastSelection { generation += 1 }
+    if selection != lastSelection { requests.generation += 1 }
     reportSelection()
     refreshMention()
   }
@@ -470,8 +407,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     if handlingMarked || markedOverlay != nil { return true }
     guard ranges.count == 1, let range = ranges.first?.rangeValue else { refuse(.unsupported); return false }
     if choosesFromList(text) { return false }
-    // The keyboard's Delete asks to remove what stands before the caret. At the page's start that is nothing, and UIKit goes
-    // on to `deleteBackward`. At any other line's start it is the end of the line above, and Backspace there joins the
+    // The keyboard's Delete asks to remove what is selected: Backspace, so that a second one behind it goes to the caret.
+    if text.isEmpty && range.length > 0 && range == input.selectedRange { submit(.backward); return false }
+    // Without a selection it asks to remove what stands before the caret. At the page's start that is nothing, and UIKit
+    // goes on to `deleteBackward`. At any other line's start it is the end of the line above, and Backspace there joins the
     // lines or lifts this one out.
     if text.isEmpty && range.length == 0 { return true }
     if text.isEmpty, input.selectedRange == NSRange(location: NSMaxRange(range), length: 0), let target = coordinates.selection(range),
@@ -479,6 +418,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       submit(.backward)
       return false
     }
+    // An input method asks here before it marks the letters it composes. Allowed, they come to `setMarkedText`, or to
+    // `insertText` if it does not compose them; both of them are ours. Refused, they would go in as they are.
+    // Not while the view writes, when nothing can be composed: the letter goes in as it is, and is not lost.
+    if input.composesText && !mutating && range == input.selectedRange && !text.isEmpty && text != "\n" { return true }
     submit(.text(text), range: range)
     return false
   }
@@ -486,200 +429,28 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   func submit(_ action: InputAction, range: NSRange? = nil) {
     if readOnly { refuse(.readOnly); return }
     if markedOverlay != nil { finishComposition() }
+    // While the view writes, UIKit can name a range that the text no longer has. The key is not lost: it takes what is selected.
+    let range = mutating && range.flatMap({ coordinates.selection($0) }) == nil ? nil : range
     guard let target = range.flatMap({ coordinates.selection($0) }) ?? (range == nil ? selection : nil) else {
       refuse(.invalidRange)
       return
     }
-    let follow = action != .task && (range == nil || range == input.selectedRange) && (mutating || pending != nil || !queue.isEmpty)
-    queue.append(InputRequest(action: action, target: target, generation: generation, received: CACurrentMediaTime(), followsCaret: follow,
+    let follow = action != .task && (range == nil || range == input.selectedRange) && (mutating || requests.busy)
+    requests.add(InputRequest(action: action, target: target, generation: requests.generation, received: CACurrentMediaTime(), followsCaret: follow,
                               replacement: range != nil && range != input.selectedRange))
     sendNext()
   }
 
   /// Whether everything asked for is on display, so that a range of the display is what the next edit applies to.
-  var idle: Bool { pending == nil && queue.isEmpty && markedOverlay == nil && !resyncing && !drainingDeferred }
+  var idle: Bool { !requests.busy && markedOverlay == nil && !resyncing && !drainingDeferred }
 
   /// Sends every queued request that fits in one batch: text edits inside one block, then at most one other edit. Not
   /// while the view writes: what does so calls it again once the caret is in its place.
   private func sendNext() {
-    guard pending == nil, !mutating, !resyncing, markedOverlay == nil, !drainingDeferred, !queue.isEmpty else { return }
-    let revision = projection.revision
-    var scratch: OptimisticScratch?
-    var caret = selection
-    var members: [PendingMember] = []
-    var edits: [NativeBatchMember] = []
-    while !queue.isEmpty {
-      var request = queue[0]
-      let captured = request.target
-      let following = request.followsCaret && request.generation == generation && caret != nil
-      if following { request.conflict = false }
-      let target: InputSelection?
-      if following { target = caret }
-      else if let scratch { target = scratch.map(request.target, mode: .edit) }
-      else { target = request.target }
-      guard let target, !request.conflict else { queue.removeFirst(); refuse(.conflict); continue }
-      request.target = target
-      let edit: InputEdit?
-      do {
-        edit = try makeEdit(request, in: scratch?.blocks ?? projection.blocks)
-      } catch {
-        queue.removeFirst()
-        refuse(error as? InputRefusal ?? .unsupported)
-        continue
-      }
-      guard let edit else { queue.removeFirst(); continue }
-      let splice = edit.textSplice
-      if let scratch, splice != nil, edit.textBlock != scratch.ref { break }
-      queue.removeFirst()
-      sequence += 1
-      var member = PendingMember(request: request, sequence: sequence, dependencies: [])
-      // Only the first member's resolved target is in displayed coordinates. Later members keep the target captured
-      // against the display, so that they can be queued again against it.
-      if !members.isEmpty { member.request.target = captured }
-      edits.append(NativeBatchMember(sequence: sequence, edit: edit))
-      if let splice, let ref = edit.textBlock {
-        if scratch == nil { scratch = OptimisticScratch(projection.blocks, ref: ref) }
-        guard var copy = scratch else { members.append(member); break }
-        member.dependencies = copy.dependencies(splice.span)
-        let previous = caret
-        do { try copy.apply(splice.span, text: splice.text, member: members.count) } catch { members.append(member); break }
-        scratch = copy
-        if request.generation == generation {
-          caret = InputSelection(InputPoint(block: ref, offset: splice.span.from + splice.text.utf16.count))
-        } else if let previous, let step = copy.operations.last {
-          caret = mapSelection(previous, through: step.op, before: step.before, next: step.next, mode: .selection)
-        }
-        members.append(member)
-      } else {
-        members.append(member)
-        break
-      }
-    }
-    guard !members.isEmpty else { return }
-    pending = members
-    emit(NativeEvent(type: "edits", revision: revision, edits: edits))
-  }
-
-  /// The edit for a request whose target is resolved against `blocks`: the display, or a batch's scratch copy.
-  private func makeEdit(_ request: InputRequest, in blocks: [InputBlock]) throws -> InputEdit? {
-    let target = request.target
-    let point = target.from
-    if request.action == .undo { return InputEdit(type: .undo) }
-    if request.action == .redo { return InputEdit(type: .redo) }
-    let coordinates = BlockRefusals(coordinates: self.coordinates, blocks: blocks)
-    guard let index = coordinates.index(of: point.block) else { throw InputRefusal.invalidRange }
-    let block = blocks[index]
-    if let edit = try blockEdit(request, block: block, index: index, in: blocks) { return edit }
-    if let reason = coordinates.refuses(target) { throw reason }
-    if target.from.block != target.to.block { throw InputRefusal.unsupported }
-    switch request.action {
-    case .backward, .forward:
-      if point != target.to { return InputEdit(type: .delete, range: target) }
-      let backward = request.action == .backward
-      let string = block.text as NSString
-      if point.offset == (backward ? 0 : string.length) {
-        let other = index + (backward ? -1 : 1)
-        // Backspace at the start of a list item or a line in a quote or callout lifts it out, which leaves the neighbours alone.
-        let lifts = backward && (block.listIndented || (block.quote ?? 0) > 0 || block.callouts?.isEmpty == false)
-        guard blocks.indices.contains(other) else { return lifts ? InputEdit(type: .joinBackward, at: point) : nil }
-        let adjacent = blocks[other]
-        // Backspace after a divider, or forward delete before one, deletes the divider.
-        if adjacent.kind == .divider { return InputEdit(type: .deleteBlock, block: adjacent.ref) }
-        if !lifts && (adjacent.kind.atom || adjacent.protected?.isEmpty == false || block.protected?.isEmpty == false) { throw InputRefusal.protected }
-        return InputEdit(type: backward ? .joinBackward : .joinForward, at: point)
-      }
-      let span = string.rangeOfComposedCharacterSequence(at: point.offset - (backward ? 1 : 0))
-      let deletion = InputSelection(from: InputPoint(block: point.block, offset: span.location), to: InputPoint(block: point.block, offset: NSMaxRange(span)))
-      if let reason = coordinates.refuses(deletion) { throw reason }
-      return InputEdit(type: .delete, range: deletion)
-    case .text(let text):
-      if text == "\n" && !request.replacement {
-        guard point == target.to else { throw InputRefusal.unsupported }
-        if let reason = coordinates.refuses(target, structural: true) { throw reason }
-        return InputEdit(type: .split, at: point)
-      }
-      let normalized = text.replacingOccurrences(of: "\r\n", with: "\u{2028}")
-        .replacingOccurrences(of: "\n", with: "\u{2028}").replacingOccurrences(of: "\r", with: "\u{2028}")
-      if normalized.contains("\u{fffc}") { throw InputRefusal.invalidText }
-      if normalized.utf16.count > Self.insertLimit { throw InputRefusal.tooLarge }
-      if normalized.isEmpty { return point == target.to ? nil : InputEdit(type: .delete, range: target) }
-      return point == target.to ? InputEdit(type: .insert, at: point, text: normalized) : InputEdit(type: .replace, range: target, text: normalized)
-    case .paste(let text):
-      let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-      if lines.contains("\u{fffc}") { throw InputRefusal.invalidText }
-      if lines.utf16.count > Self.insertLimit || lines.split(separator: "\n", omittingEmptySubsequences: false).count > Self.pasteLineLimit {
-        throw InputRefusal.tooLarge
-      }
-      return InputEdit(type: .paste, range: target, text: lines)
-    case .softBreak:
-      return point == target.to ? InputEdit(type: .insert, at: point, text: "\u{2028}") : InputEdit(type: .replace, range: target, text: "\u{2028}")
-    case .mark(let type):
-      return InputEdit(type: .toggleMark, range: target, mark: InputMark(type: type, color: type == .highlight ? "yellow" : nil))
-    case .link(let href):
-      if point == target.to { throw InputRefusal.unsupported }
-      return InputEdit(type: .setLink, range: target, href: href)
-    case .blockType(let type):
-      return InputEdit(type: .setBlockType, at: point, blockType: type)
-    case .insertBlock(let type):
-      return InputEdit(type: .insertBlock, at: point, blockType: type)
-    case .inline(let inline, let expected):
-      return InputEdit(type: .insertInline, range: target, expected: expected, inline: inline)
-    case .showLinkAs(let style):
-      return InputEdit(type: .showLinkAs, at: point, style: style)
-    case .indent, .outdent:
-      guard block.kind.list else { return nil }
-      return InputEdit(type: request.action == .indent ? .indent : .outdent, at: point)
-    case .task:
-      return InputEdit(type: .toggleTask, at: point)
-    case .callout:
-      return InputEdit(type: .toggleCallout, at: point)
-    case .undo, .redo:
-      return nil
-    }
-  }
-
-  /// The most UTF-16 units one edit may insert and the most lines one paste may hold, as JavaScript refuses.
-  static let insertLimit = 24_000
-  static let pasteLineLimit = 200
-
-  /// Edits that dividers and cards take: Enter adds a paragraph after either, deleting a divider deletes it whole,
-  /// and a selection that covers only a divider deletes it. Nil when the request is not one of these.
-  private func blockEdit(_ request: InputRequest, block: InputBlock, index: Int, in blocks: [InputBlock]) throws -> InputEdit? {
-    let deleting: Bool
-    switch request.action {
-    case .backward, .forward: deleting = true
-    case .text(let text): deleting = text.isEmpty
-    default: deleting = false
-    }
-    var from = request.target.from
-    var to = request.target.to
-    if deleting && from != to {
-      // Trim the ends that only touch a block's edge, then see whether a divider alone is left.
-      if let first = blocks.firstIndex(where: { $0.ref == from.block }), from.offset == blocks[first].text.utf16.count,
-         first + 1 < blocks.count, from.block != to.block {
-        from = InputPoint(block: blocks[first + 1].ref, offset: 0)
-      }
-      if let last = blocks.firstIndex(where: { $0.ref == to.block }), to.offset == 0, last > 0, from.block != to.block {
-        to = InputPoint(block: blocks[last - 1].ref, offset: blocks[last - 1].text.utf16.count)
-      }
-      if from.block == to.block, let divider = blocks.first(where: { $0.ref == from.block }), divider.kind == .divider {
-        return InputEdit(type: .deleteBlock, block: divider.ref)
-      }
-      return nil
-    }
-    guard block.kind.atom, request.target.from == request.target.to else { return nil }
-    switch request.action {
-    case .text("\n") where !request.replacement:
-      return InputEdit(type: .split, at: request.target.from)
-    case .backward, .forward:
-      if block.kind == .divider { return InputEdit(type: .deleteBlock, block: block.ref) }
-      // Backspace right after a card's character, or forward delete before it, would delete the card.
-      throw InputRefusal.protected
-    case .insertBlock(let type):
-      return InputEdit(type: .insertBlock, at: request.target.from, blockType: type)
-    default:
-      return nil
-    }
+    guard !mutating, !resyncing, markedOverlay == nil, !drainingDeferred else { return }
+    let (edits, refusals) = requests.next(in: projection.blocks, coordinates: coordinates, selection: selection, now: CACurrentMediaTime())
+    for refusal in refusals { refuse(refusal) }
+    if !edits.isEmpty { emit(NativeEvent(type: "edits", revision: projection.revision, edits: edits)) }
   }
 
   func command(_ command: String) {
@@ -730,11 +501,18 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     if handlingMarked || mutating { change(); return }
     let phase: NativeComposition.Phase = markedOverlay == nil ? .begin : .update
     if markedOverlay == nil {
-      guard let target = selection, let storage, target.from.block == target.to.block else { refuse(.unsupported); return }
-      if let reason = coordinates.refuses(target) { refuse(reason); return }
+      guard let target = selection, let storage else { refuse(.unsupported); return }
+      if target.acrossBlocks {
+        if let refusal = BlockRefusals(coordinates: coordinates, blocks: projection.blocks).refusal(across: target) { refuse(refusal); return }
+      } else if let reason = coordinates.refuses(target) { refuse(reason); return }
       if text?.isEmpty != false { return }
+      if target.acrossBlocks {
+        submit(.backward)
+        // Refused at once: the selection stays, and nothing is composed over it.
+        guard requests.busy else { return }
+      }
       let range = input.selectedRange
-      markedOverlay = MarkedOverlay(target: target, original: storage.attributedSubstring(from: range), range: range, revision: projection.revision)
+      markedOverlay = MarkedOverlay(target: target, deletes: target.acrossBlocks, original: storage.attributedSubstring(from: range), range: range, revision: projection.revision)
     }
     handlingMarked = true
     change()
@@ -744,6 +522,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       if let overlay = markedOverlay {
         emit(NativeEvent(type: "composition", event: NativeComposition(phase: phase, revision: overlay.revision, target: overlay.target, markedLength: range.length)))
       }
+      layoutMarkers()
     } else {
       finishComposition(replacement: text ?? "", alreadyUnmarked: true)
     }
@@ -767,6 +546,11 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     emit(NativeEvent(type: "composition", event: NativeComposition(phase: .end, revision: overlay.revision, target: overlay.target, markedLength: 0)))
 
     var target: InputSelection? = overlay.target
+    // Over several blocks the text waits behind the deletion like any key typed after it: it goes to the caret the
+    // deletion leaves, and nowhere if that was refused.
+    if overlay.deletes && !candidate.isEmpty {
+      requests.add(InputRequest(action: .text(candidate), target: overlay.target, generation: requests.generation, received: ended, followsCaret: true), beforeKeysSince: ended)
+    }
     drainingDeferred = true
     for delivery in deferred {
       var blocks = projection.blocks
@@ -783,11 +567,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     deferred.removeAll()
     if needsRestyle { restyle() }
     drainingDeferred = false
-    if !candidate.isEmpty {
+    if !candidate.isEmpty && !overlay.deletes {
       if let target, !resyncing {
         // Before the keys the keyboard finished while the caret was put back.
-        queue.insert(InputRequest(action: .text(candidate), target: target, generation: generation, received: ended, replacement: true),
-                     at: queue.firstIndex { $0.received >= ended } ?? queue.count)
+        requests.add(InputRequest(action: .text(candidate), target: target, generation: requests.generation, received: ended, replacement: true), beforeKeysSince: ended)
       } else { refuse(.conflict) }
     }
     sendNext()
@@ -828,7 +611,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   func refreshDecorations() { layoutMarkers() }
 
   fileprivate func layoutMarkers() {
-    guard markedOverlay == nil, !mutating, let layout = input.textLayoutManager, let content = layout.textContentManager else { return }
+    guard !mutating, let layout = input.textLayoutManager, let content = layout.textContentManager else { return }
     var keep = Set<String>()
     defer { recycleDecorations(keeping: keep) }
     // UIKit lays the viewport out in a subview's layout pass, after this one: lay it out now so a jump does not leave the
@@ -839,7 +622,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     var visible: [(index: Int, fragment: NSTextLayoutFragment)] = []
     layout.enumerateTextLayoutFragments(from: viewport.location, options: []) { fragment in
       guard fragment.rangeInElement.location.compare(viewport.endLocation) == .orderedAscending else { return false }
-      let offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+      var offset = content.offset(from: content.documentRange.location, to: fragment.rangeInElement.location)
+      // Below the marked text the lines have moved by what it took the place of, which the projection does not know yet.
+      if let start = markedOverlay?.range.location, offset > start { offset += coordinates.length - input.textStorage.length }
       if let index = coordinates.entryIndex(at: offset) { visible.append((index, fragment)) }
       return true
     }
@@ -1096,6 +881,12 @@ final class DocumentTextView: UITextView {
     return NSRange(location: offset(from: beginningOfDocument, to: range.start), length: offset(from: range.start, to: range.end))
   }
 
+  /// Whether the keyboard in use writes Japanese or Chinese, which it composes as marked text.
+  var composesText: Bool {
+    guard let language = textInputMode?.primaryLanguage?.lowercased() else { return false }
+    return ["ja", "zh", "yue"].contains { language == $0 || language.hasPrefix($0 + "-") }
+  }
+
   override func layoutSubviews() {
     super.layoutSubviews()
     owner?.layoutMarkers()
@@ -1204,7 +995,10 @@ final class DocumentTextView: UITextView {
 
   override func cut(_ sender: Any?) {
     guard let owner, selectedRange.length > 0 else { return }
+    // Nothing goes before its copy is on the pasteboard, which counts what is written to it.
+    let count = UIPasteboard.general.changeCount
     copy(sender)
+    guard UIPasteboard.general.changeCount != count else { owner.refuse(.invalidRange); return }
     owner.submit(.backward)
   }
 }

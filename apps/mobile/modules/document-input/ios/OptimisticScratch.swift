@@ -33,10 +33,10 @@ struct OptimisticScratch {
   }
 
   /// A target captured against the displayed text, moved past the earlier members. Nil when one changed its interior.
-  func map(_ target: InputSelection, mode: SelectionMapping) -> InputSelection? {
+  func map(_ target: InputSelection) -> InputSelection? {
     var result: InputSelection? = target
     for step in operations {
-      result = result.flatMap { mapSelection($0, through: step.op, before: step.before, next: step.next, mode: mode) }
+      result = result.flatMap { mapSelection($0, through: step.op, before: step.before, next: step.next, mode: .edit(by: .person)) }
     }
     return result
   }

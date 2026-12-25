@@ -1,0 +1,466 @@
+// Compiled with the document input's UIKit-free sources by queue.native.test.ts (macOS only): what a waiting edit still
+// targets after other changes arrived, above all one over several blocks.
+import Foundation
+
+var failures = 0
+func check(_ condition: Bool, _ message: String, line: Int = #line) {
+  if !condition { failures += 1; print("FAIL line \(line): \(message)") }
+}
+
+func block(_ ref: String, _ text: String, _ kind: BlockKind = .paragraph) -> InputBlock {
+  InputBlock(ref: ref, kind: kind, runs: kind.atom ? [] : text.isEmpty ? [] : [InputRun(text: text)])
+}
+func card(_ ref: String, _ label: String) -> InputBlock { InputBlock(ref: ref, kind: .card, label: label, runs: []) }
+func at(_ ref: String, _ offset: Int) -> InputPoint { InputPoint(block: ref, offset: offset) }
+func from(_ start: InputPoint, to end: InputPoint) -> InputSelection { InputSelection(from: start, to: end) }
+
+let five = [block("a", "above"), block("b", "first line"), block("c", "second line"), block("d", "third line"), block("e", "below")]
+/// From "first |line" to "third| line".
+let three = from(at("b", 6), to: at("d", 5))
+
+/// One operation of a patch.
+func splice(_ ref: String, _ from: Int, _ to: Int, _ text: String) -> InputOperation {
+  InputOperation(type: .replaceRuns, block: ref, range: InputSpan(from: from, to: to), runs: text.isEmpty ? [] : [InputRun(text: text)])
+}
+func restyle(_ target: InputBlock, _ kind: BlockKind) -> InputOperation {
+  InputOperation(type: .attributes, block: target.ref, range: InputSpan(from: 0, to: target.length), runs: target.runs, style: InputBlockStyle(kind: kind))
+}
+func blocks(_ index: Int, _ count: Int, _ blocks: [InputBlock]) -> InputOperation {
+  InputOperation(type: .replaceBlocks, index: index, count: count, blocks: blocks)
+}
+
+extension InputScreen {
+  func patch(_ operations: [InputOperation]) -> InputPatch {
+    InputPatch(base: snapshot.revision, revision: snapshot.revision + 1, operations: operations)
+  }
+  /// Someone else's change.
+  mutating func remote(_ operations: InputOperation...) {
+    do { try deliver(InputDelivery(type: .remote, patch: patch(operations))) } catch { check(false, "remote patch: \(error)") }
+  }
+  /// JavaScript's answer to the last batch: every member applied, the patch on the last.
+  mutating func applied(_ operations: [InputOperation] = [], landing: InputPoint? = nil) {
+    guard let members = sent.last?.edits else { return check(false, "nothing was sent") }
+    var acks = members.map { InputAcknowledgment(sequence: $0.sequence, status: .applied) }
+    if !operations.isEmpty { acks[acks.count - 1].patch = patch(operations) }
+    acks[acks.count - 1].selection = landing.map { InputSelection($0) }
+    do { try deliver(InputDelivery(type: .acks, acks: acks)) } catch { check(false, "acknowledgment: \(error)") }
+  }
+  mutating func refused(_ reasons: InputRefusal..., name: String? = nil) {
+    guard let members = sent.last?.edits else { return check(false, "nothing was sent") }
+    let acks = zip(members, reasons).map { InputAcknowledgment(sequence: $0.0.sequence, status: .refused, reason: $0.1, name: name) }
+    do { try deliver(InputDelivery(type: .acks, acks: acks)) } catch { check(false, "refusal: \(error)") }
+  }
+  var texts: [String] { snapshot.blocks.map(\.text) }
+  var last: InputEdit? { sent.last?.edits.last?.edit }
+}
+
+/// Every change that touches a block of the range conflicts when someone else makes it, wherever in the block it is.
+let touching: [(String, InputOperation)] = [
+  ("typing in the first block, before the range", splice("b", 0, 0, "new ")),
+  ("typing where the range starts", splice("b", 6, 6, "new ")),
+  ("typing in the first block, in the range", splice("b", 8, 8, "new")),
+  ("typing in a middle block", splice("c", 3, 3, "new")),
+  ("typing at the start of a middle block", splice("c", 0, 0, "new")),
+  ("deleting in a middle block", splice("c", 0, 6, "")),
+  ("typing in the last block, in the range", splice("d", 2, 2, "new")),
+  ("typing where the range ends", splice("d", 5, 5, "new")),
+  ("typing in the last block, after the range", splice("d", 10, 10, " new")),
+  ("another type for a middle block", restyle(five[2], .heading1)),
+  ("another type for the first block", restyle(five[1], .heading1)),
+  ("a new block after the first", blocks(2, 0, [block("n", "new")])),
+  ("a new block before the last", blocks(3, 0, [block("n", "new")])),
+  ("a middle block removed", blocks(2, 1, [])),
+  ("a middle block replaced", blocks(2, 1, [block("n", "new")])),
+  ("a middle block written again as it was", blocks(2, 1, [five[2]])),
+  ("the first block replaced", blocks(1, 1, [block("n", "first line")])),
+  ("the last block removed", blocks(3, 1, [])),
+  ("the block above and the first one replaced", blocks(0, 2, [block("n", "above"), block("m", "first line")])),
+  ("the last block and the one below replaced", blocks(3, 2, [block("n", "new")])),
+  ("the whole page replaced", blocks(0, 5, [block("n", "new")])),
+]
+/// Changes beside it only move it.
+let beside: [(String, InputOperation, InputSelection)] = [
+  ("typing above", splice("a", 5, 5, " new"), three),
+  ("typing below", splice("e", 0, 0, "new "), three),
+  ("a new block above", blocks(0, 0, [block("n", "new")]), three),
+  ("a new block right before the first", blocks(1, 0, [block("n", "new")]), three),
+  ("a new block right after the last", blocks(4, 0, [block("n", "new")]), three),
+  ("the block above removed", blocks(0, 1, []), three),
+  ("the block below removed", blocks(4, 1, []), three),
+  ("another type for the block above", restyle(five[0], .heading1), three),
+]
+
+for (name, op) in touching {
+  var next = five
+  try! op.apply(to: &next)
+  check(mapSelection(three, through: op, before: five, next: next, mode: .edit(by: .others)) == nil, "\(name) is a conflict")
+  check(mapSelection(from(at("d", 0), to: at("d", 0)), through: op, before: five, next: next, mode: .selection) != nil, "\(name): a caret stays somewhere")
+}
+for (name, op, target) in beside {
+  var next = five
+  try! op.apply(to: &next)
+  for author in [Author.person, .others] {
+    check(mapSelection(three, through: op, before: five, next: next, mode: .edit(by: author)) == target, "\(name) is no conflict (\(author))")
+  }
+}
+
+// What the person typed themselves before they selected: outside the range it moves it, inside it is a conflict, as in one block.
+let own: [(String, InputOperation, InputSelection?)] = [
+  ("before the range", splice("b", 0, 0, "my "), from(at("b", 9), to: at("d", 5))),
+  ("where the range starts", splice("b", 6, 6, "my "), from(at("b", 9), to: at("d", 5))),
+  ("right after the range's start", splice("b", 7, 7, "my "), nil),
+  ("at the end of the first block", splice("b", 10, 10, "my "), nil),
+  ("in a middle block", splice("c", 11, 11, "my "), nil),
+  ("at the start of the last block", splice("d", 0, 0, "my "), nil),
+  ("where the range ends", splice("d", 5, 5, "my "), three),
+  ("after the range", splice("d", 10, 10, "my "), three),
+  ("deleted up to the range", splice("b", 0, 6, ""), from(at("b", 0), to: at("d", 5))),
+  ("deleted into the range", splice("b", 0, 7, ""), nil),
+  ("deleted from the range's end on", splice("d", 5, 10, ""), three),
+  ("deleted at the range's end", splice("d", 4, 10, ""), nil),
+  ("a block in the range split", blocks(2, 1, [block("n", "second"), block("m", " line")]), nil),
+  ("bold in a middle block", restyle(five[2], .paragraph), three),
+]
+for (name, op, expected) in own {
+  var next = five
+  try! op.apply(to: &next)
+  check(mapSelection(three, through: op, before: five, next: next, mode: .edit(by: .person)) == expected, "own change \(name)")
+}
+// One block keeps its rule: only a change to what the range covers is a conflict.
+check(mapSelection(from(at("b", 0), to: at("b", 5)), through: splice("b", 7, 7, "x"), before: five, next: five, mode: .edit(by: .others)) == from(at("b", 0), to: at("b", 5)),
+      "a change elsewhere in one block is no conflict")
+
+/// The four edits a person makes over a selection.
+let overSelection: [(String, InputAction, InputEdit.Kind, String?)] = [
+  ("delete", .backward, .delete, nil), ("forward delete", .forward, .delete, nil), ("type over", .text("x"), .replace, "x"),
+  ("paste over", .paste("one\ntwo"), .paste, "one\ntwo"), ("line break over", .softBreak, .replace, "\u{2028}"), ("Return over", .text("\n"), .paste, "\n"),
+]
+for (name, action, kind, text) in overSelection {
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(action)
+  check(screen.last?.type == kind && screen.last?.range == three && screen.last?.text == text, "\(name) is sent for the whole range")
+  check(screen.refusals.isEmpty, "\(name) is not refused")
+
+  // Sent, and someone else's change reached JavaScript first: refused as stale there.
+  for (change, op) in touching {
+    var screen = InputScreen(five)
+    screen.select(three)
+    screen.submit(action)
+    screen.remote(op)
+    let selection = screen.selection
+    screen.refused(.stale)
+    check(screen.refusals.map(\.reason) == [.changed], "\(name), then \(change): refused")
+    check(screen.sent.count == 1, "\(name), then \(change): not sent again")
+    check(screen.selection == selection, "\(name), then \(change): the selection stays")
+  }
+  for (change, op, _) in beside {
+    var screen = InputScreen(five)
+    screen.select(three)
+    screen.submit(action)
+    screen.remote(op)
+    screen.refused(.stale)
+    check(screen.refusals.isEmpty && screen.sent.count == 2 && screen.last?.type == kind && screen.last?.range == three, "\(name), then \(change): sent again")
+    screen.refused(.stale)
+    check(screen.refusals.map(\.reason) == [.stale] && screen.sent.count == 2, "\(name), then \(change): once")
+  }
+
+  // Waiting for an earlier edit when the change arrives, also as an edit that follows the caret.
+  for (change, op) in touching {
+    var screen = InputScreen(five)
+    screen.select(InputSelection(at("a", 5)))
+    screen.submit(.text("y"))
+    screen.select(three)
+    screen.submit(action)
+    check(screen.sent.count == 1, "\(name) waits")
+    screen.remote(op)
+    screen.refused(.stale)
+    // The letter goes again, unless its own block was replaced; the edit over the range does not go with it.
+    let letter = screen.snapshot.blocks.contains { $0.ref == "a" }
+    check(screen.sent.dropFirst().flatMap(\.edits).map(\.edit.type) == (letter ? [.insert] : []), "waiting \(name), then \(change): only the letter goes")
+    check(screen.refusals.map(\.reason) == (letter ? [.changed] : [.conflict, .changed]), "waiting \(name), then \(change): refused")
+  }
+  // Without a change by others it goes with the edit before it.
+  var burst = InputScreen(five)
+  burst.select(InputSelection(at("b", 0)))
+  burst.submit(.text("y"))
+  burst.select(three)
+  burst.submit(action)
+  burst.applied([splice("b", 0, 0, "y")], landing: at("b", 1))
+  check(burst.last?.type == kind && burst.last?.range == from(at("b", 7), to: at("d", 5)), "\(name) after own typing before the range")
+}
+
+do { // Keys typed over a selection: the first takes its place, the others follow the caret.
+  var screen = InputScreen(five)
+  screen.select(three)
+  for key in ["h", "e", "l"] { screen.submit(.text(key)) }
+  check(screen.sent.count == 1 && screen.last?.type == .replace, "the first key replaces the range")
+  screen.applied([splice("b", 6, 10, "h line"), blocks(2, 2, [])], landing: at("b", 7))
+  check(screen.sent.last?.edits.map(\.edit.type) == [.insert, .insert], "the others are insertions")
+  check(screen.sent.last?.edits.map(\.edit.at?.offset) == [7, 8], "at the caret")
+  check(screen.refusals.isEmpty, "nothing refused")
+}
+
+do { // An undo that moved the caret elsewhere: what was pressed over the range is still for the range.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.undo)
+  screen.submit(.backward)
+  screen.applied([splice("e", 0, 5, "low")], landing: at("e", 3))
+  check(screen.last?.type == .delete && screen.last?.range == three, "the range is deleted, not a letter elsewhere")
+}
+
+do { // The same burst when someone else types in the range first: no key of it may delete what they wrote.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.text("h"))
+  screen.submit(.text("e"))
+  screen.remote(splice("c", 0, 0, "their words, "))
+  screen.refused(.stale)
+  check(screen.sent.count == 1 && screen.refusals.map(\.reason) == [.changed, .changed], "both keys are refused")
+  // Keys of the same burst, pressed after the change shows but before the person can have seen it.
+  for key in ["l", "l", "o", " ", "t", "h", "e", "r", "e"] {
+    screen.now += 0.2
+    screen.submit(.text(key))
+  }
+  check(screen.sent.count == 1, "the rest of the burst is refused too")
+  check(screen.texts[2] == "their words, second line", "their words stay")
+  screen.now += 1.1
+  screen.submit(.backward)
+  check(screen.sent.count == 2 && screen.last?.type == .delete, "a new edit after a pause is made")
+}
+do { // A new selection is a new decision.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.backward)
+  screen.remote(splice("c", 0, 0, "their words, "))
+  screen.refused(.stale)
+  screen.select(from(at("b", 0), to: at("d", 5)))
+  screen.submit(.backward)
+  check(screen.sent.count == 2, "a new selection is not held back")
+}
+
+do { // An undo that brings a deleted range back selects it. A key pressed before that shows must not delete it again.
+  var screen = InputScreen([block("a", "above"), block("b", "first line")])
+  screen.select(InputSelection(at("b", 6)))
+  screen.submit(.undo)
+  screen.submit(.text("x"))
+  let ack = InputAcknowledgment(sequence: screen.sent.last!.edits[0].sequence, status: .applied,
+                                patch: screen.patch([splice("b", 6, 10, "one"), blocks(2, 0, [block("c", "two"), block("d", "third line")])]), selection: three)
+  try! screen.deliver(InputDelivery(type: .acks, acks: [ack]))
+  check(screen.sent.count == 1 && screen.refusals.map(\.reason) == [.changed], "the key is refused")
+  check(screen.selection == three, "the restored selection stays")
+}
+
+do { // A second undo pressed before the first shows is made whatever the first selected, and whatever others change.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.undo)
+  screen.submit(.undo)
+  screen.remote(splice("c", 0, 0, "new "))
+  screen.applied([splice("b", 6, 10, "one")], landing: at("b", 9))
+  check(screen.sent.count == 2 && screen.last?.type == .undo && screen.refusals.isEmpty, "the second undo goes")
+}
+
+do { // Text composed over the range (an input method): the range goes as composing begins, the text to its place after.
+  let deleted = [splice("b", 6, 10, " line"), blocks(2, 2, [])]
+  func answer(_ screen: InputScreen, _ status: InputAcknowledgment.Status, _ reason: InputRefusal? = nil) -> InputAcknowledgment {
+    InputAcknowledgment(sequence: screen.sent.last!.edits[0].sequence, status: status, reason: reason)
+  }
+  var screen = InputScreen(five)
+  screen.select(three)
+  try! screen.compose("日本") { screen in
+    check(screen.last?.type == .delete && screen.last?.range == three, "the deletion goes first")
+    var ack = answer(screen, .applied)
+    ack.patch = screen.patch(deleted)
+    ack.selection = InputSelection(at("b", 6))
+    // Someone else types in what is left while the person still composes: the text moves with its place.
+    let later = InputPatch(base: screen.snapshot.revision + 1, revision: screen.snapshot.revision + 2, operations: [splice("b", 0, 0, "new ")])
+    return [InputDelivery(type: .acks, acks: [ack]), InputDelivery(type: .remote, patch: later)]
+  }
+  check(screen.sent.count == 2 && screen.last?.type == .insert && screen.last?.at == at("b", 10) && screen.last?.text == "日本", "the text goes to the caret")
+
+  // Someone else's words reach JavaScript before the deletion does: both are refused.
+  screen = InputScreen(five)
+  screen.select(three)
+  try! screen.compose("日本") { screen in
+    [InputDelivery(type: .remote, patch: screen.patch([splice("c", 0, 0, "their words, ")])), InputDelivery(type: .acks, acks: [answer(screen, .refused, .stale)])]
+  }
+  check(screen.sent.count == 1 && screen.refusals.map(\.reason) == [.changed, .changed], "neither is made over their words")
+  check(screen.texts[2] == "their words, second line" && screen.selection == three, "the range stays, selected")
+
+  // A change elsewhere comes first: the deletion goes again, then the text.
+  screen = InputScreen(five)
+  screen.select(three)
+  try! screen.compose("日本") { screen in
+    [InputDelivery(type: .remote, patch: screen.patch([splice("a", 0, 0, "new ")])), InputDelivery(type: .acks, acks: [answer(screen, .refused, .stale)])]
+  }
+  check(screen.sent.count == 2 && screen.last?.type == .delete, "the deletion is sent again")
+  screen.applied(deleted, landing: at("b", 6))
+  check(screen.sent.count == 3 && screen.last?.type == .insert && screen.last?.at == at("b", 6), "the text follows it")
+}
+
+do { // What is in the way: a card, or protected text, by its name. Dividers go with the rest.
+  func page(_ middle: InputBlock) -> InputScreen {
+    var screen = InputScreen([block("b", "first line"), middle, block("d", "third line")])
+    screen.select(from(at("b", 6), to: at("d", 5)))
+    return screen
+  }
+  var screen = page(card("c", "Table"))
+  screen.submit(.backward)
+  check(screen.sent.isEmpty && screen.refusals == [RefusedInput(reason: .protected, name: "Table")], "a card refuses the edit")
+  screen = page(block("c", "", .divider))
+  screen.submit(.backward)
+  check(screen.last?.type == .delete && screen.refusals.isEmpty, "a divider does not")
+  var opaque = block("c", "An unknown thing in a line that is quite long, longer than a name")
+  opaque.protected = [InputSpan(from: 3, to: 4)]
+  screen = page(opaque)
+  screen.submit(.text("x"))
+  check(screen.refusals == [RefusedInput(reason: .protected, name: "An unknown thing in a line that is quite…")], "protected text does: \(screen.refusals)")
+
+  // A card at the end that is only touched at its edge is not in the range.
+  screen = InputScreen([card("c", "Table"), block("d", "third line"), block("e", "below"), card("f", "Code")])
+  screen.select(from(at("c", 1), to: at("f", 0)))
+  screen.submit(.backward)
+  check(screen.last?.type == .delete && screen.refusals.isEmpty, "a card touched at its edge does not refuse")
+  screen.applied()
+  screen.select(from(at("c", 0), to: at("e", 2)))
+  screen.submit(.backward)
+  check(screen.refusals.map(\.name) == ["Table"], "one selected at the start does")
+  screen.select(from(at("d", 2), to: at("f", 1)))
+  screen.submit(.backward)
+  check(screen.refusals.map(\.name) == ["Table", "Code"], "one selected at the end does")
+  // JavaScript names what it refuses.
+  screen.select(from(at("d", 2), to: at("e", 2)))
+  screen.submit(.backward)
+  screen.refused(.protected, name: "Callout")
+  check(screen.refusals.last == RefusedInput(reason: .protected, name: "Callout"), "a refusal keeps the name it came with")
+}
+
+do { // Formatting over several blocks is still refused.
+  for action in [InputAction.mark(.bold), .link("https://example.com"), .blockType("heading1"), .indent, .insertBlock("divider"), .callout] {
+    var screen = InputScreen(five)
+    screen.select(three)
+    screen.submit(action)
+    check(screen.sent.isEmpty && screen.refusals.map(\.reason) == [.unsupported], "\(action) over blocks is refused")
+  }
+}
+
+do { // Callouts, in one line of theirs and over several.
+  func called(_ ref: String, _ text: String) -> InputBlock {
+    var line = block(ref, text)
+    line.callouts = [InputCallout(ref: "box")]
+    return line
+  }
+  func edits(_ page: [InputBlock], _ selected: InputSelection, _ action: InputAction) -> [InputEdit.Kind] {
+    var screen = InputScreen(page)
+    screen.select(selected)
+    screen.submit(action)
+    check(screen.refusals.isEmpty, "\(action) in a callout is refused: \(screen.refusals)")
+    return screen.sent.flatMap(\.edits).map(\.edit.type)
+  }
+  let first = [called("a", "one"), called("b", "two"), block("c", "three")]
+  check(edits(first, InputSelection(at("a", 1)), .callout) == [.toggleCallout], "Highlighted block puts a line in a callout or takes it out")
+  check(edits(first, InputSelection(at("a", 0)), .backward) == [.joinBackward], "Backspace takes the page's first line out of its callout")
+  check(edits([block("a", "one"), block("b", "two")], InputSelection(at("a", 0)), .backward) == [], "and does nothing outside one")
+  check(edits([card("t", "Table")] + first, InputSelection(at("a", 0)), .backward) == [.joinBackward], "a card above is not in the way")
+  check(edits(first, from(at("a", 1), to: at("c", 2)), .backward) == [.delete], "a range over a callout's lines and out of it is deleted")
+}
+
+do { // Edits in one block, as before.
+  var screen = InputScreen(five)
+  screen.select(InputSelection(at("c", 6)))
+  for key in ["a", "b"] { screen.submit(.text(key)) }
+  screen.submit(.backward)
+  screen.applied([splice("c", 6, 6, "a")], landing: at("c", 7))
+  check(screen.sent.last?.edits.map(\.edit.type) == [.insert, .delete], "a burst goes as one batch")
+  screen.applied([], landing: at("c", 7))
+  screen.select(from(at("c", 0), to: at("c", 6)))
+  screen.submit(.backward)
+  screen.remote(splice("c", 3, 3, "x"))
+  screen.refused(.stale)
+  check(screen.refusals.map(\.reason) == [.conflict], "a change inside a range of one block is a conflict")
+}
+
+// UIKit can hand over a key that waited in the keyboard's queue while the view applies a delivery and sets its selection.
+// It was pressed over what the person saw before, not over what the view has selected by then: the old range in the new
+// text, or what a patch made of it.
+let stale = [from(at("b", 6), to: at("d", 0)), from(at("b", 2), to: at("e", 3)), InputSelection(at("b", 6)), three]
+for (name, action, _, _) in overSelection {
+  for selected in stale {
+    // The answer to the person's own edit over the range: the key goes where that left the caret.
+    var screen = InputScreen(five)
+    screen.select(three)
+    screen.submit(.backward)
+    screen.handedOver = [(.text("x"), selected)]
+    screen.applied([splice("b", 6, 10, " line"), blocks(2, 1, [])], landing: at("b", 6))
+    check(screen.sent.count == 2 && screen.last?.type == .insert && screen.last?.at == at("b", 6), "a key during the answer goes to the caret, not over \(selected)")
+    check(screen.refusals.isEmpty, "and is not refused")
+
+    // Someone else's change in the range: the key was pressed over text without it.
+    for (change, op) in touching {
+      var screen = InputScreen(five)
+      screen.select(three)
+      screen.handedOver = [(action, selected)]
+      screen.remote(op)
+      check(screen.sent.isEmpty && screen.refusals.map(\.reason) == [.changed], "\(name) during \(change): refused")
+    }
+    // Beside it: made for the range as it is now.
+    for (change, op, target) in beside {
+      var screen = InputScreen(five)
+      screen.select(three)
+      screen.handedOver = [(action, selected)]
+      screen.remote(op)
+      check(screen.last?.range == target && screen.refusals.isEmpty, "\(name) during \(change): made")
+    }
+    // The answer to typing elsewhere, sent before the person selected.
+    screen = InputScreen(five)
+    screen.select(InputSelection(at("a", 5)))
+    screen.submit(.text("y"))
+    screen.select(three)
+    screen.handedOver = [(action, selected)]
+    screen.applied([splice("a", 5, 5, "y")], landing: at("a", 6))
+    check(screen.sent.count == 2 && screen.last?.range == three && screen.refusals.isEmpty, "\(name) during the answer to typing elsewhere: made")
+  }
+}
+do { // A snapshot: nothing says what changed.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.handedOver = [(.backward, three)]
+  try! screen.deliver(InputDelivery(type: .snapshot, snapshot: InputSnapshot(revision: 9, blocks: five)))
+  check(screen.sent.isEmpty && screen.refusals.map(\.reason) == [.changed], "a key over blocks during a snapshot is refused")
+}
+do { // A caret stays a caret, whatever the view has selected meanwhile.
+  var screen = InputScreen(five)
+  screen.select(InputSelection(at("c", 6)))
+  screen.handedOver = [(.text("x"), three)]
+  screen.remote(splice("c", 0, 0, "new "))
+  check(screen.last?.type == .insert && screen.last?.at == at("c", 10), "a key at a caret moves with it")
+  // Its block is replaced: it goes to where the caret is then.
+  screen = InputScreen(five)
+  screen.select(InputSelection(at("c", 6)))
+  screen.handedOver = [(.text("x"), InputSelection(at("n", 0)))]
+  screen.remote(blocks(2, 1, [block("n", "new")]))
+  check(screen.last?.type == .insert && screen.last?.at?.block == "n" && screen.refusals.isEmpty, "and to the new one")
+  // Nothing goes with it, whatever range the view had halfway.
+  screen = InputScreen(five)
+  screen.select(InputSelection(at("c", 6)))
+  screen.handedOver = [(.text("x"), from(at("b", 2), to: at("e", 3)))]
+  screen.remote(blocks(2, 1, [block("n", "new")]))
+  check(screen.last?.type == .insert && screen.last?.at?.block == "n" && screen.refusals.isEmpty, "and deletes nothing")
+}
+do { // A key with a range over several blocks that UIKit took at another moment.
+  var screen = InputScreen(five)
+  screen.select(InputSelection(at("c", 6)))
+  (screen.handedOver, screen.captured) = ([(.text("x"), InputSelection(at("c", 10)))], three)
+  screen.remote(splice("c", 0, 0, "new "))
+  check(screen.last?.type == .insert && screen.last?.at == at("c", 10), "it goes to the caret and deletes nothing")
+  screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.backward)
+  (screen.handedOver, screen.captured) = ([(.text("x"), InputSelection(at("b", 6)))], from(at("a", 2), to: at("e", 1)))
+  screen.applied([splice("b", 6, 10, " line"), blocks(2, 1, [])], landing: at("b", 6))
+  check(screen.last?.type == .insert && screen.last?.at == at("b", 6), "nor after the answer to a deletion")
+}
+
+if failures == 0 { print("all checks passed") } else { exit(1) }
