@@ -216,6 +216,17 @@ and iPad can then sign in using their existing browser approval flows. Native iP
 their own registered browser approval clients. Test provider sign-in and return on each supported client
 before rollout. The instance uses one configured provider.
 
+#### Create accounts that can sign in at once
+
+If your integration also creates the accounts, it can give each new one its identity at your provider, over the
+[machine API](API.md#create-an-account-with-a-confirmed-identity). The person's first sign-in then opens that account,
+also with strict linking on, without setting a password and linking first. This needs a machine key for which an
+administrator selected `accounts:identity-confirm`, and only works for accounts that the key creates. For existing
+accounts, people [link](#link-your-local-account) themselves.
+
+Nibloft relies on what you send. Use the subject that your provider puts in ID tokens for this instance's client, and
+the issuer exactly as advertised. Say that an address is confirmed only if you checked it.
+
 #### Configure it over HTTP
 
 `GET`, `PUT` and `DELETE /api/admin/sso` need an administrator's browser session. The rules for cookies, `Origin` and

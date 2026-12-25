@@ -1212,6 +1212,7 @@ Issue a separate key per integration with the scopes and actions it needs.
 | `accounts:read` | instance | List or read instance accounts and list pending account invitations. |
 | `accounts:write` | instance | Create and activate staged members, create active members, invite by email, revoke invitations, disable and restore accounts. |
 | `accounts:identity-check` | instance, account | Verify a supplied sign-in identity against a known account and the current SSO configuration. |
+| `accounts:identity-confirm` | instance | Together with `accounts:write`, [set the sign-in identity of a new account](#create-an-account-with-a-confirmed-identity) and say that its address was confirmed. It allows nothing by itself. |
 | `teams:write` | instance | Create a team. |
 | `team-keys:write` | instance | [Make, list, rotate and revoke keys](#keys-for-a-team-you-created) for the teams that this key created, with any team action except backups. That includes approving new members and changing limits. |
 | `members:read` | instance, team | List a team's members and pending invitations. |
@@ -1232,7 +1233,7 @@ An instance key reaches resources enabled for its actions. Group actions, approv
 including for instance keys. A team
 or account key reaches only the exact team or account it was
 issued for, including when it holds `policy:write`. Select `policy:write` explicitly when issuing a key, and
-`members:match` and `team-keys:write` too: no other action includes them.
+`accounts:identity-confirm`, `members:match` and `team-keys:write` too: no other action includes them.
 Already-issued keys keep their actions, including on rotation. Team and account roles do not grant these actions
 or the ability to issue machine keys.
 
@@ -1525,7 +1526,7 @@ Account `role` is `admin`, `member` or `guest`. Dates are ISO 8601 UTC strings.
 | --- | --- |
 | `GET /accounts?limit=&after=` | `200 { accounts: [Account, ...], next }`. Oldest first by creation time then ID. `limit` is an integer from 1 to 200 (default 100). Pass `next` as the opaque `after` value (up to 200 characters) until it is `null`. |
 | `GET /accounts/:accountId` | `200 { account: Account }`. |
-| `POST /accounts` | `{ name, email, locale? }` → `201 { account: { id, role, disabled, createdAt }, activation: "password_reset" }`. |
+| `POST /accounts` | `{ name, email, locale? }` → `201 { account: { id, role, disabled, createdAt }, activation: "password_reset" }`. Optionally with a [confirmed identity](#create-an-account-with-a-confirmed-identity). |
 | `GET /accounts/invitations` | `200 { invitations: [{ id, email, role, status: "pending", createdAt, expiresAt }, ...] }`. Lists unused, unexpired instance account invitations, oldest first. |
 | `POST /accounts/invitations` | `{ email, role? }`, with `role` defaulting to and only accepting `"member"` → `201 { id, email, role, status: "pending", expiresAt }`. |
 | `DELETE /accounts/invitations/:invitationId` | `204` with an empty body. Missing, used, expired or page invitations return 404. |
@@ -1533,7 +1534,8 @@ Account `role` is `admin`, `member` or `guest`. Dates are ISO 8601 UTC strings.
 
 Direct creation trims the name (1–100 characters) and trims and lowercases the validated email (up to 254
 characters). `locale` defaults to `en` and also accepts `fr`, `de`, `es` and `it`. The new member has a
-private account space and a starter Personal space, an unverified email, and no linked sign-in identity.
+private account space and a starter Personal space, an unverified email, and no linked sign-in identity, unless
+the request gives a [confirmed identity](#create-an-account-with-a-confirmed-identity).
 An existing address, including a disabled or unverified account, returns `409 email_taken`. An unexpired,
 unused invitation addressed to that email returns `409 invitation_pending`. Team invitations are unaffected.
 
@@ -1589,8 +1591,8 @@ Treat that response as an unavailable capability and stop provisioning.
    ```
 
 Staging and activation send no mail and issue no credentials. Password recovery, browser sign-in and device
-sign-in stay blocked while staged, including after a restart. Activation checks again that mail is configured
-and member password sign-in is allowed. After activation, the person uses **Forgot password** as with direct
+sign-in stay blocked while staged, including after a restart. Unless the account was staged with an identity,
+activation checks again that mail is configured and member password sign-in is allowed. After activation, the person uses **Forgot password** as with direct
 creation. Email verification remains separate.
 
 An explicit disable of a staged member cancels activation even if the account was already disabled. An
@@ -1613,9 +1615,76 @@ receipt window, reconcile the account and its policy before proceeding.
 | `409 account_policy_required` | This staged account has no committed positive policy revision. |
 | `409 account_activation_unavailable` | The account cannot be activated or the prior activation can no longer be replayed. |
 | `409 mail_unavailable` or `409 sso_only` | The password recovery prerequisites are unavailable. |
+| `409 account_identity_mismatch` or `409 identity_provider_mismatch` | See [confirmed identities](#create-an-account-with-a-confirmed-identity). |
 | `412 policy_revision_conflict` | The supplied revision is stale. The body includes the current `revision`. |
 | `422 idempotency_key_reused` | The key already has a receipt for a different request. |
 | `428 idempotency_key_required` | The request omitted its idempotency key. |
+
+### Create an account with a confirmed identity
+
+An integration that runs the instance's identity provider, or manages people there, can create an account that signs
+in through it from the start: no password, no e-mail and no [link step](SSO.md#link-your-local-account), also with
+strict linking. The server doesn't ask the provider whether the identity is right. It takes the integration's word, so
+a wrong subject gives the account to someone else.
+
+**Who may do it.** An instance key with `accounts:write` and `accounts:identity-confirm`. An administrator has to select
+the second action when issuing the key. No key issued earlier has it, and rotating one doesn't add it.
+
+**Is it supported?** Read `key.actions` from [`GET /instance`](#discovery-and-instance-identity). If it holds
+`accounts:identity-confirm`, the server supports the fields below. A server without them can't issue such a key and
+answers `400 invalid_input` to the fields, without creating anything.
+
+`POST /accounts` and `POST /accounts/staged` take two more fields:
+
+```json
+{
+  "name": "Alice",
+  "email": "alice@example.test",
+  "identity": {
+    "issuer": "https://id.example.test",
+    "subject": "example-subject",
+    "clientId": "nibloft-client"
+  },
+  "emailConfirmed": true
+}
+```
+
+- `identity` has the three values of the [identity check](#verify-an-accounts-sign-in-identity), under the same rules.
+  Issuer and client have to be those of the provider set now. Send the issuer exactly as the provider advertises it and
+  puts it in its ID tokens, including a final slash: with the other spelling the account is created, but its person
+  can't sign in.
+- `emailConfirmed: true` says that you confirmed that the address belongs to this person. The address then counts as
+  verified. Left out or `false`, it stays unverified, and the identity works all the same. The field is only accepted
+  with `identity`. It doesn't replace the proof that [team invitations](#accepting-team-invitations) need: for those,
+  the person still [confirms the address](#confirming-without-a-password).
+
+`POST /accounts` answers as usual, with `activation: "sso"`: the person signs in through the provider. A staged account
+still answers `activation: "pending"` and can't sign in anywhere until it is activated. Neither request needs e-mail to
+be set up or passwords to be allowed for members.
+
+**Activation** repeats the same identity, with a key that holds both actions:
+
+```json
+{ "policyRevision": 1, "identity": { "issuer": "…", "subject": "…", "clientId": "…" } }
+```
+
+The answer has `activation: "sso"`. The identity has to be the staged one, and its issuer and client those of the
+provider set at that moment. If the provider or the client changed since staging, activation is refused and the account
+stays closed. Set the old provider again to go on, or have an administrator delete the staged account and stage it anew.
+If only the client changed and the subject is the same there, repeat the identity with the new client ID.
+
+| Error | Meaning |
+| --- | --- |
+| `400 invalid_input` | A field is missing, malformed or unknown, `emailConfirmed` came without `identity`, or the subject can't be one: blank, or with Entra not a lowercase object ID. |
+| `403 machine_action_not_allowed` | The key lacks one of the two actions. |
+| `409 email_taken`, `409 invitation_pending` | As without an identity. An existing account is never linked or changed. |
+| `409 identity_taken` | Another account has this identity, active or not. |
+| `409 identity_provider_mismatch` | Issuer or client aren't those of the provider set now, or SSO is off. |
+| `409 account_identity_mismatch` | Only at activation: the identity isn't the staged one, is missing, or the account was staged without one. |
+
+After any refusal, nothing was created or changed. Retries work as for the requests without an identity. The machine
+activity log has `identity: true` and `emailConfirmed` in the details of the new account, never the subject or the
+address.
 
 ### Verify an account's sign-in identity
 
@@ -2319,6 +2388,7 @@ Use the status and code for handling, and treat message text as display text.
 | 401 | `machine_key_invalid` | Missing, invalid or unusable machine credential. |
 | 403 | `machine_action_not_allowed`, `machine_admin_protected`, `bad_origin` | Refused by action, administrator protection or origin checks. |
 | 404 | `not_found` | Missing or unavailable resource. The response cannot establish that the object never existed or that access was revoked. |
+| 409 | `identity_taken`, `identity_provider_mismatch`, `account_identity_mismatch` | Refusals around a [confirmed identity](#create-an-account-with-a-confirmed-identity). |
 | 409 | `email_taken`, `invitation_pending`, `mail_unavailable`, `sso_only`, `team_owner_protected`, `last_owner`, `guest_not_allowed`, `account_disabled` | State conflicts described by the applicable routes. |
 | 409 | `team_member_limit`, `team_request_ended` | The team is full or approves new members first, or a retried request to join it no longer waits. See [Member limit](#member-limit). |
 | 409 | `already_member` | The team invitation is for someone who [already belongs to the team](#invitations-of-people-who-already-joined). |

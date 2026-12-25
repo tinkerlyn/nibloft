@@ -8,6 +8,7 @@ export const MACHINE_ACTIONS = [
   "accounts:read",
   "accounts:write",
   "accounts:identity-check",
+  "accounts:identity-confirm",
   "teams:write",
   "team-keys:write",
   "members:read",
@@ -27,7 +28,7 @@ export type MachineAction = (typeof MACHINE_ACTIONS)[number];
 
 /**
  * The actions each kind of key may hold. A policy writer can change settings only within its key's scope.
- * Account administration, team creation and making team keys require an instance key. Groups and matching waiting
+ * Account administration, confirming the identity of a new account, team creation and making team keys require an instance key. Groups and matching waiting
  * requests to one account require a key of the exact team.
  */
 export const ACTIONS_BY_SCOPE: Record<MachineScopeKind, readonly MachineAction[]> = {
@@ -69,6 +70,7 @@ export const RESOURCES_BY_ACTION: Record<MachineAction, readonly MachineScopeKin
   "accounts:read": ["instance"],
   "accounts:write": ["instance"],
   "accounts:identity-check": ["account"],
+  "accounts:identity-confirm": ["instance"],
   "teams:write": ["instance"],
   "team-keys:write": ["team"],
   "members:read": ["team"],

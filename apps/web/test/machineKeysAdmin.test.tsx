@@ -135,14 +135,14 @@ describe("issuing a key", () => {
     const form = must(tree, (el) => el.tag === "form", "form").children;
     expect(field(form, t("machineKeys.form.name")).props.value).toBe("");
     expect(findAll(form, (el) => el.props.type === "checkbox").every((el) => el.props.checked === false)).toBe(true);
-    expect(findAll(form, (el) => el.props.type === "checkbox")).toHaveLength(14);
+    expect(findAll(form, (el) => el.props.type === "checkbox")).toHaveLength(15);
     expect(text(form)).toContain(t("machineKeys.action.policyWrite"));
     expect(text(form)).toContain(t("machineKeys.action.accountsIdentityCheck"));
     expect(text(form)).toContain(t("machineKeys.action.aiVerifyActor"));
     expect(text(form)).not.toContain("groups:read");
     expect(text(form)).not.toContain("groups:write");
     expect(text(form)).not.toContain("members:match");
-    expect(findAll(form, (el) => el.tag === "span" && text(el) === t("machineKeys.form.changesData"))).toHaveLength(6);
+    expect(findAll(form, (el) => el.tag === "span" && text(el) === t("machineKeys.form.changesData"))).toHaveLength(7);
     const scopes = findAll(form, (el) => el.props.type === "radio");
     expect(scopes.map((el) => [el.props.value, el.props.checked])).toEqual([
       ["instance", true],
@@ -362,6 +362,24 @@ describe("issuing a key", () => {
     submit(must(m.ui(), (el) => el.tag === "form", "issue form"));
     await m.settle();
     expect(m.server.keys()[0]).toMatchObject({ scope: { kind, id }, actions: ["policy:write"] });
+  });
+
+  it("offers confirming identities for the whole instance only, with a warning of what it allows", async () => {
+    const m = await loaded([]);
+    await m.press(t("machineKeys.issue"));
+    const warning = t("machineKeys.form.identityConfirmWarning");
+    expect(text(m.ui())).toContain(t("machineKeys.action.accountsIdentityConfirm"));
+    change(field(m.ui(), "accounts:write"), true);
+    expect(field(m.ui(), "accounts:identity-confirm").props.checked).toBe(false);
+    expect(text(m.ui())).not.toContain(warning);
+    change(field(m.ui(), "accounts:identity-confirm"), true);
+    expect(text(m.ui())).toContain(warning);
+    for (const scope of ["machineKeys.form.scopeTeam", "machineKeys.form.scopeAccount"] as const) {
+      change(field(m.ui(), t(scope)), true);
+      expect(m.controller.getState().form!.actions).toEqual([]);
+      expect(text(m.ui())).not.toContain("accounts:identity-confirm");
+      expect(text(m.ui())).not.toContain(warning);
+    }
   });
 
   it("offers making team keys for the whole instance only, with a warning of what it allows", async () => {

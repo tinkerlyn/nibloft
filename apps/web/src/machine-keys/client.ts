@@ -13,6 +13,7 @@ export const MACHINE_ACTIONS = [
   "accounts:read",
   "accounts:write",
   "accounts:identity-check",
+  "accounts:identity-confirm",
   "teams:write",
   "team-keys:write",
   "members:read",
@@ -55,6 +56,7 @@ export const ACTIONS_BY_SCOPE: Record<MachineScopeKind, readonly MachineAction[]
 /** The actions that change something (the others only read). */
 export const WRITE_ACTIONS: readonly MachineAction[] = [
   "accounts:write",
+  "accounts:identity-confirm",
   "teams:write",
   "team-keys:write",
   "members:write",

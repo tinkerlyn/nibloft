@@ -14,6 +14,7 @@ import { hashToken, newToken } from "../auth/tokens.js";
 import type { DbLike } from "../db/index.js";
 import { invitations, teamInvitations, teamMembers, teams, users } from "../db/schema.js";
 import { machineTeams } from "../db/machine-schema.js";
+import { ssoIdentities } from "../db/sso-schema.js";
 import { forbidden, HttpError, parseBody, requireAdmin } from "../http.js";
 import { requestLocale, withLocale } from "../i18n.js";
 import { INTERNAL_HEADER } from "../internal.js";
@@ -28,7 +29,7 @@ import { scopeReaches, type MachineAction, type MachineResource } from "../machi
 import { listMachineAudit, purgeMachineData, writeMachineAudit } from "../machine/audit.js";
 import { backupId } from "../machine/backup-destinations.js";
 import { backupInput, exactBackupScope, type MachineBackupJobs } from "../machine/backup-jobs.js";
-import { identityCheckInput, matchesAccountIdentity } from "../machine/identity.js";
+import { identityCheckInput, matchesAccountIdentity, requireCurrentProvider, requireNewIdentity } from "../machine/identity.js";
 import { instanceId } from "../machine/instance.js";
 import {
   authenticateMachineKey,
@@ -191,8 +192,17 @@ const usageQuery = z.object({
     .optional(),
 });
 const listQuery = z.object({ limit: z.coerce.number().int().min(1).max(200).default(100), after: z.string().max(200).optional() });
-const createAccountInput = z.strictObject({ name: nameSchema, email: emailSchema, locale: localeSchema.optional() });
-const activateAccountInput = z.strictObject({ policyRevision: z.int().nonnegative() });
+const createAccountInput = z
+  .strictObject({
+    name: nameSchema,
+    email: emailSchema,
+    locale: localeSchema.optional(),
+    identity: identityCheckInput.optional(),
+    // Says that the caller confirmed the address. The identity alone doesn't.
+    emailConfirmed: z.boolean().optional(),
+  })
+  .refine((input) => input.identity || input.emailConfirmed === undefined);
+const activateAccountInput = z.strictObject({ policyRevision: z.int().nonnegative(), identity: identityCheckInput.optional() });
 const inviteAccountInput = z.strictObject({ email: z.email().trim().toLowerCase().max(254), role: z.literal("member").default("member") });
 const createTeamInput = z.strictObject({ name: z.string().trim().min(1).max(100), ownerId: z.string().min(1).max(64).optional() });
 const memberInput = z.strictObject({ role: z.enum(["admin", "member"]) });
@@ -492,10 +502,12 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
   // ——— Account administration (instance keys) ———
 
   const instance: MachineResource = { kind: "instance" };
-  const checkAccountWrite = (req: FastifyRequest, tx: DbLike, event: string) => {
+  const checkAccountWrite = (req: FastifyRequest, tx: DbLike, event: string, withIdentity = false) => {
     const key = requestKey(req, tx);
     if (!key || key.id !== req.machine!.key.id) throw new HttpError(401, "machine_key_invalid", t("error.badToken"));
     req.machine!.key = key;
+    // Checked first, so that the activity line of a write that went through names "accounts:write" as always.
+    if (withIdentity) authorize(tx, req, "accounts:identity-confirm", instance, event);
     authorize(tx, req, "accounts:write", instance, event);
   };
 
@@ -517,7 +529,8 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
     const parsed = createAccountInput.safeParse(req.body);
     // Unknown keys can contain caller-supplied values. Return a fixed error without echoing them.
     if (!parsed.success) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
-    const { name, email, locale = "en" } = parsed.data;
+    const { name, email, locale = "en", identity, emailConfirmed = false } = parsed.data;
+    const identityDetails = identity && { identity: true, emailConfirmed };
     try {
       // Discard the random initial password. The owner chooses their own via the ordinary e-mailed reset.
       const passwordHash = await hashPassword(newToken());
@@ -533,8 +546,11 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
             .where(and(openInvitation(), sql`lower(${invitations.email}) = ${email}`))
             .get();
           if (pending) throw new HttpError(409, "invitation_pending", t("error.invalidInput"));
-          requirePasswordRecovery();
-          const user = insertUser(tx, { name, email, locale, passwordHash, role: "member", emailVerified: false, staged });
+          // Someone with a confirmed identity signs in at the provider and needs neither e-mail nor a password.
+          if (identity) requireNewIdentity(app, tx, identity);
+          else requirePasswordRecovery();
+          const user = insertUser(tx, { name, email, locale, passwordHash, role: "member", emailVerified: emailConfirmed, staged });
+          if (identity) tx.insert(ssoIdentities).values({ userId: user.id, issuer: identity.issuer, subject: identity.subject }).run();
           audit(
             tx,
             req,
@@ -542,7 +558,7 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
               action: "account.created",
               actor: null,
               target: { type: "user", id: user.id },
-              details: { role: user.role, ...(staged && { staged }), ...machineActor(req) },
+              details: { role: user.role, ...(staged && { staged }), ...identityDetails, ...machineActor(req) },
             },
             { atomic: true },
           );
@@ -550,13 +566,13 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
             status: 201,
             body: {
               account: { id: user.id, role: user.role, disabled: user.disabled, createdAt: user.createdAt.toISOString() },
-              activation: staged ? "pending" : "password_reset",
+              activation: staged ? "pending" : identity ? "sso" : "password_reset",
             },
             target: { type: "account", id: user.id },
-            details: { role: user.role },
+            details: { role: user.role, ...identityDetails },
           };
         },
-        (tx) => checkAccountWrite(req, tx, event),
+        (tx) => checkAccountWrite(req, tx, event, !!identity),
       );
     } catch (err) {
       if (err instanceof HttpError) throw err;
@@ -574,7 +590,7 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
     requireCreationKey(req);
     const parsed = activateAccountInput.safeParse(req.body);
     if (!parsed.success) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
-    const { policyRevision } = parsed.data;
+    const { policyRevision, identity } = parsed.data;
     const { accountId } = req.params;
     req.machine!.target = { type: "account", id: accountId };
     const unavailable = () => new HttpError(409, "account_activation_unavailable", t("error.invalidInput"));
@@ -586,24 +602,35 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
       (tx) => {
         const account = findAccount(tx, accountId);
         if (account.provisioningState !== "staged") throw unavailable();
-        requirePasswordRecovery();
+        // An identity is only turned on by a request that names it, client included, while its provider is the one set.
+        const bound = tx.select().from(ssoIdentities).where(eq(ssoIdentities.userId, accountId)).get();
+        if (bound?.issuer !== identity?.issuer || bound?.subject !== identity?.subject) {
+          throw new HttpError(409, "account_identity_mismatch", t("error.invalidInput"));
+        }
+        if (identity) requireCurrentProvider(app, identity);
+        else requirePasswordRecovery();
         tx.update(users).set({ disabled: false, provisioningState: "activated" }).where(eq(users.id, accountId)).run();
         audit(
           tx,
           req,
-          { action: "user.enabled", actor: null, target: { type: "user", id: accountId }, details: { policyRevision, ...machineActor(req) } },
+          {
+            action: "user.enabled",
+            actor: null,
+            target: { type: "user", id: accountId },
+            details: { policyRevision, ...(identity && { identity: true }), ...machineActor(req) },
+          },
           { atomic: true },
         );
         return {
           status: 200,
-          body: { account: { id: accountId, disabled: false }, activation: "password_reset", policyRevision },
+          body: { account: { id: accountId, disabled: false }, activation: identity ? "sso" : "password_reset", policyRevision },
           target: req.machine!.target,
-          details: { policyRevision },
+          details: { policyRevision, ...(identity && { identity: true }) },
         };
       },
       (tx) => {
         // Check the live account and policy before consulting any activation receipt.
-        checkAccountWrite(req, tx, event);
+        checkAccountWrite(req, tx, event, !!identity);
         const account = findAccount(tx, accountId);
         const pending = account.provisioningState === "staged" && account.disabled;
         const activated = account.provisioningState === "activated" && !account.disabled;
