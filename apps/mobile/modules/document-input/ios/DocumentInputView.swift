@@ -2,7 +2,7 @@ import ExpoModulesCore
 import UIKit
 
 enum InputAction: Equatable {
-  case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, undo, redo
+  case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, callout, undo, redo
   /// A paste of plain text; a link to set (nil removes it); a text block type; a divider or quote after the block.
   case paste(String), link(String?), blockType(String), insertBlock(String)
   /// What was chosen for an "@" and the word after it, as JSON; the link at a point as a chip, or the chip there as a link.
@@ -39,7 +39,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   let input = DocumentTextView(usingTextLayoutManager: true)
   private var appearance: InputAppearance?
   private(set) var projection = InputSnapshot(revision: -1, blocks: []) {
-    didSet { cachedCoordinates = nil }
+    didSet {
+      cachedCoordinates = nil
+      insetTop()
+    }
   }
   private var cachedCoordinates: DocumentCoordinates?
   /// The displayed projection's offsets, built once per revision.
@@ -128,6 +131,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       initialScrollOffset = .infinity
       if offset.isFinite { input.setContentOffset(CGPoint(x: 0, y: min(offset, max(0, input.contentSize.height - input.bounds.height))), animated: false) }
     }
+  }
+
+  /// TextKit leaves out the space above the Document's first block, and with it the upper edge of a callout's box there.
+  private func insetTop() {
+    let top = 12 + renderer.calloutPadding * CGFloat(projection.blocks.first?.callouts?.count ?? 0)
+    if input.textContainerInset.top != top { input.textContainerInset.top = top }
   }
 
   /// How far the on-screen keyboard covers the bottom of the view.
@@ -461,6 +470,15 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     if handlingMarked || markedOverlay != nil { return true }
     guard ranges.count == 1, let range = ranges.first?.rangeValue else { refuse(.unsupported); return false }
     if choosesFromList(text) { return false }
+    // The keyboard's Delete asks to remove what stands before the caret. At the page's start that is nothing, and UIKit goes
+    // on to `deleteBackward`. At any other line's start it is the end of the line above, and Backspace there joins the
+    // lines or lifts this one out.
+    if text.isEmpty && range.length == 0 { return true }
+    if text.isEmpty, input.selectedRange == NSRange(location: NSMaxRange(range), length: 0), let target = coordinates.selection(range),
+       target.from.block != target.to.block, target.to.offset == 0 {
+      submit(.backward)
+      return false
+    }
     submit(.text(text), range: range)
     return false
   }
@@ -561,12 +579,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       let string = block.text as NSString
       if point.offset == (backward ? 0 : string.length) {
         let other = index + (backward ? -1 : 1)
-        guard blocks.indices.contains(other) else { return nil }
+        // Backspace at the start of a list item or a line in a quote or callout lifts it out, which leaves the neighbours alone.
+        let lifts = backward && (block.listIndented || (block.quote ?? 0) > 0 || block.callouts?.isEmpty == false)
+        guard blocks.indices.contains(other) else { return lifts ? InputEdit(type: .joinBackward, at: point) : nil }
         let adjacent = blocks[other]
         // Backspace after a divider, or forward delete before one, deletes the divider.
         if adjacent.kind == .divider { return InputEdit(type: .deleteBlock, block: adjacent.ref) }
-        // Backspace at the start of a list item or quoted line lifts it out, which leaves the neighbours alone.
-        let lifts = backward && (block.listIndented || (block.quote ?? 0) > 0)
         if !lifts && (adjacent.kind.atom || adjacent.protected?.isEmpty == false || block.protected?.isEmpty == false) { throw InputRefusal.protected }
         return InputEdit(type: backward ? .joinBackward : .joinForward, at: point)
       }
@@ -613,6 +631,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       return InputEdit(type: request.action == .indent ? .indent : .outdent, at: point)
     case .task:
       return InputEdit(type: .toggleTask, at: point)
+    case .callout:
+      return InputEdit(type: .toggleCallout, at: point)
     case .undo, .redo:
       return nil
     }
@@ -674,6 +694,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     case "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task":
       submit(.blockType(command))
     case "quote", "divider": submit(.insertBlock(command))
+    case "callout": submit(.callout)
     case "toggleTask": toggleTaskAtSelection()
     case "softBreak": submit(.softBreak)
     case "indent": submit(.indent)
@@ -792,9 +813,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     }
   }
 
-  /// Draws what sits beside the text: list markers, to-do checkboxes, one bar per enclosing quote, and cards over their
-  /// characters. Only for the blocks TextKit 2 has laid out in its viewport (the visible area and its overdraw): the views
-  /// of blocks that leave it are recycled, and nothing here asks TextKit to lay out text outside it.
+  /// Draws what sits beside the text: list markers, to-do checkboxes, one bar per enclosing quote, the boxes and emoji of
+  /// callouts, and cards over their characters. Only for the blocks TextKit 2 has laid out in its viewport (the visible area
+  /// and its overdraw): the views of blocks that leave it are recycled, and nothing here asks TextKit to lay out text
+  /// outside it.
   /// The displayed offsets TextKit 2 has laid out as its viewport.
   var viewportOffsets: [Int] {
     guard let layout = input.textLayoutManager, let content = layout.textContentManager,
@@ -837,6 +859,42 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       // A fragment starts with the space above its block.
       let firstTop = top + firstLine.typographicBounds.minY
       let baseline = firstTop + firstLine.glyphOrigin.y
+      // The glyphs sit at the bottom of a line taller than the font: centre what stands beside them on the glyphs, not on the line.
+      let glyphMiddle = baseline - (font.ascender + font.descender) / 2
+      // So a callout's box, and the bar of a quote around one, stand this much lower than the line for the text to be in
+      // their middle, as on the web.
+      func sink(_ line: NSTextLineFragment) -> CGFloat {
+        guard !block.kind.atom else { return 0 }
+        let own = renderer.font(of: block)
+        return line.glyphOrigin.y - (own.ascender + own.descender) / 2 - line.typographicBounds.height / 2
+      }
+      if let callouts = block.callouts {
+        // The next block's fragment, with the space above it, starts where this one ends: down to there it is one box.
+        let below = top + item.fragment.layoutFragmentFrame.height
+        for (level, callout) in callouts.enumerated() {
+          let key = "\(callout.ref)#callout"
+          let padding = renderer.calloutPadding * CGFloat(callouts.count - level)
+          let upper = callout.first == true ? firstTop + sink(firstLine) - padding : top
+          let lower = callout.last == true ? top + lastLine.typographicBounds.maxY + sink(lastLine) + padding : below
+          let box = decoration(key) { CalloutBox() }
+          let insets = renderer.calloutInsets(block, level: level)
+          let started = keep.contains(key)
+          box.show(from: started ? min(box.frame.minY, upper) : upper, to: lower, left: left + insets.left,
+                   width: renderer.width - insets.left - insets.right, level: level)
+          keep.insert(key)
+          box.backgroundColor = renderer.palette(callout.background, background: true) ?? renderer.fill
+          box.layer.cornerRadius = appearance?.calloutRadius ?? 12
+          guard callout.first == true, let emoji = callout.emoji else { continue }
+          let emojiKey = "\(callout.ref)#emoji"
+          keep.insert(emojiKey)
+          let label = decoration(emojiKey) { CalloutEmoji() }
+          label.font = renderer.calloutEmoji
+          label.text = emoji
+          let height = ceil(label.font.lineHeight)
+          label.frame = CGRect(x: left + insets.left + renderer.calloutPadding, y: block.kind.atom ? upper + padding : glyphMiddle - height / 2,
+                               width: renderer.calloutEmojiWidth, height: height)
+        }
+      }
       if block.kind == .card {
         let key = "\(block.ref)#card"
         keep.insert(key)
@@ -847,9 +905,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
           markerViews[key] = card
           input.addSubview(card!)
         }
-        let width = max(1, renderer.width - 2)
+        let width = renderer.atomWidth(block)
         let height = CardView.height(block, renderer: renderer, width: width)
-        card!.frame = CGRect(x: left, y: baseline - height, width: width, height: height)
+        card!.frame = CGRect(x: left + renderer.atomInsets(block).left, y: baseline - height, width: width, height: height)
         continue
       }
       let quotes = block.quote ?? 0
@@ -865,16 +923,23 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         let below = next.map {
           input.textContainerInset.top + $0.layoutFragmentFrame.minY + ($0.textLineFragments.first?.typographicBounds.minY ?? 0)
         } ?? top + item.fragment.layoutFragmentFrame.height
-        let bottom = continues ? below : top + lastLine.typographicBounds.maxY
-        bar.frame = CGRect(x: left + renderer.quoteIndent * CGFloat(level), y: firstTop, width: 4, height: max(1, bottom - firstTop))
+        // A quote inside a callout stands in its box; one around callouts reaches from edge to edge of theirs.
+        let callouts = block.callouts ?? []
+        let outer = callouts.filter { ($0.quote ?? 0) <= level }.reduce(0) { $0 + renderer.calloutIndent($1) }
+        let boxed = callouts.filter { ($0.quote ?? 0) > level }
+        let opens = item.index == 0 || (coordinates.entries[item.index - 1].block.quote ?? 0) <= level
+        let opened = opens ? boxed.filter { $0.first == true }.count : 0
+        let closed = boxed.filter { $0.last == true }.count
+        let start = firstTop + (opened > 0 ? sink(firstLine) - renderer.calloutPadding * CGFloat(opened) : 0)
+        let bottom = continues ? below
+          : top + lastLine.typographicBounds.maxY + (closed > 0 ? sink(lastLine) + renderer.calloutPadding * CGFloat(closed) : 0)
+        bar.frame = CGRect(x: left + outer + renderer.quoteIndent * CGFloat(level), y: start, width: 4, height: max(1, bottom - start))
       }
       guard block.kind.list else { continue }
       let key = "\(block.ref)#marker"
       keep.insert(key)
-      // The glyphs sit at the bottom of a line taller than the font: centre markers on the glyphs, not on the line.
-      let glyphMiddle = baseline - (font.ascender + font.descender) / 2
-      let column = left + renderer.quoteIndent * CGFloat(quotes) + renderer.indent * CGFloat(block.depth ?? 0)
       let textStart = left + renderer.leading(block)
+      let column = textStart - renderer.markerWidth
       if block.kind == .task {
         if markerViews[key] != nil && !(markerViews[key] is CheckboxButton) { markerViews.removeValue(forKey: key)?.removeFromSuperview() }
         let button = decoration(key, spare: &spareBoxes) {
@@ -924,6 +989,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     return view
   }
 
+  /// A callout's view for a key: few enough to make again when the callout comes back into view.
+  private func decoration<View: UIView>(_ key: String, make: () -> View) -> View {
+    var none: [View] = []
+    return decoration(key, spare: &none, make: make)
+  }
+
   /// Takes the views of blocks that left the viewport off the text view, keeping markers, bars and checkboxes for reuse.
   private func recycleDecorations(keeping keep: Set<String>) {
     for key in markerViews.keys where !keep.contains(key) {
@@ -932,7 +1003,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       switch view {
       case let box as CheckboxButton: spareBoxes.append(box)
       case let label as MarkerLabel: spareLabels.append(label)
-      case is CardView: break
+      case is CardView, is CalloutBox, is CalloutEmoji: break
       default: spareBars.append(view)
       }
     }
@@ -959,6 +1030,35 @@ final class CheckboxButton: UIButton {
 
 /// A list item's bullet or number.
 final class MarkerLabel: UILabel {}
+
+/// The box behind a callout's blocks. It covers those in the viewport, and is rounded where the callout starts and ends.
+final class CalloutBox: UIView {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isUserInteractionEnabled = false
+    isAccessibilityElement = false
+    layer.cornerCurve = .continuous
+  }
+
+  required init?(coder: NSCoder) { fatalError("Callouts are not archived") }
+
+  /// Behind the text and the views on it, and an inner callout in front of the one around it.
+  func show(from top: CGFloat, to bottom: CGFloat, left: CGFloat, width: CGFloat, level: Int) {
+    layer.zPosition = CGFloat(level) - 1_000
+    frame = CGRect(x: left, y: top, width: max(1, width), height: max(1, bottom - top))
+  }
+}
+
+/// A callout's emoji, which VoiceOver leaves out as the read view does.
+final class CalloutEmoji: UILabel {
+  override init(frame: CGRect) {
+    super.init(frame: frame)
+    isAccessibilityElement = false
+    isUserInteractionEnabled = false
+  }
+
+  required init?(coder: NSCoder) { fatalError("Callouts are not archived") }
+}
 
 private extension UIFont {
   func withMonospacedDigits() -> UIFont {

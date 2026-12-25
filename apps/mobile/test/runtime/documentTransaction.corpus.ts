@@ -30,12 +30,12 @@ function fixture(type: Edit) {
   const target = paragraph("edited");
   const next = paragraph("after");
   const priorItem = xml("listItem", previous);
-  const item = xml("listItem", target, next);
+  const item = xml("listItem", target, type === "liftFromCallout" ? xml("callout", next) : next);
   const list = xml("bulletList", priorItem, item, listItem("last"));
   const quote = xml("blockquote", list);
   body(doc).insert(0, [quote, paragraph("outside")]);
   // The first child of a list item must stay a paragraph.
-  const prose = ["setBlockType", "deleteBlock", "convertToList", "wrapInQuote"].includes(type) ? next : target;
+  const prose = ["setBlockType", "deleteBlock", "convertToList", "wrapInQuote", "wrapInCallout", "liftFromCallout"].includes(type) ? next : target;
   const intent = editCases[type]({ first: ref(prose), next: ref(next), item: ref(item), list: ref(list), root: ref(quote), offset: 2 });
   return { doc, intent, quote, list, item, prose, neighbor: prose === target ? next : target };
 }

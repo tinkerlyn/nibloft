@@ -57,6 +57,14 @@ final class Editor {
 
   var text: String { lines.joined(separator: "\n") }
   var waits: Bool { !unanswered.isEmpty }
+  /// The edits not answered yet, by type, each with the line and the offset it applies at.
+  var asked: [String] {
+    unanswered.flatMap { $0["edits"] as! [[String: Any]] }.map { member in
+      let edit = member["edit"] as! [String: Any]
+      let at = (edit["at"] ?? (edit["range"] as! [String: Any])["from"]) as! [String: Any]
+      return "\(edit["type"]!) \(at["block"]!):\(at["offset"]!)"
+    }
+  }
 
   /// A tap: the caret at an offset of a line.
   func tap(_ line: Int, _ offset: Int) { view.input.selectedRange = NSRange(location: start(line) + offset, length: 0) }
@@ -169,5 +177,22 @@ do {
   editor.view.input.unmarkText()
   editor.answerAll()
   editor.check("a にx b", line: 1, caret: 4, "A key finished as a composition ends")
+}
+
+// The on-screen keyboard's Delete asks to remove what stands before the caret: at the start of a line the end of the line
+// above, which is no edit of one line. It is Backspace there, which joins the lines or lifts this one out.
+do {
+  let editor = Editor(page)
+  editor.tap(1, 0)
+  Keyboard.type("", in: editor.view.input, replacing: NSRange(location: 10, length: 1))
+  expect(editor.asked == ["joinBackward 1:0"], "Delete at the start of a line asked for \(editor.asked)")
+}
+
+// In a line it removes the character before the caret.
+do {
+  let editor = Editor(page)
+  editor.tap(1, 4)
+  Keyboard.type("", in: editor.view.input, replacing: NSRange(location: 14, length: 1))
+  expect(editor.asked == ["delete 1:3"], "Delete in a line asked for \(editor.asked)")
 }
 print("ok")

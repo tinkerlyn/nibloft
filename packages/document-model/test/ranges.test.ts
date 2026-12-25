@@ -7,6 +7,7 @@ import {
   BETWEEN,
   body,
   bullets,
+  callout,
   divider,
   FAMILIES,
   heading,
@@ -195,7 +196,7 @@ describe("text and marks where the range is cut", () => {
 describe("what the model does not fully know", () => {
   const UNKNOWN: Record<string, Node> = {
     "a table": ["table", {}, ["tableRow", {}, ["tableCell", {}, p("cell")]]],
-    "a callout": ["callout", { emoji: "💡" }, p("inside")],
+    "a callout with an attribute of a later version": ["callout", { emoji: "💡", attributeOfTomorrow: "1" }, p("inside")],
     "a code block": ["codeBlock", { language: "ts" }, "let a;"],
     "a block of a later version": ["blockOfTomorrow", { level: 9 }, p("inside")],
     "a paragraph with an attribute of a later version": ["paragraph", { attributeOfTomorrow: "1" }, "text"],
@@ -266,7 +267,7 @@ describe("what the model does not fully know", () => {
     }
   });
   test("after the range, in a list whose rest would have to be copied, it is refused and named", () => {
-    const unknown = UNKNOWN["a callout"]!;
+    const unknown = UNKNOWN["a code block"]!;
     const { model, seen } = scene(bullets(item(p("alpha"))), bullets(item(p("omega")), item(p("next"), unknown)), p("after"));
     const card = flat(model.project().blocks).find(({ kind }) => kind === "opaque-block")!;
     expect(across(model, ["alpha", 2], ["omega", 2])).toEqual({ ok: false, reason: "protected-content", block: card.ref });
@@ -334,9 +335,9 @@ it("random ranges on random pages with cards take away what they cover and nothi
       const kind = r(depth ? 10 : 6);
       if (kind < 4) return line();
       if (kind === 4) return divider;
-      if (kind === 5) return r(2) ? ["callout", { emoji: "x" }, p("inside")] : p("text ", ["inlineOfTomorrow", {}]);
+      if (kind === 5) return r(2) ? ["callout", { emoji: "x", attributeOfTomorrow: "1" }, p("inside")] : p("text ", ["inlineOfTomorrow", {}]);
       const items = () => some(3, () => [p(`line ${count++}`), ...(r(2) ? some(2, () => block(depth - 1)) : [])]);
-      if (kind === 6) return quote(...some(3, () => block(depth - 1)));
+      if (kind === 6) return (r(2) ? quote : callout)(...some(3, () => block(depth - 1)));
       if (kind === 7) return toDos(...items().map((content) => toDo(!r(2), ...content)));
       return (kind === 8 ? bullets : numbers)(...items().map((content) => item(...content)));
     };

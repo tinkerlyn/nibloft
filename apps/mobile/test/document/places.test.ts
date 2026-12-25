@@ -144,21 +144,22 @@ describe("the block an element shows as", () => {
   const first = (place: Place) => displayRefs(locate(doc, place)!).find((ref) => shown.has(ref));
 
   it("is itself for a block of text, whatever it is in, if the editor shows its container line by line", () => {
-    for (const find of ["aspen", "birch", "cedar", "dogwood", "elm", "fir", "ginkgo", "hazel", "juniper", "kauri", "CAFE"]) {
+    for (const find of ["aspen", "birch", "cedar", "dogwood", "elm", "fir", "ginkgo", "hazel", "juniper", "kauri", "larch", "CAFE"]) {
       const element = locate(doc, { find })!;
       expect(first({ find })).toBe(elementRef(element));
     }
   });
 
-  it("is the first line of a list, an item or a to-do, which are no blocks of the display", () => {
+  it("is the first line of a list, an item, a to-do or a callout, which are no blocks of the display", () => {
     const line = (find: string) => elementRef(locate(doc, { find })!);
     expect(first({ block: "named-item" })).toBe(line("elm"));
     expect(first({ task: 1 })).toBe(line("hazel"));
     expect(first({ block: elementRef(locate(doc, { block: "named-item" })!.parent as Y.XmlElement) })).toBe(line("dogwood"));
+    expect(first({ block: elementRef(locate(doc, { find: "larch" })!.parent as Y.XmlElement) })).toBe(line("larch"));
   });
 
   it("is the card for anything inside a block the editor shows as one", () => {
-    const names = { larch: "callout", maple: "codeBlock", oak: "details", quince: "details", teak: "table", willow: "columns", zelkova: "tabsBlock", acacia: "tabsBlock" };
+    const names = { maple: "codeBlock", oak: "details", quince: "details", teak: "table", willow: "columns", zelkova: "tabsBlock", acacia: "tabsBlock" };
     for (const [find, name] of Object.entries(names)) {
       const ref = first({ find })!;
       expect(shown.get(ref)?.kind).toBe("card");

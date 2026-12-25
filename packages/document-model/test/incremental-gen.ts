@@ -67,7 +67,7 @@ export function block(r: Rng, depth: number, listy = false): Y.XmlElement {
     }
     case 2:
       return el(
-        "blockquote",
+        r.pick(["blockquote", "callout"]),
         Array.from({ length: 1 + r.int(2) }, () => (depth > 0 ? block(r, depth - 1) : paragraph(r))),
       );
     case 3:

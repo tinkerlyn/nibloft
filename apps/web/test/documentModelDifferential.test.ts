@@ -72,7 +72,11 @@ function textBlock(r: (n: number) => number) {
     : schema.nodes.paragraph.create({ color: r(3) === 0 ? "red" : null, blockId: r(3) === 0 ? "id" + r(1000) : null }, inline(r));
 }
 
-function randomDoc(r: (n: number) => number) {
+/** What stands for a quote in a random document: the web's keys do the same at a callout's edges. */
+type Holder = "blockquote" | "callout";
+const isHolder = (name?: string) => name === "blockquote" || name === "callout";
+
+function randomDoc(r: (n: number) => number, holder: Holder) {
   const blocks: PMNode[] = [];
   for (let i = 1 + r(4); i > 0; i--) {
     const family = r(5);
@@ -90,7 +94,7 @@ function randomDoc(r: (n: number) => number) {
         items.push(itemType.create(null, paragraphs));
       }
       blocks.push(type.create(null, items));
-    } else if (family === 1) blocks.push(schema.nodes.blockquote.create(null, textBlock(r)));
+    } else if (family === 1) blocks.push(schema.nodes[holder].create(null, textBlock(r)));
     else blocks.push(textBlock(r));
   }
   return schema.node("doc", null, blocks);
@@ -144,14 +148,14 @@ function pickQuoteStep(r: (n: number) => number, blocks: ReturnType<typeof textB
   const targets = blocks.filter((block) => {
     if (block.name !== "paragraph") return false;
     const position = doc.resolve(block.start);
-    if (position.depth >= 2 && position.node(-1).type.name === "blockquote" && position.index(-1) === 0) return true;
+    if (position.depth >= 2 && isHolder(position.node(-1).type.name) && position.index(-1) === 0) return true;
     const previous = doc.resolve(block.start - 1).nodeBefore;
-    return previous?.type.name === "blockquote";
+    return isHolder(previous?.type.name);
   });
   const target = targets[r(targets.length || 1)];
   if (!target) return null;
-  const afterQuote = doc.resolve(target.start - 1).nodeBefore?.type.name === "blockquote";
-  const key = afterQuote || !target.length ? "Backspace" : (["handle", "Backspace", "Delete"] as const)[r(3)];
+  const above = doc.resolve(target.start - 1).nodeBefore?.type.name;
+  const key = isHolder(above) || !target.length ? "Backspace" : (["handle", "Backspace", "Delete"] as const)[r(3)];
   const edge = { block: target.ref, offset: 0 };
   const intent: EditIntent =
     key === "handle"
@@ -256,10 +260,10 @@ function pickStep(r: (n: number) => number, blocks: ReturnType<typeof textBlocks
     if (!target) return null;
     const offset = kind === 10 ? 0 : kind === 11 ? r(target.length + 1) : a;
     const parent = state.doc.resolve(target.start);
-    const leavesQuote = !target.length && parent.depth > 1 && parent.node(-1).type.name === "blockquote";
+    const holder = parent.depth > 1 ? parent.node(-1).type.name : undefined;
     const place = kind === 10 ? `split ${target.name} at zero` : kind === 11 ? "split with trailing blocks" : `split ${offset}`;
     return {
-      label: leavesQuote ? "Enter on an empty quoted line" : place,
+      label: !target.length && isHolder(holder) ? `Enter on an empty line of a ${holder}` : place,
       intent: { type: "splitBlock", block: target.ref, offset },
       web: (s) => enter(s, target.start + offset),
     };
@@ -300,12 +304,13 @@ function pickStep(r: (n: number) => number, blocks: ReturnType<typeof textBlocks
   };
 }
 
-test.each([...new Set([...Array.from({ length: SEEDS }, (_, i) => i + 1), ...edgeSeeds])])(
-  "differential parity with the y-tiptap web binding (seed %i)",
-  (seed) => {
+const seeds = [...new Set([...Array.from({ length: SEEDS }, (_, i) => i + 1), ...edgeSeeds])];
+test.each((["blockquote", "callout"] as const).flatMap((holder) => seeds.map((seed) => [seed, holder] as const)))(
+  "differential parity with the y-tiptap web binding (seed %i, %s)",
+  (seed, holder) => {
     const r = rng(seed * 7919);
     const quoteRng = rng(seed * 149);
-    const base = serialized(randomDoc(r), 1);
+    const base = serialized(randomDoc(r, holder), 1);
     const native = clone(base, 2);
     let web = clone(base, 3);
     const observer = clone(base, 4);
@@ -351,7 +356,7 @@ test.each([...new Set([...Array.from({ length: SEEDS }, (_, i) => i + 1), ...edg
         covered.add(ordinary.label);
         if (tr) view.dispatch(tr);
       }
-      const context = ["seed " + seed, ...log].join("\n");
+      const context = [`seed ${seed}, ${holder}`, ...log].join("\n");
       expect(webDoc(native).toJSON(), context).toEqual(webDoc(web).toJSON());
       expect(normalizedWire(native.getXmlFragment("default")), context).toEqual(normalizedWire(web.getXmlFragment("default")));
       let writes = 0;
@@ -386,7 +391,8 @@ afterAll(() => {
       "split paragraph at zero",
       "split heading at zero",
       "split with trailing blocks",
-      "Enter on an empty quoted line",
+      "Enter on an empty line of a blockquote",
+      "Enter on an empty line of a callout",
     ]),
   );
 });

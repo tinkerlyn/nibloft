@@ -40,7 +40,7 @@ const inlineKinds = [
   "inline end",
 ] as const;
 const placements = ["previous sibling", "next sibling", "parent", "child"] as const;
-const contexts = ["list item", "quote", "nested list"] as const;
+const contexts = ["list item", "quote", "callout", "nested list"] as const;
 type InlineKind = (typeof inlineKinds)[number];
 
 function unknownBlock() {
@@ -97,7 +97,7 @@ function scenarioDoc(scenario: Scenario, protectedContent = true) {
   }
 
   const context = "context" in scenario ? scenario.context : "list item";
-  const quote = context === "quote" ? xml("blockquote", ...prose) : null;
+  const quote = context === "quote" || context === "callout" ? xml(context === "quote" ? "blockquote" : context, ...prose) : null;
   const holder = quote
     ? xml("listItem", paragraph("lead"), quote)
     : prose[0] === target
@@ -532,7 +532,7 @@ function scaledFixture(pick: (limit: number) => number) {
 }
 
 /** The edits the seeds below were made with. The edits added since have a run of their own. */
-const seededTypes = editTypes.filter((type) => type !== "wrapInQuote");
+const seededTypes = editTypes.filter((type) => !["wrapInQuote", "wrapInCallout", "liftFromCallout"].includes(type));
 
 /**
  * The state as a Document opened from it holds it. Two replicas in the same state can keep neighbouring deleted ranges
@@ -548,9 +548,9 @@ function settled(state: Uint8Array) {
   }
 }
 
-/** With `quotes`, the edits also put quotes around lines, and the replicas' states are compared settled. */
-function scaledLossless(firstSeed: number, quotes = false) {
-  const types = quotes ? editTypes : seededTypes;
+/** With `holders`, the edits also put quotes and callouts around lines and take lines out of callouts, and the replicas' states are compared settled. */
+function scaledLossless(firstSeed: number, holders = false) {
+  const types = holders ? editTypes : seededTypes;
   let digest = 0x811c9dc5;
   let protectedItems = 0;
   let protectedTargets = 0;
@@ -588,7 +588,7 @@ function scaledLossless(firstSeed: number, quotes = false) {
         if (step % 10 === 9) {
           const delta = Y.encodeStateAsUpdate(local, vector);
           Y.applyUpdate(remote, delta);
-          if (quotes)
+          if (holders)
             equalBytes(settled(Y.encodeStateAsUpdate(remote)), settled(Y.encodeStateAsUpdate(local)), `Seed ${seed}, step ${step}: replicas diverged`);
           else equalBytes(Y.encodeStateAsUpdate(remote, vector), delta, `Seed ${seed}, step ${step}: replicas diverged`);
           digest = mix(digest, delta);
@@ -597,7 +597,7 @@ function scaledLossless(firstSeed: number, quotes = false) {
         }
       }
       const merged = Y.encodeStateAsUpdate(local);
-      if (!quotes) equalBytes(merged, Y.encodeStateAsUpdate(remote), `Seed ${seed}: full state diverged`);
+      if (!holders) equalBytes(merged, Y.encodeStateAsUpdate(remote), `Seed ${seed}: full state diverged`);
       digest = mix(digest, merged);
     } finally {
       model.destroy();
@@ -634,6 +634,6 @@ export const documentProtectionCases = defineCorpus("Document model", (test) => 
   }
   for (let firstSeed = 0; firstSeed < 100; firstSeed += seedsPerSample) {
     const seed = firstSeed;
-    test(`scaled losslessness with quotes put around lines, seeds ${seed + 1}–${seed + seedsPerSample}`, () => scaledLossless(seed, true));
+    test(`scaled losslessness with quotes and callouts put around lines, seeds ${seed + 1}–${seed + seedsPerSample}`, () => scaledLossless(seed, true));
   }
 });

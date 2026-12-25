@@ -45,6 +45,10 @@ struct InputAppearance: Decodable {
   var cardPadding: CGFloat
   var indent: CGFloat
   var quoteIndent: CGFloat
+  var calloutRadius: CGFloat
+  var calloutPadding: CGFloat
+  var calloutEmojiSize: CGFloat
+  var calloutEmojiWidth: CGFloat
   var spaceAbove: SpaceAbove
   var palette: [String: Palette]
 }
@@ -143,11 +147,43 @@ struct InputRenderer {
     return (token?.metrics ?? UIFontMetrics(forTextStyle: .body)).scaledFont(for: font, compatibleWith: traits)
   }
 
-  /// Where the text of a block starts: one step per enclosing quote, then the list marker column and its nesting.
+  /// Where the text of a block starts: one step per enclosing quote and callout, then the list marker column and its nesting.
   func leading(_ block: InputBlock) -> CGFloat {
-    let quotes = quoteIndent * CGFloat(block.quote ?? 0)
-    guard block.listIndented else { return quotes }
-    return quotes + markerWidth + indent * CGFloat(block.depth ?? 0)
+    let frames = quoteIndent * CGFloat(block.quote ?? 0) + (block.callouts ?? []).reduce(0) { $0 + calloutIndent($1) }
+    guard block.listIndented else { return frames }
+    return frames + markerWidth + indent * CGFloat(block.depth ?? 0)
+  }
+
+  // Callouts: a filled box around their blocks, with the emoji beside the first one.
+
+  var calloutPadding: CGFloat { appearance?.calloutPadding ?? 16 }
+  var calloutEmoji: UIFont {
+    UIFontMetrics(forTextStyle: .body).scaledFont(for: .systemFont(ofSize: appearance?.calloutEmojiSize ?? 20), compatibleWith: traits)
+  }
+  /// The emoji's column grows with it, so that a large one does not run into the text.
+  var calloutEmojiWidth: CGFloat { max(appearance?.calloutEmojiWidth ?? 32, ceil(calloutEmoji.pointSize * 1.6)) }
+
+  /// From the edge of a callout's box to its text.
+  func calloutIndent(_ callout: InputCallout) -> CGFloat { calloutPadding + (callout.emoji == nil ? 0 : calloutEmojiWidth) }
+
+  /// Where the box of the callout at `level` starts and ends, from the edges of the text.
+  func calloutInsets(_ block: InputBlock, level: Int) -> (left: CGFloat, right: CGFloat) {
+    let callouts = block.callouts ?? []
+    let lists = callouts[level].depth.map { markerWidth + indent * CGFloat($0) } ?? 0
+    return (quoteIndent * CGFloat(callouts[level].quote ?? 0) + lists + callouts[..<level].reduce(0) { $0 + calloutIndent($1) },
+            calloutPadding * CGFloat(level))
+  }
+
+  /// Where a card or divider starts and ends: across the text, or inside the innermost callout.
+  func atomInsets(_ block: InputBlock) -> (left: CGFloat, right: CGFloat) {
+    guard let callouts = block.callouts, let last = callouts.last else { return (0, 0) }
+    let box = calloutInsets(block, level: callouts.count - 1)
+    return (box.left + calloutIndent(last), box.right + calloutPadding)
+  }
+
+  func atomWidth(_ block: InputBlock) -> CGFloat {
+    let insets = atomInsets(block)
+    return max(1, width - 2 - insets.left - insets.right)
   }
 
   /// The colour of a block's text before marks: its own colour, a checked to-do's, or a quote's.
@@ -164,6 +200,13 @@ struct InputRenderer {
     paragraph.paragraphSpacingBefore = spaceAbove(block)
     paragraph.firstLineHeadIndent = leading(block)
     paragraph.headIndent = leading(block)
+    if let callouts = block.callouts {
+      paragraph.tailIndent = -calloutPadding * CGFloat(callouts.count)
+      // As in the read view: a callout stands off the block above it as any block does, and its first line only off its edge.
+      let opening = callouts.filter { $0.first == true }.count
+      if opening > 0 { paragraph.paragraphSpacingBefore = (appearance?.spaceAbove.block ?? 8) + calloutPadding * CGFloat(opening) }
+      paragraph.paragraphSpacing = calloutPadding * CGFloat(callouts.filter { $0.last == true }.count)
+    }
     paragraph.alignment = switch block.align {
     case .center: .center
     case .right: .right
@@ -215,7 +258,7 @@ struct InputRenderer {
     for (index, block) in blocks.enumerated() {
       if block.kind.atom {
         var attrs = attributes(block)
-        attrs[.attachment] = block.kind == .divider ? divider() : CardAttachment(block: block, renderer: self)
+        attrs[.attachment] = block.kind == .divider ? divider(block) : CardAttachment(block: block, renderer: self)
         result.append(NSAttributedString(string: block.text, attributes: attrs))
       } else {
         result.append(runs(block.runs, in: block))
@@ -256,8 +299,8 @@ struct InputRenderer {
     return attachment
   }
 
-  private func divider() -> NSTextAttachment {
-    let availableWidth = max(1, width - 2)
+  private func divider(_ block: InputBlock) -> NSTextAttachment {
+    let availableWidth = atomWidth(block)
     let size = CGSize(width: availableWidth, height: 17)
     let rule = color(appearance?.separator, fallback: .separator)
     let image = UIGraphicsImageRenderer(size: size).image { _ in
@@ -280,7 +323,8 @@ final class CardAttachment: NSTextAttachment {
   init(block: InputBlock, renderer: InputRenderer) {
     self.block = block
     super.init(data: nil, ofType: nil)
-    let size = CGSize(width: max(1, renderer.width - 2), height: CardView.height(block, renderer: renderer, width: max(1, renderer.width - 2)))
+    let width = renderer.atomWidth(block)
+    let size = CGSize(width: width, height: CardView.height(block, renderer: renderer, width: width))
     image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { _ in }
     bounds = CGRect(origin: .zero, size: size)
     accessibilityLabel = CardView.accessibilityText(block, labels: renderer.labels)

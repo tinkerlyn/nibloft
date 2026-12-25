@@ -9,6 +9,7 @@ import {
   styleOf,
   type Block,
   type BlockKind,
+  type Callout,
   type Mark,
   type Operation,
   type Patch,
@@ -82,6 +83,8 @@ export const PLACEHOLDER_REF = "nibloft:empty";
 
 interface Frame {
   readonly quote: number;
+  /** The enclosing callouts, without the marks of their first and last blocks. */
+  readonly callouts?: readonly Callout[];
   /** List depth: -1 outside lists. */
   readonly depth: number;
   readonly item?: ItemPlace;
@@ -106,8 +109,14 @@ interface Flattened {
 const sameItem = (a?: ItemPlace, b?: ItemPlace) =>
   a === b || (!!a && !!b && a.ref === b.ref && a.model === b.model && a.kind === b.kind && a.checked === b.checked && a.list === b.list && a.depth === b.depth);
 
+const calloutKeys = ["ref", "emoji", "background", "quote", "depth", "first", "last"] as const;
+
+const sameCallouts = (a: readonly Callout[] = [], b: readonly Callout[] = []) =>
+  a === b || (a.length === b.length && a.every((callout, level) => calloutKeys.every((key) => callout[key] === b[level][key])));
+
 const sameFrame = (a: Frame, b: Frame) =>
   a.quote === b.quote &&
+  sameCallouts(a.callouts, b.callouts) &&
   a.depth === b.depth &&
   a.first === b.first &&
   a.marker === b.marker &&
@@ -216,6 +225,16 @@ function inlineRuns(block: Extract<ModelBlock, { kind: "text-block" }>, describe
     }
   }
   return { runs: normalizeRuns(runs), protected: spans.length ? spans : undefined };
+}
+
+/** A callout's blocks with its first and last ones marked, for the callout at `level` among those around them. */
+function edged(entries: readonly Entry[], level: number): Entry[] {
+  return entries.map((entry, index) => {
+    const edge = { ...(index === 0 ? { first: true as const } : {}), ...(index === entries.length - 1 ? { last: true as const } : {}) };
+    if (index > 0 && index < entries.length - 1) return entry;
+    const callouts = entry.block.callouts!.map((callout, at) => (at === level ? { ...callout, ...edge } : callout));
+    return { ...entry, block: { ...entry.block, callouts } };
+  });
 }
 
 export interface AdapterOptions {
@@ -413,6 +432,20 @@ export class DisplayAdapter {
         push(this.flattenBlock(child, { ...frame, ...inner, quote: frame.quote + 1, color, first: false, marker: undefined }));
       return entries;
     }
+    if (block.name === "callout") {
+      const { emoji, color: stored } = block.attrs;
+      const { color = frame.color, background } = blockColor(stored);
+      const callout: Callout = compact({
+        ref: block.ref,
+        emoji: typeof emoji === "string" && emoji ? emoji : undefined,
+        background,
+        quote: frame.quote || undefined,
+        depth: frame.depth < 0 ? undefined : frame.depth,
+      });
+      const callouts = [...(frame.callouts ?? []), callout];
+      for (const child of block.children) push(this.flattenBlock(child, { ...frame, ...inner, callouts, color, first: false, marker: undefined }));
+      return edged(entries, callouts.length - 1);
+    }
     const kind = listKinds[block.name];
     if (kind) {
       const depth = frame.depth + 1;
@@ -469,6 +502,7 @@ export class DisplayAdapter {
       depth: item ? item.depth : undefined,
       checked: head?.kind === "task" ? head.checked : undefined,
       quote: frame.quote || undefined,
+      callouts: frame.callouts,
       marker: head ? frame.marker : undefined,
       continuation: item && !head ? true : undefined,
       align: align === "center" || align === "right" || align === "justify" ? align : undefined,
@@ -491,6 +525,7 @@ export class DisplayAdapter {
       kind,
       depth: item ? item.depth : undefined,
       quote: frame.quote || undefined,
+      callouts: frame.callouts,
       continuation: item ? true : undefined,
       label: card?.label,
       icon: card?.icon,
@@ -562,7 +597,7 @@ export class DisplayAdapter {
 const styleKeys = ["kind", "depth", "checked", "quote", "marker", "continuation", "align", "color", "label", "icon", "preview"] as const;
 
 export function sameStyle(a: Block, b: Block) {
-  return styleKeys.every((key) => a[key] === b[key]);
+  return styleKeys.every((key) => a[key] === b[key]) && sameCallouts(a.callouts, b.callouts);
 }
 
 function sameSpans(a?: readonly Span[], b?: readonly Span[]) {

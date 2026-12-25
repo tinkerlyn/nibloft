@@ -4,6 +4,7 @@ import { pinnedFault } from "./expect.mjs";
 import {
   at,
   atomsJson,
+  blockAfter,
   cardElements,
   fixtureJson,
   futureContent,
@@ -26,6 +27,20 @@ import { applied } from "./together.mjs";
 // Block-family fixtures written on the web: the browser writes each family through its own editor, the iPad shows the
 // editor's golden display of it, runs its edit script, and the browser shows the expected document; then a browser
 // that never had the page opens the result without writing anything.
+
+/** Edits of the callouts the web wrote, in all their forms. */
+const CALLOUT_EDITS = [
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "Follow the river."), offset: 0 }, text: "ifilledempty" }],
+  (p) => [{ type: "split", at: at(p, "rocks.") }],
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "Mind the wet rocks."), offset: 0 }, text: "ibelowrocks" }],
+  (p) => [{ type: "setBlockType", at: at(p, "No picture", 0), blockType: "heading2" }],
+  (p) => [{ type: "split", at: at(p, "Lamp") }],
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "Lamp"), offset: 0 }, text: "ilantern" }],
+  (p) => [{ type: "insert", at: at(p, "the lake"), text: " ilake" }],
+  (p) => [{ type: "toggleCallout", at: at(p, "stay at", 0) }],
+  (p) => [{ type: "joinBackward", at: at(p, "and wait.", 0) }],
+  (p) => [{ type: "toggleCallout", at: at(p, "after the callouts", 0) }],
+];
 
 it("paragraphs written on the web: typing, replace, split and join on the iPad keep alignment and colour", async () => {
   const world = await webAuthored("prose");
@@ -275,6 +290,90 @@ it("quotes written on the web: Enter, Backspace lift, a new quote and typing in 
   await webOpens(world.w, world.pageId, lines);
 });
 
+it("callouts written on the web: typing, Enter, Backspace, another type and a list in them, and lines put in and taken out on the iPad, keep each emoji and colour", async () => {
+  const world = await webAuthored("callouts");
+  const acks = script(world.pane, CALLOUT_EDITS);
+  expect(acks).toEqual(CALLOUT_EDITS.map(() => ["applied"]));
+  const lines = await settled(world);
+  expect(shown(world.pane.blocks())).toEqual([
+    "paragraph: background colour",
+    "paragraph ~🧭/blue: Follow the river.",
+    "paragraph ~🧭/blue: ifilledempty",
+    "paragraph: text colour",
+    "paragraph ~🥾 #red: Mind the [wet]{bold} rocks.",
+    "paragraph ~🥾 #red: ibelowrocks",
+    "paragraph: without emoji",
+    "heading2 ~: No picture on this one.",
+    "paragraph: holding a list",
+    "heading3 ~🎒: To pack",
+    "bullet @0 ~🎒 •: Rope",
+    "ordered @1 ~🎒 2.: Long",
+    "ordered @1 ~🎒 3.: Short",
+    "bullet @0 ~🎒 •: Lamp",
+    "bullet @0 ~🎒 •: ilantern",
+    "task @0 ~🎒 [x]: Water",
+    "task @0 ~🎒 [ ]: Bread",
+    "paragraph: inside a list item",
+    "bullet @0 •: Second day",
+    "paragraph @0 ~⛺ +: Camp by the lake ilake.",
+    "bullet @0 •: Third day",
+    "paragraph: two nested",
+    "paragraph ~🌧️: If it rains",
+    "paragraph ~🌧️: stay at the hutand wait.",
+    "paragraph ~~💡: after the callouts",
+    "paragraph",
+  ]);
+  expect(lines).toEqual([
+    "paragraph: background colour",
+    "callout{color=blue-bg emoji=🧭}",
+    "  paragraph: Follow the river.",
+    "  paragraph: ifilledempty",
+    "paragraph: text colour",
+    "callout{color=red emoji=🥾}",
+    "  paragraph: Mind the [wet]{bold} rocks.",
+    "  paragraph: ibelowrocks",
+    "paragraph: without emoji",
+    "callout",
+    "  heading{level=2}: No picture on this one.",
+    "paragraph: holding a list",
+    "callout{emoji=🎒}",
+    "  heading{level=3}: To pack",
+    "  bulletList",
+    "    listItem",
+    "      paragraph: Rope",
+    "      orderedList{start=2}",
+    "        listItem",
+    "          paragraph: Long",
+    "        listItem",
+    "          paragraph: Short",
+    "    listItem",
+    "      paragraph: Lamp",
+    "    listItem",
+    "      paragraph: ilantern",
+    "  taskList",
+    "    taskItem{checked=true}",
+    "      paragraph: Water",
+    "    taskItem{checked=false}",
+    "      paragraph: Bread",
+    "paragraph: inside a list item",
+    "bulletList",
+    "  listItem",
+    "    paragraph: Second day",
+    "    callout{emoji=⛺}",
+    "      paragraph: Camp by the lake ilake.",
+    "  listItem",
+    "    paragraph: Third day",
+    "paragraph: two nested",
+    "callout{emoji=🌧️}",
+    "  paragraph: If it rains",
+    "  paragraph: stay at the hutand wait.",
+    "callout{emoji=💡}",
+    "  paragraph: after the callouts",
+    "paragraph",
+  ]);
+  await webOpens(world.w, world.pageId, lines);
+});
+
 it("dividers written on the web: Enter on a divider, insertion and deletion on the iPad", async () => {
   const world = await webAuthored("prose");
   const acks = script(world.pane, [
@@ -429,7 +528,8 @@ it("blocks the iPad shows as cards, written on the web: kept item for item, Ente
     "card (Table: Bird · Count\nHeron · 3\nKingfisher · 1)",
     "paragraph: iaftertable",
     "card (Image: A heron on one leg)",
-    "card (Highlighted block: Remember the boots.\nAnd the map.)",
+    "paragraph ~🥾: Remember the boots.",
+    "paragraph ~🥾: And the map.",
     "card (Toggle: More readings\nHidden line)",
     "card (Code block: let a = 1;\nlet b = 2;\nlet c = 3;)",
     "card (Equation: E = mc^2)",
@@ -464,7 +564,7 @@ it("blocks the iPad shows as cards, written on the web: kept item for item, Ente
     "      paragraph: 2",
     "paragraph: iaftertable",
     "image{title=Heron}",
-    "callout",
+    "callout{emoji=🥾}",
     "  paragraph: Remember the boots.",
     "  paragraph: And the map.",
     "details",
@@ -551,8 +651,9 @@ function jsonAround(content) {
   return around(content, false);
 }
 
-// The blocks the iPad shows as cards today and is meant to edit in place: this holds what it does with them now.
-it.each(["callouts", "toggles", "code", "linkCards", "contents"])(
+// The blocks the iPad shows as cards today and is meant to edit in place, as it does callouts (above): this holds what
+// it does with them now.
+it.each(["toggles", "code", "linkCards", "contents"])(
   "%s written on the web: the iPad edits around every one of them, and each stays item for item, with every attribute",
   async (name) => {
     const world = await webAuthored(name);

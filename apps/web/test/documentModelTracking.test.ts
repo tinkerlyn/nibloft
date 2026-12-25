@@ -1,5 +1,5 @@
 import { findParentNode, getExtensionField } from "@tiptap/core";
-import { wrapIn } from "@tiptap/pm/commands";
+import { lift, wrapIn } from "@tiptap/pm/commands";
 import { type Node as PMNode } from "@tiptap/pm/model";
 import { liftListItem, sinkListItem, wrapInList } from "@tiptap/pm/schema-list";
 import { EditorState, TextSelection, type Transaction } from "@tiptap/pm/state";
@@ -35,6 +35,7 @@ const mk = (stamp: Stamp) => {
     nested: doc(ul(li(p("one"), ul(li(p("n1")), li(p("n2")))), li(p("two"), p("twob")), li(p()), li(p("four")))),
     tasks: doc(tl(ti(p("t1")), ti(p("t2"), tl(ti(p("t2a")), ti(p()))), ti(p()))),
     after: doc(ul(li(p("l1")), li(p("l2"))), p("after")),
+    callout: doc(schema.node("callout", { emoji: "🧭", color: "blue-bg" }, [p("first"), h("second")]), p("under")),
   } as Record<string, PMNode>;
 };
 const frag = (d: Y.Doc) => d.getXmlFragment("default");
@@ -115,6 +116,16 @@ for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const
             intent: (m) => ({ type: "convertToList", block: ref(m), listType: "bulletList" }),
             web: (s) => toggleList(s, b.start),
           });
+          cases.push({
+            label: `callout around "${name}"#${i}`,
+            intent: (m) => ({ type: "wrapInCallout", block: ref(m) }),
+            web: (s) => run(wrapIn(schema.nodes.callout), s, b.start),
+          });
+          cases.push({
+            label: `out of the callout "${name}"#${i}`,
+            intent: (m) => ({ type: "liftFromCallout", block: ref(m) }),
+            web: (s) => run(lift, s, b.start),
+          });
         });
         const items = blocksInOrder(probe.project().blocks).filter((b) => b.kind === "block" && (b.name === "listItem" || b.name === "taskItem"));
         items.forEach((_, idx) => {
@@ -176,7 +187,7 @@ for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const
           }
         }
       }
-      expect(compared).toBe(129);
+      expect(compared).toBe(157);
       expect(failures).toEqual([]);
     } finally {
       vi.useRealTimers();
@@ -188,19 +199,25 @@ for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const
 const quoteEdits = {
   "Enter on an empty quoted line": {
     documents: { only: [""], last: ["one", ""], middle: ["one", "", "two"], first: ["", "two"] },
-    quoted: true,
+    holder: "blockquote",
+    intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
+    web: enter,
+  },
+  "Enter on an empty line of a callout": {
+    documents: { only: [""], last: ["one", ""], middle: ["one", "", "two"], first: ["", "two"] },
+    holder: "callout",
     intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
     web: enter,
   },
   "an empty line made a quote": {
     documents: { only: [""], between: ["one", "", "two"] },
-    quoted: false,
+    holder: null,
     intent: (block: string): EditIntent => ({ type: "wrapInQuote", block }),
     web: (state: EditorState, pos: number) => run(wrapIn(schema.nodes.blockquote), state, pos),
   },
 };
 
-for (const [title, { documents, quoted, intent, web: webEdit }] of Object.entries(quoteEdits)) {
+for (const [title, { documents, holder, intent, web: webEdit }] of Object.entries(quoteEdits)) {
   test.each(["none", "same-recent", "other-recent", "same-old"] as const)(`${title} writes the same edit stamps as the web, existing: %s`, (stamp) => {
     const line = (text = "") => schema.node("paragraph", stampAttrs(stamp), text ? schema.text(text) : undefined);
     vi.useFakeTimers();
@@ -210,7 +227,7 @@ for (const [title, { documents, quoted, intent, web: webEdit }] of Object.entrie
       const tracked = EditTracking.configure({ user });
       for (const [name, texts] of Object.entries(documents)) {
         const lines = texts.map(line);
-        const base = serialized(schema.node("doc", null, [line("before"), ...(quoted ? [schema.node("blockquote", null, lines)] : lines), line("after")]), 10);
+        const base = serialized(schema.node("doc", null, [line("before"), ...(holder ? [schema.node(holder, null, lines)] : lines), line("after")]), 10);
         const native = clone(base, 20);
         const web = clone(base, 21);
         const model = bindDocument(frag(native), { user, now: Date.now });

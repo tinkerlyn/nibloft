@@ -454,6 +454,108 @@ describe("structure", () => {
     }
   });
 
+  /** Each line of the display as its text and the emoji of the callouts around it, `^` and `_` at their first and last line. */
+  const inCallouts = (session: ReturnType<typeof open>) =>
+    session.replica.blocks.map((block, index) => {
+      const around = block.callouts?.map(({ emoji, first, last }) => `${first ? "^" : ""}${emoji}${last ? "_" : ""}`) ?? [];
+      return [...around, session.texts()[index]].join(" ");
+    });
+
+  test("the callout command wraps the line and unwraps it again, and the caret stays where it was", () => {
+    const session = open([p("one"), p("two"), node("bulletList", {}, item(p("item"), p("more"))), p("end")]);
+    const wrapped = applies(session, { type: "toggleCallout", at: point(session.ref(1), 2) });
+    expect(wrapped.selection).toEqual(range(session.ref(1), 2));
+    expect(inCallouts(session)).toEqual(["one", "^💡_ two", "item", "more", "end"]);
+    expect(session.replica.blocks[1].callouts![0]).toEqual({ ref: expect.any(String), emoji: "💡", first: true, last: true });
+    const unwrapped = applies(session, { type: "toggleCallout", at: point(session.ref(1), 1) });
+    expect(unwrapped.selection).toEqual(range(session.ref(1), 1));
+    expect(inCallouts(session)).toEqual(["one", "two", "item", "more", "end"]);
+    // In a list item, the line below the item's first one can go into a callout; the first cannot, as on the web.
+    applies(session, { type: "toggleCallout", at: point(session.ref(3), 1) });
+    expect(inCallouts(session)).toEqual(["one", "two", "item", "^💡_ more", "end"]);
+    expect(session.replica.blocks[3]).toMatchObject({ continuation: true, depth: 0, callouts: [{ depth: 0 }] });
+    refuses(session, { type: "toggleCallout", at: point(session.ref(2), 1) }, "unsupported");
+    refuses(session, { type: "toggleCallout", at: point("missing", 0) }, "invalid-range");
+    // The three commands came right after each other: one undo step, as on the web.
+    applies(session, { type: "undo" });
+    expect(inCallouts(session)).toEqual(["one", "two", "item", "more", "end"]);
+  });
+
+  test("a line taken out of the middle of a callout leaves one above it and one below it, both with its emoji and colour", () => {
+    const session = open([node("callout", { emoji: "🧭", color: "red-bg", blockId: "b" }, p("a"), p("b"), p("c")), p("end")]);
+    applies(session, { type: "toggleCallout", at: point(session.ref(1), 0) });
+    expect(inCallouts(session)).toEqual(["^🧭_ a", "b", "^🧭_ c", "end"]);
+    expect(session.replica.blocks.map((block) => block.callouts?.[0]?.background)).toEqual(["red", undefined, "red", undefined]);
+    applies(session, { type: "undo" });
+    expect(inCallouts(session)).toEqual(["^🧭 a", "🧭 b", "🧭_ c", "end"]);
+  });
+
+  test("Enter and Backspace at a callout's edges", () => {
+    const session = open([p("above"), node("callout", { emoji: "🧭" }, p("first"), p("last")), p("below")]);
+    // Enter at the end of the last line adds one in the callout.
+    applies(session, { type: "split", at: point(session.ref(2), 4) });
+    expect(inCallouts(session)).toEqual(["above", "^🧭 first", "🧭 last", "🧭_ ", "below"]);
+    // Enter on that empty line ends the callout, as on the web.
+    const below = applies(session, { type: "split", at: point(session.ref(3), 0) });
+    expect(inCallouts(session)).toEqual(["above", "^🧭 first", "🧭_ last", "", "below"]);
+    expect(below.selection).toEqual(range(session.ref(3), 0));
+    // Backspace takes it back in, and there joins it to the line before; on the callout's first line it takes that line out.
+    applies(session, { type: "joinBackward", at: point(session.ref(3), 0) });
+    expect(inCallouts(session)).toEqual(["above", "^🧭 first", "🧭 last", "🧭_ ", "below"]);
+    applies(session, { type: "joinBackward", at: point(session.ref(3), 0) });
+    applies(session, { type: "joinBackward", at: point(session.ref(1), 0) });
+    expect(inCallouts(session)).toEqual(["above", "first", "^🧭_ last", "below"]);
+    // Backspace on the line below goes into the callout, and the page ends with an empty line.
+    applies(session, { type: "joinBackward", at: point(session.ref(3), 0) });
+    expect(inCallouts(session)).toEqual(["above", "first", "^🧭 last", "🧭_ below", ""]);
+  });
+
+  test("Enter on an empty line between others splits a callout, and both keep its emoji and colour; a card is never copied", () => {
+    const callout = (...lines: ContentNode[]) => node("callout", { emoji: "🧭", color: "red-bg" }, ...lines);
+    const session = open([callout(p("one"), p(""), p("three")), p("end")]);
+    const first = applies(session, { type: "split", at: point(session.ref(1), 0) });
+    expect(inCallouts(session)).toEqual(["^🧭_ one", "^🧭 ", "🧭_ three", "end"]);
+    applies(session, { type: "split", at: first.selection!.from });
+    expect(inCallouts(session)).toEqual(["^🧭_ one", "", "^🧭_ three", "end"]);
+    expect(session.replica.blocks.map((block) => block.callouts?.[0]?.background)).toEqual(["red", undefined, "red", undefined]);
+
+    const card = node("futureBlock", {}, p("x"));
+    const above = open([callout(card, p("")), p("end")]);
+    applies(above, { type: "split", at: point(above.ref(1), 0) });
+    expect(inCallouts(above)).toEqual(["^🧭_ [Block not shown on iPad]", "", "end"]);
+    const between = open([callout(p("one"), p(""), card), p("end")]);
+    refuses(between, { type: "split", at: point(between.ref(1), 0) }, "protected");
+    // Without a card below, a pasted blank line stays in the callout.
+    const pasted = open([callout(p("one")), p("end")]);
+    applies(pasted, { type: "paste", range: range(pasted.ref(0), 3, 3), text: "\n\ntwo" });
+    expect(inCallouts(pasted)).toEqual(["^🧭 one", "🧭 ", "🧭_ two", "end"]);
+  });
+
+  test("a divider in a callout can be deleted; a card in one stays, and a line beside it leaves only where the card is not copied", () => {
+    const divided = open([p("a"), node("callout", { emoji: "🧭" }, p("b"), node("horizontalRule"), p("c")), p("d")]);
+    applies(divided, { type: "deleteBlock", block: divided.ref(2) });
+    expect(inCallouts(divided)).toEqual(["a", "^🧭 b", "🧭_ c", "d"]);
+
+    const card = node("futureBlock", {}, p("x"));
+    const session = open([p("a"), node("callout", { emoji: "🧭" }, card, p("b"), card, p("c")), p("d")]);
+    const shown = ["a", "^🧭 [Block not shown on iPad]", "🧭 b", "🧭 [Block not shown on iPad]", "🧭_ c", "d"];
+    expect(inCallouts(session)).toEqual(shown);
+    refuses(session, { type: "deleteBlock", block: session.ref(1) }, "protected");
+    // A card on both sides: one of them would have to be copied into the second callout.
+    refuses(session, { type: "toggleCallout", at: point(session.ref(2), 0) }, "protected");
+    applies(session, { type: "insert", at: point(session.ref(2), 1), text: "!" });
+    applies(session, { type: "toggleCallout", at: point(session.ref(4), 0) });
+    expect(inCallouts(session)).toEqual(["a", "^🧭 [Block not shown on iPad]", "🧭 b!", "🧭_ [Block not shown on iPad]", "c", "d"]);
+  });
+
+  test("an empty Document's placeholder becomes a callout with an empty line", () => {
+    const session = open([]);
+    applies(session, { type: "toggleCallout", at: point(session.ref(0), 0) });
+    expect(inCallouts(session)).toEqual(["^💡_ ", ""]);
+    applies(session, { type: "undo" });
+    expect(inCallouts(session)).toEqual([""]);
+  });
+
   test("deleteBlock removes a divider; a card is protected and other blocks are unsupported", () => {
     const session = open([p("a"), node("horizontalRule"), node("futureBlock", {}, p("x")), p("b")]);
     refuses(session, { type: "deleteBlock", block: session.ref(2) }, "protected");
@@ -634,6 +736,13 @@ describe("size caps on structural edits", () => {
     refuses(session, { type: "split", at: point(session.ref(1), 10) }, "too-large");
     refuses(session, { type: "setBlockType", at: point(session.ref(3), 0), blockType: "heading1" }, "too-large");
     applies(session, { type: "insert", at: point(session.ref(3), 0), text: "fine" });
+  });
+  test("so are a line too long to go into a callout, and a callout too long to take a line out of", () => {
+    const session = open([p(long + long), node("callout", { emoji: "🧭" }, p(long), p(long))]);
+    refuses(session, { type: "toggleCallout", at: point(session.ref(0), 0) }, "too-large");
+    refuses(session, { type: "toggleCallout", at: point(session.ref(2), 0) }, "too-large");
+    refuses(session, { type: "joinBackward", at: point(session.ref(1), 0) }, "too-large");
+    applies(session, { type: "insert", at: point(session.ref(1), 0), text: "fine" });
   });
 });
 

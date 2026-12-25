@@ -10,6 +10,7 @@ import {
   BROWSER_FIRST,
   everyFamily,
   expectSame,
+  FAMILIES,
   familiesOf,
   first,
   group,
@@ -34,7 +35,7 @@ import {
 } from "./together.mjs";
 
 // Edits that make a block's text anew somewhere else, which Yjs knows only as a deletion and a copy: Backspace at the
-// start of a line, another block type, indent and outdent. Each is made on each side while the other types in the text
+// start of a line, another block type, indent and outdent, into a callout and out of it. Each is made on each side while the other types in the text
 // that moves, in every block family it applies to, and in both orders of arrival (`atOnce`).
 //
 // The browser's edit arriving first: the iPad reads it before its own is sent and repairs what the move left behind
@@ -52,6 +53,7 @@ const OTHER_TYPE = {
   num: ["paragraph", "paragraph", ["toggleOrderedList"]],
   tod: ["paragraph", "paragraph", ["toggleTaskList"]],
   quo: ["heading1", "heading1 >1", ["toggleHeading", { level: 1 }]],
+  cal: ["heading3", "heading3 ~🧭/blue", ["toggleHeading", { level: 3 }]],
   hli: ["paragraph", "paragraph @0 +", ["setParagraph"]],
 };
 /** Into each kind of list, and back to a paragraph from each heading (`hec` above). */
@@ -130,16 +132,33 @@ const outdent = {
   web: { edit: (tab, k) => onWeb.press(tab, "Shift+Tab", `beta-${k}`), typing: (k) => `three-${k}`, lines: lifted },
 };
 
+/** A line put in a callout of its own. */
+const CALLED = { par: "paragraph ~💡", hea: "heading1 ~💡" };
+const called = (k, typed) => [`${CALLED[name(k)]}: alpha-${k} one-${k} ${typed} two-${k}`, lines(k, second(k))[0]];
+const intoCallout = {
+  families: Object.keys(CALLED),
+  ipad: { edit: (pane, k) => onIpad.item(pane, `alpha-${k}`, "toggleCallout"), typing: (k) => `one-${k}`, lines: called },
+  web: { edit: (tab, k) => onWeb.command(tab, `alpha-${k}`, "setCallout"), typing: (k) => `one-${k}`, lines: called },
+};
+/** The first line of a callout taken out of it: by the block menu's Callout on the iPad, with Backspace in the browser. */
+const uncalled = (k, typed) => [`paragraph: alpha-${k} one-${k} ${typed} two-${k}`, lines(k, second(k))[0]];
+const outOfCallout = {
+  families: ["cal"],
+  ipad: { edit: (pane, k) => onIpad.item(pane, `alpha-${k}`, "toggleCallout"), typing: (k) => `one-${k}`, lines: uncalled },
+  web: { edit: (tab, k) => onWeb.press(tab, "Backspace", `alpha-${k}`, { before: true }), typing: (k) => `one-${k}`, lines: uncalled },
+};
+
 /** Every word typed into the moved text: `a`, `b`… is the edit, `i` or `w` who made it (`whileOtherTypes`). */
 const typedInto = (...edits) =>
   edits.flatMap(({ families = names }, n) =>
-    families.filter((k) => allNames.includes(k)).flatMap((k) => [typedOnWeb(`${"abcdefg"[n]}i${k}`), typedOnIpad(`${"abcdefg"[n]}w${k}`)]),
+    families.filter((k) => allNames.includes(k)).flatMap((k) => [typedOnWeb(`${"abcdefghi"[n]}i${k}`), typedOnIpad(`${"abcdefghi"[n]}w${k}`)]),
   );
 
 const MOVES = {
   "Backspace at the start of a line": [joinTypedBelow],
   "another block type": typeChanges,
   "indent and outdent": [indent, outdent],
+  "into a callout and out of it": [intoCallout, outOfCallout],
 };
 for (const [edit, edits] of Object.entries(MOVES)) {
   it(`${edit}, while the other side types in the text that moves, in every family: ${BROWSER_FIRST}`, needs(familiesOf(edits)), async () => {
@@ -162,7 +181,8 @@ for (const [edit, edits] of Object.entries(MOVES)) {
 
 // In the scenarios above the iPad also moves text of its own, which makes it read before it sends in any case. When it
 // only types, nothing makes it read but the server's refusal of a strict update.
-const BY_BROWSER = "the iPad only types, in text the browser joins, gives another type, indents or outdents, in every family";
+const BY_BROWSER =
+  "the iPad only types, in text the browser joins, gives another type, indents, outdents or puts in or takes out of a callout, in every family";
 const allMoves = Object.values(MOVES).flat();
 it(`${BY_BROWSER}: ${BROWSER_FIRST}`, async () => {
   expect(await whileIpadOnlyTypes(BROWSER_FIRST, { strict: true }, ...allMoves)).toEqual([]);
@@ -253,6 +273,18 @@ const SAME = [
     web: (tab, k) => onWeb.press(tab, "Shift+Tab", `beta-${k}`),
     lines: (k) => [lines(k, first(k))[0], `${LIFTED[name(k)]}: ${second(k)}`],
   },
+  {
+    families: Object.keys(CALLED),
+    ipad: (pane, k) => onIpad.item(pane, `alpha-${k}`, "toggleCallout"),
+    web: (tab, k) => onWeb.command(tab, `alpha-${k}`, "setCallout"),
+    lines: (k) => [`${CALLED[name(k)]}: ${first(k)}`, lines(k, second(k))[0]],
+  },
+  {
+    families: ["cal"],
+    ipad: (pane, k) => onIpad.item(pane, `alpha-${k}`, "toggleCallout"),
+    web: (tab, k) => onWeb.press(tab, "Backspace", `alpha-${k}`, { before: true }),
+    lines: (k) => [`paragraph: ${first(k)}`, lines(k, second(k))[0]],
+  },
 ];
 it(`both sides make the same edit that moves text, in every family, and the text stays once: ${BROWSER_FIRST}`, async () => {
   expect((await sameEdit(BROWSER_FIRST, ...SAME)).wrong).toEqual([]);
@@ -280,7 +312,9 @@ it.fails(
         ...keysOf("b", moved).flatMap(twice(first)),
         ...keysOf("c", Object.keys(NESTED)).flatMap(twice(second)),
         ...keysOf("d", Object.keys(LIFTED)).flatMap(twice(second)),
-        ...keysOf("e", names.filter(isList)).flatMap(twice((k) => `one-${k} two-${k}`)),
+        ...keysOf("e", Object.keys(CALLED)).flatMap(twice(first)),
+        ...keysOf("f", ["cal"]).flatMap(twice(first)),
+        ...keysOf("g", names.filter(isList)).flatMap(twice((k) => `one-${k} two-${k}`)),
       ],
     },
     async (check) => check((await sameEdit(IPAD_FIRST, ...SAME, enterInList)).wrong),
@@ -298,6 +332,8 @@ it.fails(
         ...keysOf("b", moved).map((k) => [k, OTHER_TYPE[name(k)][1]]),
         ...keysOf("c", Object.keys(NESTED)).map((k) => [k, unnumbered(NESTED[name(k)])]),
         ...keysOf("d", Object.keys(LIFTED)).map((k) => [k, unnumbered(LIFTED[name(k)])]),
+        ...keysOf("e", Object.keys(CALLED)).map((k) => [k, CALLED[name(k)]]),
+        ...keysOf("f", ["cal"]).map((k) => [k, "paragraph"]),
       ],
     },
     async (check) => check((await sameEdit(BROWSER_FIRST, ...SAME)).empty),
@@ -358,20 +394,26 @@ it.each(ORDERS)(
   },
 );
 
-// The browser's Mod+Shift+Arrow swaps a block with the one beside it (a quote moves as a whole). Whichever of the two it
+// The browser's Mod+Shift+Arrow swaps a block with the one beside it (a quote or a callout moves as a whole). Whichever of the two it
 // is pressed in, the one that ends above keeps its place in Yjs, and the browser deletes the other and writes a copy of it
 // below: a move, under the same rules as the moves above, of a block that the person may not have touched.
 const SWAPPED = ["par", "hea", "heb", "hec"];
+/** The blocks that move as a whole: the group in which one ends above, and the group in which one ends below. */
+const WHOLE = Object.entries({ quo: ["qup", "qdo"], cal: ["cup", "cdo"] })
+  .filter(([kind]) => names.includes(kind))
+  .map(([kind, [up, down]]) => ({ kind, up, down }));
 async function swapped(order, options) {
-  const quote = (k) => ({ type: "blockquote", content: [paragraph(`quoteone-${k} end-${k}`), paragraph(`quotetwo-${k} end-${k}`)] });
+  const holding = (kind, k) => FAMILIES[kind].group([`holdone-${k} end-${k}`, `holdtwo-${k} end-${k}`]);
   const line = (k) => paragraph(`line-${k} end-${k}`);
   const divider = { type: "horizontalRule" };
   const families = SWAPPED.filter((k) => names.includes(k));
   const world = await onePage(
     [
       ...families.flatMap((k) => [...group(k), paragraph(`after-${k}`)]),
-      ...[line("qup"), quote("qup"), paragraph("after-qup")],
-      ...[quote("qdo"), line("qdo"), paragraph("after-qdo")],
+      ...WHOLE.flatMap(({ kind, up, down }) => [
+        ...[line(up), ...holding(kind, up), paragraph(`after-${up}`)],
+        ...[...holding(kind, down), line(down), paragraph(`after-${down}`)],
+      ]),
       ...[line("dup"), divider, paragraph("after-dup")],
       ...[divider, line("ddo"), paragraph("after-ddo")],
     ],
@@ -381,16 +423,20 @@ async function swapped(order, options) {
   /** What the iPad types, by the text it types it after: in the block that ends above, and in the one that ends below. */
   const above = [
     ...families.map((k) => [`three-${k}`, `iabove${k}`]),
-    ["quoteone-qup", "iaboveone"],
-    ["quotetwo-qup", "iabovetwo"],
-    ["line-qdo", "iabovequo"],
+    ...WHOLE.flatMap(({ up, down }) => [
+      [`holdone-${up}`, `iaboveone${up}`],
+      [`holdtwo-${up}`, `iabovetwo${up}`],
+      [`line-${down}`, `iabove${down}`],
+    ]),
     ["line-ddo", "iabovediv"],
   ];
   const below = [
     ...families.map((k) => [`one-${k}`, `ibelow${k}`]),
-    ["line-qup", "ibelowqup"],
-    ["quoteone-qdo", "ibelowone"],
-    ["quotetwo-qdo", "ibelowtwo"],
+    ...WHOLE.flatMap(({ up, down }) => [
+      [`line-${up}`, `ibelow${up}`],
+      [`holdone-${down}`, `ibelowone${down}`],
+      [`holdtwo-${down}`, `ibelowtwo${down}`],
+    ]),
     ["line-dup", "ibelowdiv"],
   ];
   await atOnce(world, order, {
@@ -400,8 +446,10 @@ async function swapped(order, options) {
     onWeb: async () => {
       const move = (needle, way) => onWeb.press(tab, `ControlOrMeta+Shift+Arrow${way}`, needle, { before: true });
       for (const [n, k] of families.entries()) await (n % 2 ? move(`alpha-${k}`, "Down") : move(`beta-${k}`, "Up"));
-      await move("quoteone-qup", "Up");
-      await move("quoteone-qdo", "Down");
+      for (const { up, down } of WHOLE) {
+        await move(`holdone-${up}`, "Up");
+        await move(`holdone-${down}`, "Down");
+      }
       for (const [way, beside] of [
         ["Up", "after-dup"],
         ["Down", "line-ddo"],
@@ -415,14 +463,14 @@ async function swapped(order, options) {
   const lost = [...above, ...below].map(([, typed]) => typed).filter((typed) => !text.includes(typed));
   const ends = [
     ...families.flatMap((k) => [...lines(k, `beta-${k} three-${k} iabove${k} four-${k}`, `alpha-${k} one-${k} ibelow${k} two-${k}`), `paragraph: after-${k}`]),
-    "paragraph >1: quoteone-qup iaboveone end-qup",
-    "paragraph >1: quotetwo-qup iabovetwo end-qup",
-    "paragraph: line-qup ibelowqup end-qup",
-    "paragraph: after-qup",
-    "paragraph: line-qdo iabovequo end-qdo",
-    "paragraph >1: quoteone-qdo ibelowone end-qdo",
-    "paragraph >1: quotetwo-qdo ibelowtwo end-qdo",
-    "paragraph: after-qdo",
+    ...WHOLE.flatMap(({ kind, up, down }) => [
+      ...lines(kind, `holdone-${up} iaboveone${up} end-${up}`, `holdtwo-${up} iabovetwo${up} end-${up}`),
+      `paragraph: line-${up} ibelow${up} end-${up}`,
+      `paragraph: after-${up}`,
+      `paragraph: line-${down} iabove${down} end-${down}`,
+      ...lines(kind, `holdone-${down} ibelowone${down} end-${down}`, `holdtwo-${down} ibelowtwo${down} end-${down}`),
+      `paragraph: after-${down}`,
+    ]),
     "divider",
     "paragraph: line-dup ibelowdiv end-dup",
     "paragraph: after-dup",
@@ -437,9 +485,13 @@ async function swapped(order, options) {
   );
   return lost;
 }
-const SWAP = "the browser moves a line, a quote or a divider past the block beside it while the iPad types in both";
+const SWAP = "the browser moves a line, a quote, a callout or a divider past the block beside it while the iPad types in both";
 /** What the iPad typed into the block that ends below, which the browser wrote anew. */
-const BELOW = [...SWAPPED.filter((k) => names.includes(k)).map((k) => `ibelow${k}`), "ibelowqup", "ibelowone", "ibelowtwo", "ibelowdiv"];
+const BELOW = [
+  ...SWAPPED.filter((k) => names.includes(k)).map((k) => `ibelow${k}`),
+  ...WHOLE.flatMap(({ up, down }) => [`ibelow${up}`, `ibelowone${down}`, `ibelowtwo${down}`]),
+  "ibelowdiv",
+];
 it(`${SWAP}: ${BROWSER_FIRST}`, async () => {
   expect(await swapped(BROWSER_FIRST, { strict: true })).toEqual([]);
 });

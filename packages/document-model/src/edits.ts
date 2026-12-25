@@ -8,6 +8,7 @@ import { planInsertInline, type InsertInline } from "./inlines";
 import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
 import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs } from "./wire";
+import { planCallout } from "./callout";
 
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
@@ -22,7 +23,7 @@ export type EditIntent =
     }
   | { type: "setBlockAttribute"; block: BlockRef; key: string; value: Attribute }
   | { type: "setBlockType"; block: BlockRef; blockType: "paragraph" | "heading"; level?: 1 | 2 | 3 }
-  /** Enter. With `stay`, as for a blank line of a pasted text, an empty line in a quote is split and not taken out of it. */
+  /** Enter. With `stay`, as for a blank line of a pasted text, an empty line in a quote or callout is split and not taken out. */
   | { type: "splitBlock"; block: BlockRef; offset: number; stay?: true }
   | { type: "insertHardBreak"; block: BlockRef; offset: number }
   | { type: "joinBlocks"; block: BlockRef; next: BlockRef }
@@ -30,6 +31,7 @@ export type EditIntent =
   | { type: "insertListItem"; list: BlockRef; before?: BlockRef; attrs?: Attributes }
   | { type: "convertToList"; block: BlockRef; listType: ListName }
   | { type: "wrapInQuote"; block: BlockRef }
+  | { type: "wrapInCallout" | "liftFromCallout"; block: BlockRef }
   | { type: "deleteBlock" | "backspaceAtBlockStart"; block: BlockRef };
 
 export type RefusalReason =
@@ -48,10 +50,10 @@ export interface Placement {
   head: Cursor;
   editedBlocks?: readonly Y.XmlElement[];
 }
-type Plan = (() => Placement | void) | RefusalReason;
-type ReadBlock = (entry: Entry, scope?: "attributes" | "subtree") => void;
+export type Plan = (() => Placement | void) | RefusalReason;
+export type ReadBlock = (entry: Entry, scope?: "attributes" | "subtree") => void;
 
-const caret = (y: Y.XmlElement, offset = 0): Placement => ({ anchor: { y, offset }, head: { y, offset } });
+export const caret = (y: Y.XmlElement, offset = 0): Placement => ({ anchor: { y, offset }, head: { y, offset } });
 const splitCaret = (left: Y.XmlElement, right: Y.XmlElement): Placement => ({ ...caret(right), editedBlocks: [left, right] });
 function withCaret(plan: Plan, y: Y.XmlElement, offset: number): Plan {
   if (typeof plan === "string" || plan === noChange) return plan;
@@ -65,6 +67,8 @@ const listNames = ["bulletList", "orderedList", "taskList"] as const;
 type ListName = (typeof listNames)[number];
 const isList = (name: string): name is ListName => (listNames as readonly string[]).includes(name);
 const isItem = (name: string) => name === "listItem" || name === "taskItem";
+/** Quotes and callouts: the same content, and the same keys at their edges on the web. */
+const isQuote = (name: string | undefined) => name === "blockquote" || name === "callout";
 const prose = (attrs: Record<string, unknown>, keep: readonly string[]) =>
   Object.fromEntries(keep.filter((key) => Object.hasOwn(attrs, key)).map((key) => [key, attrs[key]]));
 type TextSegment = Extract<Segment, { kind: "text" }>;
@@ -279,7 +283,7 @@ function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { type: "re
   };
 }
 
-function allows(snapshot: Inspection, entry: Entry, remove: number, ...insert: ProseMirrorNode[]) {
+export function allows(snapshot: Inspection, entry: Entry, remove: number, ...insert: ProseMirrorNode[]) {
   const parent = snapshot.parents.get(entry.parent);
   if (!parent) return insert.every((node) => !!schema.topNodeType.contentMatch.matchType(node.type));
   return parent.clean?.canReplace(entry.index, entry.index + remove, Fragment.fromArray(insert)) ?? false;
@@ -979,10 +983,10 @@ function deleteBlock(fragment: Y.XmlFragment, inspection: Inspection, entry: Ent
   };
 }
 
-/** Whether Enter takes this line out of its quote instead of splitting it: an empty one right inside the quote. */
+/** Whether Enter takes this line out of its quote or callout instead of splitting it: an empty one right inside it. */
 export function leavesQuote(inspection: Inspection, entry: Entry, { offset, stay }: Extract<EditIntent, { type: "splitBlock" }>): boolean {
   const empty = entry.view.kind === "text-block" && entry.view.length === 0 && offset === 0;
-  return empty && !stay && inspection.parents.get(entry.parent)?.view.name === "blockquote";
+  return empty && !stay && isQuote(inspection.parents.get(entry.parent)?.view.name);
 }
 
 function quoteEdit(
@@ -996,8 +1000,8 @@ function quoteEdit(
   const holder = inspection.parents.get(entry.parent);
   const previous = (holder?.children ?? inspection.roots)[entry.index - 1];
   const inside = type !== "backspaceAtBlockStart" || entry.index === 0;
-  const quote = type === "deleteBlock" && entry.view.name === "blockquote" ? entry : inside ? holder : previous;
-  if (quote?.view.name !== "blockquote") return;
+  const quote = type === "deleteBlock" && isQuote(entry.view.name) ? entry : inside ? holder : previous;
+  if (!quote || !isQuote(quote.view.name)) return;
   // Taking the last line out leaves the lines above it alone, so they may hold content this version does not know.
   const leavesRest = type === "splitBlock" && entry.index > 0 && entry.index === quote.children.length - 1;
   if (!entry.clean || (!quote.clean && !leavesRest)) return "protected-content";
@@ -1091,7 +1095,7 @@ function hiddenInQuote(fragment: Y.XmlFragment, inspection: Inspection, ref: Blo
   const item = Y.getItem(store, id);
   if (item.deleted || !(item.content instanceof Y.ContentType) || !(item.content.type instanceof Y.XmlElement)) return false;
   for (let parent = item.content.type.parent; parent instanceof Y.XmlElement; parent = parent.parent) {
-    if (parent.nodeName === "blockquote" && inspection.parents.get(parent)?.view.kind === "opaque-block") return true;
+    if (isQuote(parent.nodeName) && inspection.parents.get(parent)?.view.kind === "opaque-block") return true;
   }
   return false;
 }
@@ -1351,6 +1355,9 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
       return convertToList(inspection, entry, intent.listType, read);
     case "wrapInQuote":
       return wrapInQuote(inspection, entry);
+    case "wrapInCallout":
+    case "liftFromCallout":
+      return planCallout(fragment, inspection, entry, intent.type, read, trailingParagraph);
     case "indentListItem":
       return changeIndent(inspection, entry, true, read);
     case "outdentListItem":

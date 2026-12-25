@@ -53,7 +53,24 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   for (const name of ["bold", "italic", "underline", "strike", "code", "link"]) check(state.menu.includes(name), `No ${name} menu item`);
   check(state.menu.slice(0, 3).join() === "bold,italic,link" && state.menu.at(-1) === "system", "The edit menu does not start with Bold, Italic and Link");
   // Each block type is an action in the shortcut bar's menu, which works outside the text view's responder chain.
-  for (const name of ["blockType", "indent", "outdent", "toggleTask", "undo", "redo", "paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task", "quote", "divider"]) {
+  for (const name of [
+    "blockType",
+    "indent",
+    "outdent",
+    "toggleTask",
+    "undo",
+    "redo",
+    "paragraph",
+    "heading1",
+    "heading2",
+    "heading3",
+    "bullet",
+    "ordered",
+    "task",
+    "quote",
+    "callout",
+    "divider",
+  ]) {
     check(state.bar.includes(name), `No ${name} in the shortcut bar`);
   }
   // Code excludes every other mark, as on the web: it is checked on its own.
@@ -112,7 +129,12 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   await step("select", { selection: selection("intro", 3) });
   check((await step("controls")).caretFitsFont, "The caret is not as tall as the paragraph's font");
   cases.push("The caret is as tall as its line's font in a heading and a paragraph");
+  for (const callouts of [1, undefined]) {
+    await step("select", { selection: selection("intro", 3) });
+    await run("bar", "callout", (find) => find("intro")?.callouts?.length === callouts);
+  }
   cases.push("⌘⌥0–3, ⌘⇧7–9, Tab and ⇧Tab, and the shortcut bar's block menu, indent and outdent change the block");
+  cases.push("The block menu's Callout puts the line in a callout and takes it out again");
   cases.push("Changing a list's type is refused and leaves the Document as it was");
 
   await step("select", { selection: selection("intro", 3) });

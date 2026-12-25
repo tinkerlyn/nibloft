@@ -68,6 +68,7 @@ export function anyEdit(
   blocks: readonly Block[],
   r: Pick,
   token: (size: number) => string,
+  callouts = false,
 ): { intent: EditIntent; typed: string } | "undo" | "redo" | undefined {
   const all = flat(blocks);
   const texts = all.filter(isText);
@@ -81,6 +82,7 @@ export function anyEdit(
   const { ref } = block;
   const typed = token(1 + r(3));
   const moving = (intent: EditIntent) => ({ intent, typed: "" });
+  if (callouts && !r(5)) return moving({ type: r(2) ? "wrapInCallout" : "liftFromCallout", block: ref });
   switch (r(20)) {
     case 0:
     case 1:

@@ -177,7 +177,7 @@ it("tells the screen once its sessions are destroyed, so a page still on screen 
 
 it("reads a card's block for its sheet, named as the card is", async () => {
   const w = await world(cleanup);
-  seed(w, [p("alpha"), node("callout", { emoji: "💡" }, p("inside the callout"))]);
+  seed(w, [p("alpha"), node("tabsBlock", {}, node("tabsPanel", { title: "Tab" }, p("inside the tab")))]);
   const d = await w.launch();
   await d.download();
   const { editing } = screen(w, d);
@@ -186,9 +186,9 @@ it("reads a card's block for its sheet, named as the card is", async () => {
   const card = a.view!.blocks.find((block) => block.kind === "card")!;
   expect(card).toBeDefined();
   const sheet = editing.card("p", card.ref);
-  expect(sheet?.block.kind).toBe("callout");
+  expect(sheet?.block.kind).toBe("tabs");
   expect(sheet?.label).toBe(card.label);
-  expect(JSON.stringify(sheet?.block)).toContain("inside the callout");
+  expect(JSON.stringify(sheet?.block)).toContain("inside the tab");
   expect(editing.card("p", "not a ref")).toBeUndefined();
   a.opened.close();
   expect(editing.card("p", card.ref)).toBeUndefined();
@@ -404,7 +404,7 @@ function pathsToText(root: object, skip = new Set(["replica", "drafts", "options
 /** Two panes on a page holding the owner's text and a card, with typing unsent; every accessor finds the text first. */
 async function openedWithCard() {
   const w = await world(cleanup);
-  seed(w, [p("Owner qzxownerword"), node("callout", { emoji: "💡" }, p("Card qzxcardword")), p("tail")]);
+  seed(w, [p("Owner qzxownerword"), node("tabsBlock", {}, node("tabsPanel", { title: "Tab" }, p("Card qzxcardword"))), p("tail")]);
   const d = await w.launch();
   await d.download();
   const { editing } = screen(w, d);
