@@ -121,7 +121,7 @@ export function usePageInference(page: PageDetail, menu: HTMLElement | null, clo
       if (detail?.type === "access" || (detail?.type === "page" && detail.pageId === id)) accessChanged();
     };
     const stopSession = subscribeToSessionChange(reset);
-    const stopFence = subscribeAuthorizationFence(accessChanged);
+    const stopFence = subscribeAuthorizationFence(accessChanged, id);
     const pageHide = () => flushSync(reset);
     window.addEventListener(surfaceLiveEvent, live);
     window.addEventListener("pagehide", pageHide);

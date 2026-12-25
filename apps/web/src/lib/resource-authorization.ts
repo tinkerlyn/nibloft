@@ -2,11 +2,11 @@ import { atLeast, type FileInfo, type PageDetail, type SyncedBlockInfo } from "@
 import { matchPolicyPrincipal, resolveWorkspacePolicy, waitForAccountPolicy } from "./client-policy";
 import {
   accountAuthorization,
-  authorizationGeneration,
   hasAuthorizationSession,
   hasPageAccessLoss,
   hasPageEditLoss,
   isLegacyAuthorization,
+  lossGeneration,
   mayServeLegacyAssets,
   mayServeLegacyPageAsset,
   mayUseLegacyPage,
@@ -21,6 +21,7 @@ const workspacePath = /^\/workspaces\/([^/?#]+)/;
 const pagePath = /^\/pages\/([^/?#]+)(?=[/?#]|$)/;
 const filePath = /^\/attachments\/([^/?#]+)/;
 export const attachmentInfoPath = /^\/attachments\/([^/?#]+)\/info(?:\?|$)/;
+const ATTACHMENT = /^attachment:/;
 export const attachmentAccessId = (id: string) => `attachment:${id}`;
 const blockPath = /^\/synced-blocks\/([^/?#]+)/;
 const databasePath = /^\/databases\/([^/?#]+)/;
@@ -28,13 +29,31 @@ const pageDetailPath = /^\/pages\/([^/?#]+)(?:\?|$)/;
 const accountData = /^\/(?:me\/reader-settings|home|plugins|users|groups)(?:[/?#]|$)/;
 const pageLists = new Set(["/favorites", "/pages/shared"]);
 const files = new Map<string, { pageId: string; workspaceId: string }>();
-let mappedGeneration = -1;
+let mappedGeneration: string | undefined;
 
 function resetMappings() {
-  const generation = authorizationGeneration();
+  const generation = lossGeneration();
   if (mappedGeneration === generation) return;
   mappedGeneration = generation;
   files.clear();
+}
+
+/** The pages, databases, synced blocks and files a request is for: its answer is void once one of them is lost. */
+export function resourcesOf(path: string) {
+  const row = ROW_PATH.exec(path);
+  return row ? [row[1], row[2]] : [pageFor(path)];
+}
+
+/** Whether an answer names one of these resources. */
+export function mentions(data: unknown, ids: readonly string[]) {
+  if (!ids.length || !data) return false;
+  let text: string;
+  try {
+    text = JSON.stringify(data) ?? "";
+  } catch {
+    return true;
+  }
+  return ids.some((id) => text.includes(JSON.stringify(id.replace(ATTACHMENT, ""))));
 }
 
 function pageFor(path: string) {

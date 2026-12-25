@@ -25,6 +25,12 @@ export function validateMobileDiscovery(descriptor: z.input<typeof discoverySche
   return parsed;
 }
 
+/**
+ * Requests a minute from one address, before anyone is known: a class or an office can share it. For 50 people that is
+ * 24 each, where a web tab in use asks about twice a minute and once more per load.
+ */
+export const DISCOVERY_REQUESTS_PER_MINUTE = 1200;
+
 export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileAdvertisement }> = async (app, { describe }) => {
   const readId = app.db.$client.prepare<[], string>("SELECT instance_id FROM mobile_instance WHERE id = 1").pluck();
   let instanceId = readId.get();
@@ -41,12 +47,23 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
   const unavailableMessage = "Mobile discovery requires APP_URL to be an HTTP(S) origin without a path, query or fragment.";
   if (!discoveryAvailable) app.log.warn(unavailableMessage);
 
+  // The answer changes only with the settings behind it: the same ones are not checked and hashed again.
+  let last: { source: string; body: string; tag: string } | undefined;
+  const answer = (descriptor: z.input<typeof discoverySchema>) => {
+    const source = JSON.stringify(descriptor);
+    if (last?.source !== source) {
+      const body = JSON.stringify(validateMobileDiscovery(descriptor));
+      last = { source, body, tag: `"${createHash("sha256").update(body).digest("hex")}"` };
+    }
+    return last;
+  };
+
   app.get(
     "/discovery",
     {
       config: { mobileScopes: [{ methods: ["GET", "HEAD"], credentials: "public" }] },
       preHandler: app.rateLimit({
-        max: 120,
+        max: DISCOVERY_REQUESTS_PER_MINUTE,
         timeWindow: "1 minute",
         errorResponseBuilder: () => new HttpError(429, "too_many_requests", t("error.tooManyRequests")),
       }),
@@ -58,7 +75,7 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
       const { name, logoUrl, accentColor, signInMessage } = getBranding(app.db);
       const { pageTypes } = pageTypeCapabilities(app.db);
       const advertisement = describe();
-      const descriptor = validateMobileDiscovery({
+      const { body, tag } = answer({
         contractVersion: 2,
         minContractVersion: 2,
         issuer,
@@ -76,8 +93,6 @@ export const mobileDiscoveryRoutes: FastifyPluginAsync<{ describe: () => MobileA
         },
       });
 
-      const body = JSON.stringify(descriptor);
-      const tag = `"${createHash("sha256").update(body).digest("hex")}"`;
       const condition = req.headers["if-none-match"];
       reply.header("cache-control", "private, no-cache").header("etag", `W/${tag}`);
       if (condition?.trim() === "*" || condition?.match(/(?:W\/)?"[^"]*"/g)?.some((candidate) => candidate === tag || candidate === `W/${tag}`)) {

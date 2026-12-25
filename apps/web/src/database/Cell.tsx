@@ -17,6 +17,7 @@ import {
 } from "@nibloft/shared";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
 import { parkPageEdit } from "../lib/offline";
+import { OpenPageContext } from "../lib/open-resource";
 import { mayUseDraft } from "../lib/draft-access";
 import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { getSessionUser } from "../lib/session";
@@ -341,6 +342,7 @@ function InlineEditor({ prop, value, rowId, databaseId, onChange, onDone }: Cell
   const [text, setText] = useState(initial);
   const [invalid, setInvalid] = useState(false);
   const draft = useRef<string | undefined>(undefined);
+  const openPage = useContext(OpenPageContext);
   useEffect(() => {
     const owner = getSessionUser()?.id;
     if (!databaseId || !owner) return;
@@ -351,8 +353,8 @@ function InlineEditor({ prop, value, rowId, databaseId, onChange, onDone }: Cell
       if (typeof next === "number" && Number.isNaN(next)) return;
       draft.current = undefined;
       parkPageEdit(owner, `/databases/${databaseId}/rows/${rowId}`, { values: { [prop.id]: next } });
-    });
-  }, [databaseId, initial, isNumber, prop.id, prop.type, rowId]);
+    }, databaseId, rowId, openPage);
+  }, [databaseId, initial, isNumber, openPage, prop.id, prop.type, rowId]);
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => input.current?.focus(), []);
 

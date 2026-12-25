@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { getFocusedPane } from "./panes";
-import { checkAuthorization } from "./offline-authorization";
+import { checkAuthorization, lossGeneration } from "./offline-authorization";
 import { captureContentAccess } from "./content-access";
 
 /**
@@ -110,6 +110,8 @@ const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() 
  */
 export async function printPage(options: PrintOptions, allowed = captureContentAccess()) {
   if (!allowed()) return;
+  // Content of anything lost meanwhile may still be on the sheets.
+  const before = lossGeneration();
   saveOptions(options);
   applyOptions(options);
   setPrinting(true);
@@ -118,7 +120,7 @@ export async function printPage(options: PrintOptions, allowed = captureContentA
   await imagesLoaded(document.querySelector("main") ?? document.body, 3000);
   try {
     flushSync(checkAuthorization);
-    if (allowed()) window.print();
+    if (allowed() && before === lossGeneration()) window.print();
   } finally {
     // window.print() returns once the dialog is closed (most browsers); afterprint may not come on all of them.
     setPrinting(false);

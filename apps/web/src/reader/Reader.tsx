@@ -15,7 +15,7 @@ import { isMac } from "../components/QuickCapture";
 import { usePdfDocument, usePdfPageMetrics, type LoadedPdf } from "./usePdfDocument";
 import { useOnline } from "../lib/api";
 import { annotationStore, useAnnotations, useAnnotationStatus, type AnnotationStore } from "./annotations";
-import { authorizationGeneration, subscribeAuthorization } from "../lib/offline-authorization";
+import { resourceGeneration, subscribeAuthorization } from "../lib/offline-authorization";
 import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
 import { surfaceLiveEvent, type SurfaceLiveEvent } from "../lib/live";
 import { mayUseDraft } from "../lib/draft-access";
@@ -52,7 +52,7 @@ const zoomOf = (z: ReaderZoom | null | undefined): Zoom | null =>
  */
 export default function Reader({ info, embedded = false }: { info: FileInfo; embedded?: boolean }) {
   const { user } = useSession();
-  const generation = useSyncExternalStore(subscribeAuthorization, authorizationGeneration);
+  const generation = useSyncExternalStore(subscribeAuthorization, () => resourceGeneration(attachmentAccessId(info.file.id), info.page.id));
   const stamp = useSyncExternalStore(subscribeToSessionChange, sessionStamp);
   const scope = JSON.stringify([
     user?.id,

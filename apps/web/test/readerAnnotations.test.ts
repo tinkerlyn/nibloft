@@ -18,7 +18,7 @@ vi.mock("../src/components/Toasts", () => ({ toast: (input: { text: string }) =>
 import { annotationStore, type AnnotationSet } from "../src/reader/annotations";
 import { readerKeys } from "../src/lib/reader";
 import { endPolicySession, refreshClientPolicy, startPolicySession } from "../src/lib/client-policy";
-import { authorizationGeneration, authorizationNetwork, checkAuthorization } from "../src/lib/offline-authorization";
+import { authorizationNetwork, checkAuthorization, resourceGeneration } from "../src/lib/offline-authorization";
 import type { AnnotationDestination } from "../src/reader/annotation-journal";
 import { askAboutPdfInk, listPdfInkDrafts, recoverPdfInk } from "../src/reader/annotation-recovery";
 import { verifyAnnotationAccess } from "../src/reader/annotation-access";
@@ -1243,12 +1243,14 @@ describe("reader: durable annotation drafts", () => {
       who = name,
       scope: AnnotationDestination = destination,
     ): Promise<{ store: ReturnType<typeof annotationStore>; list: () => Promise<void> }> {
-      const generation = authorizationGeneration();
+      // The reader starts again when its file or its page was lost.
+      const access = () => resourceGeneration(`attachment:${scope.attachmentId}`, scope.pageId);
+      const generation = access();
       const cache = new QueryClient();
       const store = annotationStore(cache, scope.attachmentId, { id: who, name: who }, scope);
       cleanups.push(store.dispose);
       await store.connect();
-      if (generation !== authorizationGeneration()) {
+      if (generation !== access()) {
         store.dispose();
         return open(who, scope);
       }

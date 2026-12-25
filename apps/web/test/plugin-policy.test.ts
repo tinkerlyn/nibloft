@@ -7,9 +7,9 @@ import { activate as activateTimer } from "../../server/plugins/timer/client.js"
 import { endPolicySession, refreshClientPolicy, startPolicySession, trackWorkspacePolicy, waitForClientPolicy } from "../src/lib/client-policy";
 import { api } from "../src/lib/api";
 import { changingSession } from "../src/lib/session-change";
-import { invalidateWorkspaceAuthorization } from "../src/lib/offline-authorization";
+import { invalidatePageAuthorization, invalidateWorkspaceAuthorization } from "../src/lib/offline-authorization";
 import {
-  activateClient, appWidgets, blockRenderer, capturePluginAccess, fileCellSources, fileSources, loadPlugins, pluginActions, pluginSidebarItems, selectionMenus, setEnabledPlugins,
+  activateClient, appWidgets, blockRenderer, capturePluginAccess, fileCellSources, fileSources, loadPlugins, pluginActions, pluginSidebarItems, selectionMenus, setEnabledPlugins, subscribeToAppPlugins,
   type ClientPluginApi, type PluginFileCellContext,
 } from "../src/plugins/registry";
 
@@ -165,6 +165,31 @@ it("closes a separately rooted source picker and drops late source metadata at a
   await expect(pending).resolves.toBeUndefined();
   expect(host.remove).toHaveBeenCalledOnce();
   expect(pluginRoot.unmount).toHaveBeenCalledOnce();
+});
+
+it("closes a picker opened for a page when that page is lost on its own, and not when another one is", async () => {
+  fetchMock.mockImplementation(async (url) => (url === list ? catalog(true) : policyResponse(true)));
+  await signIn("alice");
+  const untrack = trackWorkspacePolicy("team");
+  const changed = vi.fn();
+  const stop = subscribeToAppPlugins(changed);
+  try {
+    await waitForClientPolicy();
+    const host = { hidden: false, remove: vi.fn() };
+    vi.stubGlobal("document", { createElement: () => host, body: { appendChild: vi.fn() } });
+    sdk.registerFileSource({ label: "Source", pick: async () => (await sdk.ui.showDialog<never[]>(() => null)) ?? [] });
+    const pending = fileSources("team", "page")[0]!.pick({ pageId: "page", multiple: true });
+    changed.mockClear();
+    invalidatePageAuthorization("embedded");
+    expect(host.hidden).toBe(false);
+    expect(changed).toHaveBeenCalled();
+    invalidatePageAuthorization("page");
+    expect(host.hidden).toBe(true);
+    await expect(pending).resolves.toEqual([]);
+  } finally {
+    stop();
+    untrack();
+  }
 });
 
 it("keeps legacy pickers available on pages and accepts only raw File results from Files-cell pickers", async () => {

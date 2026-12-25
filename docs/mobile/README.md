@@ -55,7 +55,7 @@ The server validates its own advertisement so a misspelled or undeclared flag fa
 
 - Use the existing JSON error shape `{ "error": "<code>", "message": "<localized text>" }` via `HttpError`.
   Clients branch on HTTP status and `error`. The existing OAuth endpoints retain their OAuth error format.
-- Public discovery is limited to 120 requests per minute per IP using the server's trusted proxy configuration.
+- Public discovery is limited to 1,200 requests per minute per IP using the server's trusted proxy configuration.
   Clients share the proxy's IP budget if the server doesn't trust the proxy. New routes should specify limits
   appropriate to their operation and caller, with IP budgets for public endpoints
   and authenticated principal budgets for expensive authenticated work. Return `429 too_many_requests` with

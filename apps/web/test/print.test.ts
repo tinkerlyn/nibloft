@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DEFAULT_PRINT_OPTIONS, printPage, readPrintOptions } from "../src/lib/print";
 import { captureContentAccess } from "../src/lib/content-access";
-import { acceptAuthorization, beginAuthorization, endAuthorization, invalidateWorkspaceAuthorization } from "../src/lib/offline-authorization";
+import {
+  acceptAuthorization,
+  beginAuthorization,
+  endAuthorization,
+  invalidatePageAuthorization,
+  invalidateWorkspaceAuthorization,
+} from "../src/lib/offline-authorization";
 
 const storage = (value: string | null) => ({ getItem: () => value, setItem: () => {} });
 
@@ -56,12 +62,23 @@ it("does not print an old page after access is lost while the print dialog is pr
     await before;
     expect(print).toHaveBeenCalledOnce();
 
+    // Something embedded in the page was lost, and may still be on the sheets. The next try prints the page without it.
+    const embedded = printPage(DEFAULT_PRINT_OPTIONS, allowed);
+    invalidatePageAuthorization("embedded");
+    await finish();
+    await embedded;
+    expect(print).toHaveBeenCalledOnce();
+    const again = printPage(DEFAULT_PRINT_OPTIONS, allowed);
+    await finish();
+    await again;
+    expect(print).toHaveBeenCalledTimes(2);
+
     const pending = printPage(DEFAULT_PRINT_OPTIONS, allowed);
     invalidateWorkspaceAuthorization("team-space");
     await finish();
     await pending;
     await printPage(DEFAULT_PRINT_OPTIONS, allowed);
-    expect(print).toHaveBeenCalledOnce();
+    expect(print).toHaveBeenCalledTimes(2);
   } finally {
     endAuthorization();
     vi.unstubAllGlobals();

@@ -1,6 +1,6 @@
 import { mayUseDraft, verifyDraftAccess } from "../lib/draft-access";
 import { ApiError } from "../lib/api";
-import { authorizationGeneration, authorizedPageWorkspace, checkAuthorization, workspaceAuthorization } from "../lib/offline-authorization";
+import { authorizedPageWorkspace, checkAuthorization, resourceGeneration, workspaceAuthorization } from "../lib/offline-authorization";
 import { sessionStamp } from "../lib/session-change";
 import { recoveryUnavailable, withRecoverySession, type RecoveryScope } from "./client";
 
@@ -8,13 +8,13 @@ export function inkRecoveryScope(accountId: string, pageId: string, workspaceId:
   let scope: RecoveryScope | undefined;
   let nextAttempt = 0;
   const stamp = sessionStamp();
-  const generation = authorizationGeneration();
+  const generation = resourceGeneration(pageId);
   const active = () => {
     checkAuthorization();
     return (
       !signal.aborted &&
       stamp === sessionStamp() &&
-      generation === authorizationGeneration() &&
+      generation === resourceGeneration(pageId) &&
       authorizedPageWorkspace(pageId) === workspaceId &&
       workspaceAuthorization(workspaceId) !== "unavailable" &&
       mayUseDraft(pageId)

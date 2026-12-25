@@ -12,7 +12,7 @@ import { mobileContractRangeSchema, mobileDiscoverySchema, negotiateMobileContra
 import { buildApp } from "../src/app.js";
 import { loadConfig } from "../src/config.js";
 import { openDb } from "../src/db/index.js";
-import { validateMobileDiscovery } from "../src/mobile/discovery.js";
+import { DISCOVERY_REQUESTS_PER_MINUTE, validateMobileDiscovery } from "../src/mobile/discovery.js";
 import { mobileArea as assets } from "../src/mobile/assets/index.js";
 import { makeApp, setupAdmin } from "./helpers.js";
 
@@ -308,7 +308,7 @@ it.each([
 it("uses the API error shape and Retry-After when public discovery is throttled", async () => {
   const app = await makeApp();
   try {
-    for (let i = 0; i < 120; i++) expect((await app.inject(discovery)).statusCode).toBe(200);
+    for (let i = 0; i < DISCOVERY_REQUESTS_PER_MINUTE; i++) expect((await app.inject(discovery)).statusCode).toBe(200);
     const rejected = await app.inject(discovery);
     expect(rejected.statusCode).toBe(429);
     expect(Number(rejected.headers["retry-after"])).toBeGreaterThan(0);

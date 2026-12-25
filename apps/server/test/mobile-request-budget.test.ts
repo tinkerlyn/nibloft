@@ -2,6 +2,7 @@ import type { FastifyInstance } from "fastify";
 import { MOBILE_CLIENT_ID } from "@nibloft/shared";
 import { afterAll, afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { MobileRouteScope } from "../src/mobile/access.js";
+import { DISCOVERY_REQUESTS_PER_MINUTE } from "../src/mobile/discovery.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, PATH, signInDevice } from "./mobile-session-helpers.js";
 
@@ -129,7 +130,7 @@ it("which request shapes are charged (one at a time)", async () => {
     const first = (await fn(token)).statusCode;
     let n = 1;
     let hit = false;
-    const requestLimit = name === "discovery" ? 120 : LIMIT;
+    const requestLimit = name === "discovery" ? DISCOVERY_REQUESTS_PER_MINUTE : LIMIT;
     while (n < requestLimit + 5) {
       const r = await fn(token);
       n++;

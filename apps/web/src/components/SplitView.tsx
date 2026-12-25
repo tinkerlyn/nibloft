@@ -45,6 +45,7 @@ import {
 import { sideOf, useTabs } from "../lib/tabs";
 import type { PublicUser } from "@nibloft/shared";
 import { useMedia } from "../lib/mobile";
+import { holdSplitView } from "../lib/offline-authorization";
 import { useSession } from "../lib/session";
 import { useRegisterActions } from "../lib/actions";
 import { placeRoutes } from "../routes";
@@ -135,6 +136,7 @@ export function SplitView({ children }: { children: ReactNode }) {
   useEffect(() => setSplitRoom(room && !immersive), [room, immersive]);
   const keepSideMounted = room && !!side && !!user;
   const shown = keepSideMounted && !immersive;
+  useLayoutEffect(() => (keepSideMounted ? holdSplitView() : undefined), [keepSideMounted]);
   const focused = getFocusedPane();
   const pinned = shown ? getPinnedPane() : null;
 

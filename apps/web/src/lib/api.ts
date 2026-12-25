@@ -14,9 +14,18 @@ import {
 } from "@nibloft/shared";
 
 import { changingSession, sessionChanging, sessionStamp } from "./session-change";
-import { accountAuthorization, authorizationGeneration, authorizationNetwork, checkAuthorization, hasAuthorizationSession, invalidatePageAuthorization, invalidateWorkspaceAuthorization } from "./offline-authorization";
+import {
+  accountAuthorization,
+  authorizationNetwork,
+  checkAuthorization,
+  hasAuthorizationSession,
+  invalidatePageAuthorization,
+  invalidateWorkspaceAuthorization,
+  resourceGeneration,
+  watchLosses,
+} from "./offline-authorization";
 import { offlineAccessMessage } from "./offline-access-message";
-import { admitLiveResource, attachmentAccessId, attachmentInfoPath, offlineResponse } from "./resource-authorization";
+import { admitLiveResource, attachmentAccessId, attachmentInfoPath, mentions, offlineResponse, resourcesOf } from "./resource-authorization";
 import {
   policyMessage,
   policyRequest,
@@ -26,6 +35,7 @@ import {
   storageChanged,
   suspendWorkspacePluginPolicies,
 } from "./client-policy";
+import { forgetServerIdentity } from "./server-identity";
 import { storageLimitReason } from "./storage-limit";
 
 export class ApiError extends Error {
@@ -85,6 +95,7 @@ export const isOfflineError = (e: unknown): e is ApiError => e instanceof ApiErr
 let reachable = true;
 const listeners = new Set<() => void>();
 function setReachable(value: boolean) {
+  if (!value) forgetServerIdentity();
   authorizationNetwork(value && navigator.onLine);
   if (value === reachable) return;
   reachable = value;
@@ -158,16 +169,22 @@ export function apiIfChanged<T>(path: string, etag: string | null | undefined) {
   return request<T>(path, { etag });
 }
 
-async function request<T>(path: string, init: RequestOptions & { etag?: string | null }) {
+type Answer<T> = { data: T | null; etag: string | null; fromOffline: boolean };
+
+async function request<T>(path: string, init: RequestOptions & { etag?: string | null }): Promise<Answer<T>> {
   checkAuthorization();
   const stamp = sessionStamp();
-  const generation = authorizationGeneration();
+  // A page lost elsewhere on the screen leaves this request alone, unless it is for that page or its answer names it.
+  const resources = resourcesOf(path);
+  const generation = resourceGeneration(...resources);
+  const lostSince = watchLosses();
+  const read = !init.method || init.method === "GET";
   const privateData =
     /^\/auth\/me\/teams(?:\?|$)/.test(path) ||
     (path !== "/setup" && path !== "/health" && !/^\/(?:public|forms|auth|invitations)(?:[/?#]|$)/.test(path));
   const stillCurrent = () => {
     checkAuthorization();
-    return stamp === sessionStamp() && generation === authorizationGeneration() && !sessionChanging() && !init.signal?.aborted;
+    return stamp === sessionStamp() && generation === resourceGeneration(...resources) && !sessionChanging() && !init.signal?.aborted;
   };
   const locked = () => new ApiError(403, "offline_access_locked", offlineAccessMessage());
   if (privateData && sessionChanging()) throw locked();
@@ -219,13 +236,15 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
     if (!permitted || !stillCurrent()) throw locked();
     return { data: permitted.data as T, fromOffline, etag: res.headers.get("etag") };
   }
-  if (privateData && res.ok && (!init.method || init.method === "GET") && hasAuthorizationSession()) {
+  if (privateData && res.ok && read && hasAuthorizationSession()) {
     if (accountAuthorization() === "locked") throw locked();
     const allowed = await admitLiveResource(path, data, stillCurrent, async (id) => {
       const host = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(id)}?offline-access=1`, init.signal);
       return host.fromOffline ? undefined : host.data.page;
     });
     if (!allowed || !stillCurrent()) throw locked();
+    // An answer that names what was lost in the meantime is from before the loss: it is dropped, and asked for again.
+    if (mentions(data, lostSince())) return request<T>(path, init);
   }
   if (res.status === 304 && init.etag) {
     if (privateData && hasAuthorizationSession() && ["locked", "unknown"].includes(accountAuthorization())) throw locked();
@@ -233,14 +252,13 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
   }
   if (!res.ok) {
     if (!fromOffline && [403, 404].includes(res.status) && !policyMessage(data?.error ?? "")) {
-      const read = !init.method || init.method === "GET";
       const refusedPageEdit = res.status === 404 && init.method === "PATCH" && /^\/pages\/[^/?#]+$/.test(path);
       const id = (read || refusedPageEdit) && /^\/(?:pages|databases|synced-blocks)\/([^/?#]+)(?:\?|$)/.exec(path)?.[1];
       if (id) invalidatePageAuthorization(id);
       const attachment = read && attachmentInfoPath.exec(path)?.[1];
       if (attachment) invalidatePageAuthorization(attachmentAccessId(attachment));
       const workspace = /^\/workspaces\/([^/?#]+)(?:\/pages)?(?:\?|$)/.exec(path)?.[1];
-      if (workspace && (!init.method || init.method === "GET")) invalidateWorkspaceAuthorization(workspace);
+      if (workspace && read) invalidateWorkspaceAuthorization(workspace);
     }
     throw onError(res.status, data, res.headers.get("retry-after"));
   }
