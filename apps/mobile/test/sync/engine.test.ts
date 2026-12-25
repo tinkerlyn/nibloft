@@ -230,6 +230,46 @@ async function fixture(driver = nodeSql) {
 }
 const context = { generation, session: "session-a" };
 
+describe("a command queued while a pass runs", () => {
+  /** Runs `queue` as a pass that sends one rename ends, when it has chosen all it sends. */
+  async function whilePassEnds(queue: (engine: SyncEngine) => Promise<unknown>) {
+    const f = await fixture();
+    const { engine } = await f.open();
+    expect(await engine.sync()).toEqual({ phase: "idle" });
+    await engine.enqueue(draft("First"), {}, context);
+    const passes: string[] = [];
+    engine.subscribe(() => {
+      if (engine.getSnapshot().phase === "checking") passes.push("pass");
+    });
+    const reconcile = engine.filePages.reconcile.bind(engine.filePages);
+    vi.spyOn(engine.filePages, "reconcile").mockImplementationOnce(async (...args) => {
+      await queue(engine);
+      return reconcile(...args);
+    });
+    const state = await engine.sync();
+    return { f, passes, state };
+  }
+
+  it("leaves with one more pass when its sender asked for it, not with the next regular sync", async () => {
+    const { f, passes, state } = await whilePassEnds(async (engine) => {
+      await engine.enqueue(create(), {}, context);
+      void engine.sync();
+    });
+    expect(state).toEqual({ phase: "idle" });
+    expect(f.submissions.map((batch) => (JSON.parse(batch) as { type: string }[]).map(({ type }) => type))).toEqual([["page.rename"], ["page.create"]]);
+    expect(passes).toHaveLength(2);
+  });
+
+  it("does not run again for a caller that queued nothing, however often it asks", async () => {
+    const { f, passes, state } = await whilePassEnds(async (engine) => {
+      for (let call = 0; call < 5; call++) void engine.sync();
+    });
+    expect(state).toEqual({ phase: "idle" });
+    expect(f.submissions).toHaveLength(1);
+    expect(passes).toHaveLength(1);
+  });
+});
+
 describe("File page journal", () => {
   const bytes = Buffer.from("%PDF-1.7\nimmutable");
   const file = { filename: "Chapter 1.PDF", size: bytes.length, hash: createHash("sha256").update(bytes).digest("hex"), contentType: "application/pdf" };

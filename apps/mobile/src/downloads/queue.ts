@@ -36,7 +36,7 @@ import { attachmentGrantKey, downloadOwner, removeAsset, removePage, removePages
 import { coversDue, refreshCoverManifests } from "./covers";
 import { settingsSource } from "./settingsSource";
 import { ReaderScopes, type ReadFailure } from "./readers";
-import { dirtyPages, retentionTables } from "./retention";
+import { dirtyPages, retentionTables, unsentDocuments } from "./retention";
 import {
   completeCopy,
   DownloadFenced,
@@ -132,6 +132,14 @@ type MetadataWrite = {
   write: (tx: WriteTransaction, applied?: boolean) => Task<void>;
   body?: FetchedBody;
 };
+/**
+ * An open page whose update rows changed. `changed`: since the last plan. `unsent`: it had rows still to be sent then, so
+ * that more of them ask for nothing. `askedAt`: when the check last asked for is, or was, due.
+ */
+type WrittenPage = { changed: boolean; unsent: boolean; askedAt: number };
+/** Typing makes the queue check an open page for a newer body once in this time at most. */
+const writtenCheckAfter = 10_000;
+
 /** An editing session that holds a page (`holdForEditing`). */
 export type EditingHold = {
   /** Whether a newer body is stored through `store`: the session has read the page, and stores what it calls for. */
@@ -242,6 +250,8 @@ export class DownloadQueue {
 
   private reconcileAfter = -Infinity;
   private refreshDue = new Map<string, number>();
+  /** Open pages whose update rows changed while the reader showed them (`checkWritten`). */
+  private written = new Map<string, WrittenPage>();
   /** Pages an editing session holds, with the number of holds: their routine refresh is the session's. */
   private editing = new Map<string, number>();
   /** Per held page, its sessions (`holdForEditing`): a newer body is stored through one that applies it itself. */
@@ -304,7 +314,11 @@ export class DownloadQueue {
       if (frames) this.seed = true;
       let documentAccessChanged = false;
       for (const { table, key } of changes) {
-        if (table === "document_updates" && key && this.readers.current.get(key) === "auto") this.refreshDue.set(key, 0);
+        if (table === "document_updates" && key && this.readers.current.get(key) === "auto") {
+          const page = this.written.get(key);
+          if (page) page.changed = true;
+          else this.written.set(key, { changed: true, unsent: false, askedAt: -Infinity });
+        }
         if (table === documentEditHolds && key) {
           this.documentAccessVersions.set(key, this.documentAccessVersion(key) + 1);
           documentAccessChanged = true;
@@ -622,6 +636,29 @@ export class DownloadQueue {
     return this.replica.readSnapshot((tx) => readData(tx, now, this.drafts.current, this.readers.current, this.canvases.current));
   }
 
+  /**
+   * Makes the open pages whose rows changed since the last plan due: as something is typed into a page whose rows were
+   * all sent, and once the server has them all again, when the body can catch up. Nothing in between: a check for every
+   * keystroke used up the requests a minute that the text itself needs to leave (the README, "The page that is typed
+   * into"). A page is asked for once in `writtenCheckAfter` at most.
+   */
+  private checkWritten(unsent: ReadonlySet<string>, now: number) {
+    for (const [id, page] of this.written) {
+      if (this.readers.current.get(id) !== "auto") {
+        this.written.delete(id);
+        continue;
+      }
+      if (!page.changed) continue;
+      const waited = page.unsent;
+      page.changed = false;
+      page.unsent = unsent.has(id);
+      if (waited && page.unsent) continue;
+      // A check still to come sees this change too.
+      page.askedAt = page.askedAt > now ? Math.min(page.askedAt, now + writtenCheckAfter) : Math.max(now, page.askedAt + writtenCheckAfter);
+      this.refreshDue.set(id, Math.min(this.refreshDue.get(id) ?? Infinity, page.askedAt));
+    }
+  }
+
   private async pass() {
     if (!this.accountAllowed() || this.replica.restoredFromBackup) {
       this.readers.finish(this.view, "account");
@@ -646,6 +683,7 @@ export class DownloadQueue {
       this.hasSurfaceDownload = true;
     }
     const data = replan ? await this.readData(now) : this.data!;
+    const unsent = replan && this.written.size ? await this.replica.readSnapshot(unsentDocuments) : undefined;
     this.gate ??= await this.replica.readSnapshot(downloadGate);
     // A snapshot opened before a purge must never replace its invalidation.
     if (this.invalid) return;
@@ -665,6 +703,7 @@ export class DownloadQueue {
         this.refreshDue.set(id, now + refreshAfter);
       }
     }
+    if (unsent) this.checkWritten(unsent, now);
     this.data = data;
     if (replan && this.selectionRevision === this.plannedRevision) {
       this.hasSurfaceDownload = [...data.stored.values()].some((state) => state.version?.startsWith("surface:"));

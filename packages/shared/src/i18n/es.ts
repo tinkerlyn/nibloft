@@ -5002,4 +5002,7 @@ export const es: Catalogue = {
   "mobileDocumentEditor.mentions": "Sugerencias",
   "mobileDocumentEditor.mentions.count": { one: "{count} sugerencia", other: "{count} sugerencias" },
   "mobileDocumentEditor.banner": "Estado de la página",
+  "mobileDocumentEditor.unsent.waiting": "Aún no se ha enviado",
+  "mobileDocumentEditor.unsent.offline": "Sin conexión · Los cambios se enviarán al volver a conectarte.",
+  "mobileDocumentEditor.unsent.none": "No quedan cambios sin enviar",
 };

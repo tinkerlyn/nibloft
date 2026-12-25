@@ -151,8 +151,11 @@ describe.each(hidden)("a draft on someone else's line, %s", (_name, open, hide) 
  */
 describe("typing that may be missing from the text shown", () => {
   const NOTE = "Call Anna at 5 about the contract";
-  /** Row `r1` as someone else left it, with letter `at` of their line deleted, and NOTE typed below it in `saves` saves. */
-  async function noted(saves: number, at?: number) {
+  /**
+   * Row `r1` as someone else left it, with letter `at` of their line deleted, and NOTE typed below it in `saves` saves.
+   * `old`: each in a row of its own, as build 11 wrote them, which `build11` then takes the records of.
+   */
+  async function noted(saves: number, at?: number, old = false) {
     const d = await rows();
     if (at !== undefined) {
       d.server.web("r1", removal(d.server.snapshot("r1").update, at));
@@ -160,7 +163,12 @@ describe("typing that may be missing from the text shown", () => {
     }
     const draft = await draftRow(d, "r1");
     const theirs = await draft.text();
-    await draft.save(...Array.from({ length: saves }, (_, index) => `${theirs}\n${NOTE.slice(0, Math.ceil((NOTE.length * (index + 1)) / saves))}`));
+    const texts = Array.from({ length: saves }, (_, index) => `${theirs}\n${NOTE.slice(0, Math.ceil((NOTE.length * (index + 1)) / saves))}`);
+    if (!old) await draft.save(...texts);
+    else for (const text of texts) {
+      d.drafts["openRows"].clear();
+      await draft.save(text);
+    }
     return { d, draft, whole: `${theirs}\n${NOTE}` };
   }
   const build11 = (d: Rows) =>
@@ -178,7 +186,7 @@ describe("typing that may be missing from the text shown", () => {
     [NOTE.length, 0, "all Anna at 5 about the contract"],
     [NOTE.length, 5, "all Anna at 5 about the contract"],
   ])("a note typed on build 11 in %i saves, below a line whose letter %i was deleted: its start is missing, and it says so", async (saves, at, text) => {
-    const { d, draft, whole } = await noted(saves, at);
+    const { d, draft, whole } = await noted(saves, at, true);
     await build11(d);
     await d.remove("r1");
     expect(await draft.read()).toEqual({ text, issue: "forbidden", missing: true });
@@ -195,7 +203,7 @@ describe("typing that may be missing from the text shown", () => {
     [saves, "typed on this build, a letter of theirs deleted before", 0, false] as const,
     [saves, "typed on this build, a letter of theirs deleted before", 5, false] as const,
   ]))("a note in %i saves, %s (%s): whole, and nothing is said to be missing", async (saves, _name, at, old) => {
-    const { d, draft } = await noted(saves, at);
+    const { d, draft } = await noted(saves, at, old);
     if (old) await build11(d);
     await d.remove("r1");
     expect(await draft.read()).toEqual({ text: NOTE, issue: "forbidden" });
@@ -324,7 +332,7 @@ describe("typing that may be missing from the text shown", () => {
   });
 
   it("a refused draft: says so while this iPad's own request to trash its database waits, not while the row shows it whole", async () => {
-    const { d, draft, whole } = await noted(2, 5);
+    const { d, draft, whole } = await noted(2, 5, true);
     await build11(d);
     await d.replica.write((tx) => tx.run({ table: "document_drafts", key: "r1" }, "UPDATE document_drafts SET blocked = 1, refusal = 'rejected' WHERE page_id = 'r1'"));
     expect(await draft.read()).toEqual({ text: whole, base: expect.anything(), issue: "rejected" });

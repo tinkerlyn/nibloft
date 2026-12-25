@@ -37,7 +37,8 @@ vi.mock("react-native", () => {
     }, [id, props]);
     return kind === "view" ? props.children : null;
   };
-  return { Alert: { alert: ui.alert }, View: drawn("view"), Text: drawn("text"), TextInput: drawn("input"), Pressable: drawn("button") };
+  const StyleSheet = { create: (rules: unknown) => rules };
+  return { StyleSheet, Alert: { alert: ui.alert }, View: drawn("view"), Text: drawn("text"), TextInput: drawn("input"), Pressable: drawn("button") };
 });
 vi.mock("../../../modules/shell", () => ({ copyShellText: ui.copy }));
 vi.mock("../../../src/account/preferences/AccountProvider", () => ({
@@ -130,6 +131,8 @@ async function bothDrafts() {
   const own = await draftRow(d, "mine", null);
   await team.save(TYPED);
   await own.save(MINE);
+  // As an earlier launch left them: what is typed on the screen goes into a row of its own.
+  d.drafts["openRows"].clear();
   ui.drafts = d.drafts;
   return d;
 }
@@ -156,6 +159,7 @@ describe("an open page's draft while its access is checked again", () => {
 
     await act(async () => publish(d));
     await settled(() => expect(field()).toMatchObject({ value: `${TYPED} and more`, editable: true }));
+    d.drafts["openRows"].clear();
     await act(async () => field()!.onChangeText(`${TYPED} and more still`));
     await settled(() => expect(field()).toMatchObject({ value: `${TYPED} and more still`, editable: true }));
     const operations = (await unsent(d, "p")).map(({ operation_id }) => operation_id);

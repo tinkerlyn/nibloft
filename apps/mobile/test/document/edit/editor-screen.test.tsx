@@ -21,6 +21,7 @@ const ui = vi.hoisted(() => ({
   alert: vi.fn(),
   copy: vi.fn(async (_text: string) => undefined),
   announce: vi.fn(),
+  announceStatus: vi.fn(),
   openURL: vi.fn(async () => undefined),
   openPage: vi.fn(),
   writeCheckResult: vi.fn(async (_json: string) => undefined),
@@ -68,7 +69,7 @@ vi.mock("react-native", () => ({
   StyleSheet: { create: (rules: unknown) => rules },
   Alert: { alert: ui.alert },
   Linking: { openURL: ui.openURL },
-  AccessibilityInfo: { announceForAccessibility: ui.announce },
+  AccessibilityInfo: { announceForAccessibility: ui.announce, announceForAccessibilityWithOptions: ui.announceStatus },
 }));
 vi.mock("expo-constants", () => ({
   default: {
@@ -181,6 +182,7 @@ function fakeEditing() {
       editorTyped: vi.fn(async () => " typed"),
       editorServerRows: vi.fn(async () => false),
       subscribeEditor: vi.fn(() => () => undefined),
+      watchUnsent: vi.fn((_pageId: string, _show: (status: "waiting" | "offline" | undefined, sent: boolean) => void) => () => undefined),
       discardEdits: vi.fn(async () => undefined),
       sender: { retry: vi.fn(async () => undefined) },
     },
@@ -228,6 +230,52 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   vi.unstubAllGlobals();
+});
+
+describe("unsent edits", () => {
+  const open = (readOnly: Extract<SessionState, { status: "open" }>["readOnly"]): SessionState => ({ status: "open", readOnly });
+  const waiting = "mobileDocumentEditor.unsent.waiting";
+  /** Tells the screen a status, as the drafts it watches do. */
+  const tell = (...change: Parameters<Parameters<typeof fake.editing.drafts.watchUnsent>[1]>) => {
+    const [pageId, listener] = fake.editing.drafts.watchUnsent.mock.lastCall!;
+    expect(pageId).toBe("p");
+    return act(async () => listener(...change));
+  };
+
+  it("are told of above the text, in the row of the people who are there, and never with the text's banner", async () => {
+    await show();
+    await act(async () => {
+      fake.set(open(null));
+      fake.panes[0]!.send({ type: "snapshot", snapshot: snapshot("alpha") } as never);
+    });
+    expect(texts()).toEqual([]);
+    await tell("waiting", false);
+    expect(texts()).toEqual([waiting]);
+    expect(ui.announceStatus.mock.calls).toEqual([[waiting, { queue: true }]]);
+    // The input stays the same one: a status that comes and goes takes no caret.
+    const shown = input()?.onEvent;
+    expect(shown).toBeDefined();
+
+    await act(async () => fake.set(open("forbidden")));
+    expect(texts()).not.toContain(waiting);
+    expect(texts()).toHaveLength(1);
+    await act(async () => fake.set(open(null)));
+    expect(texts()).toEqual([waiting]);
+    await tell(undefined, true);
+    expect(texts()).toEqual([]);
+    expect(ui.announceStatus.mock.calls.at(-1)).toEqual(["mobileDocumentEditor.unsent.none", { queue: true }]);
+    expect(ui.announceStatus).toHaveBeenCalledTimes(2);
+  });
+
+  it("leave the word to the message once access ended", async () => {
+    await show();
+    await act(async () => fake.set(open(null)));
+    await tell("offline", false);
+    await act(async () => fake.set({ status: "ended" }));
+    await tell(undefined, false);
+    expect(texts().filter((text) => text.includes("unsent"))).toEqual([]);
+    expect(ui.announceStatus).toHaveBeenCalledOnce();
+  });
 });
 
 describe("banners", () => {

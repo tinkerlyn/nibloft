@@ -13,6 +13,7 @@ import { ShellContext } from "../../shell/context";
 import { DocumentInput, type DocumentInputHandle } from "../input/DocumentInput";
 import type { Delivery, InputEvent, Refusal, Snapshot } from "../input/protocol";
 import { LivePeople, usePeers } from "../live/LivePeople";
+import { PageStatus } from "../UnsentStatus";
 import type { LivePane } from "../live/rooms";
 import { pageAt, type Place } from "../places";
 import { DocumentBlock } from "../read/blocks";
@@ -407,7 +408,9 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const secondary = { color: colors.labelSecondary[scheme] };
   return (
     <View style={[styles.editor, style]}>
-      <LivePeople peers={peers} />
+      <PageStatus pageId={pageId} store={editing.drafts} explained={!!banner}>
+        <LivePeople peers={peers} />
+      </PageStatus>
       {banner && (
         <View style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}>
           {/* One element reads the message once; the actions follow it as buttons of their own. */}
