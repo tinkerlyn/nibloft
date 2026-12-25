@@ -225,6 +225,28 @@ subscriptions. The caller owns the Y.Doc.
     or 90 KB of prose. The limit is for one edit. A caller has to make it an undo
     step of its own.
   - **A range the wrong way round or inside one block:** `invalid-range`.
+- `moveBlock` moves a block up or down past the one beside it, as the web's
+  Mod+Shift+Arrow does. `block` can be any line: what moves is the innermost list
+  item around it, with all it holds, or else the block of the page it is or is in.
+  So a line in a quote or a callout moves the whole quote or callout, and nothing
+  goes into a list, a quote or a callout or comes out of one. The first one up and
+  the last one down change nothing. With `to`, the end of a selection of several
+  blocks, those from `block`'s to `to`'s in the innermost list, or on the page, move
+  together, as the web's selected blocks do. The caret goes to the start of the line
+  `block` names.
+  Yjs cannot move content, so one of the two is written anew on the other side of
+  the one that stays, with its block ID and everything else it had: what moves. Where
+  the model does not fully know that, or it is over the copy limit (`COPY_LIMIT`),
+  it stays, and what it passes is written anew. A card is never copied that way.
+  Two things are refused, and nothing is written then:
+  - **Blocks the model does not fully know on both sides**, as two cards side by side:
+    `protected-content`, with the one in what was to move as `block`.
+  - **Nothing left to copy within the limit:** `unsupported-structure` with
+    `tooLarge: true`.
+
+  Edit tracking marks the lines the web marks: ProseMirror moves a block down by
+  writing the one below above it, so then it is that one. Lines inside a card are
+  not marked.
 - `insertInline` puts a mention, a date, a page link, a link chip or an equation in
   place of a range of one text block, which can be empty, and `text` without marks
   behind it: the web's commands write a space there. The caller gives the attributes
@@ -346,6 +368,7 @@ to retained XML nodes even when some of their original characters move.
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |
 | `replaceAcrossBlocks` that deletes from the start of the first block | Deletes the first block and those in between. Keeps the last one, whose text nodes only lose the characters in the range. | Same document. Where the range ends inside the last block, the web keeps the first block's items and copies the text of the last one: typing in the last block stays with the model and goes on the web, typing in the first one the other way round. |
+| `moveBlock` | Recreates what moves, or what it passes where only that can be copied, and keeps the other one's items. | Same document. The web keeps the one that ends above, whichever was moved, and recreates the other. Of two list items it keeps both and writes the text of each into the other. |
 | `deleteBlock` clearing the only required paragraph in the document | Keeps the paragraph and its sole text type. Deletes the paragraph's existing characters. | Same. |
 
 ### Which of two equal characters a deletion takes
@@ -411,6 +434,10 @@ between the two ends, as two browsers do, and with a `MoveTracker` too: nothing 
 where on the page it would belong. What is left of the last block goes when someone
 else deletes the first one at that moment. `ranges.concurrent.test.ts` pins both as
 `FAULT:`.
+
+A block that two people move at the same moment is shown twice: both copies stay.
+With a `MoveTracker` that read the other move first, its own copy is left empty.
+`moveBlock.concurrent.test.ts` pins both as `FAULT:`.
 
 A `MoveTracker` narrows these losses for the device that runs it (see Moves):
 it copies a peer's text out of the nodes its own edits recreated, if it reads
@@ -552,11 +579,12 @@ the place of an old one is a copy of it. An undo is told by the links Yjs keeps
 from what it deleted to what replaced it. A repair notes its copies and its
 reasons as it writes.
 
-**An edit can change the order of the content**, in one case: Backspace at the start
-of a line right after a list whose last item holds a nested list and more under it.
-As on the web, the line joins the nested list, above the rest of the item. The edit
-says which line went where, and its units are lined up in the new order, so what is
-told is right there too. An edit that changed the order without saying so would
+**An edit can change the order of the content**, in two cases. A move
+(`moveBlock`) swaps blocks. And Backspace at the start of a line right after a list
+whose last item holds a nested list and more under it joins the line to the nested
+list, as on the web, above the rest of the item. The edit says which block went
+where, and its units are lined up in the new order, so what is told is right there
+too. An edit that changed the order without saying so would
 give `undefined`, or a wrong answer where letters repeat. So
 `written.order.test.ts` tries every edit that can move content on every small page.
 
@@ -596,9 +624,9 @@ cannot see that two equal letters were taken for each other: there it relies on 
 order. An error in the telling gives `undefined` too: it never reaches the edit.
 
 Typing that deletes nothing is told without looking at the rest of its block. Any
-other edit walks the top-level blocks it changed, once. Except for a join, it
-does not read text that stood at either end of them and stays, so a paste of
-many lines before long text does not read that text once for every line.
+other edit walks the top-level blocks it changed, once. It does not read text that
+stood at either end of them and stays, so a paste of many lines before long text
+does not read that text once for every line.
 
 ### The record of a journal row
 
@@ -659,7 +687,8 @@ edit of a random walk with what follows from the characters: in documents where
 every character is another one, what each unit is follows from its character
 alone; in documents of three letters, equal letters change places. In both, what the
 copies say is read in order and compared with the character each place must hold,
-through undo and redo. Where each place went follows there from the kind of edit.
+through undo and redo, with and without callouts and moves. Where each place went
+follows there from the kind of edit.
 `written.order.test.ts` takes nothing about the order for granted: it makes each edit
 on two pages of the same shape, one where every letter is another one and one where
 all lines are equal, and the first shows where everything went.
@@ -728,6 +757,11 @@ Inserted items have theirs in `inlines.test.ts` and, with a browser typing in th
 line, in `inlines.moves.test.ts`. The web's `documentModelInlines.test.ts` compares
 them with its own commands: each kind at ten places of a line, and what a peer types
 in the line meanwhile.
+
+Moves have theirs in `moveBlock.test.ts` and, beside someone else's edits, in
+`moveBlock.concurrent.test.ts`. The web's `documentModelMoveBlock.test.ts` compares them
+with its own key and its own selected blocks: every line of twelve pages both ways,
+every run of blocks, and random pages with cards (`MOVE_PAGES`, 60 by default).
 
 Test the package with `pnpm --filter @nibloft/document-model test`. The
 incremental fuzzer defaults to 10 seeds and 80 steps. Set `FUZZ_SEEDS` and

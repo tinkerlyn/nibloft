@@ -89,7 +89,7 @@ function randomIntent(r: Rng, projection: DocumentProjection): EditIntent | null
   const from = r.int(len + 1);
   const to = from + r.int(len - from + 1);
   const any = r.pick(all);
-  const kind = r.int(17);
+  const kind = r.int(18);
   if (!tb && kind < 12) return { type: "deleteBlock", block: any.block.ref };
   const ref = tb?.block.ref ?? any.block.ref;
   switch (kind) {
@@ -137,6 +137,8 @@ function randomIntent(r: Rng, projection: DocumentProjection): EditIntent | null
       return { type: "deleteBlock", block: any.block.ref };
     case 14:
       return { type: r.chance(0.5) ? "wrapInCallout" : "liftFromCallout", block: ref };
+    case 15:
+      return { type: "moveBlock", block: any.block.ref, ...(r.chance(0.2) && { to: r.pick(all).block.ref }), direction: r.pick(["up", "down"] as const) };
     default: {
       const root = projection.blocks.length && r.chance(0.7) ? r.pick(projection.blocks).ref : undefined;
       return { type: "insertBlock", blockType: r.pick(["paragraph", "heading", "blockquote", "bulletList", "horizontalRule"] as const), before: root };

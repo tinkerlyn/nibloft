@@ -1,14 +1,14 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { bindDocument, DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD, writtenBy, type Written } from "../src/index";
-import { anyEdit, flat, idsOf, isText, joinedInList, random, units } from "./written-fixture";
+import { anyEdit, flat, idsOf, isText, joinedInList, random, swappedIn, units } from "./written-fixture";
 
 /**
  * What each edit wrote, against what follows from the edit and from the characters.
  *
- * By place: an edit takes a range out, puts what was typed there and leaves the rest in its order (Backspace after a list
- * can move text up past the end of its last item; written.order.test.ts holds that no other edit does), so what stands at
- * each place after it follows from the edit alone, whatever the letters. By character: in `different` every character of
+ * By place: an edit takes a range out, puts what was typed there and leaves the rest in its order (a move swaps blocks and
+ * Backspace after a list can move text up past the end of its last item; written.order.test.ts holds that no other edit
+ * does), so what stands at each place after it follows from the edit alone, whatever the letters. By character: in `different` every character of
  * the document and of the typing is another one, so what a unit stands for follows from its character. `repeated` has
  * three letters only, where the inline reconciler keeps equal ones in place.
  *
@@ -19,8 +19,8 @@ const SEEDS = Number(env.WRITTEN_SEEDS ?? 300);
 const FIRST = Number(env.WRITTEN_FIRST_SEED ?? 1);
 const STEPS = 14;
 
-/** With `callouts`, each quote is a callout, and lines go into callouts and out of them. */
-function run(seed: number, different: boolean, totals: Record<string, number>, callouts = false) {
+/** With `callouts`, each quote is a callout, and lines go into callouts and out of them. With `moves`, blocks move past others. */
+function run(seed: number, different: boolean, totals: Record<string, number>, callouts = false, moves = false) {
   const r = random(seed);
   const add = (name: string, count = 1) => (totals[name] = (totals[name] ?? 0) + count);
   let next = 0;
@@ -92,7 +92,7 @@ function run(seed: number, different: boolean, totals: Record<string, number>, c
   const holds = (what: string, value: unknown, expected: unknown) => expect(value, `seed ${seed}, ${what}, after ${log.join("; ")}`).toEqual(expected);
   for (let step = 0; step < STEPS; step++) {
     const { blocks } = binding.project();
-    const edit = anyEdit(blocks, r, token, callouts);
+    const edit = anyEdit(blocks, r, token, callouts, moves);
     if (!edit) break;
     const before = units(doc);
     const depth = history.undoStack.length;
@@ -143,7 +143,17 @@ function run(seed: number, different: boolean, totals: Record<string, number>, c
       removed = places.slice(from, from + length);
       there = [...now.keys()].slice(from, from + count);
       const into = intent.type === "backspaceAtBlockStart" && joinedInList(blocks, intent.block);
-      if (into) {
+      const swapped = intent.type === "moveBlock" && swappedIn(blocks, intent);
+      if (swapped) {
+        const [upper, lower] = [flat(swapped.upper).filter(isText), flat(swapped.lower).filter(isText)];
+        const start = upper.length ? startOf(upper[0]!.ref) : 0;
+        const middle = start + lengthOf(upper);
+        const end = middle + lengthOf(lower);
+        if (upper.length && lower.length) {
+          add(swapped.upper.length + swapped.lower.length > 2 ? "blocks moved together" : "a block moved");
+          belongs = [...places.slice(0, start), ...places.slice(middle, end), ...places.slice(start, middle), ...places.slice(end)];
+        }
+      } else if (into) {
         const [start, end] = [startOf(intent.block), startOf(into.ref) + lengthOf([into].filter(isText))];
         const { length } = texts.find(({ ref }) => ref === intent.block)!;
         if (end < start) add("moved up past the end of a list item");
@@ -252,20 +262,23 @@ function run(seed: number, different: boolean, totals: Record<string, number>, c
 }
 
 it.each([
-  ["different characters", true, false],
-  ["repeated characters", false, false],
-  ["different characters, with callouts", true, true],
-  ["repeated characters, with callouts", false, true],
+  ["different characters", true, false, false],
+  ["repeated characters", false, false, false],
+  ["different characters, with callouts", true, true, false],
+  ["repeated characters, with callouts", false, true, false],
+  ["different characters, with moves", true, false, true],
+  ["repeated characters, with moves", false, false, true],
 ])(
   "tells what every edit wrote, in documents of %s",
-  (name, different, callouts) => {
+  (name, different, callouts, moves) => {
     const totals: Record<string, number> = {};
-    for (let seed = FIRST; seed < FIRST + SEEDS; seed++) run(seed, different, totals, callouts);
+    for (let seed = FIRST; seed < FIRST + SEEDS; seed++) run(seed, different, totals, callouts, moves);
     if (env.WRITTEN_SEEDS) console.log(`${name}, seeds ${FIRST} to ${FIRST + SEEDS - 1}: ${JSON.stringify(totals)}`);
     // The walk holds what it is there for.
     if (SEEDS < 300) return;
     expect(Math.min(totals.typed!, totals.copied!, totals["brought back"]!)).toBeGreaterThan(500);
-    if (different) return;
+    if (moves) expect(Math.min(totals["a block moved"]!, totals["blocks moved together"]!)).toBeGreaterThan(50);
+    if (different || moves) return;
     const rare = ["in an equal one's place", "shown by an equal unit", "undone with nothing told", "typed over with nothing told"];
     for (const name of rare) expect(totals[name], name).toBeGreaterThan(0);
   },

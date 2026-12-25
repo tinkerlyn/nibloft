@@ -1,4 +1,7 @@
 import {
+  COPY_ALLOWANCE,
+  COPY_LIMIT,
+  copyWeight,
   type Block as ModelBlock,
   type DocumentProjection,
   type EditIntent,
@@ -85,12 +88,8 @@ export function pasteFits(size: PasteSize, breaks: readonly number[], parts: num
   return breaks.reduce((total, count) => total + count, breaks.length) <= 2 || pasteEstimate(size, breaks, parts) <= PASTE_TIME_LIMIT;
 }
 
-/**
- * What a structural edit may copy, in UTF-16 units of text plus a fixed allowance per block, mark run and atom, so that
- * one update stays under the server's 128 KiB limit even for text of three UTF-8 bytes per unit.
- */
-export const COPY_LIMIT = 24_000;
-export const COPY_ALLOWANCE = { block: 64, run: 32, atom: 64 } as const;
+/** What a structural edit may copy, as the model weighs it. */
+export { COPY_ALLOWANCE, COPY_LIMIT };
 /** The most bytes one edit's updates may add up to: a paste stops and is refused past it, as an undo step is. */
 export { UPDATE_LIMIT };
 /** Card previews follow remote changes at most this often, and a contents card the headings this pane edits. */
@@ -157,7 +156,6 @@ export class DocumentController {
   private cardScope: CardScope = "contents";
   /** While a batch runs: remote patches that must follow its acknowledgments (see `applyBatch`). */
   private deferred: Delivery[] | undefined;
-  private readonly weights = new WeakMap<ModelBlock, number>();
   private readonly counts = new WeakMap<ModelBlock, number>();
   private readonly trees = new WeakMap<DocumentProjection, Map<string, { block: ModelBlock; parent: ModelBlock | null; index: number }>>();
   readOnly: boolean;
@@ -1033,18 +1031,7 @@ export class DocumentController {
 
   /** Text plus allowances for a projected block and everything inside it. Protected content is never copied. */
   private weight(block: ModelBlock | undefined): number {
-    if (!block) return 0;
-    const cached = this.weights.get(block);
-    if (cached !== undefined) return cached;
-    let total = COPY_ALLOWANCE.block;
-    if (block.kind === "text-block") {
-      total += block.length;
-      for (const part of block.inline) total += part.kind === "text" ? COPY_ALLOWANCE.run : COPY_ALLOWANCE.atom;
-    } else if (block.kind === "block") {
-      for (const child of block.children) total += this.weight(child);
-    }
-    this.weights.set(block, total);
-    return total;
+    return block ? copyWeight(block) : 0;
   }
 
   private sum(blocks: readonly ModelBlock[]) {

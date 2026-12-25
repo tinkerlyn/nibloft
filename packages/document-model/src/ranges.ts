@@ -20,7 +20,10 @@ export interface AcrossBlocks {
   text: string;
 }
 
-/** Why a range is refused. `block`: the one in the way. `tooLarge`: undo could not bring back what it would delete. */
+/**
+ * Why an edit over several blocks is refused. `block`: the one in the way. `tooLarge`: undo could not bring back what it
+ * would delete, or it would copy more than `COPY_LIMIT`.
+ */
 export interface Refusal {
   readonly reason: RefusalReason;
   readonly block?: BlockRef;
@@ -129,7 +132,7 @@ export function planAcrossBlocks(
   const whyNotMade = (node: ProseMirrorNode): Refusal | undefined => {
     const moved = page.entry(node);
     if (moved?.clean) return undefined;
-    if (moved) return { reason: "protected-content", block: (flat(moved).find(isUnknown) ?? moved).view.ref };
+    if (moved) return { reason: "protected-content", block: unknownIn(moved) };
     if (node.isTextblock || node.isLeaf) return isFiller(node) ? undefined : { reason: "unsupported-structure" };
     return node.content.content.map(whyNotMade).find((why) => why);
   };
@@ -163,6 +166,8 @@ export function planAcrossBlocks(
 }
 
 const isUnknown = ({ view, segments }: Entry) => view.kind === "opaque-block" || segments.some(({ reason }) => reason);
+/** What keeps a block from being copied: the first one in it that the model does not fully know, or else itself. */
+export const unknownIn = (entry: Entry): BlockRef => (flat(entry).find(isUnknown) ?? entry).view.ref;
 const isFiller = (node: ProseMirrorNode) => node.type === schema.nodes.paragraph && !node.content.size;
 const flat = (entry: Entry): Entry[] => [entry, ...entry.children.flatMap(flat)];
 const isPlainRoot = ({ view, parent }: Entry, fragment: Y.XmlFragment) => view.name === "paragraph" && parent === fragment;
