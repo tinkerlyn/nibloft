@@ -418,7 +418,7 @@ export function SetupAssistantCard() {
       <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-violet-600 text-white">
         <Wand2 size={18} />
       </span>
-      <div className="min-w-0 flex-1 text-sm">
+      <div className="min-w-48 flex-1 text-sm">
         <p className="font-semibold">{t("setupWizard.cardTitle")}</p>
         <p className="text-neutral-600 dark:text-neutral-400">{t("setupWizard.cardBody")}</p>
       </div>
