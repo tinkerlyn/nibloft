@@ -180,6 +180,45 @@
         }
       }
     },
+    "details": {
+      "allowGapCursor": false,
+      "content": "detailsSummary detailsContent",
+      "group": "block",
+      "defining": true,
+      "isolating": true,
+      "attrs": {
+        "color": {
+          "default": null
+        },
+        "blockId": {
+          "default": null
+        },
+        "level": {
+          "default": null
+        }
+      }
+    },
+    "detailsSummary": {
+      "content": "text*",
+      "selectable": false,
+      "defining": true,
+      "isolating": true,
+      "attrs": {
+        "blockId": {
+          "default": null
+        }
+      }
+    },
+    "detailsContent": {
+      "content": "block+",
+      "selectable": false,
+      "defining": true,
+      "attrs": {
+        "blockId": {
+          "default": null
+        }
+      }
+    },
     "horizontalRule": {
       "group": "block",
       "attrs": {

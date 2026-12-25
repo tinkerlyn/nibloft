@@ -1,12 +1,4 @@
-import {
-  CommandManager,
-  commands as coreCommands,
-  extensions as coreExtensions,
-  getExtensionField,
-  resolveExtensions,
-  type CommandProps,
-  type Editor,
-} from "@tiptap/core";
+import { getExtensionField } from "@tiptap/core";
 import { type Node as PMNode } from "@tiptap/pm/model";
 import { TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
@@ -14,21 +6,9 @@ import { describe, expect, test, vi } from "vitest";
 import { atPath } from "../../mobile/test/runtime/documentStructureFixtures";
 import { body, ref } from "../../mobile/test/runtime/documentFixtures";
 import type { EditIntent, TextRange } from "../../../packages/document-model/src/index";
-import { baseExtensions } from "../src/editor/extensions";
 import { EditTracking } from "../src/editor/blockAttrs";
-import {
-  apply,
-  bindDocument,
-  clone,
-  counting,
-  normalizedWire,
-  schema,
-  serialized,
-  trailingNodePlugins,
-  webDoc,
-  webPeer,
-  type FakeView,
-} from "./documentModelHarness";
+import { apply, bindDocument, clone, counting, schema, serialized, webPeer } from "./documentModelHarness";
+import { both, page, press, same, shown, start, type Path } from "./documentModelKeys";
 
 // Code blocks in the model against the web's own keys: every extension's shortcuts are tried in the order the editor has
 // them, so that what a key does in code is TipTap's code block, list and quote extensions together.
@@ -37,52 +17,6 @@ vi.hoisted(() => {
   vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } });
   vi.stubGlobal("requestAnimationFrame", () => 0);
 });
-
-type Path = readonly number[];
-type Any = Record<string, never>;
-const extensions = resolveExtensions([coreExtensions.Keymap, ...baseExtensions({ collaborative: true, plugins: [] })]);
-const field = (extension: (typeof extensions)[number], name: "addCommands" | "addKeyboardShortcuts", editor: Editor) => {
-  const type = schema.nodes[extension.name] ?? schema.marks[extension.name];
-  const context = { name: extension.name, options: extension.options as Any, storage: {} as Any, editor, type };
-  return (
-    (getExtensionField<() => Record<string, (props: { editor: Editor }) => boolean>>(extension, name, context as never) as (() => object) | undefined)?.() ?? {}
-  );
-};
-
-/** Presses a key in the web's editor; false when no extension takes it. */
-function press(view: FakeView, key: string, from: number, to = from): boolean {
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, from, to)));
-  const editor = {
-    view,
-    schema,
-    storage: {},
-    options: {},
-    isEditable: true,
-    get state() {
-      return view.state;
-    },
-    get commands() {
-      return manager.commands;
-    },
-    chain: () => manager.createChain(),
-    can: () => manager.createCan(),
-    isActive: (name: string) => {
-      const { $from } = view.state.selection;
-      return Array.from({ length: $from.depth }, (_, depth) => $from.node(depth + 1)).some((node) => node.type.name === name);
-    },
-  } as unknown as Editor;
-  // TipTap reads the two spaces of Tab as HTML, which takes a browser: the mixed suite has one.
-  const insertContent = (value: string) => (props: CommandProps) => !!props.tr.insertText(value);
-  const commands = Object.assign({ ...coreCommands, insertContent }, ...extensions.map((extension) => field(extension, "addCommands", editor)));
-  (editor as { extensionManager: unknown }).extensionManager = { commands, extensions, splittableMarks: Object.keys(schema.marks), attributes: [] };
-  const manager = new CommandManager({ editor });
-  const priority = (extension: (typeof extensions)[number]) => getExtensionField<number>(extension, "priority") || 100;
-  const byPriority = [...extensions].reverse().sort((a, b) => priority(b) - priority(a));
-  return byPriority.some((extension) => {
-    const keys = field(extension, "addKeyboardShortcuts", editor) as Record<string, (props: { editor: Editor }) => boolean>;
-    return keys[key]?.({ editor });
-  });
-}
 
 const text = (value: string) => (value ? schema.text(value) : undefined);
 const p = (value = "", attrs?: Record<string, unknown>) => schema.node("paragraph", attrs, text(value));
@@ -100,94 +34,6 @@ const table = () => schema.node("table", null, [schema.node("tableRow", null, [s
 const formatted = () => schema.node("paragraph", { color: "red", blockId: "line-id" }, [schema.text("a", [schema.mark("bold")]), br(), schema.text("b")]);
 const mention = () => schema.node("userMention", { id: "m", userId: "ann", name: "Ann" });
 const mentioning = () => schema.node("paragraph", null, [schema.text("a", [schema.mark("bold")]), br(), schema.text("b"), mention(), schema.text("c")]);
-
-function start(doc: PMNode, path: Path) {
-  let pos = 0;
-  let node = doc;
-  for (const index of path) {
-    for (let i = 0; i < index; i++) pos += node.child(i).nodeSize;
-    pos++;
-    node = node.child(index);
-  }
-  return pos;
-}
-
-/** A page as text to compare. Newline characters in a line of text are its line breaks: the web leaves some there, the model none. */
-function shown(node: PMNode): string {
-  if (node.isText) return node.text!.replaceAll("\n", "⏎") + node.marks.map((mark) => `^${mark.type.name}`).join("");
-  if (node.type === schema.nodes.hardBreak) return "⏎";
-  const attrs = Object.entries(node.attrs).filter(([key, value]) => value !== null && value !== (node.type.spec.attrs?.[key] as { default: unknown }).default);
-  const inside = node.content.content.map(shown).join(node.isTextblock ? "" : " | ");
-  return `${node.type.name}${attrs.length ? JSON.stringify(Object.fromEntries(attrs)) : ""}(${inside})`;
-}
-const page = (doc: Y.Doc) => shown(webDoc(doc));
-/** Nothing the model writes leaves a newline character outside code. */
-function noNewlines(doc: Y.Doc) {
-  webDoc(doc).descendants((node, _, parent) => {
-    if (node.isText && !parent!.type.spec.code) expect(node.text).not.toContain("\n");
-  });
-}
-
-interface Outcome {
-  model: string;
-  web: string;
-  caret: string | null;
-  webCaret: string;
-  wires: [unknown, unknown];
-}
-/** The model's edit and the web's, each on its own copy of a page, with the caret as "the block's text up to it". */
-function both(
-  blocks: PMNode[],
-  intent: (at: (path: Path) => string) => EditIntent,
-  web: (view: FakeView, at: (path: Path) => number) => void,
-  { trailingParagraph = false, peer }: { trailingParagraph?: boolean; peer?: (doc: Y.Doc) => void } = {},
-): Outcome {
-  const source = serialized(schema.node("doc", null, blocks), 19);
-  const [native, browser] = [clone(source, 20), clone(source, 21)];
-  const model = bindDocument(body(native), undefined, { trailingParagraph });
-  const view = webPeer(browser, trailingParagraph ? trailingNodePlugins : []);
-  web(view, (path) => start(view.state.doc, path));
-  const result = apply(
-    model,
-    intent((path) => ref(atPath(body(native), path))),
-  );
-  expect(result).toMatchObject({ ok: true });
-  noNewlines(native);
-  const selection = result.ok && result.selection ? model.resolveSelection(result.selection) : null;
-  const landed = selection && model.project().blocks.length ? selection : null;
-  const place = (range: TextRange) => {
-    const line = [...lines(model)].find((block) => block.ref === range.from.block)!;
-    const content = line.inline.map((part) => (part.kind === "text" ? part.text : part.kind === "hard-break" ? "\n" : "￼")).join("");
-    return `${line.name}: ${content.slice(0, range.from.offset)}|${content.slice(range.from.offset, range.to.offset)}`;
-  };
-  const { $from, $to } = view.state.selection;
-  const before = (from: number, to: number) => $from.parent.textBetween(from, to, "\n", (leaf) => (leaf.type === schema.nodes.hardBreak ? "\n" : "￼"));
-  if (peer) {
-    const other = clone(source, 31);
-    peer(other);
-    const update = Y.encodeStateAsUpdate(other, Y.encodeStateVector(source));
-    for (const doc of [native, browser]) Y.applyUpdate(doc, update);
-    other.destroy();
-  }
-  const outcome = {
-    model: page(native),
-    web: page(browser),
-    caret: landed && place(landed),
-    webCaret: `${$from.parent.type.name}: ${before(0, $from.parentOffset)}|${before($from.parentOffset, $to.parentOffset)}`,
-    wires: [normalizedWire(body(native)), normalizedWire(body(browser))] as [unknown, unknown],
-  };
-  view.destroy();
-  model.destroy();
-  for (const doc of [source, native, browser]) doc.destroy();
-  return outcome;
-}
-function* lines(model: ReturnType<typeof bindDocument>) {
-  const stack = [...model.project().blocks].reverse();
-  for (let block = stack.pop(); block; block = stack.pop()) {
-    if (block.kind === "text-block") yield block;
-    else if (block.kind === "block") stack.push(...[...block.children].reverse());
-  }
-}
 
 /** What holds the blocks a key is pressed in, and the path of the one at an index among them. */
 const HOLDERS: Record<string, [(...blocks: PMNode[]) => PMNode[], (index: number) => Path]> = {
@@ -219,11 +65,6 @@ function key(name: string, blocks: PMNode[], path: Path, from: number, to = from
     options,
   );
 }
-function same({ model, web, caret, webCaret }: Outcome) {
-  expect(model).toBe(web);
-  expect(caret).toBe(webCaret);
-}
-
 describe.each(Object.entries(HOLDERS))("keys in a code block %s", (_, [wrap, at]) => {
   test.each([
     ["Enter", "ab", 1],

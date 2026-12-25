@@ -3,6 +3,7 @@ import { EditorState, Selection, TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import { contentFor, isCode } from "./code";
 import type { Placement, RefusalReason } from "./edits";
+import { isTitle } from "./toggle";
 import { offsetIsValid, type BlockRef, type Container, type Entry, type Inspection, type Piece, type Segment, type TextPoint } from "./projection";
 import { documentSchema as schema, validUnicode } from "./schema";
 import { newElement, storedMarkAttrs } from "./wire";
@@ -12,7 +13,8 @@ import { newElement, storedMarkAttrs } from "./wire";
  * is the web's own decision: ProseMirror's transform runs on a read-only copy. How it is written is decided here: the
  * block the range starts in stays and takes the rest of the last one, or, where the web keeps the last one, that stays.
  * Between code and text the rest is written as the other holds it (`contentFor`). Where the web leaves a line below the
- * code that has something code cannot hold, both stay.
+ * code, or a toggle's title, that has something those cannot hold, both stay. A toggle that stays keeps its title and
+ * the box around what it holds: they lose what the range covers of them.
  */
 
 /** Replaces everything from a point in one text block to a point in a later one by `text`, or deletes it. */
@@ -66,8 +68,9 @@ export function planAcrossBlocks(
   const state = EditorState.create({ doc: page.doc, selection: TextSelection.create(page.doc, ...range) });
   const tr = text ? state.tr.insertText(text) : state.tr.deleteRange(...range);
   if (!tr.docChanged) return { reason: "unsupported-structure" };
-  // TipTap's keymap: a page deleted from its first character to its last is left as one plain paragraph.
-  const cleared = !text && Selection.atStart(page.doc).from === range[0] && Selection.atEnd(page.doc).to === range[1];
+  // TipTap's keymap: a page deleted from its first character to its last is left as one plain paragraph, or as the empty
+  // toggle it starts with: a title cannot leave its toggle.
+  const cleared = !text && !isTitle(first) && Selection.atStart(page.doc).from === range[0] && Selection.atEnd(page.doc).to === range[1];
   const result = cleared ? page.doc.copy(Fragment.from(schema.nodes.paragraph.create())) : tr.doc;
   const caret = cleared ? Selection.atStart(result) : textCaret(tr.selection);
 
@@ -77,6 +80,7 @@ export function planAcrossBlocks(
   const staysOpen = (entry: Entry) =>
     opens.has(entry) && (cleared ? entry === first && isPlainRoot(entry, fragment) : !tr.mapping.mapResult(page.start(entry), 1).deletedAfter);
   const staysClosed = (entry: Entry) => closes.has(entry) && !cleared && !tr.mapping.mapResult(page.end(entry), -1).deletedBefore;
+  const isToggle = ({ type }: ProseMirrorNode) => type === schema.nodes.details;
 
   const steps: Step[] = [];
   /** What goes, for the size of its undo: whole blocks, and stretches of the first and the last one. */
@@ -87,14 +91,23 @@ export function planAcrossBlocks(
   let refusal: Refusal | undefined;
   /** Where what the range leaves of the last block is found after the edit: it must be in one place. */
   const restIn = new Set<Entry>();
+  const left = last.clean!.content.cut(to.offset);
 
   const keep = (entry: Entry, node: ProseMirrorNode) => {
     const y = entry.y as Element;
     if (entry.view.name !== node.type.name) return void (refusal ??= { reason: "unsupported-structure" });
-    if (entry !== first && entry !== last) return visit(y, entry.children, node);
-    edited.push(y);
+    // Of a toggle that stays: its title and the box, whatever the range took of them.
+    if (entry !== first && entry !== last && entry.view.kind === "block") {
+      if (isToggle(node)) return entry.children.forEach((child, index) => page.node(child) !== node.child(index) && keep(child, node.child(index)));
+      return visit(y, entry.children, node);
+    }
     const size = entry.view.kind === "text-block" ? entry.view.length : 0;
-    const left = last.clean!.content.cut(to.offset);
+    // A title the range ends in or goes over, which leaves nothing in it.
+    if (entry !== first && !node.content.size && (entry !== last || left.size)) {
+      stretches.push({ entry, from: 0, to: size });
+      return void steps.push(() => removeUnits(entry, 0, size));
+    }
+    edited.push(y);
     if (entry === last) {
       restIn.add(last);
       if (!node.content.eq(left)) refusal ??= { reason: "unsupported-structure" };
@@ -139,19 +152,22 @@ export function planAcrossBlocks(
   };
   /**
    * What the web puts in a new place: blocks after the range that join the first list or item, whole or what the range
-   * left of the list around them, and empty lines. Blocks are copied, so only those the model knows.
+   * left of the list or toggle around them, empty lines, and what is left of the last block where a title cannot take
+   * it. Blocks are copied, so only those the model knows.
    */
   const whyNotMade = (node: ProseMirrorNode): Refusal | undefined => {
     const moved = page.entry(node);
     if (moved?.clean) return undefined;
     if (moved) return { reason: "protected-content", block: unknownIn(moved) };
-    if (node.isTextblock || node.isLeaf) return isFiller(node) ? undefined : { reason: "unsupported-structure" };
+    if (isRest(node)) return void restIn.add(last);
+    if (node.isTextblock || node.isLeaf) return isFiller(node) || isEmptyTitle(node) ? undefined : { reason: "unsupported-structure" };
     return node.content.content.map(whyNotMade).find((why) => why);
   };
-  /** The empty lines among what was put in a new place. */
+  const isRest = (node: ProseMirrorNode) => isTitle(first) && !!left.size && node.type === last.clean!.type && node.content.eq(left);
+  /** The empty lines, and the rest of the last block, among what was put in a new place. */
   const fillers = (node: ProseMirrorNode, y: Element): Element[] => {
     if (page.entry(node)) return [];
-    return isFiller(node) ? [y] : node.content.content.flatMap((child, index) => fillers(child, y.get(index) as Element));
+    return isFiller(node) || isRest(node) ? [y] : node.content.content.flatMap((child, index) => fillers(child, y.get(index) as Element));
   };
 
   visit(fragment, inspection.roots, result);
@@ -188,6 +204,7 @@ const isUnknown = ({ view, segments }: Entry) => view.kind === "opaque-block" ||
 /** What keeps a block from being copied: the first one in it that the model does not fully know, or else itself. */
 export const unknownIn = (entry: Entry): BlockRef => (flat(entry).find(isUnknown) ?? entry).view.ref;
 const isFiller = (node: ProseMirrorNode) => node.type === schema.nodes.paragraph && !node.content.size;
+const isEmptyTitle = (node: ProseMirrorNode) => node.type === schema.nodes.detailsSummary && !node.content.size;
 const flat = (entry: Entry): Entry[] => [entry, ...entry.children.flatMap(flat)];
 const isPlainRoot = ({ view, parent }: Entry, fragment: Y.XmlFragment) => view.name === "paragraph" && parent === fragment;
 

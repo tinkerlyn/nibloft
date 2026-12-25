@@ -2711,7 +2711,10 @@ export class MoveTracker {
       const outer = node.parent as Y.XmlFragment;
       bytes += attributes(node);
       if (this.deletedAgain.has(node.id)) return undefined;
-      if (!outer._item?.deleted) return bytes <= MAX_REPAIR_BYTES ? { node, outer, shown, ends, bytes, cause: causeOf(node)! } : undefined;
+      // A toggle that still shows has its title and its box: with a second one a browser deletes it.
+      if (!outer._item?.deleted) {
+        return bytes <= MAX_REPAIR_BYTES && !isToggle(outer) ? { node, outer, shown, ends, bytes, cause: causeOf(node)! } : undefined;
+      }
       for (let child = outer._start; child; child = child.right) if (child !== node && visibleIn(server, child.id)) return undefined;
       if (!causeOf(outer._item)) return undefined;
       shown.add(node.id.client, node.id.clock, 1);
@@ -3271,9 +3274,10 @@ export class MoveTracker {
       if (anchorType instanceof Y.XmlText) textTarget = { type: anchorType, index: after ? anchorType.length : 0 };
     }
     const beside = parent instanceof Y.XmlText && rescue.pieces.some(({ lost }) => lost) ? formatsBefore(parent as Y.AbstractType<unknown>, unit.item) : {};
-    const code = inCode(textTarget?.type ?? parent);
+    const line = lineOf(textTarget?.type ?? parent);
+    const [code, title] = [line === "code", line === "title"];
     for (const rescued of rescue.pieces) {
-      const piece = code ? asCode(rescued) : rescued;
+      const piece = code || title ? asText(rescued, title) : rescued;
       if (!piece) {
         const { client, clock } = rescued.id;
         this.candidates.remove((owner, at) => owner === client && at >= clock && at < clock + rescued.len);
@@ -3290,9 +3294,9 @@ export class MoveTracker {
         textTarget.type.insertEmbed(textTarget.index, piece.embed, piece.attributes);
         textTarget.index += 1;
         copied = true;
-      } else if (nodeTarget && piece.node) {
+      } else if (nodeTarget && piece.node && !isToggle(nodeTarget.type)) {
         nodeTarget.type.insert(nodeTarget.index, [piece.node]);
-        if (code && piece.node instanceof Y.XmlText) makePlain(piece.node);
+        if ((code || title) && piece.node instanceof Y.XmlText) makePlain(piece.node, title);
         nodeTarget.index += 1;
         copied = true;
       }
@@ -3307,7 +3311,7 @@ export class MoveTracker {
     return wrote;
   }
 
-  /** Makes a removed paragraph, or text node, again in its place, holding the pieces' text. */
+  /** Makes a removed paragraph, or text node, again in its place, holding the pieces' text. In a toggle that shows, its title takes it. */
   private recreate(transaction: Y.Transaction, node: Y.Item, pieces: readonly RescuedPiece[]): boolean {
     const outer = node.parent;
     const old = node.content instanceof Y.ContentType ? node.content.type : undefined;
@@ -3315,7 +3319,11 @@ export class MoveTracker {
     if (!(old instanceof Y.XmlElement || old instanceof Y.XmlText) || !(outer instanceof Y.XmlFragment || outer instanceof Y.XmlElement) || !texts.length)
       return false;
     const text = new Y.XmlText();
-    if (old instanceof Y.XmlText) outer.insert(liveIndex(outer, node), [text]);
+    if (isToggle(outer)) {
+      const title = outer.get(0);
+      if (!(title instanceof Y.XmlElement) || title.nodeName !== "detailsSummary") return false;
+      title.insert(title.length, [text]);
+    } else if (old instanceof Y.XmlText) outer.insert(liveIndex(outer, node), [text]);
     else {
       const element = new Y.XmlElement(old.nodeName);
       for (const [key, value] of Object.entries(old.getAttributes())) element.setAttribute(key, value as string);
@@ -3334,31 +3342,34 @@ export class MoveTracker {
   }
 }
 
-/** Whether a type is a code block or lies in one. */
-function inCode(type: unknown): boolean {
-  if (type instanceof Y.XmlText) return inCode(type.parent);
-  return type instanceof Y.XmlElement && !!documentSchema.nodes[type.nodeName]?.spec.code;
+const isToggle = (type: unknown): type is Y.XmlElement => type instanceof Y.XmlElement && type.nodeName === "details";
+
+/** Whether a type is a code block or the title of a toggle, or lies in one. */
+function lineOf(type: unknown): "code" | "title" | undefined {
+  if (type instanceof Y.XmlText) return lineOf(type.parent);
+  if (!(type instanceof Y.XmlElement)) return undefined;
+  return documentSchema.nodes[type.nodeName]?.spec.code ? "code" : type.nodeName === "detailsSummary" ? "title" : undefined;
 }
 
 /**
- * A piece as code holds it: plain text. The web removes a code block that holds a mark or a node for everyone, so a
- * mention someone put in a line that became code meanwhile is lost with that line.
+ * A piece as code holds it, plain text, or a title, which keeps the marks. The web removes such a block that holds
+ * anything else for everyone, so a mention someone put in a line that became one meanwhile is lost with that line.
  */
-function asCode(piece: RescuedPiece): RescuedPiece | undefined {
-  if (piece.text !== undefined) return { ...piece, attributes: {}, lost: undefined };
+function asText(piece: RescuedPiece, title: boolean): RescuedPiece | undefined {
+  if (piece.text !== undefined) return title ? piece : { ...piece, attributes: {}, lost: undefined };
   if (piece.node instanceof Y.XmlText) return piece;
-  if (piece.node?.nodeName === "hardBreak") return { ...piece, node: undefined, text: "\n", attributes: {} };
+  if (piece.node?.nodeName === "hardBreak") return { ...piece, node: undefined, text: title ? " " : "\n", attributes: {} };
 }
 
-/** Takes the marks and the embeds out of a text node put into code. */
-function makePlain(text: Y.XmlText) {
+/** Takes the embeds and, for code, the marks out of a text node put into a block that holds text only. */
+function makePlain(text: Y.XmlText, marked: boolean) {
   let at = 0;
   for (const { insert, attributes = {} } of text.toDelta() as { insert: unknown; attributes?: Record<string, unknown> }[]) {
     if (typeof insert !== "string") {
       text.delete(at, 1);
       continue;
     }
-    const marks = Object.keys(attributes);
+    const marks = marked ? [] : Object.keys(attributes);
     if (marks.length) text.format(at, insert.length, Object.fromEntries(marks.map((key) => [key, null])));
     at += insert.length;
   }

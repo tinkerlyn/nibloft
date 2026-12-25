@@ -21,7 +21,8 @@ const STEPS = 14;
 
 /**
  * With `callouts`, each quote is a callout, and lines go into callouts and out of them; with `code`, some lines are code,
- * and others become it; with `moves`, blocks move past others.
+ * and others become it; with `moves`, blocks move past others; with `toggles`, each quote is a toggle, and lines become
+ * the title of one and lines again.
  */
 function run(seed: number, different: boolean, totals: Record<string, number>, extra?: Extra) {
   const r = random(seed);
@@ -65,6 +66,20 @@ function run(seed: number, different: boolean, totals: Record<string, number>, e
     if (kind < 2) return element("paragraph", r(6) ? inline() : []);
     if (kind === 2) return element("heading", r(6) ? inline() : [], { level: 2 });
     const nested = (length: number, make: () => Y.XmlElement) => Array.from({ length }, make);
+    if (kind === 3 && extra === "toggles") {
+      const title = element("detailsSummary", r(4) ? [inline()[0]!] : []);
+      return element(
+        "details",
+        [
+          title,
+          element(
+            "detailsContent",
+            nested(1 + r(2), () => block(depth + 1)),
+          ),
+        ],
+        r(3) ? {} : { level: 2 },
+      );
+    }
     if (kind === 3)
       return element(
         extra === "callouts" ? "callout" : "blockquote",
@@ -89,12 +104,12 @@ function run(seed: number, different: boolean, totals: Record<string, number>, e
     wrote.push({ written: writtenBy(fragment, transaction), origin: transaction.origin, inserted: new Set(inserted) });
   });
 
-  const shows = units(doc, true);
+  const shows = units(doc, true, true);
   /** What each unit stands for, as the records tell it: a unit the document began with, or a typed character. */
   const stands = new Map([...shows.keys()].map((id) => [id, id]));
   type State = { places: string[]; equal: boolean };
   /** What stands at each place of the document. */
-  let places = [...units(doc).keys()];
+  let places = [...units(doc, false, true).keys()];
   /** What an undo or a redo of each step returns to. */
   const states: Record<"undo" | "redo", State[]> = { undo: [], redo: [] };
   const log: string[] = [];
@@ -103,7 +118,7 @@ function run(seed: number, different: boolean, totals: Record<string, number>, e
     const { blocks } = binding.project();
     const edit = anyEdit(blocks, r, token, extra);
     if (!edit) break;
-    const before = units(doc);
+    const before = units(doc, false, true);
     const depth = history.undoStack.length;
     wrote = [];
     if (typeof edit === "string") history[edit]();
@@ -111,8 +126,9 @@ function run(seed: number, different: boolean, totals: Record<string, number>, e
     const again = typeof edit === "string";
     log.push(again ? edit : edit.typed ? `${edit.intent.type} "${edit.typed}"` : edit.intent.type);
     add("edits");
-    for (const [id, character] of units(doc, true)) shows.set(id, character);
-    const now = units(doc);
+    if (typeof edit !== "string" && edit.intent.type.endsWith("Toggle")) add(edit.intent.type);
+    for (const [id, character] of units(doc, true, true)) shows.set(id, character);
+    const now = units(doc, false, true);
 
     /** What belongs at each place now. */
     let belongs = places;
@@ -286,6 +302,8 @@ it.each([
   ["repeated characters, with code", false, "code"],
   ["different characters, with moves", true, "moves"],
   ["repeated characters, with moves", false, "moves"],
+  ["different characters, with toggles", true, "toggles"],
+  ["repeated characters, with toggles", false, "toggles"],
 ] as const)(
   "tells what every edit wrote, in documents of %s",
   (name, different, extra) => {
@@ -297,12 +315,13 @@ it.each([
     expect(Math.min(totals.typed!, totals.copied!, totals["brought back"]!)).toBeGreaterThan(500);
     if (extra === "code") expect(totals["Enter in code"]).toBeGreaterThan(30);
     if (extra === "moves") expect(Math.min(totals["a block moved"]!, totals["blocks moved together"]!)).toBeGreaterThan(50);
+    if (extra === "toggles") expect(Math.min(totals.wrapInToggle!, totals.unwrapToggle!)).toBeGreaterThan(50);
     if (different || extra === "moves") return;
-    // Code is changed in place, letter by letter, so fewer lines are written again there.
+    // Code is changed in place, letter by letter, and a title takes no line break, so fewer lines are written again there.
     const rare = [
       "in an equal one's place",
       "shown by an equal unit",
-      ...(extra === "code" ? [] : ["undone with nothing told", "typed over with nothing told"]),
+      ...(extra === "code" || extra === "toggles" ? [] : ["undone with nothing told", "typed over with nothing told"]),
     ];
     for (const name of rare) expect(totals[name], name).toBeGreaterThan(0);
   },

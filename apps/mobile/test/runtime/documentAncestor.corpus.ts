@@ -20,6 +20,8 @@ import {
   rememberItems,
   snapshot,
   text,
+  title,
+  toggle,
   xml,
 } from "./documentFixtures";
 import { defineCorpus, toHex } from "./suite";
@@ -30,10 +32,11 @@ const structural = new Set<EditIntent["type"]>(["splitBlock", "joinBlocks", "ind
 
 function fixtures(host: Host, type: EditIntent["type"]) {
   const doc = fresh(17);
-  const target = codeEdits.has(type) ? code("  abcd") : paragraph("abcd");
+  const target = codeEdits.has(type) ? code("  abcd") : type === "unwrapToggle" ? title("abcd") : paragraph("abcd");
   const next = paragraph("next");
   // The first child of a list item must stay a paragraph.
-  const item = codeEdits.has(type) ? xml("listItem", next, target) : xml("listItem", target, next);
+  const held = type === "unwrapToggle" ? toggle(target, paragraph("held")) : target;
+  const item = codeEdits.has(type) || held !== target || type === "wrapInToggle" ? xml("listItem", next, held) : xml("listItem", target, next);
   const list = xml("bulletList", listItem("before"), item, listItem("after"));
   const outerItem = xml("listItem", paragraph("lead"), list);
   const root = xml("blockquote", xml("bulletList", outerItem));

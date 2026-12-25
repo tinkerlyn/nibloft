@@ -38,9 +38,11 @@ function reading(blocks: readonly ModelBlock[]): Read[] {
     return block.kind === "text-block" ? block.name : [block.name, ...reading(block.children)];
   });
 }
+/** As `context.ts` binds a page: the editor shows a toggle as a card, so its model does not know one. */
+const AS_THE_EDITOR = { toggles: false };
 function modelReads(name: Family) {
   const doc = loadDocument(bytes(editorFamilies[name]), 900);
-  const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
+  const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD), undefined, AS_THE_EDITOR);
   const blocks = binding.project().blocks;
   binding.destroy();
   return blocks;
