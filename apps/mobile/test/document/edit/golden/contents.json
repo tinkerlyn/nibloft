@@ -1,0 +1,83 @@
+[
+  {
+    "ref": "#0",
+    "kind": "heading1",
+    "runs": [
+      {
+        "text": "Field notes"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "card",
+    "label": "Table of contents",
+    "icon": "list.bullet.indent",
+    "runs": []
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "below the contents"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "heading2",
+    "runs": [
+      {
+        "text": "Morning"
+      }
+    ]
+  },
+  {
+    "ref": "#4",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Afternoon\nLunch\nBy the water",
+    "runs": []
+  },
+  {
+    "ref": "#5",
+    "kind": "card",
+    "label": "Toggle",
+    "icon": "chevron.right.square",
+    "preview": "Not a heading\nPlain toggle",
+    "runs": []
+  },
+  {
+    "ref": "#6",
+    "kind": "heading2",
+    "runs": []
+  },
+  {
+    "ref": "#7",
+    "kind": "heading3",
+    "runs": [
+      {
+        "text": "Late "
+      },
+      {
+        "text": "evening",
+        "marks": [
+          {
+            "type": "italic"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "ref": "#8",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after the contents"
+      }
+    ]
+  }
+]

@@ -1,9 +1,27 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { pinnedFault } from "./expect.mjs";
-import { at, atomsJson, futureContent, opaqueJson, script, settled, span, statuses, webAuthored, webOpens, whole } from "./families.mjs";
+import {
+  at,
+  atomsJson,
+  cardElements,
+  fixtureJson,
+  futureContent,
+  golden,
+  mentionsJson,
+  opaqueJson,
+  script,
+  settled,
+  span,
+  statuses,
+  storedJson,
+  webAuthored,
+  webOpens,
+  whole,
+} from "./families.mjs";
 import { mixedWorld } from "./harness.mjs";
-import { count, fingerprint, sameSeen, seen, shown } from "./model.mjs";
+import { count, fingerprint, outline, sameSeen, seen, shown } from "./model.mjs";
+import { applied } from "./together.mjs";
 
 // Block-family fixtures written on the web: the browser writes each family through its own editor, the iPad shows the
 // editor's golden display of it, runs its edit script, and the browser shows the expected document; then a browser
@@ -468,6 +486,151 @@ it("blocks the iPad shows as cards, written on the web: kept item for item, Ente
     "paragraph: after",
   ]);
   expect(cards()).toEqual(before);
+  await webOpens(w, pageId, lines);
+});
+
+/**
+ * What the iPad does beside every card of a page, from the top: it types at the end of the line above, presses Enter on
+ * the card and types in the new line. In a list item, Enter on a card is refused.
+ */
+function editAroundCards(pane) {
+  for (let n = 0, index = 0; index < pane.blocks().length; index++) {
+    const card = pane.blocks()[index];
+    if (card.kind !== "card") continue;
+    n++;
+    const start = { block: card.ref, offset: 0 };
+    applied(pane.typeEnd(index - 1, ` iabove${n}`));
+    // Nothing takes the card away, or writes in it.
+    expect(statuses(pane.batch([{ type: "deleteBlock", block: card.ref }]))).toEqual(["refused:protected"]);
+    expect(statuses(pane.batch([{ type: "insert", at: start, text: "x" }]))).toEqual(["refused:protected"]);
+    expect(statuses(pane.batch([{ type: "setBlockType", at: start, blockType: "heading1" }]))).toEqual(["refused:protected"]);
+    if (card.depth !== undefined) {
+      expect(statuses(pane.batch([{ type: "split", at: start }]))).toEqual(["refused:unsupported"]);
+      continue;
+    }
+    applied(pane.batch([{ type: "split", at: start }]));
+    applied(pane.typeEnd(index + 1, `ibelow${n}`));
+    const [above, below] = [index - 1, index + 1].map((at) => ({ block: pane.blocks()[at].ref, offset: 0 }));
+    expect(statuses(pane.batch([{ type: "joinBackward", at: below }]))).toEqual(["refused:protected"]);
+    expect(statuses(pane.batch([{ type: "delete", range: { from: above, to: below } }]))).toEqual(["refused:protected"]);
+  }
+}
+/** The iPad's lines after that. */
+function linesAround(lines) {
+  const out = [];
+  let n = 0;
+  for (const line of lines) {
+    if (!line.startsWith("card")) {
+      out.push(line);
+      continue;
+    }
+    out.push(`${out.pop()} iabove${++n}`, line, ...(line.startsWith("card @") ? [] : [`paragraph: ibelow${n}`]));
+  }
+  return out;
+}
+/** The page's content after that. */
+function jsonAround(content) {
+  let n = 0;
+  const line = (text) => ({ type: "paragraph", content: [{ type: "text", text }] });
+  const holders = ["bulletList", "orderedList", "listItem"];
+  const around = (nodes, inList) => {
+    const out = [];
+    for (const node of nodes) {
+      if (["paragraph", "heading"].includes(node.type)) out.push(node);
+      else if (holders.includes(node.type)) out.push({ ...node, content: around(node.content, true) });
+      else {
+        const above = out.pop();
+        const text = above.content.at(-1);
+        n++;
+        out.push({ ...above, content: [...above.content.slice(0, -1), { ...text, text: `${text.text} iabove${n}` }] }, node);
+        if (!inList) out.push(line(`ibelow${n}`));
+      }
+    }
+    return out;
+  };
+  return around(content, false);
+}
+
+// The blocks the iPad shows as cards today and is meant to edit in place: this holds what it does with them now.
+it.each(["callouts", "toggles", "code", "linkCards", "contents"])(
+  "%s written on the web: the iPad edits around every one of them, and each stays item for item, with every attribute",
+  async (name) => {
+    const world = await webAuthored(name);
+    const { w, pageId, pane, tab } = world;
+    const body = () => w.serverDoc(pageId).getXmlFragment("default");
+    const cards = () => cardElements(body()).map(fingerprint);
+    const { content } = fixtureJson(name);
+    expect(storedJson(body())).toEqual(content);
+    const before = cards();
+    expect(before).toHaveLength(pane.blocks().filter((block) => block.kind === "card").length);
+    editAroundCards(pane);
+    const lines = await settled(world);
+    expect(shown(pane.blocks())).toEqual(linesAround(shown(golden(name))));
+    expect(cards()).toEqual(before);
+    expect(storedJson(body())).toEqual(jsonAround(content));
+    expect(lines).toEqual(outline({ content: jsonAround(content) }));
+    const other = await webOpens(w, pageId, lines);
+    if (name !== "contents") return;
+    // The browser lists the headings of the page with the iPad's typing, toggle headings among them, and no empty one.
+    // The iPad's read view leaves toggle headings out and lists the empty one (pinned in ../read/block-families.test.ts).
+    for (const page of [tab.page, other.page])
+      expect(await page.locator(".table-of-contents button").allInnerTexts()).toEqual([
+        "Field notes iabove1",
+        "Morning iabove2",
+        "Afternoon",
+        "Lunch",
+        "Late evening",
+      ]);
+  },
+);
+
+it("mentions of a group written on the web: the iPad types beside them, splits, joins and changes their lines, and each keeps every attribute", async () => {
+  const w = await mixedWorld();
+  const json = await mentionsJson(w);
+  const world = await webAuthored("mentions", { json, world: w });
+  const { pageId, pane } = world;
+  const mentions = () => {
+    const found = [];
+    const walk = (node) => {
+      if (node.type === "userMention") found.push(node.attrs);
+      node.content?.forEach(walk);
+    };
+    storedJson(w.serverDoc(pageId).getXmlFragment("default")).forEach(walk);
+    return found;
+  };
+  const before = mentions();
+  expect(before.map(({ id, groupId }) => [id, groupId])).toEqual([
+    ["group-mention", "group-id"],
+    ["group-first", "group-id"],
+    ["person", undefined],
+    ["group-last", "group-id"],
+    ["group-task", "group-id"],
+  ]);
+  const acks = script(pane, [
+    (p) => [{ type: "insert", at: at(p, "Ask "), text: "ithe " }],
+    (p) => [{ type: "split", at: at(p, "ithe ") }],
+    (p) => [{ type: "setBlockType", at: at(p, " about the map", 0), blockType: "heading2" }],
+    (p) => [{ type: "split", at: at(p, " and ") }],
+    (p) => [{ type: "setBlockType", at: at(p, "Carry the tent", 0), blockType: "paragraph" }],
+    (p) => [{ type: "joinBackward", at: at(p, "after the mentions", 0) }],
+  ]);
+  expect(acks).toEqual([["applied"], ["applied"], ["applied"], ["applied"], ["applied"], ["applied"]]);
+  const lines = await settled(world);
+  expect(shown(pane.blocks())).toEqual([
+    "paragraph: Ask ithe ",
+    "heading2: <@Field team> about the map",
+    "paragraph: <@Field team> and ",
+    "paragraph: <@Reader><@Field team>",
+    "paragraph: Carry the tent <@Field team>after the mentions",
+  ]);
+  expect(lines).toEqual([
+    "paragraph: Ask ithe ",
+    "heading{level=2}: <userMention{name=Field team}> about the map",
+    "paragraph: <userMention{name=Field team}> and ",
+    "paragraph: <userMention{name=Reader}><userMention{name=Field team}>",
+    "paragraph: Carry the tent <userMention{name=Field team}>after the mentions",
+  ]);
+  expect(mentions()).toEqual(before);
   await webOpens(w, pageId, lines);
 });
 

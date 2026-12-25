@@ -51,14 +51,22 @@ export function documentEntries(bytes: Uint8Array): DocumentPassage[] {
   return indexableDocument(bytes).passages;
 }
 
-export function indexableDocument(bytes: Uint8Array): IndexableDocument & { passages: DocumentPassage[]; targets: string[] } {
+type Indexable = IndexableDocument & { passages: DocumentPassage[]; targets: string[] };
+
+export function indexableDocument(bytes: Uint8Array): Indexable {
   const doc = new Y.Doc();
   try {
-    try {
-      Y.applyUpdate(doc, bytes);
-    } catch {
-      return { passages: [], targets: [], doc: { type: "doc" } };
-    }
+    Y.applyUpdate(doc, bytes);
+  } catch {
+    doc.destroy();
+    return { passages: [], targets: [], doc: { type: "doc" } };
+  }
+  return projectDocument(doc);
+}
+
+/** Projects a loaded Document, and destroys it. */
+export function projectDocument(doc: Y.Doc): Indexable {
+  try {
     const passages: DocumentPassage[] = [];
     const keys = new Set<string>();
     function passage(node: Y.XmlElement) {

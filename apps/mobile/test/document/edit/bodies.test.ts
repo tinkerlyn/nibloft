@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
+import { readSearchedRows } from "../../../src/document/edit/shown";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import type { Row } from "../../../src/storage/driver";
@@ -53,6 +54,20 @@ function changes(before: Rows, after: Rows) {
   return out;
 }
 
+/**
+ * The search index records which of the page's rows it holds as the body's version and a digest of the rows' IDs, which
+ * are random on each iPad. When the record is exactly the one for this iPad's own rows and stored body, it is written as
+ * "own rows", so that two iPads can be compared; any other record stays as it is, and the comparison fails.
+ */
+async function searchedRows(d: Launch, rows: string[]) {
+  const [stored] = await d.replica.read<{ version: string }>("SELECT version FROM download_pages WHERE page_id = 'p'");
+  const held = await d.replica.readSnapshot(function* (tx) {
+    return (yield* readSearchedRows(tx, "p"))?.rows;
+  });
+  const own = held && JSON.stringify({ page_id: "p", entry_key: "searched", target_id: `${stored!.version}+${held}` });
+  return rows.map((row) => (row === own ? "own rows" : row));
+}
+
 /** The changes the queue's write of the server's newer body makes on an iPad that has the page closed. */
 async function bodyWrite(d: Launch) {
   const before = await dump(d);
@@ -60,7 +75,9 @@ async function bodyWrite(d: Launch) {
   await d.settle();
   close();
   await d.settle();
-  return changes(before, await dump(d));
+  const changed = changes(before, await dump(d));
+  if (changed.search_links) changed.search_links.came = await searchedRows(d, changed.search_links.came);
+  return changed;
 }
 
 /** Two iPads on one server, the first with `followBody`, the second without, each with the page's first body. */

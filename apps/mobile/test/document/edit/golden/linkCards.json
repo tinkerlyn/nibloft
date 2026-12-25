@@ -1,0 +1,62 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "one card"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "card",
+    "label": "Cards linking to web pages",
+    "icon": "link",
+    "preview": "Herons",
+    "runs": []
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "several, with images"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "card",
+    "label": "Cards linking to web pages",
+    "icon": "link",
+    "preview": "The lake\nRoute\nThe guide",
+    "runs": []
+  },
+  {
+    "ref": "#4",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "missing fields"
+      }
+    ]
+  },
+  {
+    "ref": "#5",
+    "kind": "card",
+    "label": "Cards linking to web pages",
+    "icon": "link",
+    "preview": "https://example.com/only-the-address\nhttps://example.com/untitled",
+    "runs": []
+  },
+  {
+    "ref": "#6",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after the cards"
+      }
+    ]
+  }
+]

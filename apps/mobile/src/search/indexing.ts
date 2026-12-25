@@ -1,9 +1,11 @@
 import type { MobileCatalogEntry } from "../reuse/contracts";
-import type { Replica, Task, WriteTransaction } from "../storage";
+import { documentBodySelection } from "../downloads/store";
+import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
 import { oweLogScrub } from "../storage/base/log";
 import { storageTransaction } from "../storage/transaction";
+import { readSearchedRows } from "../document/edit/shown";
 import { documentPageReferenceIds, prosemirrorToText } from "../reuse/search";
-import { indexableDocument, type IndexableDocument } from "./document";
+import { indexableDocument, projectDocument, type IndexableDocument } from "./document";
 import { purgeBatchSize } from "./migration";
 import { fold } from "./text";
 
@@ -78,7 +80,55 @@ export function* indexEntries(tx: WriteTransaction, source: EntrySource, entries
   yield* clearBackfill(tx, source);
 }
 
-export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { passages, targets, doc }: IndexableDocument): Task<void> {
+/** The `search_links` entry that names what a page's index holds besides its downloaded body (`staleDocument`). */
+const searchedKey = "searched";
+
+/**
+ * What a page's index should hold, when it differs from what it holds: the downloaded body with the rows on it that
+ * search finds (`readSearchedRows`), under a name (the body's version and the rows' digest) that is stored with the
+ * passages. Without a stored name the index holds the body alone. Nothing for a page without a readable body, or one
+ * whose rebuild waits in the ledger.
+ */
+export function* staleDocument(tx: ReadTransaction, pageId: string): Task<{ body: Uint8Array; version: string } | undefined> {
+  const [stored] = yield* tx.all<{ version: string; searched: string | null; waits: number }>(
+    `SELECT p.version, (SELECT target_id FROM search_links WHERE page_id = p.page_id AND entry_key = '${searchedKey}') AS searched,
+       EXISTS (SELECT 1 FROM search_backfill WHERE source = 'document' AND page_id = p.page_id) AS waits ${documentBodySelection}`,
+    [pageId],
+  );
+  if (!stored || stored.waits) return;
+  const rows = yield* readSearchedRows(tx, pageId);
+  if ((rows ? searchedName(stored.version, rows.rows) : null) === stored.searched) return;
+  const [download] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${documentBodySelection}`, [pageId]);
+  return download && { ...download, version: stored.version };
+}
+
+const searchedName = (version: string | null, rows: string) => `${version ?? ""}+${rows}`;
+
+/**
+ * Index a page's downloaded body with the rows on it that search finds (`readSearchedRows`), inside the write that
+ * stores the body or follows its rows: read, projected and written in one transaction, so that no lock, Discard or
+ * newer body comes between. The page's links in the library stay the downloaded body's. `plain`: the body projected
+ * already; "indexed" when the library's links already are this body's.
+ */
+export function* indexStoredDocument(
+  tx: WriteTransaction,
+  pageId: string,
+  stored: { body: Uint8Array; version: string | null },
+  plain?: IndexableDocument | "indexed",
+): Task<void> {
+  const rows = yield* readSearchedRows(tx, pageId);
+  const doc = rows && (yield* rows.layer(stored.body));
+  const name = rows && searchedName(stored.version, rows.rows);
+  if (!doc) return yield* indexDocumentEntries(tx, pageId, plain && plain !== "indexed" ? plain : indexableDocument(stored.body), name);
+  const targets =
+    plain === "indexed"
+      ? (yield* tx.all<{ target_id: string }>("SELECT target_id FROM search_links WHERE page_id = ? AND entry_key = 'discovery'", [pageId])).map(({ target_id }) => target_id)
+      : (plain ?? indexableDocument(stored.body)).targets;
+  yield* indexDocumentEntries(tx, pageId, { ...projectDocument(doc), targets }, name);
+}
+
+/** `searched`: the name of what `passages` hold besides the downloaded body (`staleDocument`). */
+export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { passages, targets, doc }: IndexableDocument, searched?: string): Task<void> {
   if (targets) {
     // The readable targets. Rewritten only when they changed: a write to the table refreshes the library's links.
     const readableTargets = "SELECT j.value FROM json_each(?) j JOIN sync_frames f ON f.key = 'page:' || j.value";
@@ -108,6 +158,7 @@ export function* indexDocumentEntries(tx: WriteTransaction, pageId: string, { pa
   // The downloaded body can mention an unreadable target. Keep the opaque dependency in the
   // search ledger so discovery can rebuild its authorized edge if that target later arrives.
   const links: [string, string][] = (targets ?? []).map((target) => ["discovery", target]);
+  if (searched) links.push([searchedKey, searched]);
   for (const { key, locator, parts } of passages) {
     const targets = new Set<string>();
     const text = parts
@@ -183,16 +234,41 @@ export function* refreshLinkedDocuments(tx: WriteTransaction, targets: readonly 
   );
 }
 
-const purging = new WeakMap<Replica, Promise<void>>();
+type Runs = WeakMap<Replica, { work: Promise<void>; again: boolean }>;
+
+/**
+ * Runs `pass` for a replica, one at a time. A call during a run has it pass once more, so that what a write left in the
+ * ledger while the run was ending does not wait for the next one.
+ */
+function runOnce(runs: Runs, replica: Replica, pass: () => Promise<void>): Promise<void> {
+  const existing = runs.get(replica);
+  if (existing) {
+    existing.again = true;
+    return existing.work;
+  }
+  const run = { work: Promise.resolve(), again: false };
+  runs.set(replica, run);
+  run.work = (async () => {
+    try {
+      do {
+        run.again = false;
+        await pass();
+      } while (run.again);
+    } finally {
+      runs.delete(replica);
+    }
+  })();
+  return run.work;
+}
+
+const purging: Runs = new WeakMap();
 
 /**
  * The retired source is the durable deletion ledger. Each write deletes at most one page's slice. Then, if a page's row
  * was removed or its body cleared, the FTS index is rewritten without their words.
  */
 export function finishSearchPurges(replica: Replica): Promise<void> {
-  const existing = purging.get(replica);
-  if (existing) return existing;
-  const work = (async () => {
+  return runOnce(purging, replica, async () => {
     for (;;) {
       const changed = await replica.write(function* (tx) {
         const result = yield* storageTransaction(tx).runInternal(
@@ -227,9 +303,7 @@ export function finishSearchPurges(replica: Replica): Promise<void> {
     // After the optimize has committed, outside any write. A reader that keeps the log from being truncated leaves the
     // scrub owed (replica_log_scrub) for the next time this runs and for closing.
     await replica.scrubLog();
-  })().finally(() => purging.delete(replica));
-  purging.set(replica, work);
-  return work;
+  });
 }
 
 export function* indexCatalogTitle(tx: WriteTransaction, frame: Extract<MobileCatalogEntry, { type: "page" }>): Task<void> {
@@ -245,13 +319,11 @@ export function* indexCatalogTitle(tx: WriteTransaction, frame: Extract<MobileCa
   );
 }
 
-const running = new WeakMap<Replica, Promise<void>>();
+const running: Runs = new WeakMap();
 
 /** Upgrade work comes from the migration ledger. Each small batch commits its own progress. */
 export function resumeSearchIndex(replica: Replica, active: () => boolean): Promise<void> {
-  const existing = running.get(replica);
-  if (existing) return existing;
-  const work = (async () => {
+  return runOnce(running, replica, async () => {
     await finishSearchPurges(replica);
     while (active()) {
       const pending = await replica.write(function* (tx) {
@@ -266,17 +338,15 @@ export function resumeSearchIndex(replica: Replica, active: () => boolean): Prom
           if (!active() || replica.restoredFromBackup) return false;
           if (frame && source === "catalog") yield* indexCatalogTitle(tx, JSON.parse(frame));
           if (frame && source === "document") {
-            const [download] = yield* tx.all<{ body: Uint8Array }>(
-              `SELECT p.body FROM download_pages p JOIN sync_catalog c ON c.singleton = 1
+            const [download] = yield* tx.all<{ body: Uint8Array; version: string | null }>(
+              `SELECT p.body, p.version FROM download_pages p JOIN sync_catalog c ON c.singleton = 1
                AND p.generation = json_extract(c.watermark, '$.incarnation')
                WHERE p.page_id = ? AND p.kind = 'document' AND p.body IS NOT NULL AND p.reason IS NOT 'body_unavailable'
                AND coalesce(json_extract(?, '$.pageType'), 'document') = 'document' AND json_extract(?, '$.kind') <> 'database'`,
               [pageId, frame, frame],
             );
             if (!active() || replica.restoredFromBackup) return false;
-            if (download) {
-              yield* indexDocumentEntries(tx, pageId, indexableDocument(download.body));
-            }
+            if (download) yield* indexStoredDocument(tx, pageId, download);
           }
           yield* tx.run({ table: "search_backfill", key: pageId }, "DELETE FROM search_backfill WHERE source = ? AND page_id = ?", [source, pageId]);
         }
@@ -285,7 +355,5 @@ export function resumeSearchIndex(replica: Replica, active: () => boolean): Prom
       if (!pending) break;
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     }
-  })().finally(() => running.delete(replica));
-  running.set(replica, work);
-  return work;
+  });
 }

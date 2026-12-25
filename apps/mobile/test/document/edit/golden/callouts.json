@@ -1,0 +1,137 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "background colour"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "card",
+    "label": "Highlighted block",
+    "icon": "lightbulb",
+    "preview": "Follow the river.",
+    "runs": []
+  },
+  {
+    "ref": "#2",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "text colour"
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "card",
+    "label": "Highlighted block",
+    "icon": "lightbulb",
+    "preview": "Mind the wet rocks.",
+    "runs": []
+  },
+  {
+    "ref": "#4",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "without emoji"
+      }
+    ]
+  },
+  {
+    "ref": "#5",
+    "kind": "card",
+    "label": "Highlighted block",
+    "icon": "lightbulb",
+    "preview": "No picture on this one.",
+    "runs": []
+  },
+  {
+    "ref": "#6",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "holding a list"
+      }
+    ]
+  },
+  {
+    "ref": "#7",
+    "kind": "card",
+    "label": "Highlighted block",
+    "icon": "lightbulb",
+    "preview": "To pack\nRope\nLong",
+    "runs": []
+  },
+  {
+    "ref": "#8",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "inside a list item"
+      }
+    ]
+  },
+  {
+    "ref": "#9",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "Second day"
+      }
+    ]
+  },
+  {
+    "ref": "#10",
+    "kind": "card",
+    "depth": 0,
+    "continuation": true,
+    "label": "Highlighted block",
+    "icon": "lightbulb",
+    "preview": "Camp by the lake.",
+    "runs": []
+  },
+  {
+    "ref": "#11",
+    "kind": "bullet",
+    "depth": 0,
+    "marker": "•",
+    "runs": [
+      {
+        "text": "Third day"
+      }
+    ]
+  },
+  {
+    "ref": "#12",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "two nested"
+      }
+    ]
+  },
+  {
+    "ref": "#13",
+    "kind": "card",
+    "label": "Highlighted block",
+    "icon": "lightbulb",
+    "preview": "If it rains\nstay at the hut\nand wait.",
+    "runs": []
+  },
+  {
+    "ref": "#14",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after the callouts"
+      }
+    ]
+  }
+]

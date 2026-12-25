@@ -1,5 +1,6 @@
 import type { MobileCatalogEntry } from "../reuse/contracts";
 import type { ReadTransaction, Replica, Task, WriteTransaction } from "../storage";
+import { retireDocumentSearch } from "../storage/base/search";
 import { confirmsPersonalAccount, confirmsPersonalWorkspace, devicePolicyCheck } from "./file-access";
 
 type Frame = Extract<MobileCatalogEntry, { type: "page" }>;
@@ -237,13 +238,18 @@ export function* releaseDocumentEdits(tx: WriteTransaction, id: string) {
   yield* tx.run({ table: documentEditHolds, key: id }, `DELETE FROM ${documentEditHolds} WHERE page_id = ?`, [id]);
 }
 
-/** Preserve the original scope even if a later catalog omits it or lists the page elsewhere. */
+/**
+ * Preserve the original scope even if a later catalog omits it or lists the page elsewhere. A new lock takes the page's
+ * text out of search in the same write, because the index can hold the words it locks.
+ */
 export function* holdDocumentEdits(tx: WriteTransaction, target: Target, generation?: string) {
-  return !!(yield* tx.run(
+  const held = !!(yield* tx.run(
     { table: documentEditHolds, key: target.pageId },
     `INSERT OR IGNORE INTO ${documentEditHolds} (page_id, workspace_id, database_id, generation) VALUES (?, ?, ?, ?)`,
     [target.pageId, target.workspaceId ?? null, target.databaseId ?? null, target.generation === undefined ? generation ?? null : target.generation],
   )).changes;
+  if (held) yield* retireDocumentSearch(tx, target.pageId);
+  return held;
 }
 
 function frameAuthority(frames: readonly MobileCatalogEntry[]) {

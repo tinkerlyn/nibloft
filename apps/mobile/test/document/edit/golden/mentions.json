@@ -1,0 +1,78 @@
+[
+  {
+    "ref": "#0",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "Ask "
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "@Field team"
+        }
+      },
+      {
+        "text": " about the map"
+      }
+    ]
+  },
+  {
+    "ref": "#1",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "@Field team"
+        }
+      },
+      {
+        "text": " and "
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "@Reader"
+        }
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "@Field team"
+        }
+      }
+    ]
+  },
+  {
+    "ref": "#2",
+    "kind": "task",
+    "depth": 0,
+    "checked": false,
+    "runs": [
+      {
+        "text": "Carry the tent "
+      },
+      {
+        "text": "￼",
+        "atom": {
+          "kind": "known",
+          "label": "@Field team"
+        }
+      }
+    ]
+  },
+  {
+    "ref": "#3",
+    "kind": "paragraph",
+    "runs": [
+      {
+        "text": "after the mentions"
+      }
+    ]
+  }
+]
