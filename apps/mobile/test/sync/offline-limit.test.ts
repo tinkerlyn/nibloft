@@ -13,6 +13,7 @@ import { resetStream } from "../../src/storage/base/cursors";
 import { ReplicaManager } from "../../src/storage/manager";
 import { recoveryUpdate } from "../../src/document/edit/access";
 import { appendDocumentEdit } from "../../src/document/edit/journal";
+import { untold } from "../document/edit/record-fixture";
 import { saveBody } from "../search/fixtures";
 import { SyncEngine, type SyncTransport } from "../../src/sync";
 import { nodeFiles, nodeSql } from "../storage/node-driver";
@@ -198,6 +199,7 @@ async function ipad(offline: Offline) {
           generation,
           update: recoveryUpdate("Typed"),
           typed: "Typed",
+          record: untold("Typed"),
         });
       }),
     /** Whether that typing is locked, and whether the page's body is still stored. */

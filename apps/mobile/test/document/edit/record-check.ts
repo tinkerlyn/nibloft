@@ -97,6 +97,8 @@ export function describeRecords({ rows, complete, bytes, kinds, incomplete }: Re
 export class RecordWatch {
   /** Per client, the clock up to which anything of the page was ever on this iPad. */
   private known = new Map<number, number>();
+  /** The same of the server's full states that the sender read, which it opens unsent edits on when no body is stored. */
+  private read = new Map<number, number>();
   private queued: Queued[] = [];
   private counted = new Set<string>();
   private contents = new Map<string, Content>();
@@ -162,9 +164,14 @@ export class RecordWatch {
     return !typed && this.edits.some((edit) => "text" in edit) ? "refused, and left a change behind" : undefined;
   }
 
-  private see(update: Uint8Array) {
+  /** Notes a full state of the page that the sender read. Only the rows of a page with no stored body may name it. */
+  senderRead(update: Uint8Array) {
+    this.see(update, this.read);
+  }
+
+  private see(update: Uint8Array, seen = this.known) {
     try {
-      for (const [client, clock] of Y.parseUpdateMeta(update).to) this.known.set(client, Math.max(clock, this.known.get(client) ?? 0));
+      for (const [client, clock] of Y.parseUpdateMeta(update).to) seen.set(client, Math.max(clock, seen.get(client) ?? 0));
     } catch {
       // Some tests store a row that cannot be read.
     }
@@ -210,7 +217,8 @@ export class RecordWatch {
     const [body] = yield* tx.all<{ body: Uint8Array | null }>("SELECT body FROM download_pages WHERE page_id = ?", [pageId]);
     if (body?.body) this.see(body.body);
     for (const { bytes } of rows) this.see(bytes);
-    const known = ({ client, clock, len }: UnitRange) => clock + len <= (this.known.get(client) ?? 0);
+    const known = ({ client, clock, len }: UnitRange) =>
+      clock + len <= Math.max(this.known.get(client) ?? 0, body?.body ? 0 : (this.read.get(client) ?? 0));
     const faults: string[] = [];
     for (const { id, bytes, written, origin, edit, server, typed } of rows) {
       const say = (what: string) => faults.push(`row ${id}: ${what}`);
