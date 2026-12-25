@@ -5,6 +5,7 @@ import { hasPageAccessLoss } from "../lib/offline-authorization";
 import { draftAccessError } from "../lib/draft-access";
 import type { AnnotationDestination } from "./annotation-journal";
 import { sessionChanging, sessionStamp } from "../lib/session-change";
+import { readServerIdentity } from "../lib/server-identity";
 import { observeAnnotationPdf } from "./annotation-recovery";
 
 const attachmentInfoUrl = (id: string) => `/attachments/${encodeURIComponent(id)}/info?offline-access=1`;
@@ -13,21 +14,6 @@ async function live<T>(path: string, signal: AbortSignal): Promise<T> {
   const result = await apiWithSource<T>(path, signal);
   if (result.fromOffline) throw new ApiError(0, "offline", "");
   return result.data;
-}
-
-async function instanceIdentity(signal: AbortSignal) {
-  const response = await fetch("/api/mobile/discovery?offline-access=1", { cache: "no-store", credentials: "same-origin", redirect: "error", signal });
-  if (response.headers.has("x-nibloft-offline")) throw new ApiError(0, "offline", "");
-  // Compatibility with self-hosted servers that don't expose an instance identity.
-  if ([403, 404].includes(response.status)) return null;
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    if (response.status === 503 && body?.error === "mobile_unavailable") return null;
-    throw new ApiError(response.status, "discovery_failed", "");
-  }
-  const { instanceId } = (await response.json()) as { instanceId?: unknown };
-  if (typeof instanceId !== "string" || !/^[a-f0-9]{32}$/.test(instanceId)) return null;
-  return instanceId;
 }
 
 export async function verifyAnnotationAccess(account: string, target: AnnotationDestination, signal: AbortSignal, registerRecovery = false) {
@@ -39,7 +25,7 @@ export async function verifyAnnotationAccess(account: string, target: Annotation
   };
   await checkAccount();
   await refreshClientPolicy();
-  const instance = await instanceIdentity(probe);
+  const instance = await readServerIdentity(probe, true);
   if (hasPageAccessLoss(target.pageId)) {
     const { page } = await live<{ page: PageDetail }>(`/pages/${encodeURIComponent(target.pageId)}?offline-access=1`, probe);
     if (page?.id !== target.pageId || page.workspaceId !== target.workspaceId) throw draftAccessError();

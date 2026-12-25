@@ -86,7 +86,7 @@ function SyncedContent({
     queryKey: syncedKey(id),
     queryFn: async () => (await api<{ block: SyncedBlockInfo }>(`/synced-blocks/${id}`)).block,
     // No access stays no access: no retries.
-    retry: (count, e) => !(e instanceof ApiError && e.status === 404) && count < 2,
+    retry: (count, e) => !(e instanceof ApiError && [403, 404].includes(e.status)) && count < 2,
   });
   // Just pasted, the page isn't saved yet: the pages showing it are counted again a moment later.
   const { refetch } = info;

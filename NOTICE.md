@@ -132,3 +132,5 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-25: an integration can make, rotate and revoke machine keys for the teams it created, with a separate action that
   no key has unless it is selected.
 - 2026-12-25: Documents can be edited in the iPad app, in a native editor that works offline and alongside the web editor.
+- 2026-12-25: a database, synced block, file or other page that is no longer available locks on its own on the web, and the
+  open page keeps its editor and unsaved typing; the public discovery route allows more requests, and the web asks less.

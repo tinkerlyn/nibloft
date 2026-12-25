@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { currentLocale, setDateOrder, type PublicUser } from "@nibloft/shared";
 import { api, instanceSettingsSaved } from "./api";
 import { setLocale } from "./i18n";
@@ -16,10 +16,13 @@ import {
   authorizationNetwork,
   checkAuthorization,
   confirmOfflineInstance,
+  lossGeneration,
   subscribeAuthorizationFence,
+  subscribeResourceLoss,
   suspendAuthorization,
 } from "./offline-authorization";
-import { mayServeOfflineAsset } from "./resource-authorization";
+import { forgetServerIdentity, isWaitingForServer, readServerIdentity, subscribeServerWait } from "./server-identity";
+import { mayServeOfflineAsset, mentions } from "./resource-authorization";
 import { sessionChanging, sessionStamp, subscribeToSessionChange } from "./session-change";
 
 let syncStarted = false;
@@ -43,16 +46,8 @@ export const getSessionUser = () =>
 export function watchSessionAccess(qc: QueryClient) {
   sessionCache = qc;
   let principalRead: { stamp: string; done: Promise<{ userId: string | null | undefined; instanceId?: string }> } | undefined;
-  const instanceIdentity = async () => {
-    try {
-      const response = await fetch("/api/mobile/discovery?offline-access=1", { cache: "no-store", signal: AbortSignal.timeout(1500) });
-      if (!response.ok || response.headers.has("x-nibloft-offline")) return;
-      const { instanceId } = (await response.json()) as { instanceId?: unknown };
-      if (typeof instanceId === "string" && /^[a-f0-9]{32}$/.test(instanceId)) return instanceId;
-    } catch {
-      // Discovery is optional on older and mobile-disabled servers.
-    }
-  };
+  // Discovery is optional on older and mobile-disabled servers.
+  const instanceIdentity = () => readServerIdentity(AbortSignal.timeout(1500)).then((id) => id ?? undefined, () => undefined);
   const verifyPrincipal = async (accountId: string) => {
     const stamp = sessionStamp();
     if (principalRead?.stamp !== stamp) {
@@ -100,6 +95,28 @@ export function watchSessionAccess(qc: QueryClient) {
   const stopFence = subscribeAuthorizationFence(() => {
     qc.removeQueries({ predicate: (query) => query.queryKey[0] !== "me" && query.queryKey[0] !== "setup" });
   });
+  let recheck: ReturnType<typeof setTimeout> | undefined;
+  const lost = new Set<string>();
+  const stopLosses = subscribeResourceLoss((ids) => {
+    const own = (query: Query) => mentions(query.queryKey, ids);
+    // What was read of the lost resource goes at once. What shows it asks again, and learns that it isn't available.
+    qc.removeQueries({ predicate: (query) => query.getObserversCount() === 0 && (own(query) || mentions(query.state.data, ids)) });
+    void qc.resetQueries({ predicate: own });
+    qc.setQueriesData<unknown>({ predicate: (query) => Array.isArray(query.state.data) && mentions(query.state.data, ids) }, (list: unknown) =>
+      (list as { id?: unknown }[]).filter((item) => !ids.includes(item?.id as string)),
+    );
+    // The rest keeps showing, and is read again in case it went too: the pages below, the blocks kept on a lost page.
+    ids.forEach((id) => lost.add(id));
+    clearTimeout(recheck);
+    recheck = setTimeout(() => {
+      const gone = [...lost];
+      lost.clear();
+      void qc.invalidateQueries({
+        predicate: (query) =>
+          !mentions(query.queryKey, gone) && (resourceQueries.has(String(query.queryKey[0])) || mentions(query.state.data, gone)),
+      });
+    }, 50);
+  });
   const authorizeCachedAsset = (event: MessageEvent) => {
     const port = event.ports[0];
     if (event.data?.type !== "nibloft:offline-asset" || !port) return;
@@ -109,8 +126,12 @@ export function watchSessionAccess(qc: QueryClient) {
   navigator.serviceWorker?.addEventListener?.("message", authorizeCachedAsset);
   const guardInteraction = (event: Event) => {
     const before = authorizationGeneration();
+    const losses = lossGeneration();
     flushSync(checkAuthorization);
-    if (before !== authorizationGeneration()) {
+    // Typing goes on when something else on the page was lost, unless it went into that.
+    const typing = event.type === "keydown" || event.type === "beforeinput";
+    const target = event.target as Partial<Node> | null;
+    if (before !== authorizationGeneration() || (losses !== lossGeneration() && !(typing && target?.isConnected))) {
       event.preventDefault();
       event.stopImmediatePropagation();
     }
@@ -140,6 +161,15 @@ export function watchSessionAccess(qc: QueryClient) {
       });
   };
   const stopAccountManagementFocus = watchAccountManagementFocus(refreshPolicy);
+  // The server asked for a pause before it said who it is: access that couldn't be confirmed meanwhile is read again.
+  const stopServerWait = subscribeServerWait(() => {
+    if (!isWaitingForServer()) refreshPolicy();
+  });
+  // Away or without a network, another server can have taken the address.
+  const returned = () => {
+    forgetServerIdentity();
+    refreshPolicy();
+  };
   const offline = () => {
     suspendWorkspacePluginPolicies();
     authorizationNetwork(false);
@@ -150,16 +180,17 @@ export function watchSessionAccess(qc: QueryClient) {
   };
   const visible = () => {
     checkAuthorization();
-    if (document.visibilityState === "visible") refreshPolicy();
+    if (document.visibilityState === "visible") returned();
   };
   const pagehide = (event: PageTransitionEvent) => {
     if (event.persisted) suspendAuthorization();
   };
-  window.addEventListener("online", refreshPolicy);
+  const pageshow = (event: PageTransitionEvent) => (event.persisted ? returned() : refreshPolicy());
+  window.addEventListener("online", returned);
   window.addEventListener(instanceSettingsSaved, refreshPolicy);
   window.addEventListener("offline", offline);
   window.addEventListener("storage", storage);
-  window.addEventListener("pageshow", refreshPolicy);
+  window.addEventListener("pageshow", pageshow);
   window.addEventListener("pagehide", pagehide);
   document.addEventListener("visibilitychange", visible);
   const freeze = () => suspendAuthorization();
@@ -169,15 +200,18 @@ export function watchSessionAccess(qc: QueryClient) {
     sessionCache = null;
     stopAccess();
     stopFence();
+    stopLosses();
+    clearTimeout(recheck);
     stopAccountManagementFocus();
+    stopServerWait();
     navigator.serviceWorker?.removeEventListener?.("message", authorizeCachedAsset);
     for (const event of interactions) document.removeEventListener(event, guardInteraction, true);
     stopSession();
-    window.removeEventListener("online", refreshPolicy);
+    window.removeEventListener("online", returned);
     window.removeEventListener(instanceSettingsSaved, refreshPolicy);
     window.removeEventListener("offline", offline);
     window.removeEventListener("storage", storage);
-    window.removeEventListener("pageshow", refreshPolicy);
+    window.removeEventListener("pageshow", pageshow);
     window.removeEventListener("pagehide", pagehide);
     document.removeEventListener("visibilitychange", visible);
     document.removeEventListener("freeze", freeze);
@@ -253,6 +287,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     loading: setup.isLoading || me.isLoading,
     signingOut,
     refresh: async () => {
+      forgetServerIdentity();
       // Reset every cached query so nothing from a previous account leaks into the next one.
       await qc.resetQueries();
       await refreshClientPolicy();

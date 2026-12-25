@@ -2,6 +2,7 @@ import { atLeast, canEditPageTitle, t, type DatabaseProperty, type PageDetail, t
 import { verifyDraftAccess } from "../lib/draft-access";
 import { hasAuthorizationSession } from "../lib/offline-authorization";
 import { ApiError, beginApiOperation } from "../lib/api";
+import { readServerIdentity } from "../lib/server-identity";
 
 export interface FileCellDestination {
   databaseId: string;
@@ -47,9 +48,8 @@ export async function uploadAuthority(owner: string, pageId: string, cell: FileC
 
   // The discovery identity distinguishes a replacement server at the same origin. Older servers
   // can still accept normal uploads, with a session-only fallback if they refuse one.
-  const instance = await live<{ instanceId?: string }>("/mobile/discovery", AbortSignal.any([signal, AbortSignal.timeout(2_000)])).catch(() => null);
+  const instanceId = await readServerIdentity(AbortSignal.any([signal, AbortSignal.timeout(2_000)]), true).catch(() => null);
   // The access and instance reads can outlive a session changed outside this tab.
   await checkAccount();
-  const instanceId = typeof instance?.instanceId === "string" && /^[a-f0-9]{32}$/.test(instance.instanceId) ? instance.instanceId : null;
   return { instanceId, workspaceId: page.workspaceId };
 }

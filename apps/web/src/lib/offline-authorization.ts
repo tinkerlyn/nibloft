@@ -51,7 +51,14 @@ interface SessionAccess {
 
 let session: SessionAccess | undefined;
 const listeners = new Set<() => void>();
-const fences = new Set<() => void>();
+const fences = new Set<{ listen: () => void; ids: readonly (string | undefined)[] }>();
+const lossListeners = new Set<(ids: readonly string[]) => void>();
+/** Pages and files on screen, each with the pages it is reached through: losing one of those takes it away too. */
+const openResources = new Set<{ id: string; above: readonly string[] }>();
+let splitViews = 0;
+/** What this tab lost on its own since the last fence, with the number of the loss. */
+const losses = new Map<string, number>();
+let lossCount = 0;
 let generation = 0;
 let continuity = 0;
 let version = 0;
@@ -59,24 +66,78 @@ let timer: ReturnType<typeof setTimeout>;
 let online = true;
 const current = () => (session?.stamp === sessionStamp() ? session : undefined);
 export const authorizationVersion = () => version;
+/** Goes up when everything asked for or shown before is void: the account, a workspace or the open page was lost. */
 export const authorizationGeneration = () => generation;
+/** Also changes when one of these pages, databases, synced blocks or files was lost on its own. */
+export const resourceGeneration = (...ids: (string | undefined)[]) =>
+  `${generation}:${Math.max(0, ...ids.map((id) => (id === undefined ? 0 : (losses.get(id) ?? 0))))}`;
+/** Changes with every loss, whichever resource it is. */
+export const lossGeneration = () => `${generation}:${lossCount}`;
+/** Follow with a call at the end of a read: the resources lost on their own in the meantime. */
+export function watchLosses() {
+  const before = lossCount;
+  return () => (lossCount === before ? [] : [...losses].flatMap(([id, at]) => (at > before ? [id] : [])));
+}
 export const authorizationContinuity = () => continuity;
 export const subscribeAuthorization = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
-export const subscribeAuthorizationFence = (listener: () => void) => {
-  fences.add(listener);
+/** Called when the whole app is fenced, and when one of `ids` is lost on its own. */
+export const subscribeAuthorizationFence = (listener: () => void, ...ids: (string | undefined)[]) => {
+  const fence = { listen: listener, ids };
+  fences.add(fence);
   return () => {
-    fences.delete(listener);
+    fences.delete(fence);
   };
 };
+/** Called with the resources lost on their own, while the rest of the app stays as it is. */
+export const subscribeResourceLoss = (listener: (ids: readonly string[]) => void) => {
+  lossListeners.add(listener);
+  return () => {
+    lossListeners.delete(listener);
+  };
+};
+
+/** Says that a page or a file is open, until the returned function is called. */
+export function holdOpenResource(id: string, above: readonly string[]) {
+  const open = { id, above };
+  openResources.add(open);
+  return () => {
+    openResources.delete(open);
+  };
+}
+
+/** While two places are side by side, losing the one doesn't restart the other. */
+export function holdSplitView() {
+  splitViews++;
+  return () => {
+    splitViews--;
+  };
+}
+
+/**
+ * Pages, databases, synced blocks or files were lost. An open page that is one of them, or lies below one, is lost with
+ * them: that fences the whole app, or only that page while another place is open beside it. Anything else is fenced
+ * alone, and the open page goes on.
+ */
+function resourcesLost(ids: readonly string[]) {
+  const taken = [...openResources].filter(({ id, above }) => ids.includes(id) || above.some((page) => ids.includes(page)));
+  if (taken.length && !splitViews) return changed(true, false);
+  const lost = [...new Set([...ids, ...taken.map(({ id }) => id)])];
+  lossCount++;
+  for (const id of lost) losses.set(id, lossCount);
+  for (const fence of [...fences]) if (fence.ids.some((id) => id !== undefined && lost.includes(id))) fence.listen();
+  lossListeners.forEach((listen) => listen(lost));
+  changed();
+}
 
 function changed(fence = false, clearPages = true) {
   if (fence) {
     generation++;
+    losses.clear();
     if (clearPages) session?.pages.clear();
-    fences.forEach((listen) => listen());
+    fences.forEach(({ listen }) => listen());
   }
   version++;
   listeners.forEach((listen) => listen());
@@ -156,8 +217,10 @@ function rememberDenial(owner: SessionAccess, key: string, id: string, denied: b
   }
 }
 
+/** The losses other tabs have seen: whether a workspace is among them, and the pages. */
 function updateObservedLosses(owner: SessionAccess, initial = false) {
-  let added = false;
+  let workspaceLost = false;
+  const pagesLost: string[] = [];
   for (const [key, denied] of [
     [pageDenialKey(owner.accountId), owner.deniedPages],
     [workspaceDenialKey(owner.accountId), owner.deniedWorkspaces],
@@ -175,13 +238,14 @@ function updateObservedLosses(owner: SessionAccess, initial = false) {
         owner.workspaceDenialVersions.set(id, (owner.workspaceDenialVersions.get(id) ?? 0) + 1);
         owner.workspaces.set(id, { kind: "unavailable" });
         for (const [pageId, page] of owner.pages) if (page.workspaceId === id) owner.pages.delete(pageId);
+        workspaceLost = true;
       } else {
         owner.pages.delete(id);
+        pagesLost.push(id);
       }
-      added = true;
     }
   }
-  return added;
+  return { workspaceLost, pagesLost };
 }
 
 const observedInstances = new Map<string, string>();
@@ -269,7 +333,8 @@ export function checkAuthorization() {
     return;
   }
   const now = authorizationClock();
-  let locked = updateObservedLosses(owner);
+  const { workspaceLost, pagesLost } = updateObservedLosses(owner);
+  let locked = workspaceLost;
   let accountLocked = false;
   owner.managed ||= hasManagedMode(owner.accountId);
   if (left(owner.account, now) <= 0 || (owner.account.kind === "legacy" && owner.managed)) {
@@ -283,6 +348,7 @@ export function checkAuthorization() {
     locked = true;
   }
   if (locked) changed(true, accountLocked);
+  else if (pagesLost.length) resourcesLost(pagesLost);
 }
 
 export function authorizationNetwork(reachable: boolean) {
@@ -406,7 +472,7 @@ export function recordPageAuthorization(id: string, workspaceId: string, editabl
     canUnlock: canUnlock ?? (sameWorkspace && previous.canUnlock),
   });
   if (previous && (previous.workspaceId !== workspaceId || (previous.editable && newEditLoss))) {
-    changed(true, false);
+    resourcesLost([id]);
     return false;
   }
   return true;
@@ -426,7 +492,7 @@ export function invalidatePageAuthorization(id: string) {
   owner.pages.delete(id);
   owner.deniedPages.add(id);
   rememberDenial(owner, pageDenialKey(owner.accountId), id, true);
-  changed(true, false);
+  resourcesLost([id]);
 }
 
 export function invalidateWorkspaceAuthorization(id: string) {

@@ -1,0 +1,587 @@
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as Y from "yjs";
+import type { PageDetail } from "@nibloft/shared";
+import { authorizedCollab } from "../src/editor/authorized-collab";
+import { api } from "../src/lib/api";
+import { endPolicySession, startPolicySession, waitForClientPolicy } from "../src/lib/client-policy";
+import { captureContentAccess } from "../src/lib/content-access";
+import { mayUseDraft, verifyDraftAccess } from "../src/lib/draft-access";
+import { uploadImportFiles } from "../src/lib/file-import";
+import { claimOfflineData, flush, parkPageEdit, sendOrQueue } from "../src/lib/offline";
+import { readJournal } from "../src/lib/offline-journal";
+import {
+  accountAuthorization,
+  authorizationGeneration,
+  authorizationNetwork,
+  holdOpenResource,
+  holdSplitView,
+  invalidatePageAuthorization,
+  resourceGeneration,
+  subscribeAuthorizationFence,
+} from "../src/lib/offline-authorization";
+import { attachmentAccessId, mayServeOfflineAsset } from "../src/lib/resource-authorization";
+import { watchSessionAccess } from "../src/lib/session";
+import { inkRecoveryScope } from "../src/team-draft-recovery/ink-scope";
+
+vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
+
+// The whole app is mounted under `authorizationGeneration()` (App.tsx): while it stays the same, the open page keeps its
+// editor, its cursor and what is being typed.
+
+const detail = (id: string, more: object = {}) => ({ id, workspaceId: "space", role: "editor", locked: false, breadcrumb: [], ...more });
+const blocks = {
+  database: { id: "database", path: "/databases/database", key: ["database", "database"], ok: { database: { id: "database", title: "Birds", rows: [] } } },
+  "synced block": { id: "block", path: "/synced-blocks/block", key: ["synced-block", "block"], ok: { block: { id: "block", role: "editor", locked: false } } },
+  attachment: {
+    id: attachmentAccessId("file"),
+    path: "/attachments/file/info",
+    key: ["file-info", "file"],
+    ok: { file: { id: "file" }, page: { id: "open" }, workspace: { id: "space" }, permissions: { canAnnotate: true } },
+  },
+};
+
+type Reply = Response | Promise<Response> | undefined;
+let route: (path: string, method: string, init?: RequestInit) => Reply;
+const network = { onLine: true };
+let values: Map<string, string>;
+let document: EventTarget & { visibilityState: string; documentElement: object };
+let cleanups: (() => void)[];
+const sent: string[] = [];
+
+const refusal = (status: number) => Response.json({ error: status === 403 ? "forbidden" : "not_found" }, { status });
+const policy = () =>
+  Response.json({ revision: 1, instanceRevision: 1, features: {}, limits: {}, storage: null }, { headers: { "Nibloft-Offline-Authorization": "disabled" } });
+
+function gate() {
+  let open!: (response: Response) => void;
+  const answer = new Promise<Response>((resolve) => (open = resolve));
+  return { answer, open };
+}
+
+/** Refuses these resources from now on, and answers everything else. */
+function refuse(status: number, ...ids: string[]) {
+  const before = route;
+  route = (path, method, init) => (ids.some((id) => path.split("/").includes(id)) ? refusal(status) : before(path, method, init));
+}
+
+async function signIn(offline = false) {
+  startPolicySession("alice", false, offline);
+  await waitForClientPolicy();
+}
+
+function watch() {
+  const app = vi.fn();
+  const own = (id: string) => {
+    const fence = vi.fn();
+    cleanups.push(subscribeAuthorizationFence(fence, id));
+    return fence;
+  };
+  cleanups.push(subscribeAuthorizationFence(app));
+  return { app, own, generation: authorizationGeneration() };
+}
+
+beforeEach(async () => {
+  cleanups = [];
+  sent.length = 0;
+  values = new Map();
+  network.onLine = true;
+  document = Object.assign(new EventTarget(), { visibilityState: "visible", documentElement: {} });
+  vi.stubGlobal("window", new EventTarget());
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("navigator", network);
+  vi.stubGlobal("location", { origin: "https://nibloft.test" });
+  vi.stubGlobal("localStorage", {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  });
+  route = (path, method) => {
+    if (path.endsWith("/policy")) return policy();
+    if (path === "/auth/me") return Response.json({ user: { id: "alice" } });
+    if (path === "/mobile/discovery") return Response.json({ instanceId: "a".repeat(32) });
+    for (const { path: at, ok } of Object.values(blocks)) if (path === at) return Response.json(ok);
+    const page = /^\/pages\/([^/]+)$/.exec(path)?.[1];
+    if (page)
+      return Response.json({ page: detail(page, page === "open" ? { breadcrumb: [{ id: "parent" }] } : page === "row" ? { parentId: "database" } : {}) });
+    throw new Error(`Unexpected ${method} ${path}`);
+  };
+  vi.stubGlobal("fetch", async (input: string, init?: RequestInit) => {
+    const path = input.split("?")[0]!.slice("/api".length);
+    const method = init?.method ?? "GET";
+    sent.push(`${method} ${path}`);
+    const response = await route(path, method, init);
+    if (network.onLine) return response!;
+    const headers = new Headers(response!.headers);
+    headers.set("x-nibloft-offline", "1");
+    return new Response(response!.body, { status: response!.status, headers });
+  });
+  await claimOfflineData("alice");
+  await signIn();
+  await api("/pages/open");
+  for (const { path } of Object.values(blocks)) await api(path);
+  await api("/pages/database");
+  await api("/pages/block");
+  cleanups.push(holdOpenResource("open", ["parent"]));
+});
+
+afterEach(() => {
+  for (const clean of cleanups.reverse()) clean();
+  endPolicySession();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe.each(Object.entries(blocks))("an embedded %s", (_kind, block) => {
+  it.each([403, 404])("refused with %i locks alone, and a save of the open page still arrives", async (status) => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    cleanups.push(() => qc.clear(), watchSessionAccess(qc));
+    const shown = new QueryObserver(qc, { queryKey: block.key, queryFn: () => api(block.path) });
+    const page = new QueryObserver(qc, { queryKey: ["page", "open"], queryFn: () => api("/pages/open") });
+    const drawn: unknown[] = [];
+    cleanups.push(
+      shown.subscribe(() => {}),
+      page.subscribe(({ data }) => drawn.push(data)),
+    );
+    await vi.waitFor(() => expect(shown.getCurrentResult().data).toBeTruthy());
+    await vi.waitFor(() => expect(page.getCurrentResult().data).toBeTruthy());
+
+    const fences = watch();
+    const [open, lost] = [fences.own("open"), fences.own(block.id)];
+    const mayCopy = captureContentAccess("open", "space");
+    const mayCopyBlock = captureContentAccess(block.id, "space");
+    const save = gate();
+    const before = route;
+    route = (path, method, init) => (method === "PATCH" ? save.answer : before(path, method, init));
+    const saving = sendOrQueue("/pages/open", { title: "Typed" });
+    await vi.waitFor(() => expect(sent).toContain("PATCH /pages/open"));
+    refuse(status, ...block.path.split("/").slice(2, 3));
+
+    drawn.length = 0;
+    await shown.refetch();
+    await vi.waitFor(() => expect(shown.getCurrentResult()).toMatchObject({ isError: true, data: undefined, error: { status } }));
+    expect(lost).toHaveBeenCalledOnce();
+    expect(mayUseDraft(block.id)).toBe(false);
+    expect(mayCopyBlock()).toBe(false);
+
+    expect(authorizationGeneration()).toBe(fences.generation);
+    expect(fences.app).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(mayCopy()).toBe(true);
+    expect(mayUseDraft("open")).toBe(true);
+    save.open(Response.json({ page: detail("open", { title: "Typed" }) }));
+    await expect(saving).resolves.toMatchObject({ page: { title: "Typed" } });
+    expect(readJournal("alice")).toMatchObject({ changes: [], heldPages: [] });
+    // The open page is asked for again, in case it went too, and is never without its content.
+    const reads = sent.filter((call) => call === "GET /pages/open").length;
+    await vi.waitFor(() => expect(sent.filter((call) => call === "GET /pages/open").length).toBeGreaterThan(reads));
+    expect(drawn.every(Boolean)).toBe(true);
+  });
+
+  it("stays out of the offline copies after a reload, and the open page stays in them", async () => {
+    refuse(404, ...block.path.split("/").slice(2, 3));
+    await expect(api(block.path)).rejects.toMatchObject({ status: 404 });
+    endPolicySession();
+    vi.resetModules();
+    const [again, policies, offline] = await Promise.all([import("../src/lib/api"), import("../src/lib/client-policy"), import("../src/lib/offline")]);
+    await offline.claimOfflineData("alice");
+    network.onLine = false;
+    policies.startPolicySession("alice", false, true);
+    // The browser still holds an old copy, for example under another address.
+    route = (path) => (path === "/pages/open" ? Response.json({ page: detail("open") }) : Response.json(block.ok));
+    await expect(again.api(block.path)).rejects.toMatchObject({ code: "offline_access_locked" });
+    await expect(again.api("/pages/open")).resolves.toMatchObject({ page: { id: "open" } });
+    policies.endPolicySession();
+  });
+
+  it("drops an answer from before it was refused, without giving the access back", async () => {
+    const late = gate();
+    const before = route;
+    route = (path, method, init) => (path === block.path ? late.answer : before(path, method, init));
+    const old = api(block.path);
+    route = before;
+    refuse(404, ...block.path.split("/").slice(2, 3));
+    await expect(api(block.path)).rejects.toMatchObject({ status: 404 });
+    late.open(Response.json(block.ok));
+    await expect(old).rejects.toMatchObject({ code: "offline_access_locked" });
+    expect(mayUseDraft(block.id)).toBe(false);
+  });
+});
+
+describe("the open page", () => {
+  it.each([403, 404])("refused with %i locks the app at once and drops what was asked for before", async (status) => {
+    const { app, generation } = watch();
+    const mayCopy = captureContentAccess("open", "space");
+    const [read, save, other] = [gate(), gate(), gate()];
+    const before = route;
+    route = (path, method, init) =>
+      method === "PATCH" ? save.answer : path === "/pages/open" ? read.answer : path === "/databases/database" ? other.answer : before(path, method, init);
+    const reading = api("/pages/open");
+    const elsewhere = api("/databases/database");
+    const saving = sendOrQueue("/pages/open", { title: "Typed" });
+    await vi.waitFor(() => expect(sent).toContain("PATCH /pages/open"));
+    route = before;
+    refuse(status, "open");
+    await expect(api("/pages/open")).rejects.toMatchObject({ status });
+    expect(authorizationGeneration()).toBe(generation + 1);
+    expect(app).toHaveBeenCalledOnce();
+    expect(mayCopy()).toBe(false);
+    expect(mayUseDraft("open")).toBe(false);
+    read.open(Response.json({ page: detail("open") }));
+    other.open(Response.json(blocks.database.ok));
+    save.open(Response.json({ page: detail("open") }));
+    await expect(reading).rejects.toMatchObject({ code: "offline_access_locked" });
+    await expect(elsewhere).rejects.toMatchObject({ code: "offline_access_locked" });
+    // What was typed waits in the browser.
+    await expect(saving).resolves.toBeNull();
+    expect(readJournal("alice")).toMatchObject({ heldPages: ["open"], changes: [{ body: { title: "Typed" } }] });
+    expect(mayUseDraft("open")).toBe(false);
+  });
+
+  it.each([403, 404])("locks when a page above it is refused with %i", async (status) => {
+    const { app, generation } = watch();
+    refuse(status, "parent");
+    await expect(api("/pages/parent")).rejects.toMatchObject({ status });
+    expect(authorizationGeneration()).toBe(generation + 1);
+    expect(app).toHaveBeenCalledOnce();
+  });
+
+  it("locks when its workspace or the account is refused", async () => {
+    const { app, generation } = watch();
+    refuse(404, "space");
+    await expect(api("/workspaces/space/pages")).rejects.toMatchObject({ status: 404 });
+    expect(authorizationGeneration()).toBe(generation + 1);
+    expect(mayUseDraft("open")).toBe(false);
+    endPolicySession(true);
+    expect(authorizationGeneration()).toBe(generation + 2);
+    expect(app).toHaveBeenCalledTimes(2);
+    expect(accountAuthorization()).toBe("unknown");
+  });
+
+  it("locks when another tab lost it or a page above it, and goes on when that tab lost an embedded database", async () => {
+    const { app, generation } = watch();
+    const typing = captureContentAccess("open", "space");
+    vi.resetModules();
+    const tab = await import("../src/lib/offline-authorization");
+    tab.beginAuthorization("alice", false, false);
+    tab.invalidatePageAuthorization("database");
+    expect(typing()).toBe(true);
+    expect(mayUseDraft("database")).toBe(false);
+    expect(authorizationGeneration()).toBe(generation);
+    tab.invalidatePageAuthorization("parent");
+    expect(typing()).toBe(false);
+    expect(authorizationGeneration()).toBe(generation + 1);
+    expect(app).toHaveBeenCalledOnce();
+    tab.endAuthorization();
+  });
+
+  it("finishes its connection while something else on it is refused, and not when it is refused itself", async () => {
+    const verify = async (lost: string) => {
+      const session = gate();
+      const before = route;
+      route = (path, method, init) => (path === "/auth/me" ? session.answer : before(path, method, init));
+      const verified = verifyDraftAccess("alice", "open", true);
+      route = before;
+      refuse(404, lost);
+      await expect(api(`/pages/${lost}`)).rejects.toMatchObject({ status: 404 });
+      // Given back meanwhile: what was asked before the loss still doesn't count.
+      route = before;
+      await api(`/pages/${lost}`);
+      expect(mayUseDraft(lost)).toBe(true);
+      session.open(Response.json({ user: { id: "alice" } }));
+      return verified;
+    };
+    await expect(verify("database")).resolves.toMatchObject({ id: "open" });
+    cleanups.push(holdSplitView());
+    await expect(verify("open")).rejects.toMatchObject({ code: "offline_access_locked" });
+  });
+});
+
+describe("work bound to one page", () => {
+  it("stays connected while another page is refused, and is cut off with its own", async () => {
+    class Socket extends EventTarget {
+      readyState = 0;
+      close() {}
+      send() {}
+    }
+    vi.stubGlobal("WebSocket", Socket);
+    const connect = (id: string, block = false) => {
+      const doc = new Y.Doc();
+      const connection = authorizedCollab("ws://nibloft.test/collab", id, doc, "alice", true, block);
+      const cut = vi.spyOn(connection.provider.configuration.websocketProvider, "disconnect");
+      cleanups.push(() => doc.destroy(), connection.destroy);
+      const token = connection.provider.configuration.token as () => Promise<string>;
+      return { cut, token };
+    };
+    const [open, embedded] = [connect("open"), connect("block", true)];
+    await expect(open.token()).resolves.toBe("session");
+    const pending = gate();
+    const before = route;
+    route = (path, method, init) => (path === "/auth/me" ? pending.answer.then((answer) => answer.clone()) : before(path, method, init));
+    const joining = expect(embedded.token()).rejects.toThrow();
+    const rejoining = open.token();
+    route = before;
+    refuse(404, "block");
+    await expect(api("/synced-blocks/block")).rejects.toMatchObject({ status: 404 });
+    // The grant of the lost block returns while its connection is still being checked: it belongs to the time before.
+    route = before;
+    await api("/pages/block");
+    expect(mayUseDraft("block")).toBe(true);
+    pending.open(Response.json({ user: { id: "alice" } }));
+    await expect(rejoining).resolves.toBe("session");
+    await joining;
+    expect(embedded.cut).toHaveBeenCalledOnce();
+    expect(open.cut).not.toHaveBeenCalled();
+  });
+
+  it("keeps handwriting recoverable only from before its page was lost", async () => {
+    const team = { instanceId: "a".repeat(32), teamId: "team", workspaceId: "space", scopeId: "3f2b8c1e-5a4d-4c6b-9e7f-1a2b3c4d5e6f" };
+    const plain = route;
+    route = (path, method, init) => {
+      if (path === "/auth/me") return Response.json({ user: { id: "alice", role: "member" } });
+      if (path === "/auth/draft-recovery/scope") return Response.json(team, { headers: { "cache-control": "no-store" } });
+      return plain(path, method, init);
+    };
+    const before = route;
+    const signal = new AbortController().signal;
+    const scope = inkRecoveryScope("alice", "block", "space", signal);
+    scope.begin();
+    await vi.waitFor(() => expect(scope.begin()).toBeTruthy());
+    refuse(404, "database", "block");
+    await expect(api("/pages/database")).rejects.toMatchObject({ status: 404 });
+    expect(scope.begin()).toBeTruthy();
+    await expect(api("/pages/block")).rejects.toMatchObject({ status: 404 });
+    route = before;
+    await api("/pages/block");
+    expect(mayUseDraft("block")).toBe(true);
+    expect(scope.begin()).toBeUndefined();
+  });
+
+  it("stops an import when the page it goes to is lost, and not for another one", async () => {
+    const requests: { aborted: boolean }[] = [];
+    class Upload {
+      upload = {};
+      aborted = false;
+      onabort?: () => void;
+      onloadend?: () => void;
+      constructor() {
+        requests.push(this);
+      }
+      open() {}
+      send() {}
+      abort() {
+        this.aborted = true;
+        this.onabort?.();
+        this.onloadend?.();
+      }
+    }
+    vi.stubGlobal("XMLHttpRequest", Upload);
+    const importing = uploadImportFiles({ workspaceId: "space", parentId: "block" }, [new File(["# Notes"], "notes.md")], () => {});
+    const refused = expect(importing).rejects.toMatchObject({ status: 403 });
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    refuse(404, "database", "block");
+    await expect(api("/pages/database")).rejects.toMatchObject({ status: 404 });
+    expect(requests[0]!.aborted).toBe(false);
+    await expect(api("/pages/block")).rejects.toMatchObject({ status: 404 });
+    expect(requests[0]!.aborted).toBe(true);
+    await refused;
+  });
+});
+
+describe("what else shows a refused resource", () => {
+  it("puts away controls drawn before the loss, also when the access comes back", async () => {
+    const own = captureContentAccess("database", "space");
+    const [unnamed, open] = [captureContentAccess(), captureContentAccess("open", "space")];
+    const before = route;
+    refuse(404, "database");
+    await expect(api("/databases/database")).rejects.toMatchObject({ status: 404 });
+    route = before;
+    await api("/pages/database");
+    expect(captureContentAccess("database", "space")()).toBe(true);
+    expect(own()).toBe(false);
+    expect(unnamed()).toBe(false);
+    expect(open()).toBe(true);
+  });
+
+  it("takes a save's answer as it is, and drops a row's when its database is refused", async () => {
+    const [save, row] = [gate(), gate()];
+    const before = route;
+    route = (path, method, init) => (method === "POST" ? save.answer : path === "/databases/database/rows/row" ? row.answer : before(path, method, init));
+    const saving = api("/pages", { method: "POST", body: { title: "New" } });
+    const reading = api("/databases/database/rows/row");
+    refuse(404, "database");
+    await expect(api("/databases/database")).rejects.toMatchObject({ status: 404 });
+    save.open(Response.json({ page: { id: "new", breadcrumb: [{ id: "database" }] } }));
+    await expect(saving).resolves.toMatchObject({ page: { id: "new" } });
+    expect(sent.filter((call) => call === "POST /pages")).toHaveLength(1);
+    row.open(Response.json({ row: { id: "row" } }));
+    await expect(reading).rejects.toMatchObject({ code: "offline_access_locked" });
+    expect(sent.filter((call) => call === "GET /databases/database/rows/row")).toHaveLength(1);
+  });
+
+  it("doesn't count a row's save as arrived when the row is refused meanwhile", async () => {
+    const save = gate();
+    const before = route;
+    route = (path, method, init) => (method === "PATCH" ? save.answer : before(path, method, init));
+    const saving = api("/databases/database/rows/row", { method: "PATCH", body: { values: {} } });
+    refuse(404, "row");
+    await expect(api("/pages/row")).rejects.toMatchObject({ status: 404 });
+    save.open(Response.json({ row: { id: "row" } }));
+    await expect(saving).rejects.toMatchObject({ code: "offline_access_locked" });
+  });
+
+  it("doesn't send a plugin's kept edit to a page that is refused while the plugin is checked", async () => {
+    parkPageEdit("alice", "/pages/block", { icon: "🔔" }, "timer");
+    const before = route;
+    let checking = 0;
+    route = (path, method, init) => {
+      if (path === "/auth/workspaces/space/policy" && sent.at(-2) === "GET /pages/block") {
+        checking++;
+        invalidatePageAuthorization("block");
+      }
+      return before(path, method, init);
+    };
+    await flush(true);
+    expect(checking).toBe(1);
+    expect(sent.filter((call) => call.startsWith("PATCH"))).toEqual([]);
+    expect(readJournal("alice").changes).toHaveLength(1);
+    route = before;
+    await flush(true);
+    expect(sent).toContain("PATCH /pages/block");
+  });
+
+  it("asks again for a list from before the loss, and takes the resource out of the lists on screen", async () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    cleanups.push(() => qc.clear(), watchSessionAccess(qc));
+    const list = [{ id: "open" }, { id: "database", title: "Birds" }];
+    const favorites = new QueryObserver(qc, { queryKey: ["favorites"], queryFn: () => list, staleTime: Infinity });
+    cleanups.push(favorites.subscribe(() => {}));
+    qc.setQueryData(["pages", "gone"], list);
+    qc.setQueryData(["page", "database"], detail("database"));
+    await vi.waitFor(() => expect(favorites.getCurrentResult().data).toHaveLength(2));
+
+    const late = gate();
+    let answers = 0;
+    const before = route;
+    route = (path, method, init) =>
+      path === "/favorites" ? (answers++ ? Response.json({ pages: [{ id: "open" }] }) : late.answer) : before(path, method, init);
+    const old = api("/favorites");
+    refuse(404, "database");
+    await expect(api("/databases/database")).rejects.toMatchObject({ status: 404 });
+    expect(qc.getQueryData(["favorites"])).toEqual([{ id: "open" }]);
+    expect(qc.getQueryData(["pages", "gone"])).toBeUndefined();
+    expect(qc.getQueryData(["page", "database"])).toBeUndefined();
+    late.open(Response.json({ pages: list }));
+    await expect(old).resolves.toEqual({ pages: [{ id: "open" }] });
+    expect(answers).toBe(2);
+  });
+
+  it("no longer serves files whose place was read before a loss", async () => {
+    expect(mayServeOfflineAsset("alice", "/attachments/file")).toBe(true);
+    refuse(404, "other");
+    await expect(api("/pages/other")).rejects.toMatchObject({ status: 404 });
+    expect(mayServeOfflineAsset("alice", "/attachments/file")).toBe(false);
+  });
+
+  it("keeps an edit of a row whose database is refused, and leaves edits of the open page alone", async () => {
+    await api("/pages/row");
+    const save = gate();
+    const before = route;
+    route = (path, method, init) => (method === "PATCH" ? save.answer : before(path, method, init));
+    const saving = sendOrQueue("/databases/database/rows/row", { values: { name: "Typed" } });
+    await vi.waitFor(() => expect(sent).toContain("PATCH /databases/database/rows/row"));
+    route = before;
+    refuse(404, "database");
+    await expect(api("/databases/database")).rejects.toMatchObject({ status: 404 });
+    save.open(Response.json({ row: { id: "row" } }));
+    await expect(saving).resolves.toBeNull();
+    expect(readJournal("alice")).toMatchObject({ heldPages: ["row"], changes: [{ path: "/databases/database/rows/row" }] });
+  });
+
+  it("goes on sending the open page's waiting edits", async () => {
+    network.onLine = false;
+    authorizationNetwork(false);
+    await sendOrQueue("/pages/open", { title: "Typed offline" });
+    network.onLine = true;
+    authorizationNetwork(true);
+    const session = gate();
+    const before = route;
+    let held = true;
+    route = (path, method, init) => (path === "/auth/me" && held ? ((held = false), session.answer) : before(path, method, init));
+    refuse(404, "database");
+    const flushed = flush(true);
+    await vi.waitFor(() => expect(held).toBe(false));
+    await expect(api("/databases/database")).rejects.toMatchObject({ status: 404 });
+    session.open(Response.json({ user: { id: "alice" } }));
+    await flushed;
+    expect(sent).toContain("PATCH /pages/open");
+    expect(readJournal("alice").changes).toEqual([]);
+  });
+
+  it("becoming read-only fences an embedded page alone, and the open page with the app", async () => {
+    const fences = watch();
+    const embedded = fences.own("database");
+    const before = route;
+    route = (path, method, init) =>
+      /^\/pages\/(database|open)$/.test(path) ? Response.json({ page: detail(path.split("/")[2]!, { locked: true }) }) : before(path, method, init);
+    await expect(api("/pages/database")).rejects.toMatchObject({ code: "offline_access_locked" });
+    await expect(api<{ page: PageDetail }>("/pages/database")).resolves.toMatchObject({ page: { locked: true } });
+    expect(embedded).toHaveBeenCalledOnce();
+    expect(authorizationGeneration()).toBe(fences.generation);
+    await expect(api("/pages/open")).rejects.toMatchObject({ code: "offline_access_locked" });
+    expect(authorizationGeneration()).toBe(fences.generation + 1);
+  });
+
+  it("lets a key through that finds an unrelated loss, and stops clicks and keys in what was lost", async () => {
+    const qc = new QueryClient();
+    cleanups.push(() => qc.clear(), watchSessionAccess(qc));
+    vi.resetModules();
+    const tab = await import("../src/lib/offline-authorization");
+    tab.beginAuthorization("alice", false, false);
+    const press = (type: string, lost: string, isConnected = true) => {
+      tab.invalidatePageAuthorization(lost);
+      const event = new Event(type, { cancelable: true });
+      Object.defineProperty(event, "target", { value: { isConnected } });
+      document.dispatchEvent(event);
+      return !event.defaultPrevented;
+    };
+    expect(press("keydown", "database")).toBe(true);
+    expect(press("beforeinput", "block")).toBe(true);
+    expect(press("keydown", "third", false)).toBe(false);
+    expect(press("click", "fourth")).toBe(false);
+    expect(press("copy", "fifth")).toBe(false);
+    expect(press("keydown", "open")).toBe(false);
+    tab.endAuthorization();
+  });
+});
+
+describe("the split view", () => {
+  it.each(["other", "above"])("losing one side (%s refused) locks that side and leaves the other alone", async (id) => {
+    cleanups.push(holdOpenResource("other", ["above"]), holdSplitView());
+    await api("/pages/other");
+    const fences = watch();
+    const [open, other] = [fences.own("open"), fences.own("other")];
+    const [here, there] = [resourceGeneration("open"), resourceGeneration("other")];
+    const [late, save] = [gate(), gate()];
+    const before = route;
+    route = (path, method, init) => (method === "PATCH" ? save.answer : path === "/pages/other/comments" ? late.answer : before(path, method, init));
+    const reading = api("/pages/other/comments");
+    const saving = sendOrQueue("/pages/other", { title: "Typed" });
+    await vi.waitFor(() => expect(sent).toContain("PATCH /pages/other"));
+    refuse(404, id);
+    await expect(api(`/pages/${id}`)).rejects.toMatchObject({ status: 404 });
+    expect(other).toHaveBeenCalledOnce();
+    expect(resourceGeneration("other")).not.toBe(there);
+    late.open(Response.json({ threads: [] }));
+    await expect(reading).rejects.toMatchObject({ code: "offline_access_locked" });
+    // What was typed there waits in the browser.
+    save.open(Response.json({ page: detail("other") }));
+    await expect(saving).resolves.toBeNull();
+    expect(readJournal("alice")).toMatchObject({ heldPages: ["other"], changes: [{ path: "/pages/other" }] });
+
+    expect(open).not.toHaveBeenCalled();
+    expect(fences.app).not.toHaveBeenCalled();
+    expect(resourceGeneration("open")).toBe(here);
+    expect(authorizationGeneration()).toBe(fences.generation);
+  });
+});

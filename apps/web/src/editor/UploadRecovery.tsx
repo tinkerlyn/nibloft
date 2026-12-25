@@ -32,7 +32,7 @@ export function useUploadRecovery(pageId: string | null, enabled: boolean, targe
     if (!recovery) return;
     const { reset, invalidate } = recovery;
     const stop = [
-      subscribeAuthorizationFence(reset),
+      subscribeAuthorizationFence(reset, pageId ?? undefined, databaseId),
       subscribeToSignOut(reset),
       subscribeToSessionChange(reset),
       subscribeToOfflineOwner(reset),

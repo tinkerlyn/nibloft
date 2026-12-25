@@ -610,7 +610,7 @@ describe("discovery cache", () => {
     const api = f.client.forAccount(id);
     for (let i = 0; i < 10; i++) await api.request("/api/mobile/v1/pages");
     const probes = f.calls.filter((c) => c.url.endsWith("/api/mobile/discovery")).length;
-    expect(probes).toBeLessThanOrEqual(2); // the server allows 120 discovery requests per minute per IP
+    expect(probes).toBeLessThanOrEqual(2); // the server limits discovery requests per minute and IP
   });
 
   it("keeps content requests available when background discovery is throttled", async () => {

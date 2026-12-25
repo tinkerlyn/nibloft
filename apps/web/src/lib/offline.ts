@@ -2,7 +2,17 @@ import { useSyncExternalStore } from "react";
 import { t, type CellValue, type DatabaseData, type DatabaseRow, type PageDetail } from "@nibloft/shared";
 import { api, ApiError, apiWithSource, clearApiCooldowns, isOfflineError, isOnline } from "./api";
 import { randomId } from "./browser";
-import { checkAuthorization, authorizationVersion, authorizedPageWorkspace, hasAuthorizationSession, mayUnlockPage, subscribeAuthorization, subscribeAuthorizationFence, authorizationGeneration } from "./offline-authorization";
+import {
+  authorizationGeneration,
+  authorizationVersion,
+  authorizedPageWorkspace,
+  checkAuthorization,
+  hasAuthorizationSession,
+  mayUnlockPage,
+  resourceGeneration,
+  subscribeAuthorization,
+  subscribeAuthorizationFence,
+} from "./offline-authorization";
 import { draftAccessError, mayUseDraft, verifyDraftAccess } from "./draft-access";
 import { endPolicySession, pluginPolicy, policyMessage, refreshClientPolicy, refreshWorkspacePluginDecision, waitForClientPolicy } from "./client-policy";
 import { sessionChanging, sessionStamp, stableSession, subscribeToSessionChange } from "./session-change";
@@ -291,7 +301,7 @@ export async function sendOrQueue<T>(path: string, body: Record<string, unknown>
     parked = true;
     parkPageEdit(owner, path, body, pluginId);
   };
-  const stop = subscribeAuthorizationFence(park);
+  const stop = subscribeAuthorizationFence(park, pageId, row?.[1]);
   try {
     if (pluginId) {
       if (!workspaceId && pageId) workspaceId = (await verifyDraftAccess(owner, pageId, true, undefined, false)).workspaceId;
@@ -415,8 +425,10 @@ export function flush(checkAccess = false): Promise<void> {
       if (canSend(change)) {
         try {
           if (change.pluginId) {
+            const resource = () => resourceGeneration(pageId, ROW_PATH.exec(path)?.[1]);
+            const verified = resource();
             await checkQueuedPlugin(verifiedWorkspace, change.pluginId);
-            if (!allowed() || !readJournal(owner).changes.includes(change)) break;
+            if (!allowed() || verified !== resource() || !readJournal(owner).changes.includes(change)) break;
           }
           await api(path, { method: change.method, body: change.body });
           refusal = undefined;

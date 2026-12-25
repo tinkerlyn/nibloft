@@ -13,6 +13,7 @@ import {
   workspaceAuthorization,
   workspaceDenialVersion,
 } from "./offline-authorization";
+import { forgetServerIdentity } from "./server-identity";
 import { sessionStamp } from "./session-change";
 import { storageLimitMessage } from "./storage-limit";
 
@@ -210,6 +211,8 @@ function dropStorage(scope: Scope) {
 }
 
 export function endPolicySession(confirmedLoss = false) {
+  // The next session can be on another server at the same address.
+  forgetServerIdentity();
   scopes().forEach(clearScope);
   for (const [id, workspace] of workspaces) if (!workspace.views) workspaces.delete(id);
   session = undefined;

@@ -2,7 +2,6 @@ import { atLeast, type PageDetail } from "@nibloft/shared";
 import { apiWithSource, ApiError, checkStorageRetry } from "./api";
 import { refreshClientPolicy } from "./client-policy";
 import {
-  authorizationGeneration,
   authorizedPageWorkspace,
   checkAuthorization,
   hasAuthorizationSession,
@@ -11,6 +10,7 @@ import {
   hasWorkspaceAccessLoss,
   mayUseLegacyPage,
   pageAuthorization,
+  resourceGeneration,
 } from "./offline-authorization";
 import { offlineAccessMessage } from "./offline-access-message";
 import { admitPage } from "./resource-authorization";
@@ -32,10 +32,10 @@ export function mayUseDraft(pageId: string, editing = true, databaseId?: string)
 export async function verifyDraftAccess(accountId: string, pageId: string, editing: boolean, signal?: AbortSignal, refresh = true) {
   const requestSignal = AbortSignal.any([AbortSignal.timeout(8_000), ...(signal ? [signal] : [])]);
   const stamp = sessionStamp();
-  const generation = authorizationGeneration();
+  const generation = resourceGeneration(pageId);
   const current = () => {
     checkAuthorization();
-    return !requestSignal.aborted && stamp === sessionStamp() && generation === authorizationGeneration();
+    return !requestSignal.aborted && stamp === sessionStamp() && generation === resourceGeneration(pageId);
   };
   const session = await apiWithSource<{ user: { id: string } }>("/auth/me", requestSignal);
   if (!current() || session.fromOffline || session.data.user.id !== accountId) throw draftAccessError();

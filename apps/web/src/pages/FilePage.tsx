@@ -5,6 +5,7 @@ import { intlLocale, t, type FileInfo } from "@nibloft/shared";
 import { isPdfFile, useFileInfo } from "../lib/reader";
 import { ApiError } from "../lib/api";
 import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
+import { useOpenResource } from "../lib/open-resource";
 import { attachmentAccessId } from "../lib/resource-authorization";
 import { useWorkspacePolicy } from "../lib/client-policy";
 import { MenuButton } from "../components/SidebarLayout";
@@ -19,6 +20,7 @@ const Reader = lazy(() => import("../reader/Reader"));
 export function FilePage() {
   const { attachmentId = "" } = useParams();
   const info = useFileInfo(attachmentId);
+  useOpenResource(attachmentAccessId(attachmentId), info.data && [info.data.page.id]);
   useWorkspacePolicy(info.isError ? undefined : info.data?.workspace.id);
   const location = useLocation();
   if (info.isError) {

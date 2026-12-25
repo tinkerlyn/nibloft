@@ -17,6 +17,7 @@ import { t } from "@nibloft/shared";
 import { placeRoutes } from "./routes";
 import { feedbackRoutes, FeedbackReturn } from "./feedback/routes";
 import { accountAuthorization, authorizationGeneration, authorizationVersion, subscribeAuthorization } from "./lib/offline-authorization";
+import { isWaitingForServer, subscribeServerWait } from "./lib/server-identity";
 import { offlineAccessMessage } from "./lib/offline-access-message";
 import { returnAfterLogin } from "./lib/login-return";
 
@@ -65,6 +66,7 @@ export function App() {
 function PrivateApp() {
   const { user, needsSetup, loading, signingOut, refresh } = useSession();
   useSyncExternalStore(subscribeAuthorization, authorizationVersion);
+  const paused = useSyncExternalStore(subscribeServerWait, isWaitingForServer);
   const authorization = accountAuthorization();
   const location = useLocation();
   if (signingOut)
@@ -103,7 +105,7 @@ function PrivateApp() {
   if (authorization === "unknown" || authorization === "locked") {
     return (
       <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-sm text-neutral-500">
-        <p role="status">{offlineAccessMessage()}</p>
+        <p role="status">{paused ? t("common.loading") : offlineAccessMessage()}</p>
         <div className="flex gap-2">
           <button type="button" className="rounded border px-3 py-1.5" onClick={() => void refresh()}>
             {t("surfaceSync.retry")}

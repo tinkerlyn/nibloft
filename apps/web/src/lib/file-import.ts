@@ -102,7 +102,7 @@ export async function uploadImportFiles(destination: Destination, files: File[],
     const abortIfLocked = () => {
       if (locked()) xhr.abort();
     };
-    const stopFence = subscribeAuthorizationFence(abortIfLocked);
+    const stopFence = subscribeAuthorizationFence(abortIfLocked, parentId);
     const stopSession = subscribeToSessionChange(abortIfLocked);
     const cleanup = () => {
       stopFence();

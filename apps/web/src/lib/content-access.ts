@@ -1,21 +1,24 @@
 import {
   accountAuthorization,
-  authorizationGeneration,
   checkAuthorization,
   hasAuthorizationSession,
   hasPageAccessLoss,
+  lossGeneration,
   pageAuthorization,
+  resourceGeneration,
   workspaceAuthorization,
 } from "./offline-authorization";
 import { sessionChanging, sessionStamp } from "./session-change";
 
-/** A control rendered before an access fence cannot act on its old content. */
+/** A control rendered before an access fence, or before its page was lost, cannot act on its old content. */
 export function captureContentAccess(pageId?: string, workspaceId?: string) {
-  const generation = authorizationGeneration();
+  // Without a page, any loss counts: the content could be of the one that was lost.
+  const generation = () => (pageId ? resourceGeneration(pageId) : lossGeneration());
+  const before = generation();
   const stamp = sessionStamp();
   return () => {
     checkAuthorization();
-    if (generation !== authorizationGeneration() || stamp !== sessionStamp() || sessionChanging()) return false;
+    if (before !== generation() || stamp !== sessionStamp() || sessionChanging()) return false;
     if (!hasAuthorizationSession()) return true;
     if (["locked", "unknown"].includes(accountAuthorization()) || (pageId && hasPageAccessLoss(pageId))) return false;
     // A fresh direct page share can provide online access without a workspace grant.

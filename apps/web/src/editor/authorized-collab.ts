@@ -4,7 +4,7 @@ import type * as Y from "yjs";
 import { mayUseDraft, verifyDraftAccess } from "../lib/draft-access";
 import { apiWithSource } from "../lib/api";
 import { atLeast, type SyncedBlockInfo } from "@nibloft/shared";
-import { authorizationGeneration, hasAuthorizationSession, subscribeAuthorizationFence } from "../lib/offline-authorization";
+import { hasAuthorizationSession, resourceGeneration, subscribeAuthorizationFence } from "../lib/offline-authorization";
 import { canUseOfflineOwner, offlinePageDatabase } from "../lib/offline";
 
 export function openDocumentJournal(accountId: string, pageId: string, doc: Y.Doc, editable: boolean) {
@@ -27,7 +27,7 @@ export function authorizedCollab(url: string, pageId: string, doc: Y.Doc, accoun
     },
     token: async () => {
       const attempt = ++connection;
-      const generation = authorizationGeneration();
+      const generation = resourceGeneration(pageId);
       approved = false;
       if (block) {
         const { data: session, fromOffline } = await apiWithSource<{ user: { id: string } }>("/auth/me");
@@ -38,7 +38,7 @@ export function authorizedCollab(url: string, pageId: string, doc: Y.Doc, accoun
       } else {
         await verifyDraftAccess(accountId, pageId, editable);
       }
-      if (!allowed() || attempt !== connection || generation !== authorizationGeneration()) throw new Error("Access changed");
+      if (!allowed() || attempt !== connection || generation !== resourceGeneration(pageId)) throw new Error("Access changed");
       approved = true;
       return "session";
     },
@@ -53,7 +53,7 @@ export function authorizedCollab(url: string, pageId: string, doc: Y.Doc, accoun
     approved = false;
     closed = true;
     socket.disconnect();
-  });
+  }, pageId);
   return {
     provider,
     destroy: () => {

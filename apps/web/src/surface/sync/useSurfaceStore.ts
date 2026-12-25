@@ -91,7 +91,7 @@ export function useSurfaceStore(
     if (channel) channel.onmessage = store.peerChanged;
     const unsubscribe = [
       ...(inkRecovery ? [subscribeAuthorization(inkRecovery.prepare)] : []),
-      subscribeAuthorizationFence(() => { if (accountId) store.suspend(); }),
+      subscribeAuthorizationFence(() => { if (accountId) store.suspend(); }, pageId),
       subscribeToSignOut(checkSession),
       subscribeToOfflinePause(checkSession),
       subscribeToOfflineOwner(checkSession),

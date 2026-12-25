@@ -8,7 +8,7 @@ import {
   waitForAccountPolicy, workspacePluginDecision, workspacePluginRefusal, workspacePluginVersion,
 } from "../lib/client-policy";
 import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
-import { authorizedPageWorkspace, hasPageAccessLoss, subscribeAuthorization, subscribeAuthorizationFence, workspaceAuthorization } from "../lib/offline-authorization";
+import { authorizedPageWorkspace, hasPageAccessLoss, subscribeAuthorization, subscribeAuthorizationFence, subscribeResourceLoss, workspaceAuthorization } from "../lib/offline-authorization";
 import type { SelectionPanel } from "../editor/selectionPanel";
 import type { JSONContent } from "@tiptap/core";
 import { Button, Modal } from "../components/ui";
@@ -288,6 +288,7 @@ function appPluginsChanged() {
 }
 subscribeClientPolicy(appPluginsChanged);
 subscribeAuthorizationFence(appPluginsChanged);
+subscribeResourceLoss(appPluginsChanged);
 
 function pluginAvailable(id: string) {
   const policy = pluginPolicy();

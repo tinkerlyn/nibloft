@@ -36,6 +36,7 @@ import {
 } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
+import { OpenPageContext, useOpenResource } from "../lib/open-resource";
 import { offlineAccessMessage } from "../lib/offline-access-message";
 import { blockContentAction, captureContentAccess, contentLinkEvents } from "../lib/content-access";
 import { useWorkspacePolicy } from "../lib/client-policy";
@@ -85,6 +86,7 @@ export function PagePage({ id: given }: { id?: string }) {
   const { id: param = "" } = useParams();
   const id = given ?? param;
   const page = usePage(id, true, PAGE_VIEW);
+  useOpenResource(id, page.data?.breadcrumb?.map((above) => above.id));
   const unavailable = page.isError && page.error instanceof ApiError && [401, 403, 404].includes(page.error.status);
   useWorkspacePolicy(unavailable ? undefined : page.data?.workspaceId);
   if (page.isLoading) return <PageSkeleton />;
@@ -103,8 +105,11 @@ export function PagePage({ id: given }: { id?: string }) {
   }
   // The content of a synced block (a link to it, a reminder in it): shown in the page where it lives.
   if (page.data.kind === "block" && page.data.parentId) return <Navigate to={`/page/${page.data.parentId}`} replace />;
-  if (hasTypedBody(page.data)) return <TypedPage key={page.data.id} page={page.data} />;
-  return <PageView key={page.data.id} page={page.data} />;
+  return (
+    <OpenPageContext.Provider value={page.data.id}>
+      {hasTypedBody(page.data) ? <TypedPage key={page.data.id} page={page.data} /> : <PageView key={page.data.id} page={page.data} />}
+    </OpenPageContext.Provider>
+  );
 }
 
 /** "Good morning" to "Good evening", by the time of day. */
@@ -144,7 +149,7 @@ function PageView({ page }: { page: PageDetail }) {
     const title = pendingTitle.current;
     pendingTitle.current = undefined;
     if (user && title !== undefined) parkPageEdit(user.id, `/pages/${page.id}`, { title });
-  }), [page.id, user]);
+  }, page.id), [page.id, user]);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const inference = usePageInference(page, menu, () => setMenu(null));

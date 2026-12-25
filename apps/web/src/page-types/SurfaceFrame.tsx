@@ -113,7 +113,7 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     const pending = pendingTitle.current;
     pendingTitle.current = undefined;
     if (pending) parkPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
-  }), [page.id]);
+  }, page.id), [page.id]);
   const threads = useComments(page.id);
   const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
   const typeLabel = pageTypeLabel(page.pageType);

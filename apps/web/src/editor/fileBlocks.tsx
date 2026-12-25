@@ -4,6 +4,7 @@ import { NodeViewWrapper, ReactNodeViewRenderer, type NodeViewProps } from "@tip
 import { Link } from "react-router-dom";
 import { Columns2, Download, FileText } from "lucide-react";
 import { fileQuoteAttrs, t, type AnnotationColor } from "@nibloft/shared";
+import { ApiError } from "../lib/api";
 import { attachmentIdOf, isPdfFile, readerPath, useFileInfo } from "../lib/reader";
 import { hasSplitRoom, openBeside, usePane } from "../lib/panes";
 import { formatSize } from "./nodes";
@@ -130,10 +131,23 @@ function PdfCard({ id, url, name, size, selected }: { id: string; url: string; n
     io.observe(el);
     return () => io.disconnect();
   }, [near]);
-  const info = useFileInfo(id, near).data;
+  const { data: info, error } = useFileInfo(id, near);
   const pages = info?.file.pageCount;
   const path = readerPath(id);
   const side = hasSplitRoom();
+  if (error instanceof ApiError && [403, 404].includes(error.status) && error.code !== "offline_access_locked")
+    return (
+      <NodeViewWrapper data-file="" data-pdf-card="" data-file-missing="">
+        <div
+          contentEditable={false}
+          className="rounded border border-dashed border-neutral-300 px-3 py-2 text-sm text-neutral-500 dark:border-neutral-700"
+          draggable
+          data-drag-handle
+        >
+          🔒 {t("reader.notFound")}
+        </div>
+      </NodeViewWrapper>
+    );
   return (
     <NodeViewWrapper data-file="" data-pdf-card="">
       <div

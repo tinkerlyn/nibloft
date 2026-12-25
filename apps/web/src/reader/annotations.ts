@@ -13,7 +13,7 @@ import { api, apiWithSource, ApiError } from "../lib/api";
 import { readerKeys } from "../lib/reader";
 import { randomId } from "../lib/browser";
 import { draftAccessError, mayUseDraft } from "../lib/draft-access";
-import { authorizationGeneration, checkAuthorization, hasPageAccessLoss, invalidatePageAuthorization } from "../lib/offline-authorization";
+import { checkAuthorization, hasPageAccessLoss, invalidatePageAuthorization, resourceGeneration } from "../lib/offline-authorization";
 import { attachmentAccessId } from "../lib/resource-authorization";
 import { sessionChanging, sessionStamp, stableSession } from "../lib/session-change";
 import { toast } from "../components/Toasts";
@@ -125,7 +125,8 @@ interface SendOptions {
 export function annotationStore(qc: QueryClient, attachmentId: string, me: Author, destination?: AnnotationDestination) {
   const key = destination ? [...readerKeys.annotations(attachmentId), randomId()] : readerKeys.annotations(attachmentId);
   const stamp = sessionStamp();
-  const generation = authorizationGeneration();
+  const resources = [attachmentAccessId(attachmentId), destination?.pageId];
+  const generation = resourceGeneration(...resources);
   const controller = new AbortController();
   const pending = new Map<string, number>();
   const serverRev = new Map<string, number>();
@@ -159,7 +160,7 @@ export function annotationStore(qc: QueryClient, attachmentId: string, me: Autho
   const held = (id: string) => pending.has(id) || staged.has(id) || unsaved.has(id);
   const current = () => {
     checkAuthorization();
-    return !controller.signal.aborted && stamp === sessionStamp() && generation === authorizationGeneration() && !sessionChanging();
+    return !controller.signal.aborted && stamp === sessionStamp() && generation === resourceGeneration(...resources) && !sessionChanging();
   };
   const attached = (editing: boolean) => (!destination || !hasPageAccessLoss(destination.pageId)) && mayUseDraft(attachmentAccessId(attachmentId), editing);
   const readable = () => current() && !parked && (!destination || !!me.id) && attached(false) && (!journal || attached(true));
