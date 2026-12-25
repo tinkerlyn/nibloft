@@ -1,7 +1,9 @@
+import { getExtensionField } from "@tiptap/core";
 import type { Node as PMNode } from "@tiptap/pm/model";
-import { TextSelection } from "@tiptap/pm/state";
+import { TextSelection, type Plugin } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import { expect, test, vi } from "vitest";
+import { EditTracking } from "../src/editor/blockAttrs";
 import { setTextKind, type TextKind } from "../src/editor/textKind";
 import type { EditIntent } from "../../../packages/document-model/src/index";
 import {
@@ -65,7 +67,7 @@ const pages: Record<string, PMNode> = {
   "quotes, one in another": doc(p("above"), bq(p("a"), h("b"), p("c")), bq(p("d"), bq(p("e"), p("f"))), p("end")),
   "callouts, with a list and a quote": doc(callout(p("a"), p("b"), ul(li(p("c")), li(p("d")))), p("between"), callout(bq(p("e"), p("f")), p("g")), p("end")),
   "a list in a quote in an item": doc(ul(li(p("a"), bq(p("b"), ul(li(p("c")), li(p("d"))))), li(p("e"))), p("end")),
-  "code among lines": doc(p("one"), code("a\n b"), p("two"), code("c"), code("d"), ul(li(p("e"), code("f")), li(p("g"))), p("end")),
+  "code among lines": doc(p("one"), code("a\n\n b\n"), p("two"), code("c"), code("d"), ul(li(p("e"), code("f")), li(p("g"))), p("end")),
   "dividers and images between lines": doc(p("one"), hr(), p("two"), image(), h("three"), hr(), ul(li(p("a"), hr()), li(p("b"))), p("end")),
 };
 
@@ -162,6 +164,32 @@ function joined(blocks: unknown): unknown {
   return out;
 }
 
+/** How many newline characters there are in the text of a page outside code. */
+function newlines(from: Y.Doc) {
+  let count = 0;
+  webDoc(from).descendants((block, _, parent) => {
+    if (block.isText && !parent!.type.spec.code) count += block.text!.split("\n").length - 1;
+  });
+  return count;
+}
+/**
+ * A page as it is compared. Where a list or Text takes code out of what holds it, the web leaves its newlines in the text as
+ * characters. The model makes line breaks of them, which look the same: so they are here.
+ */
+function compared(from: Y.Doc) {
+  if (!newlines(from)) return stored(from);
+  const copy = clone(from, 30);
+  const view = webPeer(copy);
+  const { tr } = view.state;
+  view.state.doc.descendants((block, pos, parent) => {
+    if (!block.isText || parent!.type.spec.code) return;
+    for (const { index } of block.text!.matchAll(/\n/g)) tr.replaceWith(pos + index, pos + index + 1, schema.node("hardBreak"));
+  });
+  view.dispatch(tr);
+  view.destroy();
+  return stored(copy);
+}
+
 interface Counts {
   changed: number;
   refused: number;
@@ -180,8 +208,9 @@ function difference(base: Y.Doc, range: Range, command: Command, counts: Counts,
     const before = stored(base);
     const result = apply(model, intentOf(command, pointsOf(model, range)));
     command.web(view);
-    const [mine, its] = [native, web].map(stored);
-    const same = its === before;
+    const same = stored(web) === before;
+    if (newlines(native) > newlines(base)) return [`${label}: newlines of code are characters in a line of text`];
+    const [mine, its] = [native, web].map(compared);
     if (!result.ok) {
       if (result.reason !== "protected-content") counts.refused++;
       if (result.reason === "protected-content") {
@@ -192,7 +221,7 @@ function difference(base: Y.Doc, range: Range, command: Command, counts: Counts,
       }
       return same && result.reason === "unsupported-structure" ? [] : [`${label}: refused, ${JSON.stringify(result)}\n  web   ${its}`];
     }
-    if (same && command.format === "paragraph" && mine !== before) {
+    if (same && command.format === "paragraph" && stored(native) !== before) {
       counts.textOnLists++;
       return [];
     }
@@ -288,4 +317,59 @@ test("several-line formats over random ranges of random pages, one after another
   expect(differences.slice(0, 4)).toEqual([]);
   const { changed, refused, named, textOnLists } = counts;
   expect(Math.min(changed, refused, named, textOnLists)).toBeGreaterThan(total / 20);
+}, 600_000);
+
+/** Where the web changes the kind of a list it writes all its lines anew, and stamps those that stay as they were as well. */
+test("the lines a format changed are marked as edited as on the web, and no others", () => {
+  const user = { id: "staff", name: "Staff" };
+  let [compared, stamped, rewritten] = [0, 0, 0];
+  vi.useFakeTimers();
+  vi.stubGlobal("window", { setTimeout, clearTimeout });
+  vi.setSystemTime(1_000_000);
+  try {
+    const tracked = EditTracking.configure({ user });
+    const plugins = () => getExtensionField(tracked, "addProseMirrorPlugins", { options: tracked.options } as never)!() as Plugin[];
+    const lines = (from: Y.Doc) => {
+      const found: { by: unknown; line: string }[] = [];
+      webDoc(from).descendants((child) => {
+        const { editedBy, editedByName: _name, editedAt: _at, ...attrs } = child.attrs;
+        if (child.isTextblock) found.push({ by: editedBy, line: JSON.stringify([child.type.name, attrs, child.content]) });
+      });
+      return found;
+    };
+    for (const page of Object.values(pages)) {
+      const base = serialized(page, 10);
+      const old = lines(base);
+      for (const range of rangesOf(webDoc(base), false)) {
+        for (const command of commands) {
+          const [native, web] = [clone(base, 20), clone(base, 21)];
+          const model = bindDocument(frag(native), { user, now: Date.now });
+          const view = webPeer(web, plugins());
+          select(view, range);
+          const done = apply(model, intentOf(command, pointsOf(model, range))).ok;
+          command.web(view);
+          vi.runOnlyPendingTimers();
+          const its = lines(web);
+          for (const [index, { by, line }] of done ? lines(native).entries() : []) {
+            const changed = line !== old[index].line;
+            const where = `${JSON.stringify(range)}, ${command.name}, line ${index}`;
+            expect(by, where).toBe(changed ? "staff" : null);
+            if (changed) expect(its[index].by, where).toBe("staff");
+            else if (its[index].by) {
+              expect(command.format, where).toMatch(/List$/);
+              rewritten++;
+            }
+            stamped += Number(changed);
+          }
+          compared += Number(done);
+          model.destroy();
+          view.destroy();
+        }
+      }
+    }
+  } finally {
+    vi.useRealTimers();
+    vi.stubGlobal("window", undefined);
+  }
+  expect([compared, stamped, rewritten].every((count) => count > 100)).toBe(true);
 }, 600_000);

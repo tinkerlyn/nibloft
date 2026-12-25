@@ -19,8 +19,10 @@ import { COPY_LIMIT, nodeWeight } from "./weight";
  * with an end belong to it, as on the web. As with a mark, the range can start or end beside a block that is no text block; what is
  * selected afterwards starts and ends in its lines.
  *
- * Two things differ. Text (`paragraph`) on lines that are text already takes those of a list out of it, as the iPad does
- * for one line; on the web it does nothing. And a callout chosen again is taken off; the web would put another one inside it.
+ * Three things differ. Text (`paragraph`) on lines that are text already takes those of a list out of it, as the iPad does
+ * for one line; on the web it does nothing. A callout chosen again is taken off; the web would put another one inside it.
+ * And the newlines of code that a list makes text of become line breaks, as everywhere here (`code.ts`); the web leaves them
+ * as characters, which look the same.
  */
 export type FormatBlocks = { type: "formatBlocks"; range: TextRange } & (
   { format: "paragraph" | ListName | "blockquote" | "callout" | "indent" | "outdent" } | { format: "heading"; level: 1 | 2 | 3 }
@@ -91,6 +93,7 @@ export function planFormatBlocks(
         for (const entry of becomes!) made.setNodeMarkup(startOf(entry), type, attrsFor(type!, entry.clean!, level));
       } else if (listed) made = clearNodes(state.tr, ({ type }) => isItem(type.name) || isList(type.name));
       else made = COMMANDS[intent.format](state, level);
+      if (made) breakLines(made, doc);
       return made?.docChanged ? made : undefined;
     },
     { linesStay: true, copied: (node) => (copied += nodeWeight(node)), inTheWay: (entry) => (beside = entry) },
@@ -125,18 +128,32 @@ function attrsFor(type: NodeType, { attrs }: ProseMirrorNode, level?: number) {
   return { ...Object.fromEntries(kept.map((name) => [name, attrs[name]])), ...(level !== undefined && { level }) };
 }
 
-/** Where the lines start that have another type, other attributes or other content after an edit. No edit here adds a line. */
+/** The text blocks of a page, and where each starts. No edit here adds one or takes one away. */
+function linesOf(doc: ProseMirrorNode) {
+  const found: { node: ProseMirrorNode; pos: number }[] = [];
+  doc.descendants((node, pos) => {
+    if (node.isTextblock) found.push({ node, pos });
+    return !node.isTextblock;
+  });
+  return found;
+}
+
+/** Where the lines start that have another type, other attributes or other content after an edit. */
 function changedLines(before: ProseMirrorNode, after: ProseMirrorNode): number[] {
-  const linesOf = (doc: ProseMirrorNode) => {
-    const found: { node: ProseMirrorNode; pos: number }[] = [];
-    doc.descendants((node, pos) => {
-      if (node.isTextblock) found.push({ node, pos });
-      return !node.isTextblock;
-    });
-    return found;
-  };
   const old = linesOf(before);
   return linesOf(after).flatMap(({ node, pos }, index) => (old[index] && old[index].node !== node && !old[index].node.eq(node) ? [pos] : []));
+}
+
+/** Makes line breaks of the newlines of what was code before an edit and is text after it. */
+function breakLines(tr: Transaction, before: ProseMirrorNode) {
+  const old = linesOf(before);
+  for (const [index, { node, pos }] of [...linesOf(tr.doc).entries()].reverse()) {
+    if (!old[index].node.type.spec.code || node.type.spec.code) continue;
+    const newlines = [...node.textBetween(0, node.content.size, "", "\uFFFC").matchAll(/\r\n?|\n/g)];
+    for (const { index: at, 0: found } of newlines.reverse()) {
+      tr.replaceWith(pos + 1 + at, pos + 1 + at + found.length, schema.nodes.hardBreak.create());
+    }
+  }
 }
 
 const run = (command: Command, state: EditorState) => {

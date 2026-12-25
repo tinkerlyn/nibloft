@@ -23,6 +23,7 @@ import {
   toDo,
   toDos,
   type Node,
+  type Part,
 } from "./ranges-fixture";
 import { flat, units } from "./written-fixture";
 
@@ -31,6 +32,8 @@ import { flat, units } from "./written-fixture";
  * commands leave it is compared in `apps/web/test/documentModelFormatBlocks.test.ts`; here is what is written, what stays
  * where it is, what is refused, and what becomes of typing nobody had seen.
  */
+
+const br: Node = ["hardBreak", {}];
 
 type Format = Extract<EditIntent, { type: "formatBlocks" }>;
 type How = Format extends infer F ? (F extends unknown ? Omit<F, "type" | "range"> : never) : never;
@@ -164,6 +167,66 @@ describe("what lines keep", () => {
       ["heading", { level: 2 }, "let a"],
       ["heading", { level: 2 }, "let b"],
     ]);
+  });
+
+  describe("code keeps every line it has: as code, or as text with a line break for each newline", () => {
+    const source = "let a\n\n\tlet b\n  let c\n";
+    const broken: Part[] = ["let a", br, br, "\tlet b", br, "  let c", br];
+    const wide = code("x\ny");
+    const list = (name: string, attrs: object, item: string, itemAttrs: object) => (items: Node[][]) =>
+      [name, attrs, ...items.map((content) => [item, itemAttrs, ...content] as Node)] as Node;
+    const lists = {
+      bulletList: list("bulletList", {}, "listItem", {}),
+      orderedList: list("orderedList", { start: 1 }, "listItem", {}),
+      taskList: list("taskList", {}, "taskItem", { checked: false }),
+    };
+    const h1 = (...content: Part[]): Node => ["heading", { level: 1 }, ...content];
+    const inside = (name: string, attrs: object, ...content: Node[]): Node => [name, attrs as Record<string, unknown>, ...content];
+
+    it.each<[string, How, Node[], Node[] | null]>([
+      // Lines beside the code can change where they stand, so the code does not; code alone does.
+      ["Text", { format: "paragraph" }, [p("alpha"), code(source), p("omega")], [p("x", br, "y"), p(...broken), p("omega")]],
+      ["Heading", { format: "heading", level: 1 }, [h1("alpha"), code(source), h1("omega")], [h1("x", br, "y"), h1(...broken), p("omega")]],
+      // Code can stand in an item below its first line. That one has to be text.
+      ...(["bulletList", "orderedList", "taskList"] as const).map((format): [string, How, Node[], Node[]] => [
+        format,
+        { format },
+        [lists[format]([[p("alpha"), code(source)], [p("omega")]])],
+        [lists[format]([[p("x", br, "y")], [p(...broken)]]), p("omega")],
+      ]),
+      [
+        "Quote",
+        { format: "blockquote" },
+        [inside("blockquote", {}, p("alpha"), code(source), p("omega"))],
+        [inside("blockquote", {}, wide, code(source)), p("omega")],
+      ],
+      [
+        "Callout",
+        { format: "callout" },
+        [inside("callout", { emoji: "💡" }, p("alpha"), code(source), p("omega"))],
+        [inside("callout", { emoji: "💡" }, wide, code(source)), p("omega")],
+      ],
+      ["Indent", { format: "indent" }, [], null],
+      ["Outdent", { format: "outdent" }, [], null],
+    ])("%s", (_, how, among, alone) => {
+      const check = (first: Node, over: [number, number, number, number], expected: Node[]) => {
+        const { doc, page, range, apply, model, history } = scene(first, code(source), p("omega"));
+        const before = page();
+        const selected = range(...over);
+        const result = apply(selected, how);
+        if (!alone) return expect(result).toEqual({ ok: false, reason: "unsupported-structure" });
+        expect(page()).toEqual(expected);
+        if (result.ok && result.changed.length) {
+          const at = model.resolveSelection(result.selection!)!;
+          expect([at.from.offset, at.to.offset]).toEqual([selected.from.offset, selected.to.offset]);
+        }
+        history.undo();
+        expect(page()).toEqual(before);
+        doc.destroy();
+      };
+      check(p("alpha"), [0, 2, 2, 3], among);
+      check(wide, [0, 1, 1, 9], alone ?? []);
+    });
   });
 });
 
