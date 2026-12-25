@@ -210,6 +210,10 @@ and redo are available. The history is the editing document's `Y.UndoManager`
 ([undo](../edit/README.md#undo)). UIKit's own formatting actions (`toggleBoldface` and others)
 are turned off so every format goes through JavaScript.
 
+A held link opens the system's link menu. A link to a page has no scheme, so the
+system's own Open would do nothing: its menu has the app's Open Link instead,
+which does what a tap does.
+
 ## Showing a block
 
 `show(refs)` scrolls to the first of `refs` that is on display, to a fifth of
