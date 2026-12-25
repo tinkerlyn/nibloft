@@ -78,6 +78,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private var sequence = 0
   private var generation = 0
   private var lastSelection: InputSelection?
+  private var textFocused = false
+  private var reportedFocus = false
   private var displayLink: CADisplayLink?
   private var paint: [(sequence: Int, received: CFTimeInterval, ready: CFTimeInterval)] = []
 
@@ -412,9 +414,20 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   private func reportSelection() {
-    guard let selection, selection != lastSelection else { return }
+    guard let selection, selection != lastSelection || textFocused != reportedFocus else { return }
     lastSelection = selection
-    emit(NativeEvent(type: "selection", selectionIntent: NativeSelection(revision: projection.revision, selection: selection)))
+    reportedFocus = textFocused
+    emit(NativeEvent(type: "selection", selectionIntent: NativeSelection(revision: projection.revision, selection: selection, focused: textFocused)))
+  }
+
+  func textViewDidBeginEditing(_ textView: UITextView) {
+    textFocused = true
+    reportSelection()
+  }
+
+  func textViewDidEndEditing(_ textView: UITextView) {
+    textFocused = false
+    reportSelection()
   }
 
   func textViewDidChangeSelection(_ textView: UITextView) {

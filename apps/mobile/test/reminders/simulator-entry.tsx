@@ -94,7 +94,7 @@ async function prepare() {
   const offline = async () => {
     throw new ConnectionError("offline");
   };
-  connection.pinAccount = async () => ({ request: offline, postFilePage: offline, postCoverImage: offline, postStagedImport: offline, requestPush: offline, readAssetChunk: offline, sendUploadChunk: offline });
+  connection.pinAccount = async () => ({ request: offline, openSocket: offline, postFilePage: offline, postCoverImage: offline, postStagedImport: offline, requestPush: offline, readAssetChunk: offline, sendUploadChunk: offline });
 
   if ((await notifications?.authorization()) === "undetermined") await notifications?.requestAuthorization();
   await pushStore(replica).write({ categories: ["reminder_due"] });

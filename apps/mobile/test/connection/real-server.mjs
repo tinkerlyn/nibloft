@@ -98,7 +98,13 @@ export async function startConnectionServers({
       });
       app = await buildApp({ db, config });
       await app.ready();
-      if (collab) server.on("upgrade", (req, socket, head) => app.server.emit("upgrade", req, socket, head));
+      /** The names of the headers of the last WebSocket handshake. */
+      let handshake;
+      if (collab)
+        server.on("upgrade", (req, socket, head) => {
+          handshake = Object.keys(req.headers);
+          app.server.emit("upgrade", req, socket, head);
+        });
       const expireAccess = () => db.$client.prepare("UPDATE mobile_device_sessions SET access_expires_at = 0").run();
       let approve;
       let upgradeRequired = false;
@@ -304,6 +310,10 @@ export async function startConnectionServers({
           send(200, {});
         } else if (url.pathname === checkPath + "/set-cookie") {
           send(200, {}, { "set-cookie": "connection_check=1; Path=/; Secure" });
+        } else if (url.pathname === checkPath + "/set-session-cookie") {
+          send(200, {}, { "set-cookie": "nibloft_session=connection-check; Path=/; Secure; HttpOnly; SameSite=Lax" });
+        } else if (url.pathname === checkPath + "/handshake") {
+          send(200, { headers: handshake });
         } else {
           send(200, { cookie: Boolean(req.headers.cookie) });
         }
@@ -489,6 +499,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const servers = await startConnectionServers({
     browserConsent: process.argv.includes("--browser-consent"),
     securityCheck: process.argv.includes("--security"),
+    collab: true,
   });
   const stop = () => {
     void servers.close().then(

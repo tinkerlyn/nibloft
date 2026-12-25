@@ -8,6 +8,7 @@ public final class ConnectionKeychainModule: Module {
   private static let queue = DispatchQueue(label: "dev.nibloft.connection.storage")
   private let storage = ConnectionKeychain()
   private let http = ConnectionHTTP()
+  private let sockets = ConnectionSocket()
   private let owner = UUID()
   private var picker: (any UIDocumentPickerDelegate)?
   private var importPicker: ImportFilePicker?
@@ -20,7 +21,7 @@ public final class ConnectionKeychainModule: Module {
 
   public func definition() -> ModuleDefinition {
     Name("ConnectionKeychain")
-    Events("connectionPathChanged", "importUploadProgress")
+    Events("connectionPathChanged", "importUploadProgress", "socketOpened", "socketMessage", "socketClosed")
     View(ImportSheetBar.self) {
       Events("onClose", "onPrimary")
       Prop("title") { (view: ImportSheetBar, value: String) in view.setTitle(value) }
@@ -80,6 +81,7 @@ public final class ConnectionKeychainModule: Module {
     OnDestroy {
       self.stopMonitor()
       self.http.shutdown()
+      self.sockets.shutdown()
       ConnectionGate.shared.close(owner: self.owner)
     }
 
@@ -95,6 +97,25 @@ public final class ConnectionKeychainModule: Module {
       }
       self.http.start(id: id, request: request, limit: limit) { promise.resolve($0) }
     }
+
+    // Synchronous, so that frames leave in the order they were sent; each only hands its work to the socket's queue.
+    Function("openSocket") { (id: String, url: String) -> Bool in
+      guard let request = ConnectionSocket.request(url) else { return false }
+      self.sockets.open(id: id, request: request) { [weak self] event in
+        switch event {
+        case .opened: self?.sendEvent("socketOpened", ["id": id])
+        case let .message(data): self?.sendEvent("socketMessage", ["id": id, "base64": data.base64EncodedString()])
+        case let .closed(code, reason, error):
+          self?.sendEvent("socketClosed", ["id": id, "code": code, "reason": reason, "error": error as Any])
+        }
+      }
+      return true
+    }
+    Function("sendSocket") { (id: String, base64: String) in
+      guard let data = Data(base64Encoded: base64) else { return }
+      self.sockets.send(id: id, data: data)
+    }
+    Function("closeSocket") { (id: String) in self.sockets.close(id: id) }
 
     AsyncFunction("requestCardImage") { (id: String, url: String, host: String, timeoutMs: Double, kind: String, promise: Promise) in
       guard let profile = CardImage.Profile(rawValue: kind),

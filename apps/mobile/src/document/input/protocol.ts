@@ -116,6 +116,8 @@ export interface EditBatch {
 export interface SelectionIntent {
   readonly revision: number;
   readonly selection: Selection;
+  /** The text has the keyboard's focus: the selection is where the person works, not only where it was left. */
+  readonly focused?: boolean;
 }
 
 export interface CompositionEvent {

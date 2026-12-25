@@ -12,6 +12,8 @@ import type { MessageKey } from "../../reuse/i18n";
 import { ShellContext } from "../../shell/context";
 import { DocumentInput, type DocumentInputHandle } from "../input/DocumentInput";
 import type { Delivery, InputEvent, Refusal, Snapshot } from "../input/protocol";
+import { LivePeople, usePeers } from "../live/LivePeople";
+import type { LivePane } from "../live/rooms";
 import { pageAt, type Place } from "../places";
 import { DocumentBlock } from "../read/blocks";
 import { linkTarget, type ReadBlock } from "../read/model";
@@ -156,6 +158,8 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const [typed, setTyped] = useState<string>();
   const [notice, setNotice] = useState<MessageKey>();
   const [sheet, setSheet] = useState<{ block: ReadBlock; label: string }>();
+  const [live, setLive] = useState<LivePane>();
+  const peers = usePeers(live);
   const timing = useTimingRecorder();
   const scroller = useScroller();
 
@@ -228,8 +232,12 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
     };
     follow(opened.session.state);
     const stop = opened.session.subscribe(follow);
+    const room = editing.joinEditor(pageId, opened);
+    setLive(room);
     return () => {
       stop();
+      room?.close();
+      setLive(undefined);
       clearTimeout(noticeTimer);
       pane.current = undefined;
       current.key++;
@@ -378,6 +386,10 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
       case "scroll":
         wanted.current = undefined;
         return;
+      case "selection":
+        live?.select(event.selectionIntent.selection, event.selectionIntent.focused === true);
+        pane.current?.receive(event);
+        return;
       default:
         if (event.type === "edits") wanted.current = undefined;
         pane.current?.receive(event);
@@ -388,6 +400,7 @@ export function DocumentEditor({ pageId, editing, readView, flush, locked = fals
   const secondary = { color: colors.labelSecondary[scheme] };
   return (
     <View style={[styles.editor, style]}>
+      <LivePeople peers={peers} />
       {banner && (
         <View style={[styles.banner, { backgroundColor: colors.fillSecondary[scheme] }]}>
           {/* One element reads the message once; the actions follow it as buttons of their own. */}

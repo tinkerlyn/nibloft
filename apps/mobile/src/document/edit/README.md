@@ -369,10 +369,10 @@ except through the journal.
   it, and in one write stores it as a remote row and advances the page's head (`sequence`, `revision`). While a
   session is open, the download queue leaves that page's routine refresh to it; a journal write must not reset the
   queue's refresh deadline.
-- **Live reads**, when added, use a separate replica that holds only server state, initialized from a full snapshot
-  and joined with one SyncStep1. Every update it receives is applied to the editing document and stored as a remote
-  row. The head advances only from a snapshot. A room reset or `4205` discards the replica and rebuilds it from a full
-  snapshot; the editing document keeps what it has.
+- **Live reads.** While a page is on screen, its [live room](../live/README.md) tells the session that someone else
+  changed it. The session then asks for the same snapshot difference as above, soon instead of after the next probe.
+  Nothing of a room's frame is applied or stored: all text comes through the one read path, with everything that
+  path mends. See "Live reads" under [The session as built](#the-session-as-built) for their pace.
 - **Body refresh.** When the queue has a newer body for an open page, it stores it through the session, which applies
   the part its state vector lacks in that same write ([A body stored under an open
   page](#a-body-stored-under-an-open-page)). Remote rows and acknowledged local rows are deleted once the body covers
@@ -1825,6 +1825,15 @@ screen, `DocumentEditor.tsx` or gate uses them, and `sync/native.ts` does not cr
   poll fetches its snapshot difference directly, without a changes probe, and that pull brings the head up to date.
   A pending page therefore costs what an unchanged one does, one request per 10 seconds, and an earlier version's
   extra snapshot after every own send is gone.
+- **Live reads.** `DocumentSession.readSoon` hands the page to `DocumentPoller.ask`, which reads it a quarter of a second
+  after the first change of a quiet time, and at most every 6.7 seconds while changes go on, however many pages others
+  type on (the page that waited longest goes first). It asks for the snapshot at once, without a probe: the
+  snapshot has text the server has not saved yet, for which the sequence the changes route compares does not move. A
+  change the editing document already holds, as the room sends back every edit of the iPad's own, asks for nothing. A
+  page read this way less than 10 seconds ago is not probed too, unless the read failed; so a page others type on costs
+  nine requests a minute, of the session's ten, and one that is quiet costs its six probes as before. The read view of
+  a page the person cannot edit is read in the same turn and the same share (`DocumentEditing.joinReader`, which has the
+  download queue fetch the body again: `DownloadQueue.readAgain`). What is asked for while the app is not active waits.
 - **Budget.** Sessions draw from the account's `DocumentRequestBudget` under `SESSION_REQUESTS` and keep to 10
   requests a minute of their own; those do not count against the sender's 20. Each request waits until both its share
   and the account's 30 allow it, counts as it leaves, and is refused at dispatch if another took the last place
@@ -2585,6 +2594,11 @@ the iPad whose draft has not retired keeps `LocalDocument`; any other editable p
 none. `editing.ts` holds one `DocumentSessions` per account slot (`openDocumentEditing` in `sync/native.ts`), with the
 describer's labels and the cards' readings; the slot closes it when the account ends or recovers.
 
+- **Who is there.** Round badges above the page name everyone else who has it open, as the web app's do, each labelled
+  "… is on the page" for VoiceOver; the eighth and further ones are counted in one badge. Their row keeps its
+  height while nobody else is there, so that the text stays where it is when somebody comes or goes; it is left out where
+  the server has no live rooms. The names come from the page's [live room](../live/README.md), which the screen joins
+  with its pane and tells of each selection. Carets of others are not drawn in the text.
 - **Session.** `DocumentEditor` opens the page's pane on mount and closes it on unmount, so a session lives only while
   a pane shows the page (the shell unmounts panes that leave the screen). The pane's snapshot goes to the native input
   once it is mounted, deliveries after it in order. When the state leaves `open`, the input is cleared and the read view
@@ -2722,6 +2736,9 @@ Actions is off for this repository). A change to the editor session, the journal
   that offers them. `MIXED_STRICT=0` makes a run with plain updates, as against a server without them; a scenario about
   one of the two asks for it itself. With plain updates the scenarios whose iPad moves text hold because of that move:
   it makes the iPad read before it sends. Typing alone is sent unread, which two pins of `together.moves` state.
+- **Live rooms are left out by default,** as many scenarios decide themselves when the iPad reads. `live.mixed.mjs` asks for
+  them, and `MIXED_LIVE=1` gives them to every device: the iPad's sockets then run over Node's `ws`
+  (`test/connection/ws-transport.mjs`) and its rooms' timers on the iPad's clock.
 - **What it holds.** `test/document/mixed/COVERAGE.md` says, edit by edit and family by family, which scenario holds
   which line of the acceptance bar, what no scenario holds, and which faults no open pull request claims.
 - **Web client.** `playwright-core`, pinned, drives headless Chromium: a browser per scenario and a fresh profile per

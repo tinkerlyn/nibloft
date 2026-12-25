@@ -548,6 +548,14 @@ export class DocumentSession {
     return () => void this.listeners.delete(listener);
   }
 
+  /**
+   * Someone else changed the page, as its live room says: it is read soon, by the session's own read, unless it does not
+   * `lack` the change (`DocumentPoller.ask`).
+   */
+  readSoon(lacks?: () => boolean) {
+    if (!this.closed) this.registry.poller.ask(this.polled, lacks);
+  }
+
   /** After a failed journal write: reopens from the replica and allows edits again. */
   retry() {
     if (this.closed) return;
