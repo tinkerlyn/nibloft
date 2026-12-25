@@ -254,6 +254,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     setSelection(retained)
     needsRestyle = false
     layoutMarkers()
+    sendNext()
   }
 
   func deliver(_ json: String) {
@@ -455,7 +456,9 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   func textView(_ textView: UITextView, shouldChangeTextInRanges ranges: [NSValue], replacementText text: String) -> Bool {
-    if mutating || handlingMarked || markedOverlay != nil { return true }
+    // Also while `mutating`: the view's own writes never ask, but moving the caret makes the keyboard finish the keys
+    // waiting with it, inside that call. Let through, such a key would be on display and never reach JavaScript.
+    if handlingMarked || markedOverlay != nil { return true }
     guard ranges.count == 1, let range = ranges.first?.rangeValue else { refuse(.unsupported); return false }
     if choosesFromList(text) { return false }
     submit(.text(text), range: range)
@@ -469,7 +472,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       refuse(.invalidRange)
       return
     }
-    let follow = action != .task && (range == nil || range == input.selectedRange) && (pending != nil || !queue.isEmpty)
+    let follow = action != .task && (range == nil || range == input.selectedRange) && (mutating || pending != nil || !queue.isEmpty)
     queue.append(InputRequest(action: action, target: target, generation: generation, received: CACurrentMediaTime(), followsCaret: follow,
                               replacement: range != nil && range != input.selectedRange))
     sendNext()
@@ -478,9 +481,10 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   /// Whether everything asked for is on display, so that a range of the display is what the next edit applies to.
   var idle: Bool { pending == nil && queue.isEmpty && markedOverlay == nil && !resyncing && !drainingDeferred }
 
-  /// Sends every queued request that fits in one batch: text edits inside one block, then at most one other edit.
+  /// Sends every queued request that fits in one batch: text edits inside one block, then at most one other edit. Not
+  /// while the view writes: what does so calls it again once the caret is in its place.
   private func sendNext() {
-    guard pending == nil, !resyncing, markedOverlay == nil, !drainingDeferred, !queue.isEmpty else { return }
+    guard pending == nil, !mutating, !resyncing, markedOverlay == nil, !drainingDeferred, !queue.isEmpty else { return }
     let revision = projection.revision
     var scratch: OptimisticScratch?
     var caret = selection
@@ -726,6 +730,7 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
 
   fileprivate func finishComposition(replacement: String? = nil, alreadyUnmarked: Bool = false) {
     guard let overlay = markedOverlay, let storage else { return }
+    let ended = CACurrentMediaTime()
     let candidate = replacement ?? (storage.string as NSString).substring(with: overlay.range)
     if !alreadyUnmarked {
       handlingMarked = true
@@ -755,11 +760,13 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       receive(delivery)
     }
     deferred.removeAll()
-    drainingDeferred = false
     if needsRestyle { restyle() }
+    drainingDeferred = false
     if !candidate.isEmpty {
       if let target, !resyncing {
-        queue.append(InputRequest(action: .text(candidate), target: target, generation: generation, received: CACurrentMediaTime(), replacement: true))
+        // Before the keys the keyboard finished while the caret was put back.
+        queue.insert(InputRequest(action: .text(candidate), target: target, generation: generation, received: ended, replacement: true),
+                     at: queue.firstIndex { $0.received >= ended } ?? queue.count)
       } else { refuse(.conflict) }
     }
     sendNext()
@@ -1020,7 +1027,7 @@ final class DocumentTextView: UITextView {
   func clearUIKitMarkedText() { super.unmarkText() }
 
   override func insertText(_ text: String) {
-    guard let owner, !owner.handlingMarked, !owner.mutating else { super.insertText(text); return }
+    guard let owner, !owner.handlingMarked else { super.insertText(text); return }
     if activeMarkedRange != nil { owner.finishComposition(replacement: text) }
     else if !owner.choosesFromList(text) { owner.submit(.text(text)) }
   }
@@ -1032,7 +1039,7 @@ final class DocumentTextView: UITextView {
 
   /// Autocorrect, dictation, Find's Replace and plain replacements all arrive here, with a captured range.
   override func replace(_ range: UITextRange, withText text: String) {
-    guard let owner, !owner.handlingMarked, !owner.mutating, activeMarkedRange == nil else { super.replace(range, withText: text); return }
+    guard let owner, !owner.handlingMarked, activeMarkedRange == nil else { super.replace(range, withText: text); return }
     let location = offset(from: beginningOfDocument, to: range.start)
     owner.submit(.text(text), range: NSRange(location: location, length: offset(from: range.start, to: range.end)))
   }

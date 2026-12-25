@@ -1,5 +1,6 @@
 import type { DocumentInputHandle } from "./DocumentInput";
 import { longDocument } from "./longDocument";
+import { runBurstCheck } from "./prototypeBurstCheck";
 import { runCommandCheck } from "./prototypeCommandCheck";
 import { batches, check, members, selection, sleep, timingStats } from "./prototypeCheckTools";
 import type { ContentNode } from "./prototypeDocument";
@@ -177,6 +178,7 @@ export async function runPrototypeCheck(harness: CheckHarness) {
   const paced = timingStats(events.slice(pacedEvents));
   cases.push(...(await runCommandCheck({ model, events, deliveries, step, drain, remote, setReadOnly })));
   await step("blur");
+  cases.push(...(await runBurstCheck(harness)));
 
   await harness.load(longDocument());
   const long = await runLongCheck(harness);
