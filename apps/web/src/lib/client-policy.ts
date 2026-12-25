@@ -51,6 +51,8 @@ interface PolicySnapshot {
   storage: { usedBytes: number; reservedBytes: number } | null;
   pluginAllowlist?: string[];
   accountManagementUrl?: unknown;
+  /** The server has teams, whether or not this person is in one. */
+  teams?: boolean;
 }
 
 /** The person's figures, or "checking" while the ones shown are being read again. */
@@ -378,6 +380,17 @@ export function accountManagementUrl(accountId?: string) {
 
 export function useAccountManagementUrl(accountId: string) {
   return useSyncExternalStore(subscribeClientPolicy, () => accountManagementUrl(accountId), () => undefined);
+}
+
+/** Whether the server has teams: without any, their settings are left out. */
+export function serverHasTeams(accountId?: string) {
+  const owner = currentSession();
+  if (!owner?.live || (accountId !== undefined && owner.plugins.accountId !== accountId)) return false;
+  return owner.account.snapshot?.teams === true;
+}
+
+export function useServerHasTeams(accountId: string) {
+  return useSyncExternalStore(subscribeClientPolicy, () => serverHasTeams(accountId), () => false);
 }
 
 /** Returning from the system browser can restore focus without changing document visibility. */

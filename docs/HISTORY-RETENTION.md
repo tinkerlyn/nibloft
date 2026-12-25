@@ -4,7 +4,7 @@ When an account, team or instance has an effective `historyDays` limit, an owner
 
 ## Workspace settings
 
-Open **History retention** in the shared workspace's settings and choose **Begin or resume review**. Settings performs no retention requests until the owner acts. The review shows the effective limit and the start and end of grace. A preview shows the cutoff, expiry, and each eligible version's creation time, page ID and version ID. It also indicates whether more versions matched that cutoff.
+While a limit applies, open **History retention** in the shared workspace's settings and choose **Begin or resume review**. Settings performs no retention requests until the owner acts. The review shows the effective limit and the start and end of grace. A preview shows the cutoff, expiry, and each eligible version's creation time, page ID and version ID. It also indicates whether more versions matched that cutoff.
 
 After grace ends, check the approval box for a valid, nonempty preview and choose **Remove approved versions**. A replacement preview always requires fresh approval. If the server requires a new review or rejects a stale preview, reopen the review and request a fresh preview. A locally expired preview can be replaced directly. After a successful removal, the settings page reports the count. If the result could not be verified, request a fresh preview to see what remains.
 

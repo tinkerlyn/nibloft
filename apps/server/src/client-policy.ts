@@ -4,7 +4,7 @@ import { browserApprovalBounds } from "./auth/browser-approval.js";
 import { browserSessionCredential, SESSION_COOKIE } from "./auth/sessions.js";
 import { hashToken } from "./auth/tokens.js";
 import type { DbLike } from "./db/index.js";
-import { workspaceMembers } from "./db/schema.js";
+import { teams, workspaceMembers } from "./db/schema.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { notFound, requireUser, unauthorized } from "./http.js";
 import { recheckMobileAccessExpiry, type MobileRouteScope } from "./mobile/access.js";
@@ -110,8 +110,14 @@ export const clientPolicyRoutes: FastifyPluginAsync = async (app) => {
   const mode = () => (app.config.browserOfflineAuthorization ? "enabled" : "disabled");
   app.get("/me/policy", async (req, reply) => {
     const policy = sendClientPolicy(reply, readBrowserClientPolicy(req), mode());
-    const accountManagementUrl = req.method === "GET" ? app.config.accountManagementUrl : undefined;
-    return accountManagementUrl ? { ...policy, accountManagementUrl } : policy;
+    if (req.method !== "GET") return policy;
+    const { accountManagementUrl } = app.config;
+    return {
+      ...policy,
+      ...(accountManagementUrl ? { accountManagementUrl } : {}),
+      // Whether settings about teams mean anything here, also for people who are in none yet.
+      ...(app.db.select({ id: teams.id }).from(teams).limit(1).get() ? { teams: true } : {}),
+    };
   });
   app.get<{ Params: { workspaceId: string } }>("/workspaces/:workspaceId/policy", async (req, reply) =>
     sendClientPolicy(reply, readBrowserClientPolicy(req, req.params.workspaceId), mode()),
