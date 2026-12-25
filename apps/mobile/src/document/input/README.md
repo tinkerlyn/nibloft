@@ -207,6 +207,13 @@ before the caret, `listKey { key }` for the keys the open list takes, and
 `{ type: "state", canUndo, canRedo }`; the controller sends it only when either
 changes, since each delivery is a trip to the main thread.
 
+The keyboard's Delete key does not call `deleteBackward` first: it asks the text
+view's delegate to remove the character before the caret. At the start of a line
+that range spans the end of the line above, and the view takes it as Backspace.
+At the start of the page the range is empty; the delegate allows it, and UIKit
+then calls `deleteBackward`. The scripted check calls `deleteBackward` itself, so
+only a key pressed on the simulator or a device covers this.
+
 Backspace at the start of a list item, a quoted line or a callout's first line
 lifts it out one level instead of joining. Backspace after a divider, forward delete before one, or a
 selection holding only a divider sends `deleteBlock`.

@@ -470,6 +470,15 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     if handlingMarked || markedOverlay != nil { return true }
     guard ranges.count == 1, let range = ranges.first?.rangeValue else { refuse(.unsupported); return false }
     if choosesFromList(text) { return false }
+    // The keyboard's Delete asks to remove what stands before the caret. At the page's start that is nothing, and UIKit goes
+    // on to `deleteBackward`. At any other line's start it is the end of the line above, and Backspace there joins the
+    // lines or lifts this one out.
+    if text.isEmpty && range.length == 0 { return true }
+    if text.isEmpty, input.selectedRange == NSRange(location: NSMaxRange(range), length: 0), let target = coordinates.selection(range),
+       target.from.block != target.to.block, target.to.offset == 0 {
+      submit(.backward)
+      return false
+    }
     submit(.text(text), range: range)
     return false
   }
@@ -570,12 +579,12 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       let string = block.text as NSString
       if point.offset == (backward ? 0 : string.length) {
         let other = index + (backward ? -1 : 1)
-        guard blocks.indices.contains(other) else { return nil }
+        // Backspace at the start of a list item or a line in a quote or callout lifts it out, which leaves the neighbours alone.
+        let lifts = backward && (block.listIndented || (block.quote ?? 0) > 0 || block.callouts?.isEmpty == false)
+        guard blocks.indices.contains(other) else { return lifts ? InputEdit(type: .joinBackward, at: point) : nil }
         let adjacent = blocks[other]
         // Backspace after a divider, or forward delete before one, deletes the divider.
         if adjacent.kind == .divider { return InputEdit(type: .deleteBlock, block: adjacent.ref) }
-        // Backspace at the start of a list item or a line in a quote or callout lifts it out, which leaves the neighbours alone.
-        let lifts = backward && (block.listIndented || (block.quote ?? 0) > 0 || block.callouts?.isEmpty == false)
         if !lifts && (adjacent.kind.atom || adjacent.protected?.isEmpty == false || block.protected?.isEmpty == false) { throw InputRefusal.protected }
         return InputEdit(type: backward ? .joinBackward : .joinForward, at: point)
       }
@@ -852,14 +861,21 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       let baseline = firstTop + firstLine.glyphOrigin.y
       // The glyphs sit at the bottom of a line taller than the font: centre what stands beside them on the glyphs, not on the line.
       let glyphMiddle = baseline - (font.ascender + font.descender) / 2
+      // So a callout's box, and the bar of a quote around one, stand this much lower than the line for the text to be in
+      // their middle, as on the web.
+      func sink(_ line: NSTextLineFragment) -> CGFloat {
+        guard !block.kind.atom else { return 0 }
+        let own = renderer.font(of: block)
+        return line.glyphOrigin.y - (own.ascender + own.descender) / 2 - line.typographicBounds.height / 2
+      }
       if let callouts = block.callouts {
         // The next block's fragment, with the space above it, starts where this one ends: down to there it is one box.
         let below = top + item.fragment.layoutFragmentFrame.height
         for (level, callout) in callouts.enumerated() {
           let key = "\(callout.ref)#callout"
           let padding = renderer.calloutPadding * CGFloat(callouts.count - level)
-          let upper = callout.first == true ? firstTop - padding : top
-          let lower = callout.last == true ? top + lastLine.typographicBounds.maxY + padding : below
+          let upper = callout.first == true ? firstTop + sink(firstLine) - padding : top
+          let lower = callout.last == true ? top + lastLine.typographicBounds.maxY + sink(lastLine) + padding : below
           let box = decoration(key) { CalloutBox() }
           let insets = renderer.calloutInsets(block, level: level)
           let started = keep.contains(key)
@@ -907,10 +923,17 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
         let below = next.map {
           input.textContainerInset.top + $0.layoutFragmentFrame.minY + ($0.textLineFragments.first?.typographicBounds.minY ?? 0)
         } ?? top + item.fragment.layoutFragmentFrame.height
-        let bottom = continues ? below : top + lastLine.typographicBounds.maxY
-        // A quote inside a callout stands in its box.
-        let outer = (block.callouts ?? []).filter { ($0.quote ?? 0) <= level }.reduce(0) { $0 + renderer.calloutIndent($1) }
-        bar.frame = CGRect(x: left + outer + renderer.quoteIndent * CGFloat(level), y: firstTop, width: 4, height: max(1, bottom - firstTop))
+        // A quote inside a callout stands in its box; one around callouts reaches from edge to edge of theirs.
+        let callouts = block.callouts ?? []
+        let outer = callouts.filter { ($0.quote ?? 0) <= level }.reduce(0) { $0 + renderer.calloutIndent($1) }
+        let boxed = callouts.filter { ($0.quote ?? 0) > level }
+        let opens = item.index == 0 || (coordinates.entries[item.index - 1].block.quote ?? 0) <= level
+        let opened = opens ? boxed.filter { $0.first == true }.count : 0
+        let closed = boxed.filter { $0.last == true }.count
+        let start = firstTop + (opened > 0 ? sink(firstLine) - renderer.calloutPadding * CGFloat(opened) : 0)
+        let bottom = continues ? below
+          : top + lastLine.typographicBounds.maxY + (closed > 0 ? sink(lastLine) + renderer.calloutPadding * CGFloat(closed) : 0)
+        bar.frame = CGRect(x: left + outer + renderer.quoteIndent * CGFloat(level), y: start, width: 4, height: max(1, bottom - start))
       }
       guard block.kind.list else { continue }
       let key = "\(block.ref)#marker"
