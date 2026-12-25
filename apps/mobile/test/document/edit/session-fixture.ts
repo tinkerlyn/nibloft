@@ -11,10 +11,11 @@ import type { RemoteWire } from "../../../src/document/edit/remote";
 import type { SendContext } from "../../../src/document/edit/send";
 import { DocumentSessions, type DocumentPane } from "../../../src/document/edit/session";
 import { blockText, type Acknowledgment, type Delivery, type Edit } from "../../../src/document/input/protocol";
-import { DownloadQueue } from "../../../src/downloads/queue";
+import { DownloadQueue, type EditingHold } from "../../../src/downloads/queue";
+import { DownloadFenced } from "../../../src/downloads/store";
 import type { BodyDownloader } from "../../../src/downloads/wire";
 import { bindDocument, DOCUMENT_FIELD } from "../../../src/reuse/document";
-import type { Replica } from "../../../src/storage";
+import type { Replica, Task, WriteTransaction } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
 import { replaceCatalog } from "../../../src/sync/catalog";
 import { pendingSyncWork, uuid7 } from "../../../src/sync/outbox";
@@ -282,8 +283,8 @@ function ipad(
     };
     const detachSender = drafts.sender.attach(sendContext, time.timers);
     const holds = new Map<string, number>();
-    /** Per held page, whether each hold's session applies a newer body itself, as the queue asks (`holdForEditing`). */
-    const applying = new Map<string, Set<() => boolean>>();
+    /** Per held page, its sessions, as the queue asks them for a newer body (`holdForEditing`). */
+    const applying = new Map<string, Set<EditingHold>>();
     const released: string[] = [];
     let queue: DownloadQueue | undefined;
     if (options.realQueue) {
@@ -348,17 +349,17 @@ function ipad(
       replica,
       drafts,
       downloads: {
-        holdForEditing(pageId, applies = () => true) {
+        holdForEditing(pageId, hold) {
           holds.set(pageId, (holds.get(pageId) ?? 0) + 1);
-          const set = applying.get(pageId) ?? new Set<() => boolean>();
-          set.add(applies);
+          const set = applying.get(pageId) ?? new Set<EditingHold>();
+          if (hold) set.add(hold);
           applying.set(pageId, set);
-          const release = queue?.holdForEditing(pageId, applies);
+          const release = queue?.holdForEditing(pageId, hold);
           let held = true;
           return () => {
             if (!held) return;
             held = false;
-            set.delete(applies);
+            if (hold) set.delete(hold);
             holds.set(pageId, holds.get(pageId)! - 1);
             released.push(pageId);
             release?.();
@@ -516,21 +517,38 @@ function ipad(
       },
       /**
        * Stores the server's current state of the page as its downloaded body, at the server's sequence, as the download
-       * queue's write does: under unsent editor rows of a page whose session, if any, has not read it yet, with the
-       * rebuild (`followBody`). `left`: the rows that had left when the body was asked for, all of them by default.
+       * queue does (`saveMetadata`): through the page's session once it has read the page, in one write with what the body
+       * calls for, or in a write of the queue's own, with the rebuild (`followBody`). Resolves with whether the body is
+       * stored: a disk error leaves it to a later download, as the queue's backoff does. `left`: the rows that had left
+       * when the body was asked for, all of them by default.
        */
-      async download(pageId = "p", left?: ReadonlySet<string>) {
+      async download(pageId = "p", left?: ReadonlySet<string>): Promise<boolean> {
         const { update } = server.snapshot(pageId);
         const version = server.sequence(pageId);
-        reads.push({ kind: "body", pageId, order: Number(version) });
-        await replica.write(function* (tx) {
-          if (![...(applying.get(pageId) ?? [])].some((applies) => applies())) {
-            const dispatched = yield* tx.all<{ operation_id: string }>(dispatchedRows, [pageId]);
-            yield* followBody(tx, replica, pageId, update, newId, left ?? new Set(dispatched.map((row) => row.operation_id)));
+        const session = () => [...(applying.get(pageId) ?? [])].find((hold) => hold.applies());
+        const write = (applied: boolean) =>
+          function* (tx: WriteTransaction): Task<boolean> {
+            if (!applied && session()) return false;
+            if (!applied) {
+              const dispatched = yield* tx.all<{ operation_id: string }>(dispatchedRows, [pageId]);
+              yield* followBody(tx, replica, pageId, update, newId, left ?? new Set(dispatched.map((row) => row.operation_id)));
+            }
+            yield* saveBody(tx, pageId, update, catalog.generation);
+            yield* tx.run({ table: "download_pages", key: pageId }, "UPDATE download_pages SET version = ? WHERE page_id = ?", [version, pageId]);
+            return true;
+          };
+        try {
+          for (;;) {
+            const stored = await session()?.store({ bytes: update, version }, write(true));
+            if (stored === false) return false;
+            if (!stored && !(await replica.write(write(false)))) continue;
+            reads.push({ kind: "body", pageId, order: Number(version) });
+            return true;
           }
-          yield* saveBody(tx, pageId, update, catalog.generation);
-          yield* tx.run({ table: "download_pages", key: pageId }, "UPDATE download_pages SET version = ? WHERE page_id = ?", [version, pageId]);
-        });
+        } catch (error) {
+          if (error instanceof DownloadFenced || /disk I\/O error/.test(String(error))) return false;
+          throw error;
+        }
       },
       /** Waits for queued edits, then runs one sending pass. */
       async send() {

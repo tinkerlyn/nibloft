@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector, XmlElement, XmlText } from "yjs";
+import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item, XmlElement, XmlText } from "yjs";
 import { makeTestTempDir, removeTestTempDir } from "../../../../../scripts/test-temp.mjs";
 import { apiError, ConnectionError } from "../../../src/connection/errors";
 import { DocumentDrafts } from "../../../src/document/drafts";
@@ -23,7 +23,8 @@ import { documentDraftBodyMigration, documentRowSourceMigration, documentServerS
 import { logScrubMigration } from "../../../src/storage/base/migrations";
 import { holdDocumentEdits } from "../../../src/policy/document-access";
 import { DocumentSender, SESSION_REQUESTS, UPDATE_REFUSALS, type DraftPolicy, type DraftState, type SendContext } from "../../../src/document/edit/send";
-import { appendDocumentUpdate, replaceLocalDocumentUpdates, type Replica, type Task } from "../../../src/storage";
+import { DownloadFenced } from "../../../src/downloads/store";
+import { appendDocumentUpdate, replaceLocalDocumentUpdates, type Replica, type Task, type WriteTransaction } from "../../../src/storage";
 import { ReplicaManager } from "../../../src/storage/manager";
 import { replicaMigrations } from "../../../src/storage/migrations";
 import { readCatalogState } from "../../../src/sync/catalog";
@@ -247,6 +248,217 @@ describe("journal queue", () => {
       const alone = await group([disk]);
       expect(await outcomes(alone.drafts.journal.queue(entry(alone.typed, "typed")))).toEqual(["rejected"]);
       expect(alone.writes()).toBe(1);
+    });
+  });
+
+  describe("a newer body's group", () => {
+    /**
+     * The journal, and a body whose write stores a marker row (`body`), applies it, and stores the repair and what
+     * follows it. `breaks`: per write, where it fails: before it begins, or as it commits. `during` runs in each write.
+     */
+    async function group(breaks: ("start" | "commit" | undefined)[] = [], during?: (write: number) => void) {
+      const replica = await setup();
+      let available = true;
+      const drafts = new DocumentDrafts(replica, () => available, newId);
+      const { journal } = drafts;
+      const e = editor();
+      const [body, repair, after] = [e.edit("body"), e.edit("repair"), e.edit("after")];
+      const writer = replica as unknown as { write: <T>(work: (tx: WriteTransaction) => Task<T>) => Promise<T> };
+      const write = writer.write.bind(writer);
+      const seen = { writes: 0, applied: 0 };
+      writer.write = async <T>(work: (tx: WriteTransaction) => Task<T>) => {
+        const fails = breaks[seen.writes++];
+        if (fails === "start") throw disk();
+        return write(function* (tx) {
+          during?.(seen.writes);
+          const result = yield* work(tx);
+          if (fails) throw disk();
+          return result;
+        });
+      };
+      const typing: Promise<unknown>[] = [];
+      const type = (name: string) => {
+        const queued = journal.queue(entry(e.edit(name), name));
+        void queued.catch(() => undefined);
+        typing.push(queued);
+      };
+      const row = function* (tx: WriteTransaction, bytes: Uint8Array): Task<void> {
+        yield* appendDocumentUpdate(tx, { pageId: "p", operationId: newId(), bytes, origin: "remote" });
+      };
+      const queueBody = ({ store = () => true, apply, admits = true }: { store?: () => boolean; apply?: () => void; admits?: boolean } = {}) =>
+        journal.queueBody(
+          "p",
+          {
+            store: function* (tx) {
+              if (!store()) return false;
+              yield* row(tx, body);
+              return true;
+            },
+            apply: () => {
+              seen.applied++;
+              apply?.();
+              return [entry(repair)];
+            },
+            after: (tx) => row(tx, after),
+          },
+          function* (tx) {
+            return (yield* tx.all("SELECT 1 FROM sync_frames WHERE key = 'page:p'")).length > 0 && admits;
+          },
+        );
+      /** The text of each row, in the order stored. */
+      const stored = async () =>
+        (await replica.read<{ bytes: Uint8Array }>("SELECT bytes FROM document_updates ORDER BY sequence")).map(({ bytes }) =>
+          decodeUpdate(bytes)
+            .structs.flatMap((struct) => (struct instanceof Item && struct.content instanceof ContentString ? [struct.content.str] : []))
+            .join(),
+        );
+      return { journal, seen, type, typing, queueBody, stored, close: () => void (available = false) };
+    }
+    const disk = () => new Error("disk I/O error");
+    const outcomes = async (...work: Promise<unknown>[]) => (await Promise.allSettled(work)).map(({ status }) => status);
+
+    it("is one write: the body, the rows released before it is applied, its repair and what follows; later rows come behind", async () => {
+      const g = await group();
+      g.type("waiting");
+      expect(g.journal.pending("p")).toBe(true);
+      expect(g.journal.pending("q")).toBe(false);
+      expect(
+        await outcomes(
+          g.queueBody({
+            store: () => {
+              if (g.typing.length < 2) g.type("meanwhile");
+              return true;
+            },
+            apply: () => g.type("typed on it"),
+          }),
+        ),
+      ).toEqual(["fulfilled"]);
+      expect(await outcomes(...g.typing)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+      expect(await g.stored()).toEqual(["waiting", "body", "meanwhile", "repair", "after", "typed on it"]);
+      expect(g.seen).toEqual({ writes: 3, applied: 1 });
+      expect(g.journal.pending("p")).toBe(false);
+    });
+
+    it("is not kept out by typing that goes on: only the rows that waited first have a write ahead of it", async () => {
+      const g = await group([], (write) => write < 5 && g.type(`during ${write}`));
+      g.type("waiting");
+      expect(await outcomes(g.queueBody())).toEqual(["fulfilled"]);
+      expect(await outcomes(...g.typing)).toEqual(["fulfilled", "fulfilled", "fulfilled"]);
+      expect(await g.stored()).toEqual(["waiting", "during 1", "body", "during 2", "repair", "after"]);
+    });
+
+    it("lets rows that wait beside a second body go ahead in a write of their own", async () => {
+      const g = await group();
+      const second: Promise<unknown>[] = [];
+      const first = g.queueBody({
+        apply: () => {
+          g.type("typed on it");
+          second.push(g.queueBody());
+        },
+      });
+      expect(await outcomes(first)).toEqual(["fulfilled"]);
+      expect(await outcomes(...g.typing, ...second)).toEqual(["fulfilled", "fulfilled"]);
+      expect(await g.stored()).toEqual(["body", "repair", "after", "typed on it", "body", "repair", "after"]);
+      expect(g.seen).toEqual({ writes: 3, applied: 2 });
+    });
+
+    it("that fails before the page has applied it is refused alone, and the rows of its write are written again without it", async () => {
+      const g = await group();
+      const fails = g.queueBody({
+        store: () => {
+          g.type("meanwhile");
+          return true;
+        },
+        apply: () => {
+          throw disk();
+        },
+      });
+      await expect(fails).rejects.toThrow("disk I/O error");
+      expect(await outcomes(...g.typing)).toEqual(["fulfilled"]);
+      expect(await g.stored()).toEqual(["meanwhile"]);
+      // The next body has both of its tries.
+      expect(await outcomes(g.queueBody())).toEqual(["fulfilled"]);
+      expect(await g.stored()).toEqual(["meanwhile", "body", "repair", "after"]);
+    });
+
+    it("that fails after the page has applied it is written once more, applied once, with the rows released on top of it", async () => {
+      const g = await group(["commit"]);
+      expect(await outcomes(g.queueBody({ apply: () => g.type("typed on it") }))).toEqual(["fulfilled"]);
+      expect(await outcomes(...g.typing)).toEqual(["fulfilled"]);
+      expect(await g.stored()).toEqual(["body", "repair", "after", "typed on it"]);
+      expect(g.seen).toEqual({ writes: 2, applied: 1 });
+    });
+
+    it("that fails twice is rejected with the rows on top of it, and the rows ahead of it are stored by a write of their own", async () => {
+      const g = await group(["commit", undefined, "start"]);
+      const work = g.queueBody({
+        store: () => {
+          if (!g.typing.length) g.type("meanwhile");
+          return true;
+        },
+        apply: () => g.type("typed on it"),
+      });
+      expect(await outcomes(work)).toEqual(["rejected"]);
+      expect(await outcomes(...g.typing)).toEqual(["fulfilled", "rejected"]);
+      expect(await g.stored()).toEqual(["meanwhile"]);
+      expect(g.seen).toEqual({ writes: 3, applied: 1 });
+      expect(await outcomes(g.queueBody())).toEqual(["fulfilled"]);
+    });
+
+    it("that fails twice takes no row of another page with it: that row is stored by a write of its own", async () => {
+      const g = await group(["commit", "commit"]);
+      const other = editor();
+      let typed: Promise<string> | undefined;
+      const work = g.queueBody({
+        apply: () => {
+          typed = g.journal.queue({ ...entry(other.edit("on another page"), "on another page"), pageId: "q" });
+          g.type("typed on it");
+        },
+      });
+      expect(await outcomes(work)).toEqual(["rejected"]);
+      expect(await outcomes(typed!, ...g.typing)).toEqual(["fulfilled", "rejected"]);
+      expect(await g.stored()).toEqual(["on another page"]);
+      expect(g.seen).toEqual({ writes: 3, applied: 1 });
+    });
+
+    it("that the queue leaves out, or refuses, concerns the body alone, before the page has applied it and after", async () => {
+      const g = await group();
+      expect(await outcomes(g.queueBody({ store: () => false }))).toEqual(["fulfilled"]);
+      const refuse = () => {
+        g.type("meanwhile");
+        throw new DownloadFenced();
+      };
+      await expect(g.queueBody({ store: refuse })).rejects.toBeInstanceOf(DownloadFenced);
+      expect(g.seen.applied).toBe(0);
+      expect(await outcomes(...g.typing)).toEqual(["fulfilled"]);
+      expect(await g.stored()).toEqual(["meanwhile"]);
+
+      const again = await group(["commit"]);
+      let tries = 0;
+      const refused = again.queueBody({
+        store: () => {
+          if (tries++) throw new DownloadFenced();
+          return true;
+        },
+        apply: () => again.type("typed on it"),
+      });
+      await expect(refused).rejects.toBeInstanceOf(DownloadFenced);
+      expect(again.seen.applied).toBe(1);
+      expect(await outcomes(...again.typing)).toEqual(["fulfilled"]);
+      expect(await again.stored()).toEqual(["typed on it"]);
+    });
+
+    it("is refused where its rows are, and written no more once access ended", async () => {
+      const g = await group();
+      await expect(g.queueBody({ admits: false })).rejects.toMatchObject({ code: "forbidden" });
+      expect(g.seen.applied).toBe(0);
+      const ended = await group();
+      const work = ended.queueBody({ apply: ended.close });
+      ended.type("typed");
+      await expect(work).rejects.toBeInstanceOf(ConnectionError);
+      expect(await outcomes(...ended.typing)).toEqual(["rejected"]);
+      expect(await ended.stored()).toEqual([]);
+      expect(ended.seen.writes).toBe(1);
     });
   });
 

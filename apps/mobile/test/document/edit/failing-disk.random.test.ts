@@ -6,6 +6,7 @@ import { ConnectionError } from "../../../src/connection/errors";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { disk, storesBody, storesRow } from "./disk-fault";
 import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.set(randomBytes(bytes.length)), bytes) }));
@@ -20,16 +21,28 @@ vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.s
  * never stored and may be gone. Every draw comes from the seed and the step, never from what the sources did, so one seed
  * takes the same steps on other sources.
  *
- * By default a few seeds that go wrong without that change. The whole walk is opt-in: `NIBLOFT_DISK_SEED_FROM` and
- * `NIBLOFT_DISK_SEEDS` for a range, or `NIBLOFT_DISK_LIST`; `NIBLOFT_DISK_FAULT` (`once`, `twice`, `other`, or `none` for a
- * working disk), `NIBLOFT_DISK_STRICT` (`0` or `1`) for one mode, `NIBLOFT_DISK_SHOW=1` for the steps, `NIBLOFT_DISK_OUT`
- * for a file that takes one line of JSON per seed, to compare two versions. A range is not clean: known faults
- * show up in it (the README, "Not yet supported"), so compare it with the same range on the sources before a change.
+ * A write fails in one of two places. At its `start`, `replica.write` is refused before the first statement: the write's
+ * own code has not run, so a page has applied nothing of a newer body, and its second try is like a first one. At its
+ * `commit`, a write of the page's content (a body or a row) has run in full, the page shows the newer body, and SQLite
+ * takes it back: only this reaches what a page does with a body it shows and could not store, and the second try of a body
+ * with its repair. In neither: a statement that fails halfway, an app that dies in a write, a second open page, and the real download
+ * queue, which the sender asks about before a send to a server without strict updates. The `body-disk` tests and the sweeps of
+ * `body-fault.ts` have those.
+ *
+ * By default a few seeds that go wrong without that change, or with a newer body stored apart from its repair (83060, and
+ * those that fail at the commit).
+ * The whole walk is opt-in: `NIBLOFT_DISK_SEED_FROM` and `NIBLOFT_DISK_SEEDS` for a range, or `NIBLOFT_DISK_LIST`;
+ * `NIBLOFT_DISK_FAULT` (`once`, `twice`, `other`, or `none` for a working disk), `NIBLOFT_DISK_AT` (`start` by default, or
+ * `commit`), `NIBLOFT_DISK_STRICT` (`0` or `1`) for one mode, `NIBLOFT_DISK_SHOW=1` for the steps, `NIBLOFT_DISK_OUT` for a
+ * file that takes one line of JSON per seed, to compare two versions. A range is not clean: known faults show up in it (the
+ * README, "Not yet supported"), so compare it with the same range on the sources before a change.
  */
 const env = process.env;
 type Fault = "none" | "once" | "twice" | "other";
+type At = "start" | "commit";
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
+  disk.rule = undefined;
   for (const stop of cleanup.splice(0).reverse()) await stop();
 });
 const p = (value: string) => content.paragraph(null, value);
@@ -51,7 +64,7 @@ const words = (text: string, letter: string) => text.match(new RegExp(`${letter}
 /** The steps of the walk that runs, for an error it throws. */
 let steps: string[] = [];
 
-async function walk(n: number, strict: boolean, kind: Fault) {
+async function walk(n: number, strict: boolean, kind: Fault, at: At) {
   const ids = random(n + 77);
   const w = await world(cleanup, undefined, { strict, clientIds: () => 1000 + Math.floor(ids() * 4_000_000_000) });
   const peer = new Y.Doc();
@@ -64,22 +77,27 @@ async function walk(n: number, strict: boolean, kind: Fault) {
   let on = false;
   let sends = false;
   const fault = { skip: 0, left: 0, other: false, hit: 0 };
+  /** Whether the write at hand fails; `name` for the log. */
+  const fails = (name: string) => {
+    if (!fault.left || fault.skip-- > 0) return false;
+    const hit = !fault.other || fault.left % 2 === 0;
+    fault.left--;
+    if (hit) {
+      fault.hit++;
+      log.push(`  a write fails (${name})`);
+    }
+    return hit;
+  };
+  if (at === "commit")
+    disk.rule = (write, step) =>
+      step === "commit" && (storesBody(write) || storesRow(write)) && fails(storesBody(write) ? "a body's" : "a row's") ? "fail" : undefined;
   const start = async () => {
     const d = await w.launch();
     const replica = d.replica as unknown as { write: (...args: unknown[]) => Promise<unknown> };
     const write = replica.write.bind(replica);
-    replica.write = (...args: unknown[]) => {
-      if (fault.left && fault.skip-- <= 0) {
-        const fails = !fault.other || fault.left % 2 === 0;
-        fault.left--;
-        if (fails) {
-          fault.hit++;
-          log.push(`  a write fails (${String(args[0]).replace(/\s+/g, " ").slice(0, 60)})`);
-          return Promise.reject(new Error("disk I/O error"));
-        }
-      }
-      return write(...args);
-    };
+    if (at === "start")
+      replica.write = (...args: unknown[]) =>
+        fails(String(args[0]).replace(/\s+/g, " ").slice(0, 60)) ? Promise.reject(new Error("disk I/O error")) : write(...args);
     // Which of the person's words the iPad had stored: noted beside the journal's own promise, which stays the same.
     const { journal } = d.drafts;
     const queue = journal.queue.bind(journal);
@@ -215,7 +233,7 @@ async function walk(n: number, strict: boolean, kind: Fault) {
     for (let i = 1 + Math.floor(r() * 2); i > 0; i--) browse(browser);
     on = true;
     sends = r() < 0.6;
-    fault.skip = Math.floor(r() * 6);
+    fault.skip = Math.floor(r() * (at === "commit" ? 4 : 6));
     fault.other = kind === "other";
     fault.left = kind === "none" ? 0 : kind === "once" ? 1 : kind === "twice" ? 2 : 24;
     const typing = r() < 0.6;
@@ -303,6 +321,7 @@ async function walk(n: number, strict: boolean, kind: Fault) {
     seed: n,
     strict,
     fault: kind,
+    at,
     wrong: wrong.sort(),
     unstored: [...own].filter((token) => !stored.has(token)),
     hit: fault.hit,
@@ -313,7 +332,7 @@ async function walk(n: number, strict: boolean, kind: Fault) {
   };
 }
 
-type Result = Awaited<ReturnType<typeof walk>> | { seed: number; strict: boolean; fault: Fault; wrong: string[]; log: string[] };
+type Result = Awaited<ReturnType<typeof walk>> | { seed: number; strict: boolean; fault: Fault; at: At; wrong: string[]; log: string[] };
 /** What is wrong, but for the person's words whose own write failed. */
 const kept = (line: Result) => line.wrong.filter((item) => !("unstored" in line && line.unstored.some((token) => item === `lost ${token}`)));
 
@@ -322,22 +341,31 @@ const FROM = Number(env.NIBLOFT_DISK_SEED_FROM ?? 1);
 const range = env.NIBLOFT_DISK_LIST
   ? env.NIBLOFT_DISK_LIST.split(",").map(Number)
   : Array.from({ length: Number(env.NIBLOFT_DISK_SEEDS ?? 6) }, (_, i) => FROM + i);
-const FIXED: Record<Exclude<Fault, "none">, number[]> = { once: [81015, 81036], twice: [82024, 82035], other: [83014, 83100] };
-const runs: { fault: Fault; seeds: number[] }[] = chosen
-  ? [{ fault: (env.NIBLOFT_DISK_FAULT ?? "once") as Fault, seeds: range }]
-  : (["once", "twice", "other"] as const).map((fault) => ({ fault, seeds: FIXED[fault] }));
+type Runs = { fault: Fault; at: At; seeds: number[] };
+const FIXED: Runs[] = [
+  { fault: "once", at: "start", seeds: [81015, 81036] },
+  { fault: "twice", at: "start", seeds: [82024, 82035] },
+  { fault: "other", at: "start", seeds: [83014, 83060, 83100] },
+  { fault: "once", at: "commit", seeds: [84027, 84069] },
+  { fault: "twice", at: "commit", seeds: [85027, 85056] },
+  { fault: "other", at: "commit", seeds: [86005, 86084] },
+];
+const runs: Runs[] = chosen
+  ? [{ fault: (env.NIBLOFT_DISK_FAULT ?? "once") as Fault, at: env.NIBLOFT_DISK_AT === "commit" ? "commit" : "start", seeds: range }]
+  : FIXED;
 
 describe("a page on a failing disk", () => {
-  describe.each(runs)("writes that fail: $fault", ({ fault, seeds }) => {
+  describe.each(runs)("writes that fail: $fault, at the $at", ({ fault, at, seeds }) => {
     it.each(env.NIBLOFT_DISK_STRICT === undefined ? [false, true] : [env.NIBLOFT_DISK_STRICT === "1"])(
       `seeds ${chosen ? `${seeds[0]} to ${seeds[seeds.length - 1]}` : seeds.join(", ")} (strict: %s)`,
       async (strict) => {
         const failures: string[] = [];
         for (const seed of seeds) {
-          const line: Result = await walk(seed, strict, fault).catch((error: Error) => ({
+          const line: Result = await walk(seed, strict, fault, at).catch((error: Error) => ({
             seed,
             strict,
             fault,
+            at,
             wrong: [`error ${error.message}`],
             log: steps,
           }));

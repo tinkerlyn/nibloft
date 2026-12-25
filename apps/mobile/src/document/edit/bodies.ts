@@ -47,7 +47,7 @@ function union(a: Y.Snapshot, b: Y.Snapshot): Y.Snapshot {
 }
 
 /**
- * The repair a newer body calls for, as an open session makes it when the body is applied to it (`refreshBody`): the
+ * The repair a newer body calls for, as an open session makes it when it applies the body (`applyBody`): the
  * page as a build opens it from the body before and the stored rows, with the newer body applied as another replica's
  * change. Undefined when there is nothing to repair, when the build is broken or waits for something, when it set rows
  * aside (half of a move can wait in one: nothing is repaired on such a document, as in the session and the sender), or

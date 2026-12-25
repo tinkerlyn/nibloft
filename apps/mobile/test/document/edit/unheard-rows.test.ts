@@ -4,6 +4,7 @@ import * as Y from "yjs";
 import { PROBE_INTERVAL } from "../../../src/document/edit/remote";
 import { content, writeContent } from "../../../src/document/input/prototypeDocument";
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
+import { refuse } from "./fake-server";
 import { author, world, type Launch } from "./session-fixture";
 
 vi.mock("expo-crypto", () => ({ getRandomValues: (bytes: Uint8Array) => (bytes.set(randomBytes(bytes.length)), bytes) }));
@@ -316,14 +317,16 @@ it("the same through the download queue: the join leaves while the body is on it
     lines.delete(2, 1);
     writeContent(lines, [content.paragraph(null, "Beta")]);
   });
-  // The queue's answer is made; before it is stored, the join leaves without its read, arrives, and its reply is lost.
+  // The queue's answer is made; before it is stored, the join leaves without its read, arrives, and its reply is lost. The
+  // iPad knows of the newer page, so only a read the server refuses lets the join go (`newerBodyWaits`).
   const snapshot = w.server.snapshot.bind(w.server);
   let meanwhile: Promise<void> | undefined;
   w.server.snapshot = (page) => {
     const made = snapshot(page);
     w.server.snapshot = snapshot;
     sends = true;
-    w.fault.senderSnapshot = w.fault.send = () => "lose";
+    w.fault.senderSnapshot = () => refuse(413, "document_too_large");
+    w.fault.send = () => "lose";
     d.drafts.sender.resume();
     meanwhile = d.send().then(() => {
       [w.fault.senderSnapshot, w.fault.send, sends] = [undefined, undefined, false];
@@ -336,7 +339,7 @@ it("the same through the download queue: the join leaves while the body is on it
   const write = replica.write.bind(replica);
   replica.write = async (...args) => {
     // The queue's write of finished bodies, by its call of each body's own.
-    if (/\bwrite\(tx\)/.test(String(args[0]))) await meanwhile;
+    if (/\bwrite\(tx[,)]/.test(String(args[0]))) await meanwhile;
     return write(...args);
   };
   await w.time.advance(300_000);
