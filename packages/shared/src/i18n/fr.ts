@@ -797,6 +797,7 @@ export const fr: Messages = {
   "machineKeys.action.policyRead": "Lire les limites et réglages enregistrés et ceux en vigueur.",
   "machineKeys.action.policyWrite": "Modifier les limites et les options de fonctionnalités dans le périmètre de la clé, sous réserve des plafonds de l’instance.",
   "machineKeys.action.teamsWrite": "Créer des équipes.",
+  "machineKeys.action.teamKeysWrite": "Créer, renouveler et révoquer des clés pour les équipes créées par cette clé.",
   "machineKeys.action.usageRead": "Lire les compteurs de stockage, de personnes, d'API, de MCP, d'IA et d'appels machine.",
   "machineKeys.activity": "Activité",
   "machineKeys.activity.empty": "Aucun appel pour l'instant.",
@@ -834,6 +835,7 @@ export const fr: Messages = {
   "machineKeys.form.needTeam": "Saisissez l'ID de l'équipe.",
   "machineKeys.form.policyWriteWarning":
     "Toute personne qui détient cette clé peut relever ou abaisser les limites et activer ou désactiver des fonctionnalités dans le périmètre choisi. Les plafonds de l’instance restent applicables aux équipes et aux comptes.",
+  "machineKeys.form.teamKeysWarning": "Toute personne qui détient cette clé peut créer des clés pour chaque équipe créée par celle-ci, avec toutes les actions d’équipe sauf les sauvegardes. Cela comprend la gestion des membres, l’approbation des nouveaux membres et la modification des limites de l’équipe. Ces clés cessent de fonctionner quand celle-ci prend fin.",
   "machineKeys.form.scope": "Ressource",
   "machineKeys.form.scopeAccount": "Un seul compte",
   "machineKeys.form.scopeAccountHelp": "La clé n'atteint que ce compte.",
@@ -895,6 +897,8 @@ export const fr: Messages = {
   "machineKeys.intro":
     "Une clé machine permet à un autre serveur (script de provisionnement, synchronisation d'annuaire, console d'hébergement) de gérer cette instance via l'API machine. Rien n'est activé tant que vous ne créez pas de clé. Créez une clé par intégration, avec la ressource la plus étroite et le moins d'actions possible.",
   "machineKeys.issue": "Créer une clé",
+  "machineKeys.issuedBy": "Créée par « {name} »",
+  "machineKeys.endedWithIssuer": "A cessé de fonctionner avec la clé qui l’a créée",
   "machineKeys.loadError": "Impossible de charger les clés machine.",
   "machineKeys.noExpiry": "Sans expiration",
   "machineKeys.notice.revoked": "« {name} » a été révoquée. Elle a cessé de fonctionner immédiatement.",
@@ -904,6 +908,7 @@ export const fr: Messages = {
   "machineKeys.reload": "Recharger",
   "machineKeys.revoke.action": "Révoquer",
   "machineKeys.revoke.backupRun": "Les tâches de sauvegarde en attente lancées avec cette clé seront bloquées. Une copie déjà en cours de transfert peut encore atteindre sa destination.",
+  "machineKeys.revoke.teamKeys": "Toutes les clés d’équipe qu’elle a créées cessent aussi de fonctionner, sauf si elle a été renouvelée et qu’une autre clé issue de ce renouvellement fonctionne encore.",
   "machineKeys.revoke.body": "Tout ce qui utilise {prefix}… cesse de fonctionner immédiatement. Cette action est irréversible.",
   "machineKeys.revoke.confirm": "Révoquer maintenant",
   "machineKeys.revoke.title": "Révoquer « {name} » ?",
@@ -912,6 +917,7 @@ export const fr: Messages = {
   "machineKeys.rotate": "Renouveler",
   "machineKeys.rotate.help":
     "Crée une nouvelle clé avec la même ressource et les mêmes actions. L'ancienne clé continue de fonctionner pendant le chevauchement, pour que l'intégration puisse basculer.",
+  "machineKeys.rotate.teamKeys": "Les clés d’équipe qu’elle a créées continuent de fonctionner avec la nouvelle clé. Si cette clé a pu être divulguée, révoquez-la plutôt.",
   "machineKeys.rotate.newExpiry": "La nouvelle clé expire",
   "machineKeys.rotate.overlap": "L'ancienne clé continue de fonctionner pendant",
   "machineKeys.rotate.overlapHelp": "Choisissez « Aucun » pour arrêter l'ancienne clé dès que la nouvelle est créée.",
@@ -4133,6 +4139,7 @@ export const fr: Messages = {
   "workspace.shared": "Espace partagé",
   "error.creationKey": "Envoyez un en-tête Idempotency-Key de 1 à 128 caractères parmi les lettres ASCII, les chiffres, le trait de soulignement et le tiret.",
   "error.creationKeyReused": "Cette clé Idempotency-Key est déjà utilisée pour une autre demande de création.",
+  "error.teamKeyLimit": "Cette équipe a déjà {count} clés actives créées par une autre clé. Révoquez-en une d’abord, ou renouvelez sans chevauchement.",
   "error.sharingRoleConflict": "Une autre personne a modifié cet accès.",
   "error.commandIdReused": "Cet identifiant de commande a déjà été utilisé avec d’autres données.",
   "error.surfaceBodyUnavailable": "Le dessin de cette page n’a pas pu être ouvert.",

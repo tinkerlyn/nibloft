@@ -80,6 +80,8 @@ function requestHash(req: FastifyRequest): string {
 export interface WriteResult {
   status: number;
   body?: unknown;
+  /** Fields of the first answer only, such as a new secret. They replace those of `body` and are never stored. */
+  once?: Record<string, unknown>;
   etag?: string;
   target?: { type: string; id: string | null } | null;
   details?: Record<string, unknown> | null;
@@ -166,7 +168,8 @@ export function runWrite(
           .onConflictDoUpdate({ target: [machineIdempotency.keyId, machineIdempotency.idempotencyKey], set: answer })
           .run();
       }
-      return { replay: false as const, status: result.status, body, etag: result.etag ?? null };
+      const answer = result.once ? JSON.stringify({ ...(result.body as object), ...result.once }) : body;
+      return { replay: false as const, status: result.status, body: answer, etag: result.etag ?? null };
     },
     { behavior: "immediate" },
   );

@@ -892,6 +892,7 @@ export const de: Catalogue = {
   "machineKeys.action.policyRead": "Gespeicherte und geltende Limits und Schalter lesen.",
   "machineKeys.action.policyWrite": "Limits und Funktionsschalter im Geltungsbereich des Schlüssels ändern. Die Obergrenzen der Instanz gelten weiterhin.",
   "machineKeys.action.teamsWrite": "Teams erstellen.",
+  "machineKeys.action.teamKeysWrite": "Schlüssel für die Teams erstellen, rotieren und widerrufen, die dieser Schlüssel anlegt.",
   "machineKeys.action.usageRead": "Zähler für Speicher, Personen, API, MCP, KI und Maschinenaufrufe lesen.",
   "machineKeys.activity": "Aktivität",
   "machineKeys.activity.empty": "Noch keine Aufrufe.",
@@ -930,6 +931,7 @@ export const de: Catalogue = {
   "machineKeys.form.needTeam": "Gib die ID des Teams ein.",
   "machineKeys.form.policyWriteWarning":
     "Wer diesen Schlüssel besitzt, kann im gewählten Geltungsbereich Limits erhöhen oder senken und Funktionen ein- oder ausschalten. Die Obergrenzen der Instanz gelten weiterhin für Teams und Konten.",
+  "machineKeys.form.teamKeysWarning": "Wer diesen Schlüssel besitzt, kann für jedes damit erstellte Team Schlüssel mit allen Teamaktionen außer Sicherungen erstellen. Dazu gehört, Mitglieder zu verwalten, neue Mitglieder zu genehmigen und die Limits des Teams zu ändern. Diese Schlüssel funktionieren nicht mehr, sobald dieser endet.",
   "machineKeys.form.scope": "Ressource",
   "machineKeys.form.scopeAccount": "Ein Konto",
   "machineKeys.form.scopeAccountHelp": "Der Schlüssel erreicht nur dieses Konto.",
@@ -991,6 +993,8 @@ export const de: Catalogue = {
   "machineKeys.intro":
     "Mit einem Maschinenschlüssel kann ein anderer Server, etwa ein Provisionierungsskript, eine Verzeichnis-Synchronisierung oder eine Hosting-Konsole, diese Instanz über die Machine API verwalten. Nichts ist aktiviert, bis du einen Schlüssel ausstellst. Stelle pro Integration einen Schlüssel aus, mit der engsten Ressource und den wenigsten Aktionen, die sie braucht.",
   "machineKeys.issue": "Schlüssel ausstellen",
+  "machineKeys.issuedBy": "Erstellt von „{name}“",
+  "machineKeys.endedWithIssuer": "Zusammen mit dem Schlüssel beendet, der ihn erstellt hat",
   "machineKeys.loadError": "Die Maschinenschlüssel konnten nicht geladen werden.",
   "machineKeys.noExpiry": "Läuft nie ab",
   "machineKeys.notice.revoked": "„{name}“ wurde widerrufen. Er funktioniert nicht mehr.",
@@ -1000,6 +1004,7 @@ export const de: Catalogue = {
   "machineKeys.reload": "Neu laden",
   "machineKeys.revoke.action": "Widerrufen",
   "machineKeys.revoke.backupRun": "Ausstehende Sicherungsaufträge dieses Schlüssels werden blockiert. Eine bereits laufende Übertragung kann ihr Ziel noch erreichen.",
+  "machineKeys.revoke.teamKeys": "Auch alle damit erstellten Teamschlüssel funktionieren nicht mehr, außer wenn er rotiert wurde und ein anderer Schlüssel dieser Rotation noch funktioniert.",
   "machineKeys.revoke.body": "Alles, was {prefix}… verwendet, funktioniert sofort nicht mehr. Das lässt sich nicht rückgängig machen.",
   "machineKeys.revoke.confirm": "Jetzt widerrufen",
   "machineKeys.revoke.title": "„{name}“ widerrufen?",
@@ -1008,6 +1013,7 @@ export const de: Catalogue = {
   "machineKeys.rotate": "Rotieren",
   "machineKeys.rotate.help":
     "Stellt einen neuen Schlüssel mit derselben Ressource und denselben Aktionen aus. Der alte Schlüssel funktioniert während der Überlappung weiter, damit die Integration umsteigen kann.",
+  "machineKeys.rotate.teamKeys": "Damit erstellte Teamschlüssel funktionieren mit dem neuen Schlüssel weiter. Falls dieser Schlüssel in falsche Hände geraten sein könnte, widerrufe ihn stattdessen.",
   "machineKeys.rotate.newExpiry": "Neuer Schlüssel läuft ab",
   "machineKeys.rotate.overlap": "Alter Schlüssel funktioniert weiter für",
   "machineKeys.rotate.overlapHelp": "Wähle „Keine“, um den alten Schlüssel zu beenden, sobald der neue ausgestellt ist.",
@@ -4136,6 +4142,7 @@ export const de: Catalogue = {
   "workspace.shared": "Geteilter Bereich",
   "error.creationKey": "Sende einen Idempotency-Key mit 1 bis 128 ASCII-Buchstaben, Ziffern, Unterstrichen oder Bindestrichen.",
   "error.creationKeyReused": "Dieser Idempotency-Key wird bereits für eine andere Erstellungsanfrage verwendet.",
+  "error.teamKeyLimit": "Dieses Team hat bereits {count} aktive Schlüssel, die ein anderer Schlüssel erstellt hat. Widerrufe zuerst einen oder rotiere ohne Überlappung.",
   "error.sharingRoleConflict": "Jemand anderes hat diese Freigabe geändert.",
   "error.commandIdReused": "Diese Befehls-ID wurde bereits mit anderen Daten verwendet.",
   "error.surfaceBodyUnavailable": "Die Zeichnung dieser Seite konnte nicht geöffnet werden.",

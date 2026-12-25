@@ -888,6 +888,7 @@ export const es: Catalogue = {
   "machineKeys.action.policyRead": "Leer los límites y ajustes guardados y los que están en vigor.",
   "machineKeys.action.policyWrite": "Cambiar límites y opciones de funciones dentro del ámbito de la clave, respetando los límites de la instancia.",
   "machineKeys.action.teamsWrite": "Crear equipos.",
+  "machineKeys.action.teamKeysWrite": "Crear, rotar y revocar claves para los equipos que crea esta clave.",
   "machineKeys.action.usageRead": "Leer los contadores de almacenamiento, personas, API, MCP, IA y llamadas de máquina.",
   "machineKeys.activity": "Actividad",
   "machineKeys.activity.empty": "Aún no hay llamadas.",
@@ -925,6 +926,7 @@ export const es: Catalogue = {
   "machineKeys.form.needTeam": "Escribe el ID del equipo.",
   "machineKeys.form.policyWriteWarning":
     "Quien tenga esta clave puede subir o bajar los límites y activar o desactivar funciones dentro del ámbito elegido. Los topes de la instancia siguen aplicándose a los equipos y las cuentas.",
+  "machineKeys.form.teamKeysWarning": "Quien tenga esta clave puede crear claves para cada equipo creado con ella, con cualquier acción de equipo excepto las copias de seguridad. Eso incluye gestionar a los miembros, aprobar a los nuevos y cambiar los límites del equipo. Esas claves dejan de funcionar cuando esta termina.",
   "machineKeys.form.scope": "Recurso",
   "machineKeys.form.scopeAccount": "Una cuenta",
   "machineKeys.form.scopeAccountHelp": "La clave solo llega a esa cuenta.",
@@ -986,6 +988,8 @@ export const es: Catalogue = {
   "machineKeys.intro":
     "Una clave de máquina permite que otro servidor, como un script de aprovisionamiento, una sincronización de directorio o una consola de alojamiento, gestione esta instancia mediante la API de máquina. No hay nada activado hasta que emitas una clave. Emite una clave por integración, con el recurso más acotado y las menos acciones posibles.",
   "machineKeys.issue": "Emitir una clave",
+  "machineKeys.issuedBy": "Creada por «{name}»",
+  "machineKeys.endedWithIssuer": "Dejó de funcionar con la clave que la creó",
   "machineKeys.loadError": "No se pudieron cargar las claves de máquina.",
   "machineKeys.noExpiry": "Sin caducidad",
   "machineKeys.notice.revoked": "«{name}» se revocó. Dejó de funcionar al instante.",
@@ -995,6 +999,7 @@ export const es: Catalogue = {
   "machineKeys.reload": "Recargar",
   "machineKeys.revoke.action": "Revocar",
   "machineKeys.revoke.backupRun": "Las tareas de copia de seguridad en cola de esta clave se bloquearán. Una copia que ya se esté enviando aún puede llegar a su destino.",
+  "machineKeys.revoke.teamKeys": "También dejan de funcionar todas las claves de equipo que creó, salvo que se haya rotado y otra clave de esa rotación siga funcionando.",
   "machineKeys.revoke.body": "Todo lo que use {prefix}… deja de funcionar al instante. No se puede deshacer.",
   "machineKeys.revoke.confirm": "Revocar ahora",
   "machineKeys.revoke.title": "¿Revocar «{name}»?",
@@ -1003,6 +1008,7 @@ export const es: Catalogue = {
   "machineKeys.rotate": "Rotar",
   "machineKeys.rotate.help":
     "Emite una clave nueva con el mismo recurso y las mismas acciones. La clave antigua sigue funcionando durante el solapamiento, para que la integración pueda cambiar.",
+  "machineKeys.rotate.teamKeys": "Las claves de equipo que creó siguen funcionando con la clave nueva. Si esta clave puede haberse filtrado, revócala en su lugar.",
   "machineKeys.rotate.newExpiry": "La clave nueva caduca",
   "machineKeys.rotate.overlap": "La clave antigua sigue funcionando durante",
   "machineKeys.rotate.overlapHelp": "Elige «Ninguno» para detener la clave antigua en cuanto se emita la nueva.",
@@ -4128,6 +4134,7 @@ export const es: Catalogue = {
   "workspace.shared": "Espacio compartido",
   "error.creationKey": "Envía una cabecera Idempotency-Key de 1 a 128 caracteres entre letras ASCII, números, guiones bajos y guiones.",
   "error.creationKeyReused": "Esta clave Idempotency-Key ya se usó en otra solicitud de creación.",
+  "error.teamKeyLimit": "Este equipo ya tiene {count} claves activas creadas por otra clave. Revoca una primero o rota sin solapamiento.",
   "error.sharingRoleConflict": "Otra persona cambió este permiso.",
   "error.commandIdReused": "Este ID de comando ya se usó con otros datos.",
   "error.surfaceBodyUnavailable": "No se pudo abrir el dibujo de esta página.",

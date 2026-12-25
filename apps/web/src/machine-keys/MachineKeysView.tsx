@@ -40,6 +40,7 @@ const ACTION_KEYS: Record<MachineAction, MessageKey> = {
   "accounts:write": "machineKeys.action.accountsWrite",
   "accounts:identity-check": "machineKeys.action.accountsIdentityCheck",
   "teams:write": "machineKeys.action.teamsWrite",
+  "team-keys:write": "machineKeys.action.teamKeysWrite",
   "members:read": "machineKeys.action.membersRead",
   "members:match": "machineKeys.action.membersMatch",
   "members:write": "machineKeys.action.membersWrite",
@@ -125,6 +126,7 @@ export function MachineKeysView({ state, controller, now }: { state: MachineKeys
           <div className="space-y-4 text-sm">
             <p>{t("machineKeys.revoke.body", { prefix: revoking.prefix })}</p>
             {revoking.actions.includes("backup:run") && <p>{t("machineKeys.revoke.backupRun")}</p>}
+            {revoking.actions.includes("team-keys:write") && <p>{t("machineKeys.revoke.teamKeys")}</p>}
             {revoke.error && (
               <p role="alert" className="text-red-600">
                 {revoke.error}
@@ -191,6 +193,11 @@ function KeyCard({ item, state, controller, now }: { item: MachineKey; state: Ma
         </span>
         <code className="text-xs text-neutral-500">{item.prefix}…</code>
         {item.rotatedFrom && <span className="text-xs text-neutral-500">{t("machineKeys.rotatedFrom")}</span>}
+        {item.issuedBy && (
+          <span className="min-w-0 text-xs break-words text-neutral-500" data-issued-by={item.issuedBy}>
+            {t("machineKeys.issuedBy", { name: state.keys.items.find((k) => k.id === item.issuedBy)?.name ?? item.issuedBy })}
+          </span>
+        )}
       </div>
       <p className="mt-1 text-neutral-700 dark:text-neutral-300">{scopeLabel(item.scope, state.accounts)}</p>
       <ul aria-label={t("machineKeys.form.actions")} className="mt-1.5 flex flex-wrap gap-1.5">
@@ -210,11 +217,13 @@ function KeyCard({ item, state, controller, now }: { item: MachineKey; state: Ma
       <p className={`text-xs ${status === "expired" || soon ? "text-amber-700 dark:text-amber-400" : "text-neutral-500"}`} data-key-expiry>
         {item.revokedAt
           ? t("machineKeys.revokedOn", { date: stamp(item.revokedAt) })
-          : item.expiresAt
-            ? status === "expired"
-              ? `${t("tokens.expired")} ${day(item.expiresAt)}`
-              : t("tokens.expiresOn", { date: stamp(item.expiresAt) })
-            : t("machineKeys.noExpiry")}
+          : status === "revoked"
+            ? t("machineKeys.endedWithIssuer")
+            : item.expiresAt
+              ? status === "expired"
+                ? `${t("tokens.expired")} ${day(item.expiresAt)}`
+                : t("tokens.expiresOn", { date: stamp(item.expiresAt) })
+              : t("machineKeys.noExpiry")}
       </p>
       <div className="mt-2 flex flex-wrap gap-2">
         <Button
@@ -253,7 +262,7 @@ function KeyCard({ item, state, controller, now }: { item: MachineKey; state: Ma
           </Button>
         )}
       </div>
-      {rotating && <RotatePanel form={rotating} name={item.name} busy={state.busy === "rotate"} controller={controller} now={now} />}
+      {rotating && <RotatePanel form={rotating} item={item} busy={state.busy === "rotate"} controller={controller} now={now} />}
       {activity && <ActivityPanel activity={activity} name={item.name} controller={controller} />}
     </li>
   );
@@ -419,6 +428,11 @@ function IssueFormView({
             {t("machineKeys.form.policyWriteWarning")}
           </p>
         )}
+        {form.actions.includes("team-keys:write") && (
+          <p role="status" className="mt-2 text-sm text-amber-700 dark:text-amber-400">
+            {t("machineKeys.form.teamKeysWarning")}
+          </p>
+        )}
       </fieldset>
       <div className="max-w-xs">
         <ExpiryChoice value={form.expiresInDays} onChange={controller.setExpiry} label={t("tokens.expires")} now={now} />
@@ -440,11 +454,23 @@ function IssueFormView({
   );
 }
 
-function RotatePanel({ form, name, busy, controller, now }: { form: RotateForm; name: string; busy: boolean; controller: MachineKeysController; now: Date }) {
+function RotatePanel({
+  form,
+  item,
+  busy,
+  controller,
+  now,
+}: {
+  form: RotateForm;
+  item: MachineKey;
+  busy: boolean;
+  controller: MachineKeysController;
+  now: Date;
+}) {
   return (
     <form
       noValidate
-      aria-label={t("machineKeys.rotate.title", { name })}
+      aria-label={t("machineKeys.rotate.title", { name: item.name })}
       className="mt-3 space-y-3 rounded-md bg-neutral-50 p-3 dark:bg-neutral-950"
       data-rotate-form
       onSubmit={(e) => {
@@ -452,8 +478,9 @@ function RotatePanel({ form, name, busy, controller, now }: { form: RotateForm; 
         void controller.submitRotate();
       }}
     >
-      <p className="text-sm font-medium">{t("machineKeys.rotate.title", { name })}</p>
+      <p className="text-sm font-medium">{t("machineKeys.rotate.title", { name: item.name })}</p>
       <p className="text-xs text-neutral-500">{t("machineKeys.rotate.help")}</p>
+      {item.actions.includes("team-keys:write") && <p className="text-xs text-neutral-500">{t("machineKeys.rotate.teamKeys")}</p>}
       <label className="block max-w-xs text-sm">
         <span className="mb-1 block font-medium">{t("machineKeys.rotate.overlap")}</span>
         <Select

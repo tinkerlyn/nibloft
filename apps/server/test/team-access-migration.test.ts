@@ -412,3 +412,32 @@ it("gives memberships and policies from 0091 their own AI revision at the first 
     expect(sqlite.pragma("foreign_key_check")).toEqual([]);
   });
 });
+
+it("upgrades from 0092 with every machine key, answer and team, and makes no team manageable by a key", () => {
+  withMigrationPrefix("0092_ai_grant_revisions", (sqlite, upgrade) => {
+    sqlite.exec(`
+      INSERT INTO teams (id, name) VALUES ('team', 'Team');
+      INSERT INTO machine_keys (id, name, token_hash, prefix, scope_kind, scope_id, actions, instance_id, created_by, rotated_from) VALUES
+        ('first', 'Console', 'hash-1', 'nmk_aaaaaa', 'instance', NULL, '["teams:write"]', 'instance', 'admin', NULL),
+        ('second', 'Console', 'hash-2', 'nmk_bbbbbb', 'instance', NULL, '["teams:write"]', 'instance', 'admin', 'first'),
+        ('team-key', 'Team', 'hash-3', 'nmk_cccccc', 'team', 'team', '["members:read"]', 'instance', 'admin', NULL);
+      INSERT INTO machine_idempotency (key_id, idempotency_key, request_hash, state) VALUES ('first', 'ref', 'hash', 'done');
+      INSERT INTO machine_audit (id, key_id, key_name, scope_kind, event, method, route, status, target_type, target_id)
+        VALUES ('line', 'first', 'Console', 'instance', 'team.created', 'POST', '/teams', 201, 'team', 'team');
+    `);
+    const read = (table: string) => sqlite.prepare(`SELECT * FROM ${table}`).all() as Record<string, unknown>[];
+    const tables = ["teams", "machine_keys", "machine_idempotency", "machine_audit"];
+    const before = tables.map(read);
+    upgrade();
+    const [teams, keys, ...others] = tables.map(read);
+    expect([teams, ...others]).toEqual([before[0], ...before.slice(2)]);
+    expect(keys).toEqual(before[1]!.map((key) => ({ ...key, issued_by: null })));
+    expect(read("machine_teams")).toEqual([]);
+  });
+});
+
+it("gives the newest migration a later time than all before it, or it would be skipped", () => {
+  const { entries } = JSON.parse(fs.readFileSync(path.join(migrations, "meta/_journal.json"), "utf8")) as { entries: { when: number; tag: string }[] };
+  const last = entries.at(-1)!;
+  expect(last.when).toBeGreaterThan(Math.max(...entries.slice(0, -1).map(({ when }) => when)));
+});

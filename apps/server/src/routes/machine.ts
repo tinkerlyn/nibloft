@@ -13,6 +13,7 @@ import { deleteUserSessions } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import type { DbLike } from "../db/index.js";
 import { invitations, teamInvitations, teamMembers, teams, users } from "../db/schema.js";
+import { machineTeams } from "../db/machine-schema.js";
 import { forbidden, HttpError, parseBody, requireAdmin } from "../http.js";
 import { requestLocale, withLocale } from "../i18n.js";
 import { INTERNAL_HEADER } from "../internal.js";
@@ -31,14 +32,19 @@ import { identityCheckInput, matchesAccountIdentity } from "../machine/identity.
 import { instanceId } from "../machine/instance.js";
 import {
   authenticateMachineKey,
+  createdTeam,
   issueMachineKey,
   issueMachineKeyInput,
   listMachineKeys,
   machineWriterId,
+  madeTeamKeys,
+  makeTeamKeyInput,
+  MAX_MADE_KEYS_PER_TEAM,
   revokeMachineKey,
   rotateMachineKey,
   rotateMachineKeyInput,
   toKeyInfo,
+  type MachineKeyRow,
 } from "../machine/keys.js";
 import {
   authorize,
@@ -784,13 +790,13 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
 
   type TeamRequest = FastifyRequest<{ Params: { teamId: string } }>;
   const teamResource = (req: TeamRequest) => ({ kind: "team" as const, id: req.params.teamId });
-  type TeamAction = "members:read" | "members:match" | "members:write" | "groups:read" | "groups:write" | "policy:write";
+  type TeamAction = "members:read" | "members:match" | "members:write" | "groups:read" | "groups:write" | "policy:write" | "team-keys:write";
   const recheckTeam = (tx: DbLike, req: TeamRequest, action: TeamAction, event: string) => {
     const key = requestKey(req, tx);
     if (!key || key.id !== req.machine!.key.id) throw new HttpError(401, "machine_key_invalid", t("error.badToken"));
     req.machine!.key = key;
     // Groups, approvals and matching are for the exact team's own key.
-    if (action !== "members:read" && action !== "members:write" && key.scopeKind !== "team") throw notFound();
+    if (action !== "members:read" && action !== "members:write" && action !== "team-keys:write" && key.scopeKind !== "team") throw notFound();
     // Matching adds to what reading members shows, so it never stands in for it.
     if (action === "members:match") authorize(tx, req, "members:read", teamResource(req), event);
     authorize(tx, req, action, teamResource(req), event);
@@ -840,6 +846,9 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
     const input = parseBody(createTeamInput, req.body);
     return runWrite(app.db, req, reply, (tx) => {
       const team = tx.insert(teams).values({ id: randomUUID(), name: input.name }).returning().get();
+      tx.insert(machineTeams)
+        .values({ teamId: team.id, writerId: machineWriterId(tx, req.machine!.key) })
+        .run();
       if (input.ownerId) {
         const owner = memberCandidate(tx, input.ownerId);
         tx.insert(teamMembers).values({ teamId: team.id, userId: owner.id, role: "owner" }).run();
@@ -852,6 +861,90 @@ export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: Machin
         details: { owner: input.ownerId ?? null },
       };
     });
+  });
+
+  // Keys of one team, made by the integration that created it (docs/API.md › Keys for a team you created).
+  const teamKeyPath = "/teams/:teamId/keys";
+  type TeamKeyRequest = FastifyRequest<{ Params: { teamId: string; keyId: string } }>;
+
+  /** Somebody else's team is "not found", like one that doesn't exist. */
+  const recheckTeamKeys = (tx: DbLike, req: TeamRequest, event: string) => {
+    recheckTeam(tx, req, "team-keys:write", event);
+    if (!createdTeam(tx, req.machine!.key, req.params.teamId)) throw notFound();
+  };
+  const madeKey = (tx: DbLike, req: TeamKeyRequest) => {
+    const key = madeTeamKeys(tx, req.params.teamId).find(({ id }) => id === req.params.keyId);
+    if (!key) throw notFound();
+    return key;
+  };
+  const auditMadeKey = (tx: DbLike, req: FastifyRequest, key: MachineKeyRow, change: string, details: Record<string, unknown>) =>
+    audit(
+      tx,
+      req,
+      { action: "settings.changed", actor: null, target: settingsTarget(key.id, key.name), details: { change, ...details, ...machineActor(req) } },
+      { atomic: true },
+    );
+  /** The answer to a new key. A repeat of the request gets it too, but with `secret: null`: the secret is never stored. */
+  const newKeyResult = (tx: DbLike, { row, secret }: { row: MachineKeyRow; secret: string }, details: Record<string, unknown> = {}): WriteResult => {
+    if (madeTeamKeys(tx, row.scopeId!).length > MAX_MADE_KEYS_PER_TEAM) {
+      throw new HttpError(409, "team_key_limit", t("error.teamKeyLimit", { count: MAX_MADE_KEYS_PER_TEAM }));
+    }
+    return {
+      status: 201,
+      body: { key: toKeyInfo(row), secret: null },
+      once: { secret },
+      target: { type: "key", id: row.id },
+      details: { ...details, actions: row.actions, expiresAt: row.expiresAt?.toISOString() ?? null },
+    };
+  };
+
+  app.get<{ Params: { teamId: string } }>(teamKeyPath, async (req) =>
+    app.db.transaction((tx) => {
+      recheckTeamKeys(tx, req, "team_keys.list");
+      return { keys: madeTeamKeys(tx, req.params.teamId).map((key) => toKeyInfo(key)) };
+    }),
+  );
+
+  app.post<{ Params: { teamId: string } }>(teamKeyPath, async (req, reply) => {
+    const guard = (tx: DbLike) => recheckTeamKeys(tx, req, "team_key.issued");
+    guard(app.db);
+    requireCreationKey(req);
+    const input = parseBody(makeTeamKeyInput, req.body);
+    const write = (tx: DbLike) => {
+      const { key } = req.machine!;
+      const made = issueMachineKey(tx, key.createdBy, { ...input, scope: { kind: "team", id: req.params.teamId } }, new Date(), key.id);
+      auditMadeKey(tx, req, made.row, "machine_key_issued", { scope: "team", scopeId: made.row.scopeId, actions: made.row.actions });
+      return newKeyResult(tx, made);
+    };
+    return runWrite(app.db, req, reply, write, guard);
+  });
+
+  app.post(`${teamKeyPath}/:keyId/rotate`, async (req: TeamKeyRequest, reply) => {
+    const guard = (tx: DbLike) => recheckTeamKeys(tx, req, "team_key.rotated");
+    guard(app.db);
+    requireCreationKey(req);
+    const input = parseBody(rotateMachineKeyInput, req.body ?? {});
+    const write = (tx: DbLike) => {
+      const old = madeKey(tx, req);
+      const made = rotateMachineKey(tx, req.machine!.key.createdBy, old.id, input);
+      if (!made) throw notFound();
+      const details = { previousKeyId: old.id, overlapMinutes: input.overlapMinutes };
+      auditMadeKey(tx, req, made.row, "machine_key_rotated", details);
+      return newKeyResult(tx, made, details);
+    };
+    return runWrite(app.db, req, reply, write, guard);
+  });
+
+  app.delete(`${teamKeyPath}/:keyId`, async (req: TeamKeyRequest, reply) => {
+    const guard = (tx: DbLike) => recheckTeamKeys(tx, req, "team_key.revoked");
+    guard(app.db);
+    const write = (tx: DbLike): WriteResult => {
+      const key = madeKey(tx, req);
+      revokeMachineKey(tx, key.id, req.machine!.key.createdBy);
+      auditMadeKey(tx, req, key, "machine_key_revoked", {});
+      return { status: 204, target: { type: "key", id: key.id } };
+    };
+    return runWrite(app.db, req, reply, write, guard);
   });
 
   // Storage set aside for members out of the team's own limit. The same authority as that limit changes it.

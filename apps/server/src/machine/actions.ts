@@ -9,6 +9,7 @@ export const MACHINE_ACTIONS = [
   "accounts:write",
   "accounts:identity-check",
   "teams:write",
+  "team-keys:write",
   "members:read",
   "members:match",
   "members:write",
@@ -26,8 +27,8 @@ export type MachineAction = (typeof MACHINE_ACTIONS)[number];
 
 /**
  * The actions each kind of key may hold. A policy writer can change settings only within its key's scope.
- * Account administration and team creation require an instance key. Groups and matching waiting requests to one account
- * require a key of the exact team.
+ * Account administration, team creation and making team keys require an instance key. Groups and matching waiting
+ * requests to one account require a key of the exact team.
  */
 export const ACTIONS_BY_SCOPE: Record<MachineScopeKind, readonly MachineAction[]> = {
   instance: MACHINE_ACTIONS.filter((action) => action !== "groups:read" && action !== "groups:write" && action !== "members:match"),
@@ -47,12 +48,29 @@ export const ACTIONS_BY_SCOPE: Record<MachineScopeKind, readonly MachineAction[]
   account: ["accounts:identity-check", "policy:read", "policy:write", "usage:read", "backup:read", "backup:run", "audit:read"],
 };
 
+/**
+ * What a key made with "team-keys:write" may hold. A list of its own, so that a new team action isn't handed out this way
+ * until it is added here. Backups are left out: they copy a team's content, which only an administrator can allow.
+ */
+export const MADE_KEY_ACTIONS = [
+  "members:read",
+  "members:match",
+  "members:write",
+  "groups:read",
+  "groups:write",
+  "policy:read",
+  "policy:write",
+  "usage:read",
+  "audit:read",
+] as const satisfies readonly MachineAction[];
+
 /** The kinds of resource each action addresses. */
 export const RESOURCES_BY_ACTION: Record<MachineAction, readonly MachineScopeKind[]> = {
   "accounts:read": ["instance"],
   "accounts:write": ["instance"],
   "accounts:identity-check": ["account"],
   "teams:write": ["instance"],
+  "team-keys:write": ["team"],
   "members:read": ["team"],
   "members:match": ["team"],
   "members:write": ["team"],
