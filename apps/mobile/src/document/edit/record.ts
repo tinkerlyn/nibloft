@@ -1,12 +1,12 @@
 import * as Y from "yjs";
-import type { CopyRange, UnitRange, Written } from "../../reuse/document";
+import { standsFor, type CopyRange, type UnitRange, type Written } from "../../reuse/document";
 import { hardBreak } from "../input/protocol";
 
 /**
  * What the units a journal row inserted are, told by the edits themselves (`writtenBy` of the document model) and never
- * found by comparing text. IDs only, no text. Every editor row is written with one (`document_updates.written`), and
- * nothing decides by one yet: see "Records of edits" in this folder's README. The model's README says what each part
- * means and how it is stored.
+ * found by comparing text. IDs only, no text. Every editor row is written with one (`document_updates.written`), and a
+ * build replays the iPad's own rows by them (moves.ts): see "Records of edits" in this folder's README. The model's README
+ * says what each part means and how it is stored.
  */
 export type RowRecord = {
   kind: RowKind;
@@ -46,6 +46,24 @@ export const emptyRecord = (kind: RowKind = "edit"): RowRecord => ({ kind, compl
  * rows of an earlier build is treated as that build would have.
  */
 export const recorded = (records: readonly (RowRecord | undefined)[]) => records.every((record) => !!record?.complete);
+
+/**
+ * How many letters a row's record says stand in another one's place though the row (`bytes`) did not write them: equal
+ * letters that were there and stayed, as after an Enter in "the the the place". None for bytes that cannot be read, which
+ * no build applies either.
+ */
+export function stayedIn({ copies }: RowRecord, bytes: Uint8Array): number {
+  if (!copies.length) return 0;
+  try {
+    const { from, to } = Y.parseUpdateMeta(bytes);
+    return copies.reduce((count, { client, clock, len }) => {
+      const written = Math.min(clock + len, to.get(client) ?? 0) - Math.max(clock, from.get(client) ?? 0);
+      return count + len - Math.max(0, written);
+    }, 0);
+  } catch {
+    return 0;
+  }
+}
 
 type Id = { client: number; clock: number };
 const keyOf = ({ client, clock }: Id) => `${client}:${clock}`;
@@ -370,35 +388,6 @@ export function recordsAfterNaming(
 
 const within = (ranges: readonly UnitRange[], { client, clock }: Id) =>
   ranges.some((range) => range.client === client && range.clock <= clock && clock < range.clock + range.len);
-
-/**
- * What each unit of a range stands for after all of `copies`, read in order: from the last back, the latest one that
- * names a unit says what it stands for, and that what it stood for until then.
- */
-function standsFor(copies: readonly CopyRange[], { client, clock, len }: UnitRange): { unit: Id; source: UnitRange }[] {
-  let parts = [{ unit: { client, clock }, source: { client, clock, len } }];
-  for (let index = copies.length - 1; index >= 0; index--) {
-    const copy = copies[index]!;
-    const end = copy.clock + copy.len;
-    if (!parts.some(({ source }) => source.client === copy.client && source.clock < end && copy.clock < source.clock + source.len)) continue;
-    parts = parts.flatMap(({ unit, source }) => {
-      if (source.client !== copy.client) return [{ unit, source }];
-      const cut = (from: number, to: number, base: Id) =>
-        to > from
-          ? [{ unit: { client: unit.client, clock: unit.clock + from - source.clock }, source: { client: base.client, clock: base.clock, len: to - from } }]
-          : [];
-      const last = source.clock + source.len;
-      const from = Math.min(Math.max(source.clock, copy.clock), last);
-      const to = Math.max(from, Math.min(last, end));
-      return [
-        ...cut(source.clock, from, source),
-        ...cut(from, to, { client: copy.source.client, clock: copy.source.clock + from - copy.clock }),
-        ...cut(to, last, { client: source.client, clock: to }),
-      ];
-    });
-  }
-  return parts;
-}
 
 /**
  * A row's typed text without the characters some units show, and the units on both sides; undefined unless each of

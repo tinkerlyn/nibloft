@@ -622,10 +622,11 @@ batch, and typing that is still on the page can be offered again in it. The ways
   in `send.strict.typing.test.ts`, "FAULT: alone in its place ...". Holding step 1 to the counts too would close most of
   it, but lose typing in order beside a rewrite, which step 1 finds (99 of 10,000 random plans with typing of letters,
   75 with words);
-- **characters equal to typed ones, in a line that a join or Enter wrote again**: with equal letters on both sides the
-  tracker can take someone else's for the typed ones. They change places in the recovery text ("onand " for "and on":
-  `send.strict.typing.test.ts`, "FAULT: joined to the line before ..."), or stand in for typed ones deleted since
-  (`strict.test.ts`, "FAULT: someone else's letter, joined to the line before ..."). Step 1 finds both, as before;
+- **characters equal to typed ones, in a line that a join or Enter wrote again, on a page with a row that has no
+  complete record**: with equal letters on both sides the tracker can take someone else's for the typed ones. They change
+  places in the recovery text ("onand " for "and on": `send.strict.typing.test.ts`, "joined to the line before ...", with
+  records and without), or stand in for typed ones deleted since (`strict.test.ts`, "FAULT: someone else's letter, joined
+  to the line before ..."). Step 1 finds both, as before. With records the tracker is told which is which;
 - **seldom, what steps 2 and 3 still let in.** In 34,070 random plans made for it (someone else's words typed elsewhere,
   deleted, moved and brought back) there are 5: a letter, a space, "the" and "Monday", each in place of equal characters
   the person typed and lost, and once a whole phrase, "the cat", which the person had also typed in a line that stays.
@@ -636,8 +637,8 @@ batch, and typing that is still on the page can be offered again in it. The ways
 the copies that edits and undos made of them (from, to and length). The plan would then look for units and not for
 letters: equal characters, typing beside text written again and typing moved within its row would all be decided
 exactly, and only rows written before would need the lookup above. Every row is stored with such a record since
-migration 608; the plan looks for units from step C of [Records of edits](#records-of-edits) on. The lookup by text is
-not refined further.
+migration 608, and the plan's tracker already knows the moves by them; the plan itself looks for units from step C of
+[Records of edits](#records-of-edits) on. The lookup by text is not refined further.
 
 **What strict mode guarantees on the iPad.** A batch the server takes strict hides nothing this iPad did not account
 for. Every unit it hides is named by the batch itself (a deletion the person made, a rescue or settle of the tracker)
@@ -704,18 +705,21 @@ replacement, deletion, Enter and Backspace joins, in one unsent row or several, 
 removes or joins away paragraphs before the send, as it lands and before the resend, with lost replies, kills and
 relaunches. Every character typed is unique, and so is every one someone else wrote. It asserts that typing ends on the
 page or in the recovery text, unless the browser took it from the server, never on both but for one known fault, and
-that the recovery text holds only what the person typed or pasted. In seeds 1-90, 1001-1165 and 2001-2100, 4 lose typing
-(1043, 1161, 2019, 2055), all recorded under [Not yet supported](#not-yet-supported) and pinned; before the plan looked
-typing up in the order it was typed, 90 did. In 3001-3200, 4001-4100 and 6001-6200, 12 do (3076, 3081, 3082, 3130, 3133,
-3197, 4013, 4032, 6014, 6043, 6090, 6189), for the reasons recorded there, and 141 did, those 12 among them. In
-20001-20300 and 21001-21200, 11 do (20115, 20179, 20192, 20268, 20273, 20289, 21019, 21036, 21042, 21181, 21195), for
-the same reasons, and 141 did, those 11 among them. Before the iPad put a joined line back ("A line put back", under
-[As built](#as-built)), 10 more did (35, 48, 1017, 2046, 3047, 6110, 6174, 20058, 20108, 21038). The known fault, typing
-that such a line shows and the recovery text holds too ("Shown and recovered", under [What remains](#what-remains)), is
-in 9 of these seeds (48, 2046, 2081, 3010, 4025, 6119, 20056, 20058, 21127); the first 3 are pinned, with 104029. No
-seed breaks anything else. Unique characters cannot show one letter taken for an equal one: the other two test files do.
-`NIBLOFT_TYPING_SEED`, `NIBLOFT_TYPING_SEED_FROM` and `NIBLOFT_TYPING_SEEDS` choose the seeds (20 from 1 by default,
-with the 8 pinned ones), and `NIBLOFT_TYPING_SHOW=1` prints each.
+that the recovery text holds only what the person typed or pasted. In seeds 1-90, 1001-1165 and 2001-2100, 2 lose typing
+(1161, 2019), recorded under [Not yet supported](#not-yet-supported) and pinned. Before the rows were replayed by their
+records 1043 and 2055 did too (pinned as cured), before the iPad put a joined line back ("A line put back", under [As
+built](#as-built)) also 35 and 1017, and before the plan looked typing up in the order it was typed, 90 did. The known fault,
+typing that such a line shows and the recovery text holds too ("Shown and recovered", under [What
+remains](#what-remains)), is in 3 of these seeds (48, 2046, 2081), pinned with 104029. No seed breaks anything else.
+
+The wider ranges were run with one of the two changes at a time, not with both. With lines put back and no records, 12 of
+3001-3200, 4001-4100 and 6001-6200 lose typing (3076, 3081, 3082, 3130, 3133, 3197, 4013, 4032, 6014, 6043, 6090, 6189) and
+11 of 20001-20300 and 21001-21200 (20115, 20179, 20192, 20268, 20273, 20289, 21019, 21036, 21042, 21181, 21195), and the known
+fault is in 6 (3010, 4025, 6119, 20056, 20058, 21127). With records and no line put back, 8 lose typing (3047, 3082, 3130, 4013,
+6014, 6110, 6174, 6189) and 9 (20058, 20108, 20192, 20273, 21036, 21038, 21042, 21181, 21195). All for the reasons recorded there.
+Before the lookup in order it was 141 in each. Unique characters cannot show one letter taken for an equal one: the other two
+test files do. `NIBLOFT_TYPING_SEED`, `NIBLOFT_TYPING_SEED_FROM` and `NIBLOFT_TYPING_SEEDS` choose the seeds (20 from 1 by
+default, with the 8 pinned ones), and `NIBLOFT_TYPING_SHOW=1` prints each.
 
 **Mutations of the lookup in typed text.** Each taken out or changed on its own, on the finished code, with Vitest's
 module cache off, run on `strict.test.ts` and `send.strict.typing.test.ts`:
@@ -761,7 +765,7 @@ module cache off, run on `strict.test.ts` and `send.strict.typing.test.ts`:
 | Of these, also those with a copy the tracker knows | 1, "moved by a later row ..." |
 | The person's own deleted text counts among them | 3, "the person's own typing written again is still found ..." among them |
 | Text written again a second time not followed by `writtenAgain`, or its deletion not counted | none for either alone, as each covers for the other (in 54,042 random plans the first changes 3, the second lets someone else's text into 2 more and loses typing in 47 fewer); both together 2, "in a node the undo made again a second time" and "deleted and brought back a second time" |
-| Text beside a known copy in one insertion not refused | 1, "its line joined to the one before, with typing inside it ..." |
+| Text beside a known copy in one insertion not refused | 1, "its line joined to the one before, with typing inside it ...", without a record |
 | The conditions asked of the copy, not of the unit it copied | none; in 54,042 random plans 5 fewer lose typing and 1 more, no other difference |
 | Text of two rows side by side is two pieces | 2, "text typed by two rows side by side ...", "spread over two rows ..." |
 | A correction splits a piece | 8, "a letter corrected between the pieces" first |
@@ -3038,11 +3042,12 @@ a guess about what another device saw.
   are compared only when the deleted run lies in a node the transaction deleted, or the inserted run in a node it
   created: text replaced inside one live text node is never a move. Every transaction first takes runs found whole in
   another.
-  - *Own transactions* (the iPad's edits, undo and redo steps, replayed unsent rows and repairs) keep the looser
-    passes: a common stretch of at least four units (`MIN_PARTIAL`), then the units two runs share in order with few
-    others between them (at most a quarter of the shared units, two at least, while the two stretches hold at most
-    250,000 unit pairs, `MAX_NEAR`), as when an undo of a join restores text with typing inside it. They decide only
-    which of the iPad's own copies holds which of its own text.
+  - *Own transactions* (the iPad's edits, undo and redo steps, replayed rows and repairs) keep the looser passes. For
+    the text of a replayed row they are the fallback only: its record says what moved ([Records of
+    edits](#records-of-edits)). The passes: a common stretch of at least four units (`MIN_PARTIAL`), then the units two
+    runs share in order with few others between them (at most a quarter of the shared units, two at least, while the two
+    stretches hold at most 250,000 unit pairs, `MAX_NEAR`), as when an undo of a join restores text with typing inside
+    it. They decide only which of the iPad's own copies holds which of its own text.
   - *Another device's transactions* are a move only on evidence covering a node: stretches of at least two units
     (`MIN_STRICT`), compared pair by pair while the transaction holds at most 64 pairs of runs (`ALL_PAIRS`; a larger
     one finds only whole runs), and a match is kept only while the matches together cover more than half of its deleted
@@ -3087,9 +3092,11 @@ a guess about what another device saw.
     (`otherIndex`), and from what an own undo or redo wrote again to what it replaced (`rewrittenFrom`). Each keeps an
     entry per range of consecutive units copied to consecutive units, so at most one per unit copied, and drops entries
     only when a rebuilt document is attached (`forgetMissing`). They grow with the session, as the editing document
-    does, which keeps deleted content. The copies a settle left (`keptCopies`, `unseenCopies`) are not bounded either,
-    and keep an entry per unit, not per range: about 30 bytes a character left. The 16 MB that the budget on pairs
-    allows would take some 550,000 characters shown twice on one page in one session.
+    does, which keeps deleted content. What the replayed rows' records told of copies (`recorded`, `broughtBack`, their
+    ranges), what those rows deleted (`rowsDeleted`) and the copies no record explains (`untold`, both an entry per unit)
+    do not grow: they cover the rows the page was opened with. The copies a settle left (`keptCopies`, `unseenCopies`) are
+    not bounded either, and keep an entry per unit, not per range: about 30 bytes a character left. The 16 MB that the
+    budget on pairs allows would take some 550,000 characters shown twice on one page in one session.
 
     What the replayed rows tell of a line put back is not pruned by `forgetMissing` either: the moves whose copies are
     gone (`goneMoves`, at most `MAX_PAIRS`), text whose move is not sure (`doubtful`) and copies without a known source
@@ -4098,14 +4105,12 @@ goes another way after losing three earlier tokens. Classified:
   and closes the page; a browser joins the paragraph into the block before; the iPad hears of it and the typing
   follows into the browser's copy; the browser then deletes that block before the iPad sends, and the iPad hears of
   that too. Heard in five orders (a body stored with the page closed, or a read with it open), with typing alone or
-  followed by Enter, joined into a paragraph or a list: the typing is kept only when a read brings the join and a body
-  the deletion, and, with strict updates, when two reads do. In every other order both modes lose it: on no device
-  and not in the recovery text. The follow is what loses it: without the follow's row the typing would have become
-  recovery text. The follow's row carries no typed text, and the newer body has collected the text it copied, so
-  neither the body write's recovery nor the strict round can trace the copy back to the person's typing. `main` loses
-  it earlier, at the join's body, in every order but two reads with strict updates. To be fixed with the record of
-  what was typed and what was copied ([Not yet supported](#not-yet-supported)); each order that loses it is a
-  `FAULT:` test.
+  followed by Enter, joined into a paragraph or a list: before the rows were replayed by their records, the typing was
+  kept only when a read brought the join and a body the deletion, and, with strict updates, when two reads did. In every
+  other order it was on no device and not in the recovery text: the follow's row carries no typed text, and the newer body
+  has collected the text it copied. The records tell what the follow's copy stands for, so with strict updates every order
+  keeps the typing now. Without them it is still lost where the iPad hears of the deletion in a read ([Not yet
+  supported](#not-yet-supported)); each order that loses it is a `FAULT:` test.
 
 #### A body stored under an open page
 
@@ -4433,11 +4438,89 @@ sample by default and all of it with `NIBLOFT_BODY_DISK=1`.
   page would stay read-only. A cure stores what the settle needs with the read, the server's state vector: without it a
   build that settles takes text from everyone ([Storing a read](#storing-a-read)). Pinned in `torn-reads.test.ts`,
   "FAULT: killed after that read ..."; the same without the kill passes.
+- **Moves told by records, compared with moves found by text.** `moves.records.random.test.ts` of the model opens the
+  same page both ways and then reads, repairs and sends it: 28,000 random pages with unique letters, 28,000 where letters
+  repeat. Where nobody deletes, every character has to end on the page once. Records leave fewer characters missing or
+  shown twice in 225 and 195 of these pages, more in 16 and 33, and in 1 and 3 fewer in all but more missing. The test
+  pins those seeds, and 337, which ends worse only since lines are put back ([Not yet supported](#not-yet-supported)). All
+  counts here and under [Records of edits](#records-of-edits) are from before lines were put back; since then only seeds 1
+  to 400 and the pinned ones were run. (Seed 10101 gives the iPad and the browser the same client ID and is no fair page;
+  none of these counts has it.) They go one of these ways:
+  - *Shown twice.* The server had deleted a line's text before the page was opened, as a browser moved it, so the iPad's own
+    copy never settles (the next item). By records the browser's copy or its typing goes where it belongs, beside the
+    iPad's; comparing text found no place for it. Or both show either way when the page opens, and comparing text, which
+    knew of no move, sent without a read, so the server dropped the iPad's copy with a line a browser had just removed.
+    With a read before every send, which a strict server brings about, 8 and 7 of these pages are no longer worse. In one
+    page (seed 23044) a single letter shows twice, as in a page that stays open: a browser's copy holds an equal one.
+  - *Missing*, in 3 and 6 pages. In one of them (seed 557) nothing more is gone than by text: there a word shown twice makes
+    up for it in the count. In all others but one, comparing text kept a word the browser typed into a line that was gone, by
+    pairing an equal letter that has nothing to do with it, and put it in the wrong place. The other (seed 15438) is typing
+    the server had, in a line a browser moved before it read that: it goes, as in a page that stays open. Comparing text
+    kept it, in the wrong place too.
+  - In 3 pages (11518, 14821, 23334) the browser's copy is shorter than the 8 characters a settle asks for.
+  - Not in these pages: equal letters in the page's first line, with a line break after the caret. An Enter between two
+    halves that start alike ("Buy milk Buy eggs") leaves them where they are. In 35,000 pages aimed at it by the first
+    generator none is worse than by text ([Records of edits](#records-of-edits) has the rule and what is left).
+
+  Where people delete as well, 296 and 362 pages end differently. A letter someone typed is gone from 15 and 21 of them.
+  Most stood in a paragraph or a selection the iPad's person deleted: delete wins there, as everywhere else, and comparing
+  text had kept it by taking the deleted letters for moved ones. In 3 and 6 of these pages nobody had deleted it: it stood in
+  a line the iPad had joined another one to, unsent, and the browser removed or moved that line. With every letter another
+  one, comparing text loses the same letters in all 36 pages. In 57 and 12 pages a letter is there that was lost by text. In
+  2 pages with unique letters one shows twice, in a line that shows twice either way.
+
+  In a third kind of page the iPad keeps each row until a read's page holds it, as the app does, replies get lost, much is
+  undone and redone, and every letter is another one, so nothing is right by luck. Of 28,000 pages where nobody deletes and
+  28,000 where both do, records alone lose a letter in none and show one twice in 7 and 4; text alone loses one in 33 and 42
+  and shows one twice in 119 and 110. In 5 of those 11 pages text shows other letters twice, in 3 it loses 4 to 14 instead,
+  2 are the next item, and in the last the browser's copy is shorter than 8 characters. In 140,000 pages of each, records
+  alone lose a line of 2 letters in one (seed 68698), as a page that stays open does. In 160,000 other pages they do in 4
+  (seeds 204299, 204635, 326192 and 342568), about 1 in 40,000, and a page that stays open loses the same text in all of
+  them. Text alone loses a letter in 215 of the 160,000. Records alone show one twice in 45, text alone in 623.
+- **A replayed move whose original the page's body had already lost never settles.** A move settles when the server deletes
+  the text it moved. If the server had deleted it before the page was opened, the iPad's copy stays beside the one another
+  device made, and the text shows twice: by records and by text alike, as on `main`. Letting such a move settle as well was
+  tried with records. In the same pages it leaves fewer characters wrong in about 2,000 of each kind, not 200, but takes
+  text away in some where the other device's copy landed in something already deleted (seed 1882 loses a whole line). A
+  read says that something arrived already deleted and a page's body does not, so this needs a check of its own first. Not
+  done.
+- **Reading records has no work budget: what is left has to be measured on an iPad before the Document editor is switched
+  on.** Comparing text stops at 4,000,000 units (`MAX_WORK`); reading what a row's record tells stops nowhere, and its time
+  grows with the square of the pieces the rows move. What bounds it is the size of a record (64 KiB, about 13,000 pieces)
+  and of a row; nothing bounds the number of rows. The worst cases the first review found, in Node: a line of 1,500 pieces
+  by two devices, split, joined, deleted and brought back 10 times, opens in 552 ms by records and in 87 ms by text. A line
+  of 4,000 pieces split and joined takes 289 and 66 ms, a join of 5,000 characters undone and redone 60 times 1,463 and 838
+  ms. Run again, the median of three times: 390 to 520 and 22 to 31 ms, 220 to 300 and 13 to 20 ms, 1,300 to 1,770 and
+  770 to 960 ms. So these take up to a second more, and up to 20 times what comparing text takes.
+  One such cost is bounded now: equal letters that stay in each other's place, more than 4 s to open a page of 500 rows made
+  for it ([Records of edits](#records-of-edits), "The bound"). **What the rows copy is not bounded, and a page made for it takes
+  over a minute.** The bound does not count rows of undo and redo, whose copies are their own. The review of round 5 joined a
+  paragraph of short pieces, every other word bold, to the line above it, and undid and redid that in rows of their own:
+
+  | Pieces, times undone and redone | Pieces all rows copy | By records | By text |
+  | --- | --- | --- | --- |
+  | 100, 200 | 20,100 | 3.0 s | 0.9 s |
+  | 600, 50 | 30,600 | 6.2 s | 2.7 s |
+  | 200, 200 | 40,200 | 8.4 s | 2.6 s |
+  | 400, 200 | 80,400 | 30.1 s | 7.1 s |
+  | 600, 200 | 120,600 | **74.2 s** | 14.6 s |
+
+  That is processor time in Node on a Mac under load, two to four times what the same Mac takes when it is less busy, and not
+  measured on an iPad. The time over text grows with the square of the pieces that all rows together copy, not of those one
+  row moves: `recordedMoves` goes through what every earlier row copied for each piece. Without formatting it is less: 2,000
+  characters deleted, then undone and redone 500 times, open in 0.8 s and in 5 ms by text, and a line of 2,000 characters
+  joined to the one before it, and that undone and redone as often, in 1.4 s and 0.5 s (a less busy Mac, the least of up to 15
+  runs, as in "The bound"). Ordinary writing on formatted pages and in pasted logs copies 1 to 2.5 pieces a row, and 2,000 such
+  rows open in 0.29 s, by text in 0.12 to 0.15 s. **To do before the editor is switched on:** bound what the rows copy, in the
+  same place and shape as the letters (past 20,000 pieces or 250,000 letters the page would open by text, which ordinary
+  writing reaches after some 8,000 rows), and measure on an iPad: the page of 600 pieces with 50 and 200 repeats, the 2,000
+  characters deleted and brought back 500 times, two dashes with 3,000 rows of Enter, Backspace, undo and redo, and 5,000 rows
+  of ordinary writing on a formatted page.
 
 ## Records of edits
 
-> **Written, and not used yet.** Every row an editor writes is stored with its record. Nothing decides by one, so the
-> editor behaves as it did before.
+> **Used where a page is opened.** Every row an editor writes is stored with its record, and the move tracker replays the
+> iPad's own rows by them (step B). Everything else decides as before, the naming plan of a strict send among it.
 
 Several faults in this document have one cause: the iPad has to tell its own typing from text that an edit only
 moved, and it does so by comparing text. Equal words and letters are then taken for each other. A record keeps what the
@@ -4445,13 +4528,13 @@ edit itself knew: which units of a journal row show what was typed, which are co
 deleted something. The [document model's README](../../../../../packages/document-model/README.md#what-an-edit-wrote)
 gives the fields, the stored form and the tests.
 
-What decides by records comes in steps, and until its own step everything decides as today. All but G need A; C comes
+What decides by records comes in steps, and until its own step everything decides as before. All but G need A; C comes
 after B, and E after D.
 
 | Step | What it adds | What still remains after it |
 | --- | --- | --- |
-| A (done) | The record: the model tells it, `record.ts` builds it, and migration 608 stores it with each row (`document_updates.written`). The migration also adds the mark on recovery text that access had ended (`sync_detached_updates.ended`), for step F | Nothing decides by it |
-| B | The move tracker replays the iPad's own rows by their records | Another device's moves are still recognised by comparing text: its rows have no records. Sent rows lose their record when a newer body covers them |
+| A (done) | The record: the model tells it, `record.ts` builds it, and migration 608 stores it with each row (`document_updates.written`). The migration also adds the mark on recovery text that access had ended (`sync_detached_updates.ended`), for step F | By itself nothing decides by it |
+| B (done) | The move tracker replays the iPad's own rows by their records | Edits made while the page is open, and another device's moves, are still recognised by comparing text: the first are not rows yet, the second have no records. Sent rows lose their record when a newer body covers them. More below |
 | C | The naming plan of a strict send, and with it recovery text, follow records instead of looking typing up by its text | Hard breaks and embeds are followed, but recovery text holds text only. Someone else's text that this iPad moved into a paragraph another device deleted still sends the batch back to a plain send. Typing deleted after a plain send stays lost |
 | D | A row placed in another restore generation stops deleting a copy whose source is alive there | A second copy of recovery text after a third refusal, until E |
 | E | A deletion stays with the copy that belongs to it when the sender gives up on a row, and a new naming row follows a third refusal | A request still on its way after the read that decided. Text whose paragraph someone else deleted since. Embeds and hard breaks |
@@ -4472,6 +4555,128 @@ Four rules hold for all steps:
   of these, an undo or a redo that brings text back until the page is opened again. The page then keeps today's rules.
 - **An undo after a relaunch does not exist**, so a record says what an undo brought back (`back`) only for typing since
   the page was opened. Rows already written keep theirs.
+
+**How the tracker reads them** (`applying` in `moves.ts`, `recordedMoves` in the model's `moves.ts`). A build replays the
+rows on this iPad for the session, for the sender's read before a send and for the naming plan. When every row of the page
+that this iPad wrote has a complete record, sent or not, each gives its record to `replay`, and the moves of text come from
+there. When one has none, all of them are compared by text, as before, and so they are when the rows leave more than 1,000
+letters in an equal one's place ("The bound" below).
+
+- A unit that stands for another one at the end of the row is that one's copy, if the row deletes the original and did not
+  write it itself. The records of a row are read whole and in order, so a unit that took an equal one's place is known too,
+  also one another device wrote.
+- An undo or a redo writes text again whose original was deleted before the row. If the row deletes the copy an own move had
+  made of it, or whatever else stands for the same first unit, the text moved back. If another row on this iPad had deleted
+  that first unit, the text is here again and no move. If neither, the page's body covers the row that deleted it, and
+  nothing on this iPad tells whether that was a move: those units are compared by text, and so is what a later row takes
+  from their place.
+- Whatever an undo or a redo wrote again, and text that one row wrote and moved on, is kept with what it is now
+  (`broughtBack`), as Yjs does while the page is open (`redone`). A later undo that deletes it moves it back like any
+  copy, so typing in it follows. A line a browser moved carries it: the browser's copy holds the first one.
+- Of several copies of one unit in a row, the last one shows, also when another device deleted the ones before it.
+- Paragraphs and text nodes are no units of a record. They are matched as before.
+- What the rows themselves wrote and an undo and a redo brought back in its place counts as unsent typing, also when the
+  server has the first copy: a browser that moved the line may not have read it, and then it follows the line. If the
+  browser had read it, its copy holds it, and it shows once. By text it shows twice. In a page that stays open such typing
+  goes with the line instead, as all typing the server has.
+- An equal letter can stay where another one was to go: Enter in "Buy milk Buy eggs", in the page's first line with a line
+  break after the caret, deletes the second "Buy " and leaves the first, which now stands for it; the copy stands for the
+  first. Two letters show then, for two originals that anyone may have moved. The one that stayed goes when either
+  original does: with itself, or by the move of the one whose place it took. So the copy goes only when the server deleted
+  both, and as many equal letters go as the server deleted (`placesGone`). This is followed through earlier rows and, where
+  a place was that of a letter that stayed too, to the last one. What an own row deleted that the server has is nobody
+  else's deletion and does not count, nor does what was gone before the row. Where any of these deletions left a text the
+  iPad cannot see, the copy stays.
+
+  A deletion counts once over openings too. When the open page has read that someone deleted "Buy milk ", its repair lets that
+  half go, and the repair's row says for which deletion (`gone`). Opened again before the rows are sent, the page does not take
+  that deletion for one of the letters whose place was taken (`answered`): the "Buy " of "Buy eggs" would go with it. The review
+  of round 5 found it going in 72 of 2,160 such openings; now in none.
+
+  And where the person took a letter out that an equal one stood for, someone else's deletion of the place that one took is
+  taken for the same letter (`answeredIn`): both can have deleted "Buy milk ", and of two equal beginnings a browser deletes
+  the last. So the start of what is left stays. Without it "eggs" was left of "Buy eggs", in lines that only start alike: of 11,772
+  openings with deletions and typing on the iPad, 133 lost more than by text (the same review), and 3 do now. With a third edit
+  1,256 of 113,076 did, and 137 do ([Not yet supported](#not-yet-supported)).
+
+  That has a price, taken knowingly: where the two took out different ones of two equal words, one stays, a word too many and
+  not one too few. In the review's 17,360 random pages, 30 show a word more than without this rule, and 17 one more than by text
+  (12 without it); of the 11,772 openings 36 show more than by text (28).
+
+  Words can end split over two lines that comparing text keeps whole, with nothing lost: Enter waits before "Buy eggs", a
+  browser deletes or moves "Buy milk ", and the page opened again has "Buy " and "eggs", by text an empty line and "Buy eggs". Of
+  the 1,080 openings of such lines where a browser deletes, 270 do not end as meant by records and 280 by text.
+
+  Checked with every sequence of up to three edits (Enter, Backspace) on lines of two to four parts that start alike, where
+  a browser moves or deletes any choice of the parts: in 63,132 openings, and in 9,684 of two edits on repeated words, every
+  letter ends on the page once. With the first rows on the server, 48 of 25,662 openings show letters twice that show once
+  by text: the iPad wrote them, brought them back in their place, and such text never settles (above). In headings, quotes,
+  lists and bold text it is the same rule: none of 270,540 openings loses a letter, and 3,000 show one twice that shows once by
+  text, most of them where the iPad took a line out of a list or a quote and so wrote it. In all of these the browser changes the page
+  once, the page is opened once after that, and the iPad deletes nothing. Otherwise equal words can end worse than by text: [Not
+  yet supported](#not-yet-supported).
+- A move settles as before, and a repair writes the same.
+
+**The bound** (`MAX_STAYED` and `byRecords` in `moves.ts`, `stayedIn` in `record.ts`). What equal letters that stay in each
+other's place cost grows with their number and with that of the rows: 500 rows of Enter and Backspace in a line of 200
+dashes took more than 4 s to open. So before any row is applied, the letters are counted that the page's records put in
+another's place without their row having written them. Up to 1,000 the page is opened by its records, past that every row
+is compared by text.
+
+- *All or none, and the same each time.* The count needs only the stored rows, whichever of them the server has and
+  whatever the page's body holds, so the session, the sender's read before a send and the naming plan decide alike, and a
+  relaunch does too. One row without a complete record and one letter too many lead to the same place: the whole page by text,
+  as every page was before there were records.
+- *Why 1,000.* It is 2.7 times the most found on a page of ordinary writing: 377, on a page of notes between rulers of 60
+  dashes and signature lines of 40 underscores with a line break, where 5,000 rows leave 161 to 377 (the review of round 5).
+  Nothing else came near. 5,000 rows of typing, Enter, Backspace, words deleted and undo leave 4 to 17 letters in prose, 5 in
+  a list of tasks, 0 to 3 in logs and code, 3 to 22 in Chinese and Japanese, 28 to 60 in tables as text, forms with lines to
+  fill in, pasted chat, and between lines of dashes and table bars. 1,000 rows of nothing but Enter and Backspace in one line
+  of prose leave 26, and of 20,000 random pages with equal letters the most is 26. The page made for it has 49,501. One Enter
+  in a line of more than 1,000 equal characters passes the bound too: that page opens by text, as it did before records.
+- *What it costs just under it.* The shorter the line, the more rows it takes to get there, and each letter costs more with
+  every row. A line of 8 dashes gets there in 284 rows of Enter and Backspace, which open in 26 ms. The worst found is a
+  line of 2 dashes: 2,000 such rows open in 0.25 s by records and in 0.08 s by text, and with every Backspace undone and
+  redone as well, 3,000 rows and 750 letters, it is 0.6 s and 0.15 s. The first read and the send add little to either. A
+  bound of 2,000 would have let the 2,000 rows be 4,000 and take 1.0 s. The number of rows itself has no bound, by records or
+  by text.
+- *Counting* 5,000 rows takes about 1 ms. Opening them takes 0.18 s, and 0.09 s by text.
+- *What `answered` and `answeredIn` cost:* up to an eighth more in the longest of these, measured again with and without them on a
+  less busy Mac: 0.22 and 0.20 s for the 2,000 rows, 0.53 and 0.47 s for the 3,000, and nothing to see in ordinary writing.
+- *A page can cross it* between two openings, as it can when a row without a record comes or goes: rows are added, or the
+  page's body covers them and they are dropped. What the earlier opening repaired is in rows of its own by then, and stays.
+  Changing between the two loses nothing that both alone keep: in every one of 40,083 cases (lines of equal words, up to
+  three edits, a browser that moves words in two goes, one before each opening, rows not sent, sent, or sent with the reply
+  lost) and on 15,000 random pages with up to four openings, each opened in every order of the two ways. In 196 of the cases
+  records alone lose a word that text alone keeps ([Not yet supported](#not-yet-supported)), and so does an opening by records
+  after one by text. What can happen besides is what comparing text does by itself: the page's word is taken for the equal one
+  the person typed. When the browser types in one word twice, once before and once after the crossing, and nothing was sent in
+  between, the two can end in different ones of the two equal words. A word that shows twice where both ways alone show it once
+  is seldom: 580 of 80,166 mixed openings of those cases.
+
+What it cures is text that an equal one was taken for: typing by someone else goes with the word it was typed into, not with
+an equal one the person typed or moved in the same row; typing that a join moved is found where the person typed equal text
+elsewhere; text deleted and brought back is not taken for a move; a row that joins, undoes and joins again is followed
+whole. In every order of undo and redo up to five steps after six kinds of edits, wherever the page's body and a browser
+stand, records leave no more missing or shown twice than text. Not all of it is right:
+
+| The edit itself, when the page is opened again | Openings in the test | Wrong by records | Wrong by text |
+| --- | --- | --- | --- |
+| On the server and in the page's body | 8,460 | 344 | 520 |
+| Still waiting, or not in the page's body yet | 16,860 | 896 | 1,499 |
+
+In these the iPad undid something, the browser read that, and the iPad redid and undid it once more before it read again.
+If it was a deletion, what the browser typed in the line that came back is lost (132 and 290 openings, by text too), and
+a line the browser joined to another shows twice; so does one an Enter had made. A deletion that still waits can end this
+way also when the browser had read neither it nor its undo: what came back is not the text the browser has. Pinned in
+`moves.records.test.ts` of the model, `record-moves.test.ts`, `record-undo.test.ts` and `send.strict.typing.test.ts`.
+
+What it makes worse, seldom, is text that a wrong match had kept: [What remains](#what-remains), "Moves told by records",
+has the cases and the numbers. And in one case a right match: the iPad cuts a line and pastes it elsewhere, and a send
+that fails has merged the two rows into one. Pasted text counts as typed, so what someone else typed in the line
+meanwhile goes with the line, as it does with rows of their own and in a page that stays open. Comparing the text of the
+merged row took it for a move, and that typing followed. It is on the list of what to fix first ([Not yet
+supported](#not-yet-supported)). Pinned in `cut-and-paste.app.test.ts`.
 
 **Which rows have one.** An attempt (one edit, a paste, a run of keys the controller makes one insertion of, an undo
 step) gives one record: the editing context says what each of its transactions wrote (`onWritten`), once they are kept,
@@ -4504,6 +4709,12 @@ pasted line moves once: its constants, measured on the simulator, are about ten 
 those 200 lines take longer than its 500 ms already without a record. When four such pastes become recovery text in one
 naming round, their records take 86 ms; the plan alone takes about 4 s for 40,000 characters, with records or without.
 
+Replaying rows by their records when a page opens takes up to a few times as long as comparing their text, in Node: 3 ms
+for 500 keys either way, 17 ms and not 7 for a join of 24,000 characters, 48 and not 14 for 100 Enters each joined back
+in 400 characters, and 0.6 s and not 0.2 for a join of 5,000 characters undone and redone 60 times. A page past the bound
+costs what comparing text costs, and the count. The worst cases left are under [What remains](#what-remains), "Reading
+records has no work budget".
+
 **Notes for the steps that follow.**
 
 - **An edit says what it means. Order is kept unless the edit declares a move, which today is one Backspace, and a test
@@ -4519,8 +4730,9 @@ naming round, their records take 86 ms; the plan alone takes about 4 s for 40,00
   merged record is incomplete. Step D has to keep them apart.
 - An attempt the model refused types nothing, also when it left a change behind. The record of that change is incomplete.
 - Unsent work saved from a damaged replica (`storage/recovery.ts`) comes with neither `written` nor `ended`: the columns it
-  takes are listed there. That is harmless while nothing decides by them. Step F has to add `ended` to that list, or
-  recovery text loses its mark with the replica, and a replica from before migration 608 has no such column.
+  takes are listed there. Without `written` such a page goes by text, as before there were records. Step F has to add
+  `ended` to that list, or recovery text loses its mark with the replica, and a replica from before migration 608 has no
+  such column.
 
 **Tests.** `record-check.ts` watches every replica that `session-fixture.ts` opens, and the sender's walk. At the end of
 each write, so in every state a kill can leave, each editor row must have a record that can be read, adds up to the row's
@@ -4531,7 +4743,12 @@ complete, and `NIBLOFT_RECORDS=0` leaves the check out, to run the same tests on
 the page's rows and body in each write, so `session.measure.test.ts` leaves it out too (`records: false`).
 `record-kills.test.ts` kills the app at every write of one session that makes each kind of row, `record-rows.test.ts`
 follows a record through each way a row is written again, and `record-upgrade.test.ts` upgrades a replica of build 11
-and one of the build before the migration.
+and one of the build before the migration. `record-moves.test.ts` holds when a page is opened by its records and when by
+comparing text (a record missing, unreadable or incomplete, in that row or another, waiting or sent), for the session and
+for the sender with the page closed. `record-bound.test.ts` holds the bound: what is counted, a page on each side of it, that
+its rows alone decide and for all of them, and what opening takes, with limits a busy machine keeps.
+`record-crossing.test.ts` takes a page over it and back through the app, with a browser typing meanwhile, and
+`moves.records.crossing.test.ts` of the model goes through a part of the cases above, or all with `MOVES_CROSSING=all`.
 
 ## Known differences from the web
 
@@ -4610,13 +4827,11 @@ and one of the build before the migration.
   copy away, and the settle, sent with the iPad's join, deletes the iPad's copy (`catalog.reads.test.ts`, "FAULT: a
   join the browser made too ...", with the rows unsent and no sign-in, as on `main`). Since this change it happens
   after a sign-in as the read is written too (the item above).
-- **Typing that followed a join is lost when the browser then deletes the block it followed into: to fix before the
-  Document editor is switched on.** Closed-page walk seed 143, reduced in `bodies.followed.test.ts`: in every order
-  but a read of the join and a body of the deletion (and two reads with strict updates), both modes lose the typing,
-  on no device and not in the recovery text. The follow is what loses it; `main` loses it earlier, at the join's body
-  ([A body stored under unsent rows](#a-body-stored-under-unsent-rows), the walk's classes). Not by comparing text:
-  the record of what was typed and what was copied, stored with each row since replica migration 608, is what will carry
-  the typing along with its copy ([Records of edits](#records-of-edits)).
+- **Typing that followed a join is lost when the browser then deletes the block it followed into, without strict updates:
+  to fix before the Document editor is switched on.** Closed-page walk seed 143, reduced in `bodies.followed.test.ts`: where
+  the iPad hears of the deletion in a read, whether it heard of the join in a body or in a read, the typing is on no
+  device and not in the recovery text ([A body stored under unsent rows](#a-body-stored-under-unsent-rows), the walk's
+  classes). In the other orders, and in every order with strict updates, the rows' [records](#records-of-edits) keep it.
 - **A hard break in a paragraph someone else joins away or deletes is lost** (decided). Under [strict
   updates](#strict-updates) the naming row names a hard break, and other structure with no text in it, that the iPad
   added in a node another device joined away or deleted, together with the copy the break made: the text stays once,
@@ -4862,6 +5077,12 @@ and one of the build before the migration.
     each part right after "Alpha": "Alpha2ndBeta" and then the break, or no break where the browser joined the line up.
     As on `main`. Nothing is lost but that break, so no line is put back. Pinned in `moves.faults.test.ts`, "the browser
     writes a line anew that the iPad joined one with a hard break into".
+  - **A line put back shows twice when the join is then undone**, in the model alone: the iPad's editor refuses that undo
+    step ([Guarded steps](#guarded-steps); "Undo and redo of the join", under [What remains](#what-remains)). The iPad joins
+    "Beta line" up, unsent; the browser removes the paragraph the line was in; the iPad reads that and puts the line back; the
+    join is undone. The line stands there twice on the open page already, so also when the page is opened again, by the rows'
+    [records](#records-of-edits) and by text. Pinned in the model's `moves.records.test.ts`, "FAULT: a join undone in the row
+    that made it ...".
   - **Typing beside a line put back, lost with strict updates.** The person types into a line, joins it up and types
     beside it, unsent, and the line is put back ("Shown and recovered", under [What remains](#what-remains)). The naming
     plan (`planNames`) then counts the letters typed before the join twice, in the join's deleted copy and in the line
@@ -4914,6 +5135,15 @@ and one of the build before the migration.
   several times. In walks of the tracker alone it is 155 of 6,000, and none loses text only because the page was opened
   again. Records of what a row did ([Records of edits](#records-of-edits)) could hold both. Pinned in
   `opened-again.pages.test.ts`, "FAULT: two lines moved into a line the person had deleted show once".
+- **A word typed on a server put back to a backup goes, when a page opened again by its records had joined the line** (a
+  rare known fault; comparing text kept the word). The person joins "bravo" to "alpha", and the reply is lost. A browser
+  joins the result to "charlie", and the page reads that. The server is put back to a backup in which "bravo" still stands,
+  and somebody types " theirs" behind it. The page is closed, or the app is killed, and it is opened again and sent: " theirs"
+  is gone everywhere, with no recovery text. A page that stays open keeps it. The records name the iPad's own copy of
+  "bravo", which the browser had deleted before the row is replayed, and `finalCopy` looks no further from there; comparing
+  text knows no such copy, and finds the browser's. Looking for the browser's copy where the own one is gone cured it when
+  tried, and changed no test of the model. It is a new rule and not in here. Pinned in `opened-again.pages.test.ts`, "FAULT:
+  the word typed there stays".
 - **A line that a browser joined with lines the person had deleted goes, on a page that stays open** (a rare known
   fault). The person deletes "alpha" and "charlie", unsent. A browser that has not read that joins "charlie" to "bravo",
   and "bravo" to "alpha". The person's deletion of "alpha" comes first on the page, so the browser's copy lands in a
@@ -4958,8 +5188,9 @@ and one of the build before the migration.
     for one). The sender merges those edits into one row, and the tracker sees no move inside a row: the copy is one
     insertion, " two one", that nobody typed in that order. Typing in order, moved the same way, is found; so is typing
     out of order moved after it was dispatched, as the move is then in another row. Pinned in `strict.test.ts`, "FAULT:
-    moved by the same row before it was sent ...", and in the typing walk (seeds 1161 and 2019). The cure would be to
-    look inside the row for the text the copy was made from;
+    moved by the same row before it was sent ...", and in the typing walk (seeds 1161 and 2019). The row's record
+    says which of its units show what was typed; the plan reads that from step C of [Records of edits](#records-of-edits)
+    on;
   - typing in more than one go, in order or not, in a row that also shows one of its letters written again by an undo or
     a copy the tracker did not infer: nothing tells which of the two was typed. " one" in one paragraph, " two" in
     another, " three" in the first again, beside someone else's "here" deleted and brought back, is lost for its "e".
@@ -4969,17 +5200,17 @@ and one of the build before the migration.
     else's. "about " typed before someone else's "noon" is lost that way when " noon" was typed and deleted elsewhere
     and "noon" was joined up, deleted and brought back before anything was sent (`send.strict.typing.test.ts`, "its line
     joined up before a relaunch ...", and the three tests around it);
-  - typing inside a line that was joined to the one before it in the same batch, when the person typed text equal to
-    part of that line elsewhere: " tomorrow" typed into someone else's "with Anna at noon", with " at noon" typed in a
-    line that stays (the same file, "its line joined to the one before, with typing inside it ...");
-  - typing right beside such text, with nothing between: the two are one run, and typed text does not hold it. Pinned in
-    the typing walk (seeds 1043 and 2055);
+  - only on a page with a row that has no complete record: typing inside a line that was joined to the one before it in the
+    same batch, when the person typed text equal to part of that line elsewhere: " tomorrow" typed into someone else's
+    "with Anna at noon", with " at noon" typed in a line that stays (the same file, "its line joined to the one before,
+    with typing inside it ...", with records and without). So is typing right beside such text, with nothing between,
+    since typed text does not hold the two as one run (seeds 1043 and 2055 of the typing walk, before there were records);
   - the person's own word deleted and brought back, then Enter and more typing out of order: the undo writes the word
     with new clocks, so the word and what was typed after the undo look like one stretch, which typed text does not hold
     in one piece (seed 4013 of the typing walk);
   - any of the batch's typing, when something else in the batch is unaccounted (someone else's rewritten word is enough)
-    and a browser removes its place between the plan and the plain resend (seeds 3133 and 20115 of the typing walk): the
-    whole batch is sent plain.
+    and a browser removes its place between the plan and the plain resend: the whole batch is sent plain (seeds 3133 and
+    20115 of the typing walk, until the rows' records told what moved in them).
 - The browser's Backspace join and its deletion of the paragraph or list before the iPad's typing that is committed and
   not sent (the acceptance harness's `faults`): with strict updates they pass; against a server without strict updates,
   or after a fallback, the join sent before the iPad's next read and both deletions still hide the typing on every
@@ -5051,6 +5282,81 @@ and one of the build before the migration.
   insertion waits from any other, for example from copies stored with their sources (the first item of this list), and
   send neither the word nor its deletion. Pinned in `known-losses.test.ts`, "FAULT: the text shows again when the tab
   that wrote it comes back".
+- **Typing in a line that the iPad cuts and pastes is lost: to fix before the Document editor is switched on** (`main`
+  does the same). The iPad cuts a line and pastes it elsewhere, and before it reads that, someone else typed in the line.
+  Pasted text counts as typed and not as the cut line's copy, so the deletion wins and that typing goes with the line, with
+  no recovery text. It is so in a page that stays open and in one opened again with a row for each edit. When a failed send
+  had merged the rows into one, `main` finds the move by comparing the row's text and keeps the typing; by the rows'
+  [records](#records-of-edits) it goes there too. Taking typed text for a move again is no cure: it brings back the equal
+  words that records tell apart. The paste itself would have to say what it was cut from. Pinned in
+  `cut-and-paste.app.test.ts`, and in `moves.records.test.ts` of the model, "not with a line the iPad cut and pasted ...".
+- **Equal words in one line can still end worse by records than by text: to fix before the Document editor is switched on.**
+  The first eight need a line that holds the same word or letters more than once, most of them with a line break in the
+  paragraph, and an edit that leaves one of them in another's place ([Records of edits](#records-of-edits), "An equal letter can
+  stay"). The others were found in one random page each, of 25,000 to 100,000. `main` compares text and keeps the letters in each
+  of the pinned cases. Pinned as "FAULT" in `moves.records.test.ts` of the model.
+  - *A word is lost when a browser moves equal words in two goes.* "the the the place", Enter after the second word, not sent. A
+    browser moves the first "the ", the iPad stores the page as it is then, and the browser moves the second. When the page is
+    opened, the letter that stayed is already deleted, so `recordedMoves` does not see that it stayed and leaves its copy to be
+    matched by text. That finds a word whose place another one already took, and one deletion takes two words. In every
+    sequence of up to three edits, with every choice of words for each go and the page opened again in between, 177 of 9,902
+    openings lose a word, none by text. Where the page stays open, all 9,902 end right.
+  - *A word shows twice in the same way* where the first go took the word whose place was taken: what was gone before the row
+    does not count. With the losses, 3,444 of those 9,902 openings end wrong, and 1,068 by text. Once the iPad's rows are sent
+    too, it is 8,224 and 7,620.
+  - *A letter the person typed is lost.* "the the the plan", Enter after the first word, and "z" typed inside the first word of the
+    second line. Someone else removes that line. By text the "z" goes to the line that is left. With a letter typed at every
+    place after one or two edits, 143 of the 8,380 openings where a line with equal words is removed lose it only by records,
+    and none only by text.
+  - *A word shows twice in a line this iPad wrote* and the server has, after a single Enter: `back` in `recordedMoves` asks whether
+    the letters are the iPad's own, not whether they still wait to be sent, and what waits never settles. The iPad has to
+    have written the line in the session whose rows are still stored. 2,031 of 9,134 openings of such lines show a word twice that
+    shows once by text; of 9,134 where someone else wrote the line, none, when the page is opened once after the browser's
+    change and the iPad deletes nothing.
+  - *Two people take the second of three equal words out, and another goes with it.* "the the the cat", Enter after the second word,
+    and the person deletes that one; a browser deletes it too. "cat" is left of "the cat". The Enter left the first word in the
+    third one's place, and `answeredIn` takes the browser's deletion for the person's only where that was of the first. These are
+    the 3 of 11,772 openings above.
+  - *The start of the next words goes when an Enter was taken back and both people take out the words before it.* "Buy milk Buy
+    eggs", Enter before "Buy eggs", Backspace, "Buy milk " deleted, and a send fails, which merges the rows into one. A browser
+    deletes "Buy milk " as well: "eggs" is left, by text "Buy eggs". With a row for each edit it is lost by text too. `goneHere`
+    finds the "Buy " that is left, once a copy of the first one, and so takes the first one for still there. With undo in place of
+    Backspace, after other edits whose rows were merged, and with equal words also in rows of their own it is the same, and it
+    needs no line break. Of 113,076 openings with up to three edits (Enter, Backspace, undo, a word deleted, a letter typed), 137
+    lose more than by text, this kind and the one before it, and 156 less. Without `answered` and `answeredIn` 1,256 lost more.
+    Of the 137, 106 have merged rows, and in 29 the words only start alike.
+  - *A word that a browser deleted shows again when the page is opened again.* "the the the cat", Enter after the second word,
+    offline, and nothing else on the iPad. A browser deletes one "the ", the iPad reads that, and the browser deletes another. The
+    open page is right, with one "the " left; opened again before the rows are sent it has two, and everyone gets that. The open
+    page's repair pairs the letters by text and notes the copy it lets go as the answer to the first deletion. By the records that
+    copy is the second one's, so both deletions take the same word (`answered`). Of 85,248 openings where a browser changes the
+    page twice, 684 show a word more for it: the iPad deleted nothing in 648, and in 36 a word that has nothing to do with it. By
+    text 636 of them are right. One cure was tried and is not in the code: a deletion counts as answered only where the letter
+    that the copy stands for is not deleted too. It ends those 636 right, but loses the start of a word in 5 others.
+  - *A word taken out and brought back counts as taken out.* "Buy milk Buy eggs", Enter before "Buy eggs", "Buy milk " deleted and
+    that undone. A browser deletes "Buy eggs", and its "Buy " stays: `goneHere` does not see that the undo wrote the word again.
+    It is so in 34 of 23,544 openings with undo; by text it stays as well in 28 of them.
+  - *The end of a line is lost*, also words that are there once. "the the", a line break and "today". The iPad presses Enter
+    after each word, both rows reach the server and the replies are lost; then it takes both back and presses the first one
+    again. A browser meanwhile joined the line between them to the one above. Opened again, "today" is gone with that line,
+    and since lines are put back ("A line put back", under [As built](#as-built)) "the the" stands there once more. By text,
+    and in a page that stays open, the page ends as "the the today". (Aimed page 1401 of 25,000.)
+  - *The start of a line is lost where by text the line is put back.* A browser removes a line whose words an unsent edit
+    had moved. By records one of its letters is found in another place, and a line of which something still shows is not
+    put back (`goneLine` in the model's `moves.ts`); by text nothing of it is found, and the whole line comes back. In the
+    pinned page "e the abDelt" is gone. Only since lines are put back: before, the line was lost both ways. (Page 337 of
+    `moves.records.random.test.ts`, where it is pinned by name.)
+  - *A word an undo brought back is taken for an equal one a browser moved.* A list with "2 milk" and "2 milk and eggs"; Enter
+    inside the second item, sent, its reply lost, and undone. A browser removes the item that was left and moves "2 milk" to
+    the end of another line. One "milk" is gone; by text both are there. A page that stays open loses it too, on `main` as
+    well. (Page 50626 of 100,000 with lists, headings, quotes and formatting.)
+  - *What a browser typed beside a word the iPad deleted and brought back*, in a line the iPad also moved, is lost for one way
+    the three rows can have been merged. By text it is lost for another one, and with a row for each edit both lose it. (Page
+    31350 of 59,677 with several reads and openings.)
+  - *A word is lost on a page the server was put back on*, to a state before a browser's change that the iPad had read and
+    joined lines on, when that change then comes back and another browser had moved a word meanwhile. Opened on what its edits
+    were made on, as every other page is, it ends right. (Page 79293 of the same 100,000.)
+  - The other two such pages (33105 and 24197 of 59,677) are the first and the third kind.
 - **What a browser typed behind text the iPad moved can stay hidden: must be fixed before the Document editor is
   switched on.** The person joins a paragraph into the one above, unsent, and types behind text a browser wrote. The
   server loses that text; the browser then types a word behind the joined paragraph's old text, and the iPad reads it.

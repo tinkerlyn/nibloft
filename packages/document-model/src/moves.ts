@@ -1,5 +1,5 @@
 import * as Y from "yjs";
-import { repairReport } from "./written";
+import { repairReport, standsFor, type CopyRange, type UnitRange } from "./written";
 
 /**
  * Moves and their repair. Yjs cannot move an item: an edit that changes a paragraph's shape deletes items and inserts
@@ -32,12 +32,18 @@ type End = { client: number; end: number };
  * An own move: its copies' client and the clock after the last copy, and each source unit with its copy. `settles`
  * is false for a copy of content that was deleted already (a rescue): the server deletes that source through the own
  * move that deleted its node (`cause`), which may reach it before the rescue does. Until that move reaches the server,
- * the source deleted there was deleted or moved by another replica, and the rescue settles like a move. `line` marks
- * the copies of a line put back (`putBack`).
+ * the source deleted there was deleted or moved by another replica, and the rescue settles like a move.
+ * `stayed`: the unit that showed the source (`unit`) was not deleted by the move, but took the place of an equal one
+ * (`place`), which was, or stayed as well in the place of a third. The copy settles only once all of them are gone
+ * (`placesGone`): where one is not, the units that are left show one text each. `settles` is about the place then.
+ * `line` marks the copies of a line put back (`putBack`). `stood`: the copy of a pair with `stayed` is such a unit itself,
+ * there before the move.
  */
-type Pair = { source: Y.ID; copy: Y.ID; settles: boolean; cause?: End; line?: boolean };
+type Pair = { source: Y.ID; copy: Y.ID; settles: boolean; cause?: End; line?: boolean; stayed?: { unit: Y.ID; place: Y.ID }; stood?: boolean };
 /** `start`: of a stored row, where the row's insertions start. */
 type Move = { client: number; start?: number; end: number; pairs: Pair[] };
+/** What a replayed row's edits said they wrote (written.ts), the copies in order. */
+type RowWritten = { typed: readonly UnitRange[]; copies: readonly CopyRange[]; gone?: readonly CopyRange[] };
 
 /** The clock after the last copy of some pairs. */
 function copiesEnd(pairs: readonly Pair[]): number {
@@ -158,6 +164,9 @@ function successive(units: readonly Unit[]): Unit[][] {
 
 const keyOf = (client: number, clock: number) => `${client}:${clock}`;
 const visibleIn = (server: Y.Snapshot, id: Y.ID) => id.clock < (server.sv.get(id.client) ?? 0) && !Y.isDeleted(server.ds, id);
+const deletedIn = (server: Y.Snapshot, id: Y.ID) => id.clock < (server.sv.get(id.client) ?? 0) && Y.isDeleted(server.ds, id);
+/** Whether a pair settles once the server has deleted its source: a rescue only until the move that is its cause gets there. */
+const settlesIn = (server: Y.Snapshot, { settles, cause }: Pair) => settles || (!!cause && cause.end > (server.sv.get(cause.client) ?? 0));
 const parentItem = (item: Y.Item) => (item.parent instanceof Y.AbstractType ? item.parent._item : null);
 /**
  * Stretches of consecutive units of each parent, in its order, that `member` picks among the units `shown` counts:
@@ -980,6 +989,9 @@ function rangesOf(ds: DeleteSet): Map<number, Range[]> {
   return ds.clients as unknown as Map<number, Range[]>;
 }
 
+/** Every ID of a range. */
+const idsIn = ({ client, clock, len }: { client: number; clock: number; len: number }) => Array.from({ length: len }, (_, k) => Y.createID(client, clock + k));
+
 /** Inserted items of a transaction: everything from its before state to its after state, per client. */
 function* insertedItems(doc: Y.Doc, transaction: Y.Transaction): Generator<Y.Item> {
   for (const [client, after] of transaction.afterState) {
@@ -1025,6 +1037,13 @@ class IdSet {
 
   get empty() {
     return !this.clients.size;
+  }
+
+  delete(client: number, clock: number, len: number) {
+    const clocks = this.clients.get(client);
+    if (!clocks) return;
+    for (let k = 0; k < len; k++) clocks.delete(clock + k);
+    if (!clocks.size) this.clients.delete(client);
   }
 
   /** The IDs as sorted ranges per client. */
@@ -1134,6 +1153,20 @@ export class MoveTracker {
   /** What the person typed in the row being replayed, and where its insertions start, by client. */
   private typed = "";
   private readonly rowStarts = new Map<number, number>();
+  /** What the row being replayed is known to have written, when it is (`replay`). */
+  private replayedAs?: RowWritten;
+  /** The copies replayed rows told, in order, and what those rows deleted. */
+  private readonly recorded: CopyRange[] = [];
+  private readonly rowsDeleted = new IdSet();
+  /**
+   * What the server had deleted when a replayed row, a repair's, let a copy go for it. Such a deletion took its letter
+   * already, and takes no second one that the rows say stands for the same.
+   */
+  private readonly answered = new IdSet();
+  /** The copies that repairs let go, also those of the replayed rows: a deletion of the server's took each (`answeredIn`). */
+  private readonly letGo = new IdSet();
+  /** Copies of the replayed rows whose move no record tells (`recordedMoves`). */
+  private readonly untold = new IdSet();
   private replayedStructs: readonly object[] = [];
   /** The delete sets of replayed rows: what an own node held when another replica's deletion took it (`takenBy`). */
   private readonly replayed: DeleteSet[] = [];
@@ -1156,6 +1189,11 @@ export class MoveTracker {
   private serverVector?: Map<number, number>;
   /** The first state vector known: of the body this replica opened on. */
   private openedVector?: Map<number, number>;
+  /**
+   * Units a replayed row wrote again (an undo or redo) or wrote and moved on in one row, to what each is now: what
+   * `redone` says while the page is open.
+   */
+  private readonly broughtBack = new MappingIndex();
   /** Own units an undo or redo wrote again, to the unit each wrote again (Yjs notes only the other way, `redone`). */
   private readonly rewrittenFrom = new MappingIndex();
   /** The deletions of other replicas that took a text node holding own unsent text: the marks it had until then are in them. */
@@ -1224,11 +1262,14 @@ export class MoveTracker {
     const exists = (id: Y.ID) => id.clock < state(id.client);
     this.moves = this.moves.flatMap((move) => {
       const pairs = move.pairs.filter(({ copy }) => exists(copy));
+      // Whole, it ends where it did: a row's move ends where the row does, or nowhere (`recordedMoves`).
+      if (pairs.length === move.pairs.length) return [move];
       return pairs.length ? [{ ...move, pairs, end: copiesEnd(pairs) }] : [];
     });
     this.pairCount = this.moves.reduce((sum, move) => sum + move.pairs.length, 0);
     this.ownIndex.retain(state);
     this.otherIndex.retain(state);
+    this.broughtBack.retain(state);
     this.risky = this.risky.filter(exists);
     for (const [key, end] of this.deletedBy) if (end.end > state(end.client)) this.deletedBy.delete(key);
   }
@@ -1246,8 +1287,13 @@ export class MoveTracker {
     this.doc.off("afterTransaction", this.listener);
   }
 
-  /** Applies an own row (`apply`) as an own transaction whose deletions are the row's delete set. */
-  replay<T>(update: Uint8Array, apply: () => T, typed = ""): T {
+  /**
+   * Applies an own row (`apply`) as an own transaction whose deletions are the row's delete set. `typed`, what the person
+   * typed in the row, never settles where moves are found by comparing text. With `written`, what the row's edits said they
+   * wrote, its moves of text are read from that and not found by comparing text; it must be complete, naming every unit the
+   * row inserts that shows.
+   */
+  replay<T>(update: Uint8Array, apply: () => T, typed = "", written?: RowWritten): T {
     const { structs, ds } = Y.decodeUpdate(update);
     for (const { id } of structs) {
       this.own.add(id.client);
@@ -1255,12 +1301,14 @@ export class MoveTracker {
     }
     this.typed = typed;
     this.replaying = ds;
+    this.replayedAs = written;
     this.replayedStructs = structs;
     this.replayed.push(ds);
     try {
       return apply();
     } finally {
       this.replaying = undefined;
+      this.replayedAs = undefined;
       this.replayedStructs = [];
       this.typed = "";
       this.rowStarts.clear();
@@ -1412,7 +1460,134 @@ export class MoveTracker {
     return units;
   }
 
-  private inferMoves(transaction: Y.Transaction, deleted: readonly Unit[], index: MappingIndex, own: boolean, went?: IdSet) {
+  /**
+   * The moves of text a replayed row's edits told (`replay`): each unit that stands for another one after the row, with
+   * the one it stands for, where the row deletes that one and did not write it itself. The units are looked at as the row
+   * left them, so a copy another replica's change deletes on arrival is known as one too. A unit that was there can take
+   * an equal one's place: it is the copy then. Returns the units told, whose moves are not inferred: all but those an
+   * undo brought back when the row that first deleted what they stand for is not among the replayed, as the page's body
+   * covers it: it may have moved them. The same goes for what a later row then takes from the place of such a one.
+   */
+  private recordedMoves(transaction: Y.Transaction, ds: DeleteSet, { typed, copies, gone = [] }: RowWritten, end: End): IdSet {
+    for (const { client, clock, len, source } of gone) {
+      this.answered.add(source.client, source.clock, len);
+      this.letGo.add(client, clock, len);
+    }
+    const told = new IdSet();
+    const named = new IdSet();
+    // A typed character that no unit of the row shows has a negative clock.
+    for (const { client, clock, len } of typed) if (clock >= 0) told.add(client, clock, len);
+    // Shown after the row: not deleted by it, and no later copy of the row took its place. The row does not always delete
+    // such a one itself: another replica can have deleted it first.
+    const taken = new IdSet();
+    for (const { client, clock, len, source } of [...copies].reverse()) {
+      told.add(client, clock, len);
+      // Before this copy the unit stood for another one: what a copy took from it later is another place, also where the
+      // copies of one range take the places of others of it (the first of "the the " that of the second).
+      taken.delete(client, clock, len);
+      for (let k = 0; k < len; k++)
+        if (!Y.isDeleted(ds, Y.createID(client, clock + k)) && !taken.has(Y.createID(source.client, source.clock + k))) named.add(client, clock + k, 1);
+      taken.add(source.client, source.clock, len);
+    }
+    const open = new IdSet();
+    const pairs: Pair[] = [];
+    // A source that has not arrived yet (a page body older than the row) was shown when the row moved it.
+    const arrived = (id: Y.ID) => id.clock < (transaction.afterState.get(id.client) ?? 0);
+    const settled = (source: Y.ID) => !arrived(source) || Y.isDeleted(transaction.deleteSet, source);
+    // One deleted before the row, whose copy is a rescue's or of a line put back: what `inferMoves` notes of it.
+    const rescued = (source: Y.ID): Pick<Pair, "cause" | "line"> => {
+      const item = itemAt(this.doc, source)?.item;
+      return item ? { cause: this.causeOf(item), line: this.copiedAgain(item) } : {};
+    };
+    const pair = (source: Y.ID, copy: Y.ID, back = false) =>
+      pairs.push(settled(source) || back ? { source, copy, settles: !back } : { source, copy, settles: false, ...rescued(source) });
+    // What the row deletes, by what each stood for: of a unit and its copies, one is shown at a time. `unsure`: no record
+    // says what one of them stood for.
+    let left: Map<string, Y.ID> | undefined;
+    let unsure = false;
+    const leftFor = (first: Y.ID) => {
+      if (left) return left.get(keyOf(first.client, first.clock));
+      left = new Map();
+      for (const [client, ranges] of rangesOf(ds)) {
+        const before = transaction.beforeState.get(client) ?? 0;
+        for (const { clock, len } of ranges) {
+          if (clock >= before) continue;
+          for (const { unit, source } of standsFor(this.recorded, { client, clock, len: Math.min(len, before - clock) })) {
+            for (const [k, id] of idsIn(source).entries()) {
+              const deleted = Y.createID(unit.client, unit.clock + k);
+              left.set(keyOf(id.client, id.clock), deleted);
+              unsure ||= this.untold.has(deleted);
+            }
+          }
+        }
+      }
+      return left.get(keyOf(first.client, first.clock));
+    };
+    for (const [client, ranges] of named.ranges()) {
+      for (const { clock, len } of ranges) {
+        for (const { unit, source } of standsFor(copies, { client, clock, len })) {
+          // What the originals stood for before the row: a copy both written and deleted in one row is no move of its own.
+          let first: Y.ID[] | undefined;
+          const firsts = () => (first ??= standsFor(this.recorded, source).flatMap((part) => idsIn(part.source)));
+          for (const [k, original] of idsIn(source).entries()) {
+            const copy = Y.createID(unit.client, unit.clock + k);
+            // Still shown and standing for another one, whose place it took: what is typed beside it stays there.
+            if (itemAt(this.doc, original)?.item.deleted === false) {
+              const { client, clock } = standsFor(copies, { client: original.client, clock: original.clock, len: 1 })[0]!.source;
+              const place = Y.createID(client, clock);
+              pairs.push({ source: firsts()[k]!, copy, settles: settled(place), stayed: { unit: original, place } });
+              continue;
+            }
+            // Written and moved on in this row: no move of it, though a later row can move it back.
+            if (arrived(original) && !this.existed(transaction, original)) {
+              this.broughtBack.add(original, copy);
+              continue;
+            }
+            if (Y.isDeleted(ds, original)) {
+              // What these rows wrote, deleted and brought back in its place never settles: who moved the line may not
+              // have read it yet, so it is kept as any other unsent typing.
+              const back = itemAt(this.doc, original)?.item.parent === itemAt(this.doc, copy)?.item.parent && this.own.has(original.client);
+              if (back) this.broughtBack.add(original, copy);
+              pair(original, copy, back);
+              continue;
+            }
+            // Deleted before the row: an undo or redo wrote it again, and it moved back from the copy an own move had made,
+            // if the row deletes one. `redoneCopies` finds it a place where the first was copied, as in an open page.
+            const first = firsts()[k]!;
+            const from = this.takenCopy(original, transaction, ds) ?? this.takenCopy(first, transaction, ds) ?? leftFor(first);
+            if (!from && (unsure || !this.rowsDeleted.has(first))) {
+              open.add(copy.client, copy.clock, 1);
+              continue;
+            }
+            if (from) pair(from, copy);
+            this.broughtBack.add(original, copy);
+          }
+        }
+      }
+    }
+    for (const copy of copies) this.recorded.push(copy);
+    for (const [client, ranges] of rangesOf(ds)) for (const { clock, len } of ranges) this.rowsDeleted.add(client, clock, len);
+    if (!open.empty) told.remove((client, clock) => open.has(Y.createID(client, clock)));
+    for (const [client, ranges] of open.ranges()) for (const { clock, len } of ranges) this.untold.add(client, clock, len);
+    if (pairs.length) {
+      this.notGoneAgain(pairs.filter(({ line }) => line));
+      for (const each of pairs) if (this.existed(transaction, each.copy)) each.stood = true;
+      for (const { source, copy, stayed } of pairs) if (!stayed) this.ownIndex.add(source, copy);
+      this.changes++;
+      this.addMoves(pairs, end);
+    }
+    return told;
+  }
+
+  /** The copy own moves made of a unit that a transaction deletes (`ds`), following copies of copies. */
+  private takenCopy(id: Y.ID, transaction: Y.Transaction, ds: DeleteSet): Y.ID | undefined {
+    let copy: Y.ID | undefined = id;
+    for (let step = 0; step < MAX_CHAIN && (copy = this.ownIndex.get(copy.client, copy.clock) ?? this.broughtBack.get(copy.client, copy.clock)); step++)
+      if (this.existed(transaction, copy) && Y.isDeleted(ds, copy)) return copy;
+    return undefined;
+  }
+
+  private inferMoves(transaction: Y.Transaction, deleted: readonly Unit[], index: MappingIndex, own: boolean, told?: IdSet, went?: IdSet) {
     const inserted: Unit[] = [];
     // Another replica's copies count where they arrive deleted inside a node this replica deleted before: they are
     // copies on the server all the same, and a rescue carries them on.
@@ -1468,8 +1643,10 @@ export class MoveTracker {
         this.doubtful.add(client, clock, 1);
         return true;
       });
-      if (!pairs.length) return;
     }
+    // What a record tells of text needs no comparing; it says nothing of paragraphs and text nodes.
+    if (told) pairs = pairs.filter(({ copy }) => !told.has(unitId(copy)));
+    if (!pairs.length) return;
     // What the person typed in a row stays: edits a send merged into one row can read like a move. It is known as the copy all
     // the same, for what somebody writes beside the source goes there.
     const written = new Set<Unit>();
@@ -1499,13 +1676,18 @@ export class MoveTracker {
     }
   }
 
-  /** Adds own moves, one per copies' client, and forgets the oldest past `MAX_MOVES` or `MAX_PAIRS`, never the newest. */
-  private addMoves(pairs: readonly Pair[]) {
-    for (const byClient of groupBy(pairs, ({ copy }) => copy.client)) {
-      const { client } = byClient[0]!.copy;
-      this.moves.push({ client, start: this.rowStarts.get(client), end: copiesEnd(byClient), pairs: byClient });
-      this.pairCount += byClient.length;
-    }
+  /**
+   * Adds own moves, one per copies' client, or one that ends at `end`, and forgets the oldest past `MAX_MOVES` or
+   * `MAX_PAIRS`, never the newest.
+   */
+  private addMoves(pairs: Pair[], end?: End) {
+    if (end) this.moves.push({ ...end, start: this.rowStarts.get(end.client), pairs });
+    else
+      for (const byClient of groupBy(pairs, ({ copy }) => copy.client)) {
+        const { client } = byClient[0]!.copy;
+        this.moves.push({ client, start: this.rowStarts.get(client), end: copiesEnd(byClient), pairs: byClient });
+      }
+    this.pairCount += pairs.length;
     let drop = 0;
     let dropped = 0;
     while (this.moves.length - drop > 1 && (this.moves.length - drop > MAX_MOVES || this.pairCount - dropped > MAX_PAIRS)) dropped += this.moves[drop++]!.pairs.length;
@@ -1546,9 +1728,9 @@ export class MoveTracker {
     if (!from.evidence) return;
     for (let k = 0; k < len; k++) {
       const { item, offset } = from.units[at + k]!;
-      if (!from.evidence[at + k] || !item.redone || !this.own.has(item.redone.client)) continue;
-      const copy = unitId(to.units[into + k]!);
-      this.otherIndex.add(Y.createID(item.redone.client, item.redone.clock + offset), copy);
+      if (!from.evidence[at + k]) continue;
+      const again = item.redone ? Y.createID(item.redone.client, item.redone.clock + offset) : this.broughtBack.get(item.id.client, item.id.clock + offset);
+      if (again && this.own.has(again.client)) this.otherIndex.add(again, unitId(to.units[into + k]!));
     }
   }
 
@@ -1659,16 +1841,21 @@ export class MoveTracker {
     if (!this.candidates.empty) this.candidates.remove((client, clock) => Y.isDeleted(ds, Y.createID(client, clock)));
     // The same for a line about to be put back.
     if (!this.goneWith.empty) this.goneWith.remove((client, clock) => Y.isDeleted(ds, Y.createID(client, clock)));
-    const deleted = this.deletedUnits(transaction, ds, false);
-    const gone = replay && deleted?.length ? this.noteGoneMoves(ds, deleted) : undefined;
-    if (deleted?.length) this.inferMoves(transaction, deleted, this.ownIndex, true, gone);
-    if (replay) this.noteDeletedAgain(ds);
-    if (transaction.origin instanceof Y.UndoManager) this.noteRewritten(transaction, transaction.origin);
     // The nodes this transaction deleted, with where its insertions end: a later rescue of content inside them settles
     // only until then (see `Pair`).
     let end: End | undefined;
     for (const [client, after] of transaction.afterState)
       if (this.own.has(client) && after > (transaction.beforeState.get(client) ?? 0)) end = { client, end: after };
+    const nowhere = { client: this.doc.clientID, end: 0 };
+    // Once: a row with formatting is followed by a transaction of Yjs's own that cleans it up, which wrote nothing of the row.
+    const written = this.replayedAs;
+    this.replayedAs = undefined;
+    const told = written && this.recordedMoves(transaction, ds, written, end ?? nowhere);
+    const deleted = this.deletedUnits(transaction, ds, false);
+    const gone = replay && deleted?.length ? this.noteGoneMoves(ds, deleted) : undefined;
+    if (deleted?.length) this.inferMoves(transaction, deleted, this.ownIndex, true, told, gone);
+    if (replay) this.noteDeletedAgain(ds);
+    if (transaction.origin instanceof Y.UndoManager) this.noteRewritten(transaction, transaction.origin);
     for (const [client, ranges] of rangesOf(ds)) {
       for (const { item } of itemsIn(this.doc, client, ranges)) {
         if (item.content instanceof Y.ContentType && item.content.type instanceof Y.XmlText) this.ownDeletedTexts.add(item.id.client, item.id.clock, 1);
@@ -1676,7 +1863,7 @@ export class MoveTracker {
     }
     // A transaction that only deleted (Backspace in an empty paragraph) ends nowhere: its rescues settle like typing.
     if (transaction.origin !== DOCUMENT_REPAIR_ORIGIN) {
-      const cause = end ?? { client: this.doc.clientID, end: 0 };
+      const cause = end ?? nowhere;
       for (const [client, ranges] of rangesOf(ds)) {
         for (const { item } of itemsIn(this.doc, client, ranges)) {
           if (!(item.content instanceof Y.ContentType)) continue;
@@ -2070,10 +2257,7 @@ export class MoveTracker {
         for (let offset = from; offset < to; offset++) {
           const original = Y.createID(client, item.id.clock + offset);
           const again = Y.createID(redone.client, redone.clock + offset);
-          let copy: Y.ID | undefined = original;
-          let taken: Y.ID | undefined;
-          for (let step = 0; !taken && step < MAX_CHAIN && (copy = this.ownIndex.get(copy.client, copy.clock)); step++)
-            if (this.existed(transaction, copy) && Y.isDeleted(transaction.deleteSet, copy)) taken = copy;
+          const taken = this.takenCopy(original, transaction, transaction.deleteSet);
           if (taken) pairs.push({ source: taken, copy: again, settles: true });
           else this.rewrittenFrom.add(again, original);
         }
@@ -2361,6 +2545,7 @@ export class MoveTracker {
       this.doc.transact((transaction) => {
         for (const rescue of rescues) wrote = this.write(transaction, rescue) || wrote;
         noteGone(transaction, settles, copies);
+        for (const { client, clock } of settles) this.letGo.add(client, clock, 1);
         wrote = deleteUnits(this.doc, settles) || wrote;
       }, DOCUMENT_REPAIR_ORIGIN);
       settles = [];
@@ -2383,6 +2568,7 @@ export class MoveTracker {
       if (going.length && transactions < MAX_REPAIR_TRANSACTIONS)
         this.doc.transact((transaction) => {
           noteGone(transaction, going, copies);
+          for (const { client, clock } of going) this.letGo.add(client, clock, 1);
           wrote = deleteUnits(this.doc, going) || wrote;
         }, DOCUMENT_REPAIR_ORIGIN);
     }
@@ -2636,8 +2822,9 @@ export class MoveTracker {
    * collected nothing is hidden, and nothing is compared.
    */
   private keepUnseen(copies: readonly SettledCopy[], server: Y.Snapshot, deletes: DeleteSet | undefined, vector: Map<number, number> | undefined) {
+    const each = copies.flatMap(withAll);
     for (const recent of [true, false]) {
-      const group = copies.filter(({ source, line }) => !line && recent === !(deletes && Y.isDeleted(deletes, source)));
+      const group = each.filter(({ source, line }) => !line && recent === !(deletes && Y.isDeleted(deletes, source)));
       if (!group.length) continue;
       const { collected, pieces } = this.arrivedSince(recent ? vector : this.openedVector);
       if (!collected) continue;
@@ -2917,23 +3104,126 @@ export class MoveTracker {
     // The copies of a line put back, also where the copy that went leads to them.
     const lines = new IdSet();
     for (const { pairs } of this.moves) for (const { copy, line } of pairs) if (line) lines.add(copy.client, copy.clock, 1);
-    for (const move of this.moves) {
-      // Held in part: rows merged after the server took one of them. What it has deleted can be what that one did.
-      if ((move.start ?? move.end - 1) < (server.sv.get(move.client) ?? 0)) continue;
-      for (const { source, copy, settles, cause, line } of move.pairs) {
-        const deletedElsewhere = settles || (!!cause && cause.end > (server.sv.get(cause.client) ?? 0));
-        if (!deletedElsewhere || !this.own.has(copy.client) || !(source.clock < (moment.sv.get(source.client) ?? 0) && Y.isDeleted(moment.ds, source)))
-          continue;
-        const chain: Y.ID[] = [copy];
+    // Not one held in part: rows merged after the server took one of them. What it has deleted can be what that one did.
+    const moves = this.moves.filter(({ client, start, end }) => (start ?? end - 1) >= (server.sv.get(client) ?? 0));
+    const places = this.placesGone(moves, server, moment);
+    for (const { pairs } of moves) {
+      const answered = this.answeredIn(pairs);
+      for (const pair of pairs) {
+        const gone = pair.stayed
+          ? places.get(pair)
+          : settlesIn(server, pair) && deletedIn(moment, pair.source) && !this.answered.has(pair.source)
+            ? { source: pair.source }
+            : undefined;
+        if (!gone || answered(pair)) continue;
+        const chain: Y.ID[] = [pair.copy];
         for (let step = 0; chain.length && step < MAX_CHAIN; step++) {
           const current = chain.shift()!;
           if (this.keptCopies.has(current) || this.unseenCopies.has(current)) continue;
-          copies.push({ copy: current, source, line: line || lines.has(current) });
+          copies.push({ copy: current, ...gone, line: pair.line || lines.has(current) });
           chain.push(...this.copiesOf(current));
         }
       }
     }
     return copies;
+  }
+
+  /**
+   * The pairs of units that stayed in an equal one's place (`Pair.stayed`) whose copy settles, with what the server deleted
+   * for it. The one that stayed goes when either is gone, itself or the one whose place it took: by its own deletion, or by
+   * that one's move. So the copy goes when both are, as the row found them: of equal letters as many go as the server
+   * deleted, never more. Gone is what the server deleted, or what the unsent moves before made of that: not what an own
+   * move the server has took, nor what had gone before the row (`settles`). Where the place is that of one that stayed too,
+   * that one has to be gone as well, and so on to the one the row deleted.
+   */
+  private placesGone(moves: readonly Move[], server: Y.Snapshot, moment: Y.Snapshot): Map<Pair, Gone> {
+    const found = new Map<Pair, Gone>();
+    if (!moves.some(({ pairs }) => pairs.some(({ stayed }) => stayed))) return found;
+    // Each deletion of the server's is one unit's at a time: a move passes it on to the copy, and to no second one.
+    const reached = new Map<string, Y.ID>();
+    const passed = new Set<string>();
+    const goneFor = (id: Y.ID, settles: boolean) => {
+      const key = keyOf(id.client, id.clock);
+      return reached.get(key) ?? (settles && !passed.has(key) && !this.answered.has(id) && deletedIn(moment, id) ? id : undefined);
+    };
+    for (const { pairs } of moves) {
+      const staying = new Map<string, Pair>();
+      for (const pair of pairs) if (pair.stayed) staying.set(keyOf(pair.stayed.unit.client, pair.stayed.unit.clock), pair);
+      // Each looked at once: in a line of dashes every one stands in the place of the next.
+      const looked = new Set<Pair>();
+      for (const pair of staying.values()) {
+        const way: Pair[] = [];
+        let next: Pair | undefined = pair;
+        for (; next && !looked.has(next); next = staying.get(keyOf(next.stayed!.place.client, next.stayed!.place.clock))) {
+          looked.add(next);
+          way.push(next);
+        }
+        const end = way.at(-1);
+        const last = next || !end ? undefined : goneFor(end.stayed!.place, end.settles);
+        let rest = next ? found.get(next) : last && { source: last };
+        for (const each of way.reverse()) {
+          const source = rest && goneFor(each.stayed!.unit, true);
+          rest = source && { source, and: rest };
+          if (rest) found.set(each, rest);
+        }
+      }
+      const now: { from: string; to: string; gone: Y.ID }[] = [];
+      for (const pair of pairs) {
+        const { copy, stayed } = pair;
+        const from = stayed ? stayed.unit : pair.source;
+        const gone = stayed ? found.get(pair)?.source : goneFor(from, settlesIn(server, pair));
+        if (!gone || this.keptCopies.has(copy) || this.unseenCopies.has(copy)) continue;
+        now.push({ from: keyOf(from.client, from.clock), to: keyOf(copy.client, copy.clock), gone });
+      }
+      for (const { from } of now) reached.delete(from);
+      const given = new Set<string>();
+      for (const { to, gone } of now) {
+        const key = keyOf(gone.client, gone.clock);
+        // One deletion for two copies: no record the app writes gets here, as an edit copies each letter once. A damaged one
+        // could, and may not take both.
+        if (given.has(key)) continue;
+        given.add(key);
+        passed.add(key);
+        reached.set(to, gone);
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Whether the letter that a unit which stayed (`stood`) was until its move is gone on this iPad already, as the person took
+   * it out, in that move or later. The server's deletion of the place the unit took is taken for that one then: of equal
+   * letters a browser deletes the last, whichever was meant, so both can have meant the same word. Counted for a second one,
+   * it would take a letter nobody touched, as the "Buy " of "Buy milk Buy eggs" that is left. Not where a repair let it go:
+   * another deletion of the server's took it then.
+   */
+  private answeredIn(pairs: readonly Pair[]): (pair: Pair) => boolean {
+    const heirs = new Map<string, Pair>();
+    for (const pair of pairs) if (pair.stayed) heirs.set(keyOf(pair.stayed.unit.client, pair.stayed.unit.clock), pair);
+    // What each leads to, once: in a line of dashes every one stands in the place of the next.
+    const known = new Map<Pair, boolean>();
+    return (pair) => {
+      const way: Pair[] = [];
+      let next: Pair | undefined = pair;
+      for (; next?.stood && !known.has(next); next = heirs.get(keyOf(next.copy.client, next.copy.clock))) {
+        known.set(next, false);
+        way.push(next);
+      }
+      const answered = !next || (next.stood ? known.get(next)! : way.length > 0 && this.goneHere(next.copy));
+      for (const each of way) known.set(each, answered);
+      return answered;
+    };
+  }
+
+  /** Whether a unit shows no more on this iPad, nor a copy of it, none is to be written (`candidates`) and no repair let one go. */
+  private goneHere(id: Y.ID): boolean {
+    const units = [id];
+    for (let step = 0; units.length && step < MAX_CHAIN; step++) {
+      const unit = units.shift()!;
+      if (this.candidates.has(unit) || this.letGo.has(unit) || itemAt(this.doc, unit)?.item.deleted === false) return false;
+      units.push(...this.copiesOf(unit));
+    }
+    return !units.length;
   }
 
   /** The copies made of a unit: a later own move's, and what an own redo wrote again of one an undo deleted (`redone`). */
@@ -3037,7 +3327,19 @@ export class MoveTracker {
 
 type Piece = { item: Y.Item; from: number; to: number };
 /** An own copy whose source the server deleted: the copy of that source, or of a copy of it. */
-type SettledCopy = { copy: Y.ID; source: Y.ID; line?: boolean };
+type SettledCopy = { copy: Y.ID; line?: boolean } & Gone;
+/** A unit the server deleted, with the others that had to be gone as well (`MoveTracker.placesGone`). */
+type Gone = { source: Y.ID; and?: Gone };
+/** A settled copy once for each unit that had to be gone. Past `MAX_CHAIN` of them the copy itself, which no text shown stands for: it stays, if in doubt. */
+function withAll(settled: SettledCopy): SettledCopy[] {
+  const { copy, line } = settled;
+  const all: SettledCopy[] = [];
+  for (let gone: Gone | undefined = settled; gone; gone = gone.and) {
+    if (all.length === MAX_CHAIN) return [...all, { copy, source: copy, line }];
+    all.push({ copy, source: gone.source, line });
+  }
+  return all;
+}
 /** A unit whose copy the rescue goes beside, or a removed paragraph or text node it makes again (`node`). */
 type Anchor = { id: Y.ID; after: boolean; node?: Y.Item };
 type RescuedPiece = {

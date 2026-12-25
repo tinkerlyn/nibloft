@@ -388,3 +388,32 @@ export function writtenBy(fragment: Y.XmlFragment, transaction: Y.Transaction): 
   }
   return transaction.meta.get(TOLD) as Written | undefined;
 }
+
+/**
+ * What each unit of a range stands for after all of `copies`, read in order: from the last back, the latest one that
+ * names a unit says what it stands for, and that what it stood for until then.
+ */
+export function standsFor(copies: readonly CopyRange[], { client, clock, len }: UnitRange): { unit: Id; source: UnitRange }[] {
+  let parts = [{ unit: { client, clock }, source: { client, clock, len } }];
+  for (let index = copies.length - 1; index >= 0; index--) {
+    const copy = copies[index]!;
+    const end = copy.clock + copy.len;
+    if (!parts.some(({ source }) => source.client === copy.client && source.clock < end && copy.clock < source.clock + source.len)) continue;
+    parts = parts.flatMap(({ unit, source }) => {
+      if (source.client !== copy.client) return [{ unit, source }];
+      const cut = (from: number, to: number, base: Id) =>
+        to > from
+          ? [{ unit: { client: unit.client, clock: unit.clock + from - source.clock }, source: { client: base.client, clock: base.clock, len: to - from } }]
+          : [];
+      const last = source.clock + source.len;
+      const from = Math.min(Math.max(source.clock, copy.clock), last);
+      const to = Math.max(from, Math.min(last, end));
+      return [
+        ...cut(source.clock, from, source),
+        ...cut(from, to, { client: copy.source.client, clock: copy.source.clock + from - copy.clock }),
+        ...cut(to, last, { client: source.client, clock: to }),
+      ];
+    });
+  }
+  return parts;
+}

@@ -4,6 +4,7 @@ import { content, writeContent, type ContentNode } from "../../../src/document/i
 import { DOCUMENT_FIELD } from "../../../src/reuse/document";
 import { refuse } from "./fake-server";
 import { author, paragraphs, world, type Launch, type TestPane } from "./session-fixture";
+import { storeRecord } from "./stored-record";
 
 vi.setConfig({ testTimeout: 20_000 }); // These tests build replicas: a second or more each, and longer on a busy machine.
 
@@ -22,8 +23,8 @@ const { paragraph, node } = content;
 const p = (value: string) => paragraph(null, value);
 
 /** The iPad with the page open and offline; `before` edits it first, and what that wrote is sent. */
-async function start(body: readonly ContentNode[], before?: (a: TestPane) => void, options: { downloadAgain?: boolean } = {}) {
-  const w = await world(cleanup, undefined, { strict: true });
+async function start(body: readonly ContentNode[], before?: (a: TestPane) => void, options: { downloadAgain?: boolean; records?: boolean } = {}) {
+  const w = await world(cleanup, undefined, { strict: true, records: options.records });
   const peer = new Y.Doc();
   writeContent(peer.getXmlFragment(DOCUMENT_FIELD), body);
   w.server.web("p", Y.encodeStateAsUpdate(peer));
@@ -351,15 +352,43 @@ describe("someone else's word, deleted and brought back here, stays out of the r
     expect((await sent(s)).recovered.join("\n")).not.toContain("noon");
   });
 
-  it("its line joined to the one before, with typing inside it, when the person typed the same words in a line that stays", async () => {
-    // The tracker gives the source of " at noon" to the one typed in "Alpha": the join's own copy of it has none.
-    const s = await start([p("Alpha"), p("Lunch "), p("with Anna at noon")]);
-    ok(s.a.insert(0, 5, " at noon"));
-    join(s.a, 2);
-    ok(s.a.insert(1, 15, " tomorrow"));
-    expect(s.a.text()).toEqual(["Alpha at noon", "Lunch with Anna tomorrow at noon"]);
-    remove(s, 1, 2);
-    expect(await sent(s)).toEqual({ recovered: [], page: ["Alpha at noon"], unaccounted: 1 });
+  // The rows' records say which characters a join moved. A page with a row that has none goes by their text, as it did before
+  // there were records: equal characters are then taken for each other (the README, "The limit of matching by text").
+  describe.each([
+    ["the rows with their records", true],
+    ["the rows without a record", false],
+  ])("%s", (_, told) => {
+    async function joined(body: string[], edit: (s: Started) => void, page: string[]) {
+      const s = await start(body.map(p), undefined, { records: told });
+      edit(s);
+      expect(s.a.text()).toEqual(page);
+      await s.d.settle();
+      if (!told) storeRecord(s.w.root, null);
+      remove(s, 1, 2);
+      return sent(s);
+    }
+
+    it("its line joined to the one before, with typing inside it, when the person typed the same words in a line that stays", async () => {
+      const edit = ({ a }: Started) => {
+        ok(a.insert(0, 5, " at noon"));
+        join(a, 2);
+        ok(a.insert(1, 15, " tomorrow"));
+      };
+      const result = await joined(["Alpha", "Lunch ", "with Anna at noon"], edit, ["Alpha at noon", "Lunch with Anna tomorrow at noon"]);
+      // By text the join moved the " at noon" typed in "Alpha", and its own copy of that text has no source.
+      expect(result).toMatchObject({ page: ["Alpha at noon"], ...(told ? { recovered: [" tomorrow"] } : { recovered: [], unaccounted: 1 }) });
+    });
+
+    it("joined to the line before, when the person typed the same letters beside it", async () => {
+      const edit = ({ a }: Started) => {
+        join(a, 2);
+        keys(a, 1, 4, " and on");
+        ok(a.remove(1, 4, 5));
+      };
+      const { recovered } = await joined(["Alpha", "go", "on Monday"], edit, ["Alpha", "goonand on Monday"]);
+      // By text the two "on" change places.
+      expect(recovered).toEqual([told ? "and on" : "onand "]);
+    });
   });
 
   it.fails("FAULT: alone in its place, when the person typed the same word elsewhere in the row", async () => {
@@ -370,17 +399,6 @@ describe("someone else's word, deleted and brought back here, stays out of the r
     keys(s.a, 0, 5, " see you at noon");
     remove(s, 1);
     expect(await sent(s)).toMatchObject({ recovered: [], page: ["Alpha see you at noon"] });
-  });
-
-  it.fails("FAULT: joined to the line before, when the person typed the same letters beside it: they change places", async () => {
-    // "and on" is typed before " Monday" in "goon Monday"; the recovery text reads "onand ", with someone else's "on".
-    const s = await start([p("Alpha"), p("go"), p("on Monday")]);
-    join(s.a, 2);
-    keys(s.a, 1, 4, " and on");
-    ok(s.a.remove(1, 4, 5));
-    expect(s.a.text()).toEqual(["Alpha", "goonand on Monday"]);
-    remove(s, 1, 2);
-    expect((await sent(s)).recovered).toEqual(["and on"]);
   });
 });
 
