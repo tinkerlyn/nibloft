@@ -182,7 +182,14 @@ subscriptions. The caller owns the Y.Doc.
   a block that holds such text and that the model cannot read refuses the edit and is
   named. Which marks a block takes is asked of the schema (`allowsMarkType`): the web's
   editor deletes a block with a mark in it that its type does not take, for everyone.
-  The web binding persists the mark on the text runs. Other intents
+  The web binding persists the mark on the text runs.
+  `formatBlocks` (`formatBlocks.ts`) gives the lines of a range over several blocks
+  another type, makes a list of them, puts them in a quote or a callout or takes them
+  out, or changes their depth in a list. It runs the web's own command on a copy of the
+  page and writes the difference, each line in the Yjs element it had if it stays in
+  its parent (`pairing.ts`). It refuses what it would have to write anew and cannot
+  read, by name, what the web's command does not change, and more than one update could
+  hold (`tooLarge`). Other intents
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
   item, convert a text block to a list or a list to another kind

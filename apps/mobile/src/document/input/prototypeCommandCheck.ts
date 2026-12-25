@@ -156,6 +156,55 @@ export async function runCommandCheck({ model, events, deliveries, step, drain, 
   await drain(() => linesLack("link"));
   cases.push("Marks and links go over the selected lines of two blocks, as one undo step, and the selection stays");
 
+  // Block types, a quote, a callout and depth over the first three lines, which are a title, text and a heading.
+  const three = ["title", "intro", "heading"] as const;
+  const over = (...names: readonly string[]): Selection => ({
+    from: { block: model.ref(names[0])!, offset: 2 },
+    to: { block: model.ref(names.at(-1)!)!, offset: 4 },
+  });
+  const all = (names: readonly string[], match: (found: Block) => boolean) => names.every((name) => match(block(name)!));
+  const keeps = async (names: readonly string[], what: string) => {
+    const [now, wanted] = [(await step("inspect")).selection, over(...names)];
+    const same = (["from", "to"] as const).every((end) => now?.[end].block === wanted[end].block && now[end].offset === wanted[end].offset);
+    check(same, `The selection over several lines did not stay after ${what}: ${JSON.stringify(now)}`);
+  };
+  const written = three.map((name) => text(name)).join("\n");
+  const kinds = () => three.map((name) => block(name)!.kind).join();
+  await step("select", { selection: over(...three) });
+  await run("key", "bullet", () => all(three, ({ kind, depth }) => kind === "bullet" && depth === 0));
+  await keeps(three, "making a list");
+  await run("key", "undo", () => kinds() === "heading1,paragraph,heading2");
+  await run("key", "redo", () => all(three, ({ kind }) => kind === "bullet"));
+  await step("select", { selection: over("intro", "heading") });
+  for (const [kind, depth] of [
+    ["key", 1],
+    ["bar", 0],
+  ] as const) {
+    await run(kind, depth ? "indent" : "outdent", () => all(["intro", "heading"], (line) => line.depth === depth));
+    await keeps(["intro", "heading"], depth ? "indenting" : "outdenting");
+  }
+  await step("select", { selection: over(...three) });
+  await run("bar", "paragraph", () => all(three, ({ kind, depth }) => kind === "paragraph" && depth === undefined));
+  await keeps(three, "making text of a list");
+  for (const quote of [1, undefined]) await run("bar", "quote", () => all(three, (line) => (line.quote || undefined) === quote));
+  for (const callouts of [1, undefined]) {
+    await run("bar", "callout", () => all(three, (line) => line.callouts?.length === callouts && line.callouts?.[0].ref === block("title")!.callouts?.[0].ref));
+    await keeps(three, "a callout");
+  }
+  await run("key", "heading2", () => all(three, ({ kind }) => kind === "heading2"));
+  await keeps(three, "making headings");
+  const dividers = events.length;
+  await step("bar", { name: "divider" });
+  await drain(() => refusedSince(dividers, "unsupported"));
+  check(written === three.map((name) => text(name)).join("\n"), "Block types over several lines changed their text");
+  await step("select", { selection: selection("intro", 3) });
+  await run("key", "paragraph", (find) => find("intro")?.kind === "paragraph");
+  await step("select", { selection: selection("title", 3) });
+  await run("key", "heading1", (find) => find("title")?.kind === "heading1");
+  cases.push(
+    "Block types, a list, a quote, a callout and depth go over several selected lines, each as one undo step, and the selection stays; a divider is refused",
+  );
+
   // Block types from the shortcuts and the shortcut bar. Text lifts the item out of its list.
   await step("select", { selection: selection("intro", 3) });
   for (const name of ["heading1", "heading2", "heading3", "paragraph", "bullet", "paragraph", "ordered", "paragraph", "task", "paragraph"] as const) {
