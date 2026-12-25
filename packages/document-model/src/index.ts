@@ -59,8 +59,6 @@ export interface DocumentEditTracking {
 export interface DocumentBindingOptions {
   /** Apply the web page's trailing paragraph rule to quote and callout commands. */
   trailingParagraph?: boolean;
-  /** False: `insertFragment` puts in the lines of a toggle, and no toggle. */
-  toggles?: boolean;
 }
 
 export type ProjectionListener = (projection: DocumentProjection, changes: ProjectionChanges) => void;
@@ -257,11 +255,7 @@ function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
 }
 
 /** One binding per open Y.Doc. The caller owns transport and the lifetime of the Y.Doc. */
-export function bindDocument(
-  fragment: Y.XmlFragment,
-  tracking?: DocumentEditTracking,
-  { trailingParagraph = false, toggles = true }: DocumentBindingOptions = {},
-) {
+export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTracking, { trailingParagraph = false }: DocumentBindingOptions = {}) {
   const doc = fragment.doc;
   if (!doc) throw new TypeError("Bind an integrated Y.XmlFragment");
   let revision = 0;
@@ -355,7 +349,6 @@ export function bindDocument(
           if (scope === "subtree" || !inputs.has(entry)) inputs.set(entry, scope);
         },
         trailingParagraph,
-        toggles,
       );
       if (typeof plan === "string") return { ok: false, reason: plan };
       if (typeof plan === "object") return { ok: false, ...plan };

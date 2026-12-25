@@ -355,19 +355,6 @@ const linesOf = ({ color = null }: Record<string, Attribute>, parts: readonly Pa
     return part.node.type === detailsContent ? partsIn(part) : [part];
   });
 
-/** Content for a page whose editor cannot show a toggle: of each one, the lines in it. */
-export function withoutToggles({ content, openStart, openEnd }: Slice): Slice {
-  const plain = (part: Part): Part[] => {
-    const { node } = part;
-    if (node.isInline || node.isTextblock || node.isLeaf) return [part];
-    const parts = partsIn(part).flatMap(plain);
-    if (node.type === details) return linesOf(node.attrs, parts);
-    return [{ node: node.copy(Fragment.fromArray(parts.map((inner) => inner.node))), ...around(parts, part.left, part.right) }];
-  };
-  const parts = partsIn({ node: schema.topNodeType.create(null, content), left: openStart + 1, right: openEnd + 1 }).flatMap(plain);
-  return new Slice(Fragment.fromArray(parts.map(({ node }) => node)), parts[0]?.left ?? 0, parts.at(-1)?.right ?? 0);
-}
-
 /** What the attributes of an inline node call it. */
 const nameIn = (attrs: Record<string, Attribute>) => attrs.title ?? attrs.name ?? attrs.date ?? attrs.latex;
 /** Text without what no edit can write: the stand-in of an inline node, and halves of a character. */

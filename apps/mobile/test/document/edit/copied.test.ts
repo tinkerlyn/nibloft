@@ -20,6 +20,8 @@ const code = (value: string) => node("codeBlock", { language: "python", wrap: tr
 const list = (type: string, item: string, ...items: (ContentNode | ContentNode[])[]) =>
   node(type, {}, ...items.map((lines, index) => node(item, item === "taskItem" ? { checked: index === 1 } : {}, ...[lines].flat())));
 const bullets = (...items: (ContentNode | ContentNode[])[]) => list("bulletList", "listItem", ...items);
+const toggle = (title: ContentNode[], ...held: ContentNode[]) =>
+  node("details", { level: 2, color: "red" }, node("detailsSummary", {}, ...title), node("detailsContent", {}, ...held));
 const divider = node("horizontalRule");
 /** A block the iPad shows as a card. */
 const table = node("table", {}, node("tableRow", {}, node("tableCell", {}, p("cell"))));
@@ -51,9 +53,14 @@ afterEach(() => {
   for (const session of sessions) session.destroy();
   sessions = [];
 });
+/** A page with every toggle on it open. */
 function open(...body: ContentNode[]) {
   const session = editing(contentDocument(body), { trailingParagraph: true }, { issuer: "https://notes.example.org", pageTitle: (id) => TITLES[id] });
   sessions.push(session);
+  for (let index = 0; index < session.replica.blocks.length; index++) {
+    const { ref, toggle } = session.replica.blocks[index]!;
+    if (toggle === "closed") session.controller.receive({ type: "disclose", block: ref, open: true });
+  }
   return session;
 }
 type Session = ReturnType<typeof open>;
@@ -156,6 +163,12 @@ const FAMILIES: Record<string, { body: ContentNode[]; differs?: (from: Place, to
   callout: { body: [callout(...lines)] },
   "a list in a callout": { body: [callout(p("title"), bullets(...lines))], differs: ([first, from]) => !from || first === 1 },
   code: { body: [code("one\n\n\ttwo\nthree")] },
+  // Several lines cut from a title on go back into it as text, and a cut that ends in the title of the inner toggle leaves
+  // that one with an empty title. Lines cut from their first letter go into the line that is left, as in a list.
+  "a toggle": {
+    body: [toggle([text("ti"), text("tle", "bold")], lines[0], bullets(lines[1]), toggle([text("inner")], lines[2]))],
+    differs: ([first, from], [last, to]) => first < last && (first === 1 || first === 4 || last === 4 || (!from && to <= 3)),
+  },
   "lines between dividers": { body: [lines[0], divider, lines[1], divider, lines[2]] },
 };
 
@@ -314,25 +327,53 @@ describe("what is on the pasteboard is not trusted", () => {
     }
   });
 
-  test("a toggle, whole or broken, is pasted as the lines in it: this editor would show one it made as a card", () => {
+  describe("a toggle", () => {
     const [title, box] = [
       { type: "detailsSummary", content: [{ type: "text", text: "title" }] },
       { type: "detailsContent", content: json({ type: "text", text: "held" }) },
     ];
-    const toggle = '<details data-level="2"><summary>title</summary><div data-type="detailsContent"><p>held</p></div></details>';
-    for (const forms of [
-      { fragment: fragment([{ type: "details", attrs: { level: 2 }, content: [title, box] }], 0) },
-      { html: toggle.replace("<details", '<details data-pm-slice="0 0 []"') },
-      { fragment: fragment([{ type: "details", content: [title, box] }], 2, 3) },
-      { fragment: fragment([{ type: "details", content: [title, title, box] }], 0) },
-      { fragment: fragment([{ type: "details", content: [box, title] }], 0) },
-    ]) {
+    const details = (...content: unknown[]) => [{ type: "details", attrs: { level: 2, color: "red" }, content }];
+    const written = (inner: string) => `<details data-pm-slice="0 0 []" data-level="2" data-color="red">${inner}</details>`;
+    const [titleHtml, boxHtml] = ["<summary>title</summary>", '<div data-type="detailsContent"><p>held</p></div>'];
+
+    test.each<[name: string, forms: Partial<Pasted>]>([
+      ["by its own form", { fragment: fragment(details(title, box), 0) }],
+      ["by its HTML", { html: written(titleHtml + boxHtml) }],
+      ["cut open in its title and in what it holds", { fragment: fragment(details(title, box), 2, 3) }],
+    ])("is pasted as one, open, %s", (_, forms) => {
       const session = open(p(""));
       paste(session, [0, 0], { text: "?", ...forms });
-      expect(session.replica.blocks.filter(({ kind }) => kind === "card")).toEqual([]);
-      expect(session.texts().filter(Boolean).sort()).toEqual(expect.arrayContaining(["held", "title"]));
+      expect(stored(session)).toEqual(stored(open(toggle([text("title")], p("held")), p(""))));
+      const shown = () => session.replica.blocks.map(({ toggle, toggles }, index) => [session.text(index), toggle, toggles?.length ?? 0]);
+      const after = shown();
+      expect(after.slice(0, 2)).toEqual([
+        ["title", "open", 1],
+        ["held", undefined, 1],
+      ]);
+      // It is the reader's to close, and an undo and a redo leave it as they find it.
+      applies(session, { type: "undo" });
+      expect(session.texts()).toEqual([""]);
+      applies(session, { type: "redo" });
+      expect(shown()).toEqual(after);
+      session.controller.receive({ type: "disclose", block: session.ref(0), open: false });
+      expect(shown()[0]).toEqual(["title", "closed", 1]);
+    });
+
+    test.each<[name: string, forms: Partial<Pasted>, lines: string[]]>([
+      ["two titles", { fragment: fragment(details(title, title, box), 0) }, ["title", "title", "held"]],
+      ["its title last", { fragment: fragment(details(box, title), 0) }, ["held", "title"]],
+      ["two boxes", { fragment: fragment(details(title, box, box), 0) }, ["title", "held", "held"]],
+      ["no box", { fragment: fragment(details(title), 0) }, ["title"]],
+      ["no title", { fragment: fragment(details(box), 0) }, ["held"]],
+      ["a line beside its box", { fragment: fragment(details(title, json({ type: "text", text: "loose" })[0], box), 0) }, ["title", "loose", "held"]],
+      ["its title last, as HTML", { html: written(boxHtml + titleHtml) }, ["held", "title"]],
+    ])("with %s is pasted as the lines in it", (_, forms, lines) => {
+      const session = open(p(""));
+      paste(session, [0, 0], { text: "?", ...forms });
+      expect(session.texts().filter(Boolean)).toEqual(lines);
+      expect(new Set(session.replica.blocks.map(({ kind }) => kind))).toEqual(new Set(["paragraph"]));
       expect(JSON.stringify(stored(session))).not.toContain("details");
-    }
+    });
   });
 
   test("a mention and a date name nobody's notification, and a page link is one of this server", () => {

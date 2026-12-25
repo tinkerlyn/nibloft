@@ -136,8 +136,8 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   chip, a page link and a line break: copied in the browser, pasted on the iPad, copied there and pasted in the browser,
   the Document is the same each time, attribute for attribute (**S**); and four lines cut and pasted back, by either side
   after either side's cut, leave it as it was (**S**). A toggle copied in the browser, whole or from its title on, is
-  pasted on the iPad as the lines in it (**S**). Which ranges do not come back as they were, as on the web, is in
-  `test/document/edit/copied.test.ts`, without a browser.
+  one on the iPad, open there, and copied on the iPad it is the same toggle in the browser (**S**). Which ranges do not
+  come back as they were, as on the web, is in `test/document/edit/copied.test.ts`, without a browser.
 - "One edit over blocks" is a deletion, typing over them, and a paste of one line and of three, as plain text and with the
   structure of lines of the same family. A cut reaches the iPad's
   TypeScript as a deletion; the view puts the copy on the pasteboard first.

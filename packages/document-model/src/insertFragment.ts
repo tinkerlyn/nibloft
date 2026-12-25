@@ -2,7 +2,7 @@ import { Fragment, Slice, type Node as ProseMirrorNode, type ResolvedPos } from 
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import * as Y from "yjs";
 import type { Placement } from "./edits";
-import { withoutToggles, type CleanFragment } from "./fragment";
+import type { CleanFragment } from "./fragment";
 import { isCode } from "./code";
 import { offsetIsValid, type Container, type Entry, type Inspection, type TextRange } from "./projection";
 import { isUnknown, readPage, removeUnits, textCaret, undoBytes, UNDO_LIMIT, unknownIn, type Refusal } from "./ranges";
@@ -35,7 +35,6 @@ export function planInsertFragment(
   { range: { from, to }, fragment: copied }: InsertFragment,
   read: (entry: Entry) => void,
   trailingParagraph: boolean,
-  toggles: boolean,
 ): (() => Placement) | Refusal {
   const first = inspection.entries.get(from.block);
   const last = inspection.entries.get(to.block);
@@ -53,7 +52,7 @@ export function planInsertFragment(
   const page = readPage(inspection);
   const range = [page.start(first) + 1 + from.offset, page.start(last) + 1 + to.offset] as const;
   const state = EditorState.create({ doc: page.doc, selection: TextSelection.create(page.doc, ...range) });
-  const slice = goingOn(toggles ? copied.slice : withoutToggles(copied.slice), state.selection.$from);
+  const slice = goingOn(copied.slice, state.selection.$from);
   const single = !slice.openStart && !slice.openEnd && slice.content.childCount === 1 ? slice.content.firstChild : null;
   const tr = single ? state.tr.replaceSelectionWith(single, false) : state.tr.replaceSelection(slice);
   const changed = tr.doc.content.content.filter((root) => !page.entry(root));

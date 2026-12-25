@@ -656,10 +656,8 @@ that starts in code takes no fragment (`unsupported-structure`), as the web past
 text there. So is a result that lacks some of the content, or that nests deeper than 127
 blocks. Nothing is written then.
 
-**A binding with `toggles: false` writes no toggle.** It pastes the lines of each one: the title
-as a paragraph with the toggle's colour, as `unwrapToggle` leaves it, and the blocks after it.
-In a page with toggles, a paste over a title goes the web's way too: a title takes one line, and
-with several the rest of it goes on behind the last one, and its toggle keeps an empty title.
+**A paste over the title of a toggle** goes the web's way too: a title takes one line, and with
+several the rest of it goes on behind the last one, and its toggle keeps an empty title.
 `CleanFragment.isLineOfText` tells whether a title takes a fragment as it is.
 
 **One difference from the web.** Lines copied inside a quote, a callout or a list are cut
