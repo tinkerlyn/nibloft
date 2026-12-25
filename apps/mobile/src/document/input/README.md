@@ -336,10 +336,10 @@ and redo are available. The history is the editing document's `Y.UndoManager`
 ([undo](../edit/README.md#undo)). UIKit's own formatting actions (`toggleBoldface` and others)
 are turned off so every format goes through JavaScript.
 
-A held link opens the system's link menu with Show as Chip added. A link to a
-page has no scheme, so the system's own Open would do nothing: its menu has the
-app's Open Link instead, which does what a tap does. A held link chip offers Open
-Link and Show as Link.
+A held link opens the app's own menu: Open Link, which does what a tap does, Copy
+Link for an address with a scheme, and Show as Chip. A held link chip offers the
+same with Show as Link. Neither has the system's preview, a web view that loads
+the page over the network when someone only holds the link.
 
 ## Showing a block
 

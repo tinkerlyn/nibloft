@@ -4172,6 +4172,7 @@ export const fr: Messages = {
 
   // iPad sidebar
   "mobileSearch.offline": "Hors ligne. La recherche plein texte se limite au contenu téléchargé sur cet iPad.",
+  "mobileSearch.downloadedOnly": "Le texte n’est recherché que dans les pages téléchargées sur cet iPad.",
   "mobileSearch.failed": "Impossible d’effectuer la recherche sur cet iPad.",
   "mobileSearch.filesNotOnDevice": "Les noms de fichiers et le texte des fichiers ne sont pas sur cet iPad : une recherche de fichiers n’y trouve rien. Recherchez sur le web pour trouver des fichiers.",
   "mobileSearch.updating": "La recherche se met à jour",
@@ -4399,6 +4400,7 @@ export const fr: Messages = {
   "mobileDocumentInput.highlight": "Surligner",
   "mobileDocumentInput.link": "Lien…",
   "mobileDocumentInput.openLink": "Ouvrir le lien",
+  "mobileDocumentInput.copyLink": "Copier le lien",
   "mobileDocumentInput.showAsChip": "Afficher en pastille",
   "mobileDocumentInput.showAsLink": "Afficher en lien",
   "mobileDocumentInput.mention": "Mention",

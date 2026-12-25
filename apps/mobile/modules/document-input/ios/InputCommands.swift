@@ -85,22 +85,29 @@ extension DocumentInputView: UITextPasteDelegate {
     return openLinkAction(url)
   }
 
-  /// A held link: one to a page has no scheme, so the system's own Open would do nothing. JavaScript follows it, as a
-  /// tapped one; every other link keeps the system's menu. A held link chip, an attachment to the system, is followed the same way.
+  /// A held link, or a held link chip, which is an attachment to the system. Never the system's own menu: its preview
+  /// loads a web page as soon as someone holds the link, and its Open does nothing for a page, whose link has no scheme.
   func textView(_ textView: UITextView, menuConfigurationFor textItem: UITextItem, defaultMenu: UIMenu) -> UITextItem.MenuConfiguration? {
     let place = NSRange(location: textItem.range.location, length: 0)
     if case .textAttachment = textItem.content, let chip = linkChip(at: place), let url = URL(string: chip.href) {
       let link = readOnly ? [] : [UIAction(title: labels["showAsLink"], image: UIImage(systemName: "link")) { [weak self] _ in
         self?.submit(.showLinkAs("link"), range: chip.place)
       }]
-      return .init(preview: nil, menu: UIMenu(children: [openLinkAction(url)] + link))
+      return .init(preview: nil, menu: UIMenu(children: linkActions(url) + link))
     }
     guard case .link(let url) = textItem.content else { return .init(menu: defaultMenu) }
     let chip = readOnly ? [] : [UIAction(title: labels["showAsChip"], image: UIImage(systemName: "capsule")) { [weak self] _ in
       self?.submit(.showLinkAs("chip"), range: place)
     }]
-    guard url.scheme == nil else { return .init(menu: defaultMenu.replacingChildren(defaultMenu.children + chip)) }
-    return .init(preview: nil, menu: UIMenu(children: [openLinkAction(url)] + chip))
+    return .init(preview: nil, menu: UIMenu(children: linkActions(url) + chip))
+  }
+
+  /// Open Link, and Copy Link for an address that means something outside the app.
+  private func linkActions(_ url: URL) -> [UIAction] {
+    guard url.scheme != nil else { return [openLinkAction(url)] }
+    return [openLinkAction(url), UIAction(title: labels["copyLink"], image: UIImage(systemName: "doc.on.doc")) { _ in
+      UIPasteboard.general.string = url.absoluteString
+    }]
   }
 
   private func openLinkAction(_ url: URL) -> UIAction {

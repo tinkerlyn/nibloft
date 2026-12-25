@@ -57,6 +57,9 @@ export function openLink(target: LinkTarget, reader: Reader) {
   void Linking.openURL(target.href).catch(() => Alert.alert(reader.t("mobileSidebar.loadFailed")));
 }
 
+/** For a held link: it shows Copy, and without this React Native would also open the link when the finger lifts. */
+const held = () => undefined;
+
 const mono = "Menlo";
 /** Web: apps/web/src/index.css `.user-mention { text-blue-700 }` (Tailwind blue-700; not in the iPad palette yet). */
 const mentionBlue = "#1d4ed8";
@@ -93,7 +96,7 @@ function spanText(span: Span, reader: Reader, key: number, inherited: Inherited)
         <Text
           key={key}
           style={style}
-          {...(link ? { accessibilityRole: "link" as const, onPress: () => openLink(link, reader), suppressHighlighting: false } : {})}
+          {...(link ? { accessibilityRole: "link" as const, onPress: () => openLink(link, reader), onLongPress: held, suppressHighlighting: false } : {})}
         >
           {span.text}
         </Text>
@@ -106,6 +109,7 @@ function spanText(span: Span, reader: Reader, key: number, inherited: Inherited)
           key={key}
           accessibilityRole="link"
           onPress={pageId && reader.openPage ? () => reader.openPage!(pageId) : undefined}
+          onLongPress={held}
           style={[styles.page, { textDecorationColor: colors.separatorStrong[scheme] }]}
         >
           {(pageId && reader.pages?.get(pageId)?.title.trim()) || span.title.trim() || reader.t("common.untitled")}
@@ -138,6 +142,7 @@ function spanText(span: Span, reader: Reader, key: number, inherited: Inherited)
           key={key}
           accessibilityRole="link"
           onPress={() => openLink((href.startsWith("/") && linkTarget(href)) || { kind: "web", href }, reader)}
+          onLongPress={held}
           style={[styles.chip, { color: colors.labelPrimary[scheme], backgroundColor: colors.fillSecondary[scheme] }]}
         >
           {" " + (span.title || displayHref(href)) + " "}
