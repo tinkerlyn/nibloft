@@ -46,7 +46,7 @@ it("tells members in no team whether the server has any, and nothing else about 
   const { member } = await setup();
   const before = await member.get(policyPath);
   expect(before.json()).not.toHaveProperty("teams");
-  app!.db.insert(teams).values({ id: "team", name: "Choir", createdBy: "guest" }).run();
+  app!.db.insert(teams).values({ id: "team", name: "Choir" }).run();
   expect((await member.get(policyPath)).json()).toEqual({ ...before.json(), teams: true });
   expect((await member.get("/api/auth/workspaces/own/policy")).json()).not.toHaveProperty("teams");
 });
