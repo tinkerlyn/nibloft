@@ -28,10 +28,12 @@ const table = {
   ],
 };
 const callout = { type: "callout", attrs: { emoji: "💡" }, content: [paragraph("calloutwords")] };
+// Beside the callout, which the iPad is meant to edit in place one day, a block that stays a card.
+const tabs = { type: "tabsBlock", content: [{ type: "tabsPanel", attrs: { title: "Tab title", id: "tab-1" }, content: [paragraph("tabwords")] }] };
 const image = { type: "image", attrs: { src: "/api/files/missing.png", alt: "pictured" } };
 const plugin = { type: "plugin_map__map", attrs: { data: JSON.stringify({ place: "harbour" }) } };
 
-it("keeps a table, a callout, an image and a plugin block the web added item for item while the iPad edits around them", async () => {
+it("keeps a table, a callout, tabs, an image and a plugin block the web added item for item while the iPad edits around them", async () => {
   const w = await mixedWorld();
   const ipad = await w.device();
   const pageId = await w.page([paragraph("Lead words"), paragraph("Middle phrase"), paragraph("Tail ending")], ipad);
@@ -41,22 +43,23 @@ it("keeps a table, a callout, an image and a plugin block the web added item for
 
   // The web adds the blocks through its own editor and schema.
   await tab.insertAfter("Lead", [table]);
-  await tab.insertAfter("Middle", [callout, image]);
+  await tab.insertAfter("Middle", [callout, tabs, image]);
   await tab.insertAfter("Tail", [plugin]);
   await tab.ready();
-  await w.waitStored(pageId, ["cellone", "calloutwords"]);
+  await w.waitStored(pageId, ["cellone", "calloutwords", "tabwords"]);
   await ipad.poll();
   expect(shown(pane)).toEqual([
     "paragraph: Lead words",
     "[Table]",
     "paragraph: Middle phrase",
     "[Highlighted block]",
+    "[Tabs]",
     "[Image]",
     "paragraph: Tail ending",
     "[plugin_map__map]",
     "paragraph: ",
   ]);
-  const names = ["table", "callout", "image", "plugin_map__map"];
+  const names = ["table", "callout", "tabsBlock", "image", "plugin_map__map"];
   const prints = () => Object.fromEntries(names.map((name) => [name, elementsNamed(w.serverDoc(pageId), name).map(fingerprint)]));
   const before = prints();
   for (const name of names) expect(before[name], name).toHaveLength(1);
@@ -93,6 +96,7 @@ it("keeps a table, a callout, an image and a plugin block the web added item for
     "[Table]",
     "paragraph: Middle imidword isplitword phrase",
     "[Highlighted block]",
+    "[Tabs]",
     "[Image]",
     "paragraph: icardword",
     "paragraph: Tail ending itailword",
@@ -105,6 +109,7 @@ it("keeps a table, a callout, an image and a plugin block the web added item for
     "table",
     "paragraph",
     "callout",
+    "tabsBlock",
     "image",
     "paragraph",
     "paragraph",
@@ -113,7 +118,7 @@ it("keeps a table, a callout, an image and a plugin block the web added item for
   ]);
   expect(await tab.page.locator(".ProseMirror table").innerText()).toContain("cellone");
   expect(await tab.page.locator('.ProseMirror img[src="/api/files/missing.png"]').count()).toBe(1);
-  expect(await tab.page.locator(".ProseMirror").innerText()).toContain("calloutwords");
+  for (const words of ["calloutwords", "tabwords"]) expect(await tab.page.locator(".ProseMirror").innerText()).toContain(words);
   expect(await tab.xml()).toBe(w.serverDoc(pageId).getXmlFragment("default").toString());
   const texts = await w.observe(pageId, ipad, pane, tab);
   expectOnceInOrder(texts, [["ileadword"], ["imidword", "isplitword"], ["icardword"], ["itailword"]]);
@@ -166,11 +171,11 @@ it("keeps the cards item for item when the browser and the iPad type and press E
   await ipad.settle();
   const tab = await w.web.open(pageId);
   await tab.insertAfter("Lead", [table]);
-  await tab.insertAfter("Middle", [callout, image]);
+  await tab.insertAfter("Middle", [callout, tabs, image]);
   await tab.ready();
-  await w.waitStored(pageId, ["cellone", "calloutwords"]);
+  await w.waitStored(pageId, ["cellone", "calloutwords", "tabwords"]);
   await ipad.poll();
-  const names = ["table", "callout", "image"];
+  const names = ["table", "callout", "tabsBlock", "image"];
   const prints = () => Object.fromEntries(names.map((name) => [name, elementsNamed(w.serverDoc(pageId), name).map(fingerprint)]));
   const before = prints();
 
@@ -209,10 +214,11 @@ it("keeps the cards item for item when the browser and the iPad type and press E
     "paragraph: Middle phrase wphrasenow",
     "paragraph: iundercallout",
     "[Highlighted block]",
+    "[Tabs]",
     "[Image]",
     "paragraph: Tail ending",
   ]);
-  expect((await tab.blocks()).map(([name]) => name)).toEqual(["paragraph", "table", "paragraph", "paragraph", "callout", "image", "paragraph"]);
+  expect((await tab.blocks()).map(([name]) => name)).toEqual(["paragraph", "table", "paragraph", "paragraph", "callout", "tabsBlock", "image", "paragraph"]);
   expect(await tab.xml()).toBe(w.serverDoc(pageId).getXmlFragment("default").toString());
   expect(w.web.errors).toEqual([]);
 });

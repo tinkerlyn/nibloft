@@ -286,7 +286,8 @@ step when:
 Nothing else counts. Protected content in a sibling item, in another run of text of the same block (after a hard break
 or an inline element), or anywhere else in the Document does not stop the step. So one protected item in a list does
 not disable undo for edits in its sibling items, and a step that adds or removes a sibling item is allowed as long as
-that item holds nothing protected. The undo tests cover each of these cases.
+that item holds nothing protected. The undo tests cover each of these cases. One thing is refused that should not be: a
+step that wrote a copy of an inline item with attributes ([Not yet supported](#not-yet-supported)).
 
 Until the session exists, `createEditingContext` (`context.ts`) creates the manager with the binding, and every
 controller on that context shares its history: the selections, the checks and the stack clearing.
@@ -2692,7 +2693,7 @@ Actions is off for this repository). A change to the editor session, the journal
   (`apps/mobile/vitest.mixed.config.mts`, files `test/document/mixed/*.mixed.mjs`), outside the default `pnpm test`.
   Chromium comes from Playwright's cache, not the repository: install it once with
   `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`. Each file and each scenario runs
-  alone (`test:mixed <file> -t <name>`). A whole run is 222 scenarios, three files at a time. On an Apple M3 Pro kept busy
+  alone (`test:mixed <file> -t <name>`). A whole run is 235 scenarios, three files at a time. On an Apple M3 Pro kept busy
   by other work (load average 10 to 25), it took 10 to 20 minutes warm (Chromium installed; every run builds the web app
   again). It was not timed on an idle Mac since it had 96 scenarios, which took 114–116 seconds. A
   cold run was not timed separately: it also reads everything from disk, and the first one on a machine needs the
@@ -2766,7 +2767,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | Both clients type in the same and in neighbouring paragraphs, online, in a seeded random order | All states converge; each token appears exactly once and in its typed order. | `online` | Pass |
 | The browser types in another paragraph, then the iPad undoes its own typing | Only the iPad's typing goes, on every side; the browser's stays. | `online` | Pass |
 | The browser types in the same paragraph, then the iPad asks to undo | Refused as `undo-unavailable` (a remote change to the block clears the stacks); nothing changes. | `online` | Pass |
-| The web adds a table, a callout, an image and a plugin block; the iPad types, splits and joins around them, makes a paragraph after one, and tries to delete one, across one and join into one | The blocks keep their fingerprint, the browser still draws them, the iPad shows cards; the deletes and the join are refused as `protected`. | `protected` | Pass |
+| The web adds a table, a callout, tabs, an image and a plugin block; the iPad types, splits and joins around them, makes a paragraph after one, and tries to delete one, across one and join into one | The blocks keep their fingerprint, the browser still draws them, the iPad shows cards; the deletes and the join are refused as `protected`. | `protected` | Pass |
 | The browser and the iPad type and press Enter beside the cards at the same moment | The cards keep their fingerprint; every token once. | `protected` | Pass |
 | The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. | `protected` | Pass |
 | The browser and the iPad type inside and beside a commented passage at the same moment | The anchor resolves to the passage with both insertions. | `protected` | Pass |
@@ -2836,7 +2837,9 @@ create them. All pass.
 | Dividers | Insertion, deletion, Enter on a divider | Insertion, Enter on one |
 | Hard breaks and marks | Toggles, overlapping marks, links, colour, a hard break, typing in a mark | Overlapping marks and a hard break |
 | Inline atoms | Mentions, dates, page links, link chips and inline maths: deleted as a unit, text typed beside them, the others kept; Enter between atoms and before a page link splits each paragraph once | — |
+| Mentions of a group | Typed beside, split, joined, made a heading and plain text: every attribute kept | — |
 | Cards | Every block the iPad shows as a card: kept item for item (fingerprint), Enter after one, deletes refused | — |
+| Callouts, toggles, code, link cards, contents, in all their forms (colour, no emoji, nested, in a list item, heading toggles, empty, over 200 lines) | Shown as cards: an edit above and below each one, Enter on it; deleting it, writing in it and joining into it refused; kept item for item and with every attribute | Text that looks like one stays text |
 | Content of a newer web version | Unknown marks, attributes, inline nodes and blocks, stored through the server: kept item for item, edits on them refused | — |
 
 **Parity with the web.** `parity` makes the same edit on two copies of a fixture, on the iPad as an `edits` intent and
@@ -4810,6 +4813,8 @@ edit of the same lines. These a person can meet in ordinary use:
 - a comment loses its passage when its line is moved, also with nobody else there;
 - what someone else types in a line goes when the person cuts that line and pastes it elsewhere at the same time;
 - a mention or a hard break goes, or changes place, when the person and a browser join the same line;
+- undo is refused after a line with a mention, a page link, a link chip, a date or a formula got another block type or was
+  joined to the one above, and after some Enters in such a line; what was done before cannot be undone then either;
 - on a server without [strict updates](#strict-updates), which is every release up to 0.2.0, typing goes with a paragraph
   someone deletes or joins to another in a browser at the same moment, and sends are slower while typing;
 - a page with a very long history of unsent edits can open slowly: how slowly was not measured on an iPad.
@@ -4893,6 +4898,16 @@ edit of the same lines. These a person can meet in ordinary use:
 - Selection, replacement, paste and deletion across several blocks; moving blocks; undo kept across remote edits;
   live reads, presence and remote carets.
 - Editing callouts, toggles and code blocks; inserting link chips, cards and mentions; jumps to headings and contents.
+- **Undo of an edit that copied a mention, a page link, a link chip, a date or a formula is refused as `protected`, which
+  clears both undo stacks: known fault, not yet cured.** The check asks for the block of each attribute the step wrote
+  (`editableType` in `context.ts`), and that of an inline item's attribute is the item, which is no block. Pinned in
+  `block-families.test.ts` of the edit tests, "FAULT: undo takes back an edit that copied a mention: ...".
+- **The read view's contents leave out toggle headings and list a heading without text as "Untitled": known fault, not yet
+  cured.** The web lists toggle headings and no empty heading. Pinned in `block-families.test.ts` of the read tests.
+- **A contents card in the editor, and its sheet, list no headings: known fault, not yet cured.** `readCard` reads the
+  block alone, without the page around it. Pinned in `block-families.test.ts` of the edit tests.
+- **A link card's emoji is not shown, in the read view and on the card's sheet: known fault, not yet cured.** The web draws
+  it before the title. Pinned in `block-families.test.ts` of the read tests.
 - Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.

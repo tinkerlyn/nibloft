@@ -4,7 +4,8 @@ import { shown } from "./model.mjs";
 
 // Block-family fixtures written on the iPad: the iPad writes each family into an empty Document with its own edit
 // intents, and the first browser to open it shows the expected document without writing anything. The model has no
-// intent that makes an inline atom or content it protects, so those two families have only their web-written fixture.
+// intent that makes an inline atom or content it protects, so those two families have only their web-written fixture; that
+// text which looks like such a block stays text is held here.
 
 it("paragraphs written on the iPad: paste, replace, split and join, opened by the web", async () => {
   const world = await ipadAuthored("ipad-paragraphs", [
@@ -180,4 +181,24 @@ it("marks and a hard break written on the iPad, overlapping, opened by the web",
   await webOpensFirst(world, [
     "paragraph: [Bolder]{bold} [italic]{italic} [underline]{underline}\u2028 [strike]{strike} [code]{code} [link]{link{href=https://example.com/ipad}} [red]{textColor{color=red}} [highlight]{bold,highlight{color=yellow}}[ mixed]{bold}",
   ]);
+});
+
+it("callouts, toggles, code, a table of contents, tabs and link cards pasted as text on the iPad stay lines of text, opened by the web", async () => {
+  const lines = [
+    "> [!NOTE]",
+    "> Mind the wet rocks",
+    ":::toggle Birds",
+    "<details><summary>Ducks</summary>Teal</details>",
+    "```ts",
+    "\tlet a = 1;",
+    "```",
+    "[TOC]",
+    "https://example.com/card",
+    "@Field team",
+  ];
+  const world = await ipadAuthored("ipad-looks-like-blocks", [paste(lines.join("\n"))]);
+  expect(world.acks).toEqual([["applied"]]);
+  const paragraphs = lines.map((line) => `paragraph: ${line}`);
+  expect(shown(world.pane.blocks())).toEqual(paragraphs);
+  await webOpensFirst(world, paragraphs);
 });
