@@ -389,7 +389,7 @@ deleted of the person's typing stays deleted, and a step of which nothing is lef
 | The step on the iPad | Someone else types in its block | Someone else does more there |
 | --- | --- | --- |
 | Typing, deleting, bold and other marks, links, in one paragraph | Stays | Goes |
-| Enter, Backspace and Delete that join, a block type, a callout, indent, a pasted line break | Goes | Goes |
+| Enter, Backspace and Delete that join, a block type, a callout, indent, a pasted line break, an edit over several blocks | Goes | Goes |
 | A mention, a date, a page link, a chip, or typing over one; anything not named here | Goes | Goes |
 
 "More" is an Enter that moved characters of the paragraph, a join, another type, a line break or a mention in it, an
@@ -2960,7 +2960,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | The browser types in another paragraph, then the iPad undoes its own typing | Only the iPad's typing goes, on every side; the browser's stays. | `online` | Pass |
 | The browser types inside the iPad's typing and beside it in the same paragraph; the iPad undoes, redoes and undoes it | Only the iPad's typing goes and comes back, on every side; the browser's stays. | `online` | Pass |
 | The iPad deletes a word, the browser types on both sides, then the iPad undoes the deletion | The word is back, on every side; the browser's typing stays. | `online` | Pass |
-| The iPad presses Enter, joins two paragraphs or makes one a heading, the browser types there, the iPad types more and undoes twice | Its later typing goes; the older step is refused as `undo-unavailable` and nothing changes. | `online` | Pass |
+| The iPad presses Enter, joins two paragraphs, deletes over two or makes one a heading, the browser types there, the iPad types more and undoes twice | Its later typing goes; the older step is refused as `undo-unavailable` and nothing changes. | `online` | Pass |
 | The web adds a table, a callout, tabs, an image and a plugin block; the iPad types, splits and joins around them, makes a paragraph after one, and tries to delete one, across one and join into one | The blocks keep their fingerprint, the browser still draws them, the iPad shows cards; the deletes and the join are refused as `protected`. | `protected` | Pass |
 | The browser and the iPad type and press Enter beside the cards at the same moment | The cards keep their fingerprint; every token once. | `protected` | Pass |
 | The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. | `protected` | Pass |

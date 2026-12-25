@@ -96,9 +96,9 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   out of the list, each in bulleted, numbered and to-do lists.
 - Undo and redo run while the other side types in the block next to it. In a block the browser typed in, the iPad's typing
   and deletions are undone and redone (`online` "undoes and redoes only the iPad's own typing after the browser typed inside
-  it", "undoes the iPad's deletion"). Its Enter, join or block type there is refused and changes nothing (`online` "refuses to
-  undo the iPad's ... after the browser typed in what it made"), and so is any undo after the browser gave the block another
-  type, indented it, took it out of its list, joined or split it.
+  it", "undoes the iPad's deletion"). Its Enter, join, block type or deletion over two paragraphs there is refused and changes
+  nothing (`online` "refuses to undo the iPad's ... after the browser typed in what it made"), and so is any undo after the
+  browser gave the block another type, indented it, took it out of its list, joined or split it.
 - The iPad pastes plain text only.
 - "One edit over blocks" is a deletion, typing over them, and a paste of one line and of three. A cut reaches the iPad's
   TypeScript as a deletion; the view puts the copy on the pasteboard first.

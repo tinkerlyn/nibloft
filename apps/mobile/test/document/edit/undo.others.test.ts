@@ -337,6 +337,9 @@ describe("a step that made or removed blocks or things in the text goes once som
   const ann = personMention("m1", { id: "u1", name: "Ann Example" }, "me");
   type World = ReturnType<typeof open>;
   type Case = [string, ContentNode[], (w: World) => Edit, { before: string } | { after: string }];
+  const lines = [p("top one"), p("two"), p("three last")];
+  /** From behind "top", or from another place in its line, to in front of "last" two lines below. */
+  const over = (w: World, from = 3) => ({ from: point(w.ref("top one"), from), to: point(w.ref("three last"), 6) });
   const cases: Case[] = [
     ["Enter, in the new paragraph", [p("one two")], (w) => ({ type: "split", at: point(w.ref("one two"), 3) }), { after: "two" }],
     ["Enter, in the paragraph it divided", [p("one two")], (w) => ({ type: "split", at: point(w.ref("one two"), 3) }), { after: "one" }],
@@ -373,6 +376,18 @@ describe("a step that made or removed blocks or things in the text goes once som
       { after: "three" },
     ],
     ["pasted lines", [p("one two")], (w) => ({ type: "paste", range: range(w.ref("one two"), 3), text: "A\nB" }), { after: "two" }],
+    ["a deletion over three lines, in what was left of the last one", lines, (w) => ({ type: "delete", range: over(w) }), { after: "last" }],
+    ["a deletion over three lines, in what was left of the first one", lines, (w) => ({ type: "delete", range: over(w) }), { before: "top" }],
+    ["a deletion from the start of a line into a later one", lines, (w) => ({ type: "delete", range: over(w, 0) }), { after: "last" }],
+    [
+      "a deletion over items of a list",
+      [list("top one", "two", "three last", "four")],
+      (w) => ({ type: "delete", range: over(w) }),
+      { after: "last" },
+    ],
+    ["typing over three lines", lines, (w) => ({ type: "replace", range: over(w), text: "XYZ" }), { after: "last" }],
+    ["lines pasted over three lines, in the first", lines, (w) => ({ type: "paste", range: over(w), text: "A\nB\nC" }), { before: "top" }],
+    ["lines pasted over three lines, in the last", lines, (w) => ({ type: "paste", range: over(w), text: "A\nB\nC" }), { after: "last" }],
     [
       "a mention, whose undo puts the text behind it back",
       [p("one @an two")],
@@ -433,6 +448,38 @@ describe("a step that made or removed blocks or things in the text goes once som
     expect(shown.join("|")).toContain("abc");
     expect(w.redo()).toBe("undo-unavailable");
     expect(w.texts()).toEqual(shown);
+    w.meet();
+  });
+
+  test("a deletion over three lines stays while someone types in the line below it, and undo brings the three back", () => {
+    const w = open([...lines, p("below")]);
+    w.ipad({ type: "delete", range: over(w) });
+    w.send();
+    w.types("abc", { before: "below" });
+    w.read();
+    expect(w.undo()).toBe("applied");
+    expect(w.texts()).toEqual(["top one", "two", "three last", "abcbelow"]);
+    w.meet();
+    w.types("def", { after: "below" });
+    w.read();
+    expect(w.redo()).toBe("applied");
+    expect(w.texts()).toEqual(["toplast", "abcbelowdef"]);
+    w.meet();
+  });
+
+  test("a deletion over three lines goes with the typing before it, and typing in another line after it stays", () => {
+    const w = open([p("first"), ...lines, p("below")]);
+    w.ipad({ type: "insert", at: point(w.ref("first"), 5), text: "!" });
+    w.ipad({ type: "delete", range: over(w) });
+    w.ipad({ type: "insert", at: point(w.ref("below"), 5), text: "?" });
+    w.send();
+    w.types("abc", { after: "last" });
+    w.read();
+    expect(w.undo()).toBe("applied");
+    expect(w.texts()).toEqual(["first!", "toplastabc", "below"]);
+    expect(w.undo()).toBe("undo-unavailable");
+    expect(w.redo()).toBe("applied");
+    expect(w.texts()).toEqual(["first!", "toplastabc", "below?"]);
     w.meet();
   });
 

@@ -16,7 +16,8 @@ import { contentDocument, loadDocument, range } from "./helpers";
  *
  * `one paragraph` only types, deletes and marks characters. There no step may be dropped, and once both sides have read
  * everything, each character of the other person's stands on both, unless one of them deleted it. `several blocks` adds
- * Enter, joins, block types and indents on both sides, whose steps go when a change reaches their blocks.
+ * Enter, joins, block types, lists and edits over several blocks on both sides, whose steps go when a change reaches their
+ * blocks.
  *
  * NIBLOFT_UNDO_SEED runs one seed and prints its steps, NIBLOFT_UNDO_SEED_FROM and NIBLOFT_UNDO_SEEDS a range;
  * NIBLOFT_UNDO_SHOW=1 prints how many steps ran, were refused and were dropped.
@@ -99,11 +100,14 @@ function walk(seed: number, blocks: boolean) {
   };
 
   /** An edit of either side at a random place. */
-  const edit = (side: ReturnType<typeof bindDocument>, from: number): EditIntent => {
+  const edit = (side: ReturnType<typeof bindDocument>, from: number): EditIntent | undefined => {
     const all = textBlocks(side.project().blocks);
+    // Two deletions over several blocks, or one and a list made of them, can cross and leave no line: here nothing puts
+    // moved text back, as the page's session does.
+    if (!all.length) return undefined;
     const at = all[r(all.length)]!;
     const [a, b] = [r(at.length + 1), r(at.length + 1)].sort((x, y) => x - y) as [number, number];
-    const kind = r(blocks ? 16 : 10);
+    const kind = r(blocks ? 18 : 10);
     if (kind === 9 && a < b) return { type: "toggleMark", range: range(at.ref, a, b), mark: r(2) ? "bold" : "italic" };
     if (kind >= 7 && kind < 9 && a < b) return { type: "replaceText", range: range(at.ref, a, Math.min(b, a + 3)), text: r(3) ? "" : characters(from) };
     if (kind === 10 || kind === 11) return { type: "splitBlock", block: at.ref, offset: a };
@@ -112,6 +116,12 @@ function walk(seed: number, blocks: boolean) {
       return at.name === "heading"
         ? { type: "setBlockType", block: at.ref, blockType: "paragraph" }
         : { type: "setBlockType", block: at.ref, blockType: "heading", level: 2 };
+    if (kind >= 16) {
+      const first = r(all.length);
+      const last = Math.min(all.length - 1, first + 1 + r(2));
+      const place = (block: TextBlock) => ({ block: block.ref, offset: r(block.length + 1) });
+      if (last > first) return { type: "replaceAcrossBlocks", from: place(all[first]!), to: place(all[last]!), text: r(2) ? "" : characters(from) };
+    }
     if (kind === 15) return { type: "convertToList", block: at.ref, listType: "bulletList" };
     return { type: "replaceText", range: range(at.ref, a), text: characters(from) };
   };
@@ -165,6 +175,7 @@ function walk(seed: number, blocks: boolean) {
       if (kind < 4) {
         const before = shown();
         const intent = edit(context.binding, OWN);
+        if (!intent) continue;
         const { ok } = context.binding.apply(intent, context.binding.project().revision);
         if (ok) ipadDid(before, shown());
         log.push(`iPad ${ok ? "" : "refused "}${JSON.stringify({ ...intent, range: undefined })} ${before.join("")} > ${shown().join("")}`);
@@ -172,6 +183,7 @@ function walk(seed: number, blocks: boolean) {
       } else if (kind < 7) {
         const before = read(binding);
         const intent = edit(binding, OTHERS);
+        if (!intent) continue;
         binding.apply(intent, binding.project().revision);
         const after = read(binding);
         for (const character of after) wrote.add(character);

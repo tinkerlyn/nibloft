@@ -176,11 +176,16 @@ it.each([
   ["Enter", (pane) => pane.splitAt("base"), ["Undo base", " line wkeepword iafter wotherword", "Last"]],
   ["join of two paragraphs", (pane) => pane.joinBackward("Last"), ["Undo base lineLast wkeepword iafter wotherword"]],
   [
+    "deletion over two paragraphs",
+    (pane) => pane.batch([{ type: "delete", range: { from: { block: pane.blocks()[0].ref, offset: 9 }, to: { block: pane.blocks()[1].ref, offset: 0 } } }]),
+    ["Undo baseLast wkeepword iafter wotherword"],
+  ],
+  [
     "heading made of a paragraph",
     (pane) => pane.batch([{ type: "setBlockType", at: { block: pane.blocks()[0].ref, offset: 0 }, blockType: "heading2" }]),
     ["Undo base line wkeepword iafter wotherword", "Last"],
   ],
-])("refuses to undo the iPad's %s after the browser typed in what it made, and changes nothing", async (name, edit, lines) => {
+])("refuses to undo the iPad's %s after the browser typed in what it made, and changes nothing", async (_, edit, lines) => {
   const w = await mixedWorld();
   const ipad = await w.device();
   const pageId = await w.page([paragraph("Undo base line"), paragraph("Last")], ipad);
@@ -189,7 +194,7 @@ it.each([
   const tab = await w.web.open(pageId);
   expect(edit(pane).every(({ status }) => status === "applied")).toBe(true);
   await w.converge(pageId, ipad, tab);
-  const last = name.startsWith("join") ? "Last" : "line";
+  const last = lines.length === 1 ? "Last" : "line";
   await tab.typeAt(last, " wkeepword");
   await w.converge(pageId, ipad, tab);
   expect(pane.typeAt("wkeepword", " iafter").every(({ status }) => status === "applied")).toBe(true);
@@ -204,7 +209,7 @@ it.each([
   expect(pane.text()).toEqual(left);
   await w.converge(pageId, ipad, tab);
   const texts = await w.observe(pageId, ipad, pane, tab);
-  expectOnceInOrder(texts, [["Undo base", "line", "wkeepword", "wotherword"], ["Last"]]);
+  expectOnceInOrder(texts, [["Undo base", ...(lines.join().includes("line") ? ["line"] : []), "wkeepword", "wotherword"], ["Last"]]);
   expect(texts.browser).toBe(texts.server);
   expect(texts.ipadModel).toBe(texts.server);
   expect(w.web.errors).toEqual([]);
