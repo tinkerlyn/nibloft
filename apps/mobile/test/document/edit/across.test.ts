@@ -672,8 +672,14 @@ describe("block types, quotes, callouts and depth", () => {
     expect(ack.selection).toEqual(over(session, "one", "three"));
     expect(applies(session, { type: "undo" }).selection).toEqual(over(session, "one", "three"));
     expect([drawn(session), session.controller.state().canUndo]).toEqual([before, false]);
-    applies(session, { type: "redo" });
+    // A caret, so that the next letter is typed into the last line and takes nothing away.
+    const { to } = over(session, "one", "three");
+    const redone = applies(session, { type: "redo" });
     expect(drawn(session)).toEqual(["above", ...lines, "below"]);
+    const last = over(session, "one", "three").to;
+    expect([redone.selection, last.offset]).toEqual([{ from: last, to: last }, to.offset]);
+    applies(session, { type: "insert", at: last, text: "x" });
+    expect(drawn(session)).toEqual(["above", ...lines.map((line) => line.replace("three", "thxree")), "below"]);
     peer.check();
   });
 
