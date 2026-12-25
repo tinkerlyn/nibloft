@@ -323,7 +323,7 @@ describe("the browser deleted the paragraph the iPad joined, on a page that held
     });
 });
 
-// To fix before the Document editor is switched on (the README, "Not yet supported"): the naming plan of a strict send
+// Known fault (the README, "Not yet supported"), not yet cured: the naming plan of a strict send
 // takes a copy whose source the server deleted for text that a delete took, though the tracker kept it because its text
 // may be shown nowhere else.
 describe("a copy the tracker kept, whose new paragraph the browser removes before the send", () => {

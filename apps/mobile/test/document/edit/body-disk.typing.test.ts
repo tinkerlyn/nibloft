@@ -139,7 +139,7 @@ async function behind(scene: SceneName, strict: boolean) {
 }
 
 describe.each([false, true])("typing on the page itself between the two tries of a body that does not fit on the disk (strict: %s)", (strict) => {
-  // Before the editor is switched on (README, Not yet supported).
+  // Known fault (README, Not yet supported).
   it.fails("FAULT: is kept", async () => {
     expect((await behind("typing, its line joined away", strict)).late).toBe(1);
   });
@@ -156,7 +156,7 @@ describe.each([false, true])("typing on the page itself between the two tries of
  * writes the repair's row once more, which is there already, so it fails too and takes that typing with it.
  */
 describe.each([false, true])("typing on the page right after its newer body was stored with an error for an answer (strict: %s)", (strict) => {
-  // Before the editor is switched on (README, Not yet supported).
+  // Known fault (README, Not yet supported).
   it.fails("FAULT: is kept", async () => {
     const { w, d, a, own, others } = await start(cleanup, "typing, its line joined away", strict);
     let left = 1;
@@ -183,7 +183,7 @@ describe.each([false, true])("typing on the page right after its newer body was 
  * whose line is gone into recovery text, in a write after the one that stores the read. That second write fails once.
  */
 describe("the recovery text a send calls for cannot be stored at first", () => {
-  // Before the editor is switched on (README, Not yet supported).
+  // Known fault (README, Not yet supported).
   it.fails("FAULT: the typing is there once", async () => {
     const { w, d, a, own, others } = await start(cleanup, "typing, its line deleted", false);
     const left = { body: 2, text: 1 };

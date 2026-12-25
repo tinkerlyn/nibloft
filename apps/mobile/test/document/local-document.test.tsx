@@ -117,7 +117,7 @@ it("keeps the input mounted through acknowledgement and shows the reader note on
   expect(h.unmounted).toBe(1);
   await act(async () => root.render(show()));
   expect(h.input).toBeUndefined();
-  expect(h.labels.has("documentReader.continueOnWeb")).toBe(true);
+  expect(h.labels.has("documentReader.notEditable")).toBe(true);
   expect(h.store.subscribe).toHaveBeenCalledTimes(1);
 });
 
@@ -156,7 +156,7 @@ it("copies a refused draft and only discards it after confirmation", async () =>
   await act(async () => h.alert.mock.lastCall?.[2].find(({ style }: { style: string }) => style === "destructive").onPress());
   expect(h.store.discard).toHaveBeenCalledWith("page");
   expect(h.input).toBeUndefined();
-  expect(h.labels.has("documentReader.continueOnWeb")).toBe(true);
+  expect(h.labels.has("documentReader.notEditable")).toBe(true);
 });
 
 it("offers the typing of a held row read-only, with Retry, Copy and Discard, and Discard only once confirmed", async () => {
@@ -708,7 +708,7 @@ it("offers the draft of a page opened while access is not known once access is p
   h.store.retain.mockReturnValue(async () => undefined);
   await act(async () => root.render(show()));
   expectNothingShown();
-  expect(h.labels.has("documentReader.continueOnWeb")).toBe(false);
+  expect(h.labels.has("documentReader.notEditable")).toBe(false);
   h.store.authored.mockResolvedValue(true);
   proveAccess("Unsent", Uint8Array.of(1));
   await act(async () => change());

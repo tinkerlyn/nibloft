@@ -825,7 +825,7 @@ describe("where equal letters change places, so that an edit's copies follow no 
   });
 
   /**
-   * A known fault of records, to cure before the editor is switched on. The open page compares its own edits by text, and lets
+   * A known fault of records, not yet cured. The open page compares its own edits by text, and lets
    * the first "the " of the first line go for the browser's first deletion. By its record that one is the copy of the word the
    * browser deletes next. Opened again, the first deletion has taken its letter (`answered`) and the second finds its copy gone,
    * so the two take one word together.
@@ -989,7 +989,7 @@ describe("where equal letters change places, so that an edit's copies follow no 
     });
 
     /**
-     * A known fault, to cure before the editor is switched on. The undo wrote "Buy milk " again, and `goneHere` does not see
+     * A known fault, not yet cured. The undo wrote "Buy milk " again, and `goneHere` does not see
      * that: the browser's deletion of "Buy eggs" is taken for the word the person had taken out for a moment, and its "Buy "
      * stays. Comparing text leaves it as well. With the rows merged into one, records give the wanted page: the word that was
      * taken out and written again is not in that row any more.
@@ -1008,7 +1008,7 @@ describe("where equal letters change places, so that an edit's copies follow no 
     });
 
     /**
-     * A known fault of records, to cure before the editor is switched on. The Enter leaves the first "the " in the third one's
+     * A known fault of records, not yet cured. The Enter leaves the first "the " in the third one's
      * place. A browser that takes out any of the three deletes the third, and `answeredIn` takes that for the person's word only
      * where they took out the first. They took out the second, so one more goes. The wanted page is what comparing text gives.
      */
@@ -1031,7 +1031,7 @@ describe("where equal letters change places, so that an edit's copies follow no 
     });
 
     /**
-     * A known fault, to cure before the editor is switched on. Once the Enter is taken back and the first words are deleted,
+     * A known fault, not yet cured. Once the Enter is taken back and the first words are deleted,
      * the "Buy " that is left stands for the second one, and that is the one a browser deletes for the same words. In the
      * first line `goneHere` takes it for the first "Buy " still, whose copy it was, so the person seems to have taken nothing
      * out. In the others the equal letters stay only at the deletion, and `settledCopies` asks `answeredIn` about the Enter.
@@ -1189,7 +1189,7 @@ describe("where equal letters change places, so that an edit's copies follow no 
    * after that. Where the word that stayed in another's place is the one in the body, its copy is no longer known as such
    * (`recordedMoves`) and is matched by text: with the deleted word that a letter shown in its place already stood for. That
    * letter is gone, which answers the deletion (`answeredIn`). Where the letter is still there, it is lost, and where the
-   * place is the one in the body, its deletion never counts: known faults, to cure before the editor is switched on. The
+   * place is the one in the body, its deletion never counts: known faults, not yet cured. The
    * wanted page is what comparing text gives.
    */
   it.each<[string, { enter?: number; before: number; after: number[] }, string[], string[]]>([
@@ -1261,7 +1261,7 @@ describe("where equal letters change places, so that an edit's copies follow no 
   });
 
   /**
-   * A known fault of records, to cure before the editor is switched on: in a line this iPad wrote itself before, that the
+   * A known fault of records, not yet cured: in a line this iPad wrote itself before, that the
    * server has, an equal letter that stays in another's place is kept though the browser moved that one (`back` in
    * `recordedMoves` takes the line for typing that was not sent). The wanted page is what comparing text gives.
    */
@@ -1323,7 +1323,7 @@ describe("where equal letters change places, so that an edit's copies follow no 
   });
 
   /**
-   * Four more known faults of records, to cure before the editor is switched on: each was found in one random page of some
+   * Four more known faults of records, not yet cured: each was found in one random page of some
    * 25,000 to 100,000, and loses letters that comparing text keeps.
    */
   it("FAULT: the end of a line is lost: two Enters whose reply was lost are taken back and one is pressed again, and a browser joined the line between them", () => {

@@ -131,3 +131,4 @@ Newest last. Keep this list up to date with each significant change.
   page's title and text with the conversation from the page's chat.
 - 2026-12-25: an integration can make, rotate and revoke machine keys for the teams it created, with a separate action that
   no key has unless it is selected.
+- 2026-12-25: Documents can be edited in the iPad app, in a native editor that works offline and alongside the web editor.

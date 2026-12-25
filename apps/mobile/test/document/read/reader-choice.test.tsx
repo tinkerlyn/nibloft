@@ -1,12 +1,12 @@
 import { createRequire } from "node:module";
 import { act, useId, useLayoutEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { documentEditable, EditorGateContext, type EditorGate } from "../../../src/document/edit/gate";
+import { EditorGateContext, editorGate, type EditorGate } from "../../../src/document/edit/gate";
 import { DocumentReader, type CatalogPages } from "../../../src/document/read/DocumentReader";
 
 /**
  * The choice inside `DocumentReader`: the read view as before when the gate says no, `LocalDocument` for a page created
- * on this iPad whose draft has not retired, the native editor for every other editable page. The gate is injected.
+ * on this iPad whose draft has not retired, the native editor for every other editable page. The gate is the app's, or injected.
  */
 
 type Node = { kind: string; [prop: string]: unknown };
@@ -142,9 +142,6 @@ afterEach(async () => {
 
 const frame = (role: "editor" | "viewer" = "editor", locked = false) =>
   new Map([["p", { title: "Page", kind: "page" as const, pageType: null, role, locked }]]) as CatalogPages;
-/** The gate's rule as an editor check build signed in to a loopback server sees it. */
-const checkBuild: EditorGate = (input) => documentEditable(input, { released: false, editorCheck: true });
-
 async function show(gate: EditorGate, pages: CatalogPages = frame()) {
   await act(async () =>
     root.render(
@@ -172,7 +169,7 @@ it("draws the read view exactly as before when the gate says no", async () => {
 
 it("keeps LocalDocument for a page created on this iPad whose draft has not retired", async () => {
   h.read.mockResolvedValue({ text: "Draft words", base: new Uint8Array() });
-  await show(checkBuild);
+  await show(editorGate);
   expect(h.read).toHaveBeenCalledWith("p");
   expect(recorded("local")).toEqual([expect.objectContaining({ pageId: "p" })]);
   expect(recorded("editor")).toEqual([]);
@@ -184,7 +181,7 @@ it("keeps LocalDocument for a page created on this iPad whose draft has not reti
 });
 
 it("shows the typing of a row held while its editor is open in LocalDocument, in place of the editor, until the row is back", async () => {
-  await show(checkBuild);
+  await show(editorGate);
   expect(recorded("editor")).toHaveLength(1);
   h.read.mockResolvedValue({ text: "Typed in the row", issue: "forbidden" });
   await act(async () => h.changed!());
@@ -197,7 +194,7 @@ it("shows the typing of a row held while its editor is open in LocalDocument, in
 });
 
 it("opens every other editable page in the native editor, never also in LocalDocument", async () => {
-  await show(checkBuild);
+  await show(editorGate);
   expect(h.openEditing).toHaveBeenCalledWith(expect.objectContaining({ issuer: "https://127.0.0.1:4100" }), h.queue);
   expect(recorded("editor")).toEqual([expect.objectContaining({ pageId: "p", editing, locked: false })]);
   // The read view the editor draws while no document is open is the page alone, never inside LocalDocument.
@@ -208,7 +205,7 @@ it("opens every other editable page in the native editor, never also in LocalDoc
 
 it("offers typing that became recovery text above the editor, saying only its characters are kept", async () => {
   h.read.mockResolvedValue({ text: "lost words", issue: "dependencies", recovered: true });
-  await show(checkBuild);
+  await show(editorGate);
   expect(recorded("editor")).toHaveLength(1);
   expect(recorded("local")).toEqual([]);
   const message = recorded("text").map((node) => String(node.children));
@@ -229,7 +226,7 @@ it("offers typing that became recovery text above the editor, saying only its ch
 it("shows typing that leaves the open page as recovery text above the editor at once, without a reopen", async () => {
   // A strict round moves typing the server cannot place out of the open page into the recovery text; the drafts'
   // subscription fires on that write, and the screen reads again.
-  await show(checkBuild);
+  await show(editorGate);
   expect(recorded("editor")).toHaveLength(1);
   expect(recorded("text").map((node) => String(node.children))).not.toContain("lost words");
   h.read.mockResolvedValue({ text: "lost words", issue: "dependencies", recovered: true });
@@ -243,33 +240,33 @@ it("shows typing that leaves the open page as recovery text above the editor at 
 
 it("names a reason for recovered typing the screen does not know in neutral words", async () => {
   h.read.mockResolvedValue({ text: "lost words", issue: "something new", recovered: true });
-  await show(checkBuild);
+  await show(editorGate);
   expect(recorded("text").map((node) => String(node.children))).toContain("mobileDocumentEditor.recovered.other mobileDocumentEditor.recoveredNote");
 });
 
 it("keeps the editor when the catalog withdraws edit rights after it opened: the session shows that read-only", async () => {
-  await show(checkBuild);
+  await show(editorGate);
   expect(recorded("editor")).toHaveLength(1);
-  await show(checkBuild, frame("viewer"));
+  await show(editorGate, frame("viewer"));
   expect(recorded("editor")).toEqual([expect.objectContaining({ locked: false })]);
   // A lock on a page the person may otherwise edit reaches the screen, so its banner says the page is locked.
-  await show(checkBuild, frame("editor", true));
+  await show(editorGate, frame("editor", true));
   expect(recorded("editor")).toEqual([expect.objectContaining({ locked: true })]);
   // Without the server's Document routes the gate closes: the read view as before.
   h.documents = undefined;
-  await show(checkBuild);
+  await show(editorGate);
   expect(recorded("editor")).toEqual([]);
   expect(recorded("local")).toHaveLength(1);
 });
 
 it("never opens a page the catalog does not let this account edit", async () => {
-  await show(checkBuild, frame("viewer"));
+  await show(editorGate, frame("viewer"));
   expect(recorded("editor")).toEqual([]);
   expect(recorded("local")).toHaveLength(1);
 });
 
 it("asks for the account's editing again when its sessions are destroyed under the page, or reads the page if it cannot", async () => {
-  await show(checkBuild);
+  await show(editorGate);
   expect(recorded("editor")).toEqual([expect.objectContaining({ editing })]);
   expect(h.openEditing).toHaveBeenCalledTimes(1);
   // Another download queue or engine: the slot destroys the sessions and hands out new ones.

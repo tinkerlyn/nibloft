@@ -468,7 +468,7 @@ describe("the download queue and the open page", { timeout: 30_000 }, () => {
   });
 
   // "Late " was typed in "Alpha line", which is on the page all the time. The message above the recovered text says that the
-  // part of the page it was typed in is no longer there. Before the editor is switched on (README, Not yet supported).
+  // part of the page it was typed in is no longer there. Known fault (README, Not yet supported).
   it.fails("FAULT: typing on a body that was refused on its second try goes back into its line, which is still there", async () => {
     const { a } = await readAgain();
     expect(a.text()[0]).toContain("Late ");

@@ -215,7 +215,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   const secondary = { color: colors.labelSecondary[scheme] };
   if (!draft) return (
     <>
-      {started && <Text dynamicTypeRamp="footnote" style={secondary}>{t("documentReader.continueOnWeb")}</Text>}
+      {started && <Text dynamicTypeRamp="footnote" style={secondary}>{t("documentReader.notEditable")}</Text>}
       {children}
     </>
   );

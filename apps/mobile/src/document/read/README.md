@@ -1,6 +1,6 @@
 # Read-only Document view
 
-`DocumentReader` draws a Document page or row’s body natively from the copy the download queue keeps on the iPad. It never edits and never writes to the body.
+`DocumentReader` draws a Document page or row’s body natively from the copy the download queue keeps on the iPad. It never edits and never writes to the body. A page the person may edit opens in the [native editor](../edit/README.md) instead, which shows this view until its text is there ([the gate](../edit/README.md#the-gate)).
 
 ## How the body gets here
 

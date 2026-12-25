@@ -3,8 +3,8 @@ import * as Y from "yjs";
 import { agree, apply, blocks, field, ipad, pull, ref, replica, send, typeAt } from "./moves-fixture";
 
 /**
- * Faults of the `MoveTracker` that are known and open, each to fix before the iPad's Document editor is switched on (the
- * editor README, "Not yet supported"). A test here pins how a case ends today, which is wrong, beside the same case as
+ * Faults of the `MoveTracker` that are known and open, each not yet cured (the iPad's editor README, "Not yet
+ * supported"). A test here pins how a case ends today, which is wrong, beside the same case as
  * it should end: whoever fixes one turns its test into one of the right outcome.
  */
 

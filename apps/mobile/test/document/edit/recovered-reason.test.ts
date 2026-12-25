@@ -98,7 +98,7 @@ describe("typing recovered because access ended, once access is back", () => {
   });
 
   // Nothing records why editor typing became recovery text (a draft has `access_ended`), so the reader takes the other
-  // cause. Before the editor is switched on (README, Not yet supported).
+  // cause. Known fault (README, Not yet supported).
   it("is offered for editor typing too, as if the part of the page were gone", async () => {
     const d = await accessReturned("editor");
     expect(await d.drafts.read("p")).toMatchObject({ text: "typed", issue: "dependencies", recovered: true });

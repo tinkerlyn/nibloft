@@ -424,8 +424,8 @@ describe("typing at the end of a line, deleted together with a word before it an
   });
 
   it.fails("FAULT: brought back by undo, it is recovered as well", async () => {
-    // It ends as " ty", and the send falls back with typing unaccounted for. To fix before the Document editor is
-    // switched on.
+    // It ends as " ty", and the send falls back with typing unaccounted for. Known fault, still to be
+    // fixed.
     expect((await typed(true)).recovered).toEqual([" typedone typedtwo"]);
   });
 });
