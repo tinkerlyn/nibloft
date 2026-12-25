@@ -200,12 +200,12 @@ export function planAcrossBlocks(
   };
 }
 
-const isUnknown = ({ view, segments }: Entry) => view.kind === "opaque-block" || segments.some(({ reason }) => reason);
+export const isUnknown = ({ view, segments }: Entry) => view.kind === "opaque-block" || segments.some(({ reason }) => reason);
 /** What keeps a block from being copied: the first one in it that the model does not fully know, or else itself. */
 export const unknownIn = (entry: Entry): BlockRef => (flat(entry).find(isUnknown) ?? entry).view.ref;
 const isFiller = (node: ProseMirrorNode) => node.type === schema.nodes.paragraph && !node.content.size;
 const isEmptyTitle = (node: ProseMirrorNode) => node.type === schema.nodes.detailsSummary && !node.content.size;
-const flat = (entry: Entry): Entry[] => [entry, ...entry.children.flatMap(flat)];
+export const flat = (entry: Entry): Entry[] => [entry, ...entry.children.flatMap(flat)];
 const isPlainRoot = ({ view, parent }: Entry, fragment: Y.XmlFragment) => view.name === "paragraph" && parent === fragment;
 
 /** The selection an edit left, or the nearest place for a caret where it left a divider selected. */

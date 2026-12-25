@@ -528,7 +528,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   }
 
   fileprivate var indents: Bool {
-    selection.flatMap { coordinates.index(of: $0.from.block) }.map { projection.blocks[$0].kind.indents } == true
+    guard let selection, let index = coordinates.index(of: selection.from.block) else { return false }
+    return selection.acrossBlocks || projection.blocks[index].kind.indents
   }
 
   fileprivate func updateMarked(text: String?, change: () -> Void) {

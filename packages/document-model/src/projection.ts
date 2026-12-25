@@ -633,6 +633,11 @@ export function projectionChanges(before: Inspection, after: Inspection, window?
   return { fromRevision: before.projection.revision, toRevision: after.projection.revision, inserted, removed, changed, moved, text };
 }
 
+/** An end of a range over several blocks: in a text block, or before (0) or after (1) a block that holds no others. */
+export function endIsValid(entry: Entry, offset: number): boolean {
+  return entry.view.kind === "text-block" ? offsetIsValid(entry, offset) : !entry.children.length && (offset === 0 || offset === 1);
+}
+
 export function offsetIsValid(entry: Entry, offset: number): boolean {
   if (entry.view.kind !== "text-block" || !Number.isInteger(offset) || offset < 0 || offset > entry.view.length) return false;
   const segment = entry.segments.find((part) => part.kind === "text" && part.start < offset && offset < part.end);

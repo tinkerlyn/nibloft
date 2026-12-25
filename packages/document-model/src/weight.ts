@@ -1,3 +1,4 @@
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import type { Block } from "./projection";
 
 /**
@@ -23,5 +24,13 @@ export function copyWeight(block: Block): number {
     for (const child of block.children) total += copyWeight(child);
   }
   weights.set(block, total);
+  return total;
+}
+
+/** The same for a block of a document the model has made and not written yet. */
+export function nodeWeight(node: ProseMirrorNode): number {
+  if (node.isText) return COPY_ALLOWANCE.run + node.text!.length;
+  let total: number = node.isInline ? COPY_ALLOWANCE.atom : COPY_ALLOWANCE.block;
+  node.forEach((child) => (total += nodeWeight(child)));
   return total;
 }

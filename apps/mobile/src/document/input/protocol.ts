@@ -102,6 +102,8 @@ export interface Patch {
   readonly operations: readonly Operation[];
 }
 
+export type BlockFormat = Exclude<TextBlockType, "codeBlock"> | "quote" | "callout" | "indent" | "outdent";
+
 export type Edit =
   | { readonly type: "insert"; readonly at: Point; readonly text: string }
   | { readonly type: "delete"; readonly range: Selection }
@@ -118,6 +120,8 @@ export type Edit =
   | { readonly type: "moveBlock"; readonly range: Selection; readonly direction: "up" | "down" }
   | { readonly type: "setBlockType"; readonly at: Point; readonly blockType: TextBlockType }
   | { readonly type: "insertBlock"; readonly at: Point; readonly blockType: "divider" | "quote" }
+  /** Over several blocks: what `setBlockType`, a quote, `toggleCallout`, `indent` and `outdent` are at a caret. */
+  | { readonly type: "formatBlocks"; readonly range: Selection; readonly format: BlockFormat }
   /**
    * What was chosen in the "@" list, in place of the "@" and the word typed after it. `expected`: those characters, as the
    * view showed them; `inline`: the node (`InlineNode`) as JSON, which the view passes on unread.

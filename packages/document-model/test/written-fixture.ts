@@ -62,8 +62,12 @@ export function enterInCode(block: TextBlock, offset: number) {
       .endsWith("\n\n");
   return leaves ? { offset: offset - 2, length: 2, typed: "" } : { offset, length: 0, typed: LINE_BREAK };
 }
-/** What else a random walk has: callouts or toggles in place of quotes, code among the lines, or blocks that move past others. */
-export type Extra = "callouts" | "code" | "moves" | "toggles";
+/**
+ * What else a random walk has: callouts or toggles in place of quotes, code among the lines, blocks that move past others, or
+ * a type, a list, a quote, a callout or a depth for several lines at once, with code and toggles among them.
+ */
+export type Extra = "callouts" | "code" | "moves" | "toggles" | "formats";
+export const FORMATS = ["paragraph", "heading", "bulletList", "orderedList", "taskList", "blockquote", "callout", "indent", "outdent"] as const;
 export const range = (block: BlockRef, from: number, to = from) => ({ from: { block, offset: from }, to: { block, offset: to } });
 
 const LISTS = new Set(["bulletList", "orderedList", "taskList"]);
@@ -121,6 +125,13 @@ export function anyEdit(
   /** The toggles that are open, which some keys go by. */
   const open = extra === "toggles" ? { open: all.filter(({ name }) => name === "details" && r(2)).map((toggle) => toggle.ref) } : {};
   if (extra === "moves" && !r(5)) return moving({ type: "moveBlock", block: ref, ...(r(3) ? {} : { to: next.ref }), direction: r(2) ? "up" : "down" });
+  if (extra === "formats" && !r(3)) {
+    const format = FORMATS[r(FORMATS.length)]!;
+    // Lines of one list have others close by.
+    const last = texts[Math.min(texts.length - 1, texts.indexOf(block) + 1 + r(format === "indent" || format === "outdent" ? 1 : 4))]!;
+    const over = { from: { block: ref, offset: at }, to: { block: last.ref, offset: r(last.length + 1) } };
+    return moving({ type: "formatBlocks", range: over, ...(format === "heading" ? { format, level: 2 } : { format }) });
+  }
   switch (r(20)) {
     case 0:
     case 1:

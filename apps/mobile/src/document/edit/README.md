@@ -41,8 +41,8 @@ The adapter turns every editable text block into one display block and every oth
 | Every other block: tables, images, toggles, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
 Cards are plain views laid over the text: UIKit never put `NSTextAttachmentViewProvider` views on screen here. Each holds
-its place with one character, so a selection across several blocks can include them; the model refuses edits that cross
-them. Card previews come from the read model
+its place with one character, so a selection across several blocks can include them; the model refuses edits that would
+take one away or write it anew. Card previews come from the read model
 (`readBlocks` over the editing document), located by the block's ref, and refresh at most once a second after remote
 changes. A contents card reads the headings of the whole page instead: it shows the first three, and **View** lists all
 of them. It also refreshes after the person's own edits, at most once a second. A list item the model protects is read
@@ -159,6 +159,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `toggleTask` | `setBlockAttribute(item, "checked", !checked)` |
 | `toggleCallout` | `liftFromCallout` on a leaf that stands in a callout, else `wrapInCallout`. A line of a list or a quote inside a callout goes into one of its own there; the first line of a list item is refused as `unsupported`, as the web's command does nothing there. |
 | `toggleMark`, `setLink`, in one block or [over several](#marks-over-several-blocks) | `toggleMark`; `setMark`, which replaces every link in the range with the new one, or takes them off, in one undo step |
+| `formatBlocks`, a block type, a quote, a callout or a depth [over several blocks](#block-types-quotes-callouts-and-depth-over-several-blocks) | `formatBlocks` |
 | `setBlockType` paragraph or heading | `setBlockType`; paragraph on a top-level list item's first paragraph is `outdentListItem`; on a nested item it is refused as `unsupported` (outdent moves it to the outer list instead) |
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change, and another kind is `convertToList` on the list: the whole list the item is in changes, as on the web. Refused as `protected` with a card in the list, and as `too-large` for a list beyond the limit of one edit |
 | `insertBlock` | For a quote on a line of text, `wrapInQuote`, or `liftFromQuote` on a line that is in a quote; the caret stays where it was in the line. A quote whose rest would be copied beyond the limit of one edit is refused as `too-large`, and a list item's first line as `unsupported`: the web's command does nothing there. For a divider, and for a quote beside a card or a divider, `insertBlock` before the next root block, and `deleteBlock` on the caret's line when that is an empty line of the page; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
@@ -314,7 +315,40 @@ Bold, italic, underline, strikethrough, code, colour, highlight and links go ove
   a single one; the iPad keeps them.
 - **"Edited by"** changes on the lines whose marks change. The web also marks the ones it went over without a change.
 
-A block type, a quote, a callout or a depth over several blocks is still refused as `unsupported`.
+### Block types, quotes, callouts and depth over several blocks
+
+The Block type menu, its shortcuts, Tab and ⇧Tab apply to every line of a selection over several blocks, also to those it
+only touches with an end (`formatBlocks.ts` in the model). The page ends up as the web's own commands leave it: its
+`documentModelFormatBlocks.test.ts` compares every range of ten pages, and random ones. In short:
+
+- **Text and headings** change each line where it stands. The first line of a list item has to be text, so a heading
+  leaves it alone, or takes the lines out of their lists if no line can change where it stands.
+- **A list** makes an item of each line, in one list with those of its kind right above and below. Lines that are a list
+  of another kind change the whole list. The kind they are already takes them out.
+- **Quote and Highlighted block** wrap the lines in one, and take them out of the one they stand in. Items of a list go in
+  only with their whole list, when the selection reaches a line outside it.
+- **Tab and ⇧Tab** move the items with all that is under them.
+
+What to know beside that:
+
+- **One undo step, all or nothing.** The selection stays over the same text. Someone else's edit in the range that arrives
+  first refuses it as `changed`, as it does a deletion.
+- **Refused as `unsupported`** where the web's command does nothing: Tab with the first item of a list or with a line
+  outside one, a quote or a callout around items of one list alone. Code block and Divider are for one line; so is a to-do's check.
+- **Refused as `protected`, by name:** a card, or a line with something this version does not know, that the edit would
+  write anew. Text and headings write nothing but the lines they change, so they pass over a card without text lines.
+  A toggle holds lines, so it is always in the way while it is a card. Dividers go along.
+- **Refused as `range-too-large`:** more than one update can hold, which is some 300 to 800 lines, depending on the format.
+- **Code** keeps every line it has. Text and headings leave it alone beside other lines, as on the web, and make text of it
+  if only code is selected. In a quote, a callout or an item it stays code. Only code that would have to be the first line
+  of an item becomes text, with a line break for each newline ("Code" under [Known
+  differences](#known-differences-from-the-web)).
+- **Different from the web.** Text on lines that are text already takes those of a list out of it, as for one line here;
+  the web does nothing. Highlighted block chosen again takes the lines out; the web puts another one inside. To-dos made of
+  bullets join the lists of their kind around them, where the web can join others, as it loses the selection.
+  "Edited by" changes on the lines that change; the web also marks the others of a list that changes its kind.
+- **For one line** two things are otherwise, as before: the kind a list already is changes nothing, and a heading on an
+  item's first line is refused.
 
 ## Paste
 
@@ -5248,9 +5282,8 @@ edit of the same lines. These a person can meet in ordinary use:
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
   repairing them, as on `main` (walk seed 346, [What remains](#what-remains)).
-- Block types, quotes, callouts and depths over several blocks, and pasting formatting; moving a block by dragging it;
-  carets of others in the text, and their typing letter by letter. Their names and their changes within seconds are there
-  ([Live rooms](../live/README.md)).
+- Pasting formatting; moving a block by dragging it; carets of others in the text, and their typing letter by letter. Their
+  names and their changes within seconds are there ([Live rooms](../live/README.md)).
 - **What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it: known
   fault, not yet cured** (decided: the deletion may win, as between two browsers). A person selects from the middle of
   one paragraph to the middle of a later one and deletes that or types over it; someone else is typing in a paragraph in

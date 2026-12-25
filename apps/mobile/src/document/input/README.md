@@ -18,7 +18,7 @@ the display projection and never submits the contents of the text view.
   belongs to neither, so the end of one block and the start of the next are
   distinct points. A soft break is U+2028 and an atom occupies one U+FFFC.
   A selection can span several blocks, and so can a deletion, a replacement,
-  a paste, a mark and a link ([below](#a-range-over-several-blocks)).
+  a paste, a mark, a link and a block type ([below](#a-range-over-several-blocks)).
 - Reject isolated surrogates and endpoints inside a surrogate pair. UIKit moves
   the caret by grapheme and handles text-interaction gestures. Swift uses
   composed-character ranges for backspace and forward delete. IMEs and
@@ -96,8 +96,9 @@ and the next one have unit tests that run on the Mac (`test/document/input`).
 ### A range over several blocks
 
 Backspace, a typed key, Return, a cut and a paste over a selection of several
-blocks are one `delete`, `replace` or `paste` edit with the whole range, and a
-mark or a link over it is one `toggleMark` or `setLink`. It is
+blocks are one `delete`, `replace` or `paste` edit with the whole range, a
+mark or a link over it is one `toggleMark` or `setLink`, and a block type, a
+quote, a callout or a depth one `formatBlocks`. It is
 always the last member of its batch. Two rules differ from an edit in one block:
 
 - **Any change by someone else to a block from the first to the last one of the
@@ -268,6 +269,9 @@ Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
 `paste { range, text }`, `deleteBlock { block }` for a divider, `moveBlock
 { range, direction: "up" | "down" }`, `setBlockType { at, blockType }`,
 `insertBlock { at, blockType: "divider" | "quote" }`,
+`formatBlocks { range, format }` for a block type, a quote, a callout, an indent
+or an outdent [over several
+blocks](../edit/README.md#block-types-quotes-callouts-and-depth-over-several-blocks),
 `insertInline { range, expected, inline }` for a choice in the
 ["@" list](../edit/README.md#the--list), `showLinkAs { at, style: "chip" | "link" }`,
 `indent`, `outdent`, `toggleTask`, `toggleCallout { at }`,
@@ -280,7 +284,8 @@ Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
 200 lines, which Swift refuses itself but for a paste into code, and a paste over the
 [paste budget](../edit/README.md#paste), which JavaScript refuses),
 `read-only`, `changed` ([above](#a-range-over-several-blocks)) and
-`range-too-large` (undo could not bring back what the edit deletes). A refusal
+`range-too-large` (undo could not bring back what the edit deletes, or the
+lines to format are more than one update holds). A refusal
 can carry the `name` of the block in the way: a card's label, or how its text
 starts. Events add
 `open { block }` from a card, `openLink { href }` from Open Link or a tap on a

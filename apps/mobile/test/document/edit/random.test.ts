@@ -13,6 +13,7 @@ import {
   scalarBoundary,
   type Acknowledgment,
   type Block,
+  type BlockFormat,
   type Edit,
   type Mark,
   type Selection,
@@ -102,6 +103,7 @@ const marks: Mark[] = [
   { type: "highlight", color: "yellow" },
   { type: "highlight", color: "green" },
 ];
+const formats: BlockFormat[] = ["paragraph", "heading1", "heading3", "bullet", "ordered", "task", "quote", "callout", "indent", "outdent"];
 const blockTypes: TextBlockType[] = ["paragraph", "heading1", "heading2", "heading3", "bullet", "ordered", "task", "codeBlock"];
 
 function offsetIn(rnd: Random, text: string) {
@@ -154,13 +156,14 @@ function singleEdit(rnd: Random, blocks: readonly Block[]): Edit {
   if (roll < 0.67) return { type: "deleteBlock", block: rnd.pick(blocks.filter((item) => item.kind === "divider").concat(block)).ref };
   if (roll < 0.86) return { type: rnd.chance(0.6) ? "undo" : "redo" };
   if (roll < 0.88) return { type: "toggleCallout", at: point(block.ref, at) };
-  if (roll < 0.94) return { type: "insert", at: point(block.ref, at), text: typed(rnd) };
-  // From one block to another, mostly a near one and in the order of the page: deleted, typed or pasted over, or marked.
+  if (roll < 0.9) return { type: "insert", at: point(block.ref, at), text: typed(rnd) };
+  // From one block to another, mostly a near one and in the order of the page: deleted, typed or pasted over, or formatted.
   const start = blocks.indexOf(block);
   const other = rnd.chance(0.7) ? blocks[Math.min(blocks.length - 1, start + 1 + rnd.int(3))] : rnd.pick(blocks);
   const across: Selection = { from: point(block.ref, at), to: point(other.ref, offsetIn(rnd, blockText(other))) };
   const how = rnd.next();
-  if (how < 0.35) return { type: "delete", range: across };
+  if (how < 0.2) return { type: "formatBlocks", range: across, format: rnd.pick(formats) };
+  if (how < 0.4) return { type: "delete", range: across };
   if (how < 0.55) return { type: "replace", range: across, text: typed(rnd) };
   if (how < 0.75) return { type: "paste", range: across, text: pasted(rnd) };
   return how < 0.92 ? { type: "toggleMark", range: across, mark: rnd.pick(marks) } : { type: "setLink", range: across, href: rnd.pick(["example.com", null]) };
@@ -922,8 +925,9 @@ test(`random edits from two panes against a concurrent peer keep every replica, 
   if (seeds.length >= 10) expect(byOutcome.get("paste too-large")).toBeGreaterThan(0);
   // Edits over several blocks are made, and refused for a card or protected text in the range.
   if (seeds.length >= 10) {
-    for (const type of ["delete", "replace", "paste", "toggleMark", "setLink"]) expect(byOutcome.get(`${type} over blocks applied`)).toBeGreaterThan(0);
-    for (const type of ["delete", "toggleMark"]) expect(byOutcome.get(`${type} over blocks protected`)).toBeGreaterThan(0);
+    for (const type of ["delete", "replace", "paste", "toggleMark", "setLink", "formatBlocks"])
+      expect(byOutcome.get(`${type} over blocks applied`)).toBeGreaterThan(0);
+    for (const type of ["delete", "toggleMark", "formatBlocks"]) expect(byOutcome.get(`${type} over blocks protected`)).toBeGreaterThan(0);
   }
 }, 600_000);
 

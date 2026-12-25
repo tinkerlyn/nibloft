@@ -126,6 +126,12 @@ function walk(seed: number, blocks: boolean, code: boolean) {
       const place = (block: TextBlock) => ({ block: block.ref, offset: r(block.length + 1) });
       if (last > first) return { type: "replaceAcrossBlocks", from: place(all[first]!), to: place(all[last]!), text: r(2) ? "" : characters(from) };
     }
+    if (kind === 15 && all.length > 1 && r(2)) {
+      const first = r(all.length - 1);
+      const [from, to] = [all[first]!, all[Math.min(all.length - 1, first + 1 + r(3))]!];
+      const format = (["paragraph", "bulletList", "taskList", "blockquote", "callout", "indent"] as const)[r(6)]!;
+      return { type: "formatBlocks", range: { from: { block: from.ref, offset: 0 }, to: { block: to.ref, offset: to.length } }, format };
+    }
     if (kind === 15) return { type: "convertToList", block: at.ref, listType: "bulletList" };
     return { type: "replaceText", range: range(at.ref, a), text: characters(from) };
   };

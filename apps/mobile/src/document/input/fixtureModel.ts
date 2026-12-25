@@ -16,6 +16,7 @@ import {
   type Acknowledgment,
   type BatchMember,
   type Block,
+  type BlockFormat,
   type Edit,
   type EditBatch,
   type EditIntent,
@@ -28,6 +29,7 @@ import {
   type Selection,
   type Snapshot,
   type Span,
+  type TextBlockType,
 } from "./protocol";
 
 /** The most UTF-16 units one edit may insert, and the most lines one paste may hold, as the editor will refuse. */
@@ -45,6 +47,24 @@ function shiftedProtection(block: Block, range: Span, inserted: number) {
 
 function applyOperation(blocks: readonly Block[], op: Operation): readonly Block[] {
   return applyPatch({ revision: 0, blocks }, { base: 0, revision: 1, operations: [op] }).blocks;
+}
+
+/** A line as another type. */
+function ofKind(block: Block, kind: TextBlockType): Block {
+  const list = kind === "bullet" || kind === "ordered" || kind === "task";
+  return {
+    ...block,
+    kind,
+    depth: list ? (block.depth ?? 0) : undefined,
+    checked: kind === "task" ? (block.checked ?? false) : undefined,
+    marker: undefined,
+    continuation: undefined,
+  };
+}
+
+/** A list item one level deeper or less deep. */
+function indented(block: Block, format: "indent" | "outdent"): Block {
+  return { ...block, depth: Math.min(6, Math.max(0, (block.depth ?? 0) + (format === "indent" ? 1 : -1))) };
 }
 
 /** List markers as the read view draws them: "•" for bullets, consecutive numbers per depth for numbered items. */
@@ -221,6 +241,21 @@ export class FixtureDocument {
         const operations = this.marked(edit, target);
         return typeof operations === "string" ? refused(operations) : applied(this.commit(operations, target), target);
       }
+      if (edit.type === "formatBlocks") {
+        const covered = blocks.slice(index, endBlock + 1);
+        const card = covered.find((item) => item.kind === "card" || item.protected?.length);
+        if (card) return refused("protected");
+        const next = this.formatted(covered, edit.format);
+        return next
+          ? applied(
+              this.commit(
+                next.map((block) => this.restyle(block)),
+                target,
+              ),
+              target,
+            )
+          : refused("unsupported");
+      }
       return refused(blocks.slice(index, endBlock + 1).some((item) => isAtom(item) || item.protected?.length) ? "protected" : "unsupported");
     }
     if (range.from > range.to) return refused("invalid-range");
@@ -327,19 +362,10 @@ export class FixtureDocument {
       case "exitCode":
       case "insertInline":
       case "showLinkAs":
+      case "formatBlocks":
         return refused("unsupported");
       case "setBlockType": {
-        const type = edit.blockType;
-        const list = type === "bullet" || type === "ordered" || type === "task";
-        const next: Block = {
-          ...block,
-          kind: type,
-          depth: list ? (block.depth ?? 0) : undefined,
-          checked: type === "task" ? (block.checked ?? false) : undefined,
-          marker: undefined,
-          continuation: undefined,
-        };
-        return applied(this.commit([this.restyle(next)], target), target);
+        return applied(this.commit([this.restyle(ofKind(block, edit.blockType))], target), target);
       }
       case "toggleCallout": {
         const callouts = block.callouts ? undefined : [{ ref: `${block.ref}:callout`, emoji: "💡", first: true as const, last: true as const }];
@@ -349,10 +375,7 @@ export class FixtureDocument {
       case "outdent":
       case "toggleTask": {
         if (edit.type === "toggleTask" ? block.kind !== "task" : !isList(block)) return refused("unsupported");
-        const next: Block =
-          edit.type === "toggleTask"
-            ? { ...block, checked: !block.checked }
-            : { ...block, depth: Math.min(6, Math.max(0, (block.depth ?? 0) + (edit.type === "indent" ? 1 : -1))) };
+        const next: Block = edit.type === "toggleTask" ? { ...block, checked: !block.checked } : indented(block, edit.type);
         return applied(this.commit([this.restyle(next)], target));
       }
     }
@@ -450,6 +473,26 @@ export class FixtureDocument {
         return { ...run, marks: remove || !mark ? others : [...others, mark] };
       }),
     }));
+  }
+
+  /** Lines in another format, all of them the same: nothing else of the web's rules for several blocks. */
+  private formatted(covered: readonly Block[], format: BlockFormat): Block[] | undefined {
+    const lines = covered.filter((block) => !isAtom(block));
+    if (format === "quote") {
+      const quoted = lines.every((block) => block.quote);
+      return lines.map((block) => ({ ...block, quote: (block.quote ?? 0) + (quoted ? -1 : 1) || undefined }));
+    }
+    if (format === "callout") {
+      const ref = lines.some((block) => !block.callouts) && `${lines[0]!.ref}:callout`;
+      return lines.map((block, index) => ({
+        ...block,
+        callouts: ref ? [{ ref, emoji: "💡", ...(!index && { first: true as const }), ...(index === lines.length - 1 && { last: true as const }) }] : undefined,
+      }));
+    }
+    if (format === "indent" || format === "outdent") {
+      return lines.every(isList) ? lines.map((block) => indented(block, format)) : undefined;
+    }
+    return lines.map((block) => ofKind(block, format));
   }
 
   private restyle(next: Block): Operation {

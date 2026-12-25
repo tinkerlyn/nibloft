@@ -486,13 +486,86 @@ do { // The line breaks inside code are real ones on the pasteboard, wherever th
   }
 }
 
-do { // Another block type and the like over several blocks are still refused.
-  for action in [InputAction.blockType("heading1"), .indent, .insertBlock("divider"), .callout] {
+// A block type, a quote, a callout and a depth over several blocks go to JavaScript as one edit over the range.
+let bullets = five.map { block($0.ref, $0.text, .bullet) }
+let formats: [(InputAction, String)] = [
+  (.blockType("paragraph"), "paragraph"), (.blockType("heading2"), "heading2"), (.blockType("task"), "task"), (.insertBlock("quote"), "quote"),
+  (.callout, "callout"), (.indent, "indent"), (.outdent, "outdent"), (.text("\t"), "indent"),
+]
+for (action, format) in formats {
+  var screen = InputScreen(bullets)
+  screen.select(three)
+  screen.submit(action)
+  check(screen.last?.type == .formatBlocks && screen.last?.range == three && screen.last?.format == format, "\(action) over blocks")
+  check(screen.refusals.isEmpty, "\(action) over blocks is not refused")
+}
+do {
+  for action in [InputAction.blockType("codeBlock"), .insertBlock("divider"), .task] {
     var screen = InputScreen(five)
     screen.select(three)
     screen.submit(action)
     check(screen.sent.isEmpty && screen.refusals.map(\.reason) == [.unsupported], "\(action) over blocks is refused")
   }
+  for action in [InputAction.indent, .outdent, .text("\t")] {
+    var screen = InputScreen(five)
+    screen.select(three)
+    screen.submit(action)
+    check(screen.sent.isEmpty && screen.refusals.map(\.reason) == [.unsupported], "\(action) over lines outside a list is refused, and types no tab over them")
+    screen = InputScreen(five.dropLast(2) + bullets.suffix(2))
+    screen.select(three)
+    screen.submit(action)
+    check(screen.last?.type == .formatBlocks, "\(action) goes when a later line is in a list")
+  }
+  // Which cards these are passed over is JavaScript's to judge, as with a mark.
+  var screen = InputScreen([block("a", "one"), card("t", "Table"), block("b", "two")])
+  screen.select(from(at("a", 1), to: at("b", 1)))
+  screen.submit(.blockType("heading1"))
+  screen.refused(.protected, name: "Table")
+  check(screen.sent.count == 1 && screen.refusals == [RefusedInput(reason: .protected, name: "Table")], "a refusal names the card")
+}
+
+/// The three lines as items: other blocks, with the same text.
+let listed = [block("x", "first line", .bullet), block("y", "second line", .bullet), block("z", "third line", .bullet)]
+let items = from(at("x", 6), to: at("z", 5))
+do { // Lines made a list are other blocks. What was pressed over them before the answer is for the same lines.
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.blockType("bullet"))
+  screen.submit(.mark(.bold))
+  screen.submit(.indent)
+  screen.applied([blocks(1, 3, listed)], selecting: items)
+  check(screen.selection == items && screen.last?.type == .toggleMark && screen.last?.range == items, "bold goes to the items")
+  screen.applied([], selecting: items)
+  check(screen.last?.type == .formatBlocks && screen.last?.format == "indent" && screen.last?.range == items, "and so does Tab after it")
+  check(screen.refusals.isEmpty, "nothing is refused: \(screen.refusals)")
+
+  // A tap elsewhere before the answer: the list is made, and the caret stays where the person put it.
+  screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.blockType("bullet"))
+  screen.select(InputSelection(at("e", 2)))
+  screen.submit(.text("k"))
+  screen.applied([blocks(1, 3, listed)], selecting: items)
+  check(screen.selection == InputSelection(at("e", 2)) && screen.last?.type == .insert && screen.last?.at == at("e", 2), "typing goes to the tapped place")
+}
+
+// The rule of an edit over several blocks: someone else's change to a line of the range refuses it, one beside it moves it.
+for (name, op) in [("in the first line", splice("b", 0, 0, "x")), ("in between", splice("c", 3, 3, "x")), ("in the last line", splice("d", 10, 10, "x")),
+                   ("a new line", blocks(2, 0, [block("n", "new")])), ("a line gone", blocks(2, 1, []))] {
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.blockType("bullet"))
+  screen.remote(op)
+  screen.refused(.stale)
+  check(screen.sent.count == 1 && screen.refusals.map(\.reason) == [.changed], "a list waits while someone changes \(name): refused, and says so")
+}
+for (change, op, moved) in beside {
+  var screen = InputScreen(five)
+  screen.select(three)
+  screen.submit(.blockType("bullet"))
+  screen.remote(op)
+  screen.refused(.stale)
+  check(screen.sent.count == 2 && screen.last?.format == "bullet" && screen.last?.range == moved && screen.refusals.isEmpty, "a list after \(change)")
 }
 
 do { // Move up and Move down name what is selected, whatever is in it: JavaScript knows what can move.

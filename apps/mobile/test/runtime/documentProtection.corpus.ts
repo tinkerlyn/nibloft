@@ -176,7 +176,7 @@ function exercise(scenario: Scenario, type: EditIntent["type"], crossing?: reado
     if ("inline" in scenario) {
       if (
         scenario.inline === "attribute" &&
-        ["replaceText", "toggleMark", "setMark", "deleteBlock", "splitBlock", "joinBlocks", "insertHardBreak"].includes(type)
+        ["replaceText", "toggleMark", "setMark", "formatBlocks", "deleteBlock", "splitBlock", "joinBlocks", "insertHardBreak"].includes(type)
       ) {
         check(!result.ok && result.reason === "protected-content", "A paragraph with an unknown attribute was editable");
       }

@@ -156,6 +156,11 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
     mark: "link",
     attrs: { href: "https://example.com/" },
   }),
+  formatBlocks: ({ first, next }) => ({
+    type: "formatBlocks",
+    range: { from: { block: first, offset: 0 }, to: { block: next, offset: 0 } },
+    format: "blockquote",
+  }),
   insertBlock: ({ root }) => ({ type: "insertBlock", before: root, blockType: "orderedList", attrs: { start: 5 } }),
   setBlockAttribute: ({ first }) => ({ type: "setBlockAttribute", block: first, key: "color", value: "red" }),
   setBlockType: ({ first }) => ({ type: "setBlockType", block: first, blockType: "heading", level: 2 }),
