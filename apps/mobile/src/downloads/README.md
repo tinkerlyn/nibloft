@@ -48,6 +48,16 @@ Page-opening screens can get the controller with `useDownloadQueue()`. The sideb
 
 The asset manifest gives attachment identities and hashes. The linked quote block gives an attachment ID. The current mobile API omits its owning page ID. The optional `QuoteSource` resolver accepts an authorized mapping. Until one is available on the live server, such a quote is incomplete.
 
+### The page that is typed into
+
+A page open in the plain field of a [draft](../document/edit/README.md#drafts-made-on-the-ipad) writes rows to
+`document_updates` as someone types, and its body on the server changes as they arrive there. The queue checks such a page
+when typing starts on a page whose rows were all sent, and once more when the server has all of them: that check brings
+the body a draft needs to go over to the native editor. In between there is nothing to learn, and the page is checked at
+most once in 10 seconds. It used to be checked after every keystroke: 29 requests in the first three seconds of typing,
+which used up the 30 Document requests a minute that the typing itself is sent with, so that a new page's text reached the
+server about a minute late. A page an editing session holds is not checked at all; the session reads the page itself.
+
 ## Body adapters
 
 The native queue registers Document, the account model’s Database adapter, Notebook and Whiteboard. When discovery advertises `operations.annotations.reconcile`, the File adapter in `pdf.ts` reads a full annotation snapshot. Older instances keep the built-in original-only File fallback. Its placeholder version `"file"` lets opening the File obtain a verified original while the File stays incomplete. The PDF reader calls `readAsset(pageId, fileId, sha256)` and displays the file only on an exact match.

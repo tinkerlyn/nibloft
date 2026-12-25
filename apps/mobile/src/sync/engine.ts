@@ -214,6 +214,10 @@ export class SyncEngine {
   private state: SyncState = { phase: "idle" };
   private readonly listeners = new Set<() => void>();
   private running?: Promise<SyncState>;
+  /** `sync` was called while a pass ran. */
+  private askedAgain = false;
+  /** When the last pass read which queued commands to send. */
+  private plannedAt = 0;
   private checkingDiscussion?: Promise<void>;
   private checkingSpaces?: Promise<SpaceCatalog>;
   private removingSpace?: Promise<void>;
@@ -1665,14 +1669,31 @@ export class SyncEngine {
   };
 
   sync(): Promise<SyncState> {
-    if (this.running) return this.running;
+    if (this.running) {
+      this.askedAgain = true;
+      return this.running;
+    }
     const checking = this.checkingDiscussion ?? this.checkingSpaces ?? this.removingSpace;
     if (checking) return checking.catch(() => undefined).then(() => this.sync());
     if (this.frozen || this.waitingToRetry()) return Promise.resolve(this.state);
-    this.running = this.pass().finally(() => {
+    this.running = this.passes().finally(() => {
       this.running = undefined;
     });
     return this.running;
+  }
+
+  /**
+   * A pass, and one more when a caller asked for a command to be sent that was queued after the pass had last chosen
+   * what to send: its request goes out now, not with the next regular sync.
+   */
+  private async passes(): Promise<SyncState> {
+    for (;;) {
+      this.askedAgain = false;
+      const state = await this.pass();
+      if (!this.askedAgain || state.phase !== "idle" || this.frozen) return state;
+      const queued = await this.replica.read<{ id: string }>("SELECT id FROM sync_outbox WHERE state = 'queued'");
+      if (!queued.some(({ id }) => commandTime(id) >= this.plannedAt)) return state;
+    }
   }
 
   /** Call after a completed sign-in. The pass will validate the new session before replay. */
@@ -2167,6 +2188,7 @@ export class SyncEngine {
           }
           if (!taskPullFailure) readyTasks = await this.replica.write((tx) => reconcileTaskChecks(tx, this.services, context));
         }
+        this.plannedAt = this.now();
         const batch = await planBatch(
           this.replica,
           context,

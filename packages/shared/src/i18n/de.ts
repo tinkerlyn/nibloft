@@ -5009,4 +5009,7 @@ export const de: Catalogue = {
   "mobileDocumentEditor.mentions": "Vorschläge",
   "mobileDocumentEditor.mentions.count": { one: "{count} Vorschlag", other: "{count} Vorschläge" },
   "mobileDocumentEditor.banner": "Seitenstatus",
+  "mobileDocumentEditor.unsent.waiting": "Noch nicht gesendet",
+  "mobileDocumentEditor.unsent.offline": "Offline · Änderungen werden gesendet, sobald du wieder online bist.",
+  "mobileDocumentEditor.unsent.none": "Keine ungesendeten Änderungen mehr",
 };

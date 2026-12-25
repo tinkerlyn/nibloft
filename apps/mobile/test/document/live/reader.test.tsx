@@ -15,6 +15,8 @@ const h = vi.hoisted(() => ({
   readiness: { status: "ready" } as object,
   mounts: 0,
   openEditing: vi.fn(),
+  /** The account's drafts, as `LocalDocument` gives them to the page below it. */
+  drafts: undefined as { watchUnsent: ReturnType<typeof vi.fn> } | undefined,
   account: { identity: { issuer: "https://127.0.0.1:4100", instanceId: "i", userId: "u" } },
 }));
 function record(kind: string, props: object) {
@@ -32,7 +34,11 @@ vi.mock("react", async () => {
 });
 vi.mock("react-native", () => ({
   ActivityIndicator: () => null,
-  Text: () => null,
+  Text: (props: object) => {
+    record("text", props);
+    return null;
+  },
+  AccessibilityInfo: { announceForAccessibilityWithOptions: vi.fn() },
   View: (props: { children?: ReactNode }) => {
     record("view", props);
     return props.children;
@@ -65,7 +71,10 @@ vi.mock("../../../src/document/read/blocks", () => ({
 }));
 vi.mock("../../../src/document/read/load", () => ({ loadDocument: async () => h.document }));
 vi.mock("../../../src/document/read/usePageImages", () => ({ usePageImages: () => undefined, useCardPreviews: () => undefined }));
-vi.mock("../../../src/document/LocalDocument", () => ({ LocalDocument: ({ children }: { children: ReactNode }) => children }));
+vi.mock("../../../src/document/LocalDocument", async () => {
+  const { DraftStore } = await import("../../../src/document/UnsentStatus");
+  return { LocalDocument: ({ children }: { children: ReactNode }) => <DraftStore.Provider value={h.drafts as never}>{children}</DraftStore.Provider> };
+});
 vi.mock("../../../src/document/edit/DocumentEditor", () => ({ DocumentEditor: () => null }));
 vi.mock("../../../src/sync/native", () => ({ openDocumentDrafts: vi.fn(), openDocumentEditing: h.openEditing, flushDocumentDrafts: vi.fn() }));
 
@@ -109,6 +118,7 @@ const text = (shown: string) => ({ version: "1", shown, blocks: [{ key: "b", kin
 beforeEach(() => {
   h.nodes.clear();
   h.mounts = 0;
+  h.drafts = undefined;
   vi.clearAllMocks();
   h.documents = { snapshot: true, liveRead: true, presence: true, livePath: "/collab?device=1" };
   h.document = text("1");
@@ -181,4 +191,26 @@ it("opens no room for a server without live routes, and shows the page while the
   expect(h.openEditing).toHaveBeenCalledOnce();
   expect(recorded("block")).toHaveLength(1);
   expect(people()).toEqual([]);
+});
+
+it("says that edits of the page are not sent, made in the editor before, beside the people who are there", async () => {
+  let tell: (status: string | undefined, sent: boolean) => void = () => {};
+  const stop = vi.fn();
+  h.drafts = { watchUnsent: vi.fn((_pageId, listener) => ((tell = listener), stop)) };
+  const editing = fakeEditing();
+  h.openEditing.mockResolvedValue(editing);
+  await show();
+  expect(h.drafts.watchUnsent).toHaveBeenCalledExactlyOnceWith("p", expect.any(Function));
+  const said = () => recorded("text").map(({ children }) => String(children).trim());
+  expect(said().filter((text) => text.includes("unsent"))).toEqual([]);
+  await act(async () => {
+    editing.name("Ada");
+    tell("offline", false);
+  });
+  expect(said()).toContain("mobileDocumentEditor.unsent.offline");
+  expect(people()).toEqual(["editor.presence Ada"]);
+  await act(async () => tell(undefined, true));
+  expect(said().filter((text) => text.includes("unsent"))).toEqual([]);
+  await act(async () => root.render(null));
+  expect(stop).toHaveBeenCalledOnce();
 });

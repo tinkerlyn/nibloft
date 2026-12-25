@@ -7,16 +7,22 @@ import type { AccountIdentity } from "../connection/types";
 import { colors, space } from "../design/tokens";
 import { flushDocumentDrafts, openDocumentDrafts, wakeAccountSync } from "../sync/native";
 import type { DocumentDrafts, Typing } from "./drafts";
+import { DraftStore, PageStatus } from "./UnsentStatus";
 
-/** `waiting`: what shows while the draft waits for the page's body (the page loading, or why it cannot yet). */
-export function LocalDocument({ pageId, children, waiting }: { pageId: string; children: ReactNode; waiting?: ReactNode }) {
+/**
+ * `waiting`: what shows while the draft waits for the page's body (the page loading, or why it cannot yet). `editor`: the
+ * native editor takes this field's place once the draft retires, which it then may while nobody is in the field.
+ */
+export function LocalDocument({ pageId, children, waiting, editor = false }: { pageId: string; children: ReactNode; waiting?: ReactNode; editor?: boolean }) {
   const identity = useAccountPreferences().account?.identity;
   const [local, setLocal] = useState<{ store: DocumentDrafts; identity: typeof identity; pageId: string }>();
+  const [opened, setOpened] = useState<{ store: DocumentDrafts; identity: typeof identity }>();
   useEffect(() => {
     if (!identity) return;
     let live = true;
     let stop: (() => void) | undefined;
     void openDocumentDrafts(identity).then(async (store) => {
+      if (live) setOpened({ store, identity });
       /** Whether it is known if there is a draft to offer, or the page has closed. */
       const look = async () => {
         const authored = await store.authored(pageId);
@@ -35,8 +41,14 @@ export function LocalDocument({ pageId, children, waiting }: { pageId: string; c
       stop?.();
     };
   }, [identity, pageId]);
-  if (!identity || local?.identity !== identity || local.pageId !== pageId) return children;
-  return <MountedDraft key={pageId} store={local.store} identity={identity} pageId={pageId} waiting={waiting}>{children}</MountedDraft>;
+  const drafted = !!identity && local?.identity === identity && local.pageId === pageId;
+  return (
+    <DraftStore.Provider value={identity && opened?.identity === identity ? opened.store : undefined}>
+      {drafted
+        ? <MountedDraft key={pageId} store={local.store} identity={identity} pageId={pageId} waiting={waiting} editor={editor}>{children}</MountedDraft>
+        : children}
+    </DraftStore.Provider>
+  );
 }
 
 type Read = NonNullable<Awaited<ReturnType<DocumentDrafts["read"]>>>;
@@ -74,13 +86,16 @@ function discardMessage({ edits, server, missing }: Read, t: ReturnType<typeof u
   ].filter(Boolean).join(" ");
 }
 
-function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
-  store: DocumentDrafts; identity: AccountIdentity; pageId: string; children: ReactNode; waiting?: ReactNode;
+function MountedDraft({ store, identity, pageId, children, waiting: forBody, editor }: {
+  store: DocumentDrafts; identity: AccountIdentity; pageId: string; children: ReactNode; waiting?: ReactNode; editor: boolean;
 }) {
   const { t, scheme } = useAccountPresentation();
   const [draft, setDraft] = useState<Read>();
   const [error, setError] = useState(false);
   const [started, setStarted] = useState(false);
+  /** The draft has gone over to the native editor, which is about to take this field's place: it takes no more typing. */
+  const [handedOver, setHandedOver] = useState(false);
+  const focused = useRef(false);
   const live = useRef(false);
   const base = useRef<Uint8Array | undefined>(undefined);
   const task = useRef<Promise<void> | undefined>(undefined);
@@ -91,9 +106,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   const access = useRef(0);
   /** The text left the screen as access came into question. What was typed and not stored waits, to be shown and saved again. */
   const hidden = useRef(false);
-  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const refresh = useRef<(() => Promise<void>) | undefined>(undefined);
-  const flush = () => { void flushDocumentDrafts(identity)?.catch(() => undefined); };
 
   useEffect(() => {
     live.current = true;
@@ -113,6 +126,10 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       const value = await store.read(pageId);
       // A save under way reads again as it ends.
       if (!active || current !== revision || task.current) return;
+      const over = !value && store.handedOver(pageId);
+      setHandedOver(over);
+      // The text stays as it is until the editor shows it.
+      if (over) return;
       if (queued.current === undefined) {
         // With nothing to show the base stays, for a last event of the field (`onChangeText`).
         hidden.current = !value;
@@ -134,7 +151,8 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       base.current = value?.base;
       setDraft(value);
       if (value || locked) {
-        release = store.retain(pageId);
+        // The native view cannot take a caret over: while someone is in the field, the page stays in it.
+        release = store.retain(pageId, editor ? () => !focused.current && !task.current && queued.current === undefined : undefined);
         refresh.current = read;
         stop = store.subscribe(pageId, (accessChanged) => { void read(accessChanged).catch(() => undefined); });
         return read();
@@ -145,7 +163,6 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
       active = false;
       stop?.();
       refresh.current = undefined;
-      clearTimeout(timer.current);
       // The page closes: what is still to be stored is tried once more, before the draft is released.
       if (proven.current) submit();
       void Promise.resolve(task.current).finally(async () => {
@@ -153,7 +170,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
         void flushDocumentDrafts(identity)?.catch(() => undefined);
       }).catch(() => undefined);
     };
-  }, [store, identity, pageId]);
+  }, [store, identity, pageId, editor]);
 
   /**
    * A save was refused for want of access. What was typed while the page could still be edited is stored under the lock
@@ -172,7 +189,6 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
 
   function submit() {
     if (task.current) return;
-    clearTimeout(timer.current);
     const write = async () => {
       let retried = false;
       while (queued.current !== undefined) {
@@ -206,9 +222,8 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
     };
     task.current = write().finally(() => {
       task.current = undefined;
-      if (!live.current) return;
-      timer.current = setTimeout(flush, 400);
-      void refresh.current?.().catch(() => undefined);
+      // The save scheduled its request itself (`DocumentSender.edited`): a request after every pause used the minute's up.
+      if (live.current) void refresh.current?.().catch(() => undefined);
     });
   }
 
@@ -235,14 +250,20 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
   );
   return (
     <View style={{ gap: space[2] }}>
-      {draft.issue === "rich" && children}
+      <PageStatus pageId={pageId} store={store} explained={!!draft.issue || error} />
+      {draft.issue === "rich" && <DraftStore.Provider value={undefined}>{children}</DraftStore.Provider>}
       {(draft.issue !== "rich" || !!draft.text) && !lost && <TextInput
         accessibilityLabel={t("documentReader.pageText")}
         placeholder={t("documentReader.pageText")}
         placeholderTextColor={colors.labelSecondary[scheme]}
         style={{ color: colors.labelPrimary[scheme], minHeight: 100, fontSize: 17, textAlignVertical: "top" }}
         value={draft.text}
-        editable={editable(draft)}
+        editable={editable(draft) && !handedOver}
+        onFocus={() => { focused.current = true; }}
+        onBlur={() => {
+          focused.current = false;
+          void refresh.current?.().catch(() => undefined);
+        }}
         multiline
         scrollEnabled={false}
         maxLength={24_000}
@@ -294,7 +315,7 @@ function MountedDraft({ store, identity, pageId, children, waiting: forBody }: {
         ]))}
       </View>}
       {/* Text a restore could not place, or typed while access had ended: the page itself is still there, below it. */}
-      {draft.recovered && (draft.issue === "dependencies" || draft.issue === "ended") && children}
+      {draft.recovered && (draft.issue === "dependencies" || draft.issue === "ended") && <DraftStore.Provider value={undefined}>{children}</DraftStore.Provider>}
     </View>
   );
 }

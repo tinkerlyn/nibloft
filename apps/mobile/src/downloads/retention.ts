@@ -40,6 +40,12 @@ const dirtyQuery = `SELECT page_id AS id FROM document_updates WHERE origin = 'l
  UNION SELECT row_id FROM database_file_uploads
  UNION SELECT database_id FROM database_file_uploads`;
 
+/** The pages with Document rows the server has not acknowledged. */
+export function* unsentDocuments(tx: ReadTransaction): Task<Set<string>> {
+  const rows = yield* tx.all<{ page_id: string }>("SELECT DISTINCT page_id FROM document_updates WHERE origin = 'local' AND acknowledged = 0");
+  return new Set(rows.map(({ page_id }) => page_id));
+}
+
 export function* dirtyPages(tx: ReadTransaction, drafts?: DraftSnapshot): Task<Set<string>> {
   const pages = new Set(drafts?.pages);
   for (const { id } of yield* tx.all<{ id: string | null }>(dirtyQuery)) if (id) pages.add(id);

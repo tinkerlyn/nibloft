@@ -24,8 +24,11 @@ type Props = {
   queue: DownloadQueue | undefined;
   /** Where in the page to open it. */
   place?: Place;
-  /** The read view: with `LocalDocument` as before (`true`), or alone, under the editor. */
-  read: (local: boolean) => ReactNode;
+  /**
+   * The read view: with `LocalDocument` as before (`true`), or alone, under the editor. `editable`: this page shows the
+   * editor once a draft in `LocalDocument` retires, so the draft may do that while it is open (`DocumentDrafts.retain`).
+   */
+  read: (local: boolean, editable?: boolean) => ReactNode;
 };
 
 type Choice =
@@ -136,7 +139,7 @@ export function EditablePage({ pageId, pages, fill, queue, place, read }: Props)
   );
   if (failed || !identity || !queue) return read(true);
   if (choice?.pageId !== pageId) return frame(<Pending />);
-  if (choice.kind === "draft") return read(true);
+  if (choice.kind === "draft") return read(true, true);
   const flush = () => void flushDocumentDrafts(identity)?.catch(() => undefined);
   const catalog = pages?.get(pageId);
   const locked = catalog?.locked === true && (catalog.role === "full" || catalog.role === "editor");

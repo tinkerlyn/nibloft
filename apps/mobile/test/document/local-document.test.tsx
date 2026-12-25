@@ -25,7 +25,7 @@ const h = vi.hoisted(() => ({
   store: {
     authored: vi.fn(async () => true), locked: vi.fn(async () => false), read: vi.fn(),
     retain: vi.fn(), subscribe: vi.fn(), save: vi.fn(), retry: vi.fn(), discard: vi.fn(),
-    typing: vi.fn(), keepOvertaken: vi.fn(),
+    typing: vi.fn(), keepOvertaken: vi.fn(), handedOver: vi.fn(() => false), watchUnsent: vi.fn(() => () => {}),
   },
 }));
 vi.mock("expo-crypto", () => ({
@@ -40,6 +40,8 @@ vi.mock("react", async () => {
 });
 vi.mock("react-native", () => ({
   Alert: { alert: h.alert },
+  AccessibilityInfo: { announceForAccessibilityWithOptions: vi.fn() },
+  StyleSheet: { create: (rules: unknown) => rules },
   View: ({ children }: { children: ReactNode }) => children,
   Text: ({ children }: { children: string }) => {
     useLayoutEffect(() => {

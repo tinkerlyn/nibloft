@@ -5000,4 +5000,7 @@ export const it: Catalogue = {
   "mobileDocumentEditor.mentions": "Suggerimenti",
   "mobileDocumentEditor.mentions.count": { one: "{count} suggerimento", other: "{count} suggerimenti" },
   "mobileDocumentEditor.banner": "Stato della pagina",
+  "mobileDocumentEditor.unsent.waiting": "Non ancora inviato",
+  "mobileDocumentEditor.unsent.offline": "Offline · Le modifiche verranno inviate alla riconnessione.",
+  "mobileDocumentEditor.unsent.none": "Nessuna modifica da inviare",
 };

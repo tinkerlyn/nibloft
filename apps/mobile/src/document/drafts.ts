@@ -3,11 +3,15 @@ import {
   recordPersonalDocumentOrigin, supportsDocumentHolds, type DraftedDocument,
 } from "../policy/document-access";
 import { ConnectionError } from "../connection/errors";
-import { applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, Item, mergeDeleteSets, Skip } from "yjs";
+import {
+  applyUpdate, ContentString, decodeUpdate, Doc, encodeStateAsUpdate, encodeStateVector, getState, Item, mergeDeleteSets, Skip, type XmlElement,
+} from "yjs";
 import { purgePageDownloads } from "../downloads/purge";
 import { documentBodySelection, readableDocument, readableRows } from "../downloads/store";
 import { canCreatePage } from "../sidebar/creationAccess";
-import { appendDocumentUpdate, oweLogScrub, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
+import {
+  appendDocumentUpdate, oweLogScrub, replaceLocalDocumentUpdates, type ReadTransaction, type Replica, type Task, type WriteTransaction,
+} from "../storage";
 import { retireDocumentSearch } from "../storage/base/search";
 import { guardCommit, storageTransaction } from "../storage/transaction";
 import { readCatalogState } from "../sync/catalog";
@@ -35,8 +39,9 @@ import {
   unsentEditorRows,
 } from "./edit/access";
 import { accessUnknown, draftOutOfView, hiddenTyping, outOfView, relistTyping, trashRequested } from "./edit/rows";
-import { addedText, readable } from "./edit/typed";
+import { addedText, deletesItemsOf, insertsOnlyTyped, readable } from "./edit/typed";
 import { AccountSender } from "./edit/largePages";
+import { watchUnsent, type UnsentClock, type UnsentRows, type UnsentStatus } from "./unsent";
 import { DocumentRequestBudget, type DocumentUpdateWire, type DraftPolicy, type SendContext, type SendUpdates } from "./edit/send";
 
 export function* seedDocument(tx: WriteTransaction, pageId: string, command: string, databaseId?: string): Task<void> {
@@ -89,6 +94,8 @@ const authority = new Set([documentEditHolds, "document_drafts", "sync_catalog",
 const watched = new Set([...authority, "document_updates", "sync_detached_updates", "download_pages"]);
 /** Tables whose commits can end an editing session's access to its page. */
 const access = new Set([documentEditHolds, "sync_catalog", "sync_frames", "sync_recovery", "database_frames", "database_selections"]);
+/** Tables whose commits can confirm a page created on this iPad. */
+const confirming = new Set(["sync_outbox", "sync_frames", "database_frames", "database_selections"]);
 /** A read whose text the reader lets the person edit. */
 const editable = ({ base, issue }: DraftRead) => !!base && (!issue || issue === "upgrade" || issue === "clock");
 const shown = (refusal: Refusal | Block): Refusal => (refusal === "too-large" ? "rejected" : refusal);
@@ -150,7 +157,13 @@ const sameTyping = (a: Typing | undefined, b: Typing) =>
  * access. `commits` counts those that could, so that a read one of them overtook opens nothing. `confirmed`: the live
  * policy confirms the page's space as the account's own.
  */
-type Pane = { count: number; stop: () => void; commits: number; open: boolean; typing?: Typing; deadline: () => boolean; confirmed: () => boolean };
+type Pane = {
+  count: number; stop: () => void; commits: number; open: boolean; typing?: Typing; deadline: () => boolean; confirmed: () => boolean;
+  /** What the panes that can go over to the editor say of their field (`retain`). */
+  idle: Set<() => boolean>;
+  /** The draft retired while these panes held it. */
+  handedOver?: boolean;
+};
 
 /** Keeps the whole text of a save as the draft's plain-text buffer. `seen`: the editor's text, for the first such save. */
 function* keepBuffer(tx: WriteTransaction, id: string, draft: Draft, value: string, seen: string | undefined, personal: boolean): Task<void> {
@@ -173,6 +186,49 @@ function* keepBuffer(tx: WriteTransaction, id: string, draft: Draft, value: stri
   const typed = before === undefined ? "" : addedText(before, value);
   if (previous === null) yield* recordDraftText(tx, id, draft.create_id, typed);
   else yield* appendDraftText(tx, id, draft.create_id, typed);
+}
+
+/**
+ * A draft's last row, while no request was made with it: the next change typed in the same place goes into it, so that a
+ * minute of typing is a few rows to send and not hundreds. `client`: the Yjs client whose items the row holds, all of
+ * them, and no other row has any. `typed`: what its changes typed (`recordDraftText`).
+ */
+type OpenRow = { operationId: string; client: number; typed: string };
+/** A row that would grow over this is left as it is. Sixteen such rows fit into one request. */
+const OPEN_ROW_LIMIT = 8 * 1024;
+
+/**
+ * The row the change typed on `editor` goes into: still the page's last one, and all of it is in the text the change was
+ * typed on. In a second pane, whose text can lack the last change of the first, it is not.
+ */
+function* rowTyped(tx: ReadTransaction, id: string, open: OpenRow | undefined, editor: Doc, doc: Doc): Task<OpenRow | undefined> {
+  if (!open || getState(editor.store, open.client) !== getState(doc.store, open.client)) return;
+  const [last] = yield* tx.all<{ operation_id: string; pending: number }>(
+    "SELECT operation_id, origin = 'local' AND acknowledged = 0 AS pending FROM document_updates WHERE page_id = ? ORDER BY sequence DESC LIMIT 1", [id]);
+  return last?.pending && last.operation_id === open.operationId ? open : undefined;
+}
+
+/**
+ * Changes `editor`, which holds `base`, to `value`, and gives the row for it: the change alone, or with what `into` holds
+ * when it goes into that row. Nothing when it can't: the row would be too large, or the change did more than its record
+ * tells (it deleted text that is not the row's own, or inserted text that is not in what it typed), which has to stay
+ * visible in a row of its own (`deletesOthersText`, `endedTyping`). `editor` is changed then, and of no use.
+ * `open`: whether the next change may go into this row, by the same rule.
+ */
+function changeRow(editor: Doc, base: Uint8Array | undefined, paragraphs: XmlElement[], value: string, into?: OpenRow) {
+  const before = draftText(paragraphs);
+  const vector = encodeStateVector(editor);
+  const clocks = new Map([...editor.store.clients.keys()].map((client) => [client, getState(editor.store, client)]));
+  if (into) editor.clientID = into.client;
+  const client = editor.clientID;
+  editDraft(editor, paragraphs, value);
+  const bytes = encodeStateAsUpdate(editor, vector);
+  const typed = addedText(before, value);
+  const open = !!base && insertsOnlyTyped(bytes, typed) && deletesItemsOf(base, bytes).every((own) => own === client);
+  if (!into) return { bytes, typed, client, open };
+  clocks.delete(client);
+  const whole = encodeStateAsUpdate(editor, encodeStateVector(clocks));
+  return open && whole.byteLength <= OPEN_ROW_LIMIT ? { bytes: whole, typed: into.typed + typed, client, open } : undefined;
 }
 
 function* confirmed(tx: ReadTransaction, id: string, database: string | null): Task<boolean | undefined> {
@@ -335,6 +391,13 @@ function* hasUnsentText(tx: ReadTransaction, id: string, createId: string): Task
 function* recheckingOwnPage(tx: ReadTransaction, id: string, draft: Draft, catalog: CatalogState): Task<boolean> {
   return !!catalog.reset && draft.generation === catalog.watermark.incarnation &&
     (yield* confirmed(tx, id, draft.database_id)) === true && (yield* confirmsPersonalDocument(tx, id));
+}
+
+/** Undoes a draft's retirement that followed its last acknowledgement: an end of access or a Discard leaves its reason. */
+function* takeBack(tx: WriteTransaction, id: string): Task<void> {
+  const [draft] = yield* tx.all<Draft>("SELECT * FROM document_drafts WHERE page_id = ?", [id]);
+  if (!draft?.retired || draft.access_ended || draft.refusal !== null || draft.recovery_text !== null) return;
+  yield* tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET retired = 0 WHERE page_id = ?", [id]);
 }
 
 function* unretiredDraft(tx: ReadTransaction, id: string): Task<boolean> {
@@ -511,13 +574,52 @@ export class DocumentDrafts {
   readonly journal: DocumentJournal;
   /** The account's requests to the Document routes, which the sender, downloads and the editing session share. */
   readonly requests: DocumentRequestBudget;
+  /** Per page, the draft row the next change may go into. A row of an earlier launch is never one: it may have been sent. */
+  private readonly openRows = new Map<string, OpenRow>();
+  /** Pages the sender passed over because the server had not confirmed them yet: their rows wait for that alone. */
+  private readonly unconfirmed = new Set<string>();
+  private offline = false;
+  private readonly offlineListeners = new Set<() => void>();
   constructor(
     private replica: Replica, private available: () => boolean, private newId: () => string,
     private supported = () => true, now?: () => number, monotonic?: () => number,
   ) {
     this.requests = new DocumentRequestBudget(monotonic);
-    this.sender = new AccountSender(replica, { available, supported, newId, now, monotonic, policy: draftPolicy, requests: this.requests });
+    const { unconfirmed } = this;
+    const policy: DraftPolicy = {
+      ...draftPolicy,
+      *read(tx, id) {
+        const draft = yield* draftPolicy.read(tx, id);
+        if (draft && !draft.writable) unconfirmed.add(id);
+        else unconfirmed.delete(id);
+        return draft;
+      },
+      leaving: (id, operationIds) => {
+        const open = this.openRows.get(id);
+        if (open && operationIds.includes(open.operationId)) this.openRows.delete(id);
+      },
+    };
+    this.sender = new AccountSender(replica, { available, supported, newId, now, monotonic, policy, requests: this.requests });
     this.journal = new DocumentJournal(replica, { newId, available, written: (pages) => this.sender.edited(pages) });
+    replica.subscribe(({ changes }) => {
+      if (unconfirmed.size && changes.some(({ table }) => confirming.has(table))) void this.sendConfirmed().catch(() => undefined);
+    });
+  }
+
+  /**
+   * Sends what was typed on a page before the server confirmed its creation, as soon as it does. The sender passed the
+   * page over until then and has no schedule for it: only the account's next sync would have it look again.
+   */
+  private async sendConfirmed() {
+    const { unconfirmed } = this;
+    const confirmed = await this.replica.readSnapshot(function* (tx) {
+      const pages: string[] = [];
+      for (const id of unconfirmed) if ((yield* draftAccess(tx, id))?.confirmed) pages.push(id);
+      return pages;
+    });
+    if (!confirmed.length || !this.available()) return;
+    for (const id of confirmed) unconfirmed.delete(id);
+    await this.sender.flush();
   }
 
   async authored(id: string) {
@@ -599,12 +701,18 @@ export class DocumentDrafts {
       (key === undefined || !["document_drafts", "document_updates", "sync_detached_updates", "download_pages"].includes(table) || key === id))) read();
   });
 
-  // Independent panes share the lease. A remaining pane keeps its editor even
-  // if another pane closes after an acknowledgement.
-  retain(id: string) {
+  /**
+   * Independent panes share the lease. A remaining pane keeps its editor even if another pane closes after an
+   * acknowledgement. `idle`: from a pane that can show the native editor in the draft's place, whether nobody is in its
+   * field and everything typed in it is saved. While every pane that holds the page says so, a draft that the server has
+   * whole retires as it does once closed, and the panes go over to the editor (`handedOver`).
+   */
+  retain(id: string, idle?: () => boolean) {
     const pane = this.mounted.get(id) ?? this.mount(id);
     pane.count++;
+    if (idle) pane.idle.add(idle);
     return async () => {
+      if (idle) pane.idle.delete(idle);
       if (--pane.count) return;
       pane.stop();
       this.mounted.delete(id);
@@ -618,9 +726,19 @@ export class DocumentDrafts {
       pane.commits++;
       pane.open = false;
     });
-    const pane: Pane = { count: 0, stop, commits: 0, open: false, deadline: () => false, confirmed: () => false };
+    const pane: Pane = { count: 0, stop, commits: 0, open: false, deadline: () => false, confirmed: () => false, idle: new Set() };
     this.mounted.set(id, pane);
     return pane;
+  }
+
+  private mayRetire(id: string) {
+    const pane = this.mounted.get(id);
+    return !pane || (pane.idle.size === pane.count && [...pane.idle].every((idle) => idle()));
+  }
+
+  /** Whether the draft retired under the panes that hold it, for the editor to take their place. */
+  handedOver(id: string) {
+    return !!this.mounted.get(id)?.handedOver;
   }
 
   /**
@@ -637,9 +755,9 @@ export class DocumentDrafts {
 
   /** Nothing when a lock arrives while the read runs; a grant check that begins then has it read again, as it may be the account's own page. */
   async read(id: string): Promise<DraftRead | undefined> {
-    const { available, supported } = this;
+    const { available, supported, mounted } = this;
     if (!available()) return;
-    const mayRetire = () => !this.mounted.has(id);
+    const mayRetire = () => this.mayRetire(id);
     const pane = this.mounted.get(id);
     const commits = pane?.commits;
     let accessChanged = false;
@@ -676,6 +794,9 @@ export class DocumentDrafts {
         if (!current || !("retire" in current)) return current;
         guardCommit(tx, () => {
           if (accessChanged || !available() || !deadline() || !mayRetire()) throw new ConnectionError("cancelled");
+          // Told as it commits, so that a change typed before the panes hear of it is saved to the draft (`save`).
+          const holding = mounted.get(id);
+          if (holding) holding.handedOver = true;
         });
         yield* tx.run({ table: "document_drafts", key: id }, "UPDATE document_drafts SET retired = 1 WHERE page_id = ?", [id]);
         return undefined;
@@ -687,15 +808,21 @@ export class DocumentDrafts {
     }
   }
 
-  async save(id: string, value: string, base?: Uint8Array) {
-    const { available, newId } = this;
+  async save(id: string, value: string, base?: Uint8Array): Promise<Uint8Array | undefined> {
+    const { available, newId, openRows } = this;
     const replica = this.replica;
+    const pane = this.mounted.get(id);
+    let sent = false;
     const saved = await replica.write(function* (tx) {
       const allowed = (): undefined => {
         if (!available()) throw new ConnectionError("cancelled");
       };
       allowed();
-      const access = (yield* draftAccess(tx, id)) ?? (base && (yield* overtakenDraft(tx, id)));
+      // The change was typed as the draft went over to the editor: it takes the draft back, with everything else a save
+      // asks for still to be shown.
+      if (base && pane?.handedOver) yield* takeBack(tx, id);
+      const known = yield* draftAccess(tx, id);
+      const access = known ?? (base && (yield* overtakenDraft(tx, id)));
       if (!access) throw new ConnectionError("forbidden");
       const deadline = yield* documentDeadlineGuard(tx, replica, id, access.draft.session, false);
       if (!deadline()) throw new ConnectionError("forbidden");
@@ -705,7 +832,7 @@ export class DocumentDrafts {
       };
       const local = yield* localDocument(tx, id);
       const { doc } = local;
-      const editor = base ? new Doc() : doc;
+      let editor = base ? new Doc() : doc;
       try {
         if (base) applyUpdate(editor, base);
         // A save is diffed from its base, or from the replica without one: never from part of the draft (`partial`). A
@@ -720,18 +847,35 @@ export class DocumentDrafts {
           yield* keepBuffer(tx, id, access.draft, value, paragraphs && draftText(paragraphs), personal);
           return base;
         }
-        const before = draftText(paragraphs);
-        if (before === value) return base ?? encodeStateAsUpdate(editor);
-        const vector = encodeStateVector(editor);
-        editDraft(editor, paragraphs, value);
-        const bytes = encodeStateAsUpdate(editor, vector);
-        guardCommit(tx, saveAllowed);
-        yield* recordPersonalDocumentOrigin(tx, replica, id, access.draft.session, access.draft.generation);
+        if (draftText(paragraphs) === value) return base ?? encodeStateAsUpdate(editor);
+        // While a grant check is under way (`overtakenDraft`), the rows stay as they are, and each change gets its own.
+        let into = known && base && (yield* rowTyped(tx, id, openRows.get(id), editor, doc));
+        let row = changeRow(editor, base, paragraphs, value, into);
+        if (!row) {
+          into = undefined;
+          editor.destroy();
+          editor = new Doc();
+          applyUpdate(editor, base!);
+          row = changeRow(editor, base, draftParagraphs(editor)!, value)!;
+        }
+        const { bytes, typed, client, open } = row;
         const operationId = newId();
-        yield* appendDocumentUpdate(tx, { pageId: id, operationId, bytes, origin: "local" });
+        guardCommit(tx, () => {
+          saveAllowed();
+          // A request was made with the row while this ran: it stays as it left, and the change is saved after it.
+          sent = !!into && openRows.get(id) !== into;
+          if (sent) throw new ConnectionError("cancelled");
+          if (open && known) openRows.set(id, { operationId, client, typed });
+          else openRows.delete(id);
+        });
+        yield* recordPersonalDocumentOrigin(tx, replica, id, access.draft.session, access.draft.generation);
+        if (into) {
+          yield* replaceLocalDocumentUpdates(tx, id, [into.operationId], { operationId, bytes, written: null });
+          yield* deleteDraftText(tx, id, [into.operationId]);
+        } else yield* appendDocumentUpdate(tx, { pageId: id, operationId, bytes, origin: "local" });
         // What this save typed, which the person keeps instead of the row if access to the page ends: the row can carry
         // copies of other people's text (Enter in the middle of their line moves its end to a new paragraph).
-        yield* recordDraftText(tx, id, operationId, addedText(before, value));
+        yield* recordDraftText(tx, id, operationId, typed);
         // Keep the basis of the actual input, including this change. A second
         // queued keystroke must not delete other panes' concurrently merged text.
         return encodeStateAsUpdate(editor);
@@ -739,7 +883,12 @@ export class DocumentDrafts {
         if (editor !== doc) editor.destroy();
         doc.destroy();
       }
+    }).catch((error: unknown) => {
+      if (!sent) throw error;
+      return undefined;
     });
+    if (sent) return this.save(id, value, base);
+    if (pane) pane.handedOver = false;
     // Drafts are scheduled like editor rows: 2 seconds after the last save.
     this.sender.edited([id]);
     return saved;
@@ -861,7 +1010,9 @@ export class DocumentDrafts {
       pane.commits++;
       pane.open = false;
       pane.typing = undefined;
+      pane.handedOver = false;
     }
+    this.openRows.delete(id);
     this.sender.reset(id);
   }
 
@@ -925,6 +1076,54 @@ export class DocumentDrafts {
   /** Whether Discard removes what the iPad stored of an editor page too (`discardsStoredPage`), which its question then says. */
   async editorServerRows(id: string): Promise<boolean> {
     return (await this.readEditor(id, (tx) => discardsStoredPage(tx, id))) ?? false;
+  }
+
+  /** The app's connection to the account's server was lost or came back (`sync/native.ts`). */
+  setOffline(offline: boolean) {
+    if (this.offline === offline) return;
+    this.offline = offline;
+    for (const listener of [...this.offlineListeners]) listener();
+  }
+
+  /**
+   * The page's rows that the server has not acknowledged, a draft's and the editor's alike, without those that give back
+   * text the server lost: `null` for none, undefined while the page's edits are locked (`readEditor`).
+   */
+  private unsentRows(id: string): Promise<UnsentRows | null | undefined> {
+    return this.readEditor(id, function* (tx) {
+      const own = (yield* serverColumn(tx))
+        ? "AND NOT EXISTS (SELECT 1 FROM document_edits e WHERE e.page_id = u.page_id AND e.operation_id = u.operation_id AND e.server = 1)"
+        : "";
+      const rows = (order: string) =>
+        tx.all<{ sequence: number; operation_id: string }>(
+          `SELECT sequence, operation_id FROM document_updates u WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 ${own}
+           ORDER BY sequence ${order} LIMIT 1`, [id]);
+      const [first] = yield* rows("ASC");
+      const [last] = yield* rows("DESC");
+      return first && last ? { first: first.sequence, last: last.sequence, lastId: last.operation_id } : null;
+    });
+  }
+
+  /** What the page says of its unsent edits, as it changes (`watchUnsent`). Returns an unsubscribe function. */
+  watchUnsent(id: string, show: (status: UnsentStatus | undefined, sent: boolean) => void, ...clock: UnsentClock): () => void {
+    return watchUnsent(
+      {
+        read: () => this.unsentRows(id),
+        subscribe: (changed) =>
+          this.replica.subscribe(({ changes }) => {
+            if (changes.some(holdsChanged(id)) || changes.some(checksAccess)) changed(true);
+            else if (changes.some(({ table, key }) =>
+              table === "sync_catalog" || table === "sync_recovery" || (table === "document_updates" && (key === undefined || key === id)))) changed();
+          }),
+        offline: () => this.offline,
+        subscribeOffline: (changed) => {
+          this.offlineListeners.add(changed);
+          return () => void this.offlineListeners.delete(changed);
+        },
+      },
+      show,
+      ...clock,
+    );
   }
 
   /**

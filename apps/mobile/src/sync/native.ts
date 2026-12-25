@@ -22,6 +22,7 @@ import { connection, onConnectionPathChanged, partitionId } from "../connection/
 import { nativeCellDrafts } from "../database/nativeDrafts";
 import { accountKey, isReauthentication, profileKey, type AccountIdentity, type ConnectionState, type DeletedAccountRecoveryReason } from "../connection/types";
 import { pluginsForProfile } from "../plugins/fallback/catalog";
+import { sidebarOffline } from "../sidebar/connectivity";
 import { countUnfinishedImports, endImports } from "../import/native";
 import { expoReplicaFiles, replicaStorage } from "../storage/expo";
 import { child } from "../storage/layout";
@@ -226,6 +227,7 @@ async function accountEngine(identity: AccountIdentity, slot: Slot): Promise<Syn
         profile.descriptor.operations.documents?.strictUpdates === true),
       refreshDiscovery: () => connection.checkServerProfile(identity),
     });
+    tellOffline(accountKey(identity));
     slot.database = new DatabaseModel(replica, {
       accountId: identity.userId,
       sync: engine,
@@ -305,6 +307,12 @@ export async function openDocumentEditing(identity: AccountIdentity, downloads: 
 function closeDocumentEditing(slot: Slot) {
   slot.editing?.value.destroy();
   slot.editing = undefined;
+}
+
+/** Tells the account's drafts whether it is offline, as the sidebar shows it, for what a page says of its unsent edits. */
+function tellOffline(key: string) {
+  const account = connection.getSnapshot().accounts.find(({ identity }) => accountKey(identity) === key);
+  if (account) slots.get(key)?.documents?.setOffline(sidebarOffline(account.state, available));
 }
 
 function documentsOnline(identity: AccountIdentity, slot: Slot, background = false) {
@@ -552,6 +560,7 @@ export function startAccountSync() {
       const slot = slots.get(key);
       if (slot) {
         slot.state = state;
+        tellOffline(key);
         if (old !== state) {
           if (state === "online") slot.editing?.value.live?.wake();
           else slot.editing?.value.live?.changed();
@@ -606,6 +615,7 @@ export function startAccountSync() {
   const network = onConnectionPathChanged((connected) => {
     if (available !== connected) for (const slot of slots.values()) slot.engine?.invalidatePolicy();
     available = connected;
+    for (const key of slots.keys()) tellOffline(key);
     if (connected) {
       for (const slot of slots.values()) {
         slot.documents?.sender.resume();
