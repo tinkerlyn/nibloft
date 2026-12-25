@@ -44,7 +44,7 @@ export function changeListKind(
 }
 
 /** The items of `list` as those of a list of `type`. */
-function newItems(list: ProseMirrorNode, type: NodeType): ProseMirrorNode[] {
+export function newItems(list: ProseMirrorNode, type: NodeType): ProseMirrorNode[] {
   const item = type.contentMatch.defaultType!;
   return list.children.map(({ children }) =>
     item.createChecked(
@@ -55,4 +55,4 @@ function newItems(list: ProseMirrorNode, type: NodeType): ProseMirrorNode[] {
 }
 
 /** Lists numbered in different styles stay apart; no style and "1" are the same. */
-const numbering = (style: unknown) => (!style || style === "1" ? null : style);
+export const numbering = (style: unknown) => (!style || style === "1" ? null : style);

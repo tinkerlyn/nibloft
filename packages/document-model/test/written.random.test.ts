@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import * as Y from "yjs";
 import { bindDocument, DOCUMENT_EDIT_ORIGIN, DOCUMENT_FIELD, writtenBy, type Written } from "../src/index";
-import { anyEdit, enterInCode, flat, idsOf, isText, joinedInList, LINE_BREAK, random, swappedIn, units, type Extra } from "./written-fixture";
+import { anyEdit, enterInCode, flat, FORMATS, idsOf, isText, joinedInList, LINE_BREAK, random, swappedIn, units, type Extra } from "./written-fixture";
 
 /**
  * What each edit wrote, against what follows from the edit and from the characters.
@@ -22,7 +22,7 @@ const STEPS = 14;
 /**
  * With `callouts`, each quote is a callout, and lines go into callouts and out of them; with `code`, some lines are code,
  * and others become it; with `moves`, blocks move past others; with `toggles`, each quote is a toggle, and lines become
- * the title of one and lines again.
+ * the title of one and lines again; with `formats`, several lines get another type, list, quote, callout or depth at once.
  */
 function run(seed: number, different: boolean, totals: Record<string, number>, extra?: Extra) {
   const r = random(seed);
@@ -62,7 +62,7 @@ function run(seed: number, different: boolean, totals: Record<string, number>, e
   };
   const block = (depth = 0): Y.XmlElement => {
     const kind = r(depth > 1 ? 3 : 8);
-    if (extra === "code" && kind === 1) return code();
+    if ((extra === "code" || extra === "formats") && kind === 1) return code();
     if (kind < 2) return element("paragraph", r(6) ? inline() : []);
     if (kind === 2) return element("heading", r(6) ? inline() : [], { level: 2 });
     const nested = (length: number, make: () => Y.XmlElement) => Array.from({ length }, make);
@@ -127,6 +127,7 @@ function run(seed: number, different: boolean, totals: Record<string, number>, e
     log.push(again ? edit : edit.typed ? `${edit.intent.type} "${edit.typed}"` : edit.intent.type);
     add("edits");
     if (typeof edit !== "string" && edit.intent.type.endsWith("Toggle")) add(edit.intent.type);
+    if (typeof edit !== "string" && edit.intent.type === "formatBlocks") add(`several lines: ${edit.intent.format}`);
     for (const [id, character] of units(doc, true, true)) shows.set(id, character);
     const now = units(doc, false, true);
 
@@ -304,6 +305,8 @@ it.each([
   ["repeated characters, with moves", false, "moves"],
   ["different characters, with toggles", true, "toggles"],
   ["repeated characters, with toggles", false, "toggles"],
+  ["different characters, with formats over several lines", true, "formats"],
+  ["repeated characters, with formats over several lines", false, "formats"],
 ] as const)(
   "tells what every edit wrote, in documents of %s",
   (name, different, extra) => {
@@ -316,7 +319,8 @@ it.each([
     if (extra === "code") expect(totals["Enter in code"]).toBeGreaterThan(30);
     if (extra === "moves") expect(Math.min(totals["a block moved"]!, totals["blocks moved together"]!)).toBeGreaterThan(50);
     if (extra === "toggles") expect(Math.min(totals.wrapInToggle!, totals.unwrapToggle!)).toBeGreaterThan(50);
-    if (different || extra === "moves") return;
+    if (extra === "formats") for (const format of FORMATS) expect(totals[`several lines: ${format}`], format).toBeGreaterThan(10);
+    if (different || extra === "moves" || extra === "formats") return;
     // Code is changed in place, letter by letter, and a title takes no line break, so fewer lines are written again there.
     const rare = [
       "in an equal one's place",

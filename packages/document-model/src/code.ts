@@ -1,6 +1,4 @@
 import { Fragment, type Node as ProseMirrorNode, type NodeType } from "@tiptap/pm/model";
-import type { Transaction } from "@tiptap/pm/state";
-import { liftTarget } from "@tiptap/pm/transform";
 import * as Y from "yjs";
 import { allows, caret, noChange, type Plan, type ReadBlock } from "./edits";
 import { offsetIsValid, type Entry, type Inspection, type TextRange } from "./projection";
@@ -101,22 +99,6 @@ function insertText({ y, segments }: Entry, offset: number) {
 
 /** Whether Backspace at the start of this block makes a line of text of it: empty code, or code the page starts with. */
 export const clearsCode = (entry: Entry, inspection: Inspection) => isCode(entry) && (!textOf(entry) || entry === inspection.roots[0]);
-
-/**
- * TipTap's `clearNodes` at a caret: each block around the line leaves what holds it, from the outside in, then the line
- * does, as a plain paragraph.
- */
-export function clearNodes(tr: Transaction): Transaction {
-  const { from } = tr.selection;
-  tr.doc.nodesBetween(from, from, (node, pos) => {
-    const range = tr.doc.resolve(tr.mapping.map(pos)).blockRange(tr.doc.resolve(tr.mapping.map(pos + node.nodeSize)));
-    if (!range) return;
-    const depth = liftTarget(range);
-    if (node.isTextblock) tr.setNodeMarkup(range.start, schema.nodes.paragraph);
-    if (depth !== null) tr.lift(range, depth);
-  });
-  return tr;
-}
 
 /** The first block of a page as a plain line. */
 export function codeToLine(entry: Entry): Plan {

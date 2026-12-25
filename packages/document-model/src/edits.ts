@@ -1,4 +1,4 @@
-import { Fragment, Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
+import { Fragment, Mark, type Node as ProseMirrorNode, type ResolvedPos } from "@tiptap/pm/model";
 import { joinBackward, lift, liftEmptyBlock } from "@tiptap/pm/commands";
 import { EditorState, NodeSelection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { simpleDiff } from "lib0/diff";
@@ -21,8 +21,10 @@ import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName } from "./schema";
 import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs, writeAttributes } from "./wire";
 import { planCallout } from "./callout";
+import { clearNodes, planFormatBlocks, type FormatBlocks } from "./formatBlocks";
 import { planMoveBlock, type MoveBlock } from "./moveBlock";
-import { clearNodes, clearsCode, codeToLine, contentFor, exitCode, isCode, leavesCode, planIndentCode, type IndentCode } from "./code";
+import { pairByLines, type Pairing } from "./pairing";
+import { clearsCode, codeToLine, contentFor, exitCode, isCode, leavesCode, planIndentCode, type IndentCode } from "./code";
 import { planToggle, type ToggleEdit } from "./toggle";
 
 export type EditIntent =
@@ -31,6 +33,7 @@ export type EditIntent =
   | InsertInline
   | MoveBlock
   | MarkEdit
+  | FormatBlocks
   | {
       type: "insertBlock";
       blockType: Extract<BlockName, "paragraph" | "heading" | "blockquote" | "bulletList" | "orderedList" | "taskList" | "horizontalRule">;
@@ -90,8 +93,8 @@ function withCaret(plan: Plan, y: Y.XmlElement, offset: number): Plan {
 }
 export const noChange = () => {};
 const listNames = ["bulletList", "orderedList", "taskList"] as const;
-type ListName = (typeof listNames)[number];
-const isList = (name: string): name is ListName => (listNames as readonly string[]).includes(name);
+export type ListName = (typeof listNames)[number];
+export const isList = (name: string): name is ListName => (listNames as readonly string[]).includes(name);
 export const isItem = (name: string) => name === "listItem" || name === "taskItem";
 /** Quotes and callouts: the same content, and the same keys at their edges on the web. */
 const isQuote = (name: string | undefined) => name === "blockquote" || name === "callout";
@@ -1013,18 +1016,35 @@ function quoteEdit(
   });
 }
 
-/** What `command` makes of the page, given the block and where it starts, written with as little as the web would write. */
-function asOnTheWeb(
+/** The text block that `$pos` is in, once the page has been written as the document `$pos` is in. */
+export function writtenAt(fragment: Y.XmlFragment, $pos: ResolvedPos): Y.XmlElement | undefined {
+  if (!$pos.parent.isTextblock) return;
+  let y: Y.XmlFragment = fragment;
+  for (let depth = 0; depth < $pos.depth; depth++) {
+    const child = y.get($pos.index(depth));
+    if (!(child instanceof Y.XmlElement)) return;
+    y = child;
+  }
+  return y as Y.XmlElement;
+}
+
+/**
+ * What `command` makes of the page, given the block and where it and any other one starts, written with as little as the web
+ * would write. `copied` is called with each block that is written anew, `inTheWay` with the first one that cannot be. `linesStay`:
+ * the command adds and removes no line, and each one stays in its own element where it can (`pairing.ts`).
+ */
+export function asOnTheWeb(
   fragment: Y.XmlFragment,
   inspection: Inspection,
   entry: Entry,
   read: ReadBlock,
   trailingParagraph: boolean,
-  command: (doc: ProseMirrorNode, pos: number, node: ProseMirrorNode) => Transaction | undefined,
+  command: (doc: ProseMirrorNode, pos: number, node: ProseMirrorNode, startOf: (entry: Entry) => number) => Transaction | undefined,
+  { linesStay, ...told }: { linesStay?: boolean } & Pick<Writing, "copied" | "inTheWay"> = {},
 ): Plan {
   // Use the web's transform on a read-only document. Keep unknown siblings
   // as placeholders, so the transform cannot copy or remove their content.
-  const protectedNodes = new Set<ProseMirrorNode>();
+  const protectedNodes = new Map<ProseMirrorNode, Entry>();
   function content(entries: readonly Entry[], parent: ProseMirrorNode): Fragment {
     let match = parent.type.contentMatch;
     return Fragment.fromArray(
@@ -1035,12 +1055,13 @@ function asOnTheWeb(
           node = wrapper.copy(content(child.children, wrapper));
         }
         if (!node) {
-          const actual = Object.hasOwn(schema.nodes, child.view.name) ? schema.nodes[child.view.name] : undefined;
-          const fallback = actual && match.matchType(actual) ? actual : match.defaultType!;
+          // One without lines for a block of an unknown type, as a list item cannot start with it.
+          const actual = Object.hasOwn(schema.nodes, child.view.name) ? schema.nodes[child.view.name] : schema.nodes.horizontalRule;
+          const fallback = match.matchType(actual) ? actual : match.defaultType!;
           node = fallback.createAndFill()!;
           // A placeholder must have its own identity.
           node = fallback.create(node.attrs, node.content);
-          protectedNodes.add(node);
+          protectedNodes.set(node, child);
         }
         match = match.matchType(node.type) ?? match;
         return node;
@@ -1049,16 +1070,15 @@ function asOnTheWeb(
   }
   const root = schema.topNodeType.create();
   const doc = root.copy(content(inspection.roots, root));
-  const path = [entry.index];
-  for (let ancestor = inspection.parents.get(entry.parent); ancestor; ancestor = inspection.parents.get(ancestor.parent)) path.unshift(ancestor.index);
-  let node = doc;
-  let pos = -1;
-  for (const index of path) {
-    pos++;
-    for (let i = 0; i < index; i++) pos += node.child(i).nodeSize;
-    node = node.child(index);
-  }
-  const tr = command(doc, pos, node);
+  const find = (entry: Entry): { node: ProseMirrorNode; pos: number } => {
+    const holder = inspection.parents.get(entry.parent);
+    const around = holder ? find(holder) : { node: doc, pos: -1 };
+    let pos = around.pos + 1;
+    for (let i = 0; i < entry.index; i++) pos += around.node.child(i).nodeSize;
+    return { node: around.node.child(entry.index), pos };
+  };
+  const { node, pos } = find(entry);
+  const tr = command(doc, pos, node, (other) => find(other).pos);
   if (!tr) return "unsupported-structure";
   // An unchanged tail may be a paragraph-shaped placeholder for another
   // block type. Append outside reconciliation so padding never displaces it.
@@ -1069,20 +1089,15 @@ function asOnTheWeb(
     tr.insert(tr.doc.content.size, schema.nodes.paragraph.create());
   }
 
-  const plan = planQuoteChildren(fragment, inspection.roots, doc, tr.doc, protectedNodes, read);
+  const pairing = linesStay ? pairByLines(doc, tr.doc, protectedNodes) : undefined;
+  const plan = planQuoteChildren(fragment, inspection.roots, doc, tr.doc, { protectedNodes, read, pairing, ...told });
   if (!plan) return "protected-content";
   return () => {
     plan();
     if (padTail && unchangedTail) fragment.insert(fragment.length, [new Y.XmlElement("paragraph")]);
-    const { $head } = tr.selection;
-    if (!$head.parent.isTextblock) return;
-    let y: Y.XmlFragment = fragment;
-    for (let depth = 0; depth < $head.depth; depth++) {
-      const child = y.get($head.index(depth));
-      if (!(child instanceof Y.XmlElement)) return;
-      y = child;
-    }
-    return caret(y as Y.XmlElement, $head.parentOffset);
+    const { $anchor, $head } = tr.selection;
+    const [anchor, head] = [$anchor, $head].map(($pos) => writtenAt(fragment, $pos));
+    if (anchor && head) return { anchor: { y: anchor, offset: $anchor.parentOffset }, head: { y: head, offset: $head.parentOffset } };
   };
 }
 
@@ -1099,20 +1114,34 @@ function hiddenInQuote(fragment: Y.XmlFragment, inspection: Inspection, ref: Blo
   return false;
 }
 
+interface Writing {
+  /** What stands in for the blocks the model does not know, which stay where they are. */
+  protectedNodes: ReadonlyMap<ProseMirrorNode, Entry>;
+  read: ReadBlock;
+  /** How to pair the old blocks with the new ones, if not as the web's binding does. */
+  pairing?: Pairing;
+  copied?: (node: ProseMirrorNode) => void;
+  inTheWay?: (entry: Entry) => void;
+}
+
 function planQuoteChildren(
   parent: Y.XmlFragment,
   entries: readonly Entry[],
   before: ProseMirrorNode,
   after: ProseMirrorNode,
-  protectedNodes: ReadonlySet<ProseMirrorNode>,
-  read: ReadBlock,
+  writing: Writing,
 ): (() => void) | null {
-  const selected = matchQuoteChildren(entries, before, after);
+  const { protectedNodes, read, pairing, copied, inTheWay } = writing;
+  const refuse = (entry: Entry) => {
+    inTheWay?.(entry);
+    return null;
+  };
+  const selected = pairing?.between(before, after) ?? matchQuoteChildren(entries, before, after);
   const retained = new Set(selected.map((match) => match?.from));
   const writes: (() => void)[] = [];
   for (let from = entries.length - 1; from >= 0; from--) {
     if (retained.has(from)) continue;
-    if (!entries[from].clean) return null;
+    if (!entries[from].clean) return refuse(entries[from]);
     read(entries[from]);
     writes.push(() => parent.delete(from, 1));
   }
@@ -1121,12 +1150,13 @@ function planQuoteChildren(
     if (!match) {
       // The transform does not duplicate nodes. The removal and update
       // checks already require every bare placeholder to keep its old item.
-      let protectedChild = false;
+      let protectedChild = protectedNodes.get(node);
       node.descendants((child) => {
-        if (protectedNodes.has(child)) protectedChild = true;
+        protectedChild ??= protectedNodes.get(child);
         return !protectedChild;
       });
-      if (protectedChild) return null;
+      if (protectedChild) return refuse(protectedChild);
+      copied?.(node);
       const y = newElement(node);
       writes.push(() => parent.insert(to, [y]));
       continue;
@@ -1134,10 +1164,10 @@ function planQuoteChildren(
     if (!match.update) continue;
     const old = before.child(match.from);
     const entry = entries[match.from];
-    if (entry.view.kind === "opaque-block" || (node.isTextblock && !entry.clean)) return null;
+    if (entry.view.kind === "opaque-block" || (node.isTextblock && !entry.clean)) return refuse(entry);
     const y = entry.y as Y.XmlElement;
     read(entry, node.isTextblock ? "subtree" : "attributes");
-    const update = node.isTextblock ? reconcileInline(entry, node) : planQuoteChildren(y, entry.children, old, node, protectedNodes, read);
+    const update = node.isTextblock ? reconcileInline(entry, node) : planQuoteChildren(y, entry.children, old, node, writing);
     if (!update) return null;
     writes.push(() => {
       writeAttributes(y, node);
@@ -1321,6 +1351,7 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
   if (intent.type === "replaceText") return replaceText(inspection, intent, read);
   if (intent.type === "indentCode" || intent.type === "outdentCode") return planIndentCode(inspection, intent, read);
   if (intent.type === "replaceAcrossBlocks") return planAcrossBlocks(fragment, inspection, intent, read, trailingParagraph);
+  if (intent.type === "formatBlocks") return planFormatBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "moveBlock") return planMoveBlock(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "insertListItem") return insertListItem(inspection, intent, read);
   if (intent.type === "insertBlock") {
