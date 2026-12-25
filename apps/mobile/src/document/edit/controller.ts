@@ -12,6 +12,7 @@ import { linkTarget } from "../read/model";
 import {
   atom,
   characters,
+  blockText,
   hardBreak,
   isAtom,
   scalarBoundary,
@@ -130,9 +131,10 @@ type Outcome = { ok: true; landing?: () => Selection | undefined; typed?: string
 const refused = (reason: Refusal, name?: string): Outcome & { ok: false } => ({ ok: false, reason, ...(name && { name }) });
 const done: Outcome = { ok: true };
 
-/** Applies model intents to the editing document, and resolves the selections they return. */
+/** Applies model intents to the editing document, and resolves and makes selections as they return them. */
 interface Runner {
   apply(intent: EditIntent): EditResult;
+  select(range: TextRange): RelativeSelection | null;
   resolve(selection: RelativeSelection | null): TextRange | null;
 }
 
@@ -475,6 +477,7 @@ export class DocumentController {
         this.expected = undefined;
         return binding.apply(intent, revision);
       },
+      select: (range) => binding.createSelection(range),
       resolve: (selection) => (selection ? binding.resolveSelection(selection) : null),
     };
   }
@@ -527,8 +530,8 @@ export class DocumentController {
         this.program(
           () =>
             run({
+              ...runner,
               apply: (intent) => (this.context.heldBytes > UPDATE_LIMIT ? { ok: false, reason: "unsupported-structure" } : runner.apply(intent)),
-              resolve: runner.resolve,
             }),
           open,
         ),
@@ -602,9 +605,18 @@ export class DocumentController {
     const rest = last.model?.kind === "text-block" ? last.model.inline.filter((part) => part.to > to.offset) : [];
     const copied = rest.reduce((total, part) => total + part.to - Math.max(part.from, to.offset) + COPY_ALLOWANCE.atom, 0);
     const text = lines.reduce((total, line) => total + line.length + COPY_ALLOWANCE.block, 0);
-    if (copied + text > COPY_LIMIT || !this.fits(lines.map((line) => line.split(hardBreak).length - 1), entry)) return refused("too-large");
+    if (
+      copied + text > COPY_LIMIT ||
+      !this.fits(
+        lines.map((line) => line.split(hardBreak).length - 1),
+        entry,
+      )
+    )
+      return refused("too-large");
+    const whole = !from.offset && to.offset === blockText(last.block).length;
+    const blank = whole ? Math.max(0, lines.findIndex(Boolean)) : 0;
     return this.tried((runner) => {
-      const result = pasteLines(runner, { from, to }, lines);
+      const result = pasteLines(runner, { from, to }, lines, blank);
       if (!result.ok || !dividers.length) return result;
       const deleted = deleteBlocks(runner, dividers);
       return deleted.ok ? result : deleted;
@@ -630,10 +642,11 @@ export class DocumentController {
     const [first, last] = [texts[0], texts.at(-1)];
     const dividers = covered.filter((block, index) => isAtom(block) && (!first || index < covered.indexOf(first) || index > covered.indexOf(last!)));
     return {
-      ...(first && last && {
-        from: first.ref === range.from.block ? range.from : point(first.ref, 0),
-        to: last.ref === range.to.block ? range.to : point(last.ref, characters(last.runs).length),
-      }),
+      ...(first &&
+        last && {
+          from: first.ref === range.from.block ? range.from : point(first.ref, 0),
+          to: last.ref === range.to.block ? range.to : point(last.ref, characters(last.runs).length),
+        }),
       dividers: dividers.map(({ ref }) => ref),
     };
   }
@@ -1170,14 +1183,28 @@ function deleteBlocks(runner: Runner, blocks: readonly string[]): EditResult {
 /**
  * Lines as if Enter were pressed between them: the first replaces the range, each further one starts a new block. A
  * blank line does not end the quote or callout it is pasted into.
+ *
+ * `blank`: how many blank lines come first where the range covers whole lines. The first line with text replaces the
+ * range then, and Enter at its start makes the blank ones. Blank text in place of a whole list would take the list away,
+ * and the lines after it would go into the block below.
  */
-function pasteLines(runner: Runner, range: TextRange, lines: readonly string[]): EditResult {
-  let result = insertText(runner, range, lines[0]);
+function pasteLines(runner: Runner, range: TextRange, lines: readonly string[], blank = 0): EditResult {
+  const first = lines[blank];
+  let result = insertText(runner, range, first);
   if (!result.ok || lines.length === 1) return result;
-  const end = textEnd(runner, range, lines[0], result);
+  const end = textEnd(runner, range, first, result);
   if (!end) return { ok: false, reason: "unsupported-structure" };
   let { block, offset: caret } = end;
-  for (const line of lines.slice(1)) {
+  for (let made = 0; made < blank; made++) {
+    result = runner.apply({ type: "splitBlock", block, offset: caret - first.length, stay: true });
+    if (!result.ok) return result;
+    const landing = runner.resolve(result.selection);
+    if (!landing) return { ok: false, reason: "unsupported-structure" };
+    block = landing.from.block;
+    caret = landing.from.offset + first.length;
+    result = { ...result, selection: runner.select(caretAt(block, caret)) };
+  }
+  for (const line of lines.slice(blank + 1)) {
     result = runner.apply({ type: "splitBlock", block, offset: caret, stay: true });
     if (!result.ok) return result;
     const landing = runner.resolve(result.selection);

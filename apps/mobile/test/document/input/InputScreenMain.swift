@@ -18,6 +18,8 @@ struct Answer: Encodable {
   var refusals: [String]
   var selection: InputSelection?
   var busy: Bool
+  /// What a copy of the selection puts on the pasteboard.
+  var copied: String?
 }
 
 var screen = InputScreen([])
@@ -38,7 +40,8 @@ while let line = readLine() {
   let batch = screen.sent.count > sent ? screen.sent.last : nil
   let answer = Answer(revision: batch?.revision ?? screen.snapshot.revision, edits: batch?.edits ?? [],
                       asked: batch == nil ? [] : (screen.requests.pending ?? []).map(\.request.received),
-                      refusals: screen.refusals.dropFirst(refused).map(\.reason.rawValue), selection: screen.selection, busy: screen.requests.busy)
+                      refusals: screen.refusals.dropFirst(refused).map(\.reason.rawValue), selection: screen.selection, busy: screen.requests.busy,
+                      copied: screen.selection.flatMap(screen.coordinates.range).flatMap(screen.coordinates.plainText))
   print(String(decoding: try JSONEncoder().encode(answer), as: UTF8.self))
   fflush(stdout)
 }

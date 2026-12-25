@@ -169,18 +169,6 @@ extension DocumentInputView: UITextPasteDelegate {
     }
   }
 
-  /// Plain text of a displayed range for the pasteboard: atom labels and card previews in place of U+FFFC.
-  func plainText(_ range: NSRange) -> String? {
-    guard range.length > 0 else { return nil }
-    let parts = coordinates.entries.compactMap { entry -> String? in
-      let lower = max(range.location, entry.range.location)
-      let upper = min(NSMaxRange(range), NSMaxRange(entry.range))
-      guard lower < upper || (entry.range.length == 0 && NSLocationInRange(entry.range.location, range)) else { return nil }
-      return entry.block.plainText(lower - entry.range.location, upper - entry.range.location)
-    }
-    return parts.joined(separator: "\n")
-  }
-
   /// Text dropped on the view arrives here and is pasted as plain text, like the Paste command.
   func textPasteConfigurationSupporting(_ textPasteConfigurationSupporting: any UITextPasteConfigurationSupporting,
                                         performPasteOf attributedString: NSAttributedString, to textRange: UITextRange) -> UITextRange {

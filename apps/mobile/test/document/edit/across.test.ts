@@ -126,9 +126,47 @@ describe.each(Object.entries(FAMILIES))("over lines of %s", (_name, { body, kind
     expect(session.texts()).toEqual(["above", ...LINES, "below"]);
     expect(session.controller.state().canUndo).toBe(false);
   });
+
+  test.each([
+    ["two lines", 2, 3],
+    ["all lines", 1, 4],
+  ])("a paste over %s that starts with a blank line keeps it, and the next line is of their kind", (_which, first, last) => {
+    const session = page();
+    for (const [pasted, blank] of [
+      ["\nB", 1],
+      ["\n\nB\u2028b\nC\n", 2],
+    ] as const) {
+      const ack = applies(session, { type: "paste", range: range(session, first, 0, last, session.text(last).length), text: pasted });
+      const lines = pasted.split("\n");
+      expect(session.texts()).toEqual(["above", ...LINES.slice(0, first - 1), ...lines, ...LINES.slice(last), "below"]);
+      expect(session.replica.blocks[first + blank].kind).toBe(kind);
+      expect(caret(session, ack)).toEqual([first + lines.length - 1, lines.at(-1)]);
+      applies(session, { type: "undo" });
+      expect(session.texts()).toEqual(["above", ...LINES, "below"]);
+      expect(session.controller.state().canUndo).toBe(false);
+    }
+  });
 });
 
 describe("over several blocks", () => {
+  test("a paste that starts with a blank line, from the end of a heading on, leaves the heading and makes paragraphs, as Enter does", () => {
+    const session = open(heading("h", 2, "Title"), heading("i", 2, "gone"), p("below"));
+    applies(session, { type: "paste", range: range(session, 0, 5, 1, 4), text: "\nB" });
+    expect([session.texts(), kinds(session)]).toEqual([
+      ["Title", "B", "below"],
+      ["heading2", "paragraph", "paragraph"],
+    ]);
+  });
+
+  test("a paste that starts with a blank line, over lists inside something else, leaves the line below alone", () => {
+    const nested = open(bullets([p("one"), bullets([p("two")], [p("three")])], [p("four")]), p("below"));
+    applies(nested, { type: "paste", range: range(nested, 1, 0, 2, 5), text: "\nB" });
+    expect(nested.texts()).toEqual(["one", "", "B", "four", "below"]);
+    const quoted = open(p("above"), node("blockquote", {}, p("one"), bullets([p("two")], [p("three")])), p("below"));
+    applies(quoted, { type: "paste", range: range(quoted, 1, 0, 3, 5), text: "\nB" });
+    expect(quoted.texts()).toEqual(["above", "", "B", "below"]);
+  });
+
   test("one line pasted over is typed over; a line break over is a hard break", () => {
     const session = open(p("one"), p("two"), p("three"));
     applies(session, { type: "paste", range: range(session, 0, 1, 1, 2), text: "XY" });

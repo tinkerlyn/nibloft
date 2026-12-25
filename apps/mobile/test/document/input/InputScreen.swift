@@ -13,6 +13,8 @@ struct InputScreen {
   /// UIKit names the range itself, taken from another moment than the selection.
   var handedOver: [(action: InputAction, selected: InputSelection)] = []
   var captured: InputSelection?
+  /// It does so as the view takes the caret an answer names, not as it draws the answer's change.
+  var atLanding = false
   /// Seconds, as the view's clock gives them.
   var now = 100.0
 
@@ -75,7 +77,10 @@ struct InputScreen {
         guard let member = requests.pending?[index] else { return }
         if ack.status == .refused {
           if let refusal = requests.settle(ack, at: index, now: now) { refusals.append(refusal) }
-        } else if let landing = ack.selection, member.request.generation == requests.generation { setSelection(landing) }
+        } else if let landing = ack.selection {
+          requests.applied(index, landing: landing)
+          if member.request.generation == requests.generation { atLanding = false; setSelection(landing) }
+        }
       }
       requests.finish()
     }
@@ -97,11 +102,11 @@ struct InputScreen {
   /// The view sets its selection, and UIKit hands over the keys that waited.
   private mutating func setSelection(_ retained: InputSelection?) {
     mutating = true
-    for key in handedOver {
+    for key in atLanding ? [] : handedOver {
       selection = key.selected
       submit(key.action, range: captured)
     }
-    handedOver = []
+    if !atLanding { handedOver = [] }
     mutating = false
     selection = retained
   }
