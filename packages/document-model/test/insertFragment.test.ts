@@ -320,6 +320,17 @@ describe("toggles", () => {
   });
 });
 
+test.each([
+  ["a line", p],
+  ["code", code],
+])("the page can hold a text of any length beside what is pasted: %s", (_, block) => {
+  const long = "x".repeat(200_000);
+  const { model, doc } = page(p("alpha"), block(long), p("end"));
+  expect(paste(model, [0, 2], [0, 2], fragment(1, 1, p("y"), p("z")))).toMatchObject({ ok: true });
+  expect(textBlocks(model).map(({ length }) => length)).toEqual([3, 4, 200_000, 3]);
+  expect(units(doc).size).toBe(200_010);
+});
+
 describe("refusals write nothing", () => {
   const word = fragment(1, 1, p("x"));
   const refuses = (nodes: Node[], act: (model: DocumentBinding) => unknown) => {
@@ -381,6 +392,27 @@ describe("refusals write nothing", () => {
     // The longer part of the line stays, so the shorter one is copied with the paste.
     expect(run(1000)(page(p("a".repeat(2000))).model)).toMatchObject({ ok: true });
     expect(refuses([p("a".repeat(COPY_LIMIT))], run(COPY_LIMIT / 2))).toEqual({ ok: false, reason: "unsupported-structure", tooLarge: true });
+  });
+  test("more than one update can carry of marks and addresses, which weigh less than they take", () => {
+    const colours = ["textColor", "highlight"].map((type) => ({ type, attrs: { color: "red" } }));
+    const marks = [...["bold", "italic", "underline", "strike"].map((type) => ({ type })), ...colours];
+    const runs = (count: number) =>
+      Array.from({ length: count }, (_, index) => ({
+        type: "text",
+        text: "x",
+        marks: index % 2 ? marks : [{ type: "link", attrs: { href: "https://a.example" } }],
+      }));
+    const marked = (count: number, open: number) =>
+      readFragment({ version: 1, openStart: open, openEnd: open, content: [{ type: "paragraph", content: runs(count) }] }, rules)!;
+    // In a line of the page, and as a block of its own.
+    for (const open of [1, 0]) {
+      expect(paste(page(p("alpha")).model, [0, 2], [0, 2], marked(100, open))).toMatchObject({ ok: true });
+      expect(refuses([p("alpha")], (model) => paste(model, [0, 2], [0, 2], marked(500, open)))).toEqual({
+        ok: false,
+        reason: "unsupported-structure",
+        tooLarge: true,
+      });
+    }
   });
 });
 

@@ -630,7 +630,7 @@ them, also when they carry our own mark. A fragment is built anew from the model
 
 | In the fragment | What becomes of it |
 | --- | --- |
-| Another version or shape, over 24,000 units of copy weight (`COPY_LIMIT`), over 64 blocks inside each other (`FRAGMENT_DEPTH`), HTML over 1 MiB or without a valid `data-pm-slice` | `undefined`, for the whole of it. The caller pastes the plain text then |
+| Another version or shape, over 24,000 units of copy weight (`COPY_LIMIT`), over 64 blocks inside each other (`FRAGMENT_DEPTH`), HTML over 1 MiB, of more than 20,000 elements and pieces of text (`HTML_PARTS`, counted before anything is made of them) or without a valid `data-pm-slice` | `undefined`, for the whole of it. The caller pastes the plain text then |
 | An unknown block, a table, a card | The lines in it, as paragraphs |
 | A toggle of one title and one box with blocks; cut open at an end, it can lack the one beyond it | The toggle. A line break in its title is a space |
 | Any other toggle, as one with two titles, the box first, or a mention in its title | The lines in it. The web's editor deletes such a toggle for everyone |
@@ -638,7 +638,8 @@ them, also when they carry our own mark. A fragment is built anew from the model
 | An unknown attribute, or a value the schema does not allow, as a colour or an alignment that is none of the palette's | Left out |
 | The address of a link, a chip or an icon | Kept if `rules.address` takes it, as for a typed link. Otherwise the text stays, without the link |
 | How a link opens (`target`, `rel`, `class`) | Left out: this package's own values |
-| A page link | A page link if `rules.page` says that its address is a page of this server, otherwise a link to that address |
+| A page link | A page link if `rules.page` says that its address is a page of this server, otherwise a link to that address. With an ID and no address, its title: the ID does not say which server's page it is |
+| A date that is no day of the calendar, or no time of the clock | Its text |
 | A block ID, who edited a block and when, the ID of a mention or a date and who made it, a reminder | Left out, as on the web. The server tells a person of a mention by its ID, so a pasted one tells nobody |
 | A mark, a mention or a chip in code | Its text. The web's editor deletes a code block that holds one, for everyone |
 
@@ -648,7 +649,9 @@ takes more than one paste does here. In place of a card it has the text of `rule
 **Where it goes** is the web's decision: its paste runs on a read-only copy of the page, as
 for `replaceAcrossBlocks`, and the result is written as the smallest change. The checks
 are that edit's too: a block that is not fully known, anywhere in the range, is
-`protected-content`, and an edit that one undo could not bring back is refused. A range
+`protected-content`, and an edit that one undo could not bring back is refused, as is one
+that would write more than 96 KiB (`UNDO_LIMIT`): many short runs with marks and
+addresses take more than their copy weight says. A range
 that starts in code takes no fragment (`unsupported-structure`), as the web pastes plain
 text there. So is a result that lacks some of the content, or that nests deeper than 127
 blocks. Nothing is written then.

@@ -75,7 +75,7 @@ function inlineIn(part: Inline, block: Extract<Block, { kind: "text-block" }>, f
     case "inline-atom": {
       const { pageId } = part.attrs;
       if (part.name !== "pageLink" || typeof pageId !== "string") return [{ type: part.name, attrs: part.attrs }];
-      return [{ type: part.name, attrs: { pageId, title: rules.pageTitle(pageId) ?? part.attrs.title } }];
+      return [{ type: part.name, attrs: { pageId, title: rules.pageTitle(pageId) ?? part.attrs.title, href: rules.pageAddress(pageId) } }];
     }
   }
 }

@@ -4,7 +4,8 @@ import { bindDocument, DOCUMENT_FIELD, type Block as ModelBlock } from "../../..
 import { DisplayAdapter } from "../../../src/document/edit/adapter";
 import { documentDescriber } from "../../../src/document/edit/describe";
 import { characters, isAtom, validRun, type Block } from "../../../src/document/input/protocol";
-import { bytes, describeOptions, editorFamilies, goldenDescriber, loadDocument, webUpdates } from "./helpers";
+import { content } from "../../../src/document/input/prototypeDocument";
+import { bytes, contentDocument, describeOptions, editorFamilies, goldenDescriber, loadDocument, webUpdates } from "./helpers";
 
 /** Every web-generated family: the editor's own and the model's portable corpus. */
 const families: [string, string][] = [
@@ -69,6 +70,18 @@ describe("display flattening of web-generated Documents", () => {
     });
     binding.destroy();
   });
+});
+
+test.each(["__proto__", "constructor", "toString"])("a stored page with code in a language called %s opens, with that word as its label", (language) => {
+  const doc = contentDocument([content.node("codeBlock", { language }, content.text("x")), content.paragraph(null, "below")]);
+  const binding = bindDocument(doc.getXmlFragment(DOCUMENT_FIELD));
+  const snapshot = new DisplayAdapter(binding.project(), { describe: documentDescriber(doc, describeOptions) }).snapshot();
+  // As the view reads it: a label that is no text would refuse the whole page.
+  const { blocks } = JSON.parse(JSON.stringify(snapshot)) as typeof snapshot;
+  expect(blocks.map(({ kind, label }) => [kind, label])).toEqual([
+    ["codeBlock", language],
+    ["paragraph", undefined],
+  ]);
 });
 
 describe("incremental updates", () => {

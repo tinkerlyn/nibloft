@@ -1,6 +1,15 @@
 import { expect, it } from "vitest";
 import { readReferenceDocument } from "../../../src/library/document";
-import { attachmentIdOf, imageAttachments, linkTarget, listMarker, proseText, readBlocks, type ReadBlock } from "../../../src/document/read/model";
+import {
+  attachmentIdOf,
+  codeLanguageLabel,
+  imageAttachments,
+  linkTarget,
+  listMarker,
+  proseText,
+  readBlocks,
+  type ReadBlock,
+} from "../../../src/document/read/model";
 import { documentBytes, everyBlockJson, ids } from "./fixture";
 
 const blocks = () => readBlocks(readReferenceDocument(documentBytes()));
@@ -295,4 +304,10 @@ it("retains the link alone for unsafe, malformed, truncated or non-external imag
     expect(card.preview).toBeUndefined();
     expect(card.attachmentId).toBeNull();
   }
+});
+
+it("names a code block's language as the web's menu does, and any other by its own word", () => {
+  expect(["typescript", "mermaid", "plaintext", "", null].map(codeLanguageLabel)).toEqual(["TypeScript", "Mermaid", null, null, null]);
+  // Words that every object of JavaScript answers to are languages nobody knows, like any other.
+  for (const word of ["brainfuck", "__proto__", "constructor", "toString", "valueOf"]) expect(codeLanguageLabel(word)).toBe(word);
 });

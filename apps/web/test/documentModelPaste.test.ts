@@ -212,7 +212,13 @@ const broken = (nodes: Stored[], holder = ""): unknown[] =>
 const compared = (from: Y.Doc) =>
   JSON.stringify(broken(normalizedWire(frag(from)) as Stored[]), (key, value: unknown) => (key === "blockId" || key.startsWith("edited") ? undefined : value));
 
-const json = (slice: Slice) => ({ version: 1, openStart: slice.openStart, openEnd: slice.openEnd, content: slice.content.toJSON() });
+/** A slice as a copy has it: each page link with its address, without which it could be of any server. */
+const json = (slice: Slice) => {
+  const content: unknown = JSON.parse(JSON.stringify(slice.content.toJSON()), (_, value: { type?: string; attrs: { pageId: string } } | null) =>
+    value?.type === "pageLink" ? { ...value, attrs: { ...value.attrs, href: rules.pageAddress(value.attrs.pageId) } } : value,
+  );
+  return { version: 1, openStart: slice.openStart, openEnd: slice.openEnd, content };
+};
 
 test.each(Object.entries(pages).filter(([name]) => name !== "empty"))("a copy holds what the web's holds, as JSON and as HTML: %s", (_, page) => {
   const base = written(page, 10);

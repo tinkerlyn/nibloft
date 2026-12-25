@@ -80,6 +80,8 @@ export function planInsertFragment(
   const goes: Y.Item[] = [];
   const stretches: { entry: Entry; from: number; to: number }[] = [];
   let weight = 0;
+  /** All that is written, each line that goes into one of the page's as a paragraph. */
+  const puts: ProseMirrorNode[] = [];
   /** The lines the edit changes or makes, for edit tracking: not those it only moves. */
   const edited: Element[] = [];
   /** The IDs that links to a block name: each stays with one block. */
@@ -107,6 +109,7 @@ export function planInsertFragment(
     edited.push(y);
     stretches.push({ entry, from: prefix, to: size - suffix });
     weight += added.content.reduce((sum, child) => sum + nodeWeight(child), 0);
+    puts.push(schema.nodes.paragraph.create(null, added));
     steps.push(() => replaceUnits(entry, prefix, size - suffix, added));
   };
 
@@ -139,11 +142,12 @@ export function planInsertFragment(
     };
     for (const step of endStays ? [keepLast, keepFirst] : [keepFirst, keepLast]) step();
     const gone = entries.slice(at, stop);
-    goes.push(...gone.map(({ y }) => (y as Element)._item!));
+    for (const { y } of gone) goes.push((y as Element)._item!);
     const made = node.content.content.slice(next, until);
     for (const child of made) {
       refusal ??= whyNotMade(child);
-      weight += nodeWeight(written(child));
+      puts.push(written(child));
+      weight += nodeWeight(puts.at(-1)!);
     }
     if (refusal || (!gone.length && !made.length)) return;
     steps.push(() => {
@@ -181,7 +185,9 @@ export function planInsertFragment(
 
   visit(fragment, inspection.roots, tr.doc, 0, 0);
   if (refusal) return refusal;
-  if (weight > COPY_LIMIT || undoBytes(fragment.doc!, goes, stretches) > UNDO_LIMIT) return { reason: "unsupported-structure", tooLarge: true };
+  if (weight > COPY_LIMIT || undoBytes(fragment.doc!, goes, stretches) > UNDO_LIMIT || updateBytes(puts) > UNDO_LIMIT) {
+    return { reason: "unsupported-structure", tooLarge: true };
+  }
   // Everything the edit changes, removes or writes again lies in these.
   for (let index = chain(first).at(-1)!.index; index <= chain(last).at(-1)!.index; index++) read(inspection.roots[index]);
 
@@ -268,6 +274,15 @@ function isValid(node: ProseMirrorNode): boolean {
   }
 }
 
+/** The bytes of an update that writes these blocks: their marks and attributes can take more than their weight says. */
+function updateBytes(blocks: readonly ProseMirrorNode[]): number {
+  const doc = new Y.Doc();
+  // An ID as long as any.
+  doc.clientID = 0xffffffff;
+  doc.getXmlFragment("").insert(0, blocks.map(newElement));
+  return Y.encodeStateAsUpdate(doc).length;
+}
+
 /** What content shows: unit by unit, as `writtenBy` names them, and as text with a line for each block. */
 function shownIn(content: Fragment): { shows: string[]; text: string } {
   const shows: string[] = [];
@@ -280,7 +295,9 @@ function shownIn(content: Fragment): { shows: string[]; text: string } {
     let line = "";
     nodes.forEach((node) => {
       const text = node.isText ? node.text! : node.type === schema.nodes.hardBreak ? "\n" : undefined;
-      shows.push(...(text?.split("") ?? [`<${node.type.name}>`]));
+      // One by one: a page's text can be longer than the arguments a call takes.
+      if (text === undefined) shows.push(`<${node.type.name}>`);
+      else for (let unit = 0; unit < text.length; unit++) shows.push(text[unit]!);
       line += text?.replaceAll("\n", "\u2028") ?? "\uFFFC";
     });
     lines.push(line);

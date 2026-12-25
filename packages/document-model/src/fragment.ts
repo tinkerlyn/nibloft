@@ -66,7 +66,13 @@ const IDENTITY: ReadonlySet<string> = new Set([
   "repeatAt",
 ]);
 const ID = /^[\w-]{1,100}$/;
-const DAY = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2})?$/;
+const DATE = /^(\d{4})-(\d{2})-(\d{2})(?:T(?:[01]\d|2[0-3]):[0-5]\d)?$/;
+/** Whether a date is of a day the calendar has. */
+function isDate(value: string): boolean {
+  const [year, month, day] = (DATE.exec(value) ?? []).slice(1).map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
 const NUMBERING: ReadonlySet<unknown> = new Set(["1", "a", "A", "i", "I"]);
 /** The longest emoji of a callout, name of a language and icon that is no address, in UTF-16 units. */
 const SYMBOL = 64;
@@ -295,10 +301,10 @@ class Reader {
         return link ? make({ href: link.attrs.href, title: attrs.title ?? "", icon: link.attrs.icon }) : undefined;
       }
       case "pageLink": {
-        // Its address says which server the page is on: the ID alone would name another page here, or none.
+        // Its address says which server the page is on: the ID alone would name another page here, or none. One with
+        // neither is of a page that whoever copied it could not see.
         const href = isRecord(raw) ? own(raw, "href") : undefined;
-        const pageId = id(attrs.pageId);
-        if (typeof href !== "string" || !href) return attrs.pageId && !pageId ? undefined : make({ pageId, title: attrs.title ?? "" });
+        if (typeof href !== "string" || !href) return attrs.pageId ? undefined : make({ pageId: null, title: attrs.title ?? "" });
         const page = id(this.rules.page(href));
         if (page && (!attrs.pageId || attrs.pageId === page)) return make({ pageId: page, title: attrs.title ?? "" });
         this.weigh(href.length, []);
@@ -309,7 +315,7 @@ class Reader {
         return userId || groupId ? make({ userId, groupId, name: attrs.name ?? "" }) : undefined;
       }
       case "dateMention":
-        return typeof attrs.date === "string" && DAY.test(attrs.date) ? make({ date: attrs.date }) : undefined;
+        return typeof attrs.date === "string" && isDate(attrs.date) ? make({ date: attrs.date }) : undefined;
       case "mathInline":
         return attrs.latex ? make({ latex: attrs.latex }) : undefined;
       default:

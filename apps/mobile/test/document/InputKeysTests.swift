@@ -512,5 +512,12 @@ do {
   }
   // Text beside a structure may be longer than text alone may.
   expect(pasted(both.merging(["public.utf8-plain-text": String(long.prefix(30_000)) as Any]) { $1 })?.fragment == "{}", "A long copy of an editor's was not sent")
+  // But not without end: what is beside it can be no copy at all.
+  do {
+    let view = open()
+    board.setItems([both.merging(["public.utf8-plain-text": (long + "x") as Any]) { $1 }])
+    view.input.paste(nil)
+    expect(sent.map(\.type) == ["refused"] && sent[0].reason == .tooLarge, "A paste of \(long.count + 1) characters sent \(sent.map(\.type))")
+  }
 }
 print("ok")

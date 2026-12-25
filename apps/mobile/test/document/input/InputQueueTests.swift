@@ -865,4 +865,18 @@ do {
   check(block("c", code, .codeBlock).plainText(0, 14) == "let a\n  let b" && block("p", "a\u{2028}b").plainText(0, 3) == "a\u{2028}b", "code is copied with its line breaks as they are stored")
 }
 
+do {
+  // Beside the structure of a copy the text can be longer than text alone, up to the limit that the structure has.
+  func paste(_ count: Int, _ forms: CopiedForms?) -> [InputRefusal] {
+    var screen = InputScreen([block("a", "above")])
+    screen.select(InputSelection(at("a", 1)))
+    screen.submit(.paste(String(repeating: "x", count: count), copied: forms))
+    check(screen.sent.isEmpty != screen.refusals.isEmpty, "a paste of \(count) is sent or refused")
+    return screen.refusals.map(\.reason)
+  }
+  let copied = CopiedForms(fragment: "{", html: nil)
+  check(paste(InputQueue.formLimit, copied).isEmpty && paste(InputQueue.formLimit + 1, copied) == [.tooLarge], "text beside a structure has a limit")
+  check(paste(InputQueue.insertLimit, nil).isEmpty && paste(InputQueue.insertLimit + 1, nil) == [.tooLarge], "text alone has a lower one")
+}
+
 if failures == 0 { print("all checks passed") } else { exit(1) }

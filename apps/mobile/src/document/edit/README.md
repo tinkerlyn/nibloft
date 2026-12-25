@@ -428,7 +428,10 @@ pasted one and how it is written. Here is what the app adds:
 - **A paste reads** the own form first, then HTML that a Nibloft editor marked as its own (`data-pm-slice`; Safari keeps
   the mark). Any app can write either, so neither is trusted. An address has to pass the check of a typed link
   (`typedAddress`), a repeat rule that of a to-do, and a page link has to name a page of this server; otherwise it is a
-  link to that address. What cannot be read, or cannot go where it is pasted, is pasted as its plain text, never by half.
+  link to that address, and without an address only its title. What cannot be read, cannot go where it is pasted, or
+  fails on the way is pasted as its plain text, never by half. Nothing is written before the whole edit is planned, so the
+  undo steps before such a paste stay. (Only an edit that fails while it writes takes them with it, as any
+  [guarded step](#guarded-steps) that is given up.)
 - **A mention that is pasted tells nobody**, and a pasted date has no reminder, as on the web.
 - **A page link shows the page's title** as this iPad knows it. The title of a page it does not know is copied as the
   Document has it, as the plain text always had it.
@@ -439,8 +442,9 @@ pasted one and how it is written. Here is what the app adds:
   the one they are pasted into, where the web would put a quote in the quote. So what is cut and pasted back in the same
   place is the same page again. The exceptions are the web's: the first pasted line takes the type, the level or the
   tick of the line it is pasted into, and the last item of a list that was cut as a whole joins the line below.
-- **The limits:** 24,000 units of copy weight for a paste, eight times that for a copy, 1 MiB for either form, and the
-  update and undo limits of [a guarded step](#guarded-steps). It is one undo step.
+- **The limits:** 24,000 units of copy weight for a paste, eight times that for a copy, 1 MiB for either form and for the
+  text beside them, 20,000 elements and pieces of text in the HTML, and the update and undo limits of [a guarded
+  step](#guarded-steps), which the model checks before it writes. It is one undo step.
 - **Paste and Match Style**, and a text drop, take the plain text.
 
 Rich text from other apps is pasted as its plain text.
