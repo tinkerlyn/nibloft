@@ -4,11 +4,13 @@ import { EditorState, NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
 import { attributesReason, offsetIsValid, touchesProtected, type BlockRef, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
+import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
 import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs } from "./wire";
 
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
+  | AcrossBlocks
   | { type: "toggleMark"; range: TextRange; mark: MarkName; attrs?: Attributes }
   | {
       type: "insertBlock";
@@ -1253,8 +1255,9 @@ function prefersQuoteRight(left: Entry, leftNode: ProseMirrorNode, right: Entry,
   return a.mapped === b.mapped ? b.count > a.count : b.mapped;
 }
 
-export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock, trailingParagraph = false): Plan {
+export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock, trailingParagraph = false): Plan | Refusal {
   if ("range" in intent) return rangeEdit(inspection, intent, read);
+  if (intent.type === "replaceAcrossBlocks") return planAcrossBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "insertListItem") return insertListItem(inspection, intent, read);
   if (intent.type === "insertBlock") {
     const before = intent.before === undefined ? undefined : inspection.entries.get(intent.before);

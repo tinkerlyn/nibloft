@@ -18,6 +18,7 @@ import { noteMeaning, type EditMeaning } from "./written";
 
 export type { AnchoredPassage, PassageAnchor, RelativeSelection, ResolvedPassage } from "./anchors";
 export type { EditIntent, RefusalReason } from "./edits";
+export { UNDO_LIMIT } from "./ranges";
 export type {
   Block,
   BlockLocation,
@@ -62,7 +63,14 @@ export type EditResult =
       removed: readonly BlockRef[];
       selection: RelativeSelection | null;
     }
-  | { ok: false; reason: RefusalReason };
+  | {
+      ok: false;
+      reason: RefusalReason;
+      /** The block in the way, for an edit across blocks that was refused for one. */
+      block?: BlockRef;
+      /** The edit across blocks deletes more than one undo step can bring back (`UNDO_LIMIT`). */
+      tooLarge?: true;
+    };
 
 type YNode = Pick<Y.AbstractType<unknown>, "parent">;
 
@@ -184,6 +192,10 @@ function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
       const { from, to } = intent.range;
       return { kind: "typed", block: type(from.block), offset: from.offset, length: to.offset - from.offset, text: intent.text };
     }
+    case "replaceAcrossBlocks": {
+      const { from, to, text } = intent;
+      return { kind: "across", from: { block: type(from.block), offset: from.offset }, to: { block: type(to.block), offset: to.offset }, text };
+    }
     case "insertHardBreak":
       return { kind: "hardBreak", block: type(intent.block), offset: intent.offset };
     case "deleteBlock":
@@ -294,6 +306,7 @@ export function bindDocument(fragment: Y.XmlFragment, tracking?: DocumentEditTra
         trailingParagraph,
       );
       if (typeof plan === "string") return { ok: false, reason: plan };
+      if (typeof plan === "object") return { ok: false, ...plan };
       if (plan === noChange)
         return {
           ok: true,

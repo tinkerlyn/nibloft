@@ -140,6 +140,12 @@ type EditRefs = { first: string; next: string; list: string; item: string; root:
 
 export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditIntent> = {
   replaceText: ({ first, offset }) => ({ type: "replaceText", range: range(first, offset), text: "🖋" }),
+  replaceAcrossBlocks: ({ first, next, offset }) => ({
+    type: "replaceAcrossBlocks",
+    from: { block: first, offset },
+    to: { block: next, offset: 0 },
+    text: "🖋",
+  }),
   toggleMark: ({ first, offset }) => ({ type: "toggleMark", range: range(first, Math.max(0, offset - 1), Math.max(1, offset + 1)), mark: "bold" }),
   insertBlock: ({ root }) => ({ type: "insertBlock", before: root, blockType: "orderedList", attrs: { start: 5 } }),
   setBlockAttribute: ({ first }) => ({ type: "setBlockAttribute", block: first, key: "color", value: "red" }),
