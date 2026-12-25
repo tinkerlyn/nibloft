@@ -359,6 +359,19 @@ describe("a step that made or removed blocks or things in the text goes once som
       (w) => ({ type: "outdent", at: point(w.ref("two"), 0) }),
       { after: "two" },
     ],
+    ["a line put in a callout", [p("one two")], (w) => ({ type: "toggleCallout", at: point(w.ref("one two"), 0) }), { after: "two" }],
+    [
+      "a line taken out of the middle of a callout",
+      [node("callout", { emoji: "🧭" }, p("one"), p("two"), p("three"))],
+      (w) => ({ type: "toggleCallout", at: point(w.ref("two"), 0) }),
+      { after: "two" },
+    ],
+    [
+      "a callout divided by a line taken out of it, in the part that was copied",
+      [node("callout", { emoji: "🧭" }, p("one and more"), p("two"), p("three"))],
+      (w) => ({ type: "toggleCallout", at: point(w.ref("two"), 0) }),
+      { after: "three" },
+    ],
     ["pasted lines", [p("one two")], (w) => ({ type: "paste", range: range(w.ref("one two"), 3), text: "A\nB" }), { after: "two" }],
     [
       "a mention, whose undo puts the text behind it back",

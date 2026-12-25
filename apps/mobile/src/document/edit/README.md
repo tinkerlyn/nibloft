@@ -389,7 +389,7 @@ deleted of the person's typing stays deleted, and a step of which nothing is lef
 | The step on the iPad | Someone else types in its block | Someone else does more there |
 | --- | --- | --- |
 | Typing, deleting, bold and other marks, links, in one paragraph | Stays | Goes |
-| Enter, Backspace and Delete that join, a block type, indent, a pasted line break | Goes | Goes |
+| Enter, Backspace and Delete that join, a block type, a callout, indent, a pasted line break | Goes | Goes |
 | A mention, a date, a page link, a chip, or typing over one; anything not named here | Goes | Goes |
 
 "More" is an Enter that moved characters of the paragraph, a join, another type, a line break or a mention in it, an
