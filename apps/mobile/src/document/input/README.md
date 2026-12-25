@@ -266,7 +266,7 @@ The text view offers VoiceOver two actions while it can be edited, "Move up" and
 
 Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
 { range, href }` (a missing or null `href` removes the link),
-`paste { range, text }`, `deleteBlock { block }` for a divider, `moveBlock
+`paste { range, text, fragment?, html? }`, `deleteBlock { block }` for a divider, `moveBlock
 { range, direction: "up" | "down" }`, `setBlockType { at, blockType }`,
 `insertBlock { at, blockType: "divider" | "quote" }`,
 `formatBlocks { range, format }` for a block type, a quote, a callout, an indent
@@ -281,8 +281,8 @@ with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
 anything else as `invalid-text`.
 
 Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
-200 lines, which Swift refuses itself but for a paste into code, and a paste over the
-[paste budget](../edit/README.md#paste), which JavaScript refuses),
+200 lines, which Swift refuses itself but for a paste into code and one with its structure, and a paste over the
+[paste budget](../edit/README.md#plain-text), which JavaScript refuses),
 `read-only`, `changed` ([above](#a-range-over-several-blocks)) and
 `range-too-large` (undo could not bring back what the edit deletes, or the
 lines to format are more than one update holds). A refusal
@@ -362,6 +362,22 @@ cut write plain text with atom labels and card previews in place of U+FFFC, and
 every line break of the selection, also one at its edge: whole lines that are cut
 and pasted in the same place are the same lines again.
 Cut deletes only once the pasteboard holds the copy.
+
+`InputCopy.swift` puts the structure beside the text. After the text it sends
+`copy { id, revision, range }`. The `id` is a random number that also stands
+beside the text, as `com.nibloft.document-copy`, and the
+`copied { id, fragment, html }` delivery is written, in place of that number,
+only while it is still there: something copied since stays. (The pasteboard's
+`changeCount` cannot tell: iOS raises it by itself a moment after a copy.) If the
+page had changed by then (`stale`), it asks again while the same text is
+selected, three times at most.
+The HTML is there twice, as `public.html` and in a `com.apple.webarchive`: iOS
+makes rich text of any HTML, and Safari reads that before the HTML, without
+quotes, to-dos, colours and mentions, but a web archive before both.
+A paste takes along `com.nibloft.document-fragment`, and HTML with
+`data-pm-slice`, up to 1 MiB each, and leaves to JavaScript what they are worth
+([Paste](../edit/README.md#paste)). Paste and Match Style and a drop send the
+text alone.
 Find works on the displayed text, and Replace goes through the ordinary
 replacement path as a `replace` edit.
 

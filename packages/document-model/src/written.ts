@@ -32,17 +32,17 @@ export type Written = {
 type Type = Y.AbstractType<unknown>;
 /**
  * What an edit means for the units: text or a hard break put in place of `length` units, or an inline node and text after
- * it (`inline`), a block removed, text put in place of all from a point in one block to a point in a later one (`across`:
- * what is left of the later one can move to the first), spaces put before or taken from lines of code (`indented`), or
- * content only moved or formatted (`joined`: a block's to the end of another one, past what lies between; `swapped`:
- * neighbours that changed places, as they stood before).
+ * it (`inline`), a block removed, what `shows` tells unit by unit put in place of all from one point to another (`across`:
+ * the points can be in two blocks, and what is left of the later one can move to the first), spaces put before or taken
+ * from lines of code (`indented`), or content only moved or formatted (`joined`: a block's to the end of another one, past
+ * what lies between; `swapped`: neighbours that changed places, as they stood before).
  */
 export type EditMeaning =
   | { kind: "typed"; block: Type; offset: number; length: number; text: string }
   | { kind: "hardBreak"; block: Type; offset: number }
   | { kind: "inline"; block: Type; offset: number; length: number; name: string; text: string }
   | { kind: "removed"; block: Type }
-  | { kind: "across"; from: { block: Type; offset: number }; to: { block: Type; offset: number }; text: string }
+  | { kind: "across"; from: { block: Type; offset: number }; to: { block: Type; offset: number }; shows: readonly string[] }
   | { kind: "indented" }
   | { kind: "moved"; joined?: { block: Type; into: Type }; swapped?: { upper: readonly Type[]; lower: readonly Type[] } };
 
@@ -239,7 +239,8 @@ function unitsOf(pieces: readonly Piece[]): Unit[] {
 function typedBy(meaning: EditMeaning): string[] {
   if (meaning.kind === "hardBreak") return [LINE_BREAK];
   if (meaning.kind === "inline") return [`<${meaning.name}>`, ...meaning.text.split("")];
-  return meaning.kind === "typed" || meaning.kind === "across" ? meaning.text.split("") : [];
+  if (meaning.kind === "across") return [...meaning.shows];
+  return meaning.kind === "typed" ? meaning.text.split("") : [];
 }
 
 /**
@@ -270,7 +271,7 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
     const [first, last] = [spans.get(meaning.from.block), spans.get(meaning.to.block)];
     if (!first || !last) return undefined;
     [from, to] = [first.from + meaning.from.offset, last.from + meaning.to.offset];
-    if (from > first.to || to > last.to || first.to > last.from) return undefined;
+    if (from > first.to || to > last.to || (first !== last && first.to > last.from) || from > to) return undefined;
   } else if (meaning.kind !== "moved") {
     const span = spans.get(meaning.block);
     if (!span) return undefined;

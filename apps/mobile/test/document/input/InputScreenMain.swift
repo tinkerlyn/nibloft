@@ -8,6 +8,9 @@ struct Command: Decodable {
   var select: InputSelection?
   var action: String?
   var text: String?
+  /// What a paste holds beside its text.
+  var fragment: String?
+  var html: String?
   var deliver: InputDelivery?
 }
 struct Answer: Encodable {
@@ -32,7 +35,9 @@ while let line = readLine() {
   switch command.action {
   case "backward": screen.submit(.backward)
   case "text": screen.submit(.text(command.text ?? ""))
-  case "paste": screen.submit(.paste(command.text ?? ""))
+  case "paste":
+    let forms = CopiedForms(fragment: command.fragment, html: command.html)
+    screen.submit(.paste(command.text ?? "", copied: forms == CopiedForms() ? nil : forms))
   case "undo": screen.submit(.undo)
   case "moveUp": screen.submit(.moveUp)
   case "moveDown": screen.submit(.moveDown)

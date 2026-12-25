@@ -9,6 +9,7 @@ import {
   applied,
   atOnce,
   BROWSER_FIRST,
+  copiedOnIpad,
   emptyLine,
   expectSame,
   FAMILIES,
@@ -28,13 +29,19 @@ import {
   typedOnWeb,
   whole,
 } from "./together.mjs";
-import { inside, keysOf, last, NAMES, pageOf, size, texts, typeBelow, withBelow, wordsOf } from "./ranges.mjs";
+import { inside, keysOf, last, NAMES, pageOf as groupsOf, size, texts, typeBelow, withBelow, wordsOf } from "./ranges.mjs";
 
 // The iPad deletes, types over, cuts, pastes over or formats a selection of two and of four blocks, in every block family it
 // edits, while the browser types in the first, a middle and the last of these blocks and in the line below, neither having
 // seen the other's edit, in both orders of arrival (`atOnce`). A cut reaches the iPad's TypeScript as a deletion: the view
 // puts the copy on the pasteboard first.
 
+/** The page, with what each paste of copied lines takes along. */
+const pageOf = async (keys) => {
+  const world = await groupsOf(keys);
+  const pasted = keys.filter((k) => editOf(k)?.copies);
+  return { ...world, copied: pasted.length ? await copiedOnIpad(world, pasted, (k) => editOf(k).copies(k), "ibold") : {} };
+};
 const typedAt = (k, place) => `${typedOnWeb(k)}${place}`;
 /** What `inside` takes away. */
 const insideWords = (k) => texts(k).join(" ").split(" ").slice(1, -1);
@@ -43,6 +50,9 @@ const tail = (k, typed) => `${last(k)}end-${k}${typed("last")}`;
 const head = (k, typed) => `alpha-${k}${typed("first")}`;
 /** What the browser types at a place. A space goes before the word but in the first line, whose next character is one: the web would keep the other of the two. */
 const pressed = (k, place) => `${place === "first" ? "+" : " "}${typedAt(k, place)}`;
+
+/** A copied word in bold, which code takes as plain text. */
+const boldIn = (k) => (isCode(k) ? `ibold${k}` : `[ibold${k}]{bold}`);
 
 /** The iPad's edits over `inside`, by a letter of the group's key: the edit, and how the group ends. */
 const EDITS = {
@@ -76,6 +86,22 @@ const EDITS = {
       return isCode(k) ? lines(k, all.join("\u2028")) : lines(k, ...all);
     },
   },
+  // What was copied from lines of the same family, with its structure: in part of a line, and three lines, with bold in both.
+  s: {
+    copies: (k) => [`from${k} ibold${k} to${k}`],
+    edit: (pane, k, copied) => pane.batch([{ type: "paste", range: inside(pane, k), ...copied }]),
+    own: (k) => [`ibold${k}`],
+    lines: (k, typed) => lines(k, `${head(k, typed)} ${boldIn(k)} ${tail(k, typed)}`),
+  },
+  u: {
+    copies: (k) => [`from${k} ipaste${k}`, `ibold${k}`, `ithird${k} to${k}`],
+    edit: (pane, k, copied) => pane.batch([{ type: "paste", range: inside(pane, k), ...copied }]),
+    own: (k) => [`ipaste${k}`, `ibold${k}`, `ithird${k}`],
+    lines: (k, typed) => {
+      const all = [`${head(k, typed)} ipaste${k}`, boldIn(k), `ithird${k} ${tail(k, typed)}`];
+      return isCode(k) ? lines(k, all.join("\u2028")) : lines(k, ...all);
+    },
+  },
   // Three words in one line, each with the ending every word of the group has.
   r: {
     edit: (pane, k) => pane.batch([{ type: "paste", range: inside(pane, k), text: ` ${EDITS.r.own(k).join(" ")} ` }]),
@@ -99,7 +125,7 @@ async function bothEdit(world, order, keys, places) {
   );
   await atOnce(world, order, {
     onIpad: () => {
-      for (const k of keys) applied(editOf(k).edit(pane, k));
+      for (const k of keys) applied(editOf(k).edit(pane, k, world.copied[k]));
     },
     onWeb: async () => {
       for (const { needle, text } of typing) await tab.typeAt(needle, text);
@@ -132,7 +158,14 @@ async function whileBrowserTypes(order, keys, places) {
   return lost;
 }
 
-const ACTIONS = { "deletes or cuts": ["d"], "types over": ["t"], "pastes one line over": ["p"], "pastes three lines over": ["q"] };
+const ACTIONS = {
+  "deletes or cuts": ["d"],
+  "types over": ["t"],
+  "pastes one line over": ["p"],
+  "pastes three lines over": ["q"],
+  "pastes part of a copied line over": ["s"],
+  "pastes three copied lines over": ["u"],
+};
 for (const [what, edits] of Object.entries(ACTIONS)) {
   for (const order of ORDERS) {
     const places = order === BROWSER_FIRST ? ["first", "last", "beside"] : ["first", "beside"];
@@ -146,16 +179,19 @@ for (const [what, edits] of Object.entries(ACTIONS)) {
 // rest moves up, it is the window every join of the iPad's has.
 const ALL = Object.values(ACTIONS).flat();
 // The iPad compares the text of an edit it has just made to tell what the edit moved, and takes the words pasted here for
-// the ones they share an ending with. Three lines go into code in one edit; between paragraphs, only one line does.
-// By the group's key, the pasted word the browser's ends up in.
-const SPLIT = { "4rpar": "ithird", "4qcod": "isecond" };
+// the ones they share letters with. Three lines go into code in one edit; between paragraphs, only one line does.
+// By the group's key, the two halves of the pasted word the browser's ends up in.
+const SPLIT = { "4rpar": ["ithird", "4rpar"], "4qcod": ["isecond", "4qcod"], "4ucod": ["ibold", "4ucod"], "4ubul": ["i", "bold4ubul"] };
 const MISTAKEN = Object.keys(SPLIT).filter((k) => rangeNames.includes(k.slice(-3)));
 for (const [order, places] of [
   [BROWSER_FIRST, ["middle"]],
   [IPAD_FIRST, ["middle", "last"]],
 ]) {
   const keys = keysOf(ALL).filter((k) => order === IPAD_FIRST || !MISTAKEN.includes(k));
-  const typedIn = (place) => keys.filter((k) => place !== "middle" || size(k) > 2).map((k) => typedAt(k, place));
+  // Of three copied lines the last goes before what is left of the last block, which stays where it is with what was typed
+  // in it. In code they are plain text, and the rest of the line moves up behind them.
+  const stays = (k, place) => (place === "middle" ? size(k) === 2 : k[1] === "u" && !isCode(k));
+  const typedIn = (place) => keys.filter((k) => !stays(k, place)).map((k) => typedAt(k, place));
   it.fails(
     `FAULT: the iPad deletes, types over or pastes over four blocks while the browser types in ${places.length > 1 ? "a middle or the last one" : "a middle one"}: ${order} (README, Not yet supported: "What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it")`,
     pinnedFault(
@@ -175,7 +211,7 @@ it.skipIf(!MISTAKEN.length).fails(
     {
       what: "the browser's word stays, inside a pasted one",
       correct: [],
-      observed: MISTAKEN.map((k) => `${SPLIT[k]}${typedAt(k, "middle")} ${k}`),
+      observed: MISTAKEN.map((k) => SPLIT[k].join(`${typedAt(k, "middle")} `)),
     },
     async (check) => {
       const world = await pageOf(MISTAKEN);

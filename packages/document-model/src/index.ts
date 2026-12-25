@@ -15,12 +15,16 @@ import {
   type ProjectionChanges,
   type TextRange,
 } from "./projection";
+import { copyRange, type Copied, type CopyRules } from "./copy";
 import { swapFor } from "./moveBlock";
 import { documentSchema, validUnicode } from "./schema";
 import { noteMeaning, type EditMeaning } from "./written";
 
 export type { AnchoredPassage, PassageAnchor, RelativeSelection, ResolvedPassage } from "./anchors";
+export type { Copied, CopyRules } from "./copy";
 export type { EditIntent, RefusalReason } from "./edits";
+export { FRAGMENT_DEPTH, readFragment, type CleanFragment, type FragmentRules } from "./fragment";
+export { HTML_LIMIT, readHtml } from "./html";
 export { UNDO_LIMIT } from "./ranges";
 export { COPY_ALLOWANCE, COPY_LIMIT, copyWeight } from "./weight";
 export type {
@@ -69,6 +73,8 @@ export type EditResult =
       changed: readonly BlockRef[];
       removed: readonly BlockRef[];
       selection: RelativeSelection | null;
+      /** What `insertFragment` put in: a line for each block, U+2028 for a hard break, U+FFFC for any other inline node. */
+      text?: string;
     }
   | {
       ok: false;
@@ -216,7 +222,8 @@ function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
     }
     case "replaceAcrossBlocks": {
       const { from, to, text } = intent;
-      return { kind: "across", from: { block: type(from.block), offset: from.offset }, to: { block: type(to.block), offset: to.offset }, text };
+      const shows = text.split("");
+      return { kind: "across", from: { block: type(from.block), offset: from.offset }, to: { block: type(to.block), offset: to.offset }, shows };
     }
     case "insertInline": {
       const { from, to } = intent.range;
@@ -350,6 +357,7 @@ export function bindDocument(
           if (scope === "subtree" || !inputs.has(entry)) inputs.set(entry, scope);
         },
         trailingParagraph,
+        toggles,
       );
       if (typeof plan === "string") return { ok: false, reason: plan };
       if (typeof plan === "object") return { ok: false, ...plan };
@@ -377,6 +385,7 @@ export function bindDocument(
         if (invalidated.size) return "stale-projection" as const;
         noteMeaning(transaction, meaningOf(before, intent));
         const result = plan();
+        if (result?.meaning) noteMeaning(transaction, result.meaning);
         for (const type of transaction.changed.keys()) {
           for (let ancestor: typeof type | null = type; ancestor; ancestor = ancestor.parent) {
             touched.add(ancestor);
@@ -407,8 +416,11 @@ export function bindDocument(
         changed: changed.map((entry) => entry.view.ref),
         removed: before.ordered.filter((entry) => !after.entries.has(entry.view.ref)).map((entry) => entry.view.ref),
         selection: anchor && head ? encodeSelection(after, { from: anchor, to: head }) : null,
+        ...(placement?.text !== undefined && { text: placement.text }),
       };
     },
+    /** What a range covers, for a pasteboard. Changes nothing. */
+    copy: (range: TextRange, rules: CopyRules): Copied | undefined => copyRange(read(), range, rules),
     createSelection: (range: TextRange) => encodeSelection(read(), range),
     resolveSelection: (selection: RelativeSelection) => resolveSelection(doc, read(), selection),
     createAnchor: (range: TextRange) => createAnchor(read(), range),

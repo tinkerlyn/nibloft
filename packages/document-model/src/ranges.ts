@@ -209,7 +209,7 @@ export const flat = (entry: Entry): Entry[] => [entry, ...entry.children.flatMap
 const isPlainRoot = ({ view, parent }: Entry, fragment: Y.XmlFragment) => view.name === "paragraph" && parent === fragment;
 
 /** The selection an edit left, or the nearest place for a caret where it left a divider selected. */
-function textCaret(selection: Selection): Selection | null {
+export function textCaret(selection: Selection): Selection | null {
   if (selection instanceof TextSelection) return selection;
   return Selection.findFrom(selection.$from, 1, true) ?? Selection.findFrom(selection.$from, -1, true);
 }
@@ -218,7 +218,7 @@ function textCaret(selection: Selection): Selection | null {
  * The page as a ProseMirror document, with where each block starts and ends in it. A block the model does not fully know
  * has a stand-in, a divider where one may stand: nothing can look into it, and no paragraph is taken to be there.
  */
-function readPage({ roots, parents }: Inspection) {
+export function readPage({ roots, parents }: Inspection) {
   const nodes = new Map<Entry, ProseMirrorNode>();
   const entries = new Map<ProseMirrorNode, Entry>();
   const note = (entry: Entry, node: ProseMirrorNode) => {
@@ -338,7 +338,7 @@ function append(entry: Entry, offset: number, content: readonly Inline[]) {
  * At most how many bytes an undo writes to bring some deleted items back. Yjs writes each of them again, under a new ID
  * and with the IDs of its neighbours. It can join some of them, which is not counted on.
  */
-function undoBytes(doc: Y.Doc, items: readonly Y.Item[], stretches: readonly { entry: Entry; from: number; to: number }[]): number {
+export function undoBytes(doc: Y.Doc, items: readonly Y.Item[], stretches: readonly { entry: Entry; from: number; to: number }[]): number {
   const encoder = new Y.UpdateEncoderV1();
   const furthest = Y.createID(0xffffffff, 2 * Math.max(...[...doc.store.clients.keys()].map((client) => Y.getState(doc.store, client))));
   const write = (item: Y.Item, from = 0, to = item.length) => {

@@ -86,11 +86,16 @@ the read view.
 past the one above or below them ([Moving blocks](#moving-blocks)). `setBlockType { at, blockType }` takes `paragraph`, `heading1`
 to `heading3`, `bullet`, `ordered` or `task`. `insertBlock { at, blockType }` takes `divider` or `quote`; with `quote`
 the line at `at` goes into a quote, or comes out of the one it is in.
-`setLink { range, href }` adds, replaces or (with `null`) removes a link. `paste { range, text }` keeps line breaks.
+`setLink { range, href }` adds, replaces or (with `null`) removes a link. `paste { range, text, fragment?, html? }` keeps
+line breaks, and the structure of what a Nibloft editor copied ([Paste](#paste)).
 `insertInline { range, expected, inline }` puts what was chosen in [the "@" list](#the--list) in place of the word it was
 chosen for, and `showLinkAs { at, style }` shows the link at a point as a chip or the chip there as a link.
 
 **Refusals** add `too-large` and `read-only`.
+
+**Copy.** The view puts the text on the pasteboard and sends `copy { id, revision, range }`; the answer is a `copied`
+delivery with the same `id` and the content's `fragment` and `html`, or `stale` when the display it was asked about is no
+longer the page.
 
 **Events and props.** `open { block }` asks for a card's sheet and `openLink { href }` follows a link (pages open in
 the app, other links in the system). A `state` delivery carries `canUndo` and `canRedo`. The view takes `readOnly`
@@ -99,8 +104,9 @@ initial scroll offset, and reports its scroll offset. The page's cover and title
 screen](#the-screen)), and it alone scrolls the text, so TextKit 2 lays out only what is visible.
 
 **Other Swift changes.** Backspace, forward delete or a selection next to or over a divider sends `deleteBlock`.
-`paste(_:)` sends `paste` with the pasteboard's plain text; a text drop is a paste, text dragging is off, and Writing
-Tools are off. Copy writes plain text with atom labels and card previews in place of U+FFFC. A forwarding undo
+`paste(_:)` sends `paste` with the pasteboard's plain text and the forms of a Nibloft editor's copy; a text drop is a
+paste of plain text, text dragging is off, and Writing Tools are off. Copy writes plain text with atom labels and card
+previews in place of U+FFFC, and [the content's structure](#what-a-nibloft-editor-copied) beside it. A forwarding undo
 manager makes the system undo gestures and the shortcut bar send `undo` and `redo`. Find works; Replace goes through
 the ordinary replacement path. The timing samples stay in prototype builds only.
 
@@ -150,6 +156,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `insert`, `replace`, `delete` in one block | `replaceText` |
 | `replace`, `delete` over several blocks | `replaceAcrossBlocks`, and `deleteBlock` for each divider at an end of the range ([below](#a-range-over-several-blocks)) |
 | `paste` | `replaceText` (or `replaceAcrossBlocks`) for the first line, then `splitBlock` and `replaceText` for each further line, as one undo step |
+| `paste` of what a Nibloft editor copied | `insertFragment`, and `deleteBlock` for each divider at an end of the range; where the model refuses it, and in code, the plain text as above |
 | `split` in code | `splitBlock`, which adds a line to the block, or at its end after two empty lines leaves it ([below](#code)) |
 | `indentCode`, `outdentCode`, `exitCode` | The intents of the same names; refused as `unsupported` anywhere but in code |
 | `split` | `splitBlock` on the leaf, which takes an empty item out of its list and an empty line out of its quote or callout as on the web; on a root card or divider, `insertBlock` of a paragraph after it |
@@ -179,7 +186,7 @@ subscriber; remote changes arrive in their own turn.
 **Size.** No accepted edit may produce an update over 96 KiB, which keeps each journal row under the server's 128 KiB
 limit with room to spare. Before anything is applied, the controller refuses as `too-large` an edit that inserts more
 than 24,000 UTF-16 units, a structural edit whose copied content is larger than that (counting a fixed allowance for
-each mark run, atom and block), and a paste or soft-break run over the [paste budget](#paste), which bounds its model
+each mark run, atom and block), and a paste or soft-break run over the [paste budget](#plain-text), which bounds its model
 time. An edit of several intents also stops and is undone as soon as the updates it has written pass 96 KiB, and an
 undo or redo step whose updates pass 96 KiB is withheld and refused as `too-large` too (see [Undo](#undo)). A row that
 still exceeds the server's limit blocks the page as `too-large`.
@@ -228,7 +235,7 @@ block is.
 | Tab, ⇧Tab | Two spaces more or less at the caret, or on each line of the selection: on the first one where the selection starts |
 | Backspace at the start | Joins the line above, as in any block. Empty code, and code the page starts with, becomes a line of text |
 | Backspace at the start of the line below | The line joins the code as plain text |
-| Paste | The pasteboard's plain text with its line breaks and tabs, however many lines it has |
+| Paste | The pasteboard's plain text with its line breaks and tabs, however many lines it has, also of [content copied with its structure](#what-a-nibloft-editor-copied), as on the web |
 
 The keyboard corrects nothing in code: autocorrection, spelling, capital letters, smart quotes, dashes and spaces,
 inline predictions and calculations are off while the caret is in a code block, and "@" offers no list. The edit menu
@@ -296,7 +303,7 @@ keeps its box, emoji and colour, and loses the lines in the range.
 - **Someone else's edit in the range** that arrives before this one is applied refuses it as `changed`
   ([the rule](../input/README.md#a-range-over-several-blocks)): words the person never saw are not deleted.
 - **Size.** Before anything is written, the rest of the last block and the new lines are held to the copy limit, and the
-  lines to the [paste budget](#paste).
+  lines to the [paste budget](#plain-text).
 
 ### Marks over several blocks
 
@@ -352,14 +359,47 @@ What to know beside that:
 
 ## Paste
 
-Paste inserts the pasteboard's plain text. Each line after the first becomes a new block, exactly as if Enter had been
+### What a Nibloft editor copied
+
+What was copied on the iPad or in the web app keeps its structure when it is pasted on either: the kinds of blocks, lists
+and their depth, quotes, callouts, dividers, code with its language, alignment and colours, and in the lines the marks,
+links, chips, mentions, dates, page links, equations and line breaks. The model's README, "[Copied
+content](../../../../../packages/document-model/README.md#copied-content)", says what a copy holds, what is dropped from a
+pasted one and how it is written. Here is what the app adds:
+
+- **Three forms are on the pasteboard** after a copy or a cut: the plain text; the model's own form as
+  `com.nibloft.document-fragment`; and the HTML of the web's editor, which Chrome and Safari hand to the web app (Safari
+  takes it from a web archive that holds the same). The view puts the text there at once, and a cut deletes only then.
+  The other two come from the model a moment later (`copy` and `copied`), and only if nothing else was copied meanwhile.
+  A paste within that moment, or a cut while an earlier key is still on its way, has the plain text alone.
+- **A paste reads** the own form first, then HTML that a Nibloft editor marked as its own (`data-pm-slice`; Safari keeps
+  the mark). Any app can write either, so neither is trusted. An address has to pass the check of a typed link
+  (`typedAddress`), a repeat rule that of a to-do, and a page link has to name a page of this server; otherwise it is a
+  link to that address. What cannot be read, or cannot go where it is pasted, is pasted as its plain text, never by half.
+- **A mention that is pasted tells nobody**, and a pasted date has no reminder, as on the web.
+- **A page link shows the page's title** as this iPad knows it. The title of a page it does not know is copied as the
+  Document has it, as the plain text always had it.
+- **A card is never copied.** Its name and first line stand for it, in every form.
+- **A toggle that was copied in the web app is pasted as the lines in it**, its title as a paragraph: this editor shows
+  toggles as cards and makes none. The switch is the binding's `toggles`; once it is on, the toggle itself is pasted.
+- **Where it goes** is as in the web app, with one difference: lines from inside a quote, a callout or a list go on in
+  the one they are pasted into, where the web would put a quote in the quote. So what is cut and pasted back in the same
+  place is the same page again. The exceptions are the web's: the first pasted line takes the type, the level or the
+  tick of the line it is pasted into, and the last item of a list that was cut as a whole joins the line below.
+- **The limits:** 24,000 units of copy weight for a paste, eight times that for a copy, 1 MiB for either form, and the
+  update and undo limits of [a guarded step](#guarded-steps). It is one undo step.
+- **Paste and Match Style**, and a text drop, take the plain text.
+
+Rich text from other apps is pasted as its plain text.
+
+### Plain text
+
+Each line after the first becomes a new block, exactly as if Enter had been
 pressed, so lines pasted into a list item become items. A blank line pasted into a quote stays in it, where Enter on an
 empty line would end the quote. Over whole lines, blank lines at the start of a paste come last: the first line with
 text takes the place of the selected ones, with their type, and Enter at its start makes the blank lines above it.
 Otherwise a list whose lines are all selected would be gone before that line is there, and it would join the block
-below. Rich text from other apps and Nibloft's own copies paste as their plain text: a bulleted list copied over a
-selection comes back as lines without bullets, and no words are lost. Rich paste needs a fragment intent in the model
-and is later work.
+below.
 
 Each further line is one `splitBlock` and one `replaceText`, and each soft break one `insertHardBreak` and one
 `replaceText`. Every intent costs about the same: the model re-reads the root block it changed, and the model and the
@@ -5120,7 +5160,9 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   text at the same moment stays, and shows right before the item, as when two browsers do this. With nothing before the word
   the iPad moves nothing, and the typing stays where it was, where the web loses it.
 - Forward delete at the end of a block joins only with a following text block in the same parent.
-- Lines pasted into a list item become separate items.
+- Lines of plain text pasted into a list item become separate items. Of what a Nibloft editor copied
+  ([Paste](#what-a-nibloft-editor-copied)), lines from inside a quote, a callout or a list go on in the one of the same
+  kind they are pasted into; at the start of a line there, the web puts a whole new one in it.
 - **Backspace beside a quote (not yet decided: the owner decides which of the two is wanted).** At the start of a later
   line of a quote, the iPad joins the line to the one above, and the web takes it out of the quote, as a paragraph after
   it. At the start of the paragraph after a quote, the iPad takes the paragraph into the quote as a line of its own, and

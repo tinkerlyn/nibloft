@@ -253,11 +253,30 @@ function* stretchesOf(text: string): Generator<{ from: number; to: number }> {
 
 /**
  * The units of each character of `text`, from what each write typed, in order; undefined if they do not show exactly it.
- * Into code, text goes in one write, and a line break in it is a character like any other.
+ * Into code, text goes in one write, and a line break in it is a character like any other. Copied content goes in one
+ * write too, in reading order.
  */
 function lineUp(doc: Y.Doc, written: readonly Typed[][], text: string): UnitRange[] | undefined {
   const inLines = placesOf(doc, written, text, stretchesOf(text));
-  return inLines ?? (text.includes("\n") ? placesOf(doc, written, text, [{ from: 0, to: text.length }]) : undefined);
+  return inLines ?? (text.includes("\n") ? placesOf(doc, written, text, [{ from: 0, to: text.length }]) : undefined) ?? inOneWrite(doc, written, text);
+}
+
+/** Each line is in a block of its own, or the line breaks between them are none. */
+function inOneWrite(doc: Y.Doc, [characters, ...others]: readonly Typed[][], text: string): UnitRange[] | undefined {
+  if (!characters || others.length) return undefined;
+  const lines = [...text.matchAll(/[^\n]+/g)].map(({ index, 0: line }) => ({ from: index, to: index + line.length }));
+  let at = 0;
+  const written = lines.map(({ from, to }) => characters.slice(at, (at += to - from)));
+  if (at !== characters.length) return undefined;
+  const blocks = written.map((line) => new Set(line.map(({ shown }) => blockOf(doc, shown))));
+  if (blocks.some(({ size }) => size !== 1) || new Set(blocks.flatMap((block) => [...block])).size !== lines.length) return undefined;
+  return placesOf(doc, written, text, lines);
+}
+
+/** The block a unit is in the text of. */
+function blockOf(doc: Y.Doc, unit: Id) {
+  const parent = itemOf(doc, unit)?.parent;
+  return parent instanceof Y.XmlText ? parent.parent : parent;
 }
 
 function placesOf(doc: Y.Doc, written: readonly Typed[][], text: string, stretches: Iterable<{ from: number; to: number }>): UnitRange[] | undefined {
@@ -267,7 +286,9 @@ function placesOf(doc: Y.Doc, written: readonly Typed[][], text: string, stretch
     const characters = written[next++];
     if (characters?.length !== to - from) return undefined;
     for (const [offset, character] of characters.entries()) {
-      if (characterOf(doc, character.shown) !== text[from + offset]) return undefined;
+      const shows = characterOf(doc, character.shown);
+      // A line break of code, as the display writes it.
+      if (shows !== text[from + offset] && !(shows === "\n" && text[from + offset] === hardBreak)) return undefined;
       places[from + offset] = character;
     }
   }

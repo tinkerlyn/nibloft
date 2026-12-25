@@ -72,6 +72,7 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 | Move up and Move down on the iPad, past the block beside it, typing in both            | B1        | B1  | B1  | B1  | –                  | B1      | B1      | B1     | B1    | B1    | B1      | B1      | V "the iPad moves a line, a list item, a quote, a callout, a card or two selected lines past the block beside it"                 |
 | Paste of plain text, three lines and one                                               | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | T "paste in every family"                                                                                                         |
 | Paste of rich text, in the browser alone                                               | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | T the same                                                                                                                        |
+| Paste of three lines copied on the iPad, with their structure                          | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | T "copied lines pasted in every family"                                                                                           |
 | Undo and redo of own typing                                                            | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | T "undo and redo on the iPad", "undo and redo in the browser"                                                                     |
 | Undo and redo of the iPad's own Enter                                                  | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | T "undo and redo of the iPad's Enter"                                                                                             |
 | Undo on the iPad after the browser moved the block's text                              | B         | –   | –   | –   | –                  | B       | –       | B      | –     | –     | –       | –       | V "undo on the iPad after the browser changed the type or the depth"; refused, and nothing changes                                |
@@ -80,7 +81,7 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 | The same type, indent or outdent on both sides, the browser's first: no line left over | F         | –   | –   | F   | F                  | F       | F       | F      | F     | F     | F       | –       | V "… and no empty line is left"                                                                                                   |
 | The same move up or down on both sides: the text                                       | B1        | B1  | B1  | B1  | –                  | B1      | B1      | B1     | B1    | ✗     | ✗       | ✗       | V "both sides move the same line past the same neighbour"                                                                         |
 | The same move on both sides, the browser's first: moved once, no line left over        | F         | F   | F   | F   | –                  | D       | D       | D      | D     | ✗     | ✗       | ✗       | V "… and no empty line is left"; a list item is back where it was                                                                 |
-| One edit over two or four blocks, on the iPad; typing in the first one, or below       | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "deletes or cuts", "types over", "pastes one line over", "pastes three lines over"                                              |
+| One edit over two or four blocks, on the iPad; typing in the first one, or below       | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "deletes or cuts", "types over", "pastes one line over", "pastes three lines over", "pastes part of a copied line over", "pastes three copied lines over" |
 | The same, typing in the last one, whose rest moves up                                  | B1        | B1  | B1  | B1  | B1                 | B1      | B1      | B1     | B1    | B1    | B1      | –       | R the same; "FAULT: … (or the last one)"                                                                                          |
 | The same, typing in a middle one, which goes                                           | F         | F   | F   | F   | F                  | F       | F       | F      | F     | F     | F       | –       | R "FAULT: the iPad deletes, types over or pastes over four blocks"                                                                |
 | The same from one list, quote or callout into the next; typing in a later line of that | –         | –   | –   | –   | ✗                  | B1      | B1      | ✗      | B1    | B1    | B1      | –       | R "deletes from one list, quote or callout into the next"; as a deletion alone                                                    |
@@ -123,8 +124,15 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   it", "undoes the iPad's deletion"). Its Enter, join, block type or deletion over two paragraphs there is refused and changes
   nothing (`online` "refuses to undo the iPad's ... after the browser typed in what it made"), and so is any undo after the
   browser gave the block another type, indented it, took it out of its list, joined or split it.
-- The iPad pastes plain text only.
-- "One edit over blocks" is a deletion, typing over them, and a paste of one line and of three. A cut reaches the iPad's
+- The iPad pastes the structure of what a Nibloft editor copied, and plain text of anything else. `clipboard` has, for
+  every family, code, dividers and a stretch of ten kinds of blocks in one, each line with bold, a link, a mention, a link
+  chip, a page link and a line break: copied in the browser, pasted on the iPad, copied there and pasted in the browser,
+  the Document is the same each time, attribute for attribute (**S**); and four lines cut and pasted back, by either side
+  after either side's cut, leave it as it was (**S**). A toggle copied in the browser, whole or from its title on, is
+  pasted on the iPad as the lines in it (**S**). Which ranges do not come back as they were, as on the web, is in
+  `test/document/edit/copied.test.ts`, without a browser.
+- "One edit over blocks" is a deletion, typing over them, and a paste of one line and of three, as plain text and with the
+  structure of lines of the same family. A cut reaches the iPad's
   TypeScript as a deletion; the view puts the copy on the pasteboard first.
 - **An edit over several blocks that the iPad's view has not sent yet when the browser's edit arrives** is refused, and
   nothing changes: R "a deletion over three lines waits in the iPad's view" and "bold over three lines …", one order, with the view's own queue
@@ -136,9 +144,9 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   divider is about the line beside it. The same runs against a server without strict updates, the browser's edit first.
 - A list item that goes because both sides moved the one beside it comes back when the older version is restored in the
   browser: V "a list item that went because both sides moved the one beside it comes back from the page's history" (**S**).
-- **What the iPad cannot do at all**, so no row has it as the iPad's edit: give several blocks another type or depth at once; move a block
-  by dragging it; make a nested item plain text in one step, or the first line of an item a heading; paste rich text. It
-  refuses the middle ones as `unsupported` and changes nothing.
+- **What the iPad cannot do at all**, so no row has it as the iPad's edit: give several blocks another type or depth at
+  once; move a block by dragging it; make a nested item plain text in one step, or the first line of an item a heading;
+  paste rich text of another app. It refuses the middle ones as `unsupported` and changes nothing.
 - `online` "both clients type in the same and in neighbouring paragraphs" adds a seeded random order of typing, online.
 - `parity` compares the result of single edits with what the browser's own keys and commands do, one side at a
   time; four are known differences. Many more are compared without a browser, in

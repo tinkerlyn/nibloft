@@ -2,8 +2,10 @@ import Foundation
 
 enum InputAction: Equatable {
   case text(String), backward, forward, softBreak, mark(InputMark.Kind), indent, outdent, task, callout, moveUp, moveDown, undo, redo
-  /// A paste of plain text; a link to set (nil removes it); a text block type; a divider or quote after the block.
-  case paste(String), link(String?), blockType(String), insertBlock(String)
+  /// A paste of text, `copied` with its structure if an editor of ours copied it.
+  case paste(String, copied: CopiedForms? = nil)
+  /// A link to set (nil removes it); a text block type; a divider or quote after the block.
+  case link(String?), blockType(String), insertBlock(String)
   /// What was chosen for an "@" and the word after it, as JSON; the link at a point as a chip, or the chip there as a link.
   case inline(String, expected: String), showLinkAs(String)
 
@@ -24,6 +26,12 @@ enum InputAction: Equatable {
     default: return nil
     }
   }
+}
+
+/// The forms of copied content beside its text: this app's own, as JSON, and the web editor's HTML.
+struct CopiedForms: Equatable {
+  var fragment: String?
+  var html: String?
 }
 
 struct InputRequest {
@@ -347,8 +355,10 @@ struct InputQueue {
       if normalized.utf16.count > Self.insertLimit { throw InputRefusal.tooLarge }
       if normalized.isEmpty { return point == target.to ? nil : InputEdit(type: .delete, range: target) }
       return point == target.to ? InputEdit(type: .insert, at: point, text: normalized) : InputEdit(type: .replace, range: target, text: normalized)
-    case .paste(let text):
+    case .paste(let text, let copied):
       let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+      // How much of it goes in is JavaScript's to say: it can be less than its text.
+      if let copied { return InputEdit(type: .paste, range: target, text: lines, fragment: copied.fragment, html: copied.html) }
       if lines.contains("\u{fffc}") { throw InputRefusal.invalidText }
       // In code the lines are text of one block.
       let blocks = block.kind == .codeBlock ? 1 : lines.split(separator: "\n", omittingEmptySubsequences: false).count

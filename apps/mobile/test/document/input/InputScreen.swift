@@ -75,7 +75,7 @@ struct InputScreen {
       requests.clear()
       setSelection(selection)
     case .remote: try apply(delivery.patch!, by: .others)
-    case .state: return
+    case .state, .copied: return
     case .acks:
       guard let acks = delivery.acks, requests.awaits(acks) else { return }
       for (index, ack) in acks.enumerated() {

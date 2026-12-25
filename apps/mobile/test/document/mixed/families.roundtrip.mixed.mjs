@@ -1,9 +1,8 @@
 import { expect, it } from "vitest";
-import * as Y from "yjs";
 import {
-  ATTRIBUTION,
   at,
   atomsJson,
+  body,
   cardElements,
   fixtureJson,
   ipadAuthored,
@@ -15,6 +14,7 @@ import {
   webAuthored,
   webOpens,
   whole,
+  written,
 } from "./families.mjs";
 import { mixedWorld } from "./harness.mjs";
 import { fingerprint, merged, outline, seen, shown } from "./model.mjs";
@@ -24,29 +24,6 @@ import { applied, onIpad, onWeb } from "./together.mjs";
 // rewrites every block of it with edits that cancel out. The Document is as it was, with every attribute and mark, by
 // the parity rule of the model's own tests (`normalizedWire` in apps/web/test/documentModelHarness.ts). The model has no
 // intent that makes an inline atom, a card or unknown content, so those have only their web-written fixture.
-
-/**
- * The body's elements, attributes and formatted text. How the text is spread over text nodes and runs is left out: both
- * editors may merge and split those.
- */
-function written(root) {
-  const sorted = (attributes) => Object.entries(attributes ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  const out = [];
-  for (const child of root.toArray()) {
-    if (!(child instanceof Y.XmlText)) {
-      out.push([child.nodeName, sorted(child.getAttributes()).filter(([name]) => !ATTRIBUTION.includes(name)), written(child)]);
-      continue;
-    }
-    for (const { insert, attributes } of child.toDelta()) {
-      const last = out.at(-1);
-      const marks = sorted(attributes);
-      if (last?.text !== undefined && JSON.stringify(last.marks) === JSON.stringify(marks)) last.text += insert;
-      else if (insert) out.push({ text: insert, marks });
-    }
-  }
-  return out;
-}
-const body = (doc) => doc.getXmlFragment("default");
 
 const editable = (block) => block.kind !== "card" && block.kind !== "divider";
 const text = (block) => block.runs.map((run) => run.text ?? "\ufffc").join("");

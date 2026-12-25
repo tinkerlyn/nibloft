@@ -2,6 +2,7 @@ import type * as Y from "yjs";
 import { t as translate } from "../../reuse/i18n";
 import type { DocumentDrafts } from "../drafts";
 import type { Delivery } from "../input/protocol";
+import { copyRules } from "./copying";
 import { cardName, documentDescriber, readCard, type DescribeOptions } from "./describe";
 import { LiveRooms, type LiveOptions, type LivePane } from "../live/rooms";
 import { displayRefs, locate, type Place } from "../places";
@@ -57,7 +58,8 @@ export class DocumentEditing {
       ...options,
       controller: (doc, pageId) => {
         this.documents.set(pageId, doc);
-        return { describe: documentDescriber(doc, describe) };
+        const describer = documentDescriber(doc, describe);
+        return { describe: describer, copying: copyRules(describer, { issuer, pageTitle: describe.pageTitle }) };
       },
     });
     if (live) this.live = new LiveRooms(options.replica, live);

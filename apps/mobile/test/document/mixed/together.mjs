@@ -128,6 +128,35 @@ export async function onePage(content, { world, strict } = {}) {
 /** The web's JSON for a group. */
 export const group = (k) => family(k).group([first(k), second(k)], k);
 
+/**
+ * What a copy on the iPad puts on the pasteboard, by key: `texts(k)` as lines of the key's family (of plain paragraphs
+ * for code, which takes the text alone), with the words in bold that start with `bold`, each word there once on the page.
+ * The copy starts after the first word of the first line and ends before the last word of the last one. They are copied
+ * from a page of their own.
+ */
+export async function copiedOnIpad({ w, ipad }, keys, texts, bold) {
+  const source = await onePage(
+    keys.flatMap((k) => [...(isCode(k) ? FAMILIES.par : family(k)).group(texts(k), k), paragraph(`after-${k}`)]),
+    { world: { w, ipad } },
+  );
+  const { pane, tab } = source;
+  const copied = {};
+  for (const k of keys) {
+    for (const word of isCode(k) ? [] : texts(k).flatMap((line) => line.split(" "))) {
+      if (!word.startsWith(bold)) continue;
+      const range = { from: at(pane, word, pane.find(word, true).offset), to: at(pane, word) };
+      applied(pane.batch([{ type: "toggleMark", range, mark: { type: "bold" } }]));
+    }
+    const [first, last] = [texts(k)[0].split(" ")[0], texts(k).at(-1).split(" ").at(-1)];
+    copied[k] = pane.copy({ from: at(pane, first), to: at(pane, last, pane.find(last, true).offset) });
+  }
+  // Nothing of this page is on its way any more when the caller holds the iPad's edits back.
+  await w.converge(source.pageId, ipad, tab);
+  pane.close();
+  await tab.close();
+  return copied;
+}
+
 /** A page with a group for each key, each group followed by a paragraph that keeps it apart from the next. */
 export async function everyFamily(keys = names, options) {
   const world = await onePage(
@@ -146,9 +175,10 @@ export const onIpad = {
     const { block, offset } = pane.find(text);
     return pane.batch([{ type: "delete", range: { from: { block: block.ref, offset: offset - text.length }, to: { block: block.ref, offset } } }]);
   },
-  paste(pane, needle, text) {
+  /** `forms`: the structure of what was copied, if it was in an editor of ours. */
+  paste(pane, needle, text, forms) {
     const point = at(pane, needle);
-    return pane.batch([{ type: "paste", range: { from: point, to: point }, text }]);
+    return pane.batch([{ type: "paste", range: { from: point, to: point }, text, ...forms }]);
   },
   setType: (pane, needle, blockType) => pane.batch([{ type: "setBlockType", at: at(pane, needle, 0), blockType }]),
   /** `indent`, `outdent`, `toggleTask` or `toggleCallout`. */
@@ -272,6 +302,8 @@ export async function expectSame({ w, ipad, pageId, pane, tab }, expected, { onc
  * - `typing`: the text of the group the other side types right after, meanwhile;
  * - `lines`: how the group ends, by its key and what was typed.
  *
+ * With `copies`, the lines a copy is made of by the group's key (`copiedOnIpad`), `edit` gets that copy as well.
+ *
  * Everything of `expectSame` holds in any case for the text that is on the page. Returns the typed words that are
  * nowhere: none, when no edit is lost.
  */
@@ -295,12 +327,22 @@ async function editsAndTyping(order, edits, { sides, strict }) {
   const keys = groups.map(({ key }) => key);
   const world = await everyFamily(keys, { strict });
   const { pane, tab } = world;
+  const copying = groups.filter(({ copies }) => copies);
+  const linesOf = (k) => copying.find(({ key }) => key === k).copies(k);
+  const copied = copying.length
+    ? await copiedOnIpad(
+        world,
+        copying.map(({ key }) => key),
+        linesOf,
+        "bold",
+      )
+    : {};
   await atOnce(world, order, {
     onIpad: () => {
-      for (const { key, by, edit, typing, typed } of groups) applied(by === "ipad" ? edit(pane, key) : pane.typeAt(typing(key), ` ${typed}`));
+      for (const { key, by, edit, typing, typed } of groups) applied(by === "ipad" ? edit(pane, key, copied[key]) : pane.typeAt(typing(key), ` ${typed}`));
     },
     onWeb: async () => {
-      for (const { key, by, edit, typing, typed } of groups) await (by === "web" ? edit(tab, key) : tab.typeAt(typing(key), ` ${typed}`));
+      for (const { key, by, edit, typing, typed } of groups) await (by === "web" ? edit(tab, key, copied[key]) : tab.typeAt(typing(key), ` ${typed}`));
     },
   });
   const text = world.w.serverText(world.pageId);

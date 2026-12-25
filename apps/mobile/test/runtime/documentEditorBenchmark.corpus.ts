@@ -5,7 +5,7 @@ import { createEditingContext } from "../../src/document/edit/context";
 import { DocumentController, PASTE_LINE_LIMIT, pasteEstimate, pasteFits, type PasteSize } from "../../src/document/edit/controller";
 import { longDocument, longDocumentMiddle } from "../../src/document/input/longDocument";
 import { writeContent } from "../../src/document/input/prototypeDocument";
-import type { Acknowledgment, Edit } from "../../src/document/input/protocol";
+import { blockText, type Acknowledgment, type Delivery, type Edit, type Selection } from "../../src/document/input/protocol";
 import { check } from "./documentFixtures";
 import { defineCorpus } from "./suite";
 
@@ -111,7 +111,8 @@ function session(items: number) {
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(peer));
   peer.destroy();
   const context = createEditingContext(fragment);
-  const controller = new DocumentController(context, { send: () => {}, schedule: () => () => {} });
+  let sent: Delivery | undefined;
+  const controller = new DocumentController(context, { send: (delivery) => (sent = delivery), schedule: () => () => {} });
   const middle = () => {
     const element = find(context.fragment, `item-${Math.ceil(items / 2)}`);
     check(element, "The Document has no middle item");
@@ -124,6 +125,11 @@ function session(items: number) {
     edit(edit: Edit) {
       const [ack] = controller.applyBatch({ revision: controller.revision, edits: [{ sequence: 0, edit }] });
       return ack;
+    },
+    copy(range: Selection) {
+      controller.receive({ type: "copy", id: 1, revision: controller.revision, range });
+      check(sent?.type === "copied" && !sent.stale, "The copy was not answered");
+      return { fragment: sent.fragment, html: sent.html };
     },
     destroy() {
       controller.destroy();
@@ -188,6 +194,50 @@ function largestPaste(editing: Session, size: PasteSize, shape: "lines" | "break
   return { [shape]: count, estimateMs, ...time };
 }
 
+/**
+ * What was copied with its structure, from the middle of the Document on: the longest copy, and the longest paste of one
+ * there, timed as `largestPaste` is and by each form. `blocks`: how many of the display's blocks it holds.
+ */
+function largestCopies(editing: Session) {
+  const { length } = editing.controller.blocks();
+  const first = editing.controller.blocks().findIndex(({ ref }) => ref === editing.middle());
+  // An undo step can bring a block back as another one.
+  const range = (count: number): Selection => {
+    const covered = editing.controller.blocks().slice(first, first + count);
+    const last = covered.at(-1)!;
+    return { from: { block: covered[0]!.ref, offset: 0 }, to: { block: last.ref, offset: blockText(last).length } };
+  };
+  /** The most blocks, of those there are, that `fits` takes. */
+  const most = (fits: (count: number) => boolean) => {
+    let [low, high] = [1, length - first];
+    while (low < high) {
+      const middle = Math.ceil((low + high) / 2);
+      if (fits(middle)) low = middle;
+      else high = middle - 1;
+    }
+    return low;
+  };
+  const paste = (count: number, form: "fragment" | "html") => {
+    const at = { block: editing.middle(), offset: 3 };
+    const copied = editing.copy(range(count))[form];
+    const start = performance.now();
+    // Its text would be refused: what is applied is the content itself.
+    const ack = editing.edit({ type: "paste", range: { from: at, to: at }, text: "\ufffc", [form]: copied });
+    const ms = performance.now() - start;
+    if (ack.status !== "applied") return undefined;
+    editing.context.undoManager.stopCapturing();
+    check(editing.context.step("undo").status === "applied", "The paste's undo step was refused");
+    return ms;
+  };
+  const copied = most((count) => editing.copy(range(count)).fragment !== undefined);
+  const pasted = most((count) => paste(count, "fragment") !== undefined);
+  return {
+    copy: { blocks: copied, ...timed(1, 3, () => check(editing.copy(range(copied)).html, "Nothing was copied")) },
+    paste: { blocks: pasted, ...timed(1, 3, () => paste(pasted, "fragment") ?? check(false, "The paste was refused")) },
+    pasteHtml: { blocks: pasted, ...timed(1, 3, () => paste(pasted, "html") ?? check(false, "The paste of the HTML was refused")) },
+  };
+}
+
 /** An undo step of one typed character, with the context's check or straight through Yjs. */
 function undo(editing: Session, checked: boolean) {
   return timed(2, 8, () => {
@@ -215,6 +265,7 @@ function costs(items: number) {
       rootBlocks: size.rootBlocks,
       largestLinesPaste: largestPaste(editing, size, "lines"),
       largestBreaksPaste: largestPaste(editing, size, "breaks"),
+      largestCopies: largestCopies(editing),
       undoWithCheck: undo(editing, true),
       undoStraight: undo(editing, false),
       rebuild: rebuild(editing, items > 1_000 ? 2 : 4),

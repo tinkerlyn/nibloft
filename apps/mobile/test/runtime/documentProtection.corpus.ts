@@ -536,7 +536,16 @@ function scaledFixture(pick: (limit: number) => number) {
 }
 
 /** The edits the seeds below were made with. The edits added since have a run of their own. */
-const added = new Set<string>(["wrapInQuote", "liftFromQuote", "wrapInCallout", "liftFromCallout", "wrapInToggle", "unwrapToggle", ...codeEdits]);
+const added = new Set<string>([
+  "insertFragment",
+  "wrapInQuote",
+  "liftFromQuote",
+  "wrapInCallout",
+  "liftFromCallout",
+  "wrapInToggle",
+  "unwrapToggle",
+  ...codeEdits,
+]);
 const seededTypes = editTypes.filter((type) => !added.has(type));
 
 /**
