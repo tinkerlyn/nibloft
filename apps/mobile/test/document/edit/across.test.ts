@@ -722,6 +722,24 @@ describe("block types, quotes, callouts and depth", () => {
     expect(drawn(session).slice(0, 2)).toEqual([">one", "---"]);
   });
 
+  test("code among the lines keeps all of its own: as code, or as one line of text with line breaks where it has to start an item", () => {
+    const code = () => node("codeBlock", { language: "ts" }, text("let a\n\tlet b"));
+    const session = open(p("one"), code(), p("two"), code(), p("end"));
+    const code2 = "let a\u2028\tlet b";
+    const before = ["one", `\` ${code2}`, "two", `\` ${code2}`, "end"];
+    expect(drawn(session)).toEqual(before);
+    for (const [format, first, last, lines] of [
+      ["heading1", 0, 2, ["# one", `\` ${code2}`, "# two", `\` ${code2}`, "end"]],
+      ["quote", 0, 2, [">one", `>\` ${code2}`, ">two", `\` ${code2}`, "end"]],
+      ["bullet", 1, 3, ["one", `- ${code2}`, "- two", `- ${code2}`, "end"]],
+    ] as const) {
+      applies(session, as(format, range(session, first, 1, last, 2)));
+      expect(drawn(session)).toEqual(lines);
+      applies(session, { type: "undo" });
+      expect(drawn(session)).toEqual(before);
+    }
+  });
+
   test("a card that holds lines refuses a heading too, and so does a line the iPad does not know", () => {
     const session = open(p("one"), table, p("before ", node("futureInline", { a: 1 })), p("end"));
     const name = session.replica.blocks[1].label;
