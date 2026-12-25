@@ -1,15 +1,6 @@
 import { describe, expect, it, test } from "vitest";
 import * as Y from "yjs";
-import {
-  bindDocument,
-  COPY_LIMIT,
-  DOCUMENT_EDIT_ORIGIN,
-  readFragment,
-  type CleanFragment,
-  type DocumentBinding,
-  type DocumentBindingOptions,
-  type EditIntent,
-} from "../src/index";
+import { bindDocument, COPY_LIMIT, DOCUMENT_EDIT_ORIGIN, readFragment, type CleanFragment, type DocumentBinding, type EditIntent } from "../src/index";
 import { meet, ORDERS, type Edit } from "./meet-fixture";
 import {
   body,
@@ -140,11 +131,10 @@ describe.each(Object.entries(PAGES))("%s", (_, letters) => {
   });
 });
 
-const page = (...nodes: Node[]) => pageWith({}, nodes);
-const pageWith = (options: DocumentBindingOptions, nodes: Node[]) => {
+const page = (...nodes: Node[]) => {
   const doc = open(pageOf(...nodes));
   const seen = { transactions: 0 };
-  const model = bindDocument(body(doc), undefined, { trailingParagraph: true, ...options });
+  const model = bindDocument(body(doc), undefined, { trailingParagraph: true });
   doc.on("afterTransaction", () => seen.transactions++);
   return { doc, model, seen, now: () => stored(body(doc)) };
 };
@@ -243,25 +233,29 @@ describe("lines from inside a quote, a callout or a list go on in the one they a
 
 describe("toggles", () => {
   const nested = toggle("one", p("two"), bullets(item(p("three"), toggle("four", quote(p("five"))))));
-  const colored = (value: string): Node => ["paragraph", { color: "red" }, value];
-  const pasted = (toggles: boolean, content: CleanFragment, into: Node[] = [p("ab"), p("end")], at = 1) => {
-    const { model, now } = pageWith({ toggles }, into);
+  const pasted = (content: CleanFragment, into: Node[] = [p("ab"), p("end")], at = 1) => {
+    const { model, now } = page(...into);
     expect(paste(model, [0, at], [0, at], content)).toMatchObject({ ok: true });
     return now();
   };
   const summary = (value: string): Node => ["detailsSummary", {}, value];
-  test("a caller that cannot show one gets the lines in it, and one that can gets it", () => {
-    const content = fragment(0, 0, nested);
-    expect(pasted(true, content)).toEqual([p("a"), nested, p("b"), p("end")]);
-    const lines = [colored("one"), p("two"), bullets(item(p("three"), colored("four"), quote(p("five"))))];
-    expect(pasted(false, content)).toEqual([p("a"), ...lines, p("b"), p("end")]);
+  const box = (...held: Node[]): Node => ["detailsContent", {}, ...held];
+  const cut = (...parts: Node[]): Node => ["details", {}, ...parts];
+  test("a whole one goes between the parts of a line, or in the place of an empty one, with those inside it", () => {
+    expect(pasted(fragment(0, 0, nested))).toEqual([p("a"), nested, p("b"), p("end")]);
+    expect(pasted(fragment(0, 0, nested), [p(), p("end")], 0)).toEqual([nested, p("end")]);
+    // At the end of the page the web puts an empty line below it.
+    expect(pasted(fragment(0, 0, nested), [p()], 0)).toEqual([nested, p()]);
   });
+  // Without its title it is a toggle with an empty one, and without its lines it holds what comes after.
   test.each<[string, CleanFragment, Node[]]>([
-    ["a piece of a title", fragment(2, 2, ["details", {}, summary("x")]), [p("axb")]],
-    ["the end of what it holds", fragment(3, 1, ["details", {}, ["detailsContent", {}, p("x"), p("y")]], p("z")), [p("ax"), p("y"), p("zb")]],
-    ["from its title to a line in it", fragment(2, 3, toggle("x", p("y"))), [p("ax"), p("yb")]],
-  ])("cut open, for a caller that cannot show one: %s", (_, content, after) => {
-    expect(pasted(false, content)).toEqual([...after, p("end")]);
+    ["a piece of a title", fragment(2, 2, cut(summary("x"))), [p("axb")]],
+    ["from its title to a line in it", fragment(2, 3, toggle("x", p("y"))), [p("a"), toggle("x", p("yb"))]],
+    ["from a line above to a line in it", fragment(1, 3, p("x"), toggle("y", p("z"))), [p("ax"), toggle("y", p("zb"))]],
+    ["from a line above to its title", fragment(1, 2, p("x"), cut(summary("y"))), [p("ax"), cut(summary("yb"), box(p()))]],
+    ["the end of what it holds", fragment(3, 1, cut(box(p("x"), p("y"))), p("z")), [p("a"), cut(["detailsSummary", {}], box(p("x"), p("y"))), p("zb")]],
+  ])("cut open: %s", (_, content, after) => {
+    expect(pasted(content)).toEqual([...after, p("end")]);
   });
   test("lines of one toggle go on in another one, and those of a title in a title", () => {
     const into = [toggle("title", p("held")), p("end")];
@@ -272,21 +266,21 @@ describe("toggles", () => {
   });
   test("a line break is a space in a title, and what no title can hold leaves it whole", () => {
     const into = [toggle("ab", p("held")), p("end")];
-    expect(pasted(true, fragment(1, 1, code("x\ny")), into)).toEqual([toggle("ax yb", p("held")), p("end")]);
+    expect(pasted(fragment(1, 1, code("x\ny")), into)).toEqual([toggle("ax yb", p("held")), p("end")]);
     // The web puts the mention in a line below: the toggle keeps a title of text.
-    const [first] = pasted(true, fragment(1, 1, p("x", date, "y")), into);
+    const [first] = pasted(fragment(1, 1, p("x", date, "y")), into);
     expect(JSON.stringify((first as Node)[2])).not.toContain("dateMention");
   });
-  test.each([true, false])("what a stranger wrote is never a broken one (toggles: %s)", (toggles) => {
-    const [title, box, mention] = [summary("t"), ["detailsContent", {}, p("h")] as Node, ["userMention", { userId: "u", name: "Ann" }] as Node];
+  test("what a stranger wrote is never a broken one", () => {
+    const [title, held, mention] = [summary("t"), box(p("h")), ["userMention", { userId: "u", name: "Ann" }] as Node];
     const hostile: Node[][] = [
-      [title, title, box],
-      [box, title],
-      [title, box, box],
-      [["detailsSummary", {}, "t", mention], box],
-      [title, p("x"), box],
+      [title, title, held],
+      [held, title],
+      [title, held, held],
+      [["detailsSummary", {}, "t", mention], held],
+      [title, p("x"), held],
       [title],
-      [box],
+      [held],
     ];
     for (const content of hostile) {
       for (const [openStart, openEnd] of [
@@ -299,10 +293,9 @@ describe("toggles", () => {
           [p("ab"), p("end")],
           [bullets(item(p("ab"))), p("end")],
         ]) {
-          const { doc, model } = pageWith({ toggles }, into);
+          const { doc, model } = page(...into);
           expect(paste(model, [0, 1], [0, 1], copied)).toMatchObject({ ok: true });
           for (const node of body(doc).querySelectorAll("details") as Y.XmlElement[]) {
-            expect(toggles).toBe(true);
             expect(node.toArray().map((child) => (child as Y.XmlElement).nodeName)).toEqual(["detailsSummary", "detailsContent"]);
           }
           expect(flat(model.project().blocks).filter(isCard)).toEqual([]);
@@ -431,10 +424,10 @@ it("random copies put over random ranges of pages with cards leave the rest as i
   const textOf = (model: DocumentBinding) => textBlocks(model).map(lineOf).join("");
   for (let seed = 1; seed <= seeds; seed++) {
     const r = random(seed);
-    // Every other seed has toggles, on a page where they are cards or not. One that is copied comes as a toggle or as its lines.
+    // Every other seed has toggles, on a page where they are cards or not.
     const [toggles, shown] = [seed % 2 === 0, seed % 4 === 0];
     const [from, into] = [randomPage(r, toggles), randomPage(r, toggles)];
-    const [source, target] = [page(...from), pageWith({ toggles: seed % 8 === 0 }, shown ? into : into.map(later))];
+    const [source, target] = [page(...from), page(...(shown ? into : into.map(later)))];
     const spot = (model: DocumentBinding) => {
       const known = textBlocks(model).filter((block) => !isCard(block));
       const first = r(known.length);
@@ -449,7 +442,6 @@ it("random copies put over random ranges of pages with cards leave the rest as i
       flat(model.project().blocks)
         .filter(isCard)
         .map(({ ref }) => ref);
-    const ownToggles = (body(doc).querySelectorAll("details") as Y.XmlElement[]).length;
     for (let turn = 0; turn < 3; turn++) {
       const copied = source.model.copy(spot(source.model), copying);
       if (!copied) continue;
@@ -467,7 +459,13 @@ it("random copies put over random ranges of pages with cards leave the rest as i
       }
       totals.made++;
       expect(cards(), label).toEqual(before);
-      if (!shown) expect((body(doc).querySelectorAll("details") as Y.XmlElement[]).length, label).toBe(ownToggles);
+      const made = body(doc).querySelectorAll("details") as Y.XmlElement[];
+      if (!toggles) expect(made, label).toEqual([]);
+      for (const node of made)
+        expect(
+          node.toArray().map((child) => (child as Y.XmlElement).nodeName),
+          label,
+        ).toEqual(["detailsSummary", "detailsContent"]);
       const [start, end] = [range.from, range.to].map(({ block }) => all.findIndex(({ ref }) => ref === block)) as [number, number];
       const rest = [all.slice(0, start).map(lineOf).join("") + lineOf(all[start]!).slice(0, range.from.offset), lineOf(all[end]!).slice(range.to.offset)];
       expect(textOf(model), label).toBe(

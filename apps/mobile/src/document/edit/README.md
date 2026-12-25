@@ -292,10 +292,10 @@ was: the adapter finds it again by its title.
 - **Copy** takes along what a closed toggle holds, as the web does.
 - **A change by someone else inside a closed toggle** is a change all the same: an edit that takes the toggle away and an
   undo follow the same rules as with the text in plain sight.
-- **What opens a toggle by itself:** a search result, a link to a block and an entry of the contents, with every toggle
-  around their target (`DocumentPane.reveal`); undo and redo, when the caret goes into one; and Find on the page, for as
-  long as its bar is up. The one with the selection stays open after it. A caret or a selection in a toggle that closes
-  goes to the end of its title.
+- **What opens a toggle by itself:** the paste that brings it; a search result, a link to a block and an entry of the
+  contents, with every toggle around their target (`DocumentPane.reveal`); undo and redo, when the caret goes into one; and
+  Find on the page, for as long as its bar is up. The one with the selection stays open after it. A caret or a selection
+  in a toggle that closes goes to the end of its title.
 - **VoiceOver** hears a button with the title's text, "expanded" or "collapsed", and a hint for what it does.
 
 ## Moving blocks
@@ -436,12 +436,15 @@ pasted one and how it is written. Here is what the app adds:
 - **A page link shows the page's title** as this iPad knows it. The title of a page it does not know is copied as the
   Document has it, as the plain text always had it.
 - **A card is never copied.** Its name and first line stand for it, in every form.
-- **A toggle that was copied is pasted as the lines in it**, its title as a paragraph. The switch is the binding's `toggles`;
-  once it is on, the toggle itself is pasted.
+- **A toggle that was copied is pasted as a toggle**, with its heading level, its colour and what it holds, and
+  [open](#toggles), so that a person sees what they pasted. One that is not whole, with two titles or with its lines before
+  its title, is pasted as the lines in it: the web deletes such a toggle for everyone.
 - **Where it goes** is as in the web app, with one difference: lines from inside a quote, a callout or a list go on in
   the one they are pasted into, where the web would put a quote in the quote. So what is cut and pasted back in the same
   place is the same page again. The exceptions are the web's: the first pasted line takes the type, the level or the
-  tick of the line it is pasted into, and the last item of a list that was cut as a whole joins the line below.
+  tick of the line it is pasted into, the last item of a list that was cut as a whole joins the line below, and a cut that
+  ends in the title of a toggle leaves that one with an empty title. Lines cut from a title on go back into it as
+  [text](#toggles).
 - **The limits:** 24,000 units of copy weight for a paste, eight times that for a copy, 1 MiB for either form and for the
   text beside them, 20,000 elements and pieces of text in the HTML, and the update and undo limits of [a guarded
   step](#guarded-steps), which the model checks before it writes. It is one undo step.

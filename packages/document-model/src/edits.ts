@@ -1354,19 +1354,12 @@ function moveBelow(above: Entry, entry: Entry): Plan {
   };
 }
 
-export function planEdit(
-  fragment: Y.XmlFragment,
-  inspection: Inspection,
-  intent: EditIntent,
-  read: ReadBlock,
-  trailingParagraph = false,
-  toggles = true,
-): Plan | Refusal {
+export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock, trailingParagraph = false): Plan | Refusal {
   if (intent.type === "insertInline") return planInsertInline(inspection, intent, read);
   if (intent.type === "toggleMark" || intent.type === "setMark") return planMark(inspection, intent, read);
   if (intent.type === "replaceText") return replaceText(inspection, intent, read);
   if (intent.type === "indentCode" || intent.type === "outdentCode") return planIndentCode(inspection, intent, read);
-  if (intent.type === "insertFragment") return planInsertFragment(fragment, inspection, intent, read, trailingParagraph, toggles);
+  if (intent.type === "insertFragment") return planInsertFragment(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "replaceAcrossBlocks") return planAcrossBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "formatBlocks") return planFormatBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "moveBlock") return planMoveBlock(fragment, inspection, intent, read, trailingParagraph);

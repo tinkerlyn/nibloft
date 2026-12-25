@@ -121,7 +121,7 @@ it("every family copied in the browser and pasted on the iPad, and copied there 
   expect(w.web.errors).toEqual([]);
 });
 
-it("a toggle copied in the browser, whole or from its title on, is the lines in it on the iPad, which makes no toggle", async () => {
+it("a toggle copied in the browser, whole or from its title on, is an open toggle on the iPad, and copied there it is one in the browser", async () => {
   const w = await mixedWorld();
   const world = { w, ipad: await w.device() };
   const toggle = (k) => ({
@@ -136,37 +136,47 @@ it("a toggle copied in the browser, whole or from its title on, is the lines in 
     ["a", "b"].flatMap((k) => [paragraph(`before-${k}`), toggle(k), paragraph(`below-${k}`)]),
     { world },
   );
-  const target = await onePage(
-    ["a", "b"].flatMap((k) => [paragraph(""), paragraph(`after-${k}`)]),
-    { world },
-  );
-  const cards = target.pane.blocks().filter(({ kind }) => kind === "card").length;
-  for (const [k, from] of [
+  const slots = ["a", "b"].flatMap((k) => [paragraph(""), paragraph(`after-${k}`)]);
+  const [onIpad, onWeb] = [await onePage(slots, { world }), await onePage(slots, { world })];
+  const copies = [
     ["a", "before-a"],
     ["b", "endtitle-b"],
-  ]) {
+  ];
+  for (const [k, from] of copies) {
     await source.tab.selectText(from, `below-${k}`);
     const copied = await source.tab.copy();
     expect(copied.html).toContain("detailsContent");
-    const place = above(target.pane, `after-${k}`);
-    applied(target.pane.batch([{ type: "paste", range: { from: place, to: place }, ...copied }]));
+    const place = above(onIpad.pane, `after-${k}`);
+    applied(onIpad.pane.batch([{ type: "paste", range: { from: place, to: place }, ...copied }]));
   }
-  expect(target.pane.blocks().filter(({ kind }) => kind === "card")).toHaveLength(cards);
-  await w.converge(target.pageId, world.ipad, target.tab);
+  await w.converge(onIpad.pageId, world.ipad, onIpad.tab);
   const lines = [
     "paragraph: before-a",
-    "paragraph: title-a endtitle-a",
-    "paragraph: held-a",
-    "bullet @0 •: item-a",
+    "heading2 ▾: title-a endtitle-a",
+    "paragraph ^: held-a",
+    "bullet @0 ^ •: item-a",
     "paragraph: below-a",
     "paragraph: after-a",
-    "paragraph: endtitle-b",
-    "paragraph: held-b",
-    "bullet @0 •: item-b",
+    "heading2 ▾: endtitle-b",
+    "paragraph ^: held-b",
+    "bullet @0 ^ •: item-b",
     "paragraph: below-b",
     "paragraph: after-b",
   ];
-  await expectSame(target, lines, { once: ["a", "b"].flatMap((k) => [`endtitle-${k}`, `held-${k}`, `item-${k}`, `below-${k}`, `after-${k}`]) });
+  const once = ["a", "b"].flatMap((k) => [`endtitle-${k}`, `held-${k}`, `item-${k}`, `below-${k}`, `after-${k}`]);
+  await expectSame(onIpad, lines, { once });
+
+  for (const [k, from] of copies) {
+    const { text, html } = onIpad.pane.copy({ from: at(onIpad.pane, from, 0), to: at(onIpad.pane, `below-${k}`) });
+    await onWeb.tab.caretAbove(`after-${k}`);
+    await onWeb.tab.paste(text, html);
+  }
+  await w.converge(onWeb.pageId, world.ipad, onWeb.tab);
+  expect(stored(w, onWeb.pageId)).toEqual(stored(w, onIpad.pageId));
+  // Which toggles are open is each reader's own: one that came from the browser is closed on the iPad.
+  expect(shown(onWeb.pane.blocks()).filter((line) => line.startsWith("heading2"))).toEqual(["heading2 ▸: title-a endtitle-a", "heading2 ▸: endtitle-b"]);
+  onWeb.pane.openToggles();
+  await expectSame(onWeb, lines, { once });
 });
 
 /** Who cuts, who pastes it back, and by which form: the iPad's own, or the HTML both write. */
