@@ -3,6 +3,7 @@ export {
   editedSinceTime,
   ftsQuery,
   hasSearchFilters,
+  normalizeSearchText,
   prosemirrorToText,
   savedSearchInput,
   SEARCH_INPUT_MAX,

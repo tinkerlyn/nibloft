@@ -178,6 +178,8 @@ Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
 { range, href }` (a missing or null `href` removes the link),
 `paste { range, text }`, `deleteBlock { block }` for a divider, `setBlockType
 { at, blockType }`, `insertBlock { at, blockType: "divider" | "quote" }`,
+`insertInline { range, expected, inline }` for a choice in the
+["@" list](../edit/README.md#the--list), `showLinkAs { at, style: "chip" | "link" }`,
 `indent`, `outdent`, `toggleTask`, `undo` and `redo`. JavaScript checks a link
 with the read view's rules (`normalizeHref`, then `linkTarget`) and refuses
 anything else as `invalid-text`.
@@ -187,7 +189,9 @@ Refusals add `too-large` (an insert over 24,000 UTF-16 units or a paste over
 [paste budget](../edit/README.md#paste), which JavaScript refuses) and
 `read-only`. Events add
 `open { block }` from a card, `openLink { href }` from Open Link or a tap on a
-link, and `scroll { offset }` when scrolling settles. Deliveries add
+link or a link chip, `mention { mention? }` while an "@" and a word stand
+before the caret, `listKey { key }` for the keys the open list takes, and
+`scroll { offset }` when scrolling settles. Deliveries add
 `{ type: "state", canUndo, canRedo }`; the controller sends it only when either
 changes, since each delivery is a trip to the main thread.
 
@@ -206,7 +210,9 @@ system's own items:
 | Strikethrough | ⌘⇧S (as the web editor) | yes | |
 | Code, highlight | ⌘E, ⌘⇧H | yes | |
 | Link | ⌘K, a native alert asking for the address | yes | |
-| Open link | | yes, on a link | |
+| Open link | | yes, on a link or a chip | |
+| Show as chip, show as link | | yes, on a link, on a chip | |
+| Mention | "@" | | block menu |
 | Paragraph, headings | ⌘⌥0–3 | | block menu |
 | Bullet, numbered, to-do | ⌘⇧8, ⌘⇧7, ⌘⇧9 | | block menu |
 | Quote, divider | | | block menu |
@@ -221,9 +227,10 @@ and redo are available. The history is the editing document's `Y.UndoManager`
 ([undo](../edit/README.md#undo)). UIKit's own formatting actions (`toggleBoldface` and others)
 are turned off so every format goes through JavaScript.
 
-A held link opens the system's link menu. A link to a page has no scheme, so the
-system's own Open would do nothing: its menu has the app's Open Link instead,
-which does what a tap does.
+A held link opens the system's link menu with Show as Chip added. A link to a
+page has no scheme, so the system's own Open would do nothing: its menu has the
+app's Open Link instead, which does what a tap does. A held link chip offers Open
+Link and Show as Link.
 
 ## Showing a block
 

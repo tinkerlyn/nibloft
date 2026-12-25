@@ -125,6 +125,7 @@ function validateTransactionStart(fragment: Y.XmlFragment, transaction: Y.Transa
   switch (intent.type) {
     case "replaceText":
     case "toggleMark":
+    case "insertInline":
       target = before.entries.get(intent.range.from.block);
       break;
     case "insertHardBreak":
@@ -198,6 +199,11 @@ function meaningOf(before: Inspection, intent: EditIntent): EditMeaning {
     case "replaceAcrossBlocks": {
       const { from, to, text } = intent;
       return { kind: "across", from: { block: type(from.block), offset: from.offset }, to: { block: type(to.block), offset: to.offset }, text };
+    }
+    case "insertInline": {
+      const { from, to } = intent.range;
+      const [length, text] = [to.offset - from.offset, intent.text ?? ""];
+      return { kind: "inline", block: type(from.block), offset: from.offset, length, name: intent.name, text };
     }
     case "insertHardBreak":
       return { kind: "hardBreak", block: type(intent.block), offset: intent.offset };

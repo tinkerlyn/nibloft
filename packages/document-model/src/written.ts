@@ -31,13 +31,15 @@ export type Written = {
 
 type Type = Y.AbstractType<unknown>;
 /**
- * What an edit means for the units: text or a hard break put in place of `length` units, a block removed, text put in place
- * of all from a point in one block to a point in a later one (`across`: what is left of the later one can move to the first),
- * or content only moved or formatted (`joined`: a block's to the end of another one, past what lies between).
+ * What an edit means for the units: text or a hard break put in place of `length` units, or an inline node and text after
+ * it (`inline`), a block removed, text put in place of all from a point in one block to a point in a later one (`across`:
+ * what is left of the later one can move to the first), or content only moved or formatted (`joined`: a block's to the end
+ * of another one, past what lies between).
  */
 export type EditMeaning =
   | { kind: "typed"; block: Type; offset: number; length: number; text: string }
   | { kind: "hardBreak"; block: Type; offset: number }
+  | { kind: "inline"; block: Type; offset: number; length: number; name: string; text: string }
   | { kind: "removed"; block: Type }
   | { kind: "across"; from: { block: Type; offset: number }; to: { block: Type; offset: number }; text: string }
   | { kind: "moved"; joined?: { block: Type; into: Type } };
@@ -188,7 +190,7 @@ function piecesOf(fragment: Y.XmlFragment, transaction: Y.Transaction, meaning: 
     }
     if (was) spans.set(type, { from, to: count });
   };
-  if (meaning.kind === "typed" || meaning.kind === "hardBreak") {
+  if (meaning.kind === "typed" || meaning.kind === "hardBreak" || meaning.kind === "inline") {
     visit(meaning.block, true, true);
     return { pieces, spans, count };
   }
@@ -218,6 +220,13 @@ function unitsOf(pieces: readonly Piece[]): Unit[] {
   return units;
 }
 
+/** What the units an edit types show, in order. */
+function typedBy(meaning: EditMeaning): string[] {
+  if (meaning.kind === "hardBreak") return ["<hardBreak>"];
+  if (meaning.kind === "inline") return [`<${meaning.name}>`, ...meaning.text.split("")];
+  return meaning.kind === "typed" || meaning.kind === "across" ? meaning.text.split("") : [];
+}
+
 /**
  * What an edit wrote. An edit keeps the order of the content (but for one join, see `joined`), so the units after it are,
  * one by one, the units before it with the typed ones put in place of what they replaced; undefined where they do not show the same. A new unit that
@@ -236,7 +245,7 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
     const span = spans.get(meaning.block);
     if (!span) return undefined;
     [from, to] = meaning.kind === "removed" ? [span.from, span.to] : [span.from + meaning.offset, span.from + meaning.offset];
-    if (meaning.kind === "typed") to += meaning.length;
+    if (meaning.kind === "typed" || meaning.kind === "inline") to += meaning.length;
     if (to > span.to) return undefined;
   }
   // What stands at both ends and stayed keeps its place, and is not looked at unit by unit: every Enter of a paste has
@@ -259,7 +268,7 @@ function editWritten(fragment: Y.XmlFragment, transaction: Y.Transaction, meanin
     before.splice(into.to, 0, ...before.splice(block.from, block.to - block.from));
   }
   const after = units.filter((unit) => unit.after);
-  const typed = meaning.kind === "typed" || meaning.kind === "across" ? meaning.text.split("") : meaning.kind === "hardBreak" ? ["<hardBreak>"] : [];
+  const typed = typedBy(meaning);
   if (after.length !== before.length - (to - from) + typed.length) return undefined;
   /** The unit before the edit that belongs at a place after it, or the typed one: -1 is the first. */
   const belongs = (place: number) => (place < from ? place : place < from + typed.length ? from - place - 1 : place - typed.length + (to - from));

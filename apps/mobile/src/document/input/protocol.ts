@@ -24,6 +24,8 @@ export type Mark =
 export interface Atom {
   readonly kind: "known" | "opaque";
   readonly label: string;
+  /** Link chips: the address, which the view offers to open or to show as a link. */
+  readonly href?: string;
 }
 
 /** A run of text. An atom run is exactly one U+FFFC; U+FFFC appears nowhere else. */
@@ -91,6 +93,13 @@ export type Edit =
   | { readonly type: "deleteBlock"; readonly block: BlockRef }
   | { readonly type: "setBlockType"; readonly at: Point; readonly blockType: TextBlockType }
   | { readonly type: "insertBlock"; readonly at: Point; readonly blockType: "divider" | "quote" }
+  /**
+   * What was chosen in the "@" list, in place of the "@" and the word typed after it. `expected`: those characters, as the
+   * view showed them; `inline`: the node (`InlineNode`) as JSON, which the view passes on unread.
+   */
+  | { readonly type: "insertInline"; readonly range: Selection; readonly expected: string; readonly inline: string }
+  /** The link at a point, or just before it, as a chip, or the chip there as a link again. */
+  | { readonly type: "showLinkAs"; readonly at: Point; readonly style: "chip" | "link" }
   | { readonly type: "undo" | "redo" };
 
 export interface EditIntent {
@@ -139,6 +148,22 @@ export type Delivery =
   | { readonly type: "snapshot"; readonly snapshot: Snapshot }
   | { readonly type: "state"; readonly canUndo: boolean; readonly canRedo: boolean };
 
+/**
+ * The "@" the person typed and the word after it up to the caret, for the list to choose from, and where the "@" stands
+ * in the view, in points: the list goes under its line or above it. `bottom`: where the keyboard begins to cover the view.
+ */
+export interface MentionQuery {
+  /** Another number for each "@": a choice names the one it was made for. */
+  readonly id: number;
+  readonly query: string;
+  readonly x: number;
+  readonly top: number;
+  readonly height: number;
+  readonly bottom: number;
+}
+/** The keys the view gives to the list while it shows choices (`setListOpen`): the arrows, Return or Tab, and Escape. */
+export type ListKey = "up" | "down" | "choose" | "close";
+
 export type InputEvent =
   | ({ readonly type: "edits" } & EditBatch)
   | { readonly type: "selection"; readonly selectionIntent: SelectionIntent }
@@ -147,6 +172,9 @@ export type InputEvent =
   | { readonly type: "resync" }
   | { readonly type: "open"; readonly block: BlockRef }
   | { readonly type: "openLink"; readonly href: string }
+  /** Without `mention`, none is being typed any more: the list closes. */
+  | { readonly type: "mention"; readonly mention?: MentionQuery }
+  | { readonly type: "listKey"; readonly key: ListKey }
   | { readonly type: "scroll"; readonly offset: number }
   | { readonly type: "timing"; readonly sequence: number; readonly milliseconds: number };
 

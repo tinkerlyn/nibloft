@@ -262,7 +262,7 @@ function typedMarks(first: Entry, from: number, last: Entry, to: number): readon
  * Removes the units of a stretch of a text block. A text node loses its characters but stays, so that what another
  * device adds to it stays in this block.
  */
-function removeUnits({ y, segments }: Entry, from: number, to: number) {
+export function removeUnits({ y, segments }: Entry, from: number, to: number) {
   for (let index = segments.length - 1; index >= 0; index--) {
     const part = segments[index];
     if (part.start >= to || part.end <= from) continue;

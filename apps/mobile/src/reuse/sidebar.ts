@@ -12,5 +12,6 @@ export {
   hasDocumentBody,
   iconSchema,
   resolvePageType,
+  type PageKind,
   type SidebarItem,
 } from "@nibloft/shared";

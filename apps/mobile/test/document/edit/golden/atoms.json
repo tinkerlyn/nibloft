@@ -10,7 +10,8 @@
         "text": "￼",
         "atom": {
           "kind": "known",
-          "label": "Chip"
+          "label": "Chip",
+          "href": "https://example.com/page"
         }
       },
       {
@@ -20,7 +21,8 @@
         "text": "￼",
         "atom": {
           "kind": "known",
-          "label": "example.com/untitled"
+          "label": "example.com/untitled",
+          "href": "https://example.com/untitled"
         }
       },
       {

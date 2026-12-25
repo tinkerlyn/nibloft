@@ -1,6 +1,6 @@
 import * as Y from "yjs";
 import { standsFor, type CopyRange, type UnitRange, type Written } from "../../reuse/document";
-import { hardBreak } from "../input/protocol";
+import { atom, hardBreak } from "../input/protocol";
 
 /**
  * What the units a journal row inserted are, told by the edits themselves (`writtenBy` of the document model) and never
@@ -277,12 +277,13 @@ function itemOf(doc: Y.Doc, { client, clock }: Id): Y.Item | undefined {
   return item instanceof Y.Item && !item.deleted ? item : undefined;
 }
 
-/** The character a unit shows, a hard break as the display protocol writes it. */
+/** The character a unit shows, a hard break and any other inline item (a mention, a date) as the display protocol writes them. */
 function characterOf(doc: Y.Doc, unit: Id): string | undefined {
   const item = itemOf(doc, unit);
   if (item?.content instanceof Y.ContentString) return item.content.str[unit.clock - item.id.clock];
   const node = item?.content instanceof Y.ContentType ? item.content.type : undefined;
-  return node instanceof Y.XmlElement && node.nodeName === "hardBreak" ? hardBreak : undefined;
+  if (!(node instanceof Y.XmlElement)) return undefined;
+  return node.nodeName === "hardBreak" ? hardBreak : atom;
 }
 
 /**

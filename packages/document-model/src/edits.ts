@@ -4,6 +4,7 @@ import { EditorState, NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
 import { attributesReason, offsetIsValid, touchesProtected, type BlockRef, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
+import { planInsertInline, type InsertInline } from "./inlines";
 import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
 import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs } from "./wire";
@@ -11,6 +12,7 @@ import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs } f
 export type EditIntent =
   | { type: "replaceText"; range: TextRange; text: string }
   | AcrossBlocks
+  | InsertInline
   | { type: "toggleMark"; range: TextRange; mark: MarkName; attrs?: Attributes }
   | {
       type: "insertBlock";
@@ -244,7 +246,7 @@ function toggle(entry: Entry, from: number, to: number, name: MarkName, attrs: A
   return changes.length ? () => changes.forEach(({ y, index, length, patch }) => y.format(index, length, patch)) : noChange;
 }
 
-function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { range: TextRange }>, read: ReadBlock): Plan {
+function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { type: "replaceText" | "toggleMark" }>, read: ReadBlock): Plan {
   const from = snapshot.entries.get(intent.range.from.block);
   const to = snapshot.entries.get(intent.range.to.block);
   if (!from || !to) return "missing-block";
@@ -1283,6 +1285,7 @@ function prefersQuoteRight(left: Entry, leftNode: ProseMirrorNode, right: Entry,
 }
 
 export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock, trailingParagraph = false): Plan | Refusal {
+  if (intent.type === "insertInline") return planInsertInline(inspection, intent, read);
   if ("range" in intent) return rangeEdit(inspection, intent, read);
   if (intent.type === "replaceAcrossBlocks") return planAcrossBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "insertListItem") return insertListItem(inspection, intent, read);

@@ -1,4 +1,5 @@
 import type { AccountIdentity } from "../../connection/types";
+import { readable } from "../../document/edit/typed";
 import { scalarBoundary } from "../../document/input/protocol";
 import { documentDeadlineGuard, documentEditHolds, documentEditsHeld } from "../../policy/document-access";
 import type { Change, ReadTransaction, Replica, Task, WriteTransaction } from "../../storage";
@@ -101,7 +102,7 @@ function entered(typed: string, spans: readonly EnteredSpan[]): { pieces: string
     }
     end = to;
   }
-  return pieces.length ? { pieces, whole: whole && end === typed.length } : undefined;
+  return pieces.length ? { pieces: pieces.map(readable), whole: whole && end === typed.length } : undefined;
 }
 
 /** The account's locked batches in a page or in all: bound edits with text the person is proven to have entered. */
