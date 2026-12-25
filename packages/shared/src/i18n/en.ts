@@ -842,7 +842,7 @@ export const en = {
   "teamGroups.reviewRemoval": "Review removal of {name}",
   "teamGroups.unlistedMember": "Unavailable account ({id})",
   "teamGroups.removeHelp": "Remove {name} from {group}? They will lose access granted through this group. Any access they have through other grants will remain.",
-  "teamGroups.deleteHelp": "Delete {name}? This removes its membership assignments and all workspace and page grants made to the group.",
+  "teamGroups.deleteHelp": "Delete {name}? This removes its membership assignments and all space and page access given to the group.",
   "teamGroups.stale": "The group list changed. Refresh if needed, then review the change again.",
   "teamGroups.unknown": "The server did not confirm the change. Check the refreshed list before making another change.",
   "teamGroups.unavailable": "Group management is unavailable for this team.",
