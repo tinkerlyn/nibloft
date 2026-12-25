@@ -1039,7 +1039,9 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   before the trash rules and the end of access below, which then leave the page alone. A locked page keeps its unsent
   rows, their typed text and its draft as they are stored. The cached copy (body, remote and acknowledged rows, head,
   snapshot, search entries) goes when the server refuses the page or the catalog no longer shows it. A page that can
-  still be read keeps it, and the reader shows it without the unsent rows (`readShownDocument`).
+  still be read keeps it, and the reader shows it without the unsent rows (`readShownDocument`). Search finds the unsent
+  words of a page no more from the write that locks it (`retireDocumentSearch`, called by `holdDocumentEdits`), as after
+  Discard; the [search README](../../search/README.md#unsent-edits) has the rest.
   `readPlan`, `readPendingRows` and `readRecoveredText` give nothing for it, and `queue`, Discard, a strict round and Copy refuse or
   give nothing, so its unsent work is not shown, copied, exported, discarded or
   sent. Nor do the recovery list and the reader offer its typing as that of a page out of view (below): `hiddenTyping`
@@ -4896,7 +4898,6 @@ edit of the same lines. These a person can meet in ordinary use:
 - Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.
-- Search of unsent edits: offline search follows the acknowledged body.
 - **The iPad's formatting is lost when a browser moves its line: known fault, not yet cured.** The
   person makes a word bold, links it or checks a to-do on the iPad. A browser that has not seen it joins that line to
   the one above, gives it another type, indents it, or presses Enter in front of the word. The text is there once, and

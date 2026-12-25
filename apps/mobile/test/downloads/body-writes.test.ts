@@ -14,10 +14,11 @@ import { catalog, fixture, page, space } from "./fixtures";
  * compared, in order, with what the queue ran on `main` (506da625) in the same scenario, recorded in
  * `body-writes.main.json`. The pages are a Document, a File with its original (how a PDF is stored, its asset fetched
  * in chunks), a notebook, a whiteboard, a database, a database row's Document body, two more Documents stored in the
- * same write as others, and a page of a type the iPad does not support. Two statements are added, each a look for editor
- * rows that finds none: one before a Document body is asked for, one in its write. Without editor rows nothing else runs.
+ * same write as others, and a page of a type the iPad does not support. Three statements are added, each a look for rows
+ * that finds none: for editor rows, one before a Document body is asked for and one in its write, and one more there for
+ * any row of this iPad's that search indexes with the body. Without such rows nothing else runs.
  * The recording was made again when the queue began to look for locks on unsent edits (`document_edit_holds`): it is the
- * first one and those looks, without the two for editor rows.
+ * first one and those looks, without the three for rows.
  * `NIBLOFT_RECORD_BODY_WRITES=1` writes the file again from the queue it runs on; record it only from sources without the
  * change it is to judge.
  */
@@ -26,6 +27,9 @@ const RECORDED = new URL("./body-writes.main.json", import.meta.url);
 const LOOK = "SELECT 1 FROM document_edits WHERE page_id = ? LIMIT 1";
 /** Before a Document body is asked for: which editor rows had left by then. */
 const LEFT = "SELECT operation_id FROM document_edits WHERE page_id = ? AND dispatched = 1";
+
+/** In a Document body's write: whether search has rows of this iPad's to index with it (`readSearchedRows`). */
+const SEARCHED = "SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' LIMIT 1";
 
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -71,7 +75,7 @@ const adapter = (kind: BodyKind, version: () => string): BodyDownloader => ({
   bytes: (body) => body.bytes.length,
 });
 
-it("stores and refreshes bodies of every page type with the statements the queue on main ran, and two looks for editor rows per Document body", async () => {
+it("stores and refreshes bodies of every page type with the statements the queue on main ran, and three looks for rows per Document body", async () => {
   const root = makeTestTempDir("nibloft-body-writes-");
   cleanup.push(async () => removeTestTempDir(root));
   let version = "1";
@@ -101,7 +105,8 @@ it("stores and refreshes bodies of every page type with the statements the queue
   const ran = statements.slice(from);
   const looks = ran.filter((statement) => statement.startsWith(`all ${LOOK} `)).length;
   const asked = ran.filter((statement) => statement.startsWith(`all ${LEFT} `)).length;
-  const rest = ran.filter((statement) => ![LOOK, LEFT].some((sql) => statement.startsWith(`all ${sql} `)));
+  const searched = ran.filter((statement) => statement.startsWith(`all ${SEARCHED} `)).length;
+  const rest = ran.filter((statement) => ![LOOK, LEFT, SEARCHED].some((sql) => statement.startsWith(`all ${sql} `)));
   if (process.env.NIBLOFT_RECORD_BODY_WRITES === "1") writeFileSync(RECORDED, `${JSON.stringify(rest, null, 1)}\n`);
   const recorded = JSON.parse(readFileSync(RECORDED, "utf8")) as string[];
   const bodyWrites = (id: string) =>
@@ -125,6 +130,7 @@ it("stores and refreshes bodies of every page type with the statements the queue
   const documents = ["doc", "row", "doc2", "doc3"];
   expect(looks).toBe(documents.reduce((total, id) => total + bodyWrites(id), 0));
   expect(asked).toBe(looks);
+  expect(searched).toBe(looks);
   // Several bodies in one write, Documents among them: the most body writes between a BEGIN and its COMMIT.
   let most = 0;
   let inWrite = 0;

@@ -5,7 +5,7 @@ import { cellDraftRetention } from "../database/draftRetention";
 import { dispatchedRows, followBody } from "../document/edit/bodies";
 import { readShownDocument, ShownCache, type ShownDocument } from "../document/edit/shown";
 import { indexableDocument } from "../search/document";
-import { finishSearchPurges, indexDocumentEntries } from "../search/indexing";
+import { finishSearchPurges, indexStoredDocument } from "../search/indexing";
 import { ConnectionError } from "../connection/errors";
 import { finishFilePurges, purgeHeldDocumentCaches, readCatalogState, readFrames } from "../sync/catalog";
 import { ReplicaError, type ReadTransaction, type Replica, type Task, type WriteTransaction } from "../storage";
@@ -1403,7 +1403,7 @@ export class DownloadQueue {
         missing_adapter = 0, attempts = 0, retry_at = 0, reason = NULL WHERE page_id = ?`,
         [result.version, result.bytes, result.version, size, size, JSON.stringify(result.dependencies), JSON.stringify(result.requiredAssets), input.pageId],
       );
-      if (entries) yield* indexDocumentEntries(tx, input.pageId, entries);
+      if (entries) yield* indexStoredDocument(tx, input.pageId, { body: result.bytes, version: result.version }, entries);
     }
     return { write, staged: !!stage, size, replacement, body: kind === "document" ? { bytes: result.bytes, version: result.version } : undefined };
   }

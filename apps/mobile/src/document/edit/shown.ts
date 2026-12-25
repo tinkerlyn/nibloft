@@ -91,8 +91,8 @@ function rowsDigest(ids: readonly string[]) {
 
 const pending = (doc: Y.Doc) => !!doc.store.pendingStructs || !!doc.store.pendingDs;
 
-/** The body with every row applied in order, leaving out each row that throws or leaves something pending. */
-function layer(body: Uint8Array, rows: readonly Uint8Array[]): Uint8Array {
+/** The body with every row applied in order, leaving out each row that throws or leaves something pending. The caller destroys it. */
+function layerDocument(body: Uint8Array, rows: readonly Uint8Array[]): Y.Doc {
   const build = (accepted: readonly Uint8Array[]) => {
     const doc = new Y.Doc();
     Y.applyUpdate(doc, body);
@@ -116,6 +116,16 @@ function layer(body: Uint8Array, rows: readonly Uint8Array[]): Uint8Array {
         doc = build(accepted);
       }
     }
+    return doc;
+  } catch (error) {
+    doc.destroy();
+    throw error;
+  }
+}
+
+function layer(body: Uint8Array, rows: readonly Uint8Array[]): Uint8Array {
+  const doc = layerDocument(body, rows);
+  try {
     return Y.encodeStateAsUpdate(doc);
   } finally {
     doc.destroy();
@@ -125,6 +135,33 @@ function layer(body: Uint8Array, rows: readonly Uint8Array[]): Uint8Array {
 function* hasTable(tx: ReadTransaction, name: string): Task<boolean> {
   return (yield* tx.all("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?", [name])).length > 0;
 }
+
+/**
+ * Which of a page's rows a reader shows on its downloaded body (`readShownDocument`): none, when the page has no unsent
+ * editor rows of the catalog's session and generation; "withheld", none while its access is checked again; "server",
+ * the rows the server has, while its edits are locked; or "all".
+ */
+function* readerRows(tx: ReadTransaction, pageId: string): Task<"withheld" | "server" | "all" | undefined> {
+  const unsent = yield* tx.all("SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 LIMIT 1", [pageId]);
+  // A replica opened with an older migration list, as upgrade tests do, has no editor tables.
+  if (!unsent.length || !(yield* hasTable(tx, "document_edits"))) return;
+  const catalog = yield* readCatalogState(tx);
+  if (!catalog) return;
+  const target = [catalog.session, catalog.watermark.incarnation];
+  const edits = yield* tx.all(
+    `SELECT 1 FROM document_updates u JOIN document_edits e ON e.page_id = u.page_id AND e.operation_id = u.operation_id
+     WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 AND e.session = ? AND e.generation = ? LIMIT 1`,
+    [pageId, ...target],
+  );
+  if (!edits.length) return;
+  const stale = yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? AND (session <> ? OR generation <> ?) LIMIT 1", [pageId, ...target]);
+  if (stale.length) return;
+  if (yield* accessUnknown(tx, pageId)) return "withheld";
+  return (yield* documentEditsHeld(tx, pageId)) ? "server" : "all";
+}
+
+const layeredRows = (rows: "server" | "all") =>
+  `FROM document_updates WHERE page_id = ? ${rows === "server" ? "AND (origin <> 'local' OR acknowledged = 1)" : ""} ORDER BY sequence`;
 
 /**
  * A downloaded Document for a reader. The body is shown as it is, with its own version, unless the page has editor
@@ -143,22 +180,10 @@ export function* readShownDocument(tx: ReadTransaction, pageId: string, conditio
   const [stored] = yield* tx.all<{ body: Uint8Array; version: string }>(`SELECT p.body, p.version ${documentBodySelection} ${condition}`, [pageId]);
   if (!stored) return;
   const plain = { body: stored.body, version: stored.version, shown: stored.version };
-  const unsent = yield* tx.all("SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' AND acknowledged = 0 LIMIT 1", [pageId]);
-  // A replica opened with an older migration list, as upgrade tests do, has no editor tables.
-  if (!unsent.length || !(yield* hasTable(tx, "document_edits"))) return plain;
-  const catalog = yield* readCatalogState(tx);
-  if (!catalog) return plain;
-  const target = [catalog.session, catalog.watermark.incarnation];
-  const edits = yield* tx.all(
-    `SELECT 1 FROM document_updates u JOIN document_edits e ON e.page_id = u.page_id AND e.operation_id = u.operation_id
-     WHERE u.page_id = ? AND u.origin = 'local' AND u.acknowledged = 0 AND e.session = ? AND e.generation = ? LIMIT 1`,
-    [pageId, ...target],
-  );
-  if (!edits.length) return plain;
-  const stale = yield* tx.all("SELECT 1 FROM document_edits WHERE page_id = ? AND (session <> ? OR generation <> ?) LIMIT 1", [pageId, ...target]);
-  if (stale.length) return plain;
-  if (yield* accessUnknown(tx, pageId)) return { ...plain, withheld: true };
-  const layered = `FROM document_updates WHERE page_id = ? ${(yield* documentEditsHeld(tx, pageId)) ? "AND (origin <> 'local' OR acknowledged = 1)" : ""} ORDER BY sequence`;
+  const shows = yield* readerRows(tx, pageId);
+  if (!shows) return plain;
+  if (shows === "withheld") return { ...plain, withheld: true };
+  const layered = layeredRows(shows);
   const ids = (yield* tx.all<{ operation_id: string }>(`SELECT operation_id ${layered}`, [pageId])).map(({ operation_id }) => operation_id);
   if (!ids.length) return plain;
   const key = `${stored.version}\n${ids.join(",")}`;
@@ -177,4 +202,33 @@ export function* readShownDocument(tx: ReadTransaction, pageId: string, conditio
   }
   cache?.store(pageId, { ids: key, shown, body });
   return { body, version: stored.version, shown };
+}
+
+/**
+ * The rows search lays on a page's downloaded body, named by `rows`, or nothing when it indexes the body alone. They are
+ * what a reader shows (`readerRows`) and, once the last of them is acknowledged, all of them until the body that
+ * carries them arrives: a reader goes back to the body then, but a word found a moment ago stays found. Locked rows are
+ * never among them, nor are unsent ones while access is checked again. `layer` returns undefined for a body that cannot
+ * be read; the caller destroys the document.
+ */
+export function* readSearchedRows(tx: ReadTransaction, pageId: string): Task<{ rows: string; layer: (body: Uint8Array) => Task<Y.Doc | undefined> } | undefined> {
+  // Most pages have none. Rows the server sent, alone, are left out: the body follows them, and a reader shows it without them.
+  if (!(yield* tx.all("SELECT 1 FROM document_updates WHERE page_id = ? AND origin = 'local' LIMIT 1", [pageId])).length) return;
+  const layered = layeredRows((yield* readerRows(tx, pageId)) === "all" ? "all" : "server");
+  const rows = yield* tx.all<{ operation_id: string; origin: string }>(`SELECT operation_id, origin ${layered}`, [pageId]);
+  if (!rows.some(({ origin }) => origin === "local")) return;
+  return {
+    rows: rowsDigest(rows.map(({ operation_id }) => operation_id)),
+    *layer(body) {
+      const updates = yield* tx.all<{ bytes: Uint8Array }>(`SELECT bytes ${layered}`, [pageId]);
+      try {
+        return layerDocument(
+          body,
+          updates.map(({ bytes }) => bytes),
+        );
+      } catch {
+        return;
+      }
+    },
+  };
 }

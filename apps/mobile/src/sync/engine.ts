@@ -39,6 +39,7 @@ import { canEditPageTitle } from "../reuse/sidebar";
 import { CaptureQueue, type Capture, type Outcome } from "../capture/queue";
 import { mobileCaptureCommandSchema, mobileCommandIdSchema } from "../reuse/capture";
 import { resumeSearchIndex } from "../search/indexing";
+import { UnsentSearch } from "../search/unsent";
 import { querySearch, readSearchPassage, type SearchLocator, type SearchResponse } from "../search/query";
 import { differentTaskOccurrence, isTaskCommand, isTaskEdit, taskReviewValues, type TaskAssignees, type TaskEdit, type TaskRow } from "../tasks/model";
 import { needsTaskRefresh, queueTaskEditIn, queueTaskIn, readTasks, reconcileTaskChecks, taskToday, type TaskEditIntent } from "../tasks/replica";
@@ -225,6 +226,7 @@ export class SyncEngine {
   readonly discovery: DiscoveryReplica;
   readonly libraryLinks?: LibraryLinkSync;
   readonly savedSearches: SavedSearches;
+  private readonly unsentSearch: UnsentSearch;
   private readonly policies?: DevicePolicies;
   private policyAlarm?: ReturnType<typeof setTimeout>;
   private documentProofRetryAt = 0;
@@ -258,6 +260,7 @@ export class SyncEngine {
       this.libraryLinks?.retry,
     );
     this.savedSearches = new SavedSearches(replica, services, this.personalDataAvailable, this.subscribeStatus);
+    this.unsentSearch = new UnsentSearch(replica, () => !this.frozen);
     this.filePages = new FilePageQueue(replica, this.personalDataAvailable, this.now, () => this.policies?.invalidate(false));
     this.capture = new CaptureQueue(replica, () => !this.frozen, this.now);
     this.sharing = new SharingCache(replica, () => !this.frozen && !replica.restoredFromBackup);
@@ -293,10 +296,17 @@ export class SyncEngine {
     for (const listener of this.listeners) listener();
   }
 
-  resumeSearch = () => resumeSearchIndex(this.replica, () => !this.frozen);
+  resumeSearch = async () => {
+    await resumeSearchIndex(this.replica, () => !this.frozen);
+    await this.unsentSearch.check();
+  };
   querySearch = async (input: string, signal?: AbortSignal, filters?: SearchFilters): Promise<SearchResponse> => {
     const unavailable: SearchResponse = { status: "unavailable", hits: [], rebuilding: false };
     if (this.frozen) return unavailable;
+    // Offline use that has run out locks unsent words first; then what was typed a moment ago is indexed.
+    if (this.policies?.expired()) await this.checkPolicyDeadlines();
+    await this.unsentSearch.flush();
+    if (this.frozen || signal?.aborted) return unavailable;
     let invalidated = false;
     const stop = this.subscribeSearch((change) => {
       if (change) invalidated = true;
