@@ -218,15 +218,23 @@ async function arrives(id, text, since = performance.now()) {
   return took;
 }
 
-/**
- * Waits until the server has the new page, the sync that made it is over, and so is what the app sends as the page is
- * confirmed (`sendConfirmed`): on a busy computer that would take the first keys along, before their 2 seconds.
- */
+/** Waits until the server has the new page, and the app knows that it has. */
 async function created(app, id) {
   await vi.waitFor(() => expect(server.db.prepare("SELECT id FROM pages WHERE id = ?").get(id)).toBeDefined(), { timeout: 10_000 });
   await app.synced();
   await vi.waitFor(() => expect(app.drafts["unconfirmed"].has(id)).toBe(false), { timeout: 10_000 });
-  await app.drafts["sender"].settled();
+}
+
+/**
+ * From now on the app starts no send of these kinds: "now", which takes everything along, as when the account's sync
+ * ends or a page is confirmed, and "scheduled", 2 seconds after the last key. The end of the sync that made the page
+ * comes at a moment of its own, on a busy computer among the first keys. A send that is under way ends first.
+ */
+async function holdSends(app, ...kinds) {
+  const sender = app.drafts["sender"];
+  const flush = sender.flush.bind(sender);
+  sender.flush = (context, mode = "now") => (kinds.includes(mode) ? Promise.resolve() : flush(context, mode));
+  await sender.settled();
 }
 
 const note = "Meet Anna on Tuesday.\nBring the contract.";
@@ -236,8 +244,9 @@ it("is on the server seconds after it is typed, with a connection, and the page 
   const app = await device.launch();
   await app.synced();
   const page = await app.newPage();
-  // Keys typed before that leave as the page is confirmed, in a request of their own (`sendConfirmed`).
   await created(app, page.id);
+  // Without it the first keys can leave in a request of their own.
+  await holdSends(app, "now");
   await page.type(note, 120);
   expect(await arrives(page.id, note)).toBeLessThan(SOON);
   await vi.waitFor(async () => expect(await app.drafts["unsentRows"](page.id)).toBeNull());
@@ -278,8 +287,10 @@ it.each([
   device.connect(online);
   const page = await first.newPage();
   if (online) await created(first, page.id);
-  // Within the 2 seconds in which the sender waits for more typing.
+  // The kill comes before the app starts any send, however long the typing takes.
+  await holdSends(first, "now", "scheduled");
   await page.type(note, 5);
+  expect(await first.drafts["unsentRows"](page.id)).not.toBeNull();
   await first.kill();
   expect(device.asked("documents/updates")).toEqual([]);
   device.connect(true);
