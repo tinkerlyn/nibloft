@@ -51,6 +51,7 @@ const known = new Set([
   "taskList",
   "taskItem",
   "blockquote",
+  "callout",
   "horizontalRule",
   "hardBreak",
   "linkChip",
@@ -145,7 +146,8 @@ function singleEdit(rnd: Random, blocks: readonly Block[]): Edit {
   if (roll < 0.6) return { type: "paste", range: rnd.chance(0.7) ? range(block.ref, at) : span(), text: pasted(rnd) };
   if (roll < 0.64) return { type: "insertBlock", at: point(block.ref, at), blockType: rnd.pick(["divider", "quote"] as const) };
   if (roll < 0.67) return { type: "deleteBlock", block: rnd.pick(blocks.filter((item) => item.kind === "divider").concat(block)).ref };
-  if (roll < 0.88) return { type: rnd.chance(0.6) ? "undo" : "redo" };
+  if (roll < 0.86) return { type: rnd.chance(0.6) ? "undo" : "redo" };
+  if (roll < 0.88) return { type: "toggleCallout", at: point(block.ref, at) };
   if (roll < 0.94) return { type: "insert", at: point(block.ref, at), text: typed(rnd) };
   // Across blocks: the model refuses, and nothing may change.
   const other = rnd.pick(blocks);
@@ -612,15 +614,15 @@ function run(seed: number) {
       peer.transact(() => text.format(from, 1 + rnd.int(text.length - from - 1), { futureMark: { tint: "peer" } }));
       keep(text);
     } else if (roll < 0.9) {
-      // An unknown attribute on a paragraph, list, list item or quote.
-      const candidates = elements(fragment, new Set(["paragraph", "bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote"]));
+      // An unknown attribute on a paragraph, list, list item, quote or callout.
+      const candidates = elements(fragment, new Set(["paragraph", "bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote", "callout"]));
       if (!candidates.length) return;
       const element = rnd.pick(candidates);
       peer.transact(() => element.setAttribute("futureData", "peer"));
       keep(element);
     } else {
-      // An unknown child in a list, list item or quote.
-      const candidates = elements(fragment, new Set(["bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote"]));
+      // An unknown child in a list, list item, quote or callout.
+      const candidates = elements(fragment, new Set(["bulletList", "orderedList", "taskList", "listItem", "taskItem", "blockquote", "callout"]));
       if (!candidates.length) return;
       const parent = rnd.pick(candidates);
       const child = new Y.XmlElement("futureNote");

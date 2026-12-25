@@ -447,10 +447,17 @@ export function atPath(root: Y.XmlFragment, path: Path): Y.XmlElement {
   return node;
 }
 
-export function structureFixture(scenario: Scenario) {
+/** The scenario's document and intent; with `holder` "callout", every quote in it is a callout. */
+export function structureFixture(scenario: Scenario, holder: "blockquote" | "callout" = "blockquote") {
   const source = fresh(17);
   const root = body(source);
   root.insert(0, scenario.document());
+  if (holder === "callout") {
+    for (const quote of root.querySelectorAll("blockquote") as Y.XmlElement[]) {
+      quote.nodeName = holder;
+      quote.setAttribute("emoji", "🧭");
+    }
+  }
   const target = atPath(root, scenario.target);
   const block = ref(target);
   const command = scenario.command;

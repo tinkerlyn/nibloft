@@ -38,6 +38,7 @@ export const FAMILIES = {
   },
   tod: { line: () => "task @0 [ ]", group: (texts) => [list("taskList", texts.map(paragraph))] },
   quo: { line: () => "paragraph >1", group: (texts) => [{ type: "blockquote", content: texts.map(paragraph) }] },
+  cal: { line: () => "paragraph ~🧭/blue", group: (texts) => [{ type: "callout", attrs: { emoji: "🧭", color: "blue-bg" }, content: texts.map(paragraph) }] },
   // Headings inside a list item, after its first line (which has to be a paragraph).
   hli: {
     before: ["bullet @0 •: outer"],
@@ -132,7 +133,7 @@ export const onIpad = {
     return pane.batch([{ type: "paste", range: { from: point, to: point }, text }]);
   },
   setType: (pane, needle, blockType) => pane.batch([{ type: "setBlockType", at: at(pane, needle, 0), blockType }]),
-  /** `indent`, `outdent` or `toggleTask`. */
+  /** `indent`, `outdent`, `toggleTask` or `toggleCallout`. */
   item: (pane, needle, type) => pane.batch([{ type, at: at(pane, needle, 0) }]),
   undo: (pane) => pane.batch([{ type: "undo" }]),
   redo: (pane) => pane.batch([{ type: "redo" }]),
@@ -260,8 +261,8 @@ async function editsAndTyping(order, edits, { sides, strict }) {
     families
       .filter((k) => allNames.includes(k))
       .flatMap((k) => [
-        { key: `${"abcdefg"[n]}i${k}`, by: "ipad", ...ipad },
-        { key: `${"abcdefg"[n]}w${k}`, by: "web", ...web },
+        { key: `${"abcdefghi"[n]}i${k}`, by: "ipad", ...ipad },
+        { key: `${"abcdefghi"[n]}w${k}`, by: "web", ...web },
       ])
       .filter(({ by }) => sides.includes(by)),
   );
@@ -302,7 +303,7 @@ export const unnumbered = (line) => line.replace(/^(ordered @\d+) \d+\./, "$1");
  */
 export async function sameEdit(order, ...edits) {
   const groups = edits.flatMap(({ families = names, ...edit }, n) =>
-    families.filter((k) => allNames.includes(k)).map((k) => ({ key: `${"abcdefg"[n]}s${k}`, gone: () => [], ...edit })),
+    families.filter((k) => allNames.includes(k)).map((k) => ({ key: `${"abcdefghi"[n]}s${k}`, gone: () => [], ...edit })),
   );
   const keys = groups.map(({ key }) => key);
   const world = await everyFamily(keys);
@@ -315,12 +316,14 @@ export async function sameEdit(order, ...edits) {
     },
   });
   const text = world.w.serverText(world.pageId);
+  // Two callouts made at once stand side by side, the empty one above or below: Yjs orders them by the random client IDs.
+  const alone = (line) => unnumbered(line).replace("~~", "~");
   const gone = groups.flatMap(({ key, gone }) => gone(key));
   const wrong = words(keys)
     .map((word) => [word, count(text, word)])
     .filter(([word, times]) => times !== (gone.includes(word) ? 0 : 1));
   if (!wrong.length) {
-    const filled = (all) => all.filter((line) => line.includes(": ")).map(unnumbered);
+    const filled = (all) => all.filter((line) => line.includes(": ")).map(alone);
     expect(filled(shown(world.pane.blocks()))).toEqual(filled(whole(keys, (k) => groups.find(({ key }) => key === k).lines(k))));
   }
   await expectSame(world, shown(world.pane.blocks()), {
@@ -330,7 +333,7 @@ export async function sameEdit(order, ...edits) {
   let group = 0;
   for (const line of shown(world.pane.blocks())) {
     if (line === `paragraph: after-${keys[group]}`) group++;
-    else if (!line.includes(": ") && group < keys.length) empty.push([keys[group], unnumbered(line)]);
+    else if (!line.includes(": ") && group < keys.length) empty.push([keys[group], alone(line)]);
   }
   return { wrong, empty };
 }

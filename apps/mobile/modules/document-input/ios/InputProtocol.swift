@@ -64,11 +64,25 @@ enum BlockKind: String, Codable {
 
 enum BlockAlign: String, Codable { case left, center, right, justify }
 
+/// One callout around a block. Neighbouring blocks with the same ref at the same place share one box.
+struct InputCallout: Codable, Equatable {
+  var ref: String
+  var emoji: String?
+  var background: String?
+  /// The quotes and the list nesting around the callout, which indent its box.
+  var quote: Int?
+  var depth: Int?
+  /// On the callout's first block, which shows the emoji, and on its last one.
+  var first: Bool?
+  var last: Bool?
+}
+
 struct InputBlockStyle: Codable, Equatable {
   var kind: BlockKind
   var depth: Int?
   var checked: Bool?
   var quote: Int?
+  var callouts: [InputCallout]?
   var marker: String?
   var continuation: Bool?
   var align: BlockAlign?
@@ -84,6 +98,7 @@ struct InputBlock: Codable, Equatable {
   var depth: Int?
   var checked: Bool?
   var quote: Int?
+  var callouts: [InputCallout]?
   var marker: String?
   var continuation: Bool?
   var align: BlockAlign?
@@ -105,6 +120,7 @@ struct InputBlock: Codable, Equatable {
     depth = style.depth
     checked = style.checked
     quote = style.quote
+    callouts = style.callouts
     marker = style.marker
     continuation = style.continuation
     align = style.align
@@ -226,7 +242,7 @@ struct InputDelivery: Codable {
 
 struct InputEdit: Codable {
   enum Kind: String, Codable {
-    case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleMark, undo, redo
+    case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleCallout, toggleMark, undo, redo
     case setLink, paste, deleteBlock, setBlockType, insertBlock, insertInline, showLinkAs
   }
   var type: Kind

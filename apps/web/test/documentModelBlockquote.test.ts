@@ -38,7 +38,7 @@ function pmAt(doc: PMNode, path: readonly number[]) {
   return { node, pos };
 }
 
-const names: Record<string, string> = { paragraph: "p", blockquote: "q", listItem: "li", bulletList: "ul" };
+const names: Record<string, string> = { paragraph: "p", blockquote: "q", callout: "q", listItem: "li", bulletList: "ul" };
 
 function shape(node: PMNode): string {
   const name = names[node.type.name];
@@ -48,6 +48,11 @@ function shape(node: PMNode): string {
 }
 
 type Scenario = (typeof blockquoteScenarios)[number];
+/** The web's keys do the same at the edges of a callout, whose content is a quote's. */
+const withCallouts = <Case extends Scenario>(cases: readonly Case[]) => [
+  ...cases.map((scenario) => ({ ...scenario, holder: "blockquote" as const })),
+  ...cases.map((scenario) => ({ ...scenario, name: `${scenario.name}, with callouts for the quotes`, holder: "callout" as const })),
+];
 
 function webEdit(view: FakeView, scenario: Scenario) {
   const { node, pos } = pmAt(view.state.doc, scenario.target);
@@ -106,8 +111,8 @@ function merged(base: Y.Doc, local: Y.Doc, peer: Y.Doc) {
   });
 }
 
-test.each(blockquoteScenarios)("$name matches the web and concurrent peers", (scenario) => {
-  const { source, intent } = structureFixture(scenario);
+test.each(withCallouts(blockquoteScenarios))("$name matches the web and concurrent peers", (scenario) => {
+  const { source, intent } = structureFixture(scenario, scenario.holder);
   const native = clone(source, 20);
   const web = clone(source, 20);
   const view = webPeer(web, scenario.trailingParagraph ? trailingNodePlugins : []);
@@ -155,9 +160,9 @@ function expectProtected(doc: Y.Doc, intent: EditIntent, reason: RefusalReason =
   }
 }
 
-for (const scenario of protectedCases) {
+for (const scenario of withCallouts(protectedCases)) {
   test.each(["mark", "quote attribute", "quote child"] as const)(scenario.name + " refuses an unknown %s when the edit would touch it", (kind) => {
-    const { source, intent } = structureFixture(scenario);
+    const { source, intent } = structureFixture(scenario, scenario.holder);
     const quote = atPath(body(source), scenario.quote);
     const target = atPath(body(source), scenario.target);
     if (kind === "quote attribute") {

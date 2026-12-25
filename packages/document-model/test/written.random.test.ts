@@ -19,7 +19,8 @@ const SEEDS = Number(env.WRITTEN_SEEDS ?? 300);
 const FIRST = Number(env.WRITTEN_FIRST_SEED ?? 1);
 const STEPS = 14;
 
-function run(seed: number, different: boolean, totals: Record<string, number>) {
+/** With `callouts`, each quote is a callout, and lines go into callouts and out of them. */
+function run(seed: number, different: boolean, totals: Record<string, number>, callouts = false) {
   const r = random(seed);
   const add = (name: string, count = 1) => (totals[name] = (totals[name] ?? 0) + count);
   let next = 0;
@@ -57,7 +58,7 @@ function run(seed: number, different: boolean, totals: Record<string, number>) {
     const nested = (length: number, make: () => Y.XmlElement) => Array.from({ length }, make);
     if (kind === 3)
       return element(
-        "blockquote",
+        callouts ? "callout" : "blockquote",
         nested(1 + r(2), () => block(depth + 1)),
       );
     if (kind === 4) return element("horizontalRule", []);
@@ -91,7 +92,7 @@ function run(seed: number, different: boolean, totals: Record<string, number>) {
   const holds = (what: string, value: unknown, expected: unknown) => expect(value, `seed ${seed}, ${what}, after ${log.join("; ")}`).toEqual(expected);
   for (let step = 0; step < STEPS; step++) {
     const { blocks } = binding.project();
-    const edit = anyEdit(blocks, r, token);
+    const edit = anyEdit(blocks, r, token, callouts);
     if (!edit) break;
     const before = units(doc);
     const depth = history.undoStack.length;
@@ -251,13 +252,15 @@ function run(seed: number, different: boolean, totals: Record<string, number>) {
 }
 
 it.each([
-  ["different", true],
-  ["repeated", false],
+  ["different characters", true, false],
+  ["repeated characters", false, false],
+  ["different characters, with callouts", true, true],
+  ["repeated characters, with callouts", false, true],
 ])(
-  "tells what every edit wrote, in documents of %s characters",
-  (name, different) => {
+  "tells what every edit wrote, in documents of %s",
+  (name, different, callouts) => {
     const totals: Record<string, number> = {};
-    for (let seed = FIRST; seed < FIRST + SEEDS; seed++) run(seed, different, totals);
+    for (let seed = FIRST; seed < FIRST + SEEDS; seed++) run(seed, different, totals, callouts);
     if (env.WRITTEN_SEEDS) console.log(`${name}, seeds ${FIRST} to ${FIRST + SEEDS - 1}: ${JSON.stringify(totals)}`);
     // The walk holds what it is there for.
     if (SEEDS < 300) return;

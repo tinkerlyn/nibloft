@@ -4,8 +4,11 @@ import { mixedWorld, paragraph } from "./harness.mjs";
 import { anchoredText, elementsNamed, fingerprint } from "./model.mjs";
 import { expectOnceInOrder } from "./expect.mjs";
 
-/** What the iPad's display shows: each block's kind, and a card's name. */
-const shown = (pane) => pane.blocks().map((block) => (block.kind === "card" ? `[${block.label}]` : `${block.kind}: ${blockText(block)}`));
+/** What the iPad's display shows: each block's kind, a card's name, and the emoji of the callout a line is in. */
+const shown = (pane) =>
+  pane
+    .blocks()
+    .map((block) => (block.kind === "card" ? `[${block.label}]` : `${block.callouts ? `${block.callouts[0].emoji} ` : ""}${block.kind}: ${blockText(block)}`));
 const applied = (acks) => acks.every(({ status }) => status === "applied");
 
 const table = {
@@ -28,7 +31,7 @@ const table = {
   ],
 };
 const callout = { type: "callout", attrs: { emoji: "💡" }, content: [paragraph("calloutwords")] };
-// Beside the callout, which the iPad is meant to edit in place one day, a block that stays a card.
+// Beside the callout, which the iPad edits in place, a block that stays a card.
 const tabs = { type: "tabsBlock", content: [{ type: "tabsPanel", attrs: { title: "Tab title", id: "tab-1" }, content: [paragraph("tabwords")] }] };
 const image = { type: "image", attrs: { src: "/api/files/missing.png", alt: "pictured" } };
 const plugin = { type: "plugin_map__map", attrs: { data: JSON.stringify({ place: "harbour" }) } };
@@ -52,7 +55,7 @@ it("keeps a table, a callout, tabs, an image and a plugin block the web added it
     "paragraph: Lead words",
     "[Table]",
     "paragraph: Middle phrase",
-    "[Highlighted block]",
+    "💡 paragraph: calloutwords",
     "[Tabs]",
     "[Image]",
     "paragraph: Tail ending",
@@ -64,7 +67,7 @@ it("keeps a table, a callout, tabs, an image and a plugin block the web added it
   const before = prints();
   for (const name of names) expect(before[name], name).toHaveLength(1);
 
-  // The iPad types next to each card, splits and joins beside them, and inserts a paragraph after a card.
+  // The iPad types next to each card and the callout, splits and joins beside them, and inserts a paragraph after a card.
   expect(applied(pane.typeAt("Lead words", " ileadword"))).toBe(true);
   expect(applied(pane.typeAt("Middle", " imidword"))).toBe(true);
   expect(applied(pane.splitAt("imidword"))).toBe(true);
@@ -95,7 +98,7 @@ it("keeps a table, a callout, tabs, an image and a plugin block the web added it
     "paragraph: Lead words ileadword",
     "[Table]",
     "paragraph: Middle imidword isplitword phrase",
-    "[Highlighted block]",
+    "💡 paragraph: calloutwords",
     "[Tabs]",
     "[Image]",
     "paragraph: icardword",
@@ -213,7 +216,7 @@ it("keeps the cards item for item when the browser and the iPad type and press E
     "[Table]",
     "paragraph: Middle phrase wphrasenow",
     "paragraph: iundercallout",
-    "[Highlighted block]",
+    "💡 paragraph: calloutwords",
     "[Tabs]",
     "[Image]",
     "paragraph: Tail ending",

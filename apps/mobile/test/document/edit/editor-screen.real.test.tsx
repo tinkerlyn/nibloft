@@ -255,7 +255,7 @@ function shownTokens(tokens: readonly string[], from = 0) {
 async function openWithSheet({ team = false, unsent = false } = {}) {
   const w = await world(cleanup, undefined, { team });
   if (unsent) w.fault.send = () => refuse(500, "internal");
-  seed(w, [paragraph(null, "Owner qzxownertoken words"), node("callout", { emoji: "💡" }, paragraph(null, "Card qzxcardtoken"))]);
+  seed(w, [paragraph(null, "Owner qzxownertoken words"), node("tabsBlock", {}, node("tabsPanel", { title: "Tab" }, paragraph(null, "Card qzxcardtoken")))]);
   const d = await w.launch({ realQueue: true });
   ui.queue = d.queue;
   ui.drafts = d.drafts;

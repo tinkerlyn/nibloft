@@ -126,7 +126,7 @@ export function storedJson(root) {
 }
 
 const LEAVES = ["paragraph", "heading", "horizontalRule"];
-const HOLDERS = ["bulletList", "orderedList", "listItem", "taskList", "taskItem", "blockquote"];
+const HOLDERS = ["bulletList", "orderedList", "listItem", "taskList", "taskItem", "blockquote", "callout"];
 /** The blocks of a body the iPad shows as cards, wherever they are: every block that is none it edits. */
 export function cardElements(root) {
   return root.toArray().flatMap((node) => {

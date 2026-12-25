@@ -111,6 +111,18 @@ it("lists written on the iPad: bullets, numbers, to-dos, indent, check and Enter
   ]);
 });
 
+const CALLOUTS = [
+  paste("Before callout\nBoots\nMap\nLamp\nAfter callout"),
+  (p) => [{ type: "toggleCallout", at: at(p, "Boots", 2) }],
+  // Backspace on the line below a callout takes it in.
+  (p) => [{ type: "joinBackward", at: at(p, "Map", 0) }],
+  (p) => [{ type: "joinBackward", at: at(p, "Lamp", 0) }],
+  (p) => [{ type: "split", at: at(p, "Lamp") }],
+  (p) => [{ type: "insert", at: { block: blockAfter(p, "Lamp"), offset: 0 }, text: "ibatteries" }],
+  (p) => [{ type: "setBlockType", at: at(p, "ibatteries", 0), blockType: "task" }],
+  (p) => [{ type: "toggleCallout", at: at(p, "Map", 0) }],
+];
+
 it("quotes written on the iPad: a new quote, Enter inside it and a list in it, opened by the web", async () => {
   const world = await ipadAuthored("ipad-quotes", [
     paste("Before quote\nAfter quote"),
@@ -130,6 +142,31 @@ it("quotes written on the iPad: a new quote, Enter inside it and a list in it, o
     "    listItem",
     "      paragraph: isecond",
     "paragraph: After quote",
+  ]);
+});
+
+it("callouts written on the iPad: a line put in one, more lines and a list in it, and a line taken out of its middle, opened by the web", async () => {
+  const world = await ipadAuthored("ipad-callouts", CALLOUTS);
+  expect(world.acks).toEqual(CALLOUTS.map(() => ["applied"]));
+  expect(shown(world.pane.blocks())).toEqual([
+    "paragraph: Before callout",
+    "paragraph ~💡: Boots",
+    "paragraph: Map",
+    "paragraph ~💡: Lamp",
+    "task @0 ~💡 [ ]: ibatteries",
+    "paragraph: After callout",
+  ]);
+  await webOpensFirst(world, [
+    "paragraph: Before callout",
+    "callout{emoji=💡}",
+    "  paragraph: Boots",
+    "paragraph: Map",
+    "callout{emoji=💡}",
+    "  paragraph: Lamp",
+    "  taskList",
+    "    taskItem{checked=false}",
+    "      paragraph: ibatteries",
+    "paragraph: After callout",
   ]);
 });
 

@@ -29,6 +29,26 @@ const parityCases = [
     keys("Backspace"),
   ],
   ["Enter in a quote", "quotes", "Outer", false, (p) => [{ type: "split", at: at(p, "Outer") }], keys("Enter")],
+  ["Enter at the end of a callout", "callouts", "rocks.", false, (p) => [{ type: "split", at: at(p, "rocks.") }], keys("Enter")],
+  // The first line of a callout leaves it. "text colour" stands below a callout and "and wait." below one inside its own:
+  // each joins the last line of the callout above it.
+  ...["Follow the river.", "Camp by the lake.", "text colour", "and wait."].map((needle) => [
+    `Backspace at the start of "${needle}"`,
+    "callouts",
+    needle,
+    true,
+    (p) => [{ type: "joinBackward", at: at(p, needle, 0) }],
+    keys("Backspace"),
+  ]),
+  // The block menu's Callout, and what the browser's own commands make of it.
+  ...["holding a list", "To pack", "Follow the river."].map((needle) => [
+    `Callout on "${needle}"`,
+    "callouts",
+    needle,
+    false,
+    (p) => [{ type: "toggleCallout", at: at(p, needle) }],
+    (tab) => (needle === "holding a list" ? tab.command("setCallout") : tab.command("lift", "callout")),
+  ]),
 ];
 for (const [title, family, needle, atStart, edit, web] of parityCases) {
   it(`parity with the web: ${title} (${family})`, () => parity({ content: fixtureJson(family), needle, atStart, edit, web }));
@@ -66,10 +86,12 @@ for (const [title, texts, lines] of [
       check: (result) => expect(result).toEqual({ ipad: lines, web: lines }),
     }));
 
-// Enter on the empty line that Enter made ends the quote, the list or the to-dos, and typing goes on below. Between two
-// quoted lines the first of these splits the quote in two and the next one takes the line out.
+// Enter on the empty line that Enter made ends the quote, the callout, the list or the to-dos, and typing goes on below. Between two
+// lines of a quote or callout the first of these splits it in two and the next one takes the line out.
 const enterAt = (needle) => (p, caret) => ({ type: "split", at: caret ?? at(p, needle) });
 const quoted = (...texts) => ({ type: "blockquote", content: texts.map(paragraph) });
+const called = (...texts) => ({ type: "callout", attrs: { emoji: "🧭", color: "blue-bg" }, content: texts.map(paragraph) });
+const CALLOUT = "callout{color=blue-bg emoji=🧭}";
 const listed = (list, item, attrs) => ({ type: list, content: [{ type: item, ...(attrs && { attrs }), content: [paragraph("Alpha")] }] });
 for (const [title, block, presses, lines] of [
   ["a quote", quoted("Alpha"), 2, ["blockquote", "  paragraph: Alpha", "paragraph: typed"]],
@@ -80,6 +102,9 @@ for (const [title, block, presses, lines] of [
     3,
     ["blockquote", "  paragraph: Alpha", "paragraph: typed", "blockquote", "  paragraph: Omega"],
   ],
+  ["a callout", called("Alpha"), 2, [CALLOUT, "  paragraph: Alpha", "paragraph: typed"]],
+  ["a callout, between two lines", called("Alpha", "Omega"), 2, [CALLOUT, "  paragraph: Alpha", CALLOUT, "  paragraph: typed", "  paragraph: Omega"]],
+  ["a callout, between two lines, once more", called("Alpha", "Omega"), 3, [CALLOUT, "  paragraph: Alpha", "paragraph: typed", CALLOUT, "  paragraph: Omega"]],
   ["a bulleted list", listed("bulletList", "listItem"), 2, ["bulletList", "  listItem", "    paragraph: Alpha", "paragraph: typed"]],
   ["a numbered list", listed("orderedList", "listItem"), 2, ["orderedList{start=1}", "  listItem", "    paragraph: Alpha", "paragraph: typed"]],
   ["to-dos", listed("taskList", "taskItem", { checked: false }), 2, ["taskList", "  taskItem{checked=false}", "    paragraph: Alpha", "paragraph: typed"]],

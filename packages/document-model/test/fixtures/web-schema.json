@@ -137,6 +137,22 @@
         }
       }
     },
+    "callout": {
+      "content": "block+",
+      "group": "block",
+      "defining": true,
+      "attrs": {
+        "color": {
+          "default": null
+        },
+        "blockId": {
+          "default": null
+        },
+        "emoji": {
+          "default": "💡"
+        }
+      }
+    },
     "horizontalRule": {
       "group": "block",
       "attrs": {

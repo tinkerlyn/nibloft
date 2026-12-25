@@ -17,7 +17,12 @@ const families: [string, string][] = [
 /** Refs are positions in the Yjs document: the snapshots name them by order of appearance instead. */
 function readable(blocks: readonly Block[]) {
   const names = new Map(blocks.map((block, index) => [block.ref, `#${index}`]));
-  return blocks.map((block) => ({ ...block, ref: names.get(block.ref) }));
+  const callouts = new Map([...new Set(blocks.flatMap((block) => block.callouts?.map(({ ref }) => ref) ?? []))].map((ref, index) => [ref, `callout ${index}`]));
+  return blocks.map((block) => ({
+    ...block,
+    ref: names.get(block.ref),
+    ...(block.callouts && { callouts: block.callouts.map((callout) => ({ ...callout, ref: callouts.get(callout.ref) })) }),
+  }));
 }
 
 function modelLeaves(blocks: readonly ModelBlock[]): ModelBlock[] {
