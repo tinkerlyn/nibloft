@@ -90,7 +90,9 @@ describe("machine key client: the HTTP contract", () => {
   it("lists the same actions per scope as the server (docs/API.md), and marks the writes", () => {
     expect(MACHINE_ACTIONS).toEqual(serverActions);
     expect(ACTIONS_BY_SCOPE).toEqual(serverScopes);
-    expect([...WRITE_ACTIONS].sort()).toEqual(MACHINE_ACTIONS.filter((a) => a.endsWith(":write") || a === "backup:run").sort());
+    expect([...WRITE_ACTIONS].sort()).toEqual(
+      MACHINE_ACTIONS.filter((a) => a.endsWith(":write") || a === "accounts:identity-confirm" || a === "backup:run").sort(),
+    );
   });
 
   it("issues, rotates and revokes an exact staged key, and refreshes the picker after a cancellation race", async () => {

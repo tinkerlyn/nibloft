@@ -39,6 +39,7 @@ const ACTION_KEYS: Record<MachineAction, MessageKey> = {
   "accounts:read": "machineKeys.action.accountsRead",
   "accounts:write": "machineKeys.action.accountsWrite",
   "accounts:identity-check": "machineKeys.action.accountsIdentityCheck",
+  "accounts:identity-confirm": "machineKeys.action.accountsIdentityConfirm",
   "teams:write": "machineKeys.action.teamsWrite",
   "team-keys:write": "machineKeys.action.teamKeysWrite",
   "members:read": "machineKeys.action.membersRead",
@@ -426,6 +427,11 @@ function IssueFormView({
         {form.actions.includes("policy:write") && (
           <p role="status" className="mt-2 text-sm text-amber-700 dark:text-amber-400">
             {t("machineKeys.form.policyWriteWarning")}
+          </p>
+        )}
+        {form.actions.includes("accounts:identity-confirm") && (
+          <p role="status" className="mt-2 text-sm text-amber-700 dark:text-amber-400">
+            {t("machineKeys.form.identityConfirmWarning")}
           </p>
         )}
         {form.actions.includes("team-keys:write") && (
