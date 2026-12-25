@@ -3,7 +3,7 @@ import type { FastifyInstance } from "fastify";
 import { afterEach, expect, it } from "vitest";
 import { createSession, SESSION_COOKIE } from "../src/auth/sessions.js";
 import { loadConfig } from "../src/config.js";
-import { users, workspaceMembers, workspaces } from "../src/db/schema.js";
+import { teams, users, workspaceMembers, workspaces } from "../src/db/schema.js";
 import { Client, makeApp } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 
@@ -40,6 +40,15 @@ it("keeps the default account policy response unchanged", async () => {
   const reply = await member.get(policyPath);
   expect(reply.statusCode).toBe(200);
   expect(reply.json()).not.toHaveProperty("accountManagementUrl");
+});
+
+it("tells members in no team whether the server has any, and nothing else about them", async () => {
+  const { member } = await setup();
+  const before = await member.get(policyPath);
+  expect(before.json()).not.toHaveProperty("teams");
+  app!.db.insert(teams).values({ id: "team", name: "Choir" }).run();
+  expect((await member.get(policyPath)).json()).toEqual({ ...before.json(), teams: true });
+  expect((await member.get("/api/auth/workspaces/own/policy")).json()).not.toHaveProperty("teams");
 });
 
 it.each([

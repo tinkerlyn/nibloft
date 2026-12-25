@@ -4,7 +4,18 @@ import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { tIn, type ButtonConfigInput, type DatabaseData, type PublicLinkInfo } from "@nibloft/shared";
 import { writeContent, type ProseMirrorNode } from "../src/collab.js";
-import { attachments, databaseProperties, databaseViews, invitations, pagePermissions, pages, publicForms, publicLinks, teams, workspaceOwnership } from "../src/db/schema.js";
+import {
+  attachments,
+  databaseProperties,
+  databaseViews,
+  invitations,
+  pagePermissions,
+  pages,
+  publicForms,
+  publicLinks,
+  teams,
+  workspaceOwnership,
+} from "../src/db/schema.js";
 import { fileStore } from "../src/files.js";
 import * as policy from "../src/policy.js";
 import { patchPolicy, readPolicy, workspaceScope, type PolicyScope } from "../src/policy.js";
@@ -384,7 +395,8 @@ describe("public links", () => {
       const page = await boris.createPage(borisSpace, "Projet");
       const theirs = await tasks(borisSpace, page);
       const own = await tasks(borisSpace, page);
-      const relation = (await boris.post(`/api/databases/${own.id}/properties`, { name: "Lien", type: "relation", config: { databaseId: theirs.id } })).json().property.id as string;
+      const relation = (await boris.post(`/api/databases/${own.id}/properties`, { name: "Lien", type: "relation", config: { databaseId: theirs.id } })).json()
+        .property.id as string;
       expect((await boris.patch(`/api/databases/${own.id}/rows/${own.open}`, { values: { [relation]: [theirs.open] } })).statusCode).toBe(200);
       const { token } = (await boris.put(`/api/pages/${page}/public-link`, { wholeDatabases })).json().link as PublicLinkInfo;
       const address = `/api/public/${token}`;
@@ -541,7 +553,9 @@ describe("public links", () => {
         const { token } = (await alice.put(`/api/pages/${page}/public-link`, {})).json().link as PublicLinkInfo;
         const pageAddress = `/api/public/${token}/pages/${page}`;
         const shownBlocks = async () =>
-          ((await anon.get(pageAddress)).json().page.content.content as ProseMirrorNode[]).filter((n) => n.type === "databaseBlock").map((n) => n.attrs!.linkId as string);
+          ((await anon.get(pageAddress)).json().page.content.content as ProseMirrorNode[])
+            .filter((n) => n.type === "databaseBlock")
+            .map((n) => n.attrs!.linkId as string);
         const views = async (linkId: string, owner = page) => {
           const res = await anon.get(`/api/public/${token}/databases/${db.id}?page=${owner}&block=${linkId}`);
           expect(res.statusCode, res.body).toBe(200);
@@ -868,7 +882,9 @@ describe("public forms", () => {
       const target = await makeDatabase(alice, space);
       database = target.id;
       const { page, put } = await hers(target.id, target.title);
-      const { token } = (await put()).json().link;
+      const made = (await put()).json().link;
+      const { token } = made;
+      expect(made).not.toHaveProperty("formsOff");
       expect((await submit(token, "Pique-nique")).statusCode).toBe(200);
       const { revision } = (await anon.get(`/api/forms/${token}`)).json();
 
@@ -886,7 +902,8 @@ describe("public forms", () => {
         expect(refused.json().error).toBe("public_forms_off");
       }
       expect(app.db.select().from(publicForms).get()?.passwordHash).toBeNull();
-      expect((await alice.get(`/api/buttons/public-link?pageId=${page}&blockId=btn-1`)).json().link.token).toBe(token);
+      // Alice's own space allows forms: only this tells her that nobody can fill hers in.
+      expect((await alice.get(`/api/buttons/public-link?pageId=${page}&blockId=btn-1`)).json().link).toMatchObject({ token, formsOff: true, stale: false });
 
       setFeatures(space, { publicForms: null });
       expect((await submit(token, "De nouveau")).statusCode).toBe(200);

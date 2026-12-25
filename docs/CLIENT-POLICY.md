@@ -262,6 +262,9 @@ requires explicit bridge support and uses the existing cross-site link handler t
 destination is used as configured, without an account ID, return parameter or session token. Native device policy
 responses, store desktop builds and older desktop shells do not offer the control.
 
+The same response carries `"teams": true` when the server has at least one team, also for people who are in none yet.
+Without it, web clients leave out the settings about teams.
+
 Returning to the app through focus, visibility or page restoration uses the existing policy refresh for the signed-in
 account and tracked workspaces. Reconnect also refreshes policy. A return carries no entitlement data. The instance
 continues enforcing its own current policy on every operation.

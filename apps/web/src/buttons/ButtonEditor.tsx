@@ -594,7 +594,12 @@ export function ColumnValues({
 }
 
 /** Picks a page by searching for it. */
-export function PagePicker({ value, onChange, emptyLabel, documentsOnly = false }: {
+export function PagePicker({
+  value,
+  onChange,
+  emptyLabel,
+  documentsOnly = false,
+}: {
   value: string | null;
   onChange: (id: string | null) => void;
   emptyLabel: string;
@@ -608,7 +613,10 @@ export function PagePicker({ value, onChange, emptyLabel, documentsOnly = false 
   });
   const results = useQuery({
     queryKey: ["page-picker", query, documentsOnly],
-    queryFn: async () => (await api<{ results: SearchResult[] }>(`/search?q=${encodeURIComponent(query)}&limit=8`)).results.filter((r) => r.kind !== "row" && (!documentsOnly || r.kind === "database" || r.pageType === "document")),
+    queryFn: async () =>
+      (await api<{ results: SearchResult[] }>(`/search?q=${encodeURIComponent(query)}&limit=8`)).results.filter(
+        (r) => r.kind !== "row" && (!documentsOnly || r.kind === "database" || r.pageType === "document"),
+      ),
     enabled: query.trim().length > 0,
   });
   return (
@@ -668,6 +676,8 @@ interface PublicFormLink {
   expiresAt: string | null;
   expired: boolean;
   stale: boolean;
+  /** Public forms are turned off where the form writes; missing from older servers. */
+  formsOff?: boolean;
   canRepublish: boolean;
 }
 
@@ -678,7 +688,7 @@ function PublicLink(props: { source: PublicFormSource; config: ButtonConfig; sav
 }
 
 function PublicLinkPanel({ source: { workspaceId, ...source }, config, saved }: { source: PublicFormSource; config: ButtonConfig; saved: boolean }) {
-  const formsOff = useWorkspacePolicy(workspaceId)?.features.publicForms === false;
+  const pageFormsOff = useWorkspacePolicy(workspaceId)?.features.publicForms === false;
   const key = ["button-public-link", source.pageId, source.blockId];
   const qc = useQueryClient();
   const link = useQuery({
@@ -686,6 +696,7 @@ function PublicLinkPanel({ source: { workspaceId, ...source }, config, saved }: 
     queryFn: async () =>
       (await api<{ link: PublicFormLink | null }>(`/buttons/public-link?pageId=${source.pageId}&blockId=${encodeURIComponent(source.blockId)}`)).link,
   });
+  const formsOff = pageFormsOff || !!link.data?.formsOff;
   const protect = async (input: PublicLinkProtectionInput) => {
     const res = await api<{ link: PublicFormLink }>("/buttons/public-link", { method: "PUT", body: { ...source, ...input } });
     qc.setQueryData(key, res.link);

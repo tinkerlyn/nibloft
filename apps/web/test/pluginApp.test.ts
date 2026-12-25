@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { activateClient, dispatchPluginLive, pluginActions, setEnabledPlugins, type ClientPluginApi } from "../src/plugins/registry";
-import { currentPage, setPluginPageCache } from "../src/plugins/currentPage";
+import { currentPage, setPluginPageCache, subscribeCurrentPage } from "../src/plugins/currentPage";
 import { closeSidePane, getSidePath, openInSidePane, setFocusedPane, setMainPane, setSplitRoom } from "../src/lib/panes";
 import { withPomodoroPrefix } from "../src/editor/widgets/pomodoroTitle";
 import { keys } from "../src/lib/queries";
@@ -163,6 +163,21 @@ describe("the page open, for plugins", () => {
     setMainPane("/page/p1", navigate);
     expect(currentPage()).toBeNull();
   });
+});
+
+it("tells of a page's change after the render that made it, not during it", async () => {
+  vi.stubGlobal("window", new EventTarget());
+  const cache = new QueryClient();
+  const release = setPluginPageCache(cache);
+  const changed = vi.fn();
+  const stop = subscribeCurrentPage(changed);
+  // What a page view does while it renders, once its access was taken away and it reads the page anew.
+  cache.getQueryCache().build(cache, { queryKey: keys.page("p1") });
+  expect(changed).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(changed).toHaveBeenCalled());
+  stop();
+  release();
+  vi.unstubAllGlobals();
 });
 
 it("removes the block timer's prefix while preserving the plugin timer and current page title", () => {

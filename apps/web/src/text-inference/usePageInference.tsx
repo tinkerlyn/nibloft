@@ -55,6 +55,18 @@ function documentRange(root: HTMLElement, range: Range) {
   );
 }
 
+/** What was selected, as it reads on the page: a range alone joins its paragraphs without a line between them. */
+export function captureSelection(selected: Selection) {
+  const range = selected.getRangeAt(0).cloneRange();
+  const written = range.toString();
+  const text = selected.toString();
+  return {
+    range,
+    // Words changed since are taken as they are now.
+    text: () => (range.toString() === written && text ? text : range.toString()),
+  };
+}
+
 export function usePageInference(page: PageDetail, menu: HTMLElement | null, closeMenu: () => void, menuRoles = false) {
   const { user, signingOut } = useSession();
   const account = signingOut || user?.role === "guest" ? undefined : user?.id;
@@ -63,7 +75,7 @@ export function usePageInference(page: PageDetail, menu: HTMLElement | null, clo
   const { id, workspaceId, role } = page;
   const resource = useMemo(() => ({ id, workspaceId }), [id, workspaceId]);
   const online = useOnline();
-  const selection = useRef<{ root: HTMLElement; range: Range } | undefined>(undefined);
+  const selection = useRef<({ root: HTMLElement } & ReturnType<typeof captureSelection>) | undefined>(undefined);
   const controller = useMemo(() => {
     const current = () => !!account && sessionStamp() === stamp && !sessionChanging() && getSessionUser()?.id === account && !hasPageAccessLoss(resource.id);
     return createInferenceController({
@@ -134,8 +146,7 @@ export function usePageInference(page: PageDetail, menu: HTMLElement | null, clo
       if (!root || !account || !online || page.locked || absentForSession === session) return;
       const selected = window.getSelection();
       if (!selected || selected.rangeCount !== 1 || selected.isCollapsed) return;
-      const range = selected.getRangeAt(0);
-      if (documentRange(root, range)) selection.current = { root, range: range.cloneRange() };
+      if (documentRange(root, selected.getRangeAt(0))) selection.current = { root, ...captureSelection(selected) };
     },
     item:
       account && ((online && state.models.length > 0) || pending) ? (
@@ -147,7 +158,7 @@ export function usePageInference(page: PageDetail, menu: HTMLElement | null, clo
             const picked = selection.current;
             selection.current = undefined;
             const input =
-              !pending && online && !page.locked && mayUseDraft(id, false) && picked && documentRange(picked.root, picked.range) ? picked.range.toString() : "";
+              !pending && online && !page.locked && mayUseDraft(id, false) && picked && documentRange(picked.root, picked.range) ? picked.text() : "";
             menu?.focus();
             closeMenu();
             controller.open(input);

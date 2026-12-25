@@ -271,7 +271,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
         </ul>
         {canShare && me?.role !== "guest" && (
           <>
-            {guestsOff && <ErrorText error={t("policy.guestsOff")} />}
+            {guestsOff && <p className="text-sm text-neutral-500">{t("policy.guestsOff")}</p>}
             <InviteGuest pageId={page.id} blocked={guestsOff} allowed={allowed} onInvited={invalidate} />
           </>
         )}
@@ -284,10 +284,17 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
           </div>
           <label className="flex items-center gap-2 text-sm">
             <input type="checkbox" aria-label={t("share.enableLink")} checked={!!linkData} disabled={!linkReady || setLink.isPending || removeLink.isPending || (!linkData && linksOff)} onChange={(e) => (e.target.checked ? setLink.mutate(true) : removeLink.mutate())} />
-            {linkData ? t("plugins.enabled") : t("plugins.disabled")}
+            {!linkData ? t("plugins.disabled") : linksOff ? t("share.paused") : t("plugins.enabled")}
           </label>
         </div>
-        <ErrorText error={linksOff ? t("policy.publicLinksOff") : setLink.error} />
+        {linksOff ? (
+          <div className="mt-1 space-y-1 text-sm text-neutral-500">
+            <p>{t("policy.publicLinksOff")}</p>
+            {linkData && <p>{t("share.linkPaused")}</p>}
+          </div>
+        ) : (
+          <ErrorText error={setLink.error} />
+        )}
         <ErrorText error={removeLink.error} />
         {linkData && !linksOff && (
           <div className="mt-3 space-y-2">
