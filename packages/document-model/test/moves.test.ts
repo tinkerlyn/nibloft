@@ -94,6 +94,24 @@ describe("a join while the browser types into the joined paragraph", () => {
     expect(agree(server, web, device.doc)).toEqual(["Alpha lineBeta line"]);
   });
 
+  // The iPad's stored copy went (its edits were locked), so its rows are opened on what the server holds by now.
+  test.each(["the browser that wrote the line", "another browser"])("the unsent join is replayed on a state that has the typing already, from %s: it is rescued once", (who) => {
+    const { server, web, device } = start();
+    apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) });
+    // The browser that wrote "Beta line" types on: Yjs keeps the line and the typing as one item, which the join deletes.
+    if (who === "the browser that wrote the line") web.clientID = 1;
+    typeAt(web, 1, endOf(web, 1), " wjoinlost");
+    send(web, server);
+    const again = ipad(Y.encodeStateAsUpdate(server), [device.doc.clientID]);
+    for (const row of device.written) again.tracker.replay(row, () => Y.applyUpdate(again.doc, row));
+    expect(blocks(again.doc)).toEqual(["Alpha lineBeta line"]);
+    expect(pull(again, server)).toBe(true);
+    send(again.doc, server);
+    send(server, web);
+    expect(agree(server, web, again.doc)).toEqual(["Alpha lineBeta line wjoinlost"]);
+    expect(pull(again, server)).toBe(false);
+  });
+
   test("after a relaunch the replayed rows show the rescue was done: it is not written twice", () => {
     const { server, web, device } = start();
     apply(device.model, { type: "joinBlocks", block: ref(device, 0), next: ref(device, 1) });

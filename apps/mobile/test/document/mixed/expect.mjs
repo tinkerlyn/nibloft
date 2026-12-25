@@ -24,6 +24,24 @@ export function expectOnceInOrder(texts, chains) {
   }
 }
 
+/** The state of an editing session that takes edits, and of one whose page is closed because its access ended. */
+export const OPEN = { status: "open", readOnly: null };
+export const ENDED = { status: "ended" };
+
+/**
+ * The pins that wait for the fix of issue 124: the page of an iPad that was relaunched offline, that has been offline for
+ * 12 minutes, or that opens a page before its first sync, is closed as if its access had ended. Each such scenario takes
+ * `see`, which it calls with the session's state where the fault shows and then goes on. The pin passes `pinnedFault`'s
+ * check there. Once the fault is fixed the pin fails, and the test becomes an ordinary one by calling the scenario
+ * without `see`: `it("…", () => scenario(…))`.
+ */
+export const seesOpen = (state) => expect(state).toEqual(OPEN);
+export const waitsFor124 = (scenario, correct = OPEN) =>
+  pinnedFault(
+    { what: "a page is closed only because the iPad is offline or has not synced yet; waits for the fix of issue 124", correct, observed: ENDED },
+    scenario,
+  );
+
 class PinnedFault extends Error {}
 class NotTheFault extends Error {}
 

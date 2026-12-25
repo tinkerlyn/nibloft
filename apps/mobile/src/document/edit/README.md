@@ -1054,6 +1054,12 @@ The journal and sender (`journal.ts`, `send.ts`, `migration.ts`) differ from the
   and is stored nowhere while the page is locked.
   `SyncEngine.recheckHeldDocuments` alone releases a lock, on the server's exact proof for the page. The rules, and
   which work counts as the person's own, are in [Client policy](../../../../../docs/CLIENT-POLICY.md).
+  Released, the rows are sent before the page's body has been downloaded again. If one of them moves text, the sender
+  opens the page on one read of the server's full state instead (`repairStored`, and the strict round the same), as a
+  session would on the new body: sent unrepaired, the move would take along what a browser typed into that text
+  meanwhile. Rows that only type take no such read. While the account's policy has not been read, at launch and after
+  the connection changed, the sender tries nothing (`sendable`): the sync that reads it flushes the sender when it is
+  done.
   An edit is the person's own only by the record it left when it was typed (`document_personal_origins`,
   `recordPersonalDocumentOrigin`): in a workspace the live policy confirmed as the account's own, for a database row the
   one its database is in. When a catalog drops a page, only the person's own work reaches "Access ends" below.
@@ -2668,7 +2674,7 @@ Actions is off for this repository). A change to the editor session, the journal
   (`apps/mobile/vitest.mixed.config.mts`, files `test/document/mixed/*.mixed.mjs`), outside the default `pnpm test`.
   Chromium comes from Playwright's cache, not the repository: install it once with
   `pnpm --filter @nibloft/mobile exec playwright-core install --only-shell chromium`. Each file and each scenario runs
-  alone (`test:mixed <file> -t <name>`). A whole run is 214 scenarios, three files at a time. On an Apple M3 Pro kept busy
+  alone (`test:mixed <file> -t <name>`). A whole run is 222 scenarios, three files at a time. On an Apple M3 Pro kept busy
   by other work (load average 10 to 25), it took 10 to 20 minutes warm (Chromium installed; every run builds the web app
   again). It was not timed on an idle Mac since it had 96 scenarios, which took 114–116 seconds. A
   cold run was not timed separately: it also reads everything from disk, and the first one on a machine needs the
@@ -2729,7 +2735,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | The app's lifecycle | `kill()` between writes; a relaunch opens the same files; `background()` and `foreground()` as the slot handles them | A process killed inside a write, suspension, background time running out. |
 | The account's slot (`sync/native.ts`): drafts, sender, `DocumentEditing`, recovery | The same classes, with the slot's gates and recovery steps written out in `harness.mjs` | Drift: a change to the slot's wiring is not followed until the harness is changed with it. The slot's queue of account work, `closeDocumentEditing`, imports and notifications are not run; the recovery journal is in memory. |
 | The editor screen (`EditablePage`, `DocumentEditor`) | A display fed with the pane's deliveries and cleared on every state away from `open`, as the screen unmounts its view; the banner's inputs read directly (`editorBlock`, `editorTyped`); Retry and Discard called as the screen calls them; a batch the view computed earlier sent by the test, and its rebased batch typed by the test, as Swift would queue it | Rendering and the banner itself: `editor-screen.test.tsx` checks the banner for every state with a stand-in session, and `editor-screen.real.test.tsx` the input, card sheet and read view over a real session when access ends. Swift's own queueing of a refused batch. |
-| The app's scheduler, timers and pushes | A manual clock; probes and sends run when the scenario asks | Work the app would start on its own at another moment, interleavings the scenario does not build, wall-clock jumps. |
+| The app's scheduler, timers and pushes | A manual clock; probes and sends run when the scenario asks. The app's own sync at launch, on reconnecting, in the foreground and with a new access token runs when the harness next settles, and the policy's deadline when the clock passes it | Work the app would start on its own at another moment, interleavings the scenario does not build, wall-clock jumps. |
 | The Keychain | An in-memory vault | Keychain failures, a locked device. |
 | Other people's browsers | Headless Chromium, a fresh profile per person | WebKit and Firefox differences in the web editor. |
 | The production server behind its proxy | The server's code started per scenario on a temporary database | Proxy and WebSocket timeouts, several server processes. |
@@ -2747,24 +2753,25 @@ Actions is off for this repository). A change to the editor session, the journal
 | The web comments on a passage; the iPad types before, inside and after it and splits the paragraph after it | The anchor resolves to the expected passage on the server and in the browser; an untouched passage still matches its quote. | `protected` | Pass |
 | The browser and the iPad type inside and beside a commented passage at the same moment | The anchor resolves to the passage with both insertions. | `protected` | Pass |
 | The iPad edits offline while the web edits; the iPad reconnects | Convergence; each token once; each acknowledged row of the replica has exactly one receipt on the server, with its bytes. | `delivery` | Pass |
-| Kill and relaunch: offline edits, the replica abandoned without closing and reopened; also killed after dispatch and before the reply | Every committed edit shows after relaunch and reaches the server once; the replay returns the saved outcome and leaves body, receipts, history and edit stamp unchanged. | `delivery` | Pass |
+| Kill and relaunch: offline edits, the replica abandoned without closing and reopened with a connection; also killed after dispatch and before the reply | Every committed edit shows after relaunch and reaches the server once; the replay returns the saved outcome and leaves body, receipts, history and edit stamp unchanged. Relaunched without a connection: pinned. | `delivery` | Pass |
 | A reply lost after the server applied the request | The retry has the same IDs and bytes; the replay changes nothing on the server. | `delivery` | Pass |
 | The iPad types while a send is in flight | The reply acknowledges only what was sent; the new typing stays unsent until it goes out, once. | `delivery` | Pass |
 | The iPad types during the back-off after a lost reply | The dispatched row is retried first, unchanged; the new typing goes under its own ID. | `delivery` | Pass |
 | Killed after dispatch; after the relaunch the iPad types before the replay | The dispatched row is replayed unchanged with its saved outcome; the new typing goes under its own ID. | `delivery` | Pass |
 | An update request lost before it reaches the server | Every retry has the same ID and bytes; the server applies it once. | `delivery` | Pass |
-| The owner revokes access during an open session with unsent edits; also with an unsent Enter in the middle of another person's line | The session ends with the read-only refusal; no body, row, snapshot, head, edit or search entry is left; no other person's token in any table, decoded or raw; the iPad's own tokens only in the recovery update, which decodes to its typed text alone; no request afterwards. | `access` | Pass |
-| After a revoke, the replica's files | Neither the database file nor its write-ahead log holds another person's token, decoded or raw. | `access` | Pass |
-| Access ends with an unsent repair that rescued the browser's typing, by a revoke or by the page deleted for good from the trash | The rescued typing is in no table, file or write-ahead log, decoded or raw; the recovery text holds only the iPad's typing. | `access` | Pass |
+| The owner revokes access during an open session with unsent edits, also with an unsent Enter in the middle of another person's line; then gives it back | The session ends with the read-only refusal. The unsent rows stay as they were stored, locked: not shown, no recovery text, not sent, no request afterwards. No body, other row, snapshot, head or search entry is left, and no other person's token in any table, decoded or raw, but for the half line the Enter's own row holds. Access back, the edits are sent and every word is there once. | `access` | Pass |
+| After a revoke, the replica's files | Neither the database file nor its write-ahead log holds another person's token, decoded or raw; with an unsent Enter, only the half line it moved, in its locked row. | `access` | Pass |
+| Access ends with an unsent repair that rescued the browser's typing, by a revoke or by the page deleted for good from the trash | The unsent rows stay locked; the rescued typing is only in the repair's row, and in no other table, file or write-ahead log, decoded or raw. Nothing is sent; access back after the revoke, every word is there once. | `access` | Pass |
+| Access ends with an unsent Backspace join, the page closed; the browser types in the line it took; access returns | The join's row alone stays, locked, and nothing is sent. Access back, the browser's typing is once in the joined line, on the server and on the iPad. | `access` | Pass |
 | Access to three pages ends at once, one of them with a snapshot row | Nothing of any of them is left, decoded or raw. | `access` | Pass |
-| Access ends while a request is in flight, before the server takes it and after it applied it | Only what never reached the server becomes recovery text. | `access` | Pass |
+| Access ends while a request is in flight, before the server takes it and after it applied it | Only what never reached the server stays, locked. | `access` | Pass |
 | History restore in the browser while the iPad edits offline; and while the iPad is online with the page open | Convergence; the iPad's edit at a surviving parent once. Offline, its edit inside the replaced paragraph once, in the restored paragraph (see [Edits that move text](#edits-that-move-text)); online, its edit the server held before the restore and the browser's later text nowhere. | `access` | Pass |
 | Restore generation rotated while the iPad holds unsent edits | Integrating rows are sent once under the new generation with new IDs; the others are recovery text; no old ID is sent; a browser opening the page afresh writes nothing. | `access` | Pass |
 | Locked page, page moved to the trash and restored | The editor turns read-only and refuses typing; in the trash the session ends and the trash hold keeps the rows; after unlocking and restoring the same IDs and bytes are sent. | `access` | Pass |
-| Access ends with the page open and unsent typing: the device session revoked in the browser (`401`), sign-out on the iPad, the account deleted in the browser, the account deleted on the iPad | The pane shows nothing, has no view to type into, and nothing delivered after the end holds the page's text; no server text (the owner's, a card's, the browser's, the iPad's sent edit) in any table, file or write-ahead log, decoded or raw, each first shown findable; the iPad's typing only as recovery text, and none at all after a deletion on the iPad, whose replica is gone; no request afterwards; the editing reads no card from memory. | `endings` | Pass |
-| The same with the space deleted (the account's slot stays) | As above, and no card is read from the ended session's document. | `endings` | Pass |
-| The iPad's member made a viewer, then an editor again | The page stays readable, read-only, its card too; typing is refused; nothing is sent while a viewer, and the typing stays unsent, not recovery text; as an editor it is sent once and shows once on every side. | `endings` | Pass |
-| A replica restored from a device backup, the browser typing meanwhile; sync acknowledges the restore | Read-only (`restored`) and nothing sent however long it waits; once acknowledged the session reopens, the row is sent once, and both pieces of typing show once on every side. | `editing` | Pass |
+| Access ends with the page open and unsent typing: the device session revoked in the browser (`401`), sign-out on the iPad, the account deleted in the browser, the account deleted on the iPad | The pane shows nothing, has no view to type into, and nothing delivered after the end holds the page's text; no server text (the owner's, a card's, the browser's, the iPad's sent edit) in any table, file or write-ahead log, decoded or raw, each first shown findable; the iPad's typing only in its locked row; no request afterwards; the editing reads no card from memory. After signing in again the typing is sent once, and until then the app refuses to erase it. After a deletion the person can erase it, and nothing is left. | `endings` | Pass |
+| The same with the space deleted (the account's slot stays) | As above, no card is read from the ended session's document, and the typing stays locked. | `endings` | Pass |
+| The iPad's member made a viewer, then an editor again | Nothing is sent while a viewer, and the typing stays unsent, not recovery text; as an editor it is sent once and shows once on every side. That the viewer can go on reading the page is pinned. | `endings` | Pass |
+| A replica restored from a device backup and launched without a connection, the browser typing meanwhile; sync acknowledges the restore | Nothing sent however long it waits, nor when the connection returns before the sync; once acknowledged the row is sent once, and both pieces of typing show once on every side. That the page shows read-only (`restored`) meanwhile is pinned. | `editing` | Pass |
 | The app moves to the background with unsent typing; the browser types; back to the foreground | Sent once on the way to the background; no request while there; the foreground probe pulls the browser's typing; every token once. | `editing` | Pass |
 | Discovery stops advertising Document updates, then advertises them again | Nothing sent while it does not; the typing once afterwards. | `editing` | Pass |
 | A batch computed against an older revision while the browser types before its target | Refused as `stale`, nothing of it applied or journaled; the batch typed again against the new revision lands right after the word it was typed after. | `editing` | Pass |
@@ -2775,7 +2782,7 @@ Actions is off for this repository). A change to the editor session, the journal
 | A fresh browser opens the iPad's result | It shows it and writes nothing, also for three seconds of its own time after it synced. | `families.ipad` | Pass |
 | The browser's Backspace join, Enter, deletion of the paragraph and deletion of a list, each against typing the iPad committed and has not sent, with the iPad's send before its next read and with a read first | The typing once, where it was typed, or as recovery text when that place is gone. The iPad sends strict updates here: both joins and both deletions pass in either order (the join's typing follows into the joined paragraph, the deleted paragraph's or list's typing is recovery text); both Enter cases are pinned below. | `faults` | Pass, Pinned |
 | Interrupted runs' folders in the temp directory | Only the harness's marked folders of runs that ended are removed. | `leftovers` | Pass |
-| The server loses text the iPad showed; the iPad signs in again with the editor closed | The iPad's copy keeps the text; it reaches the server once, without waiting for the editor, and shows once when the page opens. | `faults` | Pass |
+| The server loses text the iPad showed; the iPad signs in again with the editor closed | The text reaches the server once, without waiting for the editor, and shows once when the page opens. | `faults` | Pass |
 | The server loses text that the iPad then typed into while its sends failed; sends resume | No bytes accepted twice; each token once. | `faults` | Pass |
 | Two text nodes, Enter on the iPad at the end of the paragraph while the browser types at the end | Every piece of text once, on every side; one block more. | `faults` | Pass |
 | Two text nodes: the iPad types at the end of a paragraph whose second text node the browser has just merged away | The typing shows once on every side, after the browser's text. | `faults` | Pass |
@@ -2836,11 +2843,14 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | The iPad takes a link off that an earlier server wrote while the browser types in its line; both orders. Two browsers end the same | The link is back on its words. After a single key, inside the link or elsewhere in the line, the rest of the line is linked too, and stays so until a person takes it off; a second key typed before the removal reaches that browser ends the link after its words. No text is lost. | Nothing in the line is linked. | The web editor (y-tiptap). A link has six attributes. Earlier servers' converters left out `title` and `icon` (Markdown imports, pages written over the API or by an AI agent, capture, HTML and Notion imports), and the demo and pages given to the API as the editor's JSON often had the address alone. Links made in a browser before version 0.2.0 lack `icon`. The browser reads such a link with the missing ones filled in, and writes all six over it at the next key in that line, which puts the link back. The iPad cannot tell that from a person setting the link anew. The server now stores every link it writes with all six, so this is left for links stored before, until a browser has written their line again. A cure for those: y-tiptap keeps the stored attributes of a mark nobody changed, or the server completes stored links once. The iPad keeps them ([document model](../../../../../packages/document-model/README.md#design-and-invariants)), so the reverse, a browser that takes a link off while the iPad types in it, is right for every link. `together.links`, "FAULT: the iPad takes a link off that is stored without all its attributes ...". |
 | One side changes a link's address while the other takes the link off or deletes its words; both orders. Two browsers end the same | The text after the link, up to the end of the line, is linked to the old address. No text is lost. | Only the link's own words are linked, or nothing. | Yjs: a changed format ends with the value that was there before. The change puts the old address after the link's words and relies on what follows to end it; the other side has removed that end. It happens with any link, however it is stored. `together.links`, "FAULT: the iPad takes a link off or deletes its words while the browser changes its address ...". |
 | The iPad and a browser give the same block the same type, or indent, outdent or lift the same list item, and the browser's edit arrives first | An empty line stays beside the text on every side: a heading, a paragraph or an item of the kind both made. Nothing is lost and nothing shows twice. | One block. | Each side makes a block and copies the text into it. The iPad then takes back its copy (a settle, [Edits that move text](#edits-that-move-text)), which deletes characters and not the block they were in. A join of two lines makes no block and leaves none. `together.moves`, "FAULT: both sides make the same edit that moves text, in every family, and no empty line is left ...". |
+| A shared page on an iPad that was relaunched without a connection, that has been offline for 12 minutes, or that opens the page before its first sync | The page is closed (`ended`) and its unsent edits are locked until the next sync that reads the policy. No typing is lost: it is sent then. | The page opens and takes edits, as before. A server with a setting for it may limit the time offline. | Outside the editor, issue 124: the policy code treats a policy it has not read, or read 12 minutes ago, as access that ended. Six pins, each of which turns into an ordinary test once this is fixed (`waitsFor124` in `expect.mjs`): `together.delivery` (4), `delivery` and `editing`. |
+| The iPad's member is made a viewer while typing is unsent | The page is closed until the member may edit again; its stored copy goes and is not downloaded again. The typing stays, locked. | A viewer goes on reading the page, read-only. | Outside the editor: the policy code locks the typing and takes the stored copy with it, and the download queue leaves out a page that has locked edits. `endings`, "FAULT: when the iPad's member is made a viewer ...". |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
 the files named) and reverted afterwards; every one turned at least one scenario red. A pinned fault whose observation
 changes counts as red too. Where the count is 1, that clause rests on one test alone, marked "one test": a change that
-breaks or deletes it leaves the clause unguarded.
+breaks or deletes it leaves the clause unguarded. The rows about ending access were measured before unsent edits were
+locked, when they became recovery text.
 
 | Change to product code | File | Red scenarios |
 | --- | --- | --- |
@@ -2871,6 +2881,8 @@ breaks or deletes it leaves the clause unguarded.
 | The sender ignores discovery's Document updates | `send.ts` | 1 of `editing`, one test: discovery without updates |
 | A batch naming an older revision is applied | `document/edit/controller.ts` | 1 of `editing`, one test: the stale batch |
 | Retry leaves the sender's block in place | `send.ts` | 1 of `editing`, one test: Retry after the page shrinks |
+| A move is sent unrepaired when the page's stored body is gone | `send.ts` | 1 of `access`, one test: the join sent after access returned; 2 tests of `locked-reads.test.ts` |
+| The sender tries its reads while the policy has not been read | `send.ts` | 1 of `locked-reads.test.ts` |
 | Discard keeps the rows | `document/drafts.ts` | 1 of `editing`, one test: Discard |
 | The session does not repair this iPad's typing a browser moved away, after a read | `session.ts` | 1 of `faults`, one test: the browser's join with a read first |
 | The sender counts the rows as applied at the fourth lost reply in a row (the re-check's X7) | `send.ts` | 1 of `delivery`, one test: six lost requests; 7 tests of `journal.test.ts` |
@@ -3371,7 +3383,7 @@ ten seconds:
 | | Updates | Snapshots | Of them before a send | Changes | Busiest minute |
 | --- | --- | --- | --- | --- | --- |
 | Session test, 300 paragraphs (`session.moves.test.ts`) | 20 | 29 | 22 | 6 | 26 |
-| The real server, 40 paragraphs (`moves.mixed.mjs`) | 20 | 30 | | 1 | 25 |
+| The real server, 40 paragraphs (`moves.mixed.mjs`) | 20 | 29 | | 1 | 25 |
 
 Every snapshot sent the state vector; the real server refused none (its limit is 30 a minute). After an acknowledged
 send the session reads its page without a probe, which is why the real server saw one probe.
@@ -3385,9 +3397,11 @@ every three seconds:
 | The real server, Enter inside the typing just made, two minutes (`moves.mixed.mjs`): updates, snapshots, busiest minute | 20, 30, 25 | 21, 21, 22 |
 | The real server, Enter in the middle of a paragraph the server holds, two minutes (`strict.mixed.mjs`): updates, snapshots, busiest minute | 20, 30, 25 | 20, 30, 25 |
 
-The session test now sends every three seconds. On the real server half the sends still read first: the harness's
-timing sends the typing in one request and its Enter in the next, so that Enter moves text the server holds, which the
-rule reads for. Enter in the middle of a paragraph the server holds reads before every send, strict or not.
+The session test now sends every three seconds. On the real server half the sends still read first: when this was
+measured the harness's timing sent the typing in one request and its Enter in the next, so that Enter moved text the
+server held, which the rule reads for. Enter in the middle of a paragraph the server holds reads before every send,
+strict or not. `moves.mixed.mjs` now does that on purpose, with Enter inside what was typed six seconds before: 20
+updates, 29 snapshots, 25 in the busiest minute.
 
 **Tests.** The model's `test/moves.test.ts` (plain Yjs replicas, each delivery order named), `test/moves.rules.test.ts`
 (each rule and each threshold on both sides), `test/moves.settle.test.ts` (which copies settle once something arrived

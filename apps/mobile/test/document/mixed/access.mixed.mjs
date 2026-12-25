@@ -1,36 +1,18 @@
 import { expect, it } from "vitest";
 import { compactDocument } from "../../../src/storage";
 import { mixedWorld, paragraph, PROBE_INTERVAL } from "./harness.mjs";
+import { accessReturns, expectLocked, expectNothingSent, expectSentOnce, unsent } from "./locked.mjs";
 import { count } from "./model.mjs";
 import { expectOnceInOrder } from "./expect.mjs";
-import { fileTokens, replicaTokens, updateTexts, walTokens } from "./scan.mjs";
+import { keptAnywhere, replicaTokens, updateTexts } from "./scan.mjs";
 
 const applied = (acks) => acks.every(({ status }) => status === "applied");
-const unsent = async (ipad, pageId) => (await ipad.rows(pageId)).filter((row) => row.origin === "local" && row.acknowledged === 0);
 const updatesSince = (w, mark) => w.requests.slice(mark).filter((entry) => entry.kind === "updates");
 
 function okJson(response) {
   expect(response.status, response.body).toBe(200);
   return JSON.parse(response.body);
 }
-
-/**
- * Where the replica keeps each token: its tables, raw and decoded (`replicaTokens`), its files, raw (`file ...`), and
- * the committed states its write-ahead log still holds, decoded (`walTokens`). First lets the writes already queued
- * finish, among them the log scrub a commit that deleted text queues, with an empty write behind them (as
- * `scanFiles` in test/document/edit/replica-scan.ts does).
- */
-async function keptAnywhere(ipad, tokens) {
-  await ipad.replica.write(function* () {});
-  const tables = await replicaTokens(ipad.replica, tokens);
-  const files = fileTokens(ipad.directory, tokens);
-  const log = walTokens(ipad.directory, tokens);
-  return Object.fromEntries(tokens.map((token) => [token, [...tables[token], ...files[token].map((file) => `file ${file}`), ...log[token]]]));
-}
-
-/** The recovery update's bytes for the page, or undefined. */
-const recoveryBytes = async (ipad, pageId) =>
-  (await ipad.replica.read("SELECT bytes FROM sync_detached_updates WHERE page_id = ? AND operation_id = 'recovered-text'", [pageId]))[0]?.bytes;
 
 const tables = [
   "download_pages",
@@ -91,60 +73,60 @@ async function revokeWithUnsent({ enter }) {
     expect(rows.some(({ bytes }) => updateTexts(bytes).some((text) => text.includes("Owner") && text.includes("iackedtoken")))).toBe(true);
   }
 
+  const edits = await unsent(ipad, pageId);
+
   // Where a view that has not drawn the end yet would still send keys.
   const target = pane.target("Owner", { before: true });
   okJson(await tab.api("DELETE", `/workspaces/${w.workspaceId}/members/${w.writerId}`));
   expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
   await ipad.settle();
-  return { w, ipad, pageId, pane, target };
+  return { w, ipad, pageId, pane, target, edits };
 }
 
 /**
- * After the revoke: the session ended, the page's rows are gone, and the recovery text holds only the iPad's typing,
- * `typed`: what each unsent row typed, in order (README, "Access ends"), an Enter as a line break.
+ * After the revoke: the session ended and shows nothing, and the iPad keeps its unsent edits alone, locked
+ * (`expectLocked`). Once access returns they are sent, and every word is there once.
  */
-async function expectOnlyOwnTyping({ w, ipad, pageId, pane, target }, typed) {
+async function expectLockedThenSent(world) {
+  const { w, ipad, pageId, pane, target, edits } = world;
   expect(ipad.state(pageId)).toEqual({ status: "ended" });
+  expect(pane.text()).toEqual([]);
   expect(pane.typeInto(target, "x")).toEqual([expect.objectContaining({ status: "refused", reason: "read-only" })]);
-  expect(await held(ipad, pageId)).toEqual(none);
-  // No server-authored text in any table, raw or decoded: not the owner's, not the browser's, not the iPad's sent edit.
-  const tablesNow = await replicaTokens(ipad.replica, [...FOREIGN, ...OWN]);
-  for (const token of FOREIGN) expect(tablesNow[token], token).toEqual([]);
-  // The iPad's unsent typing is the recovery text, and only there.
-  for (const token of OWN) expect(tablesNow[token], token).toEqual(["sync_detached_updates.bytes", "sync_detached_updates.bytes (decoded)"]);
-  expect(await ipad.recovered(pageId)).toBe(typed);
-  const recovery = updateTexts(await recoveryBytes(ipad, pageId));
-  for (const token of FOREIGN)
-    expect(
-      recovery.some((text) => text.includes(token)),
-      `${token} in the recovery update`,
-    ).toBe(false);
-  // The session asks nothing more of the server for the page.
-  const mark = w.requests.length;
-  await w.advance(PROBE_INTERVAL * 3);
-  await ipad.settle();
-  expect(w.requests.slice(mark)).toEqual([]);
+  await expectLocked(ipad, pageId, { edits, own: OWN, foreign: FOREIGN });
+  await expectNothingSent(w, ipad, pageId, OWN);
+
+  await accessReturns(world);
+  await expectSentOnce(w, ipad, pageId, [...OWN, "qzxownertoken", "wbrowsertoken", "iackedtoken"]);
 }
 
-it("when the owner revokes the iPad's access during an open session with unsent edits, keeps only the iPad's typed text", async () => {
-  await expectOnlyOwnTyping(await revokeWithUnsent({ enter: false }), " iunsentone iunsenttwo");
+it("when the owner revokes the iPad's access during an open session with unsent edits, keeps those edits alone, locked, and sends them once when access returns", async () => {
+  await expectLockedThenSent(await revokeWithUnsent({ enter: false }));
 });
 
-it("when access ends with an unsent Enter in the middle of another person's line, keeps only the iPad's typed text", async () => {
-  await expectOnlyOwnTyping(await revokeWithUnsent({ enter: true }), " iunsentone iunsenttwo\n");
+it("when access ends with an unsent Enter in the middle of another person's line, keeps the unsent edits alone, locked, and sends them once when access returns", async () => {
+  const world = await revokeWithUnsent({ enter: true });
+  await expectLockedThenSent(world);
+  // The Enter is where it was made, once.
+  expect(world.w.serverText(world.pageId)).toBe("Owner iackedtoken wrote\n qzxownertoken iunsenttwo here wbrowsertoken iunsentone\n");
 });
 
 it("after a revoke, neither the replica's database file nor its write-ahead log holds another person's text", async () => {
-  const { ipad } = await revokeWithUnsent({ enter: true });
+  const { ipad } = await revokeWithUnsent({ enter: false });
+  expect(await keptAnywhere(ipad, FOREIGN)).toEqual(Object.fromEntries(FOREIGN.map((token) => [token, []])));
+});
+
+it("after a revoke with an unsent Enter, only its locked row holds other text: the half of the line it moved", async () => {
+  const { ipad, pageId, edits } = await revokeWithUnsent({ enter: true });
+  await expectLocked(ipad, pageId, { edits, own: OWN, foreign: FOREIGN });
   const kept = await keptAnywhere(ipad, FOREIGN);
-  expect(kept).toEqual(Object.fromEntries(FOREIGN.map((token) => [token, []])));
+  expect(FOREIGN.filter((token) => kept[token].length)).toEqual(["iackedtoken"]);
 });
 
 /**
  * A Backspace join and own typing, both unsent, then the browser's typing in the paragraph the join removed, which the
  * iPad's next read rescues into the joined paragraph as an unsent repair row (the iPad editor's README, "Edits that move
- * text"); then `end` ends access. The browser's rescued typing is kept nowhere, decoded or raw, the write-ahead log
- * included, and the recovery text holds the iPad's typing alone.
+ * text"); then `end` ends access. The iPad keeps the unsent rows alone, locked: the browser's rescued typing only in the
+ * repair's row, and in no other place, decoded or raw, the write-ahead log included.
  */
 async function endWithRepair(end) {
   const w = await mixedWorld();
@@ -167,24 +149,53 @@ async function endWithRepair(end) {
   expect(rows.some(({ bytes }) => updateTexts(bytes).some((text) => text.includes("wrescuetoken")))).toBe(true);
   await end({ w, tab, ipad, pageId });
   expect(ipad.state(pageId)).toEqual({ status: "ended" });
-  expect(await held(ipad, pageId)).toEqual(none);
-  expect(await ipad.recovered(pageId)).toBe(" iunsentmove");
-  const recovery = updateTexts(await recoveryBytes(ipad, pageId));
-  expect(recovery.some((text) => text.includes("wrescuetoken"))).toBe(false);
-  const tokens = ["wrescuetoken", "qzxownermove", "qzxsecondline"];
-  expect(await keptAnywhere(ipad, tokens)).toEqual(Object.fromEntries(tokens.map((token) => [token, []])));
+  expect(pane.text()).toEqual([]);
+  await expectLocked(ipad, pageId, { edits: rows, own: ["iunsentmove"], foreign: ["wrescuetoken", "qzxownermove", "qzxsecondline"] });
+  w.network.holdUpdates = false;
+  return { w, ipad, pageId };
 }
 
-it("when access ends with an unsent repair that rescued the browser's typing, keeps that typing nowhere, decoded or raw", async () => {
-  await endWithRepair(async ({ w, tab, ipad }) => {
+it("when access ends with an unsent repair that rescued the browser's typing, keeps the unsent rows alone, locked, and sends them once when access returns", async () => {
+  const world = await endWithRepair(async ({ w, tab, ipad }) => {
     okJson(await tab.api("DELETE", `/workspaces/${w.workspaceId}/members/${w.writerId}`));
     expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
     await ipad.settle();
   });
+  const { w, ipad, pageId } = world;
+  await expectNothingSent(w, ipad, pageId, ["iunsentmove"]);
+  await accessReturns(world);
+  await expectSentOnce(w, ipad, pageId, ["iunsentmove", "wrescuetoken", "qzxownermove", "qzxsecondline"]);
 });
 
-it("when a page with an unsent repair is deleted for good from the trash, keeps the rescued typing nowhere, decoded or raw", async () => {
-  await endWithRepair(async ({ tab, ipad, pageId }) => {
+it("when access ends with an unsent Backspace join and the browser then types in the line it took, keeps that typing when access returns, the page closed on the iPad all along", async () => {
+  const w = await mixedWorld();
+  const ipad = await w.device();
+  const pageId = await w.page([paragraph("Alpha qzxownermove"), paragraph("Beta qzxsecondline")], ipad);
+  const pane = ipad.open(pageId);
+  await ipad.settle();
+  const tab = await w.web.open(pageId);
+  w.network.holdUpdates = true;
+  expect(applied(pane.joinBackward("Beta"))).toBe(true);
+  await ipad.drafts.journal.settled();
+  pane.close();
+  const edits = await unsent(ipad, pageId);
+  expect(edits).toHaveLength(1);
+  okJson(await tab.api("DELETE", `/workspaces/${w.workspaceId}/members/${w.writerId}`));
+  expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
+  await expectLocked(ipad, pageId, { edits, own: [], foreign: ["qzxownermove", "qzxsecondline"] });
+  w.network.holdUpdates = false;
+  await tab.typeEnd(1, " wlatetoken");
+  await w.waitStored(pageId, ["wlatetoken"]);
+  await expectNothingSent(w, ipad, pageId, []);
+
+  // The lock took the stored copy of the page with it: the sender reads the page again to repair the join before it goes.
+  await accessReturns({ w, ipad });
+  await expectSentOnce(w, ipad, pageId, ["qzxownermove", "qzxsecondline", "wlatetoken"]);
+  expect(w.serverText(pageId)).toBe("Alpha qzxownermoveBeta qzxsecondline wlatetoken\n");
+});
+
+it("when a page with an unsent repair is deleted for good from the trash, keeps the unsent rows alone, locked, and sends nothing", async () => {
+  const { w, ipad } = await endWithRepair(async ({ tab, ipad, pageId }) => {
     okJson(await tab.api("DELETE", `/pages/${pageId}`));
     expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
     await ipad.settle();
@@ -194,6 +205,10 @@ it("when a page with an unsent repair is deleted for good from the trash, keeps 
     expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
     await ipad.settle();
   });
+  const requests = w.requests.length;
+  await w.advance(PROBE_INTERVAL * 3);
+  await ipad.settle();
+  expect(w.requests.slice(requests)).toEqual([]);
 });
 
 it("when access to several pages ends at once, one of them with a snapshot row, keeps nothing of any of them", async () => {
@@ -236,7 +251,7 @@ for (const [when, applies] of [
   ["before the server takes its request", false],
   ["after the server applied its request and before the reply", true],
 ]) {
-  it(`when access ends while a request is in flight (${when}), keeps only what never reached the server, as recovery text`, async () => {
+  it(`when access ends while a request is in flight (${when}), keeps only what never reached the server, locked`, async () => {
     const w = await mixedWorld();
     const ipad = await w.device();
     const pageId = await w.page([paragraph("Owner wrote qzxflighttoken here")], ipad);
@@ -263,11 +278,22 @@ for (const [when, applies] of [
     expect(await ipad.syncCatalog()).toEqual({ phase: "idle" });
     await ipad.settle();
     expect(ipad.state(pageId)).toEqual({ status: "ended" });
-    expect(await held(ipad, pageId)).toEqual(none);
-    // Applied, the row is the server's; never applied, it is the iPad's unsent typing.
-    expect(await ipad.recovered(pageId)).toBe(applies ? undefined : " iflightword");
-    const tokens = ["qzxflighttoken", "Owner wrote", ...(applies ? ["iflightword"] : [])];
-    expect(await keptAnywhere(ipad, tokens)).toEqual(Object.fromEntries(tokens.map((token) => [token, []])));
+    const foreign = ["qzxflighttoken", "Owner wrote"];
+    if (applies) {
+      // Applied, the row is the server's: nothing of the page is left.
+      expect(await held(ipad, pageId)).toEqual(none);
+      expect(await ipad.recovered(pageId)).toBeUndefined();
+      const tokens = [...foreign, "iflightword"];
+      expect(await keptAnywhere(ipad, tokens)).toEqual(Object.fromEntries(tokens.map((token) => [token, []])));
+      return;
+    }
+    // Never applied, it is the iPad's unsent typing: locked, and sent once when access returns.
+    const edits = await unsent(ipad, pageId);
+    expect(edits.map(({ id, typed }) => [id, typed])).toEqual(first.updates.map(({ id }) => [id, " iflightword"]));
+    await expectLocked(ipad, pageId, { edits, own: ["iflightword"], foreign });
+    await expectNothingSent(w, ipad, pageId, ["iflightword"]);
+    await accessReturns({ w, ipad });
+    await expectSentOnce(w, ipad, pageId, ["iflightword", "qzxflighttoken"]);
   });
 }
 
@@ -310,7 +336,7 @@ it("merges with a history restore made in the browser while the iPad edited offl
   await tab.waitFor("wlaterword", false);
 
   w.network.online = true;
-  await ipad.flush();
+  await ipad.reconnected();
   await w.converge(pageId, ipad, tab);
   const texts = await w.observe(pageId, ipad, pane, tab);
   for (const [side, text] of Object.entries(texts)) {

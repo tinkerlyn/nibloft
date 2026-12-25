@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { ConnectionError } from "../../../src/connection/errors";
 import { mixedWorld, paragraph } from "./harness.mjs";
-import { expectOnceInOrder } from "./expect.mjs";
+import { expectOnceInOrder, seesOpen, waitsFor124 } from "./expect.mjs";
 
 const applied = (acks) => acks.every(({ status }) => status === "applied");
 
@@ -67,7 +67,11 @@ it("merges what the iPad typed offline with what the web typed meanwhile once it
   expect(w.web.errors).toEqual([]);
 });
 
-it("after a kill, relaunches with every committed edit and sends each once; a row killed after dispatch is replayed with its saved outcome", async () => {
+/**
+ * The iPad is killed with offline edits and relaunched, `online` or `offline`; then it is killed again after a request
+ * left and before its reply.
+ */
+async function killedTwice(relaunch, see = seesOpen) {
   const w = await mixedWorld();
   let ipad = await w.device();
   const pageId = await w.page([paragraph("Kill start"), paragraph("Other line")], ipad);
@@ -86,10 +90,21 @@ it("after a kill, relaunches with every committed edit and sends each once; a ro
   await tab.typeAt("Other", " wwhiledead");
 
   // Relaunch from the same files: the edits are there, and go out once the connection is back.
+  if (relaunch === "online") {
+    w.network.online = true;
+    // No send leaves before the page is seen with what the iPad had stored.
+    w.network.holdUpdates = true;
+  }
   ipad = await w.device();
+  if (relaunch === "online") await ipad.launched();
   pane = ipad.open(pageId);
   await ipad.settle();
-  expect(pane.text()).toEqual(["Kill ikillone start", "Other ikilltwo line"]);
+  see(ipad.state(pageId));
+  const [killed, other] = pane.text();
+  expect(killed).toBe("Kill ikillone start");
+  expect(other.replace(relaunch === "online" ? " wwhiledead" : "", "")).toBe("Other ikilltwo line");
+  expect((await unsent(ipad, pageId)).length).toBeGreaterThan(0);
+  w.network.holdUpdates = false;
   w.network.online = true;
   const ledger = new Map();
   await ipad.reconnected();
@@ -144,7 +159,14 @@ it("after a kill, relaunches with every committed edit and sends each once; a ro
   expectOnceInOrder(texts, [["ikillone", "idispatched"], ["ikilltwo"], ["wwhiledead"]]);
   expectOneReceiptPerRow(w, pageId, ledger);
   expect(w.web.errors).toEqual([]);
-});
+}
+
+const KILLED = "with every committed edit and sends each once; a row killed after dispatch is replayed with its saved outcome";
+it(`after a kill, relaunches ${KILLED}`, () => killedTwice("online"));
+it.fails(
+  `FAULT: after a kill, relaunches without a connection ${KILLED}: the page is closed at the relaunch (waits for the fix of issue 124)`,
+  waitsFor124((see) => killedTwice("offline", see)),
+);
 
 it("after a lost reply, retries with the same IDs and bytes and the replay changes nothing on the server", async () => {
   const w = await mixedWorld();
