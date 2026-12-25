@@ -7,16 +7,17 @@ import * as Y from "yjs";
 import { asOnTheWeb, isItem, isList, noChange, writtenAt, type ListName, type Plan, type ReadBlock } from "./edits";
 import { isCode } from "./code";
 import { newItems, numbering } from "./listKind";
-import { offsetIsValid, type Entry, type Inspection, type TextRange } from "./projection";
+import { endIsValid, type Entry, type Inspection, type TextRange } from "./projection";
 import { isUnknown, unknownIn, type Refusal } from "./ranges";
 import { documentSchema as schema } from "./schema";
 import { COPY_LIMIT, nodeWeight } from "./weight";
 
 /**
- * Another type, a list, a quote, a callout or another depth for the lines of a range that ends in a later text block than it
+ * Another type, a list, a quote, a callout or another depth for the lines of a range that ends in a later block than it
  * starts in, as one edit. What the page looks like after it is the web's own decision: its commands run here on a
  * read-only copy of the page, and the difference is written as its binding would write it. The lines the range only touches
- * with an end belong to it, as on the web.
+ * with an end belong to it, as on the web. As with a mark, the range can start or end beside a block that is no text block; what is
+ * selected afterwards starts and ends in its lines.
  *
  * Two things differ. Text (`paragraph`) on lines that are text already takes those of a list out of it, as the iPad does
  * for one line; on the web it does nothing. And a callout chosen again is taken off; the web would put another one inside it.
@@ -36,10 +37,11 @@ export function planFormatBlocks(
   const [first, last] = [inspection.entries.get(from.block), inspection.entries.get(to.block)];
   if (!first || !last) return "missing-block";
   const [start, end] = [inspection.ordered.indexOf(first), inspection.ordered.indexOf(last)];
-  if (end <= start || first.view.kind !== "text-block" || last.view.kind !== "text-block") return "invalid-range";
-  if (!offsetIsValid(first, from.offset) || !offsetIsValid(last, to.offset)) return "invalid-range";
-  const covered = inspection.ordered.slice(start, end + 1);
+  if (end <= start || !endIsValid(first, from.offset) || !endIsValid(last, to.offset)) return "invalid-range";
+  const touches = (entry: Entry, offset: number) => Number(entry.view.kind !== "text-block" && offset === (entry === first ? 1 : 0));
+  const covered = inspection.ordered.slice(start + touches(first, from.offset), end + 1 - touches(last, to.offset));
   const lines = covered.filter(({ view }) => view.kind === "text-block");
+  const [top, bottom] = [lines[0], lines.at(-1)];
 
   const type = intent.format === "paragraph" || intent.format === "heading" ? schema.nodes[intent.format] : undefined;
   const level = intent.format === "heading" ? intent.level : undefined;
@@ -56,6 +58,7 @@ export function planFormatBlocks(
     (entry) => isUnknown(entry) && (!stay || becomes!.includes(entry) || (entry.view.kind === "opaque-block" && holdsLines(entry.y))),
   );
   if (inTheWay) return { reason: "protected-content", block: inTheWay.view.ref };
+  if (!top || !bottom) return "unsupported-structure";
   if (stay && !becomes!.length) return noChange;
 
   let made: Transaction | undefined;
@@ -65,12 +68,17 @@ export function planFormatBlocks(
   const plan = asOnTheWeb(
     fragment,
     inspection,
-    first,
+    top,
     read,
     trailingParagraph,
     (doc, _pos, _node, startOf) => {
       before = doc;
-      const selection = TextSelection.create(doc, startOf(first) + 1 + from.offset, startOf(last) + 1 + to.offset);
+      const foot = startOf(bottom);
+      const selection = TextSelection.create(
+        doc,
+        startOf(top) + 1 + (top === first ? from.offset : 0),
+        foot + 1 + (bottom === last ? to.offset : doc.nodeAt(foot)!.content.size),
+      );
       const state = EditorState.create({ doc, selection });
       if (stay) {
         made = state.tr;

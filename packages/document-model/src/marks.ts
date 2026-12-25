@@ -1,7 +1,7 @@
 import { Mark } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import { noChange, type Plan, type ReadBlock } from "./edits";
-import { attributesReason, offsetIsValid, touchesProtected, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
+import { attributesReason, endIsValid, touchesProtected, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
 import type { Refusal } from "./ranges";
 import { documentSchema as schema, type Attributes, type MarkName } from "./schema";
 import { markAttrs } from "./wire";
@@ -40,9 +40,8 @@ export function planMark(inspection: Inspection, intent: MarkEdit, read: ReadBlo
   const several = first !== last;
   if (!several && first.view.kind === "opaque-block") return "protected-content";
   if (!several && first.view.kind === "text-block" && !takesMark(first.view.name, intent.mark)) return "unsupported-structure";
-  const stands = (entry: Entry, offset: number) =>
-    entry.view.kind === "text-block" ? offsetIsValid(entry, offset) : several && !entry.children.length && (offset === 0 || offset === 1);
-  if (!stands(first, from.offset) || !stands(last, to.offset) || (!several && to.offset < from.offset)) return "invalid-range";
+  if (!several && (first.view.kind !== "text-block" || to.offset < from.offset)) return "invalid-range";
+  if (!endIsValid(first, from.offset) || !endIsValid(last, to.offset)) return "invalid-range";
   const blocks = inspection.ordered.slice(inspection.ordered.indexOf(first), inspection.ordered.indexOf(last) + 1);
   if (!blocks.length) return "invalid-range";
 

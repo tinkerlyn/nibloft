@@ -12,6 +12,18 @@ enum InputAction: Equatable {
   /// The selected blocks change places with the one above or below them.
   var move: Bool { self == .moveUp || self == .moveDown }
   var link: Bool { if case .link = self { return true } else { return false } }
+
+  /// What it makes of the lines of several blocks. Nil for what is asked for in one: a divider, code, a to-do's check.
+  var format: String? {
+    switch self {
+    case .blockType(let type): return type == "codeBlock" ? nil : type
+    case .insertBlock(let type): return type == "quote" ? type : nil
+    case .callout: return "callout"
+    case .indent: return "indent"
+    case .outdent: return "outdent"
+    default: return nil
+    }
+  }
 }
 
 struct InputRequest {
@@ -140,11 +152,11 @@ struct InputQueue {
 
   func awaits(_ acks: [InputAcknowledgment]) -> Bool { pending.map { $0.map(\.sequence) == acks.map(\.sequence) } ?? false }
 
-  /// The member at `index` was applied and left the caret at `landing`. Edits over several blocks that were asked for over
-  /// the same selection since go there: that edit took the place of their range, or an undo changed what is in it. A move
-  /// leaves the blocks selected where they are now, and changed nothing in them.
+  /// The member at `index` was applied and left the caret or the selection at `landing`. Edits over several blocks that
+  /// were asked for over the same selection since go there: that edit took the place of their range, moved its blocks or
+  /// made its lines other blocks, or an undo changed what is in it.
   mutating func applied(_ index: Int, landing: InputSelection) {
-    guard let member = pending?[index].request, !landing.acrossBlocks || member.action.move else { return }
+    guard let member = pending?[index].request, !landing.acrossBlocks || !member.action.history else { return }
     let tookPlace = !member.action.history && member.target.acrossBlocks
     func landed(_ request: InputRequest) -> InputRequest {
       guard request.followsCaret, request.generation == member.generation, request.target.acrossBlocks, !request.action.history,
@@ -284,10 +296,18 @@ struct InputQueue {
     if request.action.move { return InputEdit(type: .moveBlock, range: target, direction: request.action == .moveUp ? "up" : "down") }
     if let edit = try blockEdit(request, block: block, index: index, in: blocks) { return edit }
     if target.acrossBlocks {
+      // The on-screen keyboard's Tab is typed text.
+      let tab = request.action == .text("\t") && !request.replacement
+      if let format = tab ? "indent" : request.action.format {
+        let last = coordinates.index(of: target.to.block) ?? index
+        // Only lines of a list have a depth.
+        if format.hasSuffix("dent") && !blocks[index...max(index, last)].contains(where: \.listIndented) { throw InputRefusal.unsupported }
+        return InputEdit(type: .formatBlocks, range: target, format: format)
+      }
       switch request.action {
       case .backward, .forward, .text, .paste, .softBreak:
         if let refusal = coordinates.refusal(across: target) { throw refusal }
-      // JavaScript knows which cards hold text to mark, and names one in the way.
+      // JavaScript knows which cards these are passed over, and names one in the way.
       case .mark, .link: break
       default: throw InputRefusal.unsupported
       }

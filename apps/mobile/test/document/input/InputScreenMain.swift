@@ -37,6 +37,8 @@ while let line = readLine() {
   case "moveUp": screen.submit(.moveUp)
   case "moveDown": screen.submit(.moveDown)
   case "bold": screen.submit(.mark(.bold))
+  case "bullet", "heading1": screen.submit(.blockType(command.action!))
+  case "quote": screen.submit(.insertBlock("quote"))
   default: break
   }
   if let delivery = command.deliver { try screen.deliver(delivery) }

@@ -24,6 +24,7 @@ import {
   blockName,
   type Acknowledgment,
   type BatchMember,
+  type BlockFormat,
   type Delivery,
   type Edit,
   type EditBatch,
@@ -465,6 +466,8 @@ export class DocumentController {
         return this.setBlockType(edit.at, edit.blockType);
       case "insertBlock":
         return this.insertBlock(edit.at, edit.blockType);
+      case "formatBlocks":
+        return this.formatBlocks(edit.range, edit.format);
       case "insertInline":
         return this.insertInline(edit);
       case "showLinkAs":
@@ -949,6 +952,11 @@ export class DocumentController {
     return this.outcome(this.runner().apply(intent), keep);
   }
 
+  /** What `setBlockType` and the like do for one line, for the lines of several blocks: an undo step of its own. */
+  private formatBlocks(range: Selection, format: BlockFormat): Outcome {
+    return this.tried((runner) => runner.apply({ type: "formatBlocks", range, ...modelFormat(format) }));
+  }
+
   /** Makes the whole list the caret's item is in one of another kind, as the web's commands do. */
   private changeListKind(at: Point, ref: string, listType: "bulletList" | "orderedList" | "taskList"): Outcome {
     const list = this.tree().get(ref)?.block;
@@ -1296,6 +1304,26 @@ function inlineNode(json: string): InlineNode | undefined {
     return typeof name === "string" && attrs && typeof attrs === "object" ? { name, attrs } : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** What the model calls a format. */
+function modelFormat(format: BlockFormat) {
+  switch (format) {
+    case "heading1":
+    case "heading2":
+    case "heading3":
+      return { format: "heading", level: format === "heading1" ? 1 : format === "heading2" ? 2 : 3 } as const;
+    case "bullet":
+      return { format: "bulletList" } as const;
+    case "ordered":
+      return { format: "orderedList" } as const;
+    case "task":
+      return { format: "taskList" } as const;
+    case "quote":
+      return { format: "blockquote" } as const;
+    default:
+      return { format };
   }
 }
 

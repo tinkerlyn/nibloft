@@ -264,7 +264,7 @@ struct InputEdit: Codable {
   enum Kind: String, Codable {
     case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleCallout, toggleMark, undo, redo
     case setLink, paste, deleteBlock, moveBlock, setBlockType, insertBlock, insertInline, showLinkAs
-    case indentCode, outdentCode, exitCode
+    case indentCode, outdentCode, exitCode, formatBlocks
   }
   var type: Kind
   var at: InputPoint?
@@ -274,6 +274,8 @@ struct InputEdit: Codable {
   var href: String?
   var block: String?
   var blockType: String?
+  /// Over several blocks: a text block type, "quote", "callout", "indent" or "outdent".
+  var format: String?
   var expected: String?
   var inline: String?
   var style: String?
