@@ -50,10 +50,17 @@ function onWeb(view: FakeView, index: number, command: string, offset = 0) {
   return (tiptapEditor(view).commands as unknown as Record<string, () => boolean>)[command]();
 }
 
-type Case = { name: string; document: PMNode; command: string; intents: (line: Block, around: Block[], model: DocumentBinding) => EditIntent[]; sameItems?: boolean };
+type Case = {
+  name: string;
+  document: PMNode;
+  command: string;
+  intents: (line: Block, around: Block[], model: DocumentBinding) => EditIntent[];
+  only?: (line: Block, around: Block[]) => boolean;
+  sameItems?: boolean;
+};
 
 /** Makes the edit on every line in both editors, and takes the model's back in one step. Returns how many lines changed. */
-function compareEveryLine({ name, document, command, intents, sameItems = true }: Case) {
+function compareEveryLine({ name, document, command, intents, only = () => true, sameItems = true }: Case) {
   const base = serialized(document, 10);
   const count = lines(bindDocument(body(clone(base, 11)))).length;
   let changed = 0;
@@ -66,6 +73,11 @@ function compareEveryLine({ name, document, command, intents, sameItems = true }
     const label = `${name}, line ${index}`;
     const before = normalizedWire(body(native));
     const line = lines(model)[index];
+    if (!only(line, around(model.project().blocks, line.ref)!)) {
+      view.destroy();
+      model.destroy();
+      continue;
+    }
     const done = onWeb(view, index, command);
     const results = intents(line, around(model.project().blocks, line.ref)!, model).map((intent) => apply(model, intent));
     expect(
@@ -106,4 +118,25 @@ test.each([
   ],
 ])("Quote on every line writes what the web's toggle writes: %s", (name, document, changed) => {
   expect(compareEveryLine({ name, document, command: "toggleBlockquote", intents: toggleQuote }).changed).toBe(changed);
+});
+
+/** As the app's editor does it for an empty line of the page: the divider, a paragraph if none follows, then the line goes. */
+const divide = (line: Block, _: Block[], model: DocumentBinding): EditIntent[] => {
+  const { blocks } = model.project();
+  const below = blocks[blocks.findIndex((block) => block.ref === line.ref) + 1];
+  return [
+    { type: "insertBlock", blockType: "horizontalRule", before: below?.ref },
+    ...(below ? [] : [{ type: "insertBlock", blockType: "paragraph" } as const]),
+    { type: "deleteBlock", block: line.ref },
+  ];
+};
+
+test.each([
+  ["lines, headings and lists around it", doc(p(), p("one"), p(), title(), p(), rich(), ul(li(p("item"))), p(), p("end")), 4, true],
+  ["an empty heading", doc(p("one"), node("heading", { level: 2 }), p("end")), 1, true],
+  // The web's binding keeps the empty paragraph as the one below the divider; the model makes a new one.
+  ["the last line, with a colour and an alignment", doc(p("one"), p("", { color: "red", textAlign: "center" })), 1, false],
+])("Divider on every empty line writes what the web's command writes: %s", (name, document, changed, sameItems) => {
+  const only = (line: Block, around: Block[]) => line.kind === "text-block" && !line.length && !around.length;
+  expect(compareEveryLine({ name, document, command: "setHorizontalRule", intents: divide, only, sameItems }).changed).toBe(changed);
 });

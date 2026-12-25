@@ -124,8 +124,8 @@ for (const [title, block, presses, lines] of [
     });
   });
 
-// Quote takes the caret's line in, one with text or the empty one that Enter made, and takes a quoted line out. For
-// Divider on an empty line, the two differ in what becomes of the line itself.
+// Quote takes the caret's line in, one with text or the empty one that Enter made, and takes a quoted line out. Divider
+// takes the place of an empty line. In a list or a quote, the iPad puts it below the whole list or quote instead.
 const insertAt = (blockType, needle) => (p, caret) => ({ type: "insertBlock", at: caret ?? at(p, needle), blockType });
 const MENU = 'known difference (README, Known differences from the web: "Divider in the block type menu")';
 const inQuote = ["blockquote", "  paragraph: Abovetyped", "paragraph: Below"];
@@ -147,13 +147,15 @@ for (const [title, content, emptyLine, blockType, ipad, web = ipad] of [
     "quote",
     ["paragraph: Abovetyped", "blockquote", "  paragraph: Below", "paragraph"],
   ],
+  ["Divider on an empty line", [paragraph("Above"), paragraph("Below")], true, "divider", ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"]],
+  ["Divider on the empty last line", [paragraph("Above")], true, "divider", ["paragraph: Above", "horizontalRule", "paragraph: typed"]],
   [
-    `${MENU}: Divider on an empty line`,
-    [paragraph("Above"), paragraph("Below")],
+    `${MENU}: Divider on an empty line of a quote`,
+    [quoted("Above", "Below"), paragraph("After")],
     true,
     "divider",
-    ["paragraph: Above", "paragraph", "horizontalRule", "paragraph: typedBelow"],
-    ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"],
+    ["blockquote", "  paragraph: Above", "  paragraph", "  paragraph: Below", "horizontalRule", "paragraph: typedAfter"],
+    ["blockquote", "  paragraph: Above", "  horizontalRule", "  paragraph: typedBelow", "paragraph: After"],
   ],
 ])
   it(`${web === ipad ? "parity with the web: " : ""}${title}, then typing`, () =>

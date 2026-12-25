@@ -61,6 +61,7 @@ export function tiptapEditor(view: FakeView) {
   const editor = {
     view,
     schema,
+    options: { parseOptions: {}, enableContentCheck: false },
     extensionManager: { commands: { ...commands, ...menuCommands }, extensions: resolved, splittableMarks },
     get state() {
       return view.state;

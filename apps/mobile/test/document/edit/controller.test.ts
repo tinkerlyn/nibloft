@@ -395,7 +395,15 @@ describe("structure", () => {
       [[p("above"), p("below")], 0, ["above", "---", "below"], 2],
       [[p("above"), heading("h", 2, "below")], 0, ["above", "---", "below"], 2],
       [[p("above")], 0, ["above", "---", ""], 2],
-      [[p("first"), p("")], 1, ["first", "", "---", ""], 3],
+      // An empty line of the page gives its place to the divider.
+      [[p("first"), p("")], 1, ["first", "---", ""], 2],
+      [[p("first"), p(""), p("below")], 1, ["first", "---", "below"], 2],
+      [[p(""), heading("h", 2, "below")], 0, ["---", "below"], 1],
+      [[p("first"), heading("h", 2, "")], 1, ["first", "---", ""], 2],
+      [[p("")], 0, ["---", ""], 1],
+      [[p("first"), p(""), list, p("end")], 1, ["first", "---", "", "item", "end"], 2],
+      // One in a list or a quote stays, below which the divider goes.
+      [[node("bulletList", {}, item(p("item")), item(p(""))), p("end")], 1, ["item", "", "---", "end"], 3],
       [[p("above"), list, p("end")], 0, ["above", "---", "", "item", "end"], 2],
       [[p("above"), node("futureBlock", {}, p("payload"))], 0, ["above", "---", "", "[Block not shown on iPad]"], 2],
       [[list, p("end")], 0, ["item", "---", "end"], 2],

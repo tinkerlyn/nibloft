@@ -897,28 +897,33 @@ export class DocumentController {
   }
 
   /**
-   * A divider after the root block holding the caret; a page body never ends with it. The caret goes on below it: at the
-   * start of the text block after it, or in an empty paragraph made there. For a quote, see `toggleQuote`; beside a card
-   * or a divider, and in an empty Document, it is a new one.
+   * A divider after the root block holding the caret, or in the place of an empty line; a page body never ends with it.
+   * The caret goes on below it: at the start of the text block after it, or in an empty paragraph made there. For a
+   * quote, see `toggleQuote`; beside a card or a divider, and in an empty Document, it is a new one.
    */
   private insertBlock(at: Point, blockType: "divider" | "quote"): Outcome {
     let before: string | undefined;
+    let emptyLine = false;
     if (at.block !== PLACEHOLDER_REF) {
       const located = this.locate(at);
       if (typeof located === "string") return refused(located);
-      if (blockType === "quote" && !isAtom(located.entry.block)) return this.toggleQuote(at, located.entry);
-      before = this.nextRoot(located.entry.root);
+      const { entry } = located;
+      if (blockType === "quote" && !isAtom(entry.block)) return this.toggleQuote(at, entry);
+      before = this.nextRoot(entry.root);
+      // One that holds something this version does not know, which shows as nothing, stays.
+      emptyLine = entry.parent === null && entry.model?.kind === "text-block" && entry.model.length === 0 && !entry.block.protected?.length;
     }
     if (blockType === "divider") {
       const below = before === undefined ? undefined : this.tree().get(before)?.block;
-      return this.outcome(
-        this.program((runner) => {
-          const inserted = runner.apply({ type: "insertBlock", blockType: "horizontalRule", before });
-          if (!inserted.ok) return inserted;
-          if (below?.kind !== "text-block") return runner.apply({ type: "insertBlock", blockType: "paragraph", before });
-          return { ...inserted, selection: this.context.binding.createSelection(caretAt(below.ref, 0)) };
-        }),
-      );
+      return this.tried((runner) => {
+        const divider = runner.apply({ type: "insertBlock", blockType: "horizontalRule", before });
+        if (!divider.ok) return divider;
+        const line = below?.kind === "text-block" ? undefined : runner.apply({ type: "insertBlock", blockType: "paragraph", before });
+        if (line && !line.ok) return line;
+        const selection = line ? line.selection : this.context.binding.createSelection(caretAt(below!.ref, 0));
+        const result = emptyLine ? runner.apply({ type: "deleteBlock", block: at.block }) : divider;
+        return result.ok ? { ...result, selection } : result;
+      });
     }
     return this.outcome(this.quoted({ type: "insertBlock", blockType: "blockquote", before }, before === undefined));
   }
