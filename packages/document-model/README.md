@@ -221,6 +221,13 @@ subscriptions. The caller owns the Y.Doc.
     or 90 KB of prose. The limit is for one edit. A caller has to make it an undo
     step of its own.
   - **A range the wrong way round or inside one block:** `invalid-range`.
+- `insertInline` puts a mention, a date, a page link, a link chip or an equation in
+  place of a range of one text block, which can be empty, and `text` without marks
+  behind it: the web's commands write a space there. The caller gives the attributes
+  the web's command would, with a new random `id` for a mention and a date: the
+  server tells a person once per `id`. An attribute the node does not have, or of
+  another type, is `invalid-attribute`; anything that is no inline item of the web's
+  schema, a hard break included, is `unsupported-structure`.
 - Enter copies the source attributes on a mid-prose split as TipTap does,
   including an existing block ID. At the end it carries the alignment
   to a new paragraph. At the start of a nonempty heading it inserts an
@@ -310,6 +317,7 @@ to retained XML nodes even when some of their original characters move.
 | `splitBlock` lifting the middle empty item in the ordered-list fixture | Recreates the empty paragraph and the trailing item subtree containing `o3` and `x1`. | Same. |
 | `insertHardBreak` inside text | Recreates the suffix of the text run. | Same. |
 | `insertHardBreak` at the start of prose | Keeps the original run. | Recreates the run. |
+| `insertInline` | Keeps the text node that ends in the range or behind it. With text of one node on both sides of the range, the text behind it is written again after the new node. A peer's typing into that text stays, and shows right before the new node. | Same. At the start of a run the web writes the run again and loses a peer's typing in it. |
 | `joinBlocks` joining prose | Deletes one paragraph and copies its inline content into the surviving paragraph. With mapped atoms on the right, the existing right paragraph can survive and take the left prefix. | Same in the plain, left-atom and right-atom fixtures. |
 | `joinBlocks` or Backspace with an empty left text block | Deletes the empty left block if its content type is compatible and the parent allows removal. Keeps the right block's type, attributes, and original text items. A protected left block causes a refusal. | Matches the Delete and Backspace commands for known empty blocks, including headings and paragraphs with differing metadata. |
 | `indentListItem` sinking an item into a new or existing nested list | Recreates the moved list item and its descendants. | Same. |
@@ -543,6 +551,10 @@ told is right there too. An edit that changed the order without saying so would
 give `undefined`, or a wrong answer where letters repeat. So
 `written.order.test.ts` tries every edit that can move content on every small page.
 
+**An inserted item** (`insertInline`) counts as typed, as one unit, and so does the text
+after it. The word it was chosen for is gone, and the text written again behind it is
+`copies`.
+
 **An edit across blocks** types, removes and moves at once: the typed text is in
 `typed`, what is left of the last block and what joins the first one with it are
 `copies`, and all between the two points is a removal, which no copy stands for. The
@@ -701,6 +713,11 @@ Edits across blocks have their tests in `ranges*.test.ts`. The web's
 pages, each kind of block at both ends and in between, and random pages
 (`RANGE_PAGES`, 60 by default). The iPad's `ranges.undo.test.ts` undoes the largest
 deletion that is let through.
+
+Inserted items have theirs in `inlines.test.ts` and, with a browser typing in the same
+line, in `inlines.moves.test.ts`. The web's `documentModelInlines.test.ts` compares
+them with its own commands: each kind at ten places of a line, and what a peer types
+in the line meanwhile.
 
 Test the package with `pnpm --filter @nibloft/document-model test`. The
 incremental fuzzer defaults to 10 seeds and 80 steps. Set `FUZZ_SEEDS` and

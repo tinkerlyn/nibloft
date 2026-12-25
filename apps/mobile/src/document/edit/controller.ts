@@ -7,9 +7,10 @@ import {
   type RelativeSelection,
   type TextRange,
 } from "../../reuse/document";
-import { normalizeHref } from "../../reuse/content";
+import { displayHref, normalizeHref } from "../../reuse/content";
 import { linkTarget } from "../read/model";
 import {
+  atom,
   characters,
   hardBreak,
   isAtom,
@@ -32,6 +33,7 @@ import {
 import { DisplayAdapter, PLACEHOLDER_REF, type CardScope, type Describe, type Entry } from "./adapter";
 import { UPDATE_LIMIT, type EditingContext, type UndoHistory } from "./context";
 import { documentDescriber } from "./describe";
+import type { InlineNode } from "./mentions";
 
 /** The most UTF-16 units one edit may insert, and the most lines one paste may hold. */
 export const INSERT_LIMIT = 24_000;
@@ -114,12 +116,14 @@ export interface ControllerOptions {
   /**
    * Called after each attempt of a batch, a member or a coalesced run of members, with their sequences, and whether the
    * model accepted it: false for a refusal, also one that left a change behind (acknowledged `applied`, diverged).
-   * Every update the editing context released since the previous call belongs to this attempt.
+   * Every update the editing context released since the previous call belongs to this attempt. `typed`: the text the
+   * edit put in, for one that does not say it itself (`Outcome`).
    */
-  attempted?(sequences: readonly number[], accepted: boolean): void;
+  attempted?(sequences: readonly number[], accepted: boolean, typed?: string): void;
 }
 
-type Outcome = { ok: true; landing?: () => Selection | undefined } | { ok: false; reason: Refusal };
+/** `typed`: what a mention, a date or a link chip put in the text, U+FFFC for the item itself. */
+type Outcome = { ok: true; landing?: () => Selection | undefined; typed?: string } | { ok: false; reason: Refusal };
 
 const refused = (reason: Refusal): Outcome => ({ ok: false, reason });
 const done: Outcome = { ok: true };
@@ -389,7 +393,7 @@ export class DocumentController {
       this.expected = undefined;
       this.history.before = null;
     }
-    this.options.attempted?.(members, outcome.ok);
+    this.options.attempted?.(members, outcome.ok, outcome.ok ? outcome.typed : undefined);
     let patch = this.adapter.update(this.context.binding.project()) ?? undefined;
     // After a rebuild during this member, the rebind patch waits for the batch's acknowledgments: anything shown since
     // goes after it. The rebuilt document holds what the display showed before the member, so this is no change of its.
@@ -448,6 +452,10 @@ export class DocumentController {
         return this.setBlockType(edit.at, edit.blockType);
       case "insertBlock":
         return this.insertBlock(edit.at, edit.blockType);
+      case "insertInline":
+        return this.insertInline(edit);
+      case "showLinkAs":
+        return edit.style === "chip" ? this.linkToChip(edit.at) : this.chipToLink(edit.at);
       case "deleteBlock":
         return this.deleteBlock(edit.block);
     }
@@ -692,6 +700,75 @@ export class DocumentController {
         return result;
       }),
     );
+  }
+
+  /**
+   * What was chosen in the "@" list goes in place of the word it was chosen for, and a space after it, as on the web. When
+   * other characters stand there by now, someone changed them meanwhile: nothing is replaced. An undo step of its own.
+   */
+  private insertInline({ range, expected, inline }: Extract<Edit, { type: "insertInline" }>): Outcome {
+    const node = inlineNode(inline);
+    if (!node) return refused("unsupported");
+    const located = this.locate(range.from);
+    if (typeof located === "string") return refused(located);
+    if (range.to.block !== range.from.block || located.text.slice(range.from.offset, range.to.offset) !== expected) return refused("conflict");
+    return this.putInline(located.entry, range, node, " ");
+  }
+
+  private putInline(entry: Entry, range: TextRange, node: InlineNode, text: string): Outcome {
+    // With text on both sides of the range, the model writes what follows in its run again, as after a hard break.
+    if (this.weight(entry.model) + COPY_ALLOWANCE.atom > COPY_LIMIT) return refused("too-large");
+    const outcome = this.outcome(this.program((runner) => runner.apply({ type: "insertInline", range, ...node, text })));
+    return outcome.ok ? { ...outcome, typed: atom + text } : outcome;
+  }
+
+  /**
+   * The whole link at a point becomes a chip named after its text, as the web's "Chip" makes one: with a space after it to
+   * go on writing, unless one follows.
+   */
+  private linkToChip(at: Point): Outcome {
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    const { entry, text } = located;
+    const link = entry.model?.kind === "text-block" ? linkAround(entry.model, at.offset) : undefined;
+    if (!link) return refused("unsupported");
+    const { from, to, attrs } = link;
+    const node: InlineNode = { name: "linkChip", attrs: { href: attrs.href ?? "", title: text.slice(from, to).trim(), icon: attrs.icon ?? null } };
+    const next = text[to] === hardBreak ? "" : (text[to] ?? "");
+    return this.putInline(entry, { from: point(at.block, from), to: point(at.block, to) }, node, /^\s/.test(next) ? "" : " ");
+  }
+
+  /**
+   * The chip at a point, or just before it, becomes a link with the chip's name as its text and no other formatting, as on
+   * the web. The name can be someone else's words, so the text does not count as typed.
+   */
+  private chipToLink(at: Point): Outcome {
+    const located = this.locate(at);
+    if (typeof located === "string") return refused(located);
+    const { entry } = located;
+    const parts = entry.model?.kind === "text-block" ? entry.model.inline : [];
+    const chipAt = (offset: number) => parts.find((part) => part.kind === "inline-atom" && part.name === "linkChip" && part.from === offset);
+    const chip = chipAt(at.offset) ?? chipAt(at.offset - 1);
+    if (chip?.kind !== "inline-atom") return refused("unsupported");
+    const href = typeof chip.attrs.href === "string" ? chip.attrs.href : "";
+    const text = (typeof chip.attrs.title === "string" && chip.attrs.title.trim()) || displayHref(href);
+    if (!href || !text || !validText(text) || text.length > INSERT_LIMIT) return refused("unsupported");
+    const block = at.block;
+    const range = { from: point(block, chip.from), to: point(block, chip.from + text.length) };
+    return this.tried((runner) => {
+      const written = runner.apply({ type: "replaceText", range: { from: range.from, to: point(block, chip.to) }, text });
+      if (!written.ok) return written;
+      // The model gives new text the formatting around it.
+      const model = this.tree().get(block)?.block;
+      const marks =
+        model?.kind === "text-block" ? model.inline.find((part) => part.kind === "text" && part.from <= chip.from && chip.from < part.to) : undefined;
+      for (const mark of marks?.kind === "text" ? marks.marks : []) {
+        const plain = runner.apply({ type: "toggleMark", range, mark: mark.type, attrs: mark.attrs });
+        if (!plain.ok) return plain;
+      }
+      const linked = runner.apply({ type: "toggleMark", range, mark: "link", attrs: { href, icon: chip.attrs.icon ?? null } });
+      return linked.ok ? { ...linked, selection: this.context.binding.createSelection({ from: range.to, to: range.to }) } : linked;
+    });
   }
 
   private setBlockType(at: Point, blockType: TextBlockType): Outcome {
@@ -985,6 +1062,36 @@ function linkedStretches(block: Extract<ModelBlock, { kind: "text-block" }>, fro
     } else stretches.push({ from: start, to: end, hrefs: new Set([link.attrs.href]) });
   }
   return stretches;
+}
+
+/** The link at an offset of a text block, or else the one that ends there: as far as text has the same link. */
+function linkAround({ inline }: Extract<ModelBlock, { kind: "text-block" }>, offset: number) {
+  const linkOf = (index: number) => {
+    const part = inline[index];
+    return part?.kind === "text" && !part.protected ? part.marks.find(({ type }) => type === "link") : undefined;
+  };
+  const here = inline.findIndex((part) => part.from <= offset && offset < part.to);
+  const at = here >= 0 && linkOf(here) ? here : inline.findIndex((part) => part.to === offset);
+  const link = linkOf(at);
+  if (!link) return undefined;
+  const same = (index: number) => {
+    const other = linkOf(index);
+    return !!other && JSON.stringify(other.attrs) === JSON.stringify(link.attrs);
+  };
+  let [first, last] = [at, at];
+  while (same(first - 1)) first--;
+  while (same(last + 1)) last++;
+  return { from: inline[first].from, to: inline[last].to, attrs: link.attrs };
+}
+
+/** The node of an `insertInline` edit. The model checks its name and its attributes. */
+function inlineNode(json: string): InlineNode | undefined {
+  try {
+    const { name, attrs } = JSON.parse(json) as InlineNode;
+    return typeof name === "string" && attrs && typeof attrs === "object" ? { name, attrs } : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The range an edit starts from: the selection its undo step restores. */

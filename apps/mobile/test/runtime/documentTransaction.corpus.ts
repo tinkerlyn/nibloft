@@ -8,6 +8,7 @@ import {
   editTypes,
   equalBytes,
   fresh,
+  inPlace,
   listItem,
   load,
   paragraph,
@@ -168,7 +169,7 @@ export const documentTransactionCases = defineCorpus("Document model", (test) =>
     for (const [name, write] of Object.entries(writes)) {
       test(`transaction start / ${type} preserves ${name}`, () => exercise(type, write));
     }
-    if (type !== "replaceText" && type !== "toggleMark" && type !== "insertHardBreak" && type !== "setBlockAttribute") {
+    if (!inPlace.has(type)) {
       for (const ancestor of ["item", "list", "quote"] as const) {
         test(`transaction start / ${type} preserves an unknown attribute on the ${ancestor}`, () => exercise(type, (fixture) => attribute(fixture[ancestor])));
       }

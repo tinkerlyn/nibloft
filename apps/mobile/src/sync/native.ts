@@ -282,6 +282,7 @@ export async function openDocumentEditing(identity: AccountIdentity, downloads: 
       newId: newUuid,
       tracking: { user: { id: identity.userId, name: displayName() }, now: Date.now },
       refresh: async () => slot.engine?.syncTaskChanges(),
+      people: (pageId) => engine.taskAssignees.load(pageId),
     },
     identity.issuer,
     {

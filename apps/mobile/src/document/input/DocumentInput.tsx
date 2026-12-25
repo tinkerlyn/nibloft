@@ -17,6 +17,9 @@ const labelKeys = [
   "highlight",
   "link",
   "openLink",
+  "showAsChip",
+  "showAsLink",
+  "mention",
   "paragraph",
   "heading1",
   "heading2",
@@ -57,6 +60,10 @@ export function inputLabels(): Record<string, string> {
 export interface DocumentInputHandle {
   deliver(message: Delivery): Promise<void>;
   command(command: string): Promise<void>;
+  /** Puts a node (as JSON) in place of the "@" with this number and the word after it (`MentionQuery`). */
+  insertInline(id: number, inline: string): Promise<void>;
+  /** Whether the list for the "@" shows choices, and so takes the arrow keys, Return, Tab and Escape (`listKey`). */
+  setListOpen(open: boolean): Promise<void>;
   /** Scrolls to a block and colours it for a moment: the first of the refs that is on display. */
   show(refs: readonly BlockRef[]): Promise<void>;
   checkStep(command: object): Promise<CheckState>;
@@ -149,6 +156,12 @@ export function DocumentInput({ ref, initial, onEvent, style, readOnly = false, 
       },
       async command(command) {
         await view.current?.command(command);
+      },
+      async insertInline(id, inline) {
+        await view.current?.insertInline(id, inline);
+      },
+      async setListOpen(open) {
+        await view.current?.setListOpen(open);
       },
       async show(refs) {
         await view.current?.show(refs);

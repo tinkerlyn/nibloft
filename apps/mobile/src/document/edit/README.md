@@ -17,6 +17,7 @@ display: Swift shows an edit only after JavaScript has applied it to the model.
 | Controller | `controller.ts`, `context.ts` | One per input view. Turns input edits into model intents and replies with acknowledgments. `context.ts` holds the binding, the undo manager and the undo history the controllers share, and decides which updates may leave the device ([guarded steps](#guarded-steps)). |
 | Session | `session.ts`, `remote.ts`, `shown.ts` | One per account and page, shared by every pane showing it. Owns the editing `Y.Doc`, its binding and its undo history, merges server changes and records local updates. `shown.ts` gives the reader the body with the page's unsent editor rows on top while it has any. |
 | Journal and sender | `journal.ts`, `send.ts`, `migration.ts` | Keeps local updates until the server acknowledges them and sends each exactly once. |
+| The "@" list | `mentions.ts`, `MentionList.tsx` | What "@" offers and the node each choice puts in the text; the list under the caret ([below](#the--list)). |
 | Screen and gate | `DocumentEditor.tsx`, `EditablePage.tsx`, `editing.ts`, `gate.ts` | Chooses the editor or the [read view](../read/README.md) for a pane and shows the session's state ([the screen](#the-screen)). |
 
 Shared code enters only through `src/reuse/` (`reuse/document` for the model).
@@ -33,7 +34,7 @@ The adapter turns every editable text block into one display block and every oth
 | Quotes | Their paragraphs with one bar per quote level | Text, Enter, Enter on an empty line ends the quote, Backspace lifts the line out |
 | Dividers | Atom drawn as a rule | Delete as a unit, insert at the root |
 | Hard breaks | U+2028 inside the block | Shift-Return inserts one |
-| Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | Delete as a unit; not editable inside |
+| Mentions, dates, page links, link chips, inline maths | Inline atom with its label (name, date in the account's date order, page title, chip title, LaTeX source) | People, groups, pages and dates inserted from [the "@" list](#the--list); a link shown as a chip and back; deleted as a unit; not editable inside |
 | Text with an unknown mark or attribute, opaque inline content | Visible text or a labelled inline atom, marked protected | Edits that touch it are refused |
 | Every other block: tables, images, callouts, toggles, code, columns, tabs, synced blocks, embedded databases, files, media, maths, diagrams, file quotes, link cards, contents, plugin and unknown blocks, and known blocks the model protects | A card: icon, the read view's name for the block and up to three lines of its text | Not editable. **View** opens the block drawn by the read view's `DocumentBlock` in a sheet. Enter on a root card inserts a paragraph after it. |
 
@@ -79,6 +80,8 @@ and `preview`. Checked to-dos are struck through and dimmed, as in the read view
 **Edits.** `deleteBlock { block }` deletes a divider. `setBlockType { at, blockType }` takes `paragraph`, `heading1`
 to `heading3`, `bullet`, `ordered` or `task`. `insertBlock { at, blockType }` takes `divider` or `quote`.
 `setLink { range, href }` adds, replaces or (with `null`) removes a link. `paste { range, text }` keeps line breaks.
+`insertInline { range, expected, inline }` puts what was chosen in [the "@" list](#the--list) in place of the word it was
+chosen for, and `showLinkAs { at, style }` shows the link at a point as a chip or the chip there as a link.
 
 **Refusals** add `too-large` and `read-only`.
 
@@ -150,6 +153,9 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change and another kind is refused as `unsupported` (no intent changes a list's type) |
 | `insertBlock` | `insertBlock` before the next root block; for a quote on an empty line of the page, `wrapInQuote`, which takes that line in; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
 | `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
+| `insertInline` | `insertInline` with a space after the item, as an undo step of its own; refused as `conflict` when other characters than `expected` stand in the range |
+| `showLinkAs` a chip | `insertInline` of a link chip over the whole link around the point, named after the link's text, with a space after it unless one follows |
+| `showLinkAs` a link | `replaceText` over the chip with its name, then `toggleMark` to take the formatting around it off the name and to add the link, in one undo step |
 | `undo`, `redo` | The session's undo manager |
 
 Model refusals map to display refusals: `protected-content` to `protected`; `missing-block` and `invalid-range` to
@@ -242,6 +248,44 @@ The long Document is the prototype's: lists of 1,000 numbered items, every fifth
 benchmark corpus measures its rows on every runtime run; the other rows come from a one-off run with the same code.
 The review's cases stay refused: 300 or 1,000 soft breaks before a 10,000-unit tail are over the estimate, and 150
 lines before that tail are refused when their copies pass 96 KiB.
+
+## The "@" list
+
+Typing "@" at the start of a line, after a space or after an inline item opens a list by the caret, as on the web. The
+block menu's Mention types the "@" for the person. The list offers people, groups, pages and dates in the web's order
+and numbers (`mentionChoices` follows `mentionItems` of the web's `commands.tsx`), and a choice puts in the web's node with
+the web's attributes and a new random `id`: the server tells a person once per `id`
+(`apps/server/src/mentions.ts`), however often the iPad sends the edit and wherever its line is copied.
+
+- **Swift follows the word**, from the "@" to the caret (`InputMentions.swift`), and sends `mention { id, query, x, top,
+  height, bottom }` when the word or its place changes, and an event without a mention when no such word stands before the
+  caret any more. Each "@" has its own `id`. JavaScript draws the list over the text view and tells the view when it is
+  open (`setListOpen`): then the up and down arrows, Return, Tab and Escape come as `listKey` events and do nothing in the text.
+  Return and Tab of the on-screen keyboard reach the view as typed text and count the same (`choosesFromList`).
+- **A choice travels through Swift** (`insertInline(id, node)`), because only the view knows what was typed since. It waits
+  there until everything typed before it is on display and goes out as an edit like any other, so it is rebased with the
+  keystrokes around it.
+- **Someone else changed the word meanwhile.** The view ends the word when another device's change touches it or puts text
+  between it and the caret. The controller compares the characters in the range with `expected` when the edit arrives, and
+  refuses it as `conflict`: nothing is replaced, and the screen says that the text changed. What someone types in the word
+  without either side having seen the other stays, right before the item.
+- **The list closes** with Escape, a tap on an entry, a space right after the "@", or a space after a word nothing matches.
+  It stays closed for that "@"; words with spaces ("ann ex") go on matching.
+- **VoiceOver** hears how many entries there are and the first one, then each entry the arrow keys reach. The entries are
+  buttons named "Ann Example, Person".
+- **Where the entries come from.** Pages from the catalog, dates from the shared `parseNaturalDate`, people and groups from
+  the route the task assignee picker reads (`engine.taskAssignees`), asked with each "@" and kept in the replica for the
+  page. So offline, people and groups are offered on a page where the list or that picker was opened online before.
+
+**Undo.** A choice is one undo step: it leaves the word as it was typed. A mention undone before it was sent never reaches
+the server's list of people to tell: rows that were not sent yet are merged before they leave.
+
+**When people are told.** Within a minute of the edit's arrival: the server's worker looks for mentions in Document updates once
+a minute, or sooner when another command of an iPad wakes it. A mention made on the web is told of when the page is stored.
+
+**In a record**, an item is typed text of one unit, U+FFFC, like the hard break's U+2028. Where typed text becomes text for a
+person (recovery text, the search index, the unsent edits' Copy), the item is left out. The name of a chip that became a link
+can be someone else's words, so it does not count as typed, and that row's record is not complete.
 
 ## Undo
 
@@ -4798,6 +4842,9 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   can keep an equal character from the selection and delete its neighbour instead. The text left is the same; only what
   someone else does to one of those characters at the same time can end differently (the rule and its limits:
   [Which of two equal characters a deletion takes](../../../../../packages/document-model/README.md#which-of-two-equal-characters-a-deletion-takes)).
+- An item put in the middle of a line moves the text after it, as Enter and a line break do. What someone else types in that
+  text at the same moment stays, and shows right before the item, as when two browsers do this. With nothing before the word
+  the iPad moves nothing, and the typing stays where it was, where the web loses it.
 - Forward delete at the end of a block joins only with a following text block in the same parent.
 - Lines pasted into a list item become separate items.
 - **Backspace beside a quote (not yet decided: the owner decides which of the two is wanted).** At the start of a later
@@ -4942,7 +4989,11 @@ edit of the same lines. These a person can meet in ordinary use:
   the model's `ranges.concurrent.test.ts`, "FAULT: what someone types in a block between the two ends ...", "FAULT:
   typing in the last block ..." and "FAULT: what is left of the last block ...". No scenario with a real server has it
   yet, as nothing in the app makes such an edit.
-- Editing callouts, toggles and code blocks; inserting link chips, cards and mentions.
+- Editing callouts, toggles and code blocks; inserting link cards and formulas.
+- **The "@" list has no database rows**: the web asks the server's search for them. A person whose name does not match is not
+  found by their email address either, as the iPad is not told the addresses.
+- **A link chip keeps the link's text as its name.** The web fetches the title of the address; the route for that is not open
+  to devices.
 - Tables, columns, tabs, synced blocks, embedded databases, media, maths and diagrams, passage comments and linked PDF
   quotes. They stay visible as cards and intact.
 - Wrapping existing text in a quote and changing a list's type. The model has no intent for either.

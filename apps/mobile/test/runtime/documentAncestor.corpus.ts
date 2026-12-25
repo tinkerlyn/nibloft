@@ -9,6 +9,7 @@ import {
   equalBytes,
   flatten,
   fresh,
+  inPlace,
   listItem,
   load,
   paragraph,
@@ -23,7 +24,6 @@ import { defineCorpus, toHex } from "./suite";
 
 const hosts = ["list item", "list", "quote"] as const;
 type Host = (typeof hosts)[number];
-const inPlace = new Set<EditIntent["type"]>(["replaceText", "toggleMark", "insertHardBreak", "setBlockAttribute"]);
 const structural = new Set<EditIntent["type"]>(["splitBlock", "joinBlocks", "indentListItem", "outdentListItem"]);
 
 function fixtures(host: Host) {

@@ -16,6 +16,8 @@ const ui = vi.hoisted(() => ({
   nodes: new Map<string, Node>(),
   deliver: vi.fn(async (_delivery: unknown) => undefined),
   show: vi.fn(async (_refs: readonly string[]) => undefined),
+  insertInline: vi.fn(async (_id: number, _inline: string) => undefined),
+  setListOpen: vi.fn(async (_open: boolean) => undefined),
   alert: vi.fn(),
   copy: vi.fn(async (_text: string) => undefined),
   announce: vi.fn(),
@@ -75,7 +77,7 @@ vi.mock("expo-constants", () => ({
     },
   },
 }));
-vi.mock("../../../modules/shell", () => ({ copyShellText: ui.copy }));
+vi.mock("../../../modules/shell", () => ({ copyShellText: ui.copy, NativeShellSymbol: () => null }));
 vi.mock("../../../modules/document-input", () => ({ documentInputModule: { writeCheckResult: ui.writeCheckResult } }));
 vi.mock("../../../src/account/preferences/AccountProvider", () => ({
   useAccountPresentation: () => ({ t: (key: string, values?: { name?: string }) => (values?.name ? `${key} ${values.name}` : key), scheme: "light", locale: "en" }),
@@ -92,7 +94,14 @@ vi.mock("../../../src/plugins/usePluginCatalog", () => ({ usePluginCatalog: () =
 vi.mock("../../../src/sync/native", () => ({ openDocumentEditing: vi.fn() }));
 vi.mock("../../../src/document/input/DocumentInput", () => ({
   DocumentInput: (props: { ref?: unknown }) => {
-    useImperativeHandle(props.ref as never, () => ({ deliver: ui.deliver, show: ui.show, command: vi.fn(), checkStep: vi.fn() }));
+    useImperativeHandle(props.ref as never, () => ({
+      deliver: ui.deliver,
+      show: ui.show,
+      insertInline: ui.insertInline,
+      setListOpen: ui.setListOpen,
+      command: vi.fn(),
+      checkStep: vi.fn(),
+    }));
     record("input", props);
     return null;
   },
@@ -165,6 +174,7 @@ function fakeEditing() {
       return { session, receive: pane.receive, snapshot: () => undefined, close: pane.close };
     }),
     card: vi.fn(),
+    mentions: { userId: "me", newId: () => "new", people: async () => ({ users: [{ id: "u1", name: "Ann Example" }], groups: [] }) },
     place: vi.fn((_pageId: string, _place: Place): string[] | undefined => undefined),
     drafts: {
       editorBlock: vi.fn(async () => ({ ...head })),
@@ -396,6 +406,22 @@ describe("the editor", () => {
     expect(texts()).toContain("mobileDocumentEditor.refused.readOnly");
     await act(async () => input()!.onEvent({ type: "refused", reason: "protected" }));
     expect(texts()).toContain("mobileDocumentEditor.refused.protected");
+  });
+
+  it("puts what is chosen after an @ in the text, and says when the word had changed meanwhile", async () => {
+    fake.editing.onOpen = (send) => send({ type: "snapshot", snapshot: snapshot("@a") });
+    fake.session.state = { status: "open", readOnly: null };
+    await show();
+    const refusals = () => texts().filter((text) => text.startsWith("mobileDocumentEditor.refused"));
+    await act(async () => input()!.onEvent({ type: "refused", reason: "conflict" }));
+    expect(refusals()).toEqual([]);
+    await act(async () => input()!.onEvent({ type: "mention", mention: { id: 3, query: "a", x: 0, top: 0, height: 20, bottom: 600 } }));
+    expect(ui.setListOpen).toHaveBeenLastCalledWith(true);
+    await act(async () => input()!.onEvent({ type: "listKey", key: "choose" }));
+    expect(ui.insertInline.mock.calls).toEqual([[3, expect.stringContaining('"userId":"u1"')]]);
+    await act(async () => input()!.onEvent({ type: "refused", reason: "conflict" }));
+    expect(refusals()).toEqual(["mobileDocumentEditor.refused.changed"]);
+    expect(fake.panes[0]!.receive).not.toHaveBeenCalled();
   });
 
   it("passes the view's edits to the session, and opens page links in the app", async () => {

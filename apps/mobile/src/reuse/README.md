@@ -10,12 +10,12 @@ Import workspace APIs through these entry points. Add a named export when a new 
 | `i18n` | `@nibloft/shared` locale resolver, translation functions and Intl formatters. Loading the shared barrel also installs its localized Zod error map. | App shell, validation and account preferences |
 | `personal` | `@nibloft/shared` personal replica and command schemas, comment types and mention text | Personal replica and page discussion |
 | `sharing` | `@nibloft/shared` page roles, page and group grant contracts, guest invitation validation | Private page sharing (A05a) |
-| `sidebar` | `@nibloft/shared` sidebar keys, space permissions and page-type rules shared with the web | Sidebar layout and row menus (R03) |
+| `sidebar` | `@nibloft/shared` sidebar keys, space permissions and page-type rules shared with the web | Sidebar layout and row menus (R03), the Document editor's "@" list |
 | `fileImport` | `@nibloft/shared` supported document extensions and file-job types | File import (A06a) |
 | `storage` | `@nibloft/shared` types of the caller's own part of a team's storage and of storage refusal reasons | Storage figures and refusals in Space settings, imports and file uploads |
 | `surface` | `@nibloft/surface` portable codec, geometry, base64, order and request/response contracts | Notebook and Whiteboard sync, storage and PencilKit conversion (C05, R01) |
 | `capture` | `@nibloft/shared` capture input validation | Quick capture (R05) |
-| `search` | `@nibloft/shared` search result contracts, the search rule shared with `/api/search` (FTS5 query, tokenizer, BM25 weights, extract) and the document text it indexes (`prosemirrorToText`) | Offline search (R05) |
+| `search` | `@nibloft/shared` search result contracts, the search rule shared with `/api/search` (FTS5 query, tokenizer, BM25 weights, extract) the document text it indexes (`prosemirrorToText`) and folded case and accents (`normalizeSearchText`) | Offline search (R05), the Document editor's "@" list |
 | `icons` | `@nibloft/shared` emoji groups, search with folded case and accents, random choice, recent icons, custom icon references and the device custom icon library | Icon picker, custom icon cache |
 | `document` | Reserved for `@nibloft/document-model` | Native Document binding (C04) |
 

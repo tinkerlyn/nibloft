@@ -5,6 +5,7 @@ import type { Delivery } from "../input/protocol";
 import { cardName, documentDescriber, readCard, type DescribeOptions } from "./describe";
 import { LiveRooms, type LiveOptions, type LivePane } from "../live/rooms";
 import { displayRefs, locate, type Place } from "../places";
+import type { MentionAccount } from "./MentionList";
 import type { AskedPage } from "./remote";
 import { DocumentSessions, type DocumentPane, type SessionOptions } from "./session";
 
@@ -20,6 +21,8 @@ export class DocumentEditing {
   readonly drafts: DocumentDrafts;
   /** The live rooms of the pages on screen, in the editor or the read view, where the account has them. */
   readonly live?: LiveRooms;
+  /** What the "@" list needs of the account; undefined where nobody can be mentioned. */
+  readonly mentions?: MentionAccount;
   /** The editing document of each open session, for `card`; a session that leaves `open` is forgotten (`open`). */
   private readonly documents = new Map<string, () => Y.Doc>();
   private labels: EditorLabels = {};
@@ -29,12 +32,14 @@ export class DocumentEditing {
   private destroyed = false;
 
   constructor(
-    options: Omit<SessionOptions, "controller" | "drafts"> & { drafts: DocumentDrafts },
+    options: Omit<SessionOptions, "controller" | "drafts"> & { drafts: DocumentDrafts; people?: MentionAccount["people"] },
     /** The account's issuer, for the read view's reading of a card (links and images). */
     private readonly issuer?: string,
     live?: LiveOptions,
   ) {
     this.drafts = options.drafts;
+    const { people, tracking, newId } = options;
+    if (people && tracking) this.mentions = { userId: tracking.user.id, newId, people };
     const labels = () => this.labels;
     const describe: DescribeOptions = {
       t: (key) => (labels().t ?? translate)(key),

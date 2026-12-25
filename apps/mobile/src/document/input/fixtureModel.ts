@@ -317,6 +317,10 @@ export class FixtureDocument {
         const joined = { ...left, runs: [...left.runs, ...right.runs] };
         return applied(this.commit([{ type: "replaceBlocks", index: start, count: 2, blocks: [joined] }], target), selection(blockText(left).length, left.ref));
       }
+      // This model has text and marks only.
+      case "insertInline":
+      case "showLinkAs":
+        return refused("unsupported");
       case "setBlockType": {
         const type = edit.blockType;
         const list = type === "bullet" || type === "ordered" || type === "task";

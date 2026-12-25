@@ -7,6 +7,7 @@ import type { DownloadQueue } from "../../downloads/queue";
 import { usePluginCatalog } from "../../plugins/usePluginCatalog";
 import type { MessageKey } from "../../reuse/i18n";
 import type { PageRole } from "../../reuse/sharing";
+import type { PageKind } from "../../reuse/sidebar";
 import { flushDocumentDrafts, openDocumentDrafts, openDocumentEditing } from "../../sync/native";
 import { PaneHeightContext } from "../../tabs/PaneScroll";
 import type { DocumentDrafts } from "../drafts";
@@ -17,7 +18,7 @@ import type { DocumentEditing } from "./editing";
 
 type Props = {
   pageId: string;
-  pages: ReadonlyMap<string, { title: string; role?: PageRole; locked?: boolean }> | undefined;
+  pages: ReadonlyMap<string, { title: string; kind?: PageKind; pageType?: string | null; role?: PageRole; locked?: boolean }> | undefined;
   /** The editor fills its parent instead of the rest of the pane below the page's cover and title. */
   fill?: boolean;
   queue: DownloadQueue | undefined;
@@ -142,7 +143,7 @@ export function EditablePage({ pageId, pages, fill, queue, place, read }: Props)
   return frame(
     <>
       {choice.recovered && <RecoveredText pageId={pageId} drafts={choice.drafts} recovered={choice.recovered} />}
-      <DocumentEditor pageId={pageId} editing={choice.editing} flush={flush} locked={locked} place={place} readView={read(false)} />
+      <DocumentEditor pageId={pageId} editing={choice.editing} pages={pages} flush={flush} locked={locked} place={place} readView={read(false)} />
     </>,
   );
 }

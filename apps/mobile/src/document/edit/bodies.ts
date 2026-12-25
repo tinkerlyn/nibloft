@@ -10,6 +10,7 @@ import { appendDocumentEdit, readPendingRows, readRecords, UPDATE_LIMIT, type Pe
 import { covers, openInOrder, openTracked, pending, serverSnapshot, setAside, type StoredRow, readStoredRows } from "./moves";
 import { recordOf, recordsAfterNaming, type RowRecord } from "./record";
 import { namingGuard, namingUpdate, type StrictRange } from "./strict";
+import { readable } from "./typed";
 
 /**
  * What a newer body of a Document does to the page's unsent editor rows when no editing session has the page open (the
@@ -151,7 +152,7 @@ function typists(before: Uint8Array | undefined, stored: readonly StoredRow[], r
       roots.set(unit, root);
       if (root.client === client && root.clock === clock && !Y.isDeleted(named, root)) written.set(row, (written.get(row) ?? 0) + 1);
     }
-    const unsure = new Set(own.filter((row) => (written.get(row) ?? 0) > row.typed.replaceAll("\n", "").length));
+    const unsure = new Set(own.filter((row) => (written.get(row) ?? 0) > readable(row.typed).replaceAll("\n", "").length));
     return (id) => {
       const root = roots.get(`${id.client}:${id.clock}`);
       const row = root && units.get(`${root.client}:${root.clock}`);

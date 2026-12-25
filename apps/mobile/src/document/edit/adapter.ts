@@ -149,8 +149,13 @@ function displayMark(mark: ProjectedMark): Mark | undefined {
   }
 }
 
+/** The address of a link chip, when it leads somewhere. */
+function chipLink({ name, attrs }: { name: string; attrs: { readonly href?: unknown } }): { href?: string } {
+  return name === "linkChip" && typeof attrs.href === "string" && linkTarget(attrs.href) ? { href: attrs.href } : {};
+}
+
 export const markKey = (mark: Mark) => (mark.type === "link" ? `link:${mark.href}` : "color" in mark ? `${mark.type}:${mark.color}` : mark.type);
-const runKey = (run: Run) => (run.atom ? `\u0000${run.atom.kind}:${run.atom.label}` : (run.marks ?? []).map(markKey).join("|"));
+const runKey = (run: Run) => (run.atom ? `\u0000${run.atom.kind}:${run.atom.label}:${run.atom.href ?? ""}` : (run.marks ?? []).map(markKey).join("|"));
 
 /** Runs with adjacent text of the same marks merged: the form flattening produces, for comparing displays. */
 export function normalizeRuns(runs: readonly Run[]): Run[] {
@@ -199,7 +204,7 @@ function inlineRuns(block: Extract<ModelBlock, { kind: "text-block" }>, describe
         previousText = false;
         break;
       case "inline-atom":
-        runs.push({ text: atom, atom: { kind: "known", label: describe.atom(part) } });
+        runs.push({ text: atom, atom: { kind: "known", label: describe.atom(part), ...chipLink(part) } });
         previousText = false;
         break;
       case "opaque-inline":
