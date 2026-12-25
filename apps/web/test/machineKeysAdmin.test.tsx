@@ -142,7 +142,7 @@ describe("issuing a key", () => {
     expect(text(form)).not.toContain("groups:read");
     expect(text(form)).not.toContain("groups:write");
     expect(text(form)).not.toContain("members:match");
-    expect(findAll(form, (el) => el.tag === "span" && text(el) === t("machineKeys.form.changesData"))).toHaveLength(5);
+    expect(findAll(form, (el) => el.tag === "span" && text(el) === t("machineKeys.form.changesData"))).toHaveLength(6);
     const scopes = findAll(form, (el) => el.props.type === "radio");
     expect(scopes.map((el) => [el.props.value, el.props.checked])).toEqual([
       ["instance", true],
