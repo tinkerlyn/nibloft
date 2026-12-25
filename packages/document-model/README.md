@@ -177,8 +177,10 @@ subscriptions. The caller owns the Y.Doc.
   atoms. The web binding persists the mark on the text runs. Other intents
   insert a supported root block or hard break, set a known attribute,
   switch paragraph and heading, split or join sibling prose, insert a list
-  item, convert a text block to a list, put a text block in a quote of its
-  own (`wrapInQuote`), indent or outdent a list item,
+  item, convert a text block to a list or a list to another kind
+  (`convertToList` on the list), put a text block in a quote of its
+  own (`wrapInQuote`) or take it out of the nearest quote around it
+  (`liftFromQuote`), indent or outdent a list item,
   delete a known block, or perform Backspace at a text block's start.
   Deleting the sole paragraph of a quote through its handle clears the
   paragraph and keeps the quote. Backspace at the start can lift the line
@@ -312,6 +314,7 @@ to retained XML nodes even when some of their original characters move.
 | `setBlockType` changing paragraph to heading | Recreates the paragraph and its original contents in the new heading. | Same. |
 | `convertToList` wrapping an isolated paragraph | Recreates the paragraph and its original contents under the new item. | Same. |
 | `convertToList` next to a list of the same kind | Recreates the paragraph and its contents as a new item at the end of the list before it, or else at the start of the list after it. Between two such lists it joins only the one before. | TipTap's `toggleList` joins the adjacent list; between two lists it joins both, recreating the second list's items. |
+| `convertToList` on a list | Recreates the list with its items and their contents. To and from to-dos the items start anew, without check, repeat and colour, and the lists directly inside them change too. Next to a list of the new kind, the items go to the end of the list before it, or else to the start of the list after it, which keeps its own items. Numbered lists of different styles stay apart. | Same document as TipTap's `toggleList`, which also recreates items of the list beside it; between two lists it joins both. |
 | `splitBlock` in the middle of prose | Without inline atoms, keeps the longer half in place (the left one when both are as long) and recreates the other half's characters in a new paragraph. Text nodes on the moved side lose their characters and stay, so a peer's typing into them stays in the kept paragraph. With atoms, keeps the matching side when the web retains it. When an atom split retains the right paragraph, the binding reconciles its verified children against the suffix. This can reuse the leading XML text for the right side's text, preserving concurrent inserts into that item. The split-before-break fixture between mapped siblings keeps the left side. | With atoms, same original-node retention in the tested shapes. Without them the web keeps the left half, so a comment anchored in a longer right half loses its anchor there. |
 | `splitBlock` at the start of prose between mapped siblings | Keeps the original paragraph and all its text. | Keeps the paragraph item as the empty left block and recreates its characters in a new right block. |
 | `splitBlock` inside a list item | When the original item stays on the left, recreates the right text slice and trailing child subtrees. When it stays on the right, recreates the left text slice and applies the web's inline reconciliation to the surviving paragraph, including atom-free text. | Same in the mapped-sibling, trailing-child and right- and left-retention fixtures. |
@@ -337,6 +340,8 @@ to retained XML nodes even when some of their original characters move.
 | `splitBlock` on an empty line of a quote or callout | Recreates the empty line outside it. In the middle, recreates the line and those on one side of it in a second quote or callout. | Same with a first, following or nested quote and inside a list item. |
 | `wrapInCallout` | Recreates the block inside a new callout. | Same with `wrapIn`. |
 | `liftFromCallout` | Recreates the lifted block. From the middle, the callout keeps the side with more content, and the other side is recreated in a second callout with the same emoji and colour, without the block ID. A side holding protected content is never recreated: with one on both sides the edit refuses. | The same document with `lift`. |
+| `wrapInQuote` | Recreates the text block and its contents in a new quote. | Same as `toggleBlockquote`. |
+| `liftFromQuote` | Recreates the line outside the quote. From the middle of a quote, also recreates the lines on one side of it in a second quote. A line of a list in the quote leaves its list first and stays in the quote. | Same as `toggleBlockquote` on every line of the compared documents. |
 | `deleteBlock` on a quote followed by a lone protected block | Deletes the quote and keeps the following block's Yjs item and bytes. | Same document when the web schema supports the following block. The model can also keep the item when web reconciliation would recreate it. |
 | `deleteBlock` deleting ordinary prose or a complete list | Deletes the selected subtree. A request to delete the sole paragraph of the sole item in a list removes the list with it. | The web block handle selects the outer list for this deletion. |
 | `replaceAcrossBlocks` that keeps the first block | Keeps the first block, the blocks around it and their text nodes. Deletes the blocks in between and the last one, and copies what is left of it to the end of the first. Copies what follows it in its list where that joins the first one. | Same document. Someone's typing where the first block was cut stays at the cut with the model, and moves to the end of the line on the web. |

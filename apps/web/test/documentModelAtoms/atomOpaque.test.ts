@@ -100,6 +100,7 @@ function intents(block: string, next: string, prev: string, len: number): EditIn
     { type: "setBlockType", block, blockType: "heading", level: 2 },
     { type: "convertToList", block, listType: "bulletList" },
     { type: "wrapInQuote", block },
+    { type: "liftFromQuote", block },
     { type: "deleteBlock", block },
   );
   out.push({ type: "setBlockAttribute", block, key: "textAlign", value: "center" });

@@ -872,10 +872,10 @@ export class DocumentController {
     const { entry } = located;
     if (isAtom(entry.block)) return refused(entry.block.kind === "card" ? "protected" : "unsupported");
     if (!entry.model) return refused("unsupported");
-    const list = blockType === "bullet" || blockType === "ordered" || blockType === "task";
+    const listType = blockType === "bullet" ? "bulletList" : blockType === "ordered" ? "orderedList" : blockType === "task" ? "taskList" : undefined;
     if (entry.item) {
-      // Changing a list's type has no model intent.
-      if (list) return blockType === entry.item.kind ? done : refused("unsupported");
+      // A line of a quote inside the item starts a list there, below.
+      if (listType && entry.parent === entry.item.ref) return blockType === entry.item.kind ? done : this.changeListKind(at, entry.item.list, listType);
       if (entry.first && blockType === "paragraph") {
         // Text on a top-level item lifts it out of its list; a nested item would only move to the outer list.
         if (entry.item.depth > 0) return refused("unsupported");
@@ -885,10 +885,7 @@ export class DocumentController {
     }
     if (this.weight(entry.model) > COPY_LIMIT) return refused("too-large");
     const keep = this.keepCaret(at, at.block);
-    if (list) {
-      const listType = blockType === "bullet" ? "bulletList" : blockType === "ordered" ? "orderedList" : "taskList";
-      return this.outcome(this.runner().apply({ type: "convertToList", block: at.block, listType }), keep);
-    }
+    if (listType) return this.outcome(this.runner().apply({ type: "convertToList", block: at.block, listType }), keep);
     const intent: EditIntent =
       blockType === "paragraph"
         ? { type: "setBlockType", block: at.block, blockType: "paragraph" }
@@ -896,9 +893,18 @@ export class DocumentController {
     return this.outcome(this.runner().apply(intent), keep);
   }
 
+  /** Makes the whole list the caret's item is in one of another kind, as the web's commands do. */
+  private changeListKind(at: Point, ref: string, listType: "bulletList" | "orderedList" | "taskList"): Outcome {
+    const list = this.tree().get(ref)?.block;
+    if (list?.kind !== "block") return refused("unsupported");
+    if (this.weight(list) > COPY_LIMIT) return refused("too-large");
+    return this.outcome(this.runner().apply({ type: "convertToList", block: ref, listType }), this.keepCaret(at, list.children[0].ref));
+  }
+
   /**
-   * A divider or quote after the root block holding the caret; a page body never ends with it. The caret goes on in the
-   * new quote, and below the divider: at the start of the text block after it, or in an empty paragraph made there.
+   * A divider after the root block holding the caret, or in the place of an empty line; a page body never ends with it.
+   * The caret goes on below it: at the start of the text block after it, or in an empty paragraph made there. For a
+   * quote, see `toggleQuote`; beside a card or a divider, and in an empty Document, it is a new one.
    */
   private insertBlock(at: Point, blockType: "divider" | "quote"): Outcome {
     let before: string | undefined;
@@ -907,28 +913,49 @@ export class DocumentController {
       const located = this.locate(at);
       if (typeof located === "string") return refused(located);
       const { entry } = located;
+      if (blockType === "quote" && !isAtom(entry.block)) return this.toggleQuote(at, entry);
       before = this.nextRoot(entry.root);
-      emptyLine = entry.parent === null && entry.model?.kind === "text-block" && entry.model.length === 0;
+      // One that holds something this version does not know, which shows as nothing, stays.
+      emptyLine = entry.parent === null && entry.model?.kind === "text-block" && entry.model.length === 0 && !entry.block.protected?.length;
     }
     if (blockType === "divider") {
       const below = before === undefined ? undefined : this.tree().get(before)?.block;
-      return this.outcome(
-        this.program((runner) => {
-          const inserted = runner.apply({ type: "insertBlock", blockType: "horizontalRule", before });
-          if (!inserted.ok) return inserted;
-          if (below?.kind !== "text-block") return runner.apply({ type: "insertBlock", blockType: "paragraph", before });
-          return { ...inserted, selection: this.context.binding.createSelection(caretAt(below.ref, 0)) };
-        }),
-      );
+      return this.tried((runner) => {
+        const divider = runner.apply({ type: "insertBlock", blockType: "horizontalRule", before });
+        if (!divider.ok) return divider;
+        const line = below?.kind === "text-block" ? undefined : runner.apply({ type: "insertBlock", blockType: "paragraph", before });
+        if (line && !line.ok) return line;
+        const selection = line ? line.selection : this.context.binding.createSelection(caretAt(below!.ref, 0));
+        const result = emptyLine ? runner.apply({ type: "deleteBlock", block: at.block }) : divider;
+        return result.ok ? { ...result, selection } : result;
+      });
     }
-    const trailing = before === undefined && this.context.trailingParagraph;
-    let inserted: EditResult | undefined;
+    return this.outcome(this.quoted({ type: "insertBlock", blockType: "blockquote", before }, before === undefined));
+  }
+
+  /** Puts the caret's line in a quote of its own, or takes it out of the quote it is in, as the web's command does. */
+  private toggleQuote(at: Point, entry: Entry): Outcome {
+    const tree = this.tree();
+    const leaf = tree.get(at.block);
+    let quote = leaf?.parent;
+    while (quote && quote.name !== "blockquote") quote = tree.get(quote.ref)?.parent;
+    // Taking out the last line leaves the others where they are; any other line can move the rest of its quote.
+    const last = quote && leaf?.parent === quote && quote.kind === "block" && leaf.index === quote.children.length - 1;
+    if (this.weight(quote && !last ? quote : entry.model) > COPY_LIMIT) return refused("too-large");
+    const keep = this.keepCaret(at, at.block);
+    if (quote) return this.outcome(this.runner().apply({ type: "liftFromQuote", block: at.block }), keep);
+    return this.outcome(this.quoted({ type: "wrapInQuote", block: at.block }, this.nextRoot(entry.root) === undefined), keep);
+  }
+
+  /** Runs an intent that makes a quote, and leaves a paragraph after one that ends the page body. */
+  private quoted(intent: EditIntent, last: boolean): EditResult {
+    let made: EditResult | undefined;
     const result = this.program((runner) => {
-      inserted = runner.apply(emptyLine ? { type: "wrapInQuote", block: at.block } : { type: "insertBlock", blockType: "blockquote", before });
-      if (!inserted.ok || !trailing) return inserted;
+      made = runner.apply(intent);
+      if (!made.ok || !last || !this.context.trailingParagraph) return made;
       return runner.apply({ type: "insertBlock", blockType: "paragraph" });
     });
-    return this.outcome(result.ok && inserted?.ok ? inserted : result);
+    return result.ok && made ? made : result;
   }
 
   private deleteBlock(ref: string): Outcome {
@@ -1045,15 +1072,14 @@ export class DocumentController {
 
   /**
    * What Enter copies: the block, or in a list item the item, and the rest of the list when it lifts an empty item. On
-   * an empty line between others of a quote or callout, the lines that go into the second one.
+   * an empty line of a quote or callout with others after it, the rest of it.
    */
   private splitWeight(entry: Entry): number {
     const tree = this.tree();
     const leaf = tree.get(entry.block.ref);
     const holder = leaf?.parent;
     if (leaf && holder?.kind === "block" && isQuote(holder) && entry.model?.kind === "text-block" && entry.model.length === 0) {
-      const between = leaf.index > 0 && leaf.index < holder.children.length - 1;
-      return between ? this.weight(holder) : this.weight(entry.model);
+      return this.weight(leaf.index < holder.children.length - 1 ? holder : entry.model);
     }
     if (!leaf || holder?.kind !== "block" || (holder.name !== "listItem" && holder.name !== "taskItem")) return this.weight(entry.model);
     const empty = entry.model?.kind === "text-block" && entry.model.length === 0 && leaf.index === holder.children.length - 1;

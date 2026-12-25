@@ -7,7 +7,7 @@ import { canJoin } from "@tiptap/pm/transform";
 import * as Y from "yjs";
 import { expect, test, vi } from "vitest";
 import { EditTracking } from "../src/editor/blockAttrs";
-import { apply, bindDocument, blocksInOrder, clone, enter, normalizedWire, schema, serialized, webDoc, webPeer } from "./documentModelHarness";
+import { apply, bindDocument, blocksInOrder, clone, enter, normalizedWire, schema, serialized, tiptapEditor, webDoc, webPeer } from "./documentModelHarness";
 import type { EditIntent } from "../../../packages/document-model/src/index";
 
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} } }));
@@ -199,25 +199,42 @@ for (const stamp of ["none", "same-recent", "other-recent", "same-old"] as const
 const quoteEdits = {
   "Enter on an empty quoted line": {
     documents: { only: [""], last: ["one", ""], middle: ["one", "", "two"], first: ["", "two"] },
+    chosen: "",
     holder: "blockquote",
     intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
     web: enter,
   },
   "Enter on an empty line of a callout": {
     documents: { only: [""], last: ["one", ""], middle: ["one", "", "two"], first: ["", "two"] },
+    chosen: "",
     holder: "callout",
     intent: (block: string): EditIntent => ({ type: "splitBlock", block, offset: 0 }),
     web: enter,
   },
   "an empty line made a quote": {
     documents: { only: [""], between: ["one", "", "two"] },
+    chosen: "",
     holder: null,
     intent: (block: string): EditIntent => ({ type: "wrapInQuote", block }),
     web: (state: EditorState, pos: number) => run(wrapIn(schema.nodes.blockquote), state, pos),
   },
+  "a line with text made a quote": {
+    documents: { only: ["chosen line"], between: ["one", "chosen line", "two"] },
+    chosen: "chosen line",
+    holder: null,
+    intent: (block: string): EditIntent => ({ type: "wrapInQuote", block }),
+    web: (state: EditorState, pos: number) => run(wrapIn(schema.nodes.blockquote), state, pos),
+  },
+  "a line taken out of its quote": {
+    documents: { only: ["chosen line"], last: ["one", "chosen line"], middle: ["one", "chosen line", "two"], first: ["chosen line", "two"] },
+    chosen: "chosen line",
+    holder: "blockquote",
+    intent: (block: string): EditIntent => ({ type: "liftFromQuote", block }),
+    web: (state: EditorState, pos: number) => run(lift, state, pos),
+  },
 };
 
-for (const [title, { documents, holder, intent, web: webEdit }] of Object.entries(quoteEdits)) {
+for (const [title, { documents, chosen, holder, intent, web: webEdit }] of Object.entries(quoteEdits)) {
   test.each(["none", "same-recent", "other-recent", "same-old"] as const)(`${title} writes the same edit stamps as the web, existing: %s`, (stamp) => {
     const line = (text = "") => schema.node("paragraph", stampAttrs(stamp), text ? schema.text(text) : undefined);
     vi.useFakeTimers();
@@ -232,7 +249,7 @@ for (const [title, { documents, holder, intent, web: webEdit }] of Object.entrie
         const web = clone(base, 21);
         const model = bindDocument(frag(native), { user, now: Date.now });
         const view = webPeer(web, getExtensionField(tracked, "addProseMirrorPlugins", { options: tracked.options })!());
-        const { ref, start } = blocksOf(model, webDoc(base)).find((block) => block.length === 0)!;
+        const { ref, start } = blocksOf(model, webDoc(base)).find((block) => block.length === chosen.length)!;
         expect(apply(model, intent(ref)).ok).toBe(true);
         view.dispatch(webEdit(view.state, start)!);
         vi.runOnlyPendingTimers();
@@ -247,3 +264,50 @@ for (const [title, { documents, holder, intent, web: webEdit }] of Object.entrie
     }
   });
 }
+
+test.each(["none", "same-recent", "other-recent", "same-old"] as const)(
+  "a list made one of another kind writes the same edit stamps as the web, existing: %s",
+  (stamp) => {
+    const line = (text: string) => schema.node("paragraph", stampAttrs(stamp), schema.text(text));
+    const kinds = { bulletList: "toggleBulletList", orderedList: "toggleOrderedList", taskList: "toggleTaskList" } as const;
+    const list = (type: keyof typeof kinds, ...items: PMNode[][]) =>
+      schema.node(
+        type,
+        null,
+        items.map((content) => schema.node(type === "taskList" ? "taskItem" : "listItem", null, content)),
+      );
+    vi.useFakeTimers();
+    vi.stubGlobal("window", { setTimeout, clearTimeout });
+    vi.setSystemTime(NOW);
+    try {
+      const tracked = EditTracking.configure({ user });
+      for (const from of Object.keys(kinds) as (keyof typeof kinds)[]) {
+        for (const to of Object.keys(kinds) as (keyof typeof kinds)[]) {
+          if (from === to) continue;
+          for (const next of [[], [list(to, [line("next")])]]) {
+            const base = serialized(
+              schema.node("doc", null, [line("before"), list(from, [line("one"), list(from, [line("deep")])], [line("chosen line")]), ...next, line("after")]),
+              10,
+            );
+            const native = clone(base, 20);
+            const web = clone(base, 21);
+            const model = bindDocument(frag(native), { user, now: Date.now });
+            const view = webPeer(web, getExtensionField(tracked, "addProseMirrorPlugins", { options: tracked.options })!());
+            const { start } = blocksOf(model, webDoc(base)).find((block) => block.length === "chosen line".length)!;
+            expect(apply(model, { type: "convertToList", block: model.project().blocks[1].ref, listType: to }).ok).toBe(true);
+            view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, start)));
+            expect(tiptapEditor(view).commands[kinds[to]]()).toBe(true);
+            vi.runOnlyPendingTimers();
+            expect(normalizedWire(frag(native)), `${from} to ${to}, ${next.length} after it`).toEqual(normalizedWire(frag(web)));
+            view.destroy();
+            model.destroy();
+            for (const doc of [base, native, web]) doc.destroy();
+          }
+        }
+      }
+    } finally {
+      vi.useRealTimers();
+      vi.stubGlobal("window", undefined);
+    }
+  },
+);

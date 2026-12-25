@@ -104,12 +104,13 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   nothing is deleted: R "a deletion over three lines waits in the iPad's view", one order, with the view's own queue
   (Swift, on a Mac alone) between the person and the TypeScript. The rule itself is held by `test/document/input`: unit
   tests in Swift, and a random run of that queue against the controller.
-- **What the iPad cannot do at all**, so no row has it as the iPad's edit: format several blocks at once; move a block past another; put lines into a quote
-  or a list line into another kind of list; make a nested item plain text in one step, or the first line of an item a heading; paste
-  rich text. It refuses the middle ones as `unsupported` and changes nothing.
+- **What the iPad cannot do at all**, so no row has it as the iPad's edit: format several blocks at once; move a block past
+  another; make a nested item plain text in one step, or the first line of an item a heading; paste rich text. It refuses
+  the middle ones as `unsupported` and changes nothing.
 - `online` "both clients type in the same and in neighbouring paragraphs" adds a seeded random order of typing, online.
-- `parity` compares the result of single edits with what the browser's own keys do: 13 cases, one side at a time, two of
-  them known differences. Many more are compared without a browser, in `apps/web/test/documentModelDifferential.test.ts`.
+- `parity` compares the result of single edits with what the browser's own keys and commands do: 33 cases, one side at a
+  time, three of them known differences. Many more are compared without a browser, in
+  `apps/web/test/documentModelDifferential.test.ts` and `documentModelBlockTypes.test.ts`.
 
 ## Marks, links and what sits inside a line
 
@@ -309,7 +310,8 @@ from the web".
 
 | Test                                                                    | What happens                                                                                                                                            | README entry                                                                  |
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| `parity` "known difference" (2)                                         | Backspace at the start of a quote's later line, and of the paragraph after a quote, does one thing on the iPad and another on the web. No text is lost. | "Backspace beside a quote": **the owner still has to decide which is wanted** |
+| `parity` "known difference ... Backspace" (2)                           | Backspace at the start of a quote's later line, and of the paragraph after a quote, does one thing on the iPad and another on the web. No text is lost. | "Backspace beside a quote": **the owner still has to decide which is wanted** |
+| `parity` "known difference ... Divider" (1)                             | Divider on an empty line of a quote goes below the whole quote on the iPad, and in the place of the line on the web. No text is lost.                   | "Divider in the block type menu"                                              |
 | `together.moves` "known difference" (2, both orders)                    | What the iPad types in a list item the browser swaps with another stands once, at the start of the other item's text.                                   | "Typing in a list item the browser moves"                                     |
 | `online` "known difference" (2: the case, and a list the browser wrote) | The browser writes default attributes that content stored through the API lacks, and the iPad's undo is refused.                                        | "Missing default attributes"                                                  |
 

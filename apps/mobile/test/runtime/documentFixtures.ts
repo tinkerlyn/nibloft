@@ -165,6 +165,7 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
   insertListItem: ({ list, item }) => ({ type: "insertListItem", list, before: item }),
   convertToList: ({ first }) => ({ type: "convertToList", block: first, listType: "taskList" }),
   wrapInQuote: ({ first }) => ({ type: "wrapInQuote", block: first }),
+  liftFromQuote: ({ first }) => ({ type: "liftFromQuote", block: first }),
   wrapInCallout: ({ first }) => ({ type: "wrapInCallout", block: first }),
   liftFromCallout: ({ first }) => ({ type: "liftFromCallout", block: first }),
   deleteBlock: ({ first }) => ({ type: "deleteBlock", block: first }),

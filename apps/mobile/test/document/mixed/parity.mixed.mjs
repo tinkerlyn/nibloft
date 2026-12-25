@@ -124,33 +124,43 @@ for (const [title, block, presses, lines] of [
     });
   });
 
-// Quote on the empty line that Enter made takes that line in. On a line with text, and for Divider on an empty line, the
-// two differ in what becomes of the line itself.
+// Quote takes the caret's line in, one with text or the empty one that Enter made, and takes a quoted line out. Divider
+// takes the place of an empty line. In a list or a quote, the iPad puts it below the whole list or quote instead.
 const insertAt = (blockType, needle) => (p, caret) => ({ type: "insertBlock", at: caret ?? at(p, needle), blockType });
-const MENU = 'known difference (README, Known differences from the web: "Quote and Divider in the block type menu")';
-for (const [title, texts, emptyLine, blockType, ipad, web = ipad] of [
-  ["Quote on an empty line", ["Above", "Below"], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"]],
-  ["Quote on the empty last line", ["Above"], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph"]],
+const MENU = 'known difference (README, Known differences from the web: "Divider in the block type menu")';
+const inQuote = ["blockquote", "  paragraph: Abovetyped", "paragraph: Below"];
+for (const [title, content, emptyLine, blockType, ipad, web = ipad] of [
   [
-    `${MENU}: Divider on an empty line`,
-    ["Above", "Below"],
+    "Quote on an empty line",
+    [paragraph("Above"), paragraph("Below")],
     true,
-    "divider",
-    ["paragraph: Above", "paragraph", "horizontalRule", "paragraph: typedBelow"],
-    ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"],
-  ],
-  [
-    `${MENU}: Quote on a line with text`,
-    ["Above", "Below"],
-    false,
     "quote",
     ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph: Below"],
-    ["blockquote", "  paragraph: Abovetyped", "paragraph: Below"],
+  ],
+  ["Quote on the empty last line", [paragraph("Above")], true, "quote", ["paragraph: Above", "blockquote", "  paragraph: typed", "paragraph"]],
+  ["Quote on a line with text", [paragraph("Above"), paragraph("Below")], false, "quote", inQuote],
+  ["Quote on a quoted line", [quoted("Above"), paragraph("Below")], false, "quote", ["paragraph: Abovetyped", "paragraph: Below"]],
+  [
+    "Quote on the first of two quoted lines",
+    [quoted("Above", "Below")],
+    false,
+    "quote",
+    ["paragraph: Abovetyped", "blockquote", "  paragraph: Below", "paragraph"],
+  ],
+  ["Divider on an empty line", [paragraph("Above"), paragraph("Below")], true, "divider", ["paragraph: Above", "horizontalRule", "paragraph: typedBelow"]],
+  ["Divider on the empty last line", [paragraph("Above")], true, "divider", ["paragraph: Above", "horizontalRule", "paragraph: typed"]],
+  [
+    `${MENU}: Divider on an empty line of a quote`,
+    [quoted("Above", "Below"), paragraph("After")],
+    true,
+    "divider",
+    ["blockquote", "  paragraph: Above", "  paragraph", "  paragraph: Below", "horizontalRule", "paragraph: typedAfter"],
+    ["blockquote", "  paragraph: Above", "  horizontalRule", "  paragraph: typedBelow", "paragraph: After"],
   ],
 ])
   it(`${web === ipad ? "parity with the web: " : ""}${title}, then typing`, () =>
     parity({
-      content: { type: "doc", content: texts.map(paragraph) },
+      content: { type: "doc", content },
       needle: "Above",
       atStart: false,
       edit: thenType(...(emptyLine ? [enterAt("Above")] : []), insertAt(blockType, "Above")),
@@ -192,6 +202,85 @@ it("parity with the web: a paragraph after a bulleted list made a bullet joins t
     web: (tab) => tab.command("toggleBulletList"),
     check: (result) => expect(result).toEqual({ ipad: joinedByWeb, web: joinedByWeb }),
   }));
+
+// Another list kind chosen in a list changes the whole list the caret is in, its nested lists too when to-dos are made or
+// unmade, and it joins a list of the new kind beside it.
+const listOf = (list, ...items) => ({ type: list, content: items });
+const itemOf = (text, ...content) => ({ type: "listItem", content: [paragraph(text), ...content] });
+const todoOf = (checked, text, ...content) => ({ type: "taskItem", attrs: { checked }, content: [paragraph(text), ...content] });
+const nestedBullets = listOf("bulletList", itemOf("Alpha"), itemOf("Beta", listOf("bulletList", itemOf("Deep"))));
+const nestedTodos = listOf("taskList", todoOf(true, "Alpha"), todoOf(false, "Beta", listOf("taskList", todoOf(true, "Deep"))));
+for (const [title, content, blockType, command, lines] of [
+  [
+    "bullets made numbers",
+    [nestedBullets],
+    "ordered",
+    "toggleOrderedList",
+    [
+      "orderedList{start=1}",
+      "  listItem",
+      "    paragraph: Alpha",
+      "  listItem",
+      "    paragraph: Betatyped",
+      "    bulletList",
+      "      listItem",
+      "        paragraph: Deep",
+    ],
+  ],
+  [
+    "bullets made to-dos",
+    [nestedBullets],
+    "task",
+    "toggleTaskList",
+    [
+      "taskList",
+      "  taskItem{checked=false}",
+      "    paragraph: Alpha",
+      "  taskItem{checked=false}",
+      "    paragraph: Betatyped",
+      "    taskList",
+      "      taskItem{checked=false}",
+      "        paragraph: Deep",
+    ],
+  ],
+  [
+    "to-dos made bullets",
+    [nestedTodos],
+    "bullet",
+    "toggleBulletList",
+    [
+      "bulletList",
+      "  listItem",
+      "    paragraph: Alpha",
+      "  listItem",
+      "    paragraph: Betatyped",
+      "    bulletList",
+      "      listItem",
+      "        paragraph: Deep",
+    ],
+  ],
+  [
+    "bullets below numbers made numbers",
+    [listOf("orderedList", itemOf("Alpha")), listOf("bulletList", itemOf("Beta"))],
+    "ordered",
+    "toggleOrderedList",
+    ["orderedList{start=1}", "  listItem", "    paragraph: Alpha", "  listItem", "    paragraph: Betatyped"],
+  ],
+])
+  it(`parity with the web: ${title}, then typing`, () => {
+    const all = [...lines, "paragraph: End"];
+    return parity({
+      content: { type: "doc", content: [...content, paragraph("End")] },
+      needle: "Beta",
+      atStart: false,
+      edit: thenType((p) => ({ type: "setBlockType", at: at(p, "Beta"), blockType })),
+      web: async (tab) => {
+        expect(await tab.command(command)).toBe(true);
+        await type(tab);
+      },
+      check: (result) => expect(result).toEqual({ ipad: all, web: all }),
+    });
+  });
 
 /** Two bulleted lists with a paragraph between them. */
 const betweenLists = {
@@ -267,8 +356,8 @@ it(`${DIFFERS}: at the start of the paragraph after a quote, the iPad takes it i
   }));
 
 // What the iPad does not do, and what the browser makes of it: it takes a list item's first line out of the list as a
-// heading, takes one level off a nested item, and makes the whole list one of the other kind.
-it("the iPad refuses to make a list item's first line a heading, a nested item a paragraph and an item one of another list, and changes nothing", async () => {
+// heading, and takes one level off a nested item. (The browser alone changes the last list's kind here.)
+it("the iPad refuses to make a list item's first line a heading and a nested item a paragraph, and changes nothing", async () => {
   const item = (...content) => ({ type: "listItem", content });
   const bullets = (...items) => ({ type: "bulletList", content: items });
   const world = await onePage([
@@ -281,8 +370,6 @@ it("the iPad refuses to make a list item's first line a heading, a nested item a
   for (const [needle, blockType] of [
     ["headtwo", "heading2"],
     ["nesttwo", "paragraph"],
-    ["kindtwo", "ordered"],
-    ["kindtwo", "task"],
   ])
     expect(statuses(onIpad.setType(pane, needle, blockType)), `${needle}: ${blockType}`).toEqual(["refused:unsupported"]);
   await expectSame(world, before);

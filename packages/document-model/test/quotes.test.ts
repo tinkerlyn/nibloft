@@ -6,8 +6,8 @@ import { bindDocument, DOCUMENT_EDIT_ORIGIN, type Block, type DocumentBinding } 
 import { documentSchema as schema } from "../src/schema";
 import { body, element, encodeSubtree, textType } from "./fixtures";
 
-// Enter on an empty line of a quote, and a line made a quote. That a browser writes the same is checked in
-// apps/web/test/documentModelBlockquote.test.ts and documentModelStructure.test.ts, against the web editor's own commands.
+// Enter on an empty line of a quote, a line made a quote, and a line taken out of its quote. That a browser writes the same is checked in
+// apps/web/test/documentModelBlockquote.test.ts, documentModelStructure.test.ts and documentModelBlockTypes.test.ts, against the web editor's own commands.
 
 const p = (text = "") => schema.node("paragraph", null, text ? schema.text(text) : undefined);
 const quote = (...blocks: ProseMirrorNode[]) => schema.node("blockquote", null, blocks);
@@ -119,4 +119,37 @@ test("a list, the first line of a list item and a line this version does not kno
   expect(wrap(children(children(list)[0])[0])).toEqual({ ok: false, reason: "unsupported-structure" });
   expect(wrap(unknown)).toEqual({ ok: false, reason: "protected-content" });
   expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+});
+
+test.each([
+  { place: "the first line", at: 0, after: ["one", ["two", "three"], "end"], caret: [0] },
+  { place: "a line between others", at: 1, after: [["one"], "two", ["three"], "end"], caret: [1] },
+  { place: "the last line", at: 2, after: [["one", "two"], "three", "end"], caret: [1] },
+])("$place is taken out of its quote in one step, with its text", ({ at, after, caret }) => {
+  const { doc, model } = open(quote(p("one"), p("two"), p("three")), p("end"));
+  const undo = new Y.UndoManager(body(doc), { trackedOrigins: new Set([DOCUMENT_EDIT_ORIGIN]) });
+  const block = children(model.project().blocks[0])[at];
+  const result = model.apply({ type: "liftFromQuote", block: block.ref }, model.project().revision);
+  expect(shape(model.project().blocks)).toEqual(after);
+  expect(result.ok && model.resolveSelection(result.selection!)?.from).toEqual({ block: model.project().blocks[caret[0]].ref, offset: 0 });
+  undo.undo();
+  expect(shape(model.project().blocks)).toEqual([["one", "two", "three"], "end"]);
+});
+
+test("what this version does not know is never copied out of a quote, and stays where only the last line leaves", () => {
+  const { doc, model } = open(quote(p("one"), p("two"), p("three")), p("end"));
+  const quoted = element(body(doc), 0);
+  const unknown = new Y.XmlElement("futureBlock");
+  quoted.insert(1, [unknown]);
+  const bytes = encodeSubtree(unknown);
+  const lift = (block: Block) => model.apply({ type: "liftFromQuote", block: block.ref }, model.project().revision);
+  const before = Y.encodeStateAsUpdate(doc);
+  const [first, card, second, last] = children(model.project().blocks[0]);
+  for (const block of [first, card, second]) expect(lift(block)).toEqual({ ok: false, reason: "protected-content" });
+  expect(lift(model.project().blocks[1])).toEqual({ ok: false, reason: "unsupported-structure" });
+  expect(Y.encodeStateAsUpdate(doc)).toEqual(before);
+  expect(lift(last).ok).toBe(true);
+  expect(quoted.get(1)).toBe(unknown);
+  expect(encodeSubtree(unknown)).toEqual(bytes);
+  expect(shape(model.project().blocks)).toEqual([["one", "?", "two"], "three", "end"]);
 });

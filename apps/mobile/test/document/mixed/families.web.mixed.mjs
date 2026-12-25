@@ -240,7 +240,7 @@ it("quotes written on the web: Enter, Backspace lift, a new quote and typing in 
     (p) => [{ type: "split", at: at(p, "Outer") }],
     (p) => [{ type: "insert", at: { block: p.blocks()[p.text().indexOf("Outer") + 1].ref, offset: 0 }, text: "iquotedline" }],
     (p) => [{ type: "joinBackward", at: at(p, "Quote inside an item", 0) }],
-    (p) => [{ type: "insertBlock", at: at(p, "Item with a quote", 0), blockType: "quote" }],
+    (p) => [{ type: "insertBlock", at: { block: p.blocks().at(-1).ref, offset: 0 }, blockType: "quote" }],
     (p) => {
       const after = p.text().indexOf("Quote inside an item");
       const index = p.blocks().findIndex((block, i) => i > after && block.quote === 1 && block.runs.length === 0);

@@ -268,6 +268,45 @@ describe("recording", () => {
     expect(paragraphs(w.server.doc("p"))).toEqual(["alpha"]);
   });
 
+  it("journals and sends a list made one of another kind, and undo takes it back", async () => {
+    const task = (checked: boolean, text: string) => content.node("taskItem", { checked }, p(text));
+    const { w, d, a } = await opened([content.node("taskList", {}, task(true, "alpha"), task(false, "beta")), p("end")]);
+    const kinds = () => freshFlattening(w.server.doc("p")).map((block) => [block.kind, block.checked, blockText(block)]);
+    const before = kinds();
+    expect(a.edit({ type: "setBlockType", at: { block: a.view!.blocks[1]!.ref, offset: 2 }, blockType: "ordered" }).status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(await d.rows()).toEqual([]);
+    expect(kinds()).toEqual([
+      ["ordered", undefined, "alpha"],
+      ["ordered", undefined, "beta"],
+      ["paragraph", undefined, "end"],
+    ]);
+    expect(a.undo().status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(kinds()).toEqual(before);
+  });
+
+  it("journals and sends a divider in the place of an empty line, and undo takes it back", async () => {
+    const { w, d, a } = await opened([p("alpha"), p(""), p("end")]);
+    const kinds = () => freshFlattening(w.server.doc("p")).map((block) => [block.kind, blockText(block)]);
+    const before = kinds();
+    expect(a.edit({ type: "insertBlock", at: { block: a.view!.blocks[1]!.ref, offset: 0 }, blockType: "divider" }).status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(await d.rows()).toEqual([]);
+    expect(kinds()).toEqual([
+      ["paragraph", "alpha"],
+      ["divider", "\uFFFC"],
+      ["paragraph", "end"],
+    ]);
+    expect(a.undo().status).toBe("applied");
+    await expectSound(d, a);
+    await d.send();
+    expect(kinds()).toEqual(before);
+  });
+
   it("journals and sends an empty line taken out of its quote, and undo puts it back", async () => {
     const { w, d, a } = await opened([content.node("blockquote", {}, p("alpha"), p("")), p("end")]);
     const quoted = () => freshFlattening(w.server.doc("p")).map((block) => (block.quote ? "> " : "") + blockText(block));
@@ -282,6 +321,31 @@ describe("recording", () => {
     await expectSound(d, a);
     await d.send();
     expect(quoted()).toEqual(["> alpha", "> ", "end"]);
+  });
+
+  it("journals and sends a line with text put in a quote and taken out of it, and undo takes each back", async () => {
+    const { w, d, a } = await opened([p("alpha"), p("beta"), p("end")]);
+    const quoted = () => freshFlattening(w.server.doc("p")).map((block) => (block.quote ? "> " : "") + blockText(block));
+    const quote = async () => {
+      expect(a.edit({ type: "insertBlock", at: { block: a.view!.blocks[1]!.ref, offset: 2 }, blockType: "quote" }).status).toBe("applied");
+      await expectSound(d, a);
+      await d.send();
+      expect(await d.rows()).toEqual([]);
+    };
+    const [out, inside] = [
+      ["alpha", "beta", "end"],
+      ["alpha", "> beta", "end"],
+    ];
+    await quote();
+    expect(quoted()).toEqual(inside);
+    await quote();
+    expect(quoted()).toEqual(out);
+    for (const lines of [inside, out]) {
+      expect(a.undo().status).toBe("applied");
+      await expectSound(d, a);
+      await d.send();
+      expect(quoted()).toEqual(lines);
+    }
   });
 
   it("journals and sends an empty line made a quote, and undo takes it back", async () => {

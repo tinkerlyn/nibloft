@@ -169,10 +169,13 @@ function stamp(fragment: Y.XmlFragment, doc: Y.Doc, entries: readonly Entry[], u
 }
 
 function tracksProse(intent: EditIntent, before: ReturnType<typeof inspect>): boolean {
-  if (intent.type === "indentListItem" || intent.type === "outdentListItem") return false;
-  if (intent.type === "wrapInQuote" || intent.type === "wrapInCallout" || intent.type === "liftFromCallout") return false;
+  if (["indentListItem", "outdentListItem", "wrapInQuote", "liftFromQuote", "wrapInCallout", "liftFromCallout"].includes(intent.type)) return false;
   if (intent.type === "setBlockAttribute") return !["blockId", "editedBy", "editedByName", "editedAt"].includes(intent.key);
-  if (intent.type === "convertToList") return before.entries.get(intent.block)?.view.name === "heading";
+  if (intent.type === "convertToList") {
+    // The web writes the items of a list anew to make to-dos of them, or bullets or numbers of to-dos.
+    const name = before.entries.get(intent.block)?.view.name;
+    return name === "heading" || name === "taskList" || (intent.listType === "taskList" && (name === "bulletList" || name === "orderedList"));
+  }
   if (intent.type !== "splitBlock" && intent.type !== "backspaceAtBlockStart") return true;
   const entry = before.entries.get(intent.block);
   const holder = entry && before.parents.get(entry.parent);

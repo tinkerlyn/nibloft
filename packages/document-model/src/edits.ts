@@ -1,13 +1,14 @@
 import { Fragment, Mark, type Node as ProseMirrorNode } from "@tiptap/pm/model";
-import { joinBackward, liftEmptyBlock } from "@tiptap/pm/commands";
+import { joinBackward, lift, liftEmptyBlock } from "@tiptap/pm/commands";
 import { EditorState, NodeSelection, TextSelection } from "@tiptap/pm/state";
 import { simpleDiff } from "lib0/diff";
 import * as Y from "yjs";
 import { attributesReason, offsetIsValid, touchesProtected, type BlockRef, type Entry, type Inspection, type Segment, type TextRange } from "./projection";
 import { planInsertInline, type InsertInline } from "./inlines";
+import { changeListKind } from "./listKind";
 import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
 import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
-import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs } from "./wire";
+import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs, writeAttributes } from "./wire";
 import { planCallout } from "./callout";
 
 export type EditIntent =
@@ -30,7 +31,7 @@ export type EditIntent =
   | { type: "indentListItem" | "outdentListItem"; block: BlockRef }
   | { type: "insertListItem"; list: BlockRef; before?: BlockRef; attrs?: Attributes }
   | { type: "convertToList"; block: BlockRef; listType: ListName }
-  | { type: "wrapInQuote"; block: BlockRef }
+  | { type: "wrapInQuote" | "liftFromQuote"; block: BlockRef }
   | { type: "wrapInCallout" | "liftFromCallout"; block: BlockRef }
   | { type: "deleteBlock" | "backspaceAtBlockStart"; block: BlockRef };
 
@@ -498,16 +499,6 @@ function reconcileInline(entry: Entry, updated: ProseMirrorNode) {
 
 function rewriteSplitSuffix(entry: Entry, right: ProseMirrorNode, offset: number) {
   return offset === 0 ? noChange : reconcileInline(entry, right);
-}
-
-/** Only used on a verified clean element whose type is unchanged. */
-function writeAttributes(y: Y.XmlElement, node: ProseMirrorNode) {
-  const element = y as Y.XmlElement<Record<string, Attribute>>;
-  for (const [key, value] of Object.entries(node.attrs)) {
-    const previous = element.getAttribute(key);
-    if (value === null && previous !== undefined) element.removeAttribute(key);
-    else if (value !== null && value !== previous) element.setAttribute(key, value);
-  }
 }
 
 function split(snapshot: Inspection, entry: Entry, offset: number, read: ReadBlock): Plan {
@@ -993,17 +984,20 @@ function quoteEdit(
   fragment: Y.XmlFragment,
   inspection: Inspection,
   entry: Entry,
-  type: "deleteBlock" | "backspaceAtBlockStart" | "splitBlock",
+  type: "deleteBlock" | "backspaceAtBlockStart" | "splitBlock" | "liftFromQuote",
   read: ReadBlock,
   trailingParagraph: boolean,
 ): Plan | undefined {
   const holder = inspection.parents.get(entry.parent);
   const previous = (holder?.children ?? inspection.roots)[entry.index - 1];
   const inside = type !== "backspaceAtBlockStart" || entry.index === 0;
-  const quote = type === "deleteBlock" && isQuote(entry.view.name) ? entry : inside ? holder : previous;
+  let quote = type === "deleteBlock" && isQuote(entry.view.name) ? entry : inside ? holder : previous;
+  // A line of a list in the quote counts too. The web's toggle takes such a line out of its list first, and so does this.
+  if (type === "liftFromQuote") while (quote && quote.view.name !== "blockquote") quote = inspection.parents.get(quote.parent);
   if (!quote || !isQuote(quote.view.name)) return;
   // Taking the last line out leaves the lines above it alone, so they may hold content this version does not know.
-  const leavesRest = type === "splitBlock" && entry.index > 0 && entry.index === quote.children.length - 1;
+  const lifts = type === "splitBlock" || type === "liftFromQuote";
+  const leavesRest = lifts && quote === holder && entry.index > 0 && entry.index === quote.children.length - 1;
   if (!entry.clean || (!quote.clean && !leavesRest)) return "protected-content";
   read(quote, quote.clean ? "subtree" : "attributes");
   if (type === "backspaceAtBlockStart" && entry.index === 0) {
@@ -1053,7 +1047,7 @@ function quoteEdit(
   const selection = type === "deleteBlock" ? NodeSelection.create(doc, pos) : TextSelection.create(doc, pos + 1);
   const state = EditorState.create({ doc, selection });
   let tr = state.tr;
-  const command = type === "splitBlock" ? liftEmptyBlock : joinBackward;
+  const command = type === "splitBlock" ? liftEmptyBlock : type === "liftFromQuote" ? lift : joinBackward;
   if (type === "deleteBlock") tr.delete(pos, pos + node.nodeSize);
   else if (
     !command(state, (result) => {
@@ -1352,12 +1346,17 @@ export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent
       return join(inspection, previous, entry, read);
     }
     case "convertToList":
+      if (entry.view.name === intent.listType) return noChange;
+      if (isList(entry.view.name) && isList(intent.listType)) return changeListKind(inspection, entry, intent.listType, read);
       return convertToList(inspection, entry, intent.listType, read);
     case "wrapInQuote":
       return wrapInQuote(inspection, entry);
     case "wrapInCallout":
     case "liftFromCallout":
       return planCallout(fragment, inspection, entry, intent.type, read, trailingParagraph);
+    case "liftFromQuote":
+      if (entry.view.kind !== "text-block") return "unsupported-structure";
+      return quoteEdit(fragment, inspection, entry, intent.type, read, trailingParagraph) ?? "unsupported-structure";
     case "indentListItem":
       return changeIndent(inspection, entry, true, read);
     case "outdentListItem":

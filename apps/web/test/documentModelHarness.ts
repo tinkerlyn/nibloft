@@ -29,7 +29,9 @@ export function trailingNodePluginsFor(schema: Schema) {
   })!();
 }
 export const trailingNodePlugins = trailingNodePluginsFor(schema);
-const editor = { extensionManager: { attributes: getAttributesFromExtensions(resolveExtensions(extensions)), splittableMarks: Object.keys(schema.marks) } };
+const resolved = resolveExtensions(extensions);
+const splittableMarks = Object.keys(schema.marks);
+const editor = { extensionManager: { attributes: getAttributesFromExtensions(resolved), splittableMarks } };
 
 export function enter(state: EditorState, pos: number): Transaction | null {
   const selection = TextSelection.create(state.doc, pos);
@@ -46,11 +48,21 @@ export function listBackspace(view: FakeView, start: number) {
   return shortcut(tiptapEditor(view), "listKeymap", "Backspace");
 }
 
+/** The commands of the web's block type menu for quotes, dividers and lists, as their extensions define them. */
+const menuCommands = Object.assign(
+  {},
+  ...["blockquote", "horizontalRule", "bulletList", "orderedList", "taskList"].map((name) => {
+    const extension = resolved.find((extension) => extension.name === name)!;
+    return getExtensionField<() => object>(extension, "addCommands", { name, options: extension.options })!();
+  }),
+);
+
 export function tiptapEditor(view: FakeView) {
   const editor = {
     view,
     schema,
-    extensionManager: { commands },
+    options: { parseOptions: {}, enableContentCheck: false },
+    extensionManager: { commands: { ...commands, ...menuCommands }, extensions: resolved, splittableMarks },
     get state() {
       return view.state;
     },
@@ -64,7 +76,7 @@ export function tiptapEditor(view: FakeView) {
 }
 
 function shortcut(editor: Editor, name: string, key: "Backspace" | "Delete") {
-  const extension = name === "keymap" ? coreExtensions.Keymap : resolveExtensions(extensions).find((extension) => extension.name === name)!;
+  const extension = name === "keymap" ? coreExtensions.Keymap : resolved.find((extension) => extension.name === name)!;
   const shortcuts = getExtensionField(extension, "addKeyboardShortcuts", { name, options: extension.options, editor })!();
   return shortcuts[key]?.({ editor }) ?? false;
 }
