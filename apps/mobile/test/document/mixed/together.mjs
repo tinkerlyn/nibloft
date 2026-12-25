@@ -153,6 +153,8 @@ export const onIpad = {
   setType: (pane, needle, blockType) => pane.batch([{ type: "setBlockType", at: at(pane, needle, 0), blockType }]),
   /** `indent`, `outdent`, `toggleTask` or `toggleCallout`. */
   item: (pane, needle, type) => pane.batch([{ type, at: at(pane, needle, 0) }]),
+  /** Move up or Move down, with the caret after `needle` or everything from there to the end of `to` selected. */
+  move: (pane, needle, direction, to = needle) => pane.batch([{ type: "moveBlock", range: { from: at(pane, needle), to: at(pane, to) }, direction }]),
   undo: (pane) => pane.batch([{ type: "undo" }]),
   redo: (pane) => pane.batch([{ type: "redo" }]),
 };

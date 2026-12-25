@@ -82,7 +82,8 @@ its first or last), `marker` (the list marker text, computed in JavaScript), `co
 of a list item), `align`, `color`, and for cards `icon` and `preview`. Checked to-dos are struck through and dimmed, as in
 the read view.
 
-**Edits.** `deleteBlock { block }` deletes a divider. `setBlockType { at, blockType }` takes `paragraph`, `heading1`
+**Edits.** `deleteBlock { block }` deletes a divider. `moveBlock { range, direction }` moves the blocks of the selection
+past the one above or below them ([Moving blocks](#moving-blocks)). `setBlockType { at, blockType }` takes `paragraph`, `heading1`
 to `heading3`, `bullet`, `ordered` or `task`. `insertBlock { at, blockType }` takes `divider` or `quote`; with `quote`
 the line at `at` goes into a quote, or comes out of the one it is in.
 `setLink { range, href }` adds, replaces or (with `null`) removes a link. `paste { range, text }` keeps line breaks.
@@ -162,6 +163,7 @@ document moved in between. The adapter therefore keeps no table from display rev
 | `setBlockType` list | `convertToList` on a paragraph or heading outside lists; inside a list item, the item's own kind is no change, and another kind is `convertToList` on the list: the whole list the item is in changes, as on the web. Refused as `protected` with a card in the list, and as `too-large` for a list beyond the limit of one edit |
 | `insertBlock` | For a quote on a line of text, `wrapInQuote`, or `liftFromQuote` on a line that is in a quote; the caret stays where it was in the line. A quote whose rest would be copied beyond the limit of one edit is refused as `too-large`, and a list item's first line as `unsupported`: the web's command does nothing there. For a divider, and for a quote beside a card or a divider, `insertBlock` before the next root block, and `deleteBlock` on the caret's line when that is an empty line of the page; a page body never ends with the new block (the controller adds the trailing paragraph the web would add). The caret goes into the new quote, or below the divider as on the web: to the start of the paragraph or heading after it, or into an empty paragraph the controller adds when anything else, or nothing, follows |
 | `deleteBlock` | `deleteBlock` on a divider; a card is refused as `protected`, any other block as `unsupported` |
+| `moveBlock` | `moveBlock` from the first line of the selection to its last ([below](#moving-blocks)) |
 | `insertInline` | `insertInline` with a space after the item, as an undo step of its own; refused as `conflict` when other characters than `expected` stand in the range |
 | `showLinkAs` a chip | `insertInline` of a link chip over the whole link around the point, named after the link's text, with a space after it unless one follows |
 | `showLinkAs` a link | `replaceText` over the chip with its name, then `toggleMark` to take the formatting around it off the name and to add the link, in one undo step |
@@ -199,9 +201,10 @@ controller compares the block text with what the view predicted; if they differ,
 
 | Where | Commands |
 | --- | --- |
-| Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists and code, ⌘Z, ⌘⇧Z, ⇧Return |
+| Hardware keyboard | ⌘B, ⌘I, ⌘U, ⌘⇧S strikethrough, ⌘E code, ⌘⇧H highlight, ⌘K link, ⌘⌥0 text, ⌘⌥1–3 headings, ⌘⇧8 bulleted, ⌘⇧7 numbered, ⌘⇧9 to-do, Tab and ⇧Tab in lists and code, ⌘⇧↑ and ⌘⇧↓ move up and down, ⌘Z, ⌘⇧Z, ⇧Return |
 | Edit menu on a selection | Bold, Italic, Link, Underline, Strikethrough, Code; Open Link inside a link. Before the system's own items |
-| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Highlighted block, Code block, Divider), indent, outdent, to-do check, undo, redo |
+| Shortcut bar (`inputAssistantItem`) | Block type menu (Text, Heading 1–3, Bulleted, Numbered, To-do, Quote, Highlighted block, Code block, Divider; Move up, Move down; Mention), indent, outdent, to-do check, undo, redo |
+| VoiceOver's actions on the text | Move up, Move down, for the line the insertion point is in |
 | Checkbox | Toggles the to-do |
 
 The link prompt is a native alert. JavaScript validates the address with the read view's link rules.
@@ -236,6 +239,29 @@ offers no formatting there.
   ([Edits that move text](#edits-that-move-text)).
 - **Quote, Divider and another list kind in the Block type menu** take code as it is. Divider goes below code, and empty
   code stays above it where an empty line of text would give up its place, as on the web.
+
+## Moving blocks
+
+Move up and Move down put the caret's block past the one above or below it, as the web's ⌘⇧↑ and ⌘⇧↓ do: the list item
+the line is in, with all it holds, or else the whole block of the page, so a line in a quote, a callout or
+[code](#code) takes the box along. Nothing goes into a list, a quote or a callout or comes out of one. The first one up and the last one down is no
+change. The rules are the model's, compared with the web's own keys there
+([moveBlock.ts](../../../../../packages/document-model/src/moveBlock.ts)).
+
+- **The caret stays in its line,** at the same offset. Yjs cannot move content, so the model writes one of the two sides
+  anew, and the lines in it get other refs. The controller finds them by their place among the lines written anew. Keys
+  pressed while the view waits for the answer go to the moved line (`InputQueue`).
+- **A selection over several lines moves all of them together** and stays. A line it only touches at its edge stays
+  behind: the next one's start, where ⇧↓ ends, or the end of the line before. The items of one list move in it; from a
+  list to a line outside it, the whole list goes. The web does this for its block selection; with a text selection over
+  several blocks its keys move the first one alone.
+- **One undo step,** which gives the selection back too. As on the web, moves less than 500 ms apart are one step.
+- **Refused, and nothing written:** two cards beside each other (`protected`), because one side has to be written anew
+  and the iPad does not know all that is in a card; more than 24,000 units of text on both sides (`too-large`). A card
+  moves past text and text past a card.
+- **With someone else in the same lines** a move is one more edit that moves text: typing that the iPad reads before its
+  move is sent follows the line ([Edits that move text](#edits-that-move-text)). Typing that arrives after the move, and
+  a move of the same line by both, are under [What remains](#what-remains).
 
 ## A range over several blocks
 
@@ -456,7 +482,7 @@ deleted of the person's typing stays deleted, and a step of which nothing is lef
 | The step on the iPad | Someone else types in its block | Someone else does more there |
 | --- | --- | --- |
 | Typing, deleting, bold and other marks, links, in one paragraph; in [code](#code) also Enter, Tab and pasted lines | Stays | Goes |
-| Enter, also the one that leaves code, Backspace and Delete that join, a block type, a callout, indent, a pasted line break, an edit over several blocks | Goes | Goes |
+| Enter, also the one that leaves code, Backspace and Delete that join, a block type, a callout, indent, a move up or down, a pasted line break, an edit over several blocks | Goes | Goes |
 | A mention, a date, a page link, a chip, or typing over one; anything not named here | Goes | Goes |
 
 "More" is an Enter that moved characters of the paragraph, a join, another type, a line break or a mention in it, an
@@ -3132,7 +3158,7 @@ test; the reason is printed. Each runs alone by its name, for the fix that will 
 | The browser presses Enter in the paragraph before the iPad's committed, unsent typing; both orders, with strict updates | The typing stays in the first paragraph, after the text before the Enter, away from the word it was typed after. | The typing after that word, in the second paragraph. Decided: shared behaviour with the web, kept pinned (see [Known differences from the web](#known-differences-from-the-web)). Strict updates change nothing here: nothing is hidden. | y-tiptap moves the text after the caret by deleting it and writing a copy; the iPad's typing is anchored to the deleted items' left neighbour. |
 | The iPad takes a link off that an earlier server wrote while the browser types in its line; both orders. Two browsers end the same | The link is back on its words. After a single key, inside the link or elsewhere in the line, the rest of the line is linked too, and stays so until a person takes it off; a second key typed before the removal reaches that browser ends the link after its words. No text is lost. | Nothing in the line is linked. | The web editor (y-tiptap). A link has six attributes. Earlier servers' converters left out `title` and `icon` (Markdown imports, pages written over the API or by an AI agent, capture, HTML and Notion imports), and the demo and pages given to the API as the editor's JSON often had the address alone. Links made in a browser before version 0.2.0 lack `icon`. The browser reads such a link with the missing ones filled in, and writes all six over it at the next key in that line, which puts the link back. The iPad cannot tell that from a person setting the link anew. The server now stores every link it writes with all six, so this is left for links stored before, until a browser has written their line again. A cure for those: y-tiptap keeps the stored attributes of a mark nobody changed, or the server completes stored links once. The iPad keeps them ([document model](../../../../../packages/document-model/README.md#design-and-invariants)), so the reverse, a browser that takes a link off while the iPad types in it, is right for every link. `together.links`, "FAULT: the iPad takes a link off that is stored without all its attributes ...". |
 | One side changes a link's address while the other takes the link off or deletes its words; both orders. Two browsers end the same | The text after the link, up to the end of the line, is linked to the old address. No text is lost. | Only the link's own words are linked, or nothing. | Yjs: a changed format ends with the value that was there before. The change puts the old address after the link's words and relies on what follows to end it; the other side has removed that end. It happens with any link, however it is stored. `together.links`, "FAULT: the iPad takes a link off or deletes its words while the browser changes its address ...". |
-| The iPad and a browser give the same block the same type, or indent, outdent or lift the same list item, and the browser's edit arrives first | An empty line stays beside the text on every side: a heading, a paragraph or an item of the kind both made. Nothing is lost and nothing shows twice. | One block. | Each side makes a block and copies the text into it. The iPad then takes back its copy (a settle, [Edits that move text](#edits-that-move-text)), which deletes characters and not the block they were in. A join of two lines makes no block and leaves none. `together.moves`, "FAULT: both sides make the same edit that moves text, in every family, and no empty line is left ...". |
+| The iPad and a browser give the same block the same type, move the same line down, or indent, outdent or lift the same list item, and the browser's edit arrives first | An empty line stays beside the text on every side: a heading, a paragraph or an item of the kind both made. Nothing is lost and nothing shows twice. | One block. | Each side makes a block and copies the text into it. The iPad then takes back its copy (a settle, [Edits that move text](#edits-that-move-text)), which deletes characters and not the block they were in. A join of two lines makes no block and leaves none. `together.moves`, "FAULT: both sides make the same edit that moves text, in every family, and no empty line is left ..." and "FAULT: both sides move the same line past the same neighbour, and no empty line is left ...". |
 
 **Shown to fail.** Each change below was made to product code for one run of the whole suite (from `endings` on: of
 the files named) and reverted afterwards; every one turned at least one scenario red. A pinned fault whose observation
@@ -4496,6 +4522,23 @@ sample by default and all of it with `NIBLOFT_BODY_DISK=1`.
   (Known differences from the web, below). Pinned in `together.moves.mixed.mjs`, "FAULT: the browser moves a line, a
   quote or a divider past the block beside it ..." and "FAULT: against a server without strict updates, the browser
   moves a line, ...".
+- **A block the iPad moves past the one beside it.** Move up and Move down write one of the two anew: what moves, or, where
+  that is a card, the text it passes. The window holds for the lines written anew. What the browser typed into them while
+  it was offline is lost when it arrives after the move; what it typed into the others stays. When the browser's typing
+  is there first, the iPad reads it before it sends and the typing follows, also without strict updates. When both sides
+  move the same line past the same neighbour and the iPad's move arrives first:
+  - a line both moved down shows twice. Moved up it shows once, because the browser writes the other line anew;
+  - a list item both moved shows twice, up or down, **and the item it passed is gone**. The browser writes the text of
+    each of the two items into the other, and one of the two is the item the iPad's move has deleted. The page's history
+    on the web has it: the server keeps a version when editing of the page begins, every ten minutes while it goes on,
+    and when the last person leaves. What was written in the item since the last of these is in none. Pinned with the
+    restore, "a list item that went because both sides moved the one beside it comes back from the page's history".
+
+  When the browser's move arrives first, every word stays once: a line both moved down has an empty line beside it
+  (Known faults, above), and a list item is back where it was (Known differences from the web, below). Pinned in
+  `together.moves.mixed.mjs`, "FAULT: the iPad moves a line, ..." and "FAULT: both sides move the same line past the
+  same neighbour ...". A mark or a check the browser sets on such a line is lost in both orders (Formatting, below):
+  `together.inline.mixed.mjs`, "FAULT: the browser makes a word bold in a line the iPad moves up or down ...".
 - **Comments on the moved half.** Enter keeps the longer half in place, so a comment on the shorter half still loses
   its passage: its anchor points into the characters the split deleted, as on the web for either half.
 - **Formatting.** A rescue places text by the nearest moved character; formatting is what the server shows on the
@@ -5068,6 +5111,14 @@ its rows alone decide and for all of them, and what opening takes, with limits a
   it was typed in, which now holds the other line: the word stands at the start of that line, in both orders of arrival.
   Outside lists it stays with its line or falls under What remains, above ("A block the browser swaps with the one
   beside it"). Pinned in `together.moves.mixed.mjs`, "known difference ... the browser swaps two list items".
+- **Both sides move the same list item** past the same neighbour, and the browser's move arrives first: the item is back
+  where it was. The browser has written the other line's text into the iPad's item, which then moves past its neighbour
+  as the person asked. Nothing is lost and nothing shows twice. Outside lists the line has moved once. Pinned in
+  `together.moves.mixed.mjs`, "both sides move the same line past the same neighbour, and every word stays once ...".
+- **A selection over several blocks** moves as a whole with Move up and Move down. The web's keys move its block selection
+  as a whole, and with a text selection over several blocks the first of them alone.
+- **A line that moves down past a card** leaves the card as it is. The web also marks the lines inside the card as edited,
+  with the person's name and the time. The model never writes into a card.
 - **Missing default attributes** clear the iPad's undo. Content stored through the server's API as JSON, by a template
   or by the Notion import can lack an attribute the web's schema gives a default, such as a numbered list's `start`. The
   browser writes it when it draws that block again: someone typing in one item changes the list itself. On the iPad that
@@ -5098,6 +5149,13 @@ Most of them need rare things at once, such as a server that loses state or a fu
 edit of the same lines. These a person can meet in ordinary use:
 
 - formatting, a link or a checked to-do made on the iPad goes when a browser that has not seen it moves its line;
+- what someone else types in a line goes when the person moves that line up or down and the typing reaches the server
+  after the move. While both are online that takes typing within the same moment; from a browser that was offline, all it
+  typed there goes. The same happens to typing on the iPad in a line someone moves in a browser. Joins and block types
+  have done this all along; moving lines makes it easier to meet;
+- a line that two people move at the same moment can show twice, or leave an empty line beside it. A list item both move
+  can end where it was, or show twice while the item it passed is gone from the page; an older version of the page in its
+  history on the web still has that item;
 - a comment loses its passage when its line is moved, also with nobody else there;
 - what someone else types in a line goes when the person cuts that line and pastes it elsewhere at the same time;
 - a mention or a hard break goes, or changes place, when the person and a browser join the same line;
@@ -5187,9 +5245,9 @@ edit of the same lines. These a person can meet in ordinary use:
   text the server holds, not yet settled, neither applies nor stores reads (`holdsReads`): a person sees the page as it
   was until it is editable again, when it reads and settles. One without such a move applies and stores reads without
   repairing them, as on `main` (walk seed 346, [What remains](#what-remains)).
-- Block types, quotes, callouts and depths over several blocks, and pasting formatting; moving blocks (the model has the
-  edit, no command uses it yet); carets of others in the text, and their typing letter by letter. Their names and their
-  changes within seconds are there ([Live rooms](../live/README.md)).
+- Block types, quotes, callouts and depths over several blocks, and pasting formatting; moving a block by dragging it;
+  carets of others in the text, and their typing letter by letter. Their names and their changes within seconds are there
+  ([Live rooms](../live/README.md)).
 - **What someone else types in a paragraph that a deletion across blocks removes at the same moment goes with it: known
   fault, not yet cured** (decided: the deletion may win, as between two browsers). A person selects from the middle of
   one paragraph to the middle of a later one and deletes that or types over it; someone else is typing in a paragraph in
@@ -5236,8 +5294,9 @@ edit of the same lines. These a person can meet in ordinary use:
   `together.ranges.mixed.mjs`, "FAULT: the iPad makes four lines bold, or links them, ...", in both orders.
 - **A comment loses its passage when its line is moved: known fault, not yet cured, as far as the
   iPad does it.** A comment is anchored to the characters of its passage. When the line is joined to the one above, gets
-  another block type, is indented or outdented, or loses an inline atom in front of the passage, its text is copied and
-  those characters are deleted. The comment stays in the list with the words it quotes, and nothing on the page is
+  another block type, is moved up or down, indented or outdented, or loses an inline atom in front of the passage, its
+  text is copied and those characters are deleted. (Of two lines that change places, the browser always copies the one
+  that ends below, and the iPad the one the person moves.) The comment stays in the list with the words it quotes, and nothing on the page is
   highlighted. Nobody else has to be editing. **Today's web does the same alone, in all of these cases,** so it is a
   fault of the web to report as well; switching the iPad's editor on adds a second way to it. Only Enter is better on
   the iPad (Comments on the moved half, under [What remains](#what-remains)). A to-do's check, another heading level and

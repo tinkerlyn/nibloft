@@ -134,6 +134,14 @@ change in the range it is refused as `changed`. If the place of its caret is
 gone, or UIKit names a range the text no longer has, it goes to the caret the
 view shows, and no selected text goes with it.
 
+**A move of the selected lines** (`moveBlock`) can write them anew in their new
+place, so the blocks that a waiting key was pressed over are gone. The answer's
+selection says where the lines are now. A key pressed at a caret or in one line
+goes to the caret, as after any edit. One pressed over several lines goes to
+those lines in their new place, not to a caret (`applied` too), because the
+person moved them and changed nothing in them. A key that someone else's change
+has met is refused as before.
+
 The harness measures from receipt of a UIKit command to the first display-link
 tick after the acknowledged mutation, including queue and bridge time. This
 approximates presentation and excludes hardware event delivery and scanout.
@@ -250,12 +258,16 @@ shows or announces, from `inputLabels()`. VoiceOver hears:
 - list markers, quote bars, a callout's box and emoji, and the box of code:
   nothing, as in the read view. The language is read as a text of its own.
 
+The text view offers VoiceOver two actions while it can be edited, "Move up" and
+"Move down", for the line the insertion point is in.
+
 ## Edits, refusals and events
 
 Besides text edits, splits and joins, Swift sends `toggleMark`, `setLink
 { range, href }` (a missing or null `href` removes the link),
-`paste { range, text }`, `deleteBlock { block }` for a divider, `setBlockType
-{ at, blockType }`, `insertBlock { at, blockType: "divider" | "quote" }`,
+`paste { range, text }`, `deleteBlock { block }` for a divider, `moveBlock
+{ range, direction: "up" | "down" }`, `setBlockType { at, blockType }`,
+`insertBlock { at, blockType: "divider" | "quote" }`,
 `insertInline { range, expected, inline }` for a choice in the
 ["@" list](../edit/README.md#the--list), `showLinkAs { at, style: "chip" | "link" }`,
 `indent`, `outdent`, `toggleTask`, `toggleCallout { at }`,
@@ -308,6 +320,7 @@ system's own items:
 | Bullet, numbered, to-do | ⌘⇧8, ⌘⇧7, ⌘⇧9 | | block menu |
 | Quote, callout, code block, divider | | | block menu |
 | Indent, outdent | Tab, ⇧Tab in a list or in code | | yes |
+| Move up, move down | ⌘⇧↑, ⌘⇧↓ | | block menu, and VoiceOver's actions |
 | To-do check | | | yes, and the checkbox |
 | Line break; in code, a new line below the block | ⇧Return | | |
 | Undo, redo | ⌘Z, ⌘⇧Z, three-finger gestures | | yes |

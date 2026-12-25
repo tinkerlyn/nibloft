@@ -166,6 +166,15 @@ function singleEdit(rnd: Random, blocks: readonly Block[]): Edit {
   return how < 0.92 ? { type: "toggleMark", range: across, mark: rnd.pick(marks) } : { type: "setLink", range: across, href: rnd.pick(["example.com", null]) };
 }
 
+/** Move up or Move down, of the caret's line or of a few lines. */
+function moveEdit(rnd: Random, blocks: readonly Block[]): Edit {
+  const start = rnd.int(blocks.length);
+  const end = rnd.chance(0.7) ? start : Math.min(blocks.length - 1, start + 1 + rnd.int(3));
+  const place = (index: number) => point(blocks[index].ref, offsetIn(rnd, blockText(blocks[index])));
+  const from = place(start);
+  return { type: "moveBlock", range: { from, to: end === start ? from : place(end) }, direction: rnd.pick(["up", "down"] as const) };
+}
+
 /** A burst of typing at one place, sometimes ending with Enter: one batch, as Swift sends it. */
 function burst(rnd: Random, blocks: readonly Block[]): Edit[] {
   const block = rnd.pick(blocks);
@@ -374,7 +383,7 @@ function pane(context: EditingContext, totals: Totals) {
   return { controller, view, refreshCards };
 }
 
-function run(seed: number) {
+function run(seed: number, moves = false) {
   const rnd = random(seed);
   const totals = zero();
   const families = Object.values(editorFamilies);
@@ -655,7 +664,7 @@ function run(seed: number) {
   /** One batch from a pane, checked: text lands where the view put it, also when Enter follows it. */
   const localAction = (target: Pane) => {
     const blocks = target.view.blocks;
-    const edits = rnd.chance(0.3) ? burst(rnd, blocks) : [singleEdit(rnd, blocks)];
+    const edits = moves && rnd.chance(0.3) ? [moveEdit(rnd, blocks)] : rnd.chance(0.3) ? burst(rnd, blocks) : [singleEdit(rnd, blocks)];
     lastEdits = edits;
     const before = canonicalState(device());
     const count = released;
@@ -915,6 +924,23 @@ test(`random edits from two panes against a concurrent peer keep every replica, 
     for (const type of ["delete", "replace", "paste", "toggleMark", "setLink"]) expect(byOutcome.get(`${type} over blocks applied`)).toBeGreaterThan(0);
     for (const type of ["delete", "toggleMark"]) expect(byOutcome.get(`${type} over blocks protected`)).toBeGreaterThan(0);
   }
+}, 600_000);
+
+test(`the same with Move up and Move down among the edits (${Math.ceil(SEEDS / 3)} seeds × ${STEPS} steps)`, () => {
+  byOutcome.clear();
+  for (const seed of seeds.slice(0, Math.ceil(SEEDS / 3))) {
+    try {
+      run(seed, true);
+    } catch (error) {
+      throw new Error(`Seed ${seed}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+    } finally {
+      for (const release of cleanup.splice(0)) release();
+    }
+  }
+  const moved = [...byOutcome].filter(([key]) => key.startsWith("moveBlock"));
+  if (REPORT) console.log(moved.map(([key, count]) => `${key}: ${count}`).join("\n"));
+  if (SEEDS >= 20)
+    expect(Object.fromEntries(moved)).toMatchObject({ "moveBlock applied": expect.any(Number), "moveBlock over blocks applied": expect.any(Number) });
 }, 600_000);
 
 const { paragraph, node } = content;

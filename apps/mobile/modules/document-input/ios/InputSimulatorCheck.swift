@@ -187,10 +187,12 @@ extension DocumentInputView {
         guard UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil) else { throw CheckError(message: "Bar item did not run") }
       } else {
         // The block type menu's own action runs, as a tap on its item would.
-        let types = barItems["blockType"]?.menu?.children.compactMap { $0 as? UIAction } ?? []
-        guard let action = types.first(where: { $0.identifier == Self.blockTypeAction(step.name ?? "") }) else { throw CheckError(message: "No bar item \(step.name ?? "")") }
+        guard let action = barActions.first(where: { $0.identifier == Self.blockTypeAction(step.name ?? "") }) else { throw CheckError(message: "No bar item \(step.name ?? "")") }
         UIControl().sendAction(action)
       }
+    case "voiceAction":
+      let action = input.accessibilityCustomActions?.first { $0.name == labels[step.name ?? ""] }
+      guard let action, action.actionHandler?(action) == true else { throw CheckError(message: "VoiceOver has no action \(step.name ?? "")") }
     case "linkPrompt": promptLink()
     case "linkSubmit": finishLinkPrompt(step.text)
     case "paste":
@@ -261,8 +263,8 @@ extension DocumentInputView {
     let caretHeight = input.selectedTextRange.map { input.caretRect(for: $0.start).height }
     let fontHeight = caretFont(at: input.selectedRange.location)?.lineHeight
     // Block types count only as actions: a UICommand there needs a responder the bar doesn't have, and never shows.
-    let bar = controls ? barItems.keys.sorted() + Self.blockTypes.map(\.name).filter { name in
-      barItems["blockType"]?.menu?.children.contains { ($0 as? UIAction)?.identifier == Self.blockTypeAction(name) } == true
+    let bar = controls ? barItems.keys.sorted() + (Self.blockTypes + Self.moveCommands).map(\.name).filter { name in
+      barActions.contains { $0.identifier == Self.blockTypeAction(name) }
     } : []
     let shortcuts = controls ? input.keyCommands?.compactMap { $0.propertyList as? String } ?? [] : []
     let state = CheckState(
@@ -286,6 +288,12 @@ extension DocumentInputView {
       blockRange: step.block.flatMap { coordinates.index(of: $0) }.map { [coordinates.entries[$0].range.location, NSMaxRange(coordinates.entries[$0].range)] } ?? []
     )
     return String(decoding: try JSONEncoder().encode(state), as: UTF8.self)
+  }
+
+  /// The actions of the block type menu, those in its sections too.
+  private var barActions: [UIAction] {
+    func actions(_ element: UIMenuElement) -> [UIAction] { (element as? UIMenu)?.children.flatMap(actions) ?? [element as? UIAction].compactMap { $0 } }
+    return barItems["blockType"]?.menu.map(actions) ?? []
   }
 
   private func commandNames(_ element: UIMenuElement?) -> [String] {

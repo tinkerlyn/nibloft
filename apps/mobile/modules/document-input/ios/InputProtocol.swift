@@ -263,7 +263,7 @@ struct InputDelivery: Codable {
 struct InputEdit: Codable {
   enum Kind: String, Codable {
     case insert, delete, replace, split, joinBackward, joinForward, indent, outdent, toggleTask, toggleCallout, toggleMark, undo, redo
-    case setLink, paste, deleteBlock, setBlockType, insertBlock, insertInline, showLinkAs
+    case setLink, paste, deleteBlock, moveBlock, setBlockType, insertBlock, insertInline, showLinkAs
     case indentCode, outdentCode, exitCode
   }
   var type: Kind
@@ -277,6 +277,7 @@ struct InputEdit: Codable {
   var expected: String?
   var inline: String?
   var style: String?
+  var direction: String?
 
   /// The block of a text insertion, replacement or deletion inside one block: the members a batch holds before its last.
   var textBlock: String? {

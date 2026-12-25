@@ -143,6 +143,61 @@ for (const order of ORDERS)
     ),
   );
 
+/** The same with lines the iPad moves up and down past the one beside them, and a to-do past the one below it. */
+async function browserFormatsLinesMovedPast(order) {
+  const world = await onePage([
+    paragraph("above"),
+    formattable("up"),
+    paragraph("between"),
+    formattable("down"),
+    paragraph("below"),
+    { type: "taskList", content: [checkable(formattable("check")), checkable(paragraph("other"))] },
+    paragraph("last"),
+  ]);
+  const { pane, tab } = world;
+  await atOnce(world, order, {
+    onIpad: () => {
+      applied(onIpad.move(pane, "head-up", "up"));
+      applied(onIpad.move(pane, "head-down", "down"));
+      applied(onIpad.move(pane, "head-check", "down"));
+    },
+    onWeb: async () => {
+      for (const k of ["up", "down"]) {
+        await tab.selectText(`word-${k}`, `word-${k}`);
+        expect(await tab.command("setMark", "bold")).toBe(true);
+      }
+      await onWeb.toggle(tab, "head-check");
+    },
+  });
+  const display = shown(pane.blocks());
+  const lost = ["up", "down"].filter((k) => !display.join("\n").includes(`[word-${k}]{bold}`));
+  if (!display.some((line) => line.startsWith("task @0 [x]"))) lost.push("check");
+  const line = (k) => `head-${k} ${lost.includes(k) ? `word-${k}` : `[word-${k}]{bold}`} tail-${k}`;
+  await expectSame(
+    world,
+    [
+      `paragraph: ${line("up")}`,
+      "paragraph: above",
+      "paragraph: between",
+      "paragraph: below",
+      `paragraph: ${line("down")}`,
+      "task @0 [ ]: other",
+      `task @0 [${lost.includes("check") ? " " : "x"}]: head-check word-check tail-check`,
+      "paragraph: last",
+    ],
+    { once: ["up", "down", "check"].flatMap((k) => [`head-${k}`, `word-${k}`, `tail-${k}`]) },
+  );
+  return lost;
+}
+for (const order of ORDERS)
+  it.fails(
+    `FAULT: the browser makes a word bold in a line the iPad moves up or down, and checks a to-do the iPad moves: ${order} (README, What remains: "Formatting. ... Another device's concurrent mark or attribute on moved text stays on the deleted original, as on the web.")`,
+    pinnedFault(
+      { what: "the mark and the check are gone on every side, and the text is there once", correct: [], observed: ["up", "down", "check"] },
+      async (check) => check(await browserFormatsLinesMovedPast(order)),
+    ),
+  );
+
 /**
  * The other way round: the iPad makes a word bold, links one and checks a to-do, all in its journal and unsent, and the
  * browser joins, retypes or indents those lines, or presses Enter in front of the word. Returns what is lost of the

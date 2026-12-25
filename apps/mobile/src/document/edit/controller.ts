@@ -468,6 +468,8 @@ export class DocumentController {
         return edit.style === "chip" ? this.linkToChip(edit.at) : this.chipToLink(edit.at);
       case "deleteBlock":
         return this.deleteBlock(edit.block);
+      case "moveBlock":
+        return this.moveBlock(edit);
     }
   }
 
@@ -788,6 +790,46 @@ export class DocumentController {
     const inside = parent?.kind === "block" && parent.name === "callout";
     if (this.weight(inside ? parent : entry.model) > COPY_LIMIT) return refused("too-large");
     return this.outcome(this.runner().apply({ type: inside ? "liftFromCallout" : "wrapInCallout", block: at.block }), this.keepCaret(at, at.block));
+  }
+
+  /**
+   * The selected blocks or list items past the one beside them. The model writes one of the two sides anew, whose lines have
+   * other refs then: the selection goes to the lines it was in, at the same offsets.
+   */
+  private moveBlock({ range, direction }: Extract<Edit, { type: "moveBlock" }>): Outcome {
+    if (range.from.block === PLACEHOLDER_REF) return this.adapter.entry(PLACEHOLDER_REF) ? done : refused("invalid-range");
+    for (const end of [range.from, range.to]) {
+      const located = this.locate(end);
+      if (typeof located === "string") return refused(located);
+    }
+    const refs = () => this.adapter.blocks().map(({ ref }) => ref);
+    const before = refs();
+    const order = before.indexOf(range.from.block) - before.indexOf(range.to.block) || range.from.offset - range.to.offset;
+    if (order > 0) return refused("invalid-range");
+    const { from, to } = this.covered(range);
+    const result = this.runner().apply({ type: "moveBlock", block: from.block, to: to.block, direction });
+    // Without a name: nothing says whether what is in the way is among the selected blocks or beside them.
+    if (!result.ok) return refused(result.tooLarge ? "too-large" : refusals[result.reason]);
+    return {
+      ok: true,
+      landing: () => {
+        const after = refs();
+        const [old, kept] = [new Set(before), new Set(after)];
+        const shift = after.findIndex((ref) => !old.has(ref)) - before.findIndex((ref) => !kept.has(ref));
+        const now = ({ block, offset }: Point) => point(kept.has(block) ? block : after[before.indexOf(block) + shift], offset);
+        return { from: now(from), to: now(to) };
+      },
+    };
+  }
+
+  /** The selection without the lines it only touches at their edge: the end of the first, the start of the last. */
+  private covered({ from, to }: Selection): Selection {
+    if (from.block === to.block) return { from, to };
+    const next = this.adapter.neighbor(from.block, 1)!.block.ref;
+    const above = this.adapter.neighbor(to.block, -1)!.block;
+    const end = to.offset === 0 ? point(above.ref, blockText(above).length) : to;
+    const length = blockText(this.adapter.entry(from.block)!.block).length;
+    return { from: end.block !== from.block && length > 0 && from.offset === length ? point(next, 0) : from, to: end };
   }
 
   /** A mark on a range, or off it. Over several blocks it is an undo step of its own, within the limits of one update. */

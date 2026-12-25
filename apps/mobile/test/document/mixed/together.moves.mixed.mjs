@@ -43,7 +43,7 @@ import {
 // browser is offline: whoever typed into the text the other side moved loses it, and the same edit on both sides leaves
 // the text twice. The README records both under "What remains"; they are pinned here for every family.
 //
-// The iPad has no way to reorder blocks; the browser's Mod+Shift+Arrow does, and is held at the end of this file.
+// Move up and Move down on the iPad and the browser's Mod+Shift+Arrow are held at the end of this file.
 
 /** The families whose first block takes another type, with the type and how the block shows then. */
 const OTHER_TYPE = {
@@ -322,7 +322,7 @@ it.fails(
 );
 
 it.fails(
-  `FAULT: both sides make the same edit that moves text, in every family, and no empty line is left: ${BROWSER_FIRST} (README, Known faults: "The iPad and a browser give the same block the same type, or indent, outdent or lift the same list item, and the browser's edit arrives first")`,
+  `FAULT: both sides make the same edit that moves text, in every family, and no empty line is left: ${BROWSER_FIRST} (README, Known faults: "The iPad and a browser give the same block the same type, move the same line down, or indent, outdent or lift the same list item, and the browser's edit arrives first")`,
   pinnedFault(
     {
       what: "the iPad takes back its copy of the text and leaves the block it was in, empty (a join of two lines makes no block)",
@@ -541,3 +541,196 @@ it.each(ORDERS)(
     );
   },
 );
+
+// Move up and Move down on the iPad: it writes what moves anew on the other side of the block it passes, or, where what
+// moves is a card, the block it passes. A list item moves in its list with the words in it, whoever typed them.
+const MOVED_PAST = [...SWAPPED, ...LISTS].filter((k) => names.includes(k));
+/** A line in which each side types at a place of its own: the iPad after `<name>-<k>`, the browser at the end. */
+const plain = (name, k) => `${name}-${k} ${name}end-${k}`;
+const typedIn = (name, k) => `${name}-${k} i${name}${k} ${name}end-${k} w${name}${k}`;
+/** Each group: its content, the iPad's move, how it ends, and the lines that the iPad wrote anew and that it left alone. */
+const PAST = [
+  ...MOVED_PAST.map((k, n) => ({
+    k,
+    content: FAMILIES[k].group([plain("up", k), plain("low", k)], k),
+    move: (pane) => (n % 2 ? onIpad.move(pane, `up-${k}`, "down") : onIpad.move(pane, `low-${k}`, "up")),
+    ends: () => [...(FAMILIES[k].before ?? []).map((line) => `${line}-${k}`), ...lines(k, typedIn("low", k), typedIn("up", k))],
+    written: [n % 2 ? "up" : "low"],
+    kept: [n % 2 ? "low" : "up"],
+  })),
+  ...WHOLE.flatMap(({ kind, up, down }) => {
+    const box = (k) => FAMILIES[kind].group([plain("one", k), plain("two", k)]);
+    const shownBox = (k) => lines(kind, typedIn("one", k), typedIn("two", k));
+    return [
+      {
+        k: up,
+        content: [paragraph(plain("line", up)), ...box(up)],
+        move: (pane) => onIpad.move(pane, `two-${up}`, "up"),
+        ends: () => [...shownBox(up), `paragraph: ${typedIn("line", up)}`],
+        written: ["one", "two"],
+        kept: ["line"],
+      },
+      {
+        k: down,
+        content: [paragraph(plain("line", down)), ...box(down)],
+        move: (pane) => onIpad.move(pane, `line-${down}`, "down"),
+        ends: () => [...shownBox(down), `paragraph: ${typedIn("line", down)}`],
+        written: ["line"],
+        kept: ["one", "two"],
+      },
+    ];
+  }),
+  {
+    k: "div",
+    content: [paragraph(plain("line", "div")), { type: "horizontalRule" }],
+    move: (pane) => onIpad.move(pane, "line-div", "down"),
+    ends: () => ["divider", `paragraph: ${typedIn("line", "div")}`],
+    written: ["line"],
+    kept: [],
+  },
+  {
+    k: "crd",
+    content: [paragraph(plain("line", "crd")), { type: "mathBlock", attrs: { latex: "a^2" } }],
+    move: (pane) => {
+      const { block, index } = pane.find("line-crd");
+      const card = pane.blocks()[index + 1];
+      expect([block.kind, card.kind]).toEqual(["paragraph", "card"]);
+      const beside = { block: card.ref, offset: 1 };
+      return pane.batch([{ type: "moveBlock", range: { from: beside, to: beside }, direction: "up" }]);
+    },
+    ends: (card) => [card, `paragraph: ${typedIn("line", "crd")}`],
+    written: ["line"],
+    kept: [],
+  },
+  {
+    k: "two",
+    content: ["one", "two", "line"].map((name) => paragraph(plain(name, "two"))),
+    move: (pane) => onIpad.move(pane, "one-two", "down", "two-two"),
+    ends: () => ["line", "one", "two"].map((name) => `paragraph: ${typedIn(name, "two")}`),
+    written: ["one", "two"],
+    kept: ["line"],
+  },
+];
+/** Everything typed in a line that the iPad wrote anew by the side `by` ("i" or "w"), and in all the others. */
+const typedWords = (by, which) => PAST.flatMap(({ k, ...group }) => group[which].map((name) => `${by}${name}${k}`));
+async function movedOnIpad(order, options) {
+  const world = await onePage(
+    PAST.flatMap(({ k, content }) => [...content, paragraph(`after-${k}`)]),
+    options,
+  );
+  const { w, pageId, pane, tab } = world;
+  const card = shown(pane.blocks()).find((line) => line.startsWith("card"));
+  const typing = PAST.flatMap(({ k, written, kept }) => [...written, ...kept].map((name) => ({ name, k })));
+  await atOnce(world, order, {
+    onIpad: () => {
+      // In half of the lines before the move, in the others after it.
+      const type = (half) => typing.forEach(({ name, k }, n) => n % 2 === half && applied(pane.typeAt(`${name}-${k}`, ` i${name}${k}`)));
+      type(0);
+      for (const { move } of PAST) applied(move(pane));
+      type(1);
+    },
+    onWeb: async () => {
+      for (const { name, k } of typing) await tab.typeAt(`${name}end-${k}`, ` w${name}${k}`);
+    },
+  });
+  const text = w.serverText(pageId);
+  const all = typing.flatMap(({ name, k }) => typedIn(name, k).split(" "));
+  const lost = all.filter((word) => !text.includes(word));
+  await expectSame(
+    world,
+    PAST.flatMap(({ k, ends }) => [...ends(card), `paragraph: after-${k}`]).map((line) => lost.reduce((kept, word) => kept.replace(` ${word}`, ""), line)),
+    { once: all.filter((word) => !lost.includes(word)) },
+  );
+  return lost;
+}
+const IPAD_MOVE =
+  "the iPad moves a line, a list item, a quote, a callout, a card or two selected lines past the block beside it while both sides type in all of them";
+it.each([
+  ["", true],
+  [`${PLAIN}, `, false],
+])(`%s${IPAD_MOVE}: ${BROWSER_FIRST}`, async (_name, strict) => {
+  expect(await movedOnIpad(BROWSER_FIRST, { strict })).toEqual([]);
+});
+it.fails(
+  `FAULT: ${IPAD_MOVE}: ${IPAD_FIRST} (README, What remains: "A block the iPad moves past the one beside it.")`,
+  pinnedFault(
+    {
+      what: "what the browser typed, offline, into the lines the iPad wrote anew is gone on every side",
+      correct: [],
+      observed: typedWords("w", "written").sort(),
+    },
+    async (check) => check((await movedOnIpad(IPAD_FIRST)).sort()),
+  ),
+);
+
+// Both sides move the same line the same way. Down, both write it anew. Up, the iPad writes it anew, and the browser the
+// line it passes. In a list the browser writes the text of each of the two items into the other.
+const bothMove = (needle, way) => ({
+  families: MOVED_PAST,
+  ipad: (pane, k) => onIpad.move(pane, `${needle}-${k}`, way.toLowerCase()),
+  web: (tab, k) => onWeb.press(tab, `ControlOrMeta+Shift+Arrow${way}`, `${needle}-${k}`, { before: true }),
+  // The iPad's item holds the other line's text when it reads the browser's move, and goes back past it.
+  lines: (k) => (isList(k) ? lines(k, first(k), second(k)) : lines(k, second(k), first(k))),
+});
+const BOTH_MOVE = [bothMove("alpha", "Down"), bothMove("beta", "Up")];
+const [linesMoved, itemsMoved] = [MOVED_PAST.filter((k) => !isList(k)), MOVED_PAST.filter(isList)];
+const BOTH = "both sides move the same line past the same neighbour";
+it(`${BOTH}, and every word stays once; known difference (README, Known differences from the web: "Both sides move the same list item"): a list item is back where it was: ${BROWSER_FIRST}`, async () => {
+  expect((await sameEdit(BROWSER_FIRST, ...BOTH_MOVE)).wrong).toEqual([]);
+});
+it.fails(
+  `FAULT: ${BOTH}, and no empty line is left: ${BROWSER_FIRST} (README, Known faults: "The iPad and a browser give the same block the same type, move the same line down, or indent, outdent or lift the same list item, and the browser's edit arrives first")`,
+  pinnedFault(
+    {
+      what: "the iPad takes back its copy of the text and leaves the block it was in, empty",
+      correct: [],
+      observed: keysOf("a", linesMoved).map((k) => [k, { par: "paragraph", hea: "heading1", heb: "heading2", hec: "heading3" }[name(k)]]),
+    },
+    async (check) => check((await sameEdit(BROWSER_FIRST, ...BOTH_MOVE)).empty),
+  ),
+);
+const none = (text) => (k) =>
+  text(k)
+    .split(" ")
+    .map((word) => [word, 0]);
+it.fails(
+  `FAULT: ${BOTH}: ${IPAD_FIRST} (README, What remains: "A block the iPad moves past the one beside it.")`,
+  pinnedFault(
+    {
+      what: "a line both sides moved down shows twice on every side; a list item both moved, up or down, shows twice and the one it passed is gone",
+      correct: [],
+      observed: [
+        ...keysOf("a", linesMoved).flatMap(twice(first)),
+        ...keysOf("a", itemsMoved).flatMap((k) => [...twice(first)(k), ...none(second)(k)]),
+        ...keysOf("b", itemsMoved).flatMap((k) => [...none(first)(k), ...twice(second)(k)]),
+      ],
+    },
+    async (check) => check((await sameEdit(IPAD_FIRST, ...BOTH_MOVE)).wrong),
+  ),
+);
+
+it("a list item that went because both sides moved the one beside it comes back from the page's history", needs(["bul"]), async () => {
+  const world = await everyFamily(["bul"]);
+  const { w, ipad, pageId, pane, tab } = world;
+  const move = bothMove("alpha", "Down");
+  await atOnce(world, IPAD_FIRST, { onIpad: () => applied(move.ipad(pane, "bul")), onWeb: () => move.web(tab, "bul") });
+  expect(w.serverText(pageId)).not.toContain("beta-bul");
+  const history = async (method, rest = "") => {
+    const response = await tab.api(method, `/pages/${pageId}/history${rest}`);
+    expect(response.status, response.body).toBe(200);
+    return JSON.parse(response.body);
+  };
+  const { versions } = await history("GET");
+  const contents = [];
+  for (const { id } of versions) contents.push(JSON.stringify((await history("GET", `/${id}`)).content));
+  const kept = versions[contents.findIndex((content) => content.includes("beta-bul"))];
+  expect(kept, JSON.stringify(contents)).toBeDefined();
+  await history("POST", `/${kept.id}/restore`);
+  await tab.waitFor("beta-bul", true);
+  await w.converge(pageId, ipad, tab);
+  await expectSame(
+    world,
+    whole(["bul"], (k) => lines(k, first(k), second(k))),
+    { once: words(["bul"]) },
+  );
+});

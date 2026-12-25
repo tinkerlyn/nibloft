@@ -114,6 +114,8 @@ export type Edit =
   | { readonly type: "setLink"; readonly range: Selection; readonly href?: string | null }
   | { readonly type: "paste"; readonly range: Selection; readonly text: string }
   | { readonly type: "deleteBlock"; readonly block: BlockRef }
+  /** The blocks or list items the selection covers change places with the one above or below them, and stay selected. */
+  | { readonly type: "moveBlock"; readonly range: Selection; readonly direction: "up" | "down" }
   | { readonly type: "setBlockType"; readonly at: Point; readonly blockType: TextBlockType }
   | { readonly type: "insertBlock"; readonly at: Point; readonly blockType: "divider" | "quote" }
   /**

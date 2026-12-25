@@ -208,6 +208,14 @@ export class FixtureDocument {
     const text = blockText(block);
     const range = { from: target.from.offset, to: target.to.offset };
     if (!scalarBoundary(text, range.from) || !scalarBoundary(blockText(blocks[endBlock]), range.to)) return refused("invalid-range");
+    if (edit.type === "moveBlock") {
+      const up = edit.direction === "up";
+      const passed = blocks[up ? index - 1 : endBlock + 1];
+      if (!passed) return applied();
+      const moved = blocks.slice(index, endBlock + 1);
+      const swapped = up ? [...moved, passed] : [passed, ...moved];
+      return applied(this.commit([{ type: "replaceBlocks", index: up ? index - 1 : index, count: swapped.length, blocks: swapped }], target), target);
+    }
     if (endBlock !== index) {
       if (edit.type === "toggleMark" || edit.type === "setLink") {
         const operations = this.marked(edit, target);

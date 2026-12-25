@@ -498,6 +498,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
       submit(.blockType(command))
     case "quote", "divider": submit(.insertBlock(command))
     case "callout": submit(.callout)
+    case "moveUp": submit(.moveUp)
+    case "moveDown": submit(.moveDown)
     case "toggleTask": toggleTaskAtSelection()
     case "softBreak": submit(.softBreak)
     case "indent": submit(.indent)
@@ -1003,12 +1005,27 @@ final class DocumentTextView: UITextView {
     ("3", [.command, .alternate], "heading3"), ("8", [.command, .shift], "bullet"), ("7", [.command, .shift], "ordered"),
     ("9", [.command, .shift], "task"), ("z", .command, "undo"), ("z", [.command, .shift], "redo"),
     ("\r", .shift, "softBreak"), (UIKeyCommand.inputDelete, [], "forward"),
+    (UIKeyCommand.inputUpArrow, [.command, .shift], "moveUp"), (UIKeyCommand.inputDownArrow, [.command, .shift], "moveDown"),
   ]
 
   private func key(_ input: String, _ flags: UIKeyModifierFlags, _ name: String, _ title: String) -> UIKeyCommand {
     let command = UIKeyCommand(title: title, action: #selector(dispatchKey(_:)), input: input, modifierFlags: flags, propertyList: name)
     command.wantsPriorityOverSystemBehavior = true
     return command
+  }
+
+  /// VoiceOver offers these for the line the insertion point is in, beside the actions that UIKit has for text.
+  override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+    get {
+      guard let owner, !owner.readOnly else { return super.accessibilityCustomActions }
+      return (super.accessibilityCustomActions ?? []) + DocumentInputView.moveCommands.map { name, symbol in
+        UIAccessibilityCustomAction(name: owner.labels[name], image: UIImage(systemName: symbol)) { [weak owner] _ in
+          owner?.command(name)
+          return true
+        }
+      }
+    }
+    set { super.accessibilityCustomActions = newValue }
   }
 
   @objc func dispatchKey(_ command: UIKeyCommand) {

@@ -34,6 +34,8 @@ while let line = readLine() {
   case "text": screen.submit(.text(command.text ?? ""))
   case "paste": screen.submit(.paste(command.text ?? ""))
   case "undo": screen.submit(.undo)
+  case "moveUp": screen.submit(.moveUp)
+  case "moveDown": screen.submit(.moveDown)
   case "bold": screen.submit(.mark(.bold))
   default: break
   }

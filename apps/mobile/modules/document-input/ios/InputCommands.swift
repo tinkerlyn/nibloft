@@ -11,6 +11,8 @@ extension DocumentInputView: UITextPasteDelegate {
     ("callout", "lightbulb"), ("codeBlock", "chevron.left.forwardslash.chevron.right"), ("divider", "minus"),
   ]
 
+  static let moveCommands: [(name: String, symbol: String)] = [("moveUp", "arrow.up"), ("moveDown", "arrow.down")]
+
   private func command(named name: String, symbol: String? = nil) -> UICommand {
     UICommand(title: labels[name], image: symbol.flatMap { UIImage(systemName: $0) },
               action: #selector(DocumentTextView.runCommand(_:)), propertyList: name)
@@ -18,7 +20,7 @@ extension DocumentInputView: UITextPasteDelegate {
 
   static func blockTypeAction(_ name: String) -> UIAction.Identifier { UIAction.Identifier("dev.nibloft.blockType.\(name)") }
 
-  /// The shortcut bar above the keyboard: a menu of block types and Mention, indent, outdent and to-do check; undo and redo.
+  /// The shortcut bar above the keyboard: a menu of block types, Move up, Move down and Mention, indent, outdent and to-do check; undo and redo.
   func configureShortcutBar() {
     func button(_ name: String, _ symbol: String) -> UIBarButtonItem {
       let item = UIBarButtonItem(image: UIImage(systemName: symbol), style: .plain, target: self, action: #selector(barCommand(_:)))
@@ -35,6 +37,8 @@ extension DocumentInputView: UITextPasteDelegate {
     // for a command, hides every item and opens no menu.
     let types = UIBarButtonItem(title: labels["blockType"], image: UIImage(systemName: "textformat"),
                                 menu: UIMenu(title: labels["blockType"], children: Self.blockTypes.map { action($0.name, $0.symbol) } + [
+                                  // Side by side: a menu that opens upwards turns its rows round, which would put Move down above Move up.
+                                  UIMenu(title: "", options: .displayInline, preferredElementSize: .medium, children: Self.moveCommands.map { action($0.name, $0.symbol) }),
                                   UIMenu(title: "", options: .displayInline, children: [action("mention", Self.mentionSymbol)]),
                                 ]))
     types.accessibilityLabel = labels["blockType"]
