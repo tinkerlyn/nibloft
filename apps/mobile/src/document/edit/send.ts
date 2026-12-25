@@ -901,12 +901,30 @@ export class DocumentSender {
     }
   }
 
+  /**
+   * Whether the policy lets anything of the page leave now. At launch and after the connection changed it does not until
+   * the account's next sync has read the policy again, which flushes the sender when it is done: the rows wait for that.
+   * Trying a read meanwhile would never let it leave, and would use up the requests the page needs then.
+   */
+  private sendable(id: string): Promise<boolean> {
+    const replica = this.replica;
+    return replica.readSnapshot(function* (tx) {
+      const catalog = yield* readCatalogState(tx);
+      return !catalog || (yield* documentDeadlineGuard(tx, replica, id, catalog.session))();
+    });
+  }
+
   private async sendCurrentPage(id: string, state: PageState, context: SendContext, currentAccess: () => boolean): Promise<Outcome> {
     const settled = (edits: number) => {
       if (state.edits !== edits) return;
       state.firstEdit = undefined;
       state.due = Infinity;
     };
+    const { edits } = state;
+    if (!(await this.sendable(id))) {
+      settled(edits);
+      return "done";
+    }
     const reconciled = await this.reconcile(id, state, context, currentAccess);
     if (reconciled) return reconciled;
     const moved = await this.repairMoves(id, state, context, currentAccess);
@@ -1120,7 +1138,7 @@ export class DocumentSender {
    * remote row and an editor row with no typed text, provided the page's rows did not change meanwhile and no session
    * opened the page. A page created on this iPad has no other replica's edits until it is sent, so it is left out. With
    * `behind`, the same write turns typing whose place the server no longer has into recovery text, as the newer body
-   * would have (`followBody`).
+   * would have (`followBody`). With no stored body, one read of the server's full state stands in for it.
    */
   private async repairStored(
     id: string, read: (generation: string, stateVector?: Uint8Array) => Promise<DocumentSnapshot>, currentAccess: () => boolean, options: MoveRepairOptions = {},
@@ -1135,19 +1153,21 @@ export class DocumentSender {
       // Decided from the rows first: the document is built only when an unsent row may move text or need a read.
       if (!always && !rows.some((row) => row.origin === "local" && !row.acknowledged && !row.server && mayMove(row.bytes, strict))) return;
       const [downloaded] = yield* tx.all<{ body: Uint8Array }>(`SELECT p.body ${readableDocument}`, [id]);
-      if (!downloaded) return;
-      return { plan, body: downloaded.body, rows };
+      return { plan, body: downloaded?.body, rows };
     });
     if (!found || this.moveRepairs.has(id)) return;
     const { plan, rows } = found;
     plan.currentAccess = currentAccess;
-    const { doc, tracker, known, broken, aside } = openTracked(found.body, rows);
+    // The stored body goes when the page's edits are locked (the README, "Access lost, edits locked"). Unlocked, they are
+    // opened on what the server holds now, as a session opens them on the body it downloads again.
+    const base = found.body ? undefined : await read(plan.generation);
+    const { doc, tracker, known, broken, aside } = openTracked(found.body ?? base?.update, rows);
     try {
       // Rows set aside can be half of a move: nothing is repaired on such a document, as in the session (`torn`).
       if (broken || !known || pending(doc) || aside.length) return;
       if (!always && !(strict ? tracker.heldMoveUnsettled(known) : tracker.unsettled(known))) return;
       const vector = encodeStateVector(doc);
-      const snapshot = await read(plan.generation, !full && vector.length <= VECTOR_LIMIT ? vector : undefined);
+      const snapshot = base ?? (await read(plan.generation, !full && vector.length <= VECTOR_LIMIT ? vector : undefined));
       // Stored as what the document lacks of the reply, whether the server answered with all it holds or the rest.
       const update = diffUpdate(snapshot.update, vector);
       const server = serverSnapshot(update, snapshot.stateVector);
@@ -1711,7 +1731,7 @@ export class DocumentSender {
     // long as the row is unacknowledged, which every row of the batch is.
     const batch: BatchRow[] = plan.sendable.map(({ operationId, bytes, typed, edit, server: carries }) => ({ operationId, bytes, typed, own: edit && !carries }));
     let naming: NamingPlan | undefined;
-    const { doc, tracker, broken } = openInOrder(found.body, found.stored);
+    const { doc, tracker, broken } = openInOrder(found.body ?? server.update, found.stored);
     try {
       if (!broken) naming = planNames({ server: server.update, rows: batch, doc, copiedFrom: (unit) => tracker.copiedFrom(unit) });
     } catch {
