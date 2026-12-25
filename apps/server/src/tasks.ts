@@ -1,6 +1,17 @@
 import * as Y from "yjs";
 import { and, eq, gte, inArray, sql, type SQL } from "drizzle-orm";
-import { atLeast, dayString, documentPageReferenceIds, nextTaskDay, parseTaskRepeat, TASKS_DONE_DAYS, type TaskEntry, type TasksResponse } from "@nibloft/shared";
+import {
+  atLeast,
+  dayString,
+  documentPageReferenceIds,
+  nextTaskDay,
+  parseTaskRepeat,
+  shiftDate,
+  storedDay,
+  TASKS_DONE_DAYS,
+  type TaskEntry,
+  type TasksResponse,
+} from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages, pageTasks } from "./db/schema.js";
 import { CONTENT_FIELD, prosemirrorToText, readStoredContents, yDocToProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
@@ -452,18 +463,31 @@ export function indexTaskLines(db: DbLike, pageId: string, lines: ReturnType<typ
 }
 
 /**
- * Checks or unchecks a to-do in its page's document. A repeating to-do checked gets the day it unchecks, as in the
- * editor (after today, or after its date when that is later). Returns false when the to-do isn't there any more.
+ * The day it is for the person who checks a to-do: the one they sent. It can be long past, as a device that was offline
+ * sends the day of the tap. In no time zone is it more than two days later than the server's: a day further ahead comes
+ * from a clock that is wrong, and the server's own day counts.
  */
-export function setTaskChecked(doc: Y.Doc, task: FoundTask, checked: boolean, today = dayString(new Date())): boolean {
+function personsDay(sent: string | undefined, now: Date): string {
+  const own = dayString(now);
+  const day = storedDay(sent);
+  return day && day <= shiftDate(own, 2) ? day : own;
+}
+
+/**
+ * Checks or unchecks a to-do in its page's document. A repeating to-do checked gets the day it unchecks, as in the
+ * editor (after the person's day, or after its date when that is later). Returns false when the to-do isn't there any more.
+ */
+export function setTaskChecked(doc: Y.Doc, task: FoundTask, checked: boolean, sent?: string, now = new Date()): boolean {
   const el = yTaskItems(doc)[task.position];
   if (!el) return false;
   doc.transact(() => {
     el.setAttribute("checked", checked as unknown as string);
-    const rule = parseTaskRepeat(el.getAttribute("repeat"));
-    if (checked && rule) {
-      const day = task.date?.slice(0, 10);
-      el.setAttribute("repeatAt", nextTaskDay(rule, day && day > today ? day : today));
+    const rule = checked ? parseTaskRepeat(el.getAttribute("repeat")) : null;
+    const today = personsDay(sent, now);
+    const date = storedDay(task.date);
+    const next = rule && nextTaskDay(rule, date && date > today ? date : today);
+    if (next) {
+      el.setAttribute("repeatAt", next);
     } else if (el.getAttribute("repeatAt") !== undefined) {
       el.removeAttribute("repeatAt");
     }

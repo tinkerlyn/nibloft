@@ -4,7 +4,7 @@ import type { Node } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Mapping, ReplaceStep } from "@tiptap/pm/transform";
 import { ySyncPluginKey } from "@tiptap/y-tiptap";
-import { dayString, nextTaskDay, parseTaskRepeat, reminderTime, taskRepeatLabel, type TaskRepeat } from "@nibloft/shared";
+import { dayString, nextTaskDay, parseTaskRepeat, reminderTime, storedDay, taskRepeatLabel, type TaskRepeat } from "@nibloft/shared";
 
 export { taskRepeatLabel, weekdayName } from "@nibloft/shared";
 
@@ -30,21 +30,23 @@ export const RepeatingTaskItem = TaskItem.extend({
   },
 });
 
-/** The first date written in the to-do's own line (not in the to-dos nested under it), with its position. */
+/**
+ * The first date written in the to-do's own line (not in the to-dos nested under it), with its position. One that is no day
+ * of the calendar is passed over, and stays as it is.
+ */
 function firstDate(item: Node, itemPos: number): { node: Node; pos: number } | null {
   const line = item.firstChild;
   if (!line?.isTextblock) return null;
   let found: { node: Node; pos: number } | null = null;
   line.forEach((child, offset) => {
-    if (!found && child.type.name === "dateMention" && child.attrs.date) found = { node: child, pos: itemPos + 2 + offset };
+    if (!found && child.type.name === "dateMention" && storedDay(child.attrs.date)) found = { node: child, pos: itemPos + 2 + offset };
   });
   return found;
 }
 
-/** The day a to-do checked today unchecks: after today, or after its date when that is later (checked early). */
-export function uncheckDay(item: Node, repeat: TaskRepeat, today: string): string {
-  const date = firstDate(item, 0)?.node.attrs.date as string | undefined;
-  const day = date?.slice(0, 10);
+/** The day a to-do checked today unchecks: after today, or after its date when that is later (checked early). Null if there is none. */
+export function uncheckDay(item: Node, repeat: TaskRepeat, today: string): string | null {
+  const day = storedDay(firstDate(item, 0)?.node.attrs.date);
   return nextTaskDay(repeat, day && day > today ? day : today);
 }
 
@@ -95,23 +97,27 @@ export function noteCheckedTasks(trs: readonly Transaction[], oldDoc: Node, newD
 
 /**
  * Unchecks the repeating to-dos whose day came, and moves their date (and its reminder) to that day. Run where the
- * page is open and editable: everyone who has it open does the same, and Yjs merges it.
+ * page is open and editable: everyone who has it open does the same, and Yjs merges it. One whose day is no day of the
+ * calendar is left alone.
  */
 export function resetDueTasks(state: EditorState, now = new Date()): Transaction | null {
   const today = dayString(now);
   const tr = state.tr;
   state.doc.descendants((node, pos) => {
-    if (node.type.name !== "taskItem" || !node.attrs.checked || !node.attrs.repeatAt || node.attrs.repeatAt > today) return;
-    const day = node.attrs.repeatAt as string;
+    if (node.type.name !== "taskItem" || !node.attrs.checked) return;
+    const day = storedDay(node.attrs.repeatAt);
+    if (!day || day > today) return;
     const date = parseTaskRepeat(node.attrs.repeat) ? firstDate(node, pos) : null;
     if (date) {
       const old = date.node.attrs.date as string;
       const next = old.includes("T") ? `${day}${old.slice(10)}` : day;
       const { reminder, remindUser } = date.node.attrs as { reminder: number | null; remindUser: string | null };
+      const remindAt = reminder !== null && remindUser ? reminderTime(next, reminder) : null;
       tr.setNodeMarkup(date.pos, undefined, {
         ...date.node.attrs,
         date: next,
-        remindAt: reminder !== null && remindUser ? reminderTime(next, reminder).toISOString() : null,
+        // A malformed reminder gives no moment to remind at.
+        remindAt: remindAt && !isNaN(+remindAt) ? remindAt.toISOString() : null,
       });
     }
     tr.setNodeMarkup(pos, undefined, { ...node.attrs, checked: false, repeatAt: null });

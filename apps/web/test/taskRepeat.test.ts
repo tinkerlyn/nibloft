@@ -111,6 +111,20 @@ describe("checking a repeating to-do", () => {
     expect(firstTask(doc).attrs).toMatchObject({ checked: false, repeatAt: null });
   });
 
+  it("passes over a date that is no day of the calendar, and goes by the next one or by today", () => {
+    for (const odd of ["2026-13-45", "99999-01-01", "soon"]) {
+      const lone = run(docOf(task({ repeat: "1w" }, [{ type: "text", text: "Bins " }, date(odd)])), check(true));
+      expect(firstTask(lone.doc).attrs).toMatchObject({ checked: true, repeatAt: "2026-11-18" });
+      const beside = run(docOf(task({ repeat: "1w" }, [date(odd), date("2026-11-13")])), check(true));
+      expect(firstTask(beside.doc).attrs.repeatAt).toBe("2026-11-20");
+    }
+  });
+
+  it("stays checked, without a day, when there is no next one", () => {
+    const { doc } = run(docOf(task({ repeat: "1w" }, [{ type: "text", text: "Bins " }, date("9999-12-31")])), check(true));
+    expect(firstTask(doc).attrs).toMatchObject({ checked: true, repeatAt: null });
+  });
+
   it("leaves other to-dos, typing and pasting alone", () => {
     expect(run(docOf(task({}, [{ type: "text", text: "Once" }])), check(true)).changed).toBe(false);
     expect(run(docOf(task({ repeat: "1d", checked: true }, [{ type: "text", text: "Done" }])), (tr) => tr.insertText("!", 3)).changed).toBe(false);
@@ -142,6 +156,38 @@ describe("when the day comes", () => {
     expect(firstTask(after).child(1).firstChild!.firstChild!.child(1).attrs.date).toBe("2026-11-10");
     // A day missed (the page wasn't open) is caught up later.
     expect(firstTask(reset(doc, "2027-01-05T08:00")!).attrs.checked).toBe(false);
+  });
+
+  it("leaves a date that is no day of the calendar as it is, and moves the next one", () => {
+    for (const odd of ["2026-13-45", "99999-01-01", "soon"]) {
+      const attrs = { repeat: "1w", checked: true, repeatAt: "2026-11-18" };
+      const after = reset(docOf(task(attrs, [date(odd), date("2026-11-11")]), task(attrs, [date(odd)])), "2026-11-18T08:00")!;
+      const items = [after.firstChild!.child(0), after.firstChild!.child(1)];
+      expect(items.map((item) => item.attrs.checked)).toEqual([false, false]);
+      expect(items.map((item) => item.firstChild!.children.map((node) => node.attrs.date))).toEqual([[odd, "2026-11-18"], [odd]]);
+    }
+  });
+
+  it("unchecks a to-do whose reminder is malformed, without a time to remind at, and the others as usual", () => {
+    const attrs = { repeat: "1d", checked: true, repeatAt: "2026-11-11" };
+    const due = { ...date("2026-11-10"), attrs: { ...date("2026-11-10", 0).attrs, reminder: "soon" } };
+    const after = reset(docOf(task(attrs, [due]), task(attrs, [date("2026-11-10", 0)])), "2026-11-11T10:00")!;
+    const items = after.firstChild!.children;
+    expect(items.map((item) => item.attrs.checked)).toEqual([false, false]);
+    expect(items.map((item) => item.firstChild!.firstChild!.attrs)).toMatchObject([
+      { date: "2026-11-11", reminder: "soon", remindAt: null },
+      { date: "2026-11-11", reminder: 0, remindAt: reminderTime("2026-11-11", 0).toISOString() },
+    ]);
+  });
+
+  it("leaves a to-do alone whose day to uncheck is no day of the calendar, and unchecks the others", () => {
+    const odd = ["0", "2026-02-31", "soon"].map((repeatAt) => task({ repeat: "1d", checked: true, repeatAt }, [date("2026-11-10", 0)]));
+    const due = task({ repeat: "1d", checked: true, repeatAt: "2026-11-11" }, [date("2026-11-10", 0)]);
+    const before = docOf(...odd, due);
+    const after = reset(before, "2027-11-11T10:00")!;
+    for (const index of odd.keys()) expect(after.firstChild!.child(index).eq(before.firstChild!.child(index))).toBe(true);
+    expect(after.firstChild!.child(odd.length).attrs).toMatchObject({ checked: false, repeatAt: null });
+    expect(reset(docOf(...odd), "2027-11-11T10:00")).toBeNull();
   });
 
   it("leaves unchecked to-dos and those without a day alone", () => {
