@@ -389,6 +389,35 @@ describe("presentation and commands", () => {
     expect(block("a")!.runs[0].marks).toEqual([{ type: "highlight", color: "yellow" }, { type: "strike" }]);
   });
 
+  it("marks and links the text of several blocks in one patch, passing over a divider and refusing a card", () => {
+    const rule: Block = { ref: "rule", kind: "divider", runs: [] };
+    const card: Block = { ref: "card", kind: "card", label: "Database", runs: [] };
+    const { edit, block, display, model } = fixture([paragraph("a", "river bank"), rule, paragraph("empty", ""), item("b", "bullet", "old bridge"), card]);
+    const range = { from: point("a", 6), to: point("b", 3) };
+    const bold = { type: "toggleMark", range, mark: { type: "bold" } } as const;
+    expect(edit({ type: "toggleMark", range: select("a", 6, 10), mark: { type: "bold" } })).toMatchObject({ status: "applied" });
+    // Not all of it is bold, so all of it becomes bold.
+    const ack = edit(bold);
+    expect(ack).toMatchObject({ status: "applied", selection: range });
+    expect(ack.status === "applied" && ack.patch!.operations.map((op) => op.type)).toEqual(["attributes", "attributes"]);
+    expect(block("a")!.runs).toEqual([
+      { text: "river ", marks: undefined },
+      { text: "bank", marks: [{ type: "bold" }] },
+    ]);
+    expect(block("b")!.runs[0]).toEqual({ text: "old", marks: [{ type: "bold" }] });
+    expect(edit(bold)).toMatchObject({ status: "applied" });
+    expect([...block("a")!.runs, ...block("b")!.runs].every((run) => !run.marks?.length)).toBe(true);
+    expect(edit({ type: "undo" })).toMatchObject({ status: "applied", selection: range });
+    expect(block("b")!.runs[0].marks).toEqual([{ type: "bold" }]);
+    expect(edit({ type: "setLink", range, href: "example.com" })).toMatchObject({ status: "applied", selection: range });
+    expect(block("b")!.runs[0].marks).toEqual([{ type: "bold" }, { type: "link", href: "https://example.com" }]);
+    expect(edit({ type: "setLink", range, href: null })).toMatchObject({ status: "applied" });
+    expect(block("b")!.runs[0].marks).toEqual([{ type: "bold" }]);
+    expect(edit({ ...bold, range: { from: point("a", 6), to: point("card", 1) } })).toMatchObject({ status: "refused", reason: "protected" });
+    expect(edit({ ...bold, range: { from: point("rule", 0), to: point("empty", 0) } })).toMatchObject({ status: "refused", reason: "unsupported" });
+    expect(display.current).toEqual(model.project());
+  });
+
   it("pastes each further line as a new block, as Enter would, in one patch", () => {
     const { edit, texts, model, display } = fixture([item("a", "bullet", "one"), paragraph("b", "end")]);
     const ack = edit({ type: "paste", range: select("a", 3, 3), text: " two\nthree\r\nfour" });

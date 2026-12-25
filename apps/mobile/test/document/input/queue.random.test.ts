@@ -14,7 +14,7 @@ import { startInput, type InputAnswer } from "./swift";
  * The input's queue as the iPad runs it (Swift) and the real controller, with someone else typing in the same Document,
  * in a random order: what the person does, what the others do and what travels between the view and the controller, each
  * way in order but arbitrarily late. What must hold is the conflict rule: **an edit over several blocks never takes away
- * a word that was not on the screen when the person asked for it.**
+ * a word that was not on the screen when the person asked for it**, and never makes one bold.
  */
 
 const { paragraph, node, text } = content;
@@ -45,14 +45,15 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
   it.each([
     ["", false],
     [", with Move up and Move down among the edits", true],
-  ])("no edit over several blocks takes away a word the person had not seen%s", { timeout: 120_000 }, async (_name, moves) => {
-    const seen = { made: 0, refused: 0, taken: 0, moved: 0 };
+  ])("no edit over several blocks takes away or marks a word the person had not seen%s", { timeout: 120_000 }, async (_name, moves) => {
+    const seen = { made: 0, refused: 0, taken: 0, moved: 0, marked: 0 };
     for (let seed = 1; seed <= RUNS; seed++) await run(seed, seen, moves);
     if (process.env.QUEUE_RUNS) process.stdout.write(`${JSON.stringify(seen)}\n`);
     // The runs do meet both ends: edits made that take seen words away, and edits refused for a change.
     expect(seen.made).toBeGreaterThan(RUNS * 3);
     expect(seen.refused).toBeGreaterThan(RUNS);
     expect(seen.taken).toBeGreaterThan(RUNS);
+    expect(seen.marked).toBeGreaterThan(RUNS);
     expect(seen.moved > RUNS).toBe(moves);
   });
 
@@ -187,7 +188,7 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
     context.destroy();
   });
 
-  async function run(seed: number, seen: Record<"made" | "refused" | "taken" | "moved", number>, moves: boolean) {
+  async function run(seed: number, seen: Record<"made" | "refused" | "taken" | "moved" | "marked", number>, moves: boolean) {
     const random = randomOf(seed);
     const items = ["four", "five"].map((line) => node("listItem", {}, p(line)));
     const doc = contentDocument([p("one"), p("two two"), node("horizontalRule"), p("three"), node("bulletList", {}, ...items), p("six"), p("seven")]);
@@ -233,8 +234,8 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
         const [from, to] = random.chance(0.15) ? [ends[0], ends[0]] : ends.sort((a, b) => order(a) - order(b));
         last = heard(await ask({ select: { from, to }, time }), `select ${JSON.stringify([from.offset, to.offset])}`);
       }
-      const actions = [{ action: "backward" }, { action: "text", text: "k" }, { action: "paste", text: "a\nb" }, { action: "undo" }];
-      const action = moves && random.chance(0.3) ? { action: random.chance(0.5) ? "moveUp" : "moveDown" } : actions[random.below(10) % 4];
+      const actions = [{ action: "backward" }, { action: "text", text: "k" }, { action: "paste", text: "a\nb" }, { action: "undo" }, { action: "bold" }];
+      const action = moves && random.chance(0.3) ? { action: random.chance(0.5) ? "moveUp" : "moveDown" } : actions[random.below(12) % 5];
       for (let key = random.chance(0.3) ? 3 : 1; key > 0; key--) {
         shown.set(time, screen());
         last = heard(await ask({ ...action, time }), `${action.action} at ${time}`);
@@ -282,8 +283,12 @@ describe.skipIf(!hasSwift())("the input's queue with a real Document", () => {
       const { after } = attempts[own];
       const gone = [...(before.match(/[\u4e00-\u9fff]/gu) ?? [])].filter((word) => !after.includes(word));
       seen.taken += gone.length;
+      const bold = (page: string) => [...page.matchAll(/<bold>(.*?)<\/bold>/gsu)].flatMap(([, text]) => text.match(/[\u4e00-\u9fff]/gu) ?? []);
+      const marked = edit.type === "toggleMark" ? bold(after).filter((word) => !bold(before).includes(word)) : [];
+      seen.marked += marked.length;
       const saw = shown.get(answer.asked.at(-1)!)!;
-      for (const word of gone) if (!saw.includes(word)) throw new Error(`Seed ${seed}: ${word} went unseen\n${log.slice(-25).join("\n")}\nshown: ${saw}`);
+      for (const word of [...gone, ...marked])
+        if (!saw.includes(word)) throw new Error(`Seed ${seed}: ${word} went unseen\n${log.slice(-25).join("\n")}\nshown: ${saw}`);
     };
     const arrive = async (time: number) => {
       const delivery = toView.shift()!;

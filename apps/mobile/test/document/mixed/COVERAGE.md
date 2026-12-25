@@ -85,6 +85,8 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 | The same, typing in a middle one, which goes                                           | F         | F   | F   | F   | F                  | F       | F       | F      | F     | F     | F       | –       | R "FAULT: the iPad deletes, types over or pastes over four blocks"                                                                |
 | The same from one list, quote or callout into the next; typing in a later line of that | –         | –   | –   | –   | ✗                  | B1      | B1      | ✗      | B1    | B1    | B1      | –       | R "deletes from one list, quote or callout into the next"; as a deletion alone                                                    |
 | Two and four whole lines cut, on the iPad; typing in the line below                    | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "cuts two and four whole lines"                                                                                                 |
+| A mark or a link over two and four blocks, on the iPad; typing in the first, a middle and the last one, and below | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "makes the text of two and four blocks of every family bold", "links the text …" |
+| Bold over four blocks taken off, undone and redone on the iPad; typing in the same places | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "bold over four blocks of every family is taken off, undone and redone" |
 | Undo and redo of the iPad's deletion of two and four blocks; typing in the line below  | B         | B   | B   | B   | B                  | B       | B       | B      | B     | B     | B       | –       | R "undo and redo on the iPad of a deletion"                                                                                       |
 
 - A paragraph changes into heading 2, a bullet, a number and a to-do; heading 3 and each list into a paragraph; a quoted
@@ -97,7 +99,10 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 - Code, whose lines are lines of one block, has no column above. In `together.ranges` it is a family like the others,
   with the same marks. A range that starts in a line of text and ends in code, or the other way round, with a code
   block between: deleted, typed over and pasted over while the browser types in the first block and in the line below,
-  in both orders, and in the last block when its edit arrives first ("a range that starts or ends inside code"). In
+  in both orders, and in the last block when its edit arrives first ("a range that starts or ends inside code"). Bold and
+  a link over lines with code between them and at their end, and off again, while the browser types in that code: the
+  code takes no mark and stays on screen in the browser (**B**, "the iPad makes lines bold and links them, with code
+  between them"); the web's editor would delete code with a mark in it. In
   `together.code`, on the page and in a callout, a quote and a list item, in both orders: both type in the same lines,
   press Enter and Tab, delete and paste (**B**); one side leaves the code with Enter on its last empty line while the
   other types in it (**B**); the browser changes the language and the wrapping while the iPad types (**B**). A line
@@ -116,7 +121,7 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 - "One edit over blocks" is a deletion, typing over them, and a paste of one line and of three. A cut reaches the iPad's
   TypeScript as a deletion; the view puts the copy on the pasteboard first.
 - **An edit over several blocks that the iPad's view has not sent yet when the browser's edit arrives** is refused, and
-  nothing is deleted: R "a deletion over three lines waits in the iPad's view", one order, with the view's own queue
+  nothing changes: R "a deletion over three lines waits in the iPad's view" and "bold over three lines …", one order, with the view's own queue
   (Swift, on a Mac alone) between the person and the TypeScript. The rule itself is held by `test/document/input`: unit
   tests in Swift, and a random run of that queue against the controller.
 - In the row of the iPad's moves the line moves up in half of the families and down in the others; a quote and a callout
@@ -125,12 +130,12 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
   divider is about the line beside it. The same runs against a server without strict updates, the browser's edit first.
 - A list item that goes because both sides moved the one beside it comes back when the older version is restored in the
   browser: V "a list item that went because both sides moved the one beside it comes back from the page's history" (**S**).
-- **What the iPad cannot do at all**, so no row has it as the iPad's edit: format several blocks at once; move a block by
-  dragging it; make a nested item plain text in one step, or the first line of an item a heading; paste rich text. It
+- **What the iPad cannot do at all**, so no row has it as the iPad's edit: give several blocks another type or depth at once; move a block
+  by dragging it; make a nested item plain text in one step, or the first line of an item a heading; paste rich text. It
   refuses the middle ones as `unsupported` and changes nothing.
 - `online` "both clients type in the same and in neighbouring paragraphs" adds a seeded random order of typing, online.
-- `parity` compares the result of single edits with what the browser's own keys and commands do: 33 cases, one side at a
-  time, three of them known differences. Many more are compared without a browser, in
+- `parity` compares the result of single edits with what the browser's own keys and commands do, one side at a
+  time; four are known differences. Many more are compared without a browser, in
   `apps/web/test/documentModelDifferential.test.ts` and `documentModelBlockTypes.test.ts`.
 
 ## Marks, links and what sits inside a line
@@ -141,6 +146,7 @@ bulleted list inside an item. The callout has an emoji and a background. Tests a
 | Overlapping marks                                                                                           | Set on the iPad                                                                                                                                                                                                  | S    | `families.web` marks, `families.ipad` marks                                   |
 | Bold; a to-do checked                                                                                       | Set in the browser, in a line the iPad joins, gives another type, indents or moves up or down                                                                                                                    | F    | I "the browser makes a word bold in a line the iPad joins", "… the iPad moves up or down" |
 | Bold, a link; a to-do checked                                                                               | Set on the iPad, in a line the browser joins, gives another type, splits or indents                                                                                                                              | F    | I "the iPad makes a word bold, links one and checks a to-do"                  |
+| Bold, a link, over four lines | Set on the iPad, while the browser gives one of the lines another type; the others keep the mark | F | R "FAULT: the iPad makes four lines bold, or links them" |
 | A link, however it is stored                                                                                | Taken off, given another address or typed in by the browser; on the iPad typing before, at both edges of, in and after it, deleting or replacing a part, Enter in it, joining the next line to it, undo and redo | B    | L "the iPad edits in and around a link", "the iPad's undo", "the iPad's redo" |
 | A link, however it is stored                                                                                | Its line made a heading or a list in the browser, typing in it on the iPad. The iPad's first: "another block type" in `together.moves`                                                                           | B1   | L "a word the iPad types in a link keeps the link"                            |
 | A link the server or an editor writes today                                                                 | Taken off or given another address on the iPad, typing in its line in the browser                                                                                                                                | B    | L "the iPad takes a link off or changes its address"                          |
@@ -295,8 +301,8 @@ with live rooms, except those that say they need the page's room closed or are a
 | Cards (table, image, toggle, equation, columns, tabs, database, contents)       | yes                    | new                                 | –          | –                           |
 | Content of a newer version                                                      | yes, without a browser | no: today's browser cannot write it | –          | –                           |
 
-"New" fixtures came with this file. The iPad cannot create atoms, cards or unknown content, so those have none of its own;
-nor can it set alignment or colour of a block.
+"New" fixtures came with this file. The iPad cannot create maths, cards or unknown content, so those have none of its own;
+nor can it set alignment or colour of a block. The mentions, dates, page links and link chips it makes are in `together.mentions`.
 
 ## Expected failures
 
@@ -338,16 +344,16 @@ from the web".
 | ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
 | `parity` "known difference ... Backspace" (2)                           | Backspace at the start of a quote's later line, and of the paragraph after a quote, does one thing on the iPad and another on the web. No text is lost. | "Backspace beside a quote": **the owner still has to decide which is wanted** |
 | `parity` "known difference ... Divider" (1)                             | Divider on an empty line of a quote goes below the whole quote on the iPad, and in the place of the line on the web. No text is lost.                   | "Divider in the block type menu"                                              |
+| `parity` "known difference ... Code" (1)                                | Code of several lines made a line of text keeps newline characters on the web and gets line breaks on the iPad. The two look the same.                  | "Code"                                                                        |
 | `together.moves` "known difference" (2, both orders)                    | What the iPad types in a list item the browser swaps with another stands once, at the start of the other item's text.                                   | "Typing in a list item the browser moves"                                     |
 | `together.moves` "both sides move the same line" (the browser's first)  | A list item both sides moved is back where it was, with every word there once.                                                                          | "Both sides move the same list item"                                          |
 | `online` "known difference" (2: the case, and a list the browser wrote) | The browser writes default attributes that content stored through the API lacks, and the iPad's undo is refused.                                        | "Missing default attributes"                                                  |
 
 ## Not yet claimed by any pull request
 
-The pull requests open on 24 December 2026 that change the editor are 78, 91, 92, 98, 100, 101, 102, 103, 105, 106 and 108.
-Going by their descriptions, **none is meant to cure any of the faults above.** 78, 98, 101, 102, 103 and 105 came to `main`
-together with these tests, and with them every pin still fails as it did before. Nothing was tried on the branches of the
-others: whoever merges one runs `test:mixed` on top of it, and a pin that turns red says which fault changed.
+**No pull request merged up to 25 December 2026 cures any of the faults above:** every pin still fails as it did before.
+Of those the table names, 91, 92, 100 and 102 are on `main`; 106 was closed without a merge. Whoever changes the move
+tracker or the sender runs `test:mixed`, and a pin that turns red says which fault changed.
 
 | Fault                                                                                                    | Pins                             | Where a cure would have to be                                                                                                                | The nearest pull request, and why it is not this                                                                                                                    |
 | -------------------------------------------------------------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -359,7 +365,7 @@ others: whoever merges one runs `test:mixed` on top of it, and a pin that turns 
 | A comment loses its passage when its line is moved                                                       | 4, and 1 for the browser's Enter | Server, iPad and web together: the README entry says what it takes                                                                           | None                                                                                                                                                                |
 | A link stored before with fewer attributes cannot be taken off while a browser types in its line         | 2                                | Web: y-tiptap keeps the stored attributes of an unchanged mark. Or the server completes stored links once, which changes pages nobody edited | None                                                                                                                                                                |
 | A link's address changed on one side and the link taken off on the other: the rest of the line is linked | 2                                | Yjs, or both editors: each ends a changed link itself                                                                                        | None                                                                                                                                                                |
-| A line with a mention or a line break in it that both sides join: the text stays, that unit goes         | None here                        | iPad: the move tracker, which carries text alone                                                                                             | 92 found it, pins it in `known-losses.test.ts` on its branch and leaves it uncured                                                                                  |
+| A line with a mention or a line break in it that both sides join: the text stays, that unit goes         | None here                        | iPad: the move tracker, which carries text alone                                                                                             | 92 found it, pins it in `known-losses.test.ts` and leaves it uncured                                                                                  |
 | An empty line beside text both sides moved                                                               | 2                                | iPad: a settle that takes the empty block along                                                                                              | 92, 100, 102 and 106 change when a copy goes, not the block it was in                                                                                               |
 | Today's web deletes content of a newer version                                                           | 1                                | Web                                                                                                                                          | None                                                                                                                                                                |
 | A join in one browser loses what another browser typed                                                   | 1                                | Web: it has no move tracker                                                                                                                  | None                                                                                                                                                                |

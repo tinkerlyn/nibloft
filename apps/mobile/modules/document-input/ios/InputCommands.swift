@@ -130,9 +130,8 @@ extension DocumentInputView: UITextPasteDelegate {
 
   /// The link prompt: a native alert with the address. JavaScript checks it with the read view's link rules.
   func promptLink() {
-    let range = input.selectedRange
-    guard !readOnly, range.length > 0 else { refuse(.unsupported); return }
-    let current = linkHref(at: range)
+    guard let selection = beginLinkPrompt() else { return }
+    let current = firstLink(in: selection)
     let alert = UIAlertController(title: labels["linkTitle"], message: nil, preferredStyle: .alert)
     alert.addTextField { [labels] field in
       field.text = current
@@ -142,28 +141,48 @@ extension DocumentInputView: UITextPasteDelegate {
       field.autocorrectionType = .no
       field.clearButtonMode = .whileEditing
     }
-    alert.addAction(UIAlertAction(title: labels["cancel"], style: .cancel) { [weak self] _ in self?.linkPrompt = nil })
+    alert.addAction(UIAlertAction(title: labels["cancel"], style: .cancel) { [weak self] _ in
+      self?.linkPrompt = nil
+      self?.cancelLinkPrompt()
+    })
     if current != nil {
       alert.addAction(UIAlertAction(title: labels["removeLink"], style: .destructive) { [weak self] _ in self?.finishLinkPrompt(nil) })
     }
     alert.addAction(UIAlertAction(title: labels["save"], style: .default) { [weak self, weak alert] _ in
       self?.finishLinkPrompt(alert?.textFields?.first?.text ?? "")
     })
-    linkPrompt = (alert, range)
+    linkPrompt = alert
     presenter?.present(alert, animated: true) { [weak self, weak alert] in
-      guard let alert, self?.linkPrompt?.alert !== alert else { return }
+      guard let alert, self?.linkPrompt !== alert else { return }
       Self.dismissWhenSettled(alert)
     }
   }
 
-  /// Sends the prompt's answer for the range selected when it opened. Nil or an empty address removes the link.
+  /// The address of the first link in a selection, as the web's link dialog shows it.
+  private func firstLink(in selection: InputSelection) -> String? {
+    guard let first = coordinates.index(of: selection.from.block), let last = coordinates.index(of: selection.to.block), first <= last else { return nil }
+    for index in first...last {
+      let block = projection.blocks[index]
+      let from = index == first ? selection.from.offset : 0
+      let to = index == last ? selection.to.offset : block.length
+      var start = 0
+      for run in block.runs {
+        let end = start + run.text.utf16.count
+        if start < to, end > from, let href = run.marks?.first(where: { $0.type == .link })?.href { return href }
+        start = end
+      }
+    }
+    return nil
+  }
+
+  /// Sends the prompt's answer. Nil or an empty address removes the link.
   func finishLinkPrompt(_ text: String?) {
     guard let prompt = linkPrompt else { return }
     linkPrompt = nil
     // A button tap dismisses the alert itself; an answer given otherwise closes it once its transition has settled.
-    Self.dismissWhenSettled(prompt.alert)
+    Self.dismissWhenSettled(prompt)
     let href = text?.trimmingCharacters(in: .whitespacesAndNewlines)
-    submit(.link(href?.isEmpty == false ? href : nil), range: prompt.range)
+    answerLinkPrompt(href?.isEmpty == false ? href : nil)
   }
 
   /// Dismisses an alert that is on screen once no transition is under way; a dismissal asked for mid-transition is dropped.

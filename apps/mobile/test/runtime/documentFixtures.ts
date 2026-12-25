@@ -148,6 +148,12 @@ export const editCases: Record<EditIntent["type"], (refs: EditRefs) => EditInten
     text: "🖋",
   }),
   toggleMark: ({ first, offset }) => ({ type: "toggleMark", range: range(first, Math.max(0, offset - 1), Math.max(1, offset + 1)), mark: "bold" }),
+  setMark: ({ first, offset }) => ({
+    type: "setMark",
+    range: range(first, Math.max(0, offset - 1), Math.max(1, offset + 1)),
+    mark: "link",
+    attrs: { href: "https://example.com/" },
+  }),
   insertBlock: ({ root }) => ({ type: "insertBlock", before: root, blockType: "orderedList", attrs: { start: 5 } }),
   setBlockAttribute: ({ first }) => ({ type: "setBlockAttribute", block: first, key: "color", value: "red" }),
   setBlockType: ({ first }) => ({ type: "setBlockType", block: first, blockType: "heading", level: 2 }),
@@ -184,6 +190,7 @@ export const codeEdits = new Set<EditIntent["type"]>(["indentCode", "outdentCode
 export const inPlace = new Set<EditIntent["type"]>([
   "replaceText",
   "toggleMark",
+  "setMark",
   "insertHardBreak",
   "insertInline",
   "setBlockAttribute",

@@ -119,7 +119,7 @@ function pasted(rnd: Random) {
   const roll = rnd.next();
   if (roll < 0.15) return "w".repeat(200 + rnd.int(3_000));
   // Around the paste budget's limit for hard breaks in a short Document (about 90).
-  if (roll > 0.96) return Array.from({ length: 50 + rnd.int(100) }, () => typed(rnd)).join(hardBreak);
+  if (roll > 0.93) return Array.from({ length: 50 + rnd.int(100) }, () => typed(rnd)).join(hardBreak);
   const count = roll < 0.6 ? 1 + rnd.int(4) : roll < 0.85 ? 5 + rnd.int(40) : 40 + rnd.int(100);
   const line = () => (rnd.chance(0.2) ? "" : rnd.chance(0.3) ? Array.from({ length: 1 + rnd.int(6) }, () => typed(rnd)).join(hardBreak) : typed(rnd));
   return Array.from({ length: count }, line).join(rnd.pick(["\n", "\r\n"]));
@@ -155,13 +155,15 @@ function singleEdit(rnd: Random, blocks: readonly Block[]): Edit {
   if (roll < 0.86) return { type: rnd.chance(0.6) ? "undo" : "redo" };
   if (roll < 0.88) return { type: "toggleCallout", at: point(block.ref, at) };
   if (roll < 0.94) return { type: "insert", at: point(block.ref, at), text: typed(rnd) };
-  // From one block to another, mostly a near one and in the order of the page: deleted, typed over or pasted over.
+  // From one block to another, mostly a near one and in the order of the page: deleted, typed or pasted over, or marked.
   const start = blocks.indexOf(block);
   const other = rnd.chance(0.7) ? blocks[Math.min(blocks.length - 1, start + 1 + rnd.int(3))] : rnd.pick(blocks);
   const across: Selection = { from: point(block.ref, at), to: point(other.ref, offsetIn(rnd, blockText(other))) };
   const how = rnd.next();
-  if (how < 0.5) return { type: "delete", range: across };
-  return how < 0.8 ? { type: "replace", range: across, text: typed(rnd) } : { type: "paste", range: across, text: pasted(rnd) };
+  if (how < 0.35) return { type: "delete", range: across };
+  if (how < 0.55) return { type: "replace", range: across, text: typed(rnd) };
+  if (how < 0.75) return { type: "paste", range: across, text: pasted(rnd) };
+  return how < 0.92 ? { type: "toggleMark", range: across, mark: rnd.pick(marks) } : { type: "setLink", range: across, href: rnd.pick(["example.com", null]) };
 }
 
 /** Move up or Move down, of the caret's line or of a few lines. */
@@ -919,8 +921,8 @@ test(`random edits from two panes against a concurrent peer keep every replica, 
   if (seeds.length >= 10) expect(byOutcome.get("paste too-large")).toBeGreaterThan(0);
   // Edits over several blocks are made, and refused for a card or protected text in the range.
   if (seeds.length >= 10) {
-    for (const type of ["delete", "replace", "paste"]) expect(byOutcome.get(`${type} over blocks applied`)).toBeGreaterThan(0);
-    expect(byOutcome.get("delete over blocks protected")).toBeGreaterThan(0);
+    for (const type of ["delete", "replace", "paste", "toggleMark", "setLink"]) expect(byOutcome.get(`${type} over blocks applied`)).toBeGreaterThan(0);
+    for (const type of ["delete", "toggleMark"]) expect(byOutcome.get(`${type} over blocks protected`)).toBeGreaterThan(0);
   }
 }, 600_000);
 

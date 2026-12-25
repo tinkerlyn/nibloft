@@ -686,9 +686,9 @@ describe("marks and links", () => {
     refuses(session, { type: "toggleMark", range: range(ref, 2, 2), mark: { type: "bold" } }, "unsupported");
   });
 
-  test("a mark across blocks or over protected content is refused", () => {
+  test("a mark over protected content is refused", () => {
     const session = open([p("one"), p("two ", node("futureInline", {}), " x")]);
-    refuses(session, { type: "toggleMark", range: range(session.ref(0), 0, 2, session.ref(1)), mark: { type: "bold" } }, "unsupported");
+    refuses(session, { type: "toggleMark", range: range(session.ref(0), 0, 6, session.ref(1)), mark: { type: "bold" } }, "protected");
     refuses(session, { type: "toggleMark", range: range(session.ref(1), 2, 6), mark: { type: "bold" } }, "protected");
   });
 
@@ -700,6 +700,12 @@ describe("marks and links", () => {
     applies(session, { type: "undo" });
     expect(session.block(0).runs[1]).toEqual({ text: "map", marks: [{ type: "link", href: "https://old.example" }] });
     applies(session, { type: "setLink", range: range(ref, 4, 7), href: null });
+    expect(session.block(0).runs).toEqual([{ text: "see map here" }]);
+    applies(session, { type: "setLink", range: range(ref, 0, 7), href: "https://example.com" });
+    const link = session.block(0).runs[0];
+    applies(session, { type: "setLink", range: range(ref, 0, 7), href: "example.com" });
+    expect(session.block(0).runs[0]).toEqual(link);
+    applies(session, { type: "undo" });
     expect(session.block(0).runs).toEqual([{ text: "see map here" }]);
     refuses(session, { type: "setLink", range: range(ref, 0, 3), href: "javascript:alert(1)" }, "invalid-text");
     refuses(session, { type: "setLink", range: range(ref, 3, 3), href: "https://example.com" }, "unsupported");

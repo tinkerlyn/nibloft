@@ -274,7 +274,7 @@ extension DocumentInputView {
       marked: input.markedTextRange != nil, revision: projection.revision, textKit2: input.textLayoutManager != nil,
       editable: input.isEditable,
       // Read only after the input wrote it: reading what another app put there asks the person first.
-      pasteboard: step.type == "copy" ? UIPasteboard.general.string : nil, linkPrompt: linkPrompt?.alert.textFields?.isEmpty == false,
+      pasteboard: step.type == "copy" ? UIPasteboard.general.string : nil, linkPrompt: linkPrompt?.textFields?.isEmpty == false,
       menu: menu, caretFitsFont: caretHeight.flatMap { caret in fontHeight.map { abs(caret - $0) < 0.5 } } ?? false,
       bar: bar, shortcuts: shortcuts,
       canUndo: input.undoManager?.canUndo == true, canRedo: input.undoManager?.canRedo == true,

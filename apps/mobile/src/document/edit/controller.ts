@@ -832,52 +832,22 @@ export class DocumentController {
     return { from: end.block !== from.block && length > 0 && from.offset === length ? point(next, 0) : from, to: end };
   }
 
+  /** A mark on a range, or off it. Over several blocks it is an undo step of its own, within the limits of one update. */
   private toggleMark(range: Selection, mark: Mark): Outcome {
     if (mark.type === "link") return this.setLink(range, mark.href);
-    if (range.from.block === range.to.block && range.from.offset === range.to.offset) return refused("unsupported");
-    const intent: EditIntent =
-      mark.type === "color"
-        ? { type: "toggleMark", range, mark: "textColor", attrs: { color: mark.color } }
-        : mark.type === "highlight"
-          ? { type: "toggleMark", range, mark: "highlight", attrs: { color: mark.color } }
-          : { type: "toggleMark", range, mark: mark.type };
-    return this.outcome(this.runner().apply(intent));
+    if (isCaret(range)) return refused("unsupported");
+    const name = mark.type === "color" ? "textColor" : mark.type;
+    const toggle = (runner: Runner) => runner.apply({ type: "toggleMark", range, mark: name, ...("color" in mark && { attrs: { color: mark.color } }) });
+    return range.from.block === range.to.block ? this.outcome(toggle(this.runner())) : this.tried(toggle);
   }
 
-  /** Adds, replaces or removes a link: the old links go, then the new one is added, in one undo step. */
+  /** Adds, replaces or removes a link, in an undo step of its own. */
   private setLink(range: Selection, href: string | null): Outcome {
-    if (range.from.block === range.to.block && range.from.offset === range.to.offset) return refused("unsupported");
-    let target: string | null = null;
-    if (href != null) {
-      target = normalizeHref(href) ?? null;
-      if (!target || !linkTarget(target)) return refused("invalid-text");
-    }
-    // Across blocks the model refuses, writing nothing.
-    if (range.from.block !== range.to.block) return this.outcome(this.runner().apply({ type: "toggleMark", range, mark: "link" }));
-    const located = this.locate(range.from);
-    if (typeof located === "string") return refused(located);
-    const { entry } = located;
-    const from = range.from.offset;
-    const to = range.to.offset;
-    if (to < from || !scalarBoundary(located.text, to)) return refused("invalid-range");
-    if (entry.model?.kind !== "text-block") return refused(isAtom(entry.block) && entry.block.kind === "card" ? "protected" : "unsupported");
-    if (entry.block.protected?.some((span) => span.from < to && from < span.to)) return refused("protected");
-    const linked = linkedStretches(entry.model, from, to);
-    const whole = linked.length === 1 && linked[0].from === from && linked[0].to === to && linked[0].hrefs.size === 1;
-    if (target && whole && linked[0].hrefs.has(target)) return done;
-    if (!target && !linked.length) return done;
-    const block = entry.block.ref;
-    return this.outcome(
-      this.program((runner) => {
-        let result: EditResult = { ok: true, inserted: [], changed: [], removed: [], selection: null };
-        for (const stretch of linked) {
-          result = runner.apply({ type: "toggleMark", range: { from: point(block, stretch.from), to: point(block, stretch.to) }, mark: "link" });
-          if (!result.ok) return result;
-        }
-        if (target) result = runner.apply({ type: "toggleMark", range, mark: "link", attrs: { href: target } });
-        return result;
-      }),
-    );
+    if (isCaret(range)) return refused("unsupported");
+    const target = href == null ? null : normalizeHref(href);
+    if (href != null && !(target && linkTarget(target))) return refused("invalid-text");
+    const set = (runner: Runner) => runner.apply({ type: "setMark", range, mark: "link", attrs: target ? { href: target } : null });
+    return range.from.block === range.to.block ? this.outcome(this.program(set)) : this.tried(set);
   }
 
   /**
@@ -1294,23 +1264,7 @@ function pasteLines(runner: Runner, range: TextRange, lines: readonly string[], 
   return result;
 }
 
-/** The range of the links in [from, to) of a text block: maximal stretches of linked text, with their addresses. */
-function linkedStretches(block: Extract<ModelBlock, { kind: "text-block" }>, from: number, to: number) {
-  const stretches: { from: number; to: number; hrefs: Set<unknown> }[] = [];
-  for (const part of block.inline) {
-    const start = Math.max(from, part.from);
-    const end = Math.min(to, part.to);
-    if (start >= end) continue;
-    const link = part.kind === "text" ? part.marks.find((mark) => mark.type === "link") : undefined;
-    if (!link) continue;
-    const last = stretches.at(-1);
-    if (last && last.to === start) {
-      last.to = end;
-      last.hrefs.add(link.attrs.href);
-    } else stretches.push({ from: start, to: end, hrefs: new Set([link.attrs.href]) });
-  }
-  return stretches;
-}
+const isCaret = ({ from, to }: Selection) => from.block === to.block && from.offset === to.offset;
 
 /** The link at an offset of a text block, or else the one that ends there: as far as text has the same link. */
 function linkAround({ inline }: Extract<ModelBlock, { kind: "text-block" }>, offset: number) {

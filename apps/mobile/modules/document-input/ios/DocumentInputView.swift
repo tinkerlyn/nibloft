@@ -38,8 +38,8 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
   private var initialScrollOffset: CGFloat?
   let undoForwarder = ForwardingUndoManager()
   var barItems: [String: UIBarButtonItem] = [:]
-  /// The open link prompt and the range selected when it opened.
-  var linkPrompt: (alert: UIAlertController, range: NSRange)?
+  /// The open link prompt.
+  var linkPrompt: UIAlertController?
   private var markerViews: [String: UIView] = [:]
   private var spareBars: [UIView] = []
   private var spareLabels: [MarkerLabel] = []
@@ -452,6 +452,24 @@ final class DocumentInputView: ExpoView, UITextViewDelegate {
     let follow = action != .task && (range == nil || range == input.selectedRange) && (mutating || requests.busy)
     requests.add(InputRequest(action: action, target: target, generation: requests.generation, received: CACurrentMediaTime(), followsCaret: follow,
                               replacement: range != nil && range != input.selectedRange))
+    sendNext()
+  }
+
+  /// The link prompt opens over the selection, which it returns: its answer is for that text, wherever changes move it.
+  func beginLinkPrompt() -> InputSelection? {
+    if markedOverlay != nil { finishComposition() }
+    guard !readOnly, input.selectedRange.length > 0, let selection else { refuse(.unsupported); return nil }
+    requests.beginPrompt(over: selection)
+    return selection
+  }
+
+  func cancelLinkPrompt() { requests.endPrompt() }
+
+  /// A nil address removes the link.
+  func answerLinkPrompt(_ href: String?) {
+    if readOnly { requests.endPrompt(); refuse(.readOnly); return }
+    if markedOverlay != nil { finishComposition() }
+    requests.answerPrompt(href, now: CACurrentMediaTime())
     sendNext()
   }
 

@@ -16,8 +16,9 @@ import {
 } from "./projection";
 import { planInsertInline, type InsertInline } from "./inlines";
 import { changeListKind } from "./listKind";
+import { planMark, type MarkEdit } from "./marks";
 import { planAcrossBlocks, type AcrossBlocks, type Refusal } from "./ranges";
-import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName, type MarkName } from "./schema";
+import { documentSchema as schema, validUnicode, type Attribute, type Attributes, type BlockName } from "./schema";
 import { decodePosition, markAttrs, newElement, newChildren, storedMarkAttrs, writeAttributes } from "./wire";
 import { planCallout } from "./callout";
 import { planMoveBlock, type MoveBlock } from "./moveBlock";
@@ -28,7 +29,7 @@ export type EditIntent =
   | AcrossBlocks
   | InsertInline
   | MoveBlock
-  | { type: "toggleMark"; range: TextRange; mark: MarkName; attrs?: Attributes }
+  | MarkEdit
   | {
       type: "insertBlock";
       blockType: Extract<BlockName, "paragraph" | "heading" | "blockquote" | "bulletList" | "orderedList" | "taskList" | "horizontalRule">;
@@ -237,40 +238,7 @@ function hardBreak(entry: Entry, offset: number): Plan {
   };
 }
 
-function toggle(entry: Entry, from: number, to: number, name: MarkName, attrs: Attributes = {}): Plan {
-  if (!Object.hasOwn(schema.marks, name)) return "invalid-mark";
-  const type = schema.marks[name];
-  if (attributesReason(name, attrs, type.spec.attrs ?? {})) return "invalid-attribute";
-  if (from === to) return noChange;
-  const pieces = entry.segments.flatMap((segment) => {
-    if (segment.kind !== "text") return [];
-    let at = segment.start;
-    return segment.pieces.flatMap((piece) => {
-      const start = Math.max(at, from);
-      at += piece.size;
-      const end = Math.min(at, to);
-      return start < end ? [{ segment, start, end, marks: piece.marks }] : [];
-    });
-  });
-  // TipTap considers a mark active when it covers the selected text that can carry it.
-  const matches = (mark: Mark) => mark.type === type && Object.entries(attrs).every(([key, value]) => mark.attrs[key] === value);
-  const excludes = (mark: Mark) => mark.type !== type && mark.type.excludes(type);
-  const remove = pieces.some(({ marks }) => marks.some(matches)) && pieces.every(({ marks }) => marks.some(matches) || marks.some(excludes));
-  const changes = pieces.flatMap(({ segment, start, end, marks }) => {
-    const existing = type.isInSet(marks);
-    const next = remove ? type.removeFromSet(marks) : type.create({ ...existing?.attrs, ...attrs }).addToSet(marks);
-    if (Mark.sameSet(marks, next)) return [];
-    const before = markAttrs(marks);
-    const after = markAttrs(next);
-    const patch = Object.fromEntries(
-      [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((key) => before[key] !== after[key]).map((key) => [key, after[key] ?? null]),
-    );
-    return [{ y: segment.y, index: start - segment.start, length: end - start, patch }];
-  });
-  return changes.length ? () => changes.forEach(({ y, index, length, patch }) => y.format(index, length, patch)) : noChange;
-}
-
-function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { type: "replaceText" | "toggleMark" }>, read: ReadBlock): Plan {
+function replaceText(snapshot: Inspection, intent: Extract<EditIntent, { type: "replaceText" }>, read: ReadBlock): Plan {
   const from = snapshot.entries.get(intent.range.from.block);
   const to = snapshot.entries.get(intent.range.to.block);
   if (!from || !to) return "missing-block";
@@ -292,16 +260,8 @@ function rangeEdit(snapshot: Inspection, intent: Extract<EditIntent, { type: "re
   }
   if (end < start) return "invalid-range";
   if (touchesProtected(from, start, end)) return "protected-content";
-  if (intent.type === "toggleMark" && isCode(from)) return "unsupported-structure";
   read(from);
-  const y = from.y as Y.XmlElement;
-  if (intent.type === "replaceText") return withCaret(replace(from, start, end, intent.text), y, start + intent.text.length);
-  const plan = toggle(from, start, end, intent.mark, intent.attrs);
-  if (typeof plan === "string" || plan === noChange) return plan;
-  return () => {
-    plan();
-    return { anchor: { y, offset: start }, head: { y, offset: end } };
-  };
+  return withCaret(replace(from, start, end, intent.text), from.y as Y.XmlElement, start + intent.text.length);
 }
 
 export function allows(snapshot: Inspection, entry: Entry, remove: number, ...insert: ProseMirrorNode[]) {
@@ -1347,8 +1307,9 @@ function moveBelow(above: Entry, entry: Entry): Plan {
 
 export function planEdit(fragment: Y.XmlFragment, inspection: Inspection, intent: EditIntent, read: ReadBlock, trailingParagraph = false): Plan | Refusal {
   if (intent.type === "insertInline") return planInsertInline(inspection, intent, read);
+  if (intent.type === "toggleMark" || intent.type === "setMark") return planMark(inspection, intent, read);
+  if (intent.type === "replaceText") return replaceText(inspection, intent, read);
   if (intent.type === "indentCode" || intent.type === "outdentCode") return planIndentCode(inspection, intent, read);
-  if ("range" in intent) return rangeEdit(inspection, intent, read);
   if (intent.type === "replaceAcrossBlocks") return planAcrossBlocks(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "moveBlock") return planMoveBlock(fragment, inspection, intent, read, trailingParagraph);
   if (intent.type === "insertListItem") return insertListItem(inspection, intent, read);

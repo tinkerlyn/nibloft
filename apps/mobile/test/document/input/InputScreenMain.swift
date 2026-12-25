@@ -36,6 +36,7 @@ while let line = readLine() {
   case "undo": screen.submit(.undo)
   case "moveUp": screen.submit(.moveUp)
   case "moveDown": screen.submit(.moveDown)
+  case "bold": screen.submit(.mark(.bold))
   default: break
   }
   if let delivery = command.deliver { try screen.deliver(delivery) }
