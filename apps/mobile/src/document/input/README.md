@@ -61,6 +61,14 @@ position. Explicit replacements from the keyboard keep their captured ranges,
 moved past the earlier members. A user selection change takes precedence over
 a delayed landing selection, and later keys then start from the new selection.
 
+Moving the caret makes UIKit's keyboard finish the keys waiting with it, inside
+the `selectedRange` setter. So a key can arrive while Swift applies a delivery,
+above all in the first burst after a page opens, when the keyboard is slowest.
+Such a key is queued like any other: it follows the caret and is sent once the
+delivery is applied. The text view never inserts it itself, which would put it
+on display without it reaching JavaScript, and put every later offset out of
+step.
+
 JavaScript applies the members in order in one turn. Consecutive insertions
 that continue at the previous landing point, and consecutive backward
 deletions, become one model edit; that group's patch and landing selection
@@ -290,14 +298,19 @@ The result lists the passed cases and, for paced typing and for the nine-key
 burst typed while a remote edit makes the first key stale, the display timing
 samples sorted (`samplesMs`) and in arrival order (`inOrderMs`). The burst also
 records the size of each batch it sent (`batches`); the check fails unless the
-queued keys went out together. The check then loads a second Document of 6,015
-blocks: 5,000 numbered items in lists of 1,000, every fifth with a nested
+queued keys went out together. The check then opens the sample Document ten
+times and types a first burst into each new view, with keys that the keyboard
+finishes while the view moves its caret (`prototypeBurstCheck.ts`). Last, it
+loads a second Document of 6,015 blocks: 5,000 numbered items in lists of 1,000, every fifth with a nested
 to-do, with a card and quotes two levels deep between the lists. It types paced
 keys and the same burst at item 2,500, scrolls from top to bottom, and fails if more than 300
 gutter views are alive at once; the result's `decorations` lists the counts it
 saw (about 30, one screen). The polling during timed typing waits for the
 timing events before it inspects the view, because an inspection holds the
 main thread.
+
+Without a simulator, `test/document/input-keys.test.ts` compiles the same text
+view and queue for Mac Catalyst and types into them (`InputKeysTests.swift`).
 
 On an iPad Air 11-inch (M4) simulator in a Debug build, an earlier run with
 one edit in flight gave 173 ms median and 231 ms p95 for the burst; batching

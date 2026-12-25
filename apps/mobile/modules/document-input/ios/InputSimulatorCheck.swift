@@ -50,6 +50,40 @@ private struct CheckError: LocalizedError {
   var errorDescription: String? { message }
 }
 
+/// The text view's input delegate for a moment, in the keyboard's place: hands each change on to it, and types one waiting
+/// key whenever the view moves its own caret, as the keyboard does with keys that came in quicker than it takes them.
+private final class WaitingKeys: NSObject, UITextInputDelegate {
+  private var keys: [Character]
+  private weak var view: DocumentInputView?
+  private weak var keyboard: UITextInputDelegate?
+
+  init(_ text: String, for view: DocumentInputView, before keyboard: UITextInputDelegate) {
+    keys = Array(text)
+    self.view = view
+    self.keyboard = keyboard
+  }
+
+  func selectionDidChange(_ textInput: UITextInput?) {
+    keyboard?.selectionDidChange(textInput)
+    guard let view, view.mutating, !keys.isEmpty else { return }
+    let key = keys.removeFirst()
+    if keys.isEmpty { view.input.inputDelegate = keyboard }
+    view.input.insertText(String(key))
+  }
+
+  func selectionWillChange(_ textInput: UITextInput?) { keyboard?.selectionWillChange(textInput) }
+  func textWillChange(_ textInput: UITextInput?) { keyboard?.textWillChange(textInput) }
+  func textDidChange(_ textInput: UITextInput?) { keyboard?.textDidChange(textInput) }
+  func conversationContext(_ context: UIConversationContext?, didChange textInput: UITextInput?) {
+    keyboard?.conversationContext(context, didChange: textInput)
+  }
+  override func responds(to selector: Selector!) -> Bool { super.responds(to: selector) || keyboard?.responds(to: selector) == true }
+  override func forwardingTarget(for selector: Selector!) -> Any? { keyboard }
+}
+
+/// Held here: a text view does not retain its input delegate.
+private var waitingKeys: WaitingKeys?
+
 extension DocumentInputView {
   func checkStep(_ json: String) throws -> String {
     let step = try JSONDecoder().decode(CheckCommand.self, from: Data(json.utf8))
@@ -134,6 +168,10 @@ extension DocumentInputView {
       for character in text {
         if character == "\u{8}" { input.deleteBackward() } else { input.insertText(String(character)) }
       }
+    case "waitingKeys":
+      guard let text = step.text, let keyboard = input.inputDelegate else { throw CheckError(message: "No keyboard for the waiting keys") }
+      waitingKeys = WaitingKeys(text, for: self, before: keyboard)
+      input.inputDelegate = waitingKeys
     case "backspace": input.deleteBackward()
     case "key":
       guard let command = input.keyCommands?.first(where: { $0.propertyList as? String == step.name }) else {
