@@ -2,7 +2,7 @@ import { Component, type ReactNode } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
 import type { PluginBlock } from "@nibloft/shared";
 import { blockRenderer, capturePluginAccess, useAppPluginsVersion } from "./registry";
-import { findEmbed } from "./embeds";
+import { findEmbed, type EmbedProvider } from "./embeds";
 import { authorizedPageWorkspace } from "../lib/offline-authorization";
 import { t } from "@nibloft/shared";
 
@@ -15,6 +15,8 @@ export interface PluginNodeOptions {
   /** The page's space; null when it isn't known here, undefined on public pages, which have none to check. */
   workspaceId: string | null | undefined;
   pluginCanWrite?: () => boolean;
+  /** On a public page: the embed providers its addresses need, sent with it. */
+  published?: EmbedProvider[];
 }
 
 class Boundary extends Component<{ children: ReactNode; label: string }, { error: string | null }> {
@@ -55,7 +57,7 @@ function parse(data: unknown): Record<string, unknown> {
 /** A block of a plugin in a page: drawn by the plugin's component, or a placeholder when the plugin is off. */
 export function PluginBlockView({ node, extension, editor, updateAttributes }: NodeViewProps) {
   useAppPluginsVersion();
-  const { pluginId, pluginName, block, pageId, pluginCanWrite } = extension.options as PluginNodeOptions;
+  const { pluginId, pluginName, block, pageId, pluginCanWrite, published } = extension.options as PluginNodeOptions;
   const workspace = blockWorkspace(extension.options as PluginNodeOptions);
   const Renderer = blockRenderer(pluginId, block.id, workspace, pageId ?? undefined);
   const current = capturePluginAccess(pluginId, workspace, pageId ?? undefined);
@@ -65,7 +67,7 @@ export function PluginBlockView({ node, extension, editor, updateAttributes }: N
         <Boundary label={block.title}>
           <Renderer data={parse(node.attrs.data)} setData={(d) => {
             if (!editor.isDestroyed && editor.isEditable && current() && pluginCanWrite?.() !== false) updateAttributes({ data: JSON.stringify(d) });
-          }} editable={editor.isEditable} pageId={pageId} findEmbed={(url) => findEmbed(url, workspace, pageId ?? undefined)} />
+          }} editable={editor.isEditable} pageId={pageId} findEmbed={(url) => findEmbed(url, { workspaceId: workspace, pageId: pageId ?? undefined, published })} />
         </Boundary>
       ) : (
         <Placeholder>

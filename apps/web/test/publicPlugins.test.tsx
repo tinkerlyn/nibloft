@@ -6,6 +6,7 @@ import type { DatabaseProperty } from "@nibloft/shared";
 import { activate as activateEmbed } from "../../server/plugins/embed/client.js";
 import { Cell } from "../src/database/Cell";
 import { baseExtensions } from "../src/editor/extensions";
+import type { EmbedProvider } from "../src/plugins/embeds";
 import { PluginBlockView } from "../src/plugins/PluginBlockView";
 import { activateClient, loadPlugins, setEnabledPlugins } from "../src/plugins/registry";
 import { DatabasePluginWorkspace } from "../src/plugins/resourceScope";
@@ -26,17 +27,13 @@ const plugin = (enabled: boolean) => ({
   formulaFunctions: [],
 });
 
-/** A plugin without any code, which only declares an embed provider. */
-const miro = {
-  ...plugin(true),
-  id: "miro",
-  blocks: [],
-  embeds: [{ name: "Miro", match: ["miro.com/app/board/{id}"], src: "https://miro.com/app/live-embed/{id}/", origins: ["https://miro.com"] }],
-};
+/** An embed provider, as the server sends it with a public page that names its site. */
+const miro = { name: "Miro", match: ["miro.com/app/board/{id}"], src: "https://miro.com/app/live-embed/{id}/", origins: ["https://miro.com"] };
+const board = "https://miro.com/app/board/abc";
 
 /** A visitor without an account, on a server with the plugin on or off. */
 async function visit(enabled: boolean) {
-  vi.stubGlobal("fetch", async () => Response.json({ plugins: [plugin(enabled), miro] }));
+  vi.stubGlobal("fetch", async () => Response.json({ plugins: [plugin(enabled)] }));
   await loadPlugins();
   await activateClient({ id: "embed" }, (sdk) => {
     activateEmbed(sdk);
@@ -44,7 +41,7 @@ async function visit(enabled: boolean) {
   });
 }
 /** The block as the read-only view with these options draws it. */
-function drawBlock(view: { publicToken?: string; pageId?: string; workspaceId?: string }, url = "https://youtu.be/dQw4w9WgXcQ") {
+function drawBlock(view: { publicToken?: string; pageId?: string; workspaceId?: string; embeds?: EmbedProvider[] }, url = "https://youtu.be/dQw4w9WgXcQ") {
   const extension = baseExtensions({ collaborative: false, plugins: [plugin(true)], ...view }).find((e) => e.name === "plugin_embed__embed")!;
   const props = {
     node: { attrs: { data: JSON.stringify({ kind: "frame", url }) } },
@@ -69,14 +66,13 @@ afterEach(() => {
 it("draws the blocks and columns of plugins that are on for visitors of a public page", async () => {
   await visit(true);
   expect(drawBlock({ publicToken: "token", pageId: "page" })).toContain('<iframe src="https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ"');
-  expect(drawBlock({ publicToken: "token", pageId: "page" }, "https://miro.com/app/board/abc")).toContain('<iframe src="https://miro.com/app/live-embed/abc/"');
+  expect(drawBlock({ publicToken: "token", pageId: "page", embeds: [miro] }, board)).toContain('<iframe src="https://miro.com/app/live-embed/abc/"');
   expect(renderToStaticMarkup(<DatabasePluginWorkspace.Provider value={undefined}>{cell}</DatabasePluginWorkspace.Provider>)).toContain("<b>4 stars</b>");
 });
 
-it("shows a link instead of the frame of a provider whose plugin is off", async () => {
+it("shows a link instead of the frame when the public page came without the provider", async () => {
   await visit(true);
-  setEnabledPlugins(["embed"]);
-  expect(drawBlock({ publicToken: "token", pageId: "page" }, "https://miro.com/app/board/abc")).toContain('<a href="https://miro.com/app/board/abc"');
+  expect(drawBlock({ publicToken: "token", pageId: "page" }, board)).toContain('<a href="https://miro.com/app/board/abc"');
 });
 
 it("keeps them undrawn on a public page when the plugin is off", async () => {

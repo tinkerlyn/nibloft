@@ -352,6 +352,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           url: `/api/public/${link.token}/pages/${p.id}/file`,
         }
       : undefined;
+    const content = !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null;
     // Of a row, its place among the others and when it changed are not published: the latter is a column's business.
     const quiet = p.kind === "row" && !link.wholeDatabases;
     return {
@@ -364,7 +365,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
       cover: publicCover(link, p.cover, filePage),
       coverPosition: p.coverPosition,
       coverCredit: p.coverCredit ?? null,
-      content: !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null,
+      content,
+      embeds: content ? app.plugins.publishedEmbeds(content) : [],
       row,
       ...(body && { body }),
     };

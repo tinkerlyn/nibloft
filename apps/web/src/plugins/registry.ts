@@ -563,9 +563,9 @@ export const propertyCell = (pluginId: string, typeId: string, workspaceId: stri
 export const blockRenderer = (pluginId: string, blockId: string, workspaceId: string | null | undefined, pageId?: string) =>
   drawsIn(pluginId, workspaceId, pageId) ? renderers.get(`${pluginId}.${blockId}`) : undefined;
 
-/** Embed providers declared by the plugins that are on (and allowed) here. */
-export const embedProviders = (workspaceId: string | null | undefined, pageId?: string) =>
-  [...embeds].flatMap(([pluginId, list]) => (drawsIn(pluginId, workspaceId, pageId) ? list : []));
+/** Embed providers declared by the plugins that are on and allowed in this space. */
+export const embedProviders = (workspaceId: string | null, pageId?: string) =>
+  [...embeds].flatMap(([pluginId, list]) => (pluginAvailableInWorkspace(pluginId, workspaceId, pageId) ? list : []));
 
 async function loadClient(p: ClientPluginInfo, generation: number) {
   const mod = await import(/* @vite-ignore */ p.clientUrl!);
@@ -753,7 +753,7 @@ export async function loadPlugins(signal?: AbortSignal): Promise<ClientPluginInf
   };
   checkSession();
   if (!fromOffline && plugins.some((p) => p.enabled)) acceptPluginList(policy);
-  // An older server sends none.
+  // An older server sends none, and visitors without an account get none: a public page brings its own.
   for (const p of plugins) embeds.set(p.id, p.embeds ?? []);
   setEnabledPlugins(plugins.filter((p) => p.enabled).map((p) => p.id));
   const generation = catalogueGeneration;

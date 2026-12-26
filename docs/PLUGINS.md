@@ -120,7 +120,12 @@ iPad app, and still live in `packages/shared/src/video.ts`.
 
 An administrator who only wants to show their own Grafana or another tool needs no plugin: **Administration › Plugins ›
 Embeds › Other sites to embed** takes `https` origins, one per line. Addresses on these sites are framed as they are. The
-site must allow being framed (`frame-ancestors`, `X-Frame-Options`). A plugin can offer such a setting too: `"embedSites"`
+site must allow being framed (`frame-ancestors`, `X-Frame-Options`).
+
+Everyone signed in, guests included, receives the whole list of providers and allowed sites with the app, so internal host
+names in it are not secret from them. Visitors of a public page receive only those of the sites that page names.
+
+A plugin can offer such a setting too: `"embedSites"`
 in its manifest names a setting of type `text`, which Nibloft then checks and uses this way.
 
 ## Server side (`server.js`)

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { pluginManifestSchema } from "@nibloft/shared";
-import { plugins } from "../src/db/schema.js";
+import { pages, plugins } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 const DEMO_SERVER = `
@@ -202,7 +202,7 @@ describe("plugins", () => {
 });
 
 describe("embed providers", () => {
-  const embeds = async (id: string, client = new Client(app)) =>
+  const embeds = async (id: string, client = alice) =>
     ((await client.get("/api/plugins")).json().plugins as { id: string; embeds: { id: string; origins: string[] }[] }[]).find((p) => p.id === id)!.embeds;
 
   it("come from plugins that are on, one with only a manifest included, without the entries that can't be used", async () => {
@@ -228,6 +228,25 @@ describe("embed providers", () => {
     const settings = { allowedSites: "https://*.example.org https://ok.example.org" };
     app.db.update(plugins).set({ settings }).where(eq(plugins.id, "embed")).run();
     expect((await embeds("embed")).slice(5).map((e) => e.origins)).toEqual([["https://ok.example.org"]]);
+  });
+
+  it("reach visitors only for the sites the public page names", async () => {
+    await boris.patch("/api/admin/plugins/embed", { values: { allowedSites: "https://grafana.example.org https://secret.example.org https://grafana.example" } });
+    const pageId = await boris.createPage(await boris.personalWorkspace(), "Status");
+    const data = JSON.stringify({ kind: "frame", url: "https://GRAFANA.example.org:443/d/1" });
+    app.db
+      .update(pages)
+      .set({ contentJson: { type: "doc", content: [{ type: "plugin_embed__embed", attrs: { data } }] } })
+      .where(eq(pages.id, pageId))
+      .run();
+    const { token } = (await boris.put(`/api/pages/${pageId}/public-link`, {})).json().link;
+    const visitor = new Client(app);
+    const list = await visitor.get("/api/plugins");
+    expect(list.json().plugins.find((p: { id: string }) => p.id === "embed")).toMatchObject({ enabled: true, embeds: [] });
+    const published = async () => (await visitor.get(`/api/public/${token}/pages/${pageId}`)).json().page.embeds;
+    expect(await published()).toEqual([{ id: "site", name: "grafana.example.org", match: ["grafana.example.org"], origins: ["https://grafana.example.org"] }]);
+    await boris.patch("/api/admin/plugins/embed", { enabled: false });
+    expect(await published()).toEqual([]);
   });
 });
 

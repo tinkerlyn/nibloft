@@ -19,6 +19,9 @@ export interface Embed extends Pick<EmbedProvider, "name" | "icon" | "height" | 
   src: string;
 }
 
+/** What a provider may ask for on top of what every embed may do. Checked here too: this ends up in the frame. */
+const PERMISSIONS = ["camera", "microphone", "display-capture"];
+
 function parseUrl(raw: string): URL | null {
   try {
     return new URL(raw);
@@ -52,17 +55,27 @@ export function embedFor(raw: string, providers: EmbedProvider[]): Embed | null 
   const url = parseUrl(raw);
   if (!url || url.protocol !== "https:" || url.username || url.password) return null;
   // Video sites are listed in packages/shared/src/video.ts, for the Video block and the iPad too.
-  const video = videoSource(url.href, globalThis.location?.hostname, brandingNow().peertubeOrigins);
+  // The plugin's former list also read "youtu.be/id&t=90", "watch?v=id?t=90" and "dai.ly/id/", which saved pages may hold.
+  const [path = "", ...query] = url.href.split(/[?&]/);
+  const address = `${path.replace(/\/$/, "")}?${query.join("&")}`;
+  const video = videoSource(address, globalThis.location?.hostname, brandingNow().peertubeOrigins);
   if (video?.kind === "player") return { name: VIDEO_PROVIDER_NAMES[video.provider], src: video.embedUrl };
   for (const { match, src: template, origins, name, icon, height, ratio, permissions } of providers) {
     const values = match.map((pattern) => matchAddress(pattern, url)).find((found) => found);
     if (!values) continue;
     const src = template?.replace(/\{(\w+)\}/g, (_, key: string) => (key === "address" ? encodeURIComponent(url.href) : (values.get(key) ?? ""))) ?? url.href;
-    const origin = parseUrl(src)?.origin;
-    if (origin && origins.includes(origin) && origin !== globalThis.location?.origin) return { name, icon, src, height, ratio, permissions };
+    const frame = parseUrl(src);
+    if (frame?.protocol !== "https:" || !origins.includes(frame.origin) || frame.origin === globalThis.location?.origin) continue;
+    return { name, icon, src, height, ratio, permissions: permissions?.filter((permission) => PERMISSIONS.includes(permission)) };
   }
   return null;
 }
 
-/** The frame for an address in a page of this space (undefined: a public page), from the plugins that are on and allowed there. */
-export const findEmbed = (url: string, workspaceId: string | null | undefined, pageId?: string) => embedFor(url, embedProviders(workspaceId, pageId));
+/**
+ * The frame for an address in a page of this space, from the plugins that are on and allowed there. On a public page
+ * (undefined), from the providers sent with the page.
+ */
+export const findEmbed = (
+  url: string,
+  { workspaceId, pageId, published = [] }: { workspaceId: string | null | undefined; pageId?: string; published?: EmbedProvider[] },
+) => embedFor(url, workspaceId === undefined ? published : embedProviders(workspaceId, pageId));

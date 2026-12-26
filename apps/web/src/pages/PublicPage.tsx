@@ -14,6 +14,7 @@ import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
 import { CoverBanner } from "../components/PageCover";
 import { PageGlyph } from "../lib/icons";
 import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
+import type { EmbedProvider } from "../plugins/embeds";
 import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { publicSurfaces } from "../page-types/registry";
 import { hasTypedBody } from "../page-types/type";
@@ -39,6 +40,7 @@ export function PublicPage() {
           page: PageSummary & {
             updatedAt: string;
             content: JSONContent | null;
+            embeds?: EmbedProvider[];
             row: PublicRow | null;
             fullWidth: boolean;
             propertiesView?: PropertiesView;
@@ -147,7 +149,7 @@ export function PublicPage() {
             )}
             {hasDocumentBody(page.data) && page.data.content && (
               <div className="mt-6">
-                <PublicContent content={page.data.content} token={token} pageId={page.data.id} />
+                <PublicContent content={page.data.content} token={token} pageId={page.data.id} embeds={page.data.embeds} />
               </div>
             )}
           </>

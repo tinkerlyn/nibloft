@@ -33,6 +33,9 @@ it.each<[string, string | null, number?, string?]>([
   ["https://dai.ly/x8abc12", "https://www.dailymotion.com/embed/video/x8abc12"],
   [`https://open.spotify.com/track/${id}?si=x`, `${spotify}/track/${id}`, 152],
   [`https://open.spotify.com/intl-fr/album/${id}`, `${spotify}/album/${id}`, 352],
+  ["https://dai.ly/x8abc12/", "https://www.dailymotion.com/embed/video/x8abc12"],
+  ["https://youtu.be/dQw4w9WgXcQ&feature=share", `${tube}/dQw4w9WgXcQ`],
+  ["https://www.youtube.com/watch?v=dQw4w9WgXcQ?t=90", `${tube}/dQw4w9WgXcQ`, undefined, `${tube}/dQw4w9WgXcQ?start=90`],
   ["https://www.loom.com/share/0123abcd4567ef", "https://www.loom.com/embed/0123abcd4567ef"],
   [figma, `https://www.figma.com/embed?embed_host=nibloft&url=${encodeURIComponent(figma)}`],
   ["https://www.google.com/maps/embed?pb=map", "https://www.google.com/maps/embed?pb=map", 400],
@@ -85,4 +88,14 @@ it("never frames this site, nor an origin the provider didn't declare", () => {
   expect(find("https://notes.example.org/page/2")).toBeNull();
   expect(find("https://a.example/x")).toBeNull();
   expect(find("https://ok.example/d/1?from=now")?.src).toBe("https://ok.example/d/1?from=now");
+});
+
+it("checks again what goes in the frame, whatever the server sent", () => {
+  const provider = { name: "x", match: ["a.example"], origins: ["https://a.example", "null", "http://a.example"] };
+  for (const src of ["javascript:alert(1)", "data:text/html,x", "http://a.example/", "blob:https://a.example/1", "https://b.example/"]) {
+    providers = [{ ...provider, src }];
+    expect(find("https://a.example/"), src).toBeNull();
+  }
+  providers = [{ ...provider, permissions: ["camera", "geolocation", "camera; geolocation"] }];
+  expect(find("https://a.example/")?.permissions).toEqual(["camera"]);
 });

@@ -77,11 +77,11 @@
       },
       "type": "text",
       "help": {
-        "en": "One https address per line, without a path: https://grafana.example.org. Links to these sites can be shown in pages, if the site itself allows being framed. The list reaches everyone who opens this Nibloft, visitors of public pages included.",
-        "fr": "Une adresse https par ligne, sans chemin : https://grafana.example.org. Les liens vers ces sites peuvent s'afficher dans les pages, si le site lui-même l'autorise. La liste est transmise à toutes les personnes qui ouvrent ce Nibloft, y compris les visiteurs des pages publiques.",
-        "de": "Eine https-Adresse pro Zeile, ohne Pfad: https://grafana.example.org. Links zu diesen Websites können in Seiten angezeigt werden, wenn die Website das Einbetten erlaubt. Die Liste wird an alle übermittelt, die dieses Nibloft öffnen, auch an Besucher öffentlicher Seiten.",
-        "es": "Una dirección https por línea, sin ruta: https://grafana.example.org. Los enlaces a estos sitios se pueden mostrar en las páginas, si el propio sitio lo permite. La lista llega a todas las personas que abren este Nibloft, incluidos los visitantes de páginas públicas.",
-        "it": "Un indirizzo https per riga, senza percorso: https://grafana.example.org. I link a questi siti possono essere mostrati nelle pagine, se il sito stesso lo consente. L'elenco viene inviato a chiunque apra questo Nibloft, compresi i visitatori delle pagine pubbliche."
+        "en": "One https address per line, without a path: https://grafana.example.org. Links to these sites can be shown in pages, if the site itself allows being framed. Everyone who signs in here, guests included, can find out the whole list; visitors of a public page only the sites it links to.",
+        "fr": "Une adresse https par ligne, sans chemin : https://grafana.example.org. Les liens vers ces sites peuvent s'afficher dans les pages, si le site lui-même l'autorise. Toutes les personnes qui se connectent ici, invités compris, peuvent connaître la liste entière ; les visiteurs d'une page publique, seulement les sites vers lesquels elle a des liens.",
+        "de": "Eine https-Adresse pro Zeile, ohne Pfad: https://grafana.example.org. Links zu diesen Websites können in Seiten angezeigt werden, wenn die Website das Einbetten erlaubt. Alle, die sich hier anmelden, auch Gäste, können die ganze Liste erfahren; Besucher einer öffentlichen Seite nur die Websites, auf die sie verlinkt.",
+        "es": "Una dirección https por línea, sin ruta: https://grafana.example.org. Los enlaces a estos sitios se pueden mostrar en las páginas, si el propio sitio lo permite. Todas las personas que inician sesión aquí, incluidos los invitados, pueden conocer la lista completa; los visitantes de una página pública, solo los sitios a los que enlaza.",
+        "it": "Un indirizzo https per riga, senza percorso: https://grafana.example.org. I link a questi siti possono essere mostrati nelle pagine, se il sito stesso lo consente. Chiunque acceda qui, ospiti compresi, può conoscere l'intero elenco; i visitatori di una pagina pubblica solo i siti a cui rimanda."
       }
     },
     {

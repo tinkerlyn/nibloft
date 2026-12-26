@@ -858,7 +858,10 @@ export class PluginManager {
     return [...this.installed.values()].flatMap((p) => (p.runtime && p.manifest.client ? p.manifest.connectOrigins : []));
   }
 
-  /** Every installed plugin's blocks (so pages keep them even when a plugin is off), and the enabled ones' code. */
+  /**
+   * Every installed plugin's blocks (so pages keep them even when a plugin is off), and the enabled ones' code. Embed
+   * providers only for people signed in: see publishedEmbeds.
+   */
   clientList(userId?: string): (ClientPluginInfo & { embeds: EmbedProvider[] })[] {
     const allowed = pluginsAllowed(this.db, pluginAccountScope(userId));
     return [...this.installed.values()].map((p) => {
@@ -872,9 +875,22 @@ export class PluginManager {
         blocks: p.manifest.blocks.map(localizeBlock),
         propertyTypes: p.manifest.propertyTypes.map(localizePropertyType),
         formulaFunctions: enabled ? (p.runtime?.formulas.map((f) => f.info) ?? []) : [],
-        embeds: enabled ? this.embedProviders(p) : [],
+        embeds: enabled && userId ? this.embedProviders(p) : [],
       };
     });
+  }
+
+  /**
+   * The embed providers a published page needs: those of the sites it names. Visitors get only these, as the whole list
+   * can hold the names of internal sites.
+   */
+  publishedEmbeds(content: ProseMirrorNode): EmbedProvider[] {
+    const hosts = new Set(JSON.stringify(content).match(/https:\/\/[^\s"\\/?#]+/gi)?.map((origin) => URL.parse(origin)?.host));
+    if (!hosts.size) return [];
+    const needed = [...this.installed.values()]
+      .flatMap((p) => (p.runtime ? this.embedProviders(p) : []))
+      .filter((p) => p.match.some((pattern) => hosts.has(pattern.split(/[/?]/)[0])));
+    return needed.length && pluginsAllowed(this.db, pluginAccountScope()) ? needed : [];
   }
 
   /** The plugin's embed providers, then the sites its administrator allowed. */

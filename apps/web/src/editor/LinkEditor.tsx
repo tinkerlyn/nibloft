@@ -411,7 +411,7 @@ function EmbedButton({ editor, target, href }: { editor: Editor; target: { from:
   const { pageId, pluginCanWrite } = options;
   const workspace = blockWorkspace(options);
   const allowed = capturePluginAccess("embed", workspace, pageId ?? undefined);
-  const embed = allowed() ? findEmbed(href, workspace, pageId ?? undefined) : null;
+  const embed = allowed() ? findEmbed(href, { workspaceId: workspace, pageId: pageId ?? undefined }) : null;
   if (!embed) return null;
   return (
     <button
