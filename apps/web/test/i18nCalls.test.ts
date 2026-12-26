@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { en } from "../../../packages/shared/src/i18n/en";
 
@@ -23,5 +24,17 @@ describe("interface texts", () => {
       }
     }
     expect(missing).toEqual([]);
+  });
+
+  it("hold no code comment: “// …” between two tags is printed on the page", () => {
+    const printed: string[] = [];
+    for (const file of sources(join(__dirname, "../src")).filter((f) => f.endsWith(".tsx"))) {
+      const visit = (node: ts.Node) => {
+        if (ts.isJsxText(node) && /^\s*\/[/*]/m.test(node.text)) printed.push(`${file.split("/src/")[1]}: ${node.text.trim()}`);
+        ts.forEachChild(node, visit);
+      };
+      visit(ts.createSourceFile(file, readFileSync(file, "utf8"), ts.ScriptTarget.Latest));
+    }
+    expect(printed).toEqual([]);
   });
 });

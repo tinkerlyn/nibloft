@@ -122,7 +122,7 @@ body {
    One set of durations and curves for the whole interface, so that everything moves the same way:
    - fast (120 ms): hovers, presses, colours;
    - base (180 ms): menus, popovers, toolbars;
-   - slow (240 ms): dialogs, the sidebar, page changes.
+   - slow (240 ms): dialogs, the sidebar.
    Closing ones play while the element has data-closing, before it unmounts.
    "backwards" leaves no transform once done, so fixed children stay fixed.
    With "reduce motion" asked by the system, nothing moves (see the end of this section). */

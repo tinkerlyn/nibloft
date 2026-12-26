@@ -24,6 +24,7 @@ export function setTheme(choice: ThemeChoice) {
   applyTheme(choice);
 }
 
+/** public/theme.js does the same before the app has loaded: change both together. */
 export function applyTheme(choice = getTheme()) {
   const dark = choice === "dark" || (choice === "system" && prefersDark.matches);
   document.documentElement.classList.toggle("dark", dark);

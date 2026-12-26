@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { dayString, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import { api } from "../lib/api";
 
@@ -22,6 +22,8 @@ export function useTasks(filters: TaskFilters = {}, opts: { enabled?: boolean } 
     queryFn: () => api<TasksResponse>(`/tasks${query ? `?${query}` : ""}`),
     enabled: opts.enabled ?? true,
     staleTime: 0,
+    // Changing a filter keeps the list on screen until the new one is there.
+    placeholderData: keepPreviousData,
     refetchOnWindowFocus: true,
   });
 }
