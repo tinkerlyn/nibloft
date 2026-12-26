@@ -23,15 +23,7 @@ RUN pnpm build \
  && sed 's/\r$//' docker/entrypoint.sh > /out/entrypoint.sh
 
 FROM node:26-bookworm-slim
-ARG VERSION=dev
-LABEL org.opencontainers.image.title="Nibloft" \
-      org.opencontainers.image.description="Nibloft, an open-source workspace for notes, docs and databases (based on Nootion by Boris Tronquoy)" \
-      org.opencontainers.image.source="https://github.com/tinkerlyn/nibloft" \
-      org.opencontainers.image.vendor="Tinkerlyn" \
-      org.opencontainers.image.licenses="AGPL-3.0-only" \
-      org.opencontainers.image.version="${VERSION}"
 ENV NODE_ENV=production \
-    NIBLOFT_VERSION=${VERSION} \
     PORT=3000 \
     DATA_DIR=/data \
     WEB_DIR=/app/web
@@ -42,6 +34,15 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=build /out /app
 RUN mkdir -p /data && chown node:node /data
+# Last, because it differs for every image: everything above is then the same layer in a beta and its stable version.
+ARG VERSION=dev
+LABEL org.opencontainers.image.title="Nibloft" \
+      org.opencontainers.image.description="Nibloft, an open-source workspace for notes, docs and databases (based on Nootion by Boris Tronquoy)" \
+      org.opencontainers.image.source="https://github.com/tinkerlyn/nibloft" \
+      org.opencontainers.image.vendor="Tinkerlyn" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.version="${VERSION}"
+ENV NIBLOFT_VERSION=${VERSION}
 USER node
 VOLUME /data
 EXPOSE 3000

@@ -48,8 +48,8 @@ web app in its own window. It is built with [Electron](https://www.electronjs.or
 
 ## Installing it
 
-Installers are attached to the [GitHub releases](https://github.com/tinkerlyn/nibloft/releases) of the repository, once
-a release carries them (see [Releasing](#releasing)). Builds are not signed yet, so each system warns the first time.
+Installers are attached to the [GitHub releases](https://github.com/tinkerlyn/nibloft/releases) of the repository (see
+[Releasing](#releasing)). Builds are not signed yet, so each system warns the first time.
 
 | System | File | First open |
 |---|---|---|
@@ -76,7 +76,7 @@ What an installation does with a new version:
 | Install | Updates |
 |---|---|
 | macOS, signed with a Developer ID and notarized | Downloads in the background, installs on restart |
-| macOS, unsigned (today's builds) | Tells you a new version exists and links to its release page |
+| macOS, unsigned (today's builds) | Tells you a new version exists and offers "Open the Download Page", which opens its release page. Downloads nothing |
 | Windows (per-user installer) | Installs on restart, signed or not |
 | Linux AppImage | Replaces itself, restarts |
 | Linux deb | Tells you and links to the release page |
@@ -85,11 +85,12 @@ What an installation does with a new version:
 macOS cannot install an update that is not signed like the running app, which is why an unsigned build can only point
 at the release page. `NIBLOFT_DISABLE_AUTO_UPDATE=1` turns updates off in any build.
 
-**While the repository is private,** GitHub answers every check with "not found" and the app stays quiet. Updates start
-working when the repository is public.
+The repository is public, so a check needs no sign-in. For the minutes between a release being published and its desktop
+files being attached there is nothing to update from: automatic checks stay quiet, and *Check for Updates…* says that the
+app couldn't check and to try again later.
 
 What happens is logged to `updates.log` in the app's [logs folder](#where-its-data-lives). Nothing published to update
-from (a private repository, a release still being uploaded) is one quiet INFO line per check, not a warning.
+from (a release still being uploaded, a release without desktop files) is one quiet INFO line per check, not a warning.
 
 ## Known limits
 
@@ -315,6 +316,11 @@ The `.yml` files are the update manifests that installed apps read. The AppImage
 the updater replaces an installed AppImage in place only when its name stays the same. The zip is what the macOS updater
 downloads; the dmg is for people. Nothing is signed without `--signed`.
 
+The folder also holds files that are never uploaded: `build-stamp.json`, electron-builder's `builder-debug.yml`, and the
+unpacked apps the installers were made from (`mac`, `mac-arm64`, `win-unpacked`, `win-arm64-unpacked`, `linux-unpacked`,
+`linux-arm64-unpacked`). `pnpm release desktop <version> --upload` picks the 20 files itself. The folder is not in git
+and can be deleted after the upload.
+
 ## Trying updates locally
 
 `apps/desktop/scripts/mock-update-server.mjs` serves a folder as an update feed:
@@ -324,8 +330,8 @@ node apps/desktop/scripts/mock-update-server.mjs <folder> [port] [kilobytes per 
 ```
 
 The folder is a build output, with the manifests and the files they list. The port is 3999 by default, on `127.0.0.1`
-only; a speed limit makes a download last long enough to watch. An empty folder answers 404 to everything, like GitHub
-for a private repository.
+only; a speed limit makes a download last long enough to watch. An empty folder answers 404 to everything, like a
+release without desktop files.
 
 The app reads these environment variables (documented at the top of `apps/desktop/src/updates/index.ts`):
 
@@ -369,7 +375,7 @@ be done on a Mac. For the owner:
 
 A signed macOS app updates itself. **Once a system's installers are signed they must stay signed:** a signed app
 refuses an unsigned update. `desktopMustBeSigned` in `scripts/release/lib.mjs` enforces this: it names the systems
-whose unsigned installers `pnpm release desktop --upload` refuses. It is empty today.
+whose unsigned installers `pnpm release desktop <version> --upload` refuses. It is empty today.
 
 **Windows** is unsigned for now. Azure Trusted Signing can be switched on with `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
 `AZURE_CLIENT_SECRET`, `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`,
@@ -382,9 +388,11 @@ computer only. With `--signed` and none of them set, the Windows installers are 
 ## Releasing
 
 The desktop app has the same version number and the same tags as everything else, and each release carries its
-installers: see [The desktop app](RELEASING.md#the-desktop-app) in the release guide. The commands are
-`pnpm release desktop <version> --upload [--signed]`, after the tag and its GitHub release exist. The tag must exist
-locally. `--upload` refuses a folder whose `build-stamp.json` does not match the tag's version and commit, or that was
+installers: see [The desktop app](RELEASING.md#the-desktop-app) in the release guide. They are built before the release is
+published, with `pnpm release desktop <version> [--signed]`, which only needs the tag to exist locally. Right after the
+release is published, `pnpm release desktop <version> --skip-build --upload` attaches them. The order of all steps is in
+[Cutting a beta](RELEASING.md#cutting-a-beta) and [Making a version stable](RELEASING.md#making-a-version-stable).
+`--upload` refuses a folder whose `build-stamp.json` does not match the tag's version and commit, or that was
 built from a tree with changes. Tags made before the Electron app existed (up to `v0.2.0-beta.1`) cannot get installers; the
 command says so.
 
