@@ -5,6 +5,7 @@ import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import { authorizedCollab, useDocumentEditing } from "./authorized-collab";
+import { watchCollab } from "./collabStatus";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { Copy, ExternalLink, Plus, RefreshCw, Unlink } from "lucide-react";
@@ -205,8 +206,11 @@ function SyncedEditor({
     if (!accountId) return;
     const doc = new Y.Doc();
     const access = authorizedCollab(collabUrl(), id, doc, accountId, false, true);
+    // The server closes the block alone, on a socket that stays open, when the block itself is locked or unlocked.
+    const connection = watchCollab(access.provider);
     setCollab({ doc, ...access });
     return () => {
+      connection.stop();
       access.destroy();
       doc.destroy();
     };

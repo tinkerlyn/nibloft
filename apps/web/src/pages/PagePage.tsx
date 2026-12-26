@@ -151,8 +151,11 @@ function PageView({ page }: { page: PageDetail }) {
     window.clearTimeout(saveTimer.current);
     const title = pendingTitle.current;
     pendingTitle.current = undefined;
-    if (user && title !== undefined) parkPageEdit(user.id, `/pages/${page.id}`, { title });
-  }, page.id), [page.id, user]);
+    if (title === undefined) return;
+    if (user) parkPageEdit(user.id, `/pages/${page.id}`, { title });
+    // Kept for the unlock: the field, still open on a locked page, follows the stored title again.
+    titleSettled(title, false);
+  }, page.id), [page.id, titleSettled, user]);
   const titleRef = useRef<HTMLTextAreaElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const inference = usePageInference(page, menu, () => setMenu(null));

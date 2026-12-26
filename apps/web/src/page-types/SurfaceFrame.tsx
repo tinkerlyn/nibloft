@@ -112,8 +112,11 @@ export function SurfaceFrame({ page, children, toolbar, original, defaultExpande
     window.clearTimeout(saveTimer.current);
     const pending = pendingTitle.current;
     pendingTitle.current = undefined;
-    if (pending) parkPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
-  }, page.id), [page.id]);
+    if (!pending) return;
+    parkPageEdit(pending.owner, `/pages/${page.id}`, { title: pending.value });
+    // Kept for the unlock: the field, still open on a locked page, follows the stored title again.
+    titleSettled(pending.value, false);
+  }, page.id), [page.id, titleSettled]);
   const threads = useComments(page.id);
   const openThreads = (threads.data ?? []).filter((th) => !th.resolvedAt).length;
   const typeLabel = pageTypeLabel(page.pageType);

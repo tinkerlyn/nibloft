@@ -18,6 +18,7 @@ import {
   holdOpenResource,
   holdSplitView,
   invalidatePageAuthorization,
+  recordPageAuthorization,
   resourceGeneration,
   subscribeAuthorizationFence,
 } from "../src/lib/offline-authorization";
@@ -631,6 +632,40 @@ describe("a lock", () => {
     await api("/pages/open");
     late.open(Response.json({ page: detail("open") }));
     await expect(old).resolves.toMatchObject({ page: locked });
+    expect(mayUseDraft("open")).toBe(false);
+  });
+
+  it("isn't undone by a check that was under way", async () => {
+    const policies = gate();
+    const before = route;
+    let asked = false;
+    route = (path, method, init) => {
+      if (path === "/pages/open") asked = true;
+      return asked && path === "/auth/workspaces/space/policy" ? policies.answer.then((response) => response.clone()) : before(path, method, init);
+    };
+    const check = verifyDraftAccess("alice", "open", true, undefined, true);
+    const refused = expect(check).rejects.toBeTruthy();
+    await vi.waitFor(() => expect(sent.at(-1)).toBe("GET /auth/workspaces/space/policy"));
+    expect(recordPageAuthorization("open", "space", false, true)).toBe(true);
+    policies.open(policy());
+    await refused;
+    expect(mayUseDraft("open")).toBe(false);
+  });
+
+  it.each([
+    [
+      "the role is lowered in the same moment",
+      async () => {
+        answer("open", { ...locked, role: "viewer" });
+        await expect(verifyDraftAccess("alice", "open", false)).rejects.toBeTruthy();
+      },
+    ],
+    ["nothing says that only a lock stops the editing", async () => expect(recordPageAuthorization("open", "space", false)).toBe(false)],
+  ])("is not assumed: a loss when %s", async (_what, lose) => {
+    const { app, generation } = watch();
+    await lose();
+    expect(app).toHaveBeenCalledOnce();
+    expect(authorizationGeneration()).toBe(generation + 1);
     expect(mayUseDraft("open")).toBe(false);
   });
 
