@@ -58,6 +58,23 @@ describe("synced blocks", () => {
     expect((await info(boris, id))!.pages.map((p) => p.title)).toEqual(["Cuisine"]);
   });
 
+  it("can be made of link chips and cards, and what a page returns can be written back", async () => {
+    const page = await boris.createPage(ws, "Links");
+    const links = [
+      { type: "paragraph", content: [{ type: "linkChip", attrs: { href: "https://example.com", title: "Example", icon: "📘" } }] },
+      { type: "linkCards", attrs: { cards: [{ href: "https://a.example", title: "Alpha", description: "", image: null, icon: null }] } },
+    ];
+    const id = await makeSynced(boris, page, ...links);
+    expect((await info(boris, id))!.content).toEqual(doc(...links));
+
+    await writeContent(app.collab, app.db, page, doc(...links));
+    const { content } = (await boris.get(`/api/pages/${page}/content?format=json`)).json();
+    expect(content).toEqual(doc(...links));
+    const back = await boris.put(`/api/pages/${page}/content`, { content });
+    expect(back.statusCode, back.body).toBe(200);
+    expect((await boris.get(`/api/pages/${page}/content?format=json`)).json().content).toEqual(content);
+  });
+
   it("start with an empty line, and only in pages one can edit", async () => {
     const page = await boris.createPage(ws, "Notes");
     const empty = (await boris.post(`/api/pages/${page}/synced-blocks`, {})).json().id as string;

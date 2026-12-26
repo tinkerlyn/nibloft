@@ -14,6 +14,7 @@ import { MobileBar, SidebarLayout } from "../components/SidebarLayout";
 import { CoverBanner } from "../components/PageCover";
 import { PageGlyph } from "../lib/icons";
 import { ChunkErrorBoundary } from "../components/ChunkErrorBoundary";
+import { DatabasePluginWorkspace } from "../plugins/resourceScope";
 import { publicSurfaces } from "../page-types/registry";
 import { hasTypedBody } from "../page-types/type";
 import { answerOf, isTemporary, isUnavailable, lockOf, PublicLock, type Answer } from "./PublicLock";
@@ -103,7 +104,7 @@ export function PublicPage() {
   const Surface = publicSurfaces.get(page.data?.pageType ?? "");
 
   const content = (
-    <>
+    <DatabasePluginWorkspace.Provider value={undefined}>
       {page.data?.cover && <CoverBanner cover={page.data.cover} position={page.data.coverPosition} credit={page.data.coverCredit} />}
       <div
         className={`mx-auto pb-24 ${page.data?.cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${page.data?.fullWidth ? "max-w-none px-(--nt-gutter-full)" : page.data?.kind === "database" || Surface ? "max-w-6xl px-(--nt-gutter)" : "max-w-3xl px-(--nt-gutter)"}`}
@@ -158,7 +159,7 @@ export function PublicPage() {
         )}
       </div>
       <footer className="pb-8 text-center text-xs text-neutral-400">{t("public.footer")}</footer>
-    </>
+    </DatabasePluginWorkspace.Provider>
   );
 
   // A single page needs no sidebar.

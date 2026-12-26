@@ -22,6 +22,7 @@ import {
   closeSidePane,
   getFocusedPane,
   getPinnedPane,
+  isPlacePath,
   MIN_PANE_WIDTH,
   openInSidePane,
   openSideInMain,
@@ -50,7 +51,7 @@ import { useSession } from "../lib/session";
 import { useRegisterActions } from "../lib/actions";
 import { placeRoutes } from "../routes";
 import { ChunkErrorBoundary } from "./ChunkErrorBoundary";
-import { isTabPath, usePageSummaries, usePlace } from "./TabBar";
+import { usePageSummaries, usePlace } from "./TabBar";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
 import { isMac } from "./QuickCapture";
 
@@ -463,7 +464,7 @@ function useAltClickToSide() {
     const onClick = (e: MouseEvent) => {
       if (e.button !== 0 || !e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
       const a = (e.target as Element | null)?.closest?.<HTMLAnchorElement>("a[href]");
-      if (!a || a.hasAttribute("download") || a.origin !== window.location.origin || !isTabPath(a.pathname)) return;
+      if (!a || a.hasAttribute("download") || a.origin !== window.location.origin || !isPlacePath(a.pathname)) return;
       const editor = a.closest<HTMLElement>(".ProseMirror");
       if (editor?.isContentEditable) {
         const island = a.closest('[contenteditable="false"]');
@@ -485,7 +486,7 @@ function useSplitShortcuts(mainPath: string, shown: boolean, room: boolean) {
     const onKey = (e: KeyboardEvent) => {
       if (e.code !== "Backslash" || !(e.ctrlKey || e.metaKey)) return;
       if (e.shiftKey && !e.altKey) {
-        if (!shown && !(room && isTabPath(mainPath.split("?")[0]!))) return;
+        if (!shown && !(room && isPlacePath(mainPath))) return;
         e.preventDefault();
         if (shown) closeSidePane();
         else openInSidePane(mainPath);
@@ -510,7 +511,7 @@ function useSplitActions(mainPath: string, shown: boolean, room: boolean) {
       "split:focus": () => void requestAnimationFrame(() => focusPane(getFocusedPane() === "main" ? "side" : "main")),
       "split:pin": () => togglePinnedPane(getFocusedPane()),
     };
-    return splitPalette(t, { shown, canOpen: room && isTabPath(mainPath.split("?")[0]!), closeKey: closeKeys(), switchKey: switchKeys() })
+    return splitPalette(t, { shown, canOpen: room && isPlacePath(mainPath), closeKey: closeKeys(), switchKey: switchKeys() })
       .map((action) => {
         const id = action.id as keyof typeof run;
         const Icon = icons[id];

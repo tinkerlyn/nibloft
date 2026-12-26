@@ -7,7 +7,7 @@ import { PluginBlockView, type PluginNodeOptions } from "./PluginBlockView";
  * Editor nodes of every installed plugin's blocks, enabled or not: a page keeps its plugin blocks
  * (shown as placeholders) while a plugin is off. The block's data is kept as a JSON string.
  */
-export function pluginNodes(plugins: ClientPluginInfo[], pageId: string | null = null, workspaceId?: string, pluginCanWrite?: () => boolean) {
+export function pluginNodes(plugins: ClientPluginInfo[], pageId: string | null, workspaceId: string | null | undefined, pluginCanWrite?: () => boolean) {
   return plugins.flatMap((p) =>
     p.blocks.map((block) => {
       const name = pluginNodeName(p.id, block.id);

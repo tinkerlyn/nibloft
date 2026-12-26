@@ -7,7 +7,7 @@ import { PluginBoundary } from "./PluginBoundary";
 export function pluginCell(
   prop: DatabaseProperty,
   props: { value: unknown; editable: boolean; variant: "table" | "panel"; onChange: (value: string | null, pluginId: string) => void },
-  workspaceId: string | null,
+  workspaceId: string | null | undefined,
   databaseId?: string,
   rowId?: string,
 ): ReactNode | null {

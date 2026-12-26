@@ -6,7 +6,8 @@ import { pluginPolicy, useWorkspacePolicy } from "../lib/client-policy";
 import { authorizationVersion, authorizedPageWorkspace, subscribeAuthorization } from "../lib/offline-authorization";
 import { sessionStamp } from "../lib/session-change";
 
-export const DatabasePluginWorkspace = createContext<string | null>(null);
+/** The database's space, for its plugin columns; null when unknown, undefined on public pages (see registry.ts). */
+export const DatabasePluginWorkspace = createContext<string | null | undefined>(null);
 
 /** The resource's workspace can differ from the pane's, for example in a linked database. */
 export async function readPluginResourceWorkspace(id: string, signal?: AbortSignal) {

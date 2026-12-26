@@ -44,13 +44,9 @@ import { PageGlyph } from "../lib/icons";
 import { Popover } from "../database/Popover";
 import { toElement, type MenuAnchor } from "./PageMenu";
 import { DRAG_TYPE, FAVORITE_TYPE } from "./PageTree";
-import { expectMain, hasSplitRoom, leavesPinnedMain, openInSidePane } from "../lib/panes";
+import { expectMain, hasSplitRoom, isPlacePath, leavesPinnedMain, openInSidePane } from "../lib/panes";
 
 const TAB_TYPE = "application/x-nibloft-tab";
-
-/** The places of the app a tab can show (not the setup assistant, public links or the API). */
-const TAB_PATH = /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin)?\/?$/;
-export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
 const here = () => location.pathname + location.search + location.hash;
 
@@ -76,7 +72,7 @@ export function useTabsSync(userId: string | undefined) {
   const arrived = useRef(false);
 
   useEffect(() => {
-    if (!enabled || !isTabPath(location.pathname)) return;
+    if (!enabled || !isPlacePath(location.pathname)) return;
     if (!arrived.current) {
       arrived.current = true;
       const s = getTabs();
@@ -102,7 +98,7 @@ export function useTabsSync(userId: string | undefined) {
     if (!enabled) return;
     const linkOf = (e: MouseEvent) => {
       const a = (e.target as Element | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
-      if (!a || a.hasAttribute("download") || a.origin !== window.location.origin || !isTabPath(a.pathname)) return null;
+      if (!a || a.hasAttribute("download") || a.origin !== window.location.origin || !isPlacePath(a.pathname)) return null;
       return a;
     };
     const onClick = (e: MouseEvent) => {

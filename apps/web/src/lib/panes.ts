@@ -46,10 +46,11 @@ export const usePaneOverlay = () => useContext(PaneOverlayContext);
 export const PaneNarrowContext = createContext(false);
 export const usePaneNarrow = () => useContext(PaneNarrowContext);
 
-/** The places a pane can show: what the side pane's routes accept (components/SplitView.tsx). */
-const PANE_PATH = /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account(\/[^/]+)?|admin(\/[^/]+)?)?\/?$/;
+/** The places of the app a pane or a tab can show: those of routes.tsx, so not the setup assistant or public links. */
+const PLACE_PATH =
+  /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account(\/[^/]+)?|admin(\/(?!setup\/?$)[^/]+)?)?\/?$/;
 const pathnameOf = (path: string) => path.split(/[?#]/)[0]!;
-const isPanePath = (path: string) => PANE_PATH.test(pathnameOf(path));
+export const isPlacePath = (path: string) => PLACE_PATH.test(pathnameOf(path));
 
 /** Each pane is at least this wide; with less room, there is only one. */
 export const MIN_PANE_WIDTH = 320;
@@ -105,7 +106,7 @@ export function expectMain(path: string) {
 /** The pane a navigation to `path` changes, `wanted` being the one it would change without a pin. */
 function paneFor(wanted: PaneId, path: string): PaneId {
   const pin = getPinnedPane();
-  if (!pin || !isPanePath(path)) return wanted;
+  if (!pin || !isPlacePath(path)) return wanted;
   const here = wanted === "main" ? pinnedMainPath() : getSidePath();
   return navigationPane(pin, wanted, !!here && pathnameOf(here) === pathnameOf(path));
 }

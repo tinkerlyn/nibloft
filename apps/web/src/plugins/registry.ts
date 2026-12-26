@@ -545,12 +545,19 @@ export const fileCellSources = (workspaceId?: string | null, databaseId?: string
     ];
   });
 
-/** The cell component of a plugin's column type, when the plugin is on. */
-export const propertyCell = (pluginId: string, typeId: string, workspaceId: string | null, databaseId?: string) =>
-  pluginAvailableInWorkspace(pluginId, workspaceId, databaseId) ? cells.get(`${pluginId}.${typeId}`) : undefined;
+/**
+ * Whether a plugin draws content here. `undefined` is a public page: visitors have no space whose policy could be read,
+ * so the plugin only has to be on. `null` is a space that isn't known (yet): refused.
+ */
+const drawsIn = (pluginId: string, workspaceId: string | null | undefined, resourceId?: string) =>
+  workspaceId === undefined ? pluginAvailable(pluginId) : pluginAvailableInWorkspace(pluginId, workspaceId, resourceId);
 
-export const blockRenderer = (pluginId: string, blockId: string, workspaceId: string | null, pageId?: string) =>
-  pluginAvailableInWorkspace(pluginId, workspaceId, pageId) ? renderers.get(`${pluginId}.${blockId}`) : undefined;
+/** The cell component of a plugin's column type, when the plugin is on. */
+export const propertyCell = (pluginId: string, typeId: string, workspaceId: string | null | undefined, databaseId?: string) =>
+  drawsIn(pluginId, workspaceId, databaseId) ? cells.get(`${pluginId}.${typeId}`) : undefined;
+
+export const blockRenderer = (pluginId: string, blockId: string, workspaceId: string | null | undefined, pageId?: string) =>
+  drawsIn(pluginId, workspaceId, pageId) ? renderers.get(`${pluginId}.${blockId}`) : undefined;
 
 async function loadClient(p: ClientPluginInfo, generation: number) {
   const mod = await import(/* @vite-ignore */ p.clientUrl!);
@@ -783,7 +790,7 @@ export async function loadPlugins(signal?: AbortSignal): Promise<ClientPluginInf
 }
 
 /** Column types that enabled plugins add to databases. */
-export function usePluginPropertyTypes(workspaceId: string | null, databaseId: string) {
+export function usePluginPropertyTypes(workspaceId: string | null | undefined, databaseId: string) {
   useAppPluginsVersion();
   const plugins = usePlugins().data ?? [];
   return plugins.filter((p) => pluginAvailableInWorkspace(p.id, workspaceId, databaseId)).flatMap((p) => p.propertyTypes.map((type) => ({

@@ -1,15 +1,29 @@
 import { eq } from "drizzle-orm";
-import { DEFAULT_INSTANCE_SETTINGS, instanceSettingsInput, setAppName, setWeekStart, type InstanceSettings } from "@nibloft/shared";
+import { instanceSettingsInput, setAppName, setWeekStart, type InstanceSettings } from "@nibloft/shared";
 import type { DbLike } from "./db/index.js";
 import { instanceSettings } from "./db/schema.js";
 
 const ROW = "default";
 
-/** The server-wide choices of administrators; the defaults until they change one. */
+/** Fields already reported as unreadable: settings are read on nearly every request. */
+const reported = new Set<string>();
+
+/**
+ * The server-wide choices of administrators; the defaults until they change one. A stored field that can't be read
+ * falls back to its own default: the other choices (no guests, say) stay as they were made.
+ */
 export function getInstanceSettings(db: DbLike): InstanceSettings {
   const row = db.select().from(instanceSettings).where(eq(instanceSettings.id, ROW)).get();
-  const parsed = instanceSettingsInput.safeParse(row?.config ?? {});
-  return parsed.success ? parsed.data : DEFAULT_INSTANCE_SETTINGS;
+  const stored: object = row?.config ?? {};
+  const parsed = instanceSettingsInput.safeParse(stored);
+  if (parsed.success) return parsed.data;
+  const unreadable = new Set(parsed.error.issues.map((issue) => String(issue.path[0] ?? "")));
+  for (const field of unreadable) {
+    if (reported.has(field)) continue;
+    reported.add(field);
+    console.warn(`Instance settings: the stored "${field}" can't be read, its default is used until an administrator sets it again.`);
+  }
+  return instanceSettingsInput.parse(Object.fromEntries(Object.entries(stored).filter(([field]) => !unreadable.has(field))));
 }
 
 export function saveInstanceSettings(db: DbLike, input: InstanceSettings): InstanceSettings {
