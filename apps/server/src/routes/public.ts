@@ -417,10 +417,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const a = servedAttachment(link, req.params.id);
     if (!a) throw notFound();
     const width = imageWidth(req.query.w);
-    if (width) {
-      const sent = await sendImageVariant(reply, app.config.dataDir, a, width);
-      if (sent) return sent;
-    }
+    if (width && (await sendImageVariant(reply, app.config.dataDir, a, width))) return reply;
     return sendAttachment(reply, app.config.dataDir, a, { range: req.headers.range, fetchMode: fetchModeOf(req) });
   });
 };

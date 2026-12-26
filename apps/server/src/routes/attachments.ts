@@ -92,10 +92,7 @@ export const attachmentRoutes: FastifyPluginAsync = async (app) => {
     requirePageRole(db, user.id, a.pageId, "viewer");
     const download = req.query.download !== undefined;
     const width = download ? null : imageWidth(req.query.w);
-    if (width) {
-      const sent = await sendImageVariant(reply, dataDir, a, width);
-      if (sent) return sent;
-    }
+    if (width && (await sendImageVariant(reply, dataDir, a, width))) return reply;
     return sendAttachment(reply, dataDir, a, { download, range: req.headers.range, fetchMode: fetchModeOf(req) });
   });
 };

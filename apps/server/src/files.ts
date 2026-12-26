@@ -385,9 +385,9 @@ export async function moveFiles(
         if (size === null) continue; // removed meanwhile
         if ((await to.size(id)) === size) report.skipped++;
         else {
+          const tmp = to.tempPath();
           const opened = await from.open(id);
           if (!opened) continue;
-          const tmp = to.tempPath();
           await pipeline(opened.stream, fs.createWriteStream(tmp));
           await to.putFile(id, tmp);
           if ((await to.size(id)) !== size) throw new Error("the copy doesn't have the size of the file");

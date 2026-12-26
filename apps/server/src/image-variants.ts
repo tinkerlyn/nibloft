@@ -122,23 +122,26 @@ async function makeVariant(dataDir: string, a: Pick<AttachmentRow, "id" | "size"
 }
 
 /**
- * Sends the copy of an image at a width (see `imageVariant`); null when there is none and the original should be
- * sent. Headers are those of an attached image shown in the page.
+ * Sends the copy of an image at a width (see `imageVariant`); false when there is none and the original should be sent.
+ * Headers are those of an attached image shown in the page.
+ *
+ * It must not return the reply itself: `await` on a reply waits for the end of the answer and gives undefined, so the
+ * caller would take a copy it has just sent for none, and open the original too.
  */
-export async function sendImageVariant(reply: FastifyReply, dataDir: string, a: AttachmentRow, width: number): Promise<FastifyReply | null> {
+export async function sendImageVariant(reply: FastifyReply, dataDir: string, a: AttachmentRow, width: number): Promise<boolean> {
   let stat: fs.Stats;
   let file: string | null;
   try {
     file = await imageVariant(dataDir, a, width);
-    if (!file) return null;
+    if (!file) return false;
     stat = await fs.promises.stat(file);
   } catch (err) {
     // The copy couldn't be made (the bucket can't be reached…) or was removed meanwhile: the original will do.
     reply.log.warn({ err, attachment: a.id }, "Couldn't send a smaller copy of an image");
-    return null;
+    return false;
   }
   const filename = `${a.filename.replace(/\.[^.]*$/, "") || "image"}.webp`;
-  return reply
+  reply
     .header("content-type", "image/webp")
     .header("content-length", stat.size)
     .header("content-disposition", `inline; filename*=UTF-8''${encodeURIComponent(filename)}`)
@@ -146,6 +149,7 @@ export async function sendImageVariant(reply: FastifyReply, dataDir: string, a: 
     .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
     .header("cache-control", "private, max-age=3600")
     .send(fs.createReadStream(file));
+  return true;
 }
 
 /** Removes the copies of images whose attachment is gone (and copies left half written). */

@@ -1,4 +1,5 @@
 import http from "node:http";
+import http2 from "node:http2";
 import type { AddressInfo } from "node:net";
 import { createHash } from "node:crypto";
 import { authorization, type S3Settings } from "../src/s3.js";
@@ -25,11 +26,14 @@ const xml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replac
 const error = (res: http.ServerResponse, status: number, code: string) =>
   res.writeHead(status, { "content-type": "application/xml" }).end(`<?xml version="1.0"?><Error><Code>${code}</Code><Message>${code}</Message></Error>`);
 
-export async function startFakeS3(bucket = "nibloft-files"): Promise<FakeS3> {
+/** With a certificate for localhost, it speaks HTTP/2 only, as hosted buckets do with `fetch`. */
+export async function startFakeS3(bucket = "nibloft-files", tls?: { cert: string; key: string }): Promise<FakeS3> {
   const objects: FakeS3["objects"] = new Map();
   const requests: FakeS3["requests"] = [];
   const sending: FakeS3["sending"] = new Set();
-  const server = http.createServer(async (req, res) => {
+  const answer = async (req: http.IncomingMessage, res: http.ServerResponse) => {
+    // HTTP/2 names the host its own way.
+    req.headers.host ??= String(req.headers[":authority"]);
     if (req.method === "PUT" && fake.fault?.(req, res, Buffer.alloc(0))) return;
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
@@ -127,9 +131,19 @@ export async function startFakeS3(bucket = "nibloft-files"): Promise<FakeS3> {
       default:
         return error(res, 405, "MethodNotAllowed");
     }
-  });
+  };
+  const sessions = new Set<http2.ServerHttp2Session>();
+  // The compatibility API of HTTP/2 has all that `answer` uses. Whole objects wait in the session's memory (in MB):
+  // past its limit, 10 by default, it refuses other requests.
+  const server = tls ? http2.createSecureServer({ ...tls, maxSessionMemory: 1000 }, answer as never) : http.createServer(answer);
+  if (tls)
+    server.on("session", (session: http2.ServerHttp2Session) => {
+      sessions.add(session);
+      session.on("close", () => sessions.delete(session)).on("error", () => {});
+    });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { port } = server.address() as AddressInfo;
+  const url = tls ? `https://localhost:${port}` : `http://127.0.0.1:${port}`;
   const fake: FakeS3 = {
     url,
     objects,
@@ -140,7 +154,8 @@ export async function startFakeS3(bucket = "nibloft-files"): Promise<FakeS3> {
     close: () =>
       new Promise((r) => {
         server.close(() => r());
-        server.closeAllConnections();
+        if ("closeAllConnections" in server) server.closeAllConnections();
+        for (const session of sessions) session.destroy();
       }),
   };
   return fake;
@@ -156,4 +171,11 @@ export function fakeS3Env(s3: FakeS3, extra: Record<string, string> = {}): Recor
     FILES_S3_SECRET_ACCESS_KEY: KEY.secretAccessKey,
     ...extra,
   };
+}
+
+/** Breaks off an answer: the connection over HTTP/1.1, that one stream over HTTP/2. */
+export function breakOff(res: http.ServerResponse, code: number = http2.constants.NGHTTP2_INTERNAL_ERROR) {
+  const { stream } = res as unknown as { stream?: http2.ServerHttp2Stream };
+  if (stream) stream.close(code);
+  else res.socket?.resetAndDestroy();
 }
