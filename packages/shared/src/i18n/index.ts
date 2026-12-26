@@ -167,10 +167,15 @@ export function t(key: MessageKey, params?: Record<string, string | number>): st
   return tIn(currentLocale(), key, params);
 }
 
-/** Translates a message into a given language. */
+/**
+ * Translates a message into a given language. A key built from stored data (`audit.reason.${reason}`) may have no text
+ * in this version: it comes back as it is, so that the caller can show the value plainly and a screen never breaks on it.
+ */
 export function tIn(locale: Locale, key: MessageKey, params?: Record<string, string | number>): string {
-  const message = CATALOGUES[locale][key];
-  return message === undefined ? format(en[key], locale, DEFAULT_LOCALE, params, key) : format(message, locale, locale, params, key);
+  const catalogue = CATALOGUES[locale];
+  const message = Object.hasOwn(catalogue, key) ? catalogue[key] : undefined;
+  if (message !== undefined) return format(message, locale, locale, params, key);
+  return isMessageKey(key) ? format(en[key], locale, DEFAULT_LOCALE, params, key) : key;
 }
 
 /** Whether a string is a message key (for messages that travel as keys, like validation errors). */
