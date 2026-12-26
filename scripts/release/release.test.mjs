@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, posix } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { makeTestTempDir, removeTestTempDirSync } from "../test-temp.mjs";
 import {
   bumpManifest, changelogBody, checkDesktopStamp, collectNotes, compareVersions, desktopArtifacts, desktopMustBeSigned, desktopUploadPlan,
-  hasChangelogSection, imageTags, insertChangelog, ipadBuildDue, ipadBuildTrailer, parseCommitLog, parseTag, parseUpdateManifest, parseVersion,
+  hasChangelogSection, imageTags, insertChangelog, ipadBuildFiles, ipadBuildTrailer, parseCommitLog, parseTag, parseUpdateManifest, parseVersion,
   pickDeveloperId, previousTag, releaseFlags, releaseTitle, renderNotes, requireDesktopRelease, requireIpadBuild, signingIdentityNames,
   stableRef, updateDesktopStamp, workspaceManifests,
 } from "./lib.mjs";
@@ -63,10 +68,101 @@ test("uses iPad build trailers and requires increasing build numbers", () => {
     assert.throws(() => requireIpadBuild(value, null), /positive integer/);
   }
   for (const value of ["8", "9"]) assert.throws(() => requireIpadBuild(value, 9), /higher/);
-  assert.equal(ipadBuildDue(["apps/mobile/src/App.tsx"]), true);
-  assert.equal(ipadBuildDue(["apps/web/file.ts", "packages/shared/src/index.ts"]), true);
-  assert.equal(ipadBuildDue(["apps/server/file.ts", "docs/mobile/guide.md", "packages.md"]), false);
-  assert.equal(ipadBuildDue([]), false);
+});
+
+const unread = (path) => assert.fail(`${path} was read`);
+const notDue = (...paths) => assert.deepEqual(ipadBuildFiles(paths, unread), [], paths.join(", "));
+const due = (...paths) => assert.deepEqual(ipadBuildFiles(paths, unread), paths);
+
+test("an iPad build is due for changes to the app and the shared packages", () => {
+  due("apps/mobile/src/App.tsx", "apps/mobile/app.config.ts", "apps/mobile/modules/shell/ios/Shell.swift",
+    "apps/mobile/legal/inventory.json", "apps/mobile/assets/instance-logo.png", "packages/shared/src/index.ts",
+    // Names that only look like documents or tests.
+    "apps/mobile/src/docs/Editor.tsx", "apps/mobile/src/testing/latest.ts", "apps/mobile/src/reuse/database-evaluation-fixtures.ts");
+  notDue("apps/server/file.ts", "apps/web/src/App.tsx", "docs/mobile/guide.md", "packages.md", "package.json");
+  assert.deepEqual(ipadBuildFiles(["apps/web/file.ts", "packages/shared/src/index.ts"], unread), ["packages/shared/src/index.ts"]);
+  notDue();
+});
+
+test("documents don't make an iPad build due", () => {
+  notDue("apps/mobile/README.md", "apps/mobile/src/sync/README.MD", "apps/mobile/docs/design/shell.png",
+    "packages/surface/README.md", "packages/surface/docs/format.json");
+});
+
+test("tests and test fixtures don't make an iPad build due, except the ones the app imports", () => {
+  notDue("apps/mobile/test/about.test.ts", "apps/mobile/test/fixtures/reply.json", "packages/shared/test/fixtures/a.json",
+    "packages/mobile-push-contract/test/protocol.test.ts", "apps/mobile/src/tabs/model.test.ts", "apps/mobile/src/tabs/TabBar.test.tsx",
+    "apps/mobile/src/account/deletion/test/server-fixture.mjs", "packages/surface/src/__tests__/a.ts", "apps/mobile/src/a.spec.js");
+  due("apps/mobile/test/fixtures/page-types/surfaces.json", "packages/shared/test/formula-date-check.ts");
+});
+
+test("every test file that app code imports makes an iPad build due", () => {
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const sources = ["apps/mobile/src", "apps/mobile/modules", ...readdirSync(join(root, "packages")).map((name) => `packages/${name}/src`)]
+    .filter((folder) => existsSync(join(root, folder)))
+    .flatMap((folder) => readdirSync(join(root, folder), { recursive: true }).map((file) => `${folder}/${file.replaceAll("\\", "/")}`))
+    .concat("apps/mobile/index.ts")
+    .filter((file) => /\.[cm]?[jt]sx?$/.test(file) && !/\.(?:test|spec)\.|\/(?:test|node_modules)\//.test(file));
+  const imported = sources.flatMap((file) =>
+    [...readFileSync(join(root, file), "utf8").matchAll(/(?:from|import\(|require\()\s*["'](\.[^"']*\/(?:test|tests|__tests__)\/[^"']*)["']/g)]
+      .map(([, specifier]) => posix.join(posix.dirname(file), specifier))
+      .map((path) => ["", ".ts", ".tsx", ".js"].map((ending) => path + ending).find((candidate) => existsSync(join(root, candidate))) ?? path));
+  assert.ok(imported.length > 0);
+  due(...new Set(imported));
+});
+
+test("a package.json makes an iPad build due only when more than its version changed", () => {
+  const before = '{\n  "name": "a",\n  "version": "0.3.0",\n  "dependencies": { "b": "1.0.0" }\n}\n';
+  const after = before.replace("0.3.0", "0.3.1");
+  const files = (from, to) => ipadBuildFiles(["apps/mobile/package.json", "packages/shared/package.json"], () => [from, to]).length;
+  assert.equal(files(before, after), 0);
+  assert.equal(files(before, after.replace("1.0.0", "1.0.1")), 2);
+  assert.equal(files(before, before.replace('"b": "1.0.0"', '"b": "1.0.0", "version": "2"')), 2);
+  assert.equal(files(null, after), 2);
+  assert.equal(files(before, null), 2);
+  assert.equal(files(before, "{"), 2);
+});
+
+test("status names the files that make an iPad build due", () => {
+  const dir = makeTestTempDir("nibloft-release-status-");
+  try {
+    const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+    const git = (...args) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.org", ...args], { cwd: dir, env });
+    const write = (file, contents) => {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), contents);
+    };
+    const commit = (files) => {
+      for (const [file, contents] of Object.entries(files)) write(file, contents);
+      git("add", "-A");
+      git("commit", "-qm", "Change");
+    };
+    const manifest = (version, extra = "") => `{ "version": "${version}"${extra} }\n`;
+    const status = () => execFileSync(process.execPath, ["scripts/release.mjs", "status"], { cwd: dir, env, encoding: "utf8" });
+    for (const file of ["release.mjs", "release/lib.mjs"]) {
+      mkdirSync(dirname(join(dir, "scripts", file)), { recursive: true });
+      cpSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), join(dir, "scripts", file));
+    }
+    git("init", "-q", "-b", "main");
+    commit({ "package.json": manifest("0.3.0"), "apps/mobile/package.json": manifest("0.3.0"), "apps/mobile/src/a.ts": "a\n",
+      "packages/shared/package.json": manifest("0.3.0") });
+    assert.match(status(), /^iPad build due: yes, none is recorded yet$/m);
+    git("tag", "-a", "-m", "Nibloft 0.3.0\n\niPad-Build: 17", "v0.3.0");
+
+    commit({
+      "package.json": manifest("0.3.1"), "apps/mobile/package.json": manifest("0.3.1"), "packages/shared/package.json": manifest("0.3.1"),
+      "apps/mobile/docs/testflight.md": "Notes\n", "apps/mobile/test/a.test.ts": "test\n",
+    });
+    assert.match(status(), /^iPad build due: no\nLast iPad build: 17 \(v0\.3\.0\)$/m);
+
+    const added = Object.fromEntries(Array.from({ length: 11 }, (_, index) => [`apps/mobile/src/new-${index + 10}.ts`, "new\n"]));
+    commit({ "apps/mobile/package.json": manifest("0.3.1", ', "main": "index.ts"'), ...added });
+    const output = status();
+    assert.match(output, /^iPad build due: yes, 12 files that can change the app differ from v0\.3\.0\n {2}apps\/mobile\/package\.json\n {2}apps\/mobile\/src\/new-10\.ts$/m);
+    assert.match(output, /^ {2}apps\/mobile\/src\/new-18\.ts\n {2}and 2 more$/m);
+  } finally {
+    removeTestTempDirSync(dir);
+  }
 });
 
 test("bump edits the top-level version in workspace manifests and preserves formatting", () => {

@@ -97,8 +97,35 @@ export function requireIpadBuild(value, previous) {
   return build;
 }
 
-export function ipadBuildDue(changedPaths) {
-  return changedPaths.some((path) => path.startsWith("apps/mobile/") || path.startsWith("packages/"));
+// Test files that the sources import: the page-type fixtures are in the app's bundle. release.test.mjs checks this list
+// against the sources.
+const testFilesInApp = /^(?:apps\/mobile\/test\/fixtures\/page-types\/[^/]+\.json|packages\/shared\/test\/formula-date-check\.ts)$/;
+// Documents, tests and their fixtures.
+const notInApp = /\.md$|^(?:apps\/mobile|packages\/[^/]+)\/docs\/|\/(?:test|tests|__tests__)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+
+function onlyVersionDiffers(before, after) {
+  try {
+    const [a, b] = [before, after].map((contents) => {
+      const { version: _version, ...rest } = JSON.parse(contents);
+      return JSON.stringify(rest);
+    });
+    return a === b;
+  } catch {
+    return false; // Added, deleted or unreadable.
+  }
+}
+
+/**
+ * The changed files that can end up in the iPad app, so that a new build is due. When in doubt, a file counts.
+ * `read(path)` gives a file's contents before and after the change, null where it did not exist.
+ */
+export function ipadBuildFiles(changedPaths, read) {
+  return changedPaths.filter((path) => {
+    if (!path.startsWith("apps/mobile/") && !path.startsWith("packages/")) return false;
+    if (testFilesInApp.test(path)) return true;
+    if (notInApp.test(path)) return false;
+    return !(path.endsWith("/package.json") && onlyVersionDiffers(...read(path)));
+  });
 }
 
 export function bumpManifest(contents, version, file) {
