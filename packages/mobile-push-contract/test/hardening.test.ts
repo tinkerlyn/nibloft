@@ -34,7 +34,7 @@ import {
 } from "../src/index.js";
 import ed25519 from "./fixtures/ed25519.json";
 import fixtures from "./fixtures/messages.json";
-import { b64u, nodeCrypto, rawNodeVerify, signWith } from "./support.js";
+import { b64u, nodeCrypto, signWith } from "./support.js";
 
 const { now, messages } = fixtures;
 const crypto = nodeCrypto;
@@ -85,10 +85,14 @@ describe("1. server-chosen bytes never reach Apple or the device", () => {
 });
 
 describe("2. weak (small-order) Ed25519 keys", () => {
-  it("raw Node verify accepts one signature for every message under the identity key, and the contract rule does not", () => {
-    expect(rawNodeVerify(weakKey, Buffer.from("anything"), universalSignature)).toBe(true);
-    expect(rawNodeVerify(weakKey, Buffer.from("something else"), universalSignature)).toBe(true);
-    expect(verifyPushSignature(crypto, weakKey, Buffer.from("anything"), universalSignature)).toBe(false);
+  it("the contract rule rejects the identity key's one signature for every message, whatever the platform verifier says", () => {
+    // Node accepted this signature until 24.19 and 26.5, which refuse small-order points themselves. The rule must not
+    // depend on that, so it is also checked with a verifier that accepts everything.
+    const acceptsAll = { ...crypto, ed25519Verify: () => true };
+    for (const message of ["anything", "something else"]) {
+      expect(verifyPushSignature(crypto, weakKey, Buffer.from(message), universalSignature)).toBe(false);
+      expect(verifyPushSignature(acceptsAll, weakKey, Buffer.from(message), universalSignature)).toBe(false);
+    }
   });
 
   it("schemas reject a small-order installation or instance key", () => {
