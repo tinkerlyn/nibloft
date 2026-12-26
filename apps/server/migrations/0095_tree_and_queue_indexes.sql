@@ -1,0 +1,3 @@
+CREATE INDEX IF NOT EXISTS `attachments_pending_text_idx` ON `attachments` (`created_at`) WHERE "attachments"."text_status" = 'pending';--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `pages_tree_idx` ON `pages` (`kind`,`workspace_id`) WHERE "pages"."kind" IN ('page', 'database');--> statement-breakpoint
+CREATE INDEX IF NOT EXISTS `reminders_unsent_idx` ON `reminders` (`remind_at`) WHERE "reminders"."notified_at" IS NULL AND "reminders"."dismissed_at" IS NULL;

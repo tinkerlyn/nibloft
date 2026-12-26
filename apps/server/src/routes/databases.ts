@@ -22,8 +22,8 @@ import {
 import { and, eq, inArray, isNull, max } from "drizzle-orm";
 import { databaseProperties, pages } from "../db/schema.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { CAN_CREATE_ROOT_PAGES, requirePageRole, requireWorkspaceRole } from "../permissions.js";
-import { nextPosition } from "../pages.js";
+import { CAN_CREATE_ROOT_PAGES, pageReader, requirePageRole, requireWorkspaceRole } from "../permissions.js";
+import { byRowid, nextPosition, treeKinds } from "../pages.js";
 import { assertDocumentCreation, assertMayHaveChildren, assertPageTypeUnspecified } from "../page-types.js";
 import { createOfflineSurfaceRow, dispatchSurfaceRowCreation, offlineSurfaceCreate } from "../surface-creation.js";
 import { recheckRequest } from "../request-credentials.js";
@@ -107,7 +107,6 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
   // Databases the user can link to from a relation.
   app.get("/", async (req) => {
     const user = requireUser(req);
-    const canRead = canReadAs(db, user.id);
     const list: DatabaseSummary[] = db
       .select({
         id: pages.id,
@@ -116,10 +115,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         workspaceId: pages.workspaceId,
       })
       .from(pages)
-      .where(and(eq(pages.kind, "database"), isNull(pages.deletedAt)))
-      .all()
-      .filter((d) => canRead(d.id));
-    return { databases: list };
+      .where(and(treeKinds, eq(pages.kind, "database"), isNull(pages.deletedAt)))
+      .orderBy(byRowid)
+      .all();
+    const canRead = pageReader(db, user.id, list.map((d) => d.id));
+    return { databases: list.filter((d) => canRead(d.id)) };
   });
 
   app.post("/", async (req) => {

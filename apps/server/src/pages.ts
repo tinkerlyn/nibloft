@@ -124,8 +124,29 @@ export function getPageMeta(db: DbLike, id: string): PageMeta | undefined {
   return db.select(pageMeta).from(pages).where(eq(pages.id, id)).get();
 }
 
+/** Pages and databases, written as in pages_tree_idx: SQLite doesn't use that index for a bound or reworded condition. */
+export const treeKinds = sql`${pages.kind} IN ('page', 'database')`;
+/** Oldest entry first. The "+" keeps SQLite from choosing a slower index because it is already in this order. */
+export const byRowid = sql`+${pages}.rowid`;
+
 export function listWorkspacePages(db: Db, workspaceId: string): PageMeta[] {
-  const rows = db.select(pageMeta).from(pages).where(eq(pages.workspaceId, workspaceId)).all();
+  const rows = db.select(pageMeta).from(pages).where(and(eq(pages.workspaceId, workspaceId), treeKinds)).orderBy(byRowid).all();
+  // A page can be below a row or a synced block. Those parents are needed too: they hide the pages below them, and one
+  // of them, or a page above it, may be in the trash. The "+" has SQLite look them up by id, not read the whole space.
+  const known = new Set(rows.map((p) => p.id));
+  for (let level = rows; level.length; ) {
+    const missing = [...new Set(level.map((p) => p.parentId))].filter((id) => id !== null && !known.has(id));
+    if (!missing.length) break;
+    level = db
+      .select(pageMeta)
+      .from(pages)
+      .where(sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify(missing)})) AND +${pages.workspaceId} = ${workspaceId}`)
+      .all();
+    for (const parent of level) {
+      known.add(parent.id);
+      rows.push(parent);
+    }
+  }
   return treePages(sortPages(withoutTrashed(rows)));
 }
 
