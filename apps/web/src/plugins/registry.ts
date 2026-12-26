@@ -19,6 +19,7 @@ import { getSessionUser, useSession } from "../lib/session";
 import { currentPage, useCurrentPage } from "./currentPage";
 import { captureContentAccess } from "../lib/content-access";
 import { readPluginResourceWorkspace } from "./resourceScope";
+import type { Embed, EmbedProvider } from "./embeds";
 import { timerDestinationAccess, timerRecovery, timerRecoveryScope, verifyTimerDestination, type TimerDestination } from "./timerAccess";
 
 /** What a plugin block's component receives. */
@@ -31,6 +32,8 @@ export interface PluginBlockProps {
   editable: boolean;
   /** The page the block is in; null on public pages (whose readers may not be signed in). */
   pageId: string | null;
+  /** How to show an address in a frame, from the embed providers of the plugins that are on (and allowed) here; null when none knows it. */
+  findEmbed: (url: string) => Embed | null;
 }
 
 /** What the cell of a plugin's column type receives. */
@@ -260,6 +263,7 @@ let catalogueAccount: string | undefined;
 let catalogueSession: ReturnType<typeof pluginPolicySession>;
 let catalogueGeneration = 0;
 const sources = new Map<string, PluginFileSource>();
+const embeds = new Map<string, EmbedProvider[]>();
 const cells = new Map<string, React.ComponentType<PluginPropertyCellProps>>();
 const selectionMenuList = new Map<string, PluginSelectionMenu>();
 const pagePanelList = new Map<string, PluginPagePanel>();
@@ -559,6 +563,10 @@ export const propertyCell = (pluginId: string, typeId: string, workspaceId: stri
 export const blockRenderer = (pluginId: string, blockId: string, workspaceId: string | null | undefined, pageId?: string) =>
   drawsIn(pluginId, workspaceId, pageId) ? renderers.get(`${pluginId}.${blockId}`) : undefined;
 
+/** Embed providers declared by the plugins that are on and allowed in this space. */
+export const embedProviders = (workspaceId: string | null, pageId?: string) =>
+  [...embeds].flatMap(([pluginId, list]) => (pluginAvailableInWorkspace(pluginId, workspaceId, pageId) ? list : []));
+
 async function loadClient(p: ClientPluginInfo, generation: number) {
   const mod = await import(/* @vite-ignore */ p.clientUrl!);
   const activate = mod.activate ?? mod.default;
@@ -738,13 +746,15 @@ export async function loadPlugins(signal?: AbortSignal): Promise<ClientPluginInf
   const {
     data: { plugins },
     fromOffline,
-  } = await apiWithSource<{ plugins: ClientPluginInfo[] }>("/plugins", signal);
+  } = await apiWithSource<{ plugins: (ClientPluginInfo & { embeds?: EmbedProvider[] })[] }>("/plugins", signal);
   const checkSession = () => {
     signal?.throwIfAborted();
     if (principal !== pluginPolicySession()) throw new DOMException("Plugin session changed", "AbortError");
   };
   checkSession();
   if (!fromOffline && plugins.some((p) => p.enabled)) acceptPluginList(policy);
+  // An older server sends none, and visitors without an account get none: a public page brings its own.
+  for (const p of plugins) embeds.set(p.id, p.embeds ?? []);
   setEnabledPlugins(plugins.filter((p) => p.enabled).map((p) => p.id));
   const generation = catalogueGeneration;
   await Promise.all(

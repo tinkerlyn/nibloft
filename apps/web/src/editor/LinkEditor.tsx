@@ -5,7 +5,23 @@ import { useEditorState, type Editor } from "@tiptap/react";
 import { getMarkRange } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import { autoUpdate, computePosition, flip, offset, shift } from "@floating-ui/dom";
-import { Check, Copy, Globe, ImagePlus, LayoutGrid, Link2, Loader2, Pencil, RectangleHorizontal, SmilePlus, Unlink, Upload, Wand2, X } from "lucide-react";
+import {
+  Check,
+  CirclePlay,
+  Copy,
+  Globe,
+  ImagePlus,
+  LayoutGrid,
+  Link2,
+  Loader2,
+  Pencil,
+  RectangleHorizontal,
+  SmilePlus,
+  Unlink,
+  Upload,
+  Wand2,
+  X,
+} from "lucide-react";
 import { displayHref, normalizeHref, safeHref, t, type LinkPreview, type LinkStyle, type PageSummary } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { PageGlyph } from "../lib/icons";
@@ -19,12 +35,16 @@ import { IconPanel, remember } from "../components/IconPicker";
 import { pickFiles } from "./upload";
 import { UploadRecoveryActions, useUploadRecovery, useUploadState } from "./UploadRecovery";
 import { LinkIcon } from "./LinkIcon";
+import { blockWorkspace, type PluginNodeOptions } from "../plugins/PluginBlockView";
+import { findEmbed } from "../plugins/embeds";
+import { capturePluginAccess, useAppPluginsVersion } from "../plugins/registry";
 import {
   applyLink,
   chipPositions,
   linkPasteKey,
   openHref,
   readTarget,
+  replaceLinkWithBlock,
   targetAtSelection,
   type LinkDraft,
   type LinkEditorStorage,
@@ -383,7 +403,34 @@ function LinkToolbar({ editor, hidden }: { editor: Editor; hidden: boolean }) {
   );
 }
 
-/** Right after pasting a web address: show it as a link (as it is), a chip or a card. */
+/** Shows a pasted link in a block of the Embeds plugin: offered when a provider allowed in the page's space knows the address. */
+function EmbedButton({ editor, target, href }: { editor: Editor; target: { from: number; to: number }; href: string }) {
+  useAppPluginsVersion();
+  const options = editor.extensionManager.extensions.find((e) => e.name === "plugin_embed__embed")?.options as PluginNodeOptions | undefined;
+  if (!options) return null;
+  const { pageId, pluginCanWrite } = options;
+  const workspace = blockWorkspace(options);
+  const allowed = capturePluginAccess("embed", workspace, pageId ?? undefined);
+  const embed = allowed() ? findEmbed(href, { workspaceId: workspace, pageId: pageId ?? undefined }) : null;
+  if (!embed) return null;
+  return (
+    <button
+      type="button"
+      className={toolButton()}
+      title={embed.name}
+      onClick={() => {
+        if (!editor.isEditable || !allowed() || pluginCanWrite?.() === false) return;
+        const data = JSON.stringify({ url: href, kind: "frame", provider: embed.name });
+        replaceLinkWithBlock(editor.view, target, editor.schema.nodes.plugin_embed__embed!.create({ data }));
+        editor.commands.focus();
+      }}
+    >
+      {embed.icon ?? <CirclePlay size={15} />} {t("video.embed")}
+    </button>
+  );
+}
+
+/** Right after pasting a web address: show it as a link (as it is), a chip, a card or an embed. */
 function LinkPasteMenu({ editor }: { editor: Editor }) {
   const pasted = useEditorState({ editor, selector: ({ editor: e }) => linkPasteKey.getState(e.state) ?? null });
   if (!pasted) return null;
@@ -394,6 +441,7 @@ function LinkPasteMenu({ editor }: { editor: Editor }) {
     <Floating anchor={el}>
       <span className="px-1.5 text-xs text-neutral-500">{t("link.pasteAs")}</span>
       <StyleButtons current="link" labels onPick={(style) => convertLink(editor, target, style)} />
+      <EmbedButton editor={editor} target={pasted} href={pasted.href} />
       <button
         type="button"
         className={toolButton()}

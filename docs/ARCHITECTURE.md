@@ -201,7 +201,9 @@ and optional `client.js` (editor blocks, column types, app widgets, sidebar butt
 sections). The signed-in app shell draws widgets once across the split view. `plugins.ts` loads the server code
 and hands it the `nibloft` object with the same permission checks and modules as the app. A plugin is code
 that runs in the server, so it is installed on trust. `plugin_user_store` holds plain JSON by plugin, user and
-key, and the existing events stream can send plugin messages to one person's tabs. See [PLUGINS.md](PLUGINS.md).
+key, and the existing events stream can send plugin messages to one person's tabs. Embed providers are manifest entries
+that `embeds.ts` checks when a plugin loads and `apps/web/src/plugins/embeds.ts` matches against addresses. See
+[PLUGINS.md](PLUGINS.md).
 
 ## The web app
 

@@ -255,6 +255,8 @@ function SettingField({
             </option>
           ))}
         </select>
+      ) : "multiline" in s && s.multiline ? (
+        <textarea className={input} rows={3} spellCheck={false} value={String(shown)} onChange={(e) => onChange(e.target.value)} />
       ) : (
         <input
           className={input}

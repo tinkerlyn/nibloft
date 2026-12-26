@@ -473,6 +473,19 @@ export function applyLink(view: EditorView, target: LinkTarget, draft: LinkDraft
   view.dispatch(tr.scrollIntoView());
 }
 
+/** Puts a block where a text link is alone on its line, else under that line (under the toggle when in its title), without the link. */
+export function replaceLinkWithBlock(view: EditorView, { from, to }: { from: number; to: number }, block: PMNode) {
+  const tr = view.state.tr.delete(from, to);
+  const start = tr.doc.resolve(from).before();
+  const line = tr.doc.nodeAt(start)!;
+  const end = start + line.nodeSize;
+  const $end = tr.doc.resolve(end);
+  if (!$end.parent.canReplaceWith($end.index(), $end.index(), block.type)) tr.insert($end.after(), block);
+  else if (line.content.size) tr.insert(end, block);
+  else tr.replaceWith(start, end, [block, view.state.schema.nodes.paragraph!.create()]);
+  view.dispatch(tr.scrollIntoView());
+}
+
 /** The block next to the one at `pos` (before it, or after `pos` when it ends a block), in the same parent. */
 function neighbour(doc: PMNode, pos: number, dir: -1 | 1): { node: PMNode; pos: number } | null {
   const $pos = doc.resolve(pos);

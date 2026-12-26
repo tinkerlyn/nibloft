@@ -1,7 +1,7 @@
 {
   "id": "embed",
   "name": { "en": "Embeds", "fr": "Intégrations (embed)" },
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": {
     "en": "Embeds a YouTube or Vimeo video, a Spotify track, a Google Maps map, a Figma design… in a page, or shows a preview of any link. Command \"/embed\".",
     "fr": "Intègre une vidéo YouTube ou Vimeo, un son Spotify, une carte Google Maps, un design Figma… dans une page, ou affiche l'aperçu de n'importe quel lien. Commande « /embed »."
@@ -19,7 +19,71 @@
       "keywords": "youtube vimeo video spotify maps figma loom link url bookmark lien integration"
     }
   ],
+  "embeds": [
+    {
+      "id": "spotify",
+      "name": "Spotify",
+      "icon": "🎵",
+      "match": ["open.spotify.com/{kind:track|episode}/{id}", "open.spotify.com/*/{kind:track|episode}/{id}"],
+      "src": "https://open.spotify.com/embed/{kind}/{id}",
+      "origins": ["https://open.spotify.com"],
+      "height": 152
+    },
+    {
+      "id": "spotify_list",
+      "name": "Spotify",
+      "icon": "🎵",
+      "match": ["open.spotify.com/{kind:album|playlist|show|artist}/{id}", "open.spotify.com/*/{kind:album|playlist|show|artist}/{id}"],
+      "src": "https://open.spotify.com/embed/{kind}/{id}",
+      "origins": ["https://open.spotify.com"],
+      "height": 352
+    },
+    {
+      "id": "figma",
+      "name": "Figma",
+      "icon": "🎨",
+      "match": ["www.figma.com/{kind:file|design|proto|board}/{id}", "figma.com/{kind:file|design|proto|board}/{id}"],
+      "src": "https://www.figma.com/embed?embed_host=nibloft&url={address}",
+      "origins": ["https://www.figma.com"]
+    },
+    {
+      "id": "google_maps",
+      "name": "Google Maps",
+      "icon": "🗺️",
+      "match": ["www.google.com/maps/embed", "maps.google.com/maps/embed", "google.com/maps/embed"],
+      "origins": ["https://www.google.com", "https://maps.google.com", "https://google.com"],
+      "height": 400
+    },
+    {
+      "id": "codepen",
+      "name": "CodePen",
+      "icon": "✏️",
+      "match": ["codepen.io/{user}/{view:pen|embed}/{id}"],
+      "src": "https://codepen.io/{user}/embed/{id}?default-tab=result",
+      "origins": ["https://codepen.io"],
+      "height": 400
+    }
+  ],
+  "embedSites": "allowedSites",
   "settings": [
+    {
+      "key": "allowedSites",
+      "label": {
+        "en": "Other sites to embed",
+        "fr": "Autres sites à intégrer",
+        "de": "Weitere einbettbare Websites",
+        "es": "Otros sitios que se pueden insertar",
+        "it": "Altri siti da incorporare"
+      },
+      "type": "text",
+      "help": {
+        "en": "One https address per line, without a path: https://grafana.example.org. Links to these sites can be shown in pages, if the site itself allows being framed. Everyone who signs in here, guests included, can find out the whole list; visitors of a public page only the sites it links to.",
+        "fr": "Une adresse https par ligne, sans chemin : https://grafana.example.org. Les liens vers ces sites peuvent s'afficher dans les pages, si le site lui-même l'autorise. Toutes les personnes qui se connectent ici, invités compris, peuvent connaître la liste entière ; les visiteurs d'une page publique, seulement les sites vers lesquels elle a des liens.",
+        "de": "Eine https-Adresse pro Zeile, ohne Pfad: https://grafana.example.org. Links zu diesen Websites können in Seiten angezeigt werden, wenn die Website das Einbetten erlaubt. Alle, die sich hier anmelden, auch Gäste, können die ganze Liste erfahren; Besucher einer öffentlichen Seite nur die Websites, auf die sie verlinkt.",
+        "es": "Una dirección https por línea, sin ruta: https://grafana.example.org. Los enlaces a estos sitios se pueden mostrar en las páginas, si el propio sitio lo permite. Todas las personas que inician sesión aquí, incluidos los invitados, pueden conocer la lista completa; los visitantes de una página pública, solo los sitios a los que enlaza.",
+        "it": "Un indirizzo https per riga, senza percorso: https://grafana.example.org. I link a questi siti possono essere mostrati nelle pagine, se il sito stesso lo consente. Chiunque acceda qui, ospiti compresi, può conoscere l'intero elenco; i visitatori di una pagina pubblica solo i siti a cui rimanda."
+      }
+    },
     {
       "key": "allowPrivateNetworks",
       "label": { "en": "Previews of local network links", "fr": "Aperçus des liens du réseau local" },

@@ -9,7 +9,7 @@ import { api } from "../src/lib/api";
 import { changingSession } from "../src/lib/session-change";
 import { invalidatePageAuthorization, invalidateWorkspaceAuthorization } from "../src/lib/offline-authorization";
 import {
-  activateClient, appWidgets, blockRenderer, capturePluginAccess, fileCellSources, fileSources, loadPlugins, pluginActions, pluginSidebarItems, selectionMenus, setEnabledPlugins, subscribeToAppPlugins,
+  activateClient, appWidgets, blockRenderer, capturePluginAccess, embedProviders, fileCellSources, fileSources, loadPlugins, pluginActions, pluginSidebarItems, selectionMenus, setEnabledPlugins, subscribeToAppPlugins,
   type ClientPluginApi, type PluginFileCellContext,
 } from "../src/plugins/registry";
 
@@ -332,7 +332,7 @@ it("replaces a workspace allowlist even with the same revision and ignores super
   let arriving: (() => void) | undefined;
   let deliver!: () => void;
   fetchMock.mockImplementation(async (url) => {
-    if (url === list) return catalog(true);
+    if (url === list) return Response.json({ plugins: [{ id: "timer", enabled: true, clientUrl: null, formulaFunctions: [], embeds: [{ name: "Miro" }] }] });
     if (url !== path) return policy();
     const response = policy(allowed);
     if (!arriving) return response;
@@ -359,6 +359,7 @@ it("replaces a workspace allowlist even with the same revision and ignores super
     deliver();
     await superseded;
     expect(blockRenderer("timer", "clock", "team", "page")).toBeUndefined();
+    expect(embedProviders("team", "page")).toEqual([]);
     expect(selectionMenus("team", "page")).toEqual([]);
     expect(fileSources("team", "page")).toEqual([]);
     expect(captured()).toBe(false);
@@ -366,6 +367,7 @@ it("replaces a workspace allowlist even with the same revision and ignores super
     allowed = undefined;
     await refreshClientPolicy();
     expect(blockRenderer("timer", "clock", "team", "page")).toBeDefined();
+    expect(embedProviders("team", "page")).toEqual([{ name: "Miro" }]);
     expect(selectionMenus("team", "page")).toHaveLength(1);
     expect(fileSources("team", "page")).toHaveLength(1);
     expect(captured()).toBe(false);

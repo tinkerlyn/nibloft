@@ -24,6 +24,7 @@ import {
   Video,
 } from "./nodes";
 import { pluginNodes } from "../plugins/nodes";
+import type { EmbedProvider } from "../plugins/embeds";
 import { BlockAttributes } from "./blockAttrs";
 import { HandleTargets } from "./handleTargets";
 import { ColumnResize } from "./columnResize";
@@ -53,6 +54,8 @@ export function baseExtensions(opts: {
   pageId?: string;
   workspaceId?: string;
   pluginCanWrite?: () => boolean;
+  /** On a public page: the embed providers sent with it. */
+  embeds?: EmbedProvider[];
   /** Opens a path of this site in the app, when a text link to it is clicked. */
   navigate?: (path: string) => void;
   /** Inside a synced block: the synced blocks it is in (see SyncedBlock). */
@@ -126,6 +129,7 @@ export function baseExtensions(opts: {
       opts.publicToken ? null : (opts.pageId ?? null),
       opts.publicToken ? undefined : (opts.workspaceId ?? null),
       opts.pluginCanWrite,
+      opts.embeds,
     ),
     BlockAttributes,
     HandleTargets,

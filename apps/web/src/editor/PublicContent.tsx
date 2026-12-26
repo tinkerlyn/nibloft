@@ -3,16 +3,25 @@ import type { JSONContent } from "@tiptap/core";
 import type { ClientPluginInfo } from "@nibloft/shared";
 import { baseExtensions } from "./extensions";
 import { usePlugins } from "../plugins/registry";
+import type { EmbedProvider } from "../plugins/embeds";
+
+interface Published {
+  content: JSONContent;
+  token: string;
+  pageId: string;
+  /** Embed providers of the addresses in it. */
+  embeds?: EmbedProvider[];
+}
 
 /** Read-only rendering of a page's published content (no connection to the collaboration server). */
-export function PublicContent({ content, token, pageId }: { content: JSONContent; token: string; pageId: string }) {
+export function PublicContent(props: Published) {
   const plugins = usePlugins();
   // Unknown plugin blocks would make the content invalid: wait for the list (or show it without them on error).
   if (!plugins.data && !plugins.isError) return null;
-  return <PublicEditor content={content} token={token} pageId={pageId} plugins={plugins.data ?? []} />;
+  return <PublicEditor {...props} plugins={plugins.data ?? []} />;
 }
 
-function PublicEditor({ content, token, pageId, plugins }: { content: JSONContent; token: string; pageId: string; plugins: ClientPluginInfo[] }) {
+function PublicEditor({ content, token, pageId, embeds, plugins }: Published & { plugins: ClientPluginInfo[] }) {
   const editor = useEditor(
     {
       editable: false,
@@ -23,10 +32,11 @@ function PublicEditor({ content, token, pageId, plugins }: { content: JSONConten
         pageLink: { live: false, hrefFor: (id) => `/p/${token}/${id}` },
         publicToken: token,
         pageId,
+        embeds,
       }),
       editorProps: { attributes: { class: "nibloft-content" } },
     },
-    [content, token, pageId, plugins],
+    [content, token, pageId, embeds, plugins],
   );
   return <EditorContent editor={editor} />;
 }
