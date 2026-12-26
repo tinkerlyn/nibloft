@@ -1,13 +1,20 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
-import { currentLocale, setDateOrder, type PublicUser } from "@nibloft/shared";
+import { currentLocale, setDateOrder, type FileInfo, type PublicUser } from "@nibloft/shared";
 import { api, instanceSettingsSaved } from "./api";
 import { applyLocale, loadLocale } from "./i18n";
 import { canUseOfflineOwner, clearOfflineData, flush, isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
 import { discardSessionRead, hasPendingSignOut, readSession, subscribeToSignOut } from "./session-actions";
 import { startSurfaceOutbox } from "../surface/sync/outbox";
-import { cancelClientPolicyReads, endPolicySession, refreshClientPolicy, suspendWorkspacePluginPolicies, watchAccountManagementFocus, watchPolicyAccess } from "./client-policy";
+import {
+  cancelClientPolicyReads,
+  endPolicySession,
+  refreshClientPolicy,
+  suspendWorkspacePluginPolicies,
+  watchAccountManagementFocus,
+  watchPolicyAccess,
+} from "./client-policy";
 import { capabilitiesKey } from "./capabilities";
 import { brandingKey } from "./branding";
 import {
@@ -18,6 +25,7 @@ import {
   confirmOfflineInstance,
   lossGeneration,
   subscribeAuthorizationFence,
+  subscribePageLock,
   subscribeResourceLoss,
   suspendAuthorization,
 } from "./offline-authorization";
@@ -26,7 +34,26 @@ import { mayServeOfflineAsset, mentions } from "./resource-authorization";
 import { sessionChanging, sessionStamp, subscribeToSessionChange } from "./session-change";
 
 let syncStarted = false;
-const resourceQueries = new Set([capabilitiesKey[0], "team-workspaces", "team-directory", "team-groups", "workspaces", "pages", "shared", "page", "database", "database-row", "synced-block", "file-info", "shares", "members", "public-link", "button-public-link", "plugin-resource-workspace", "plugin-database-workspaces"]);
+const resourceQueries = new Set([
+  capabilitiesKey[0],
+  "team-workspaces",
+  "team-directory",
+  "team-groups",
+  "workspaces",
+  "pages",
+  "shared",
+  "page",
+  "database",
+  "database-row",
+  "synced-block",
+  "file-info",
+  "shares",
+  "members",
+  "public-link",
+  "button-public-link",
+  "plugin-resource-workspace",
+  "plugin-database-workspaces",
+]);
 
 interface SessionState {
   user: PublicUser | null;
@@ -47,7 +74,11 @@ export function watchSessionAccess(qc: QueryClient) {
   sessionCache = qc;
   let principalRead: { stamp: string; done: Promise<{ userId: string | null | undefined; instanceId?: string }> } | undefined;
   // Discovery is optional on older and mobile-disabled servers.
-  const instanceIdentity = () => readServerIdentity(AbortSignal.timeout(1500)).then((id) => id ?? undefined, () => undefined);
+  const instanceIdentity = () =>
+    readServerIdentity(AbortSignal.timeout(1500)).then(
+      (id) => id ?? undefined,
+      () => undefined,
+    );
   const verifyPrincipal = async (accountId: string) => {
     const stamp = sessionStamp();
     if (principalRead?.stamp !== stamp) {
@@ -114,10 +145,17 @@ export function watchSessionAccess(qc: QueryClient) {
       const gone = [...lost];
       lost.clear();
       void qc.invalidateQueries({
-        predicate: (query) =>
-          !mentions(query.queryKey, gone) && (resourceQueries.has(String(query.queryKey[0])) || mentions(query.state.data, gone)),
+        predicate: (query) => !mentions(query.queryKey, gone) && (resourceQueries.has(String(query.queryKey[0])) || mentions(query.state.data, gone)),
       });
     }, 50);
+  });
+  // Locked, or unlocked: that page and its files are read again, unless they are being read, and nothing else is.
+  const stopLocks = subscribePageLock((id) => {
+    const own = ({ queryKey: [kind, key, part], state }: Query) =>
+      (kind === "page" && key === id && !part) || (kind === "file-info" && mentions([key, (state.data as FileInfo | undefined)?.page?.id], [id]));
+    void qc.invalidateQueries({ predicate: own }, { cancelRefetch: false });
+    // What was typed when the lock came waits for this.
+    void flush(true);
   });
   const authorizeCachedAsset = (event: MessageEvent) => {
     const port = event.ports[0];
@@ -203,6 +241,7 @@ export function watchSessionAccess(qc: QueryClient) {
     stopAccess();
     stopFence();
     stopLosses();
+    stopLocks();
     clearTimeout(recheck);
     stopAccountManagementFocus();
     stopServerWait();

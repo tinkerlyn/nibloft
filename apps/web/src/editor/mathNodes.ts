@@ -1,6 +1,6 @@
 import { InputRule, Node, mergeAttributes, type Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
-import { ReactNodeViewRenderer } from "@tiptap/react";
+import { ReactNodeViewRenderer } from "./nodeView";
 import { MATH_EDIT_EVENT, MathView } from "./MathView";
 
 declare module "@tiptap/core" {

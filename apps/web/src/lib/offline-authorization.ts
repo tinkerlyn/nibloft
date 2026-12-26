@@ -51,14 +51,19 @@ interface SessionAccess {
 
 let session: SessionAccess | undefined;
 const listeners = new Set<() => void>();
-const fences = new Set<{ listen: () => void; ids: readonly (string | undefined)[] }>();
+/** `lockedId`: this page or file was locked, and nothing was lost. Without it, what the fence is for is gone. */
+type FenceListener = (lockedId?: string) => void;
+const fences = new Set<{ listen: FenceListener; ids: readonly (string | undefined)[] }>();
 const lossListeners = new Set<(ids: readonly string[]) => void>();
+const lockListeners = new Set<(id: string) => void>();
 /** Pages and files on screen, each with the pages it is reached through: losing one of those takes it away too. */
 const openResources = new Set<{ id: string; above: readonly string[] }>();
 let splitViews = 0;
 /** What this tab lost on its own since the last fence, with the number of the loss. */
 const losses = new Map<string, number>();
 let lossCount = 0;
+/** How many times this tab saw each page or file locked. */
+const locks = new Map<string, number>();
 let generation = 0;
 let continuity = 0;
 let version = 0;
@@ -78,13 +83,15 @@ export function watchLosses() {
   const before = lossCount;
   return () => (lossCount === before ? [] : [...losses].flatMap(([id, at]) => (at > before ? [id] : [])));
 }
+/** Changes when one of these was locked: an earlier answer still counts for reading it, and no longer for editing it. */
+export const lockGeneration = (...ids: (string | undefined)[]) => ids.reduce((sum, id) => sum + (locks.get(id ?? "") ?? 0), 0);
 export const authorizationContinuity = () => continuity;
 export const subscribeAuthorization = (listener: () => void) => {
   listeners.add(listener);
   return () => listeners.delete(listener);
 };
-/** Called when the whole app is fenced, and when one of `ids` is lost on its own. */
-export const subscribeAuthorizationFence = (listener: () => void, ...ids: (string | undefined)[]) => {
+/** Called when the whole app is fenced, and when one of `ids` is lost on its own or locked. */
+export const subscribeAuthorizationFence = (listener: FenceListener, ...ids: (string | undefined)[]) => {
   const fence = { listen: listener, ids };
   fences.add(fence);
   return () => {
@@ -96,6 +103,14 @@ export const subscribeResourceLoss = (listener: (ids: readonly string[]) => void
   lossListeners.add(listener);
   return () => {
     lossListeners.delete(listener);
+  };
+};
+
+/** Called with a page or file that was locked, or that can be edited again. */
+export const subscribePageLock = (listener: (id: string) => void) => {
+  lockListeners.add(listener);
+  return () => {
+    lockListeners.delete(listener);
   };
 };
 
@@ -129,6 +144,21 @@ function resourcesLost(ids: readonly string[]) {
   for (const id of lost) losses.set(id, lossCount);
   for (const fence of [...fences]) if (fence.ids.some((id) => id !== undefined && lost.includes(id))) fence.listen();
   lossListeners.forEach((listen) => listen(lost));
+  changed();
+}
+
+/**
+ * A page or file was locked: who could edit it goes on reading it where they are, and may unlock it. Only the work on it
+ * stops (its fences). Nothing asked for or shown before is void, so no generation moves and no loss is announced.
+ */
+function pageLocked(id: string) {
+  locks.set(id, lockGeneration(id) + 1);
+  for (const fence of [...fences]) if (fence.ids.includes(id)) fence.listen(id);
+  lockChanged(id);
+}
+
+function lockChanged(id: string) {
+  lockListeners.forEach((listen) => listen(id));
   changed();
 }
 
@@ -185,7 +215,8 @@ const pageDenialKey = (accountId: string) => `nibloft-offline-denied-pages:${acc
 const workspaceDenialKey = (accountId: string) => `nibloft-offline-denied-workspaces:${accountId}`;
 const editDenialKey = (accountId: string) => `nibloft-offline-denied-edits:${accountId}`;
 
-type AccessLoss = { revision: string; denied: boolean };
+/** `locked`: only editing was lost, to a lock. Tabs of an older version ignore it, and fence as for a lost role. */
+type AccessLoss = { revision: string; denied: boolean; locked?: boolean };
 function readLosses(key: string) {
   const losses = new Map<string, AccessLoss>();
   try {
@@ -203,13 +234,13 @@ function readLosses(key: string) {
   return losses;
 }
 
-function rememberDenial(owner: SessionAccess, key: string, id: string, denied: boolean) {
+function rememberDenial(owner: SessionAccess, key: string, id: string, denied: boolean, locked = false) {
   try {
     const losses = readLosses(key);
     const previous = losses.get(id);
     if (!denied && !previous) return;
     const revision = denied ? randomId() : previous!.revision;
-    losses.set(id, { revision, denied });
+    losses.set(id, { revision, denied, ...((denied ? locked : previous!.locked) && { locked: true }) });
     localStorage.setItem(key, JSON.stringify(Object.fromEntries(losses)));
     owner.observedLosses.get(key)?.set(id, revision);
   } catch {
@@ -217,10 +248,11 @@ function rememberDenial(owner: SessionAccess, key: string, id: string, denied: b
   }
 }
 
-/** The losses other tabs have seen: whether a workspace is among them, and the pages. */
+/** The losses other tabs have seen: whether a workspace is among them, the pages, and those that were only locked. */
 function updateObservedLosses(owner: SessionAccess, initial = false) {
   let workspaceLost = false;
   const pagesLost: string[] = [];
+  const pagesLocked: string[] = [];
   for (const [key, denied] of [
     [pageDenialKey(owner.accountId), owner.deniedPages],
     [workspaceDenialKey(owner.accountId), owner.deniedWorkspaces],
@@ -239,13 +271,17 @@ function updateObservedLosses(owner: SessionAccess, initial = false) {
         owner.workspaces.set(id, { kind: "unavailable" });
         for (const [pageId, page] of owner.pages) if (page.workspaceId === id) owner.pages.delete(pageId);
         workspaceLost = true;
+      } else if (loss.locked && denied === owner.deniedEdits) {
+        const page = owner.pages.get(id);
+        if (page) owner.pages.set(id, { ...page, editable: false, canUnlock: page.editable || page.canUnlock });
+        pagesLocked.push(id);
       } else {
         owner.pages.delete(id);
         pagesLost.push(id);
       }
     }
   }
-  return { workspaceLost, pagesLost };
+  return { workspaceLost, pagesLost, pagesLocked };
 }
 
 const observedInstances = new Map<string, string>();
@@ -333,7 +369,7 @@ export function checkAuthorization() {
     return;
   }
   const now = authorizationClock();
-  const { workspaceLost, pagesLost } = updateObservedLosses(owner);
+  const { workspaceLost, pagesLost, pagesLocked } = updateObservedLosses(owner);
   let locked = workspaceLost;
   let accountLocked = false;
   owner.managed ||= hasManagedMode(owner.accountId);
@@ -349,6 +385,7 @@ export function checkAuthorization() {
   }
   if (locked) changed(true, accountLocked);
   else if (pagesLost.length) resourcesLost(pagesLost);
+  pagesLocked.forEach(pageLocked);
 }
 
 export function authorizationNetwork(reachable: boolean) {
@@ -449,6 +486,7 @@ export const workspaceDenialVersion = (id: string | undefined) => (id === undefi
 
 const usable = (kind: Access["kind"]) => kind === "bounded" || kind === "legacy" || (kind === "online" && online);
 
+/** `canUnlock`: the answer says that only a lock keeps this person from editing the page. */
 export function recordPageAuthorization(id: string, workspaceId: string, editable?: boolean, canUnlock?: boolean) {
   const owner = current();
   if (!owner || !usable(accountAuthorization())) return false;
@@ -456,12 +494,15 @@ export function recordPageAuthorization(id: string, workspaceId: string, editabl
   const shared = workspace === "unavailable";
   if (!usable(workspace) && !(shared && online)) return false;
   const previous = owner.pages.get(id);
-  const newEditLoss = editable === false && !owner.deniedEdits.has(id);
+  // The role can also go while the page is locked. The lock took nothing away, so all of it goes now.
+  const roleLost = editable === false && canUnlock === false && !!previous?.canUnlock;
+  const newEditLoss = roleLost || (editable === false && !owner.deniedEdits.has(id));
   if (newEditLoss) {
     owner.deniedEdits.add(id);
-    rememberDenial(owner, editDenialKey(owner.accountId), id, true);
+    rememberDenial(owner, editDenialKey(owner.accountId), id, true, canUnlock);
   }
-  if (editable === true && owner.deniedEdits.delete(id)) rememberDenial(owner, editDenialKey(owner.accountId), id, false);
+  const editableAgain = editable === true && owner.deniedEdits.delete(id);
+  if (editableAgain) rememberDenial(owner, editDenialKey(owner.accountId), id, false);
   if (editable !== undefined && owner.deniedPages.delete(id)) rememberDenial(owner, pageDenialKey(owner.accountId), id, false);
   if (owner.deniedPages.has(id)) return false;
   const sameWorkspace = previous?.workspaceId === workspaceId;
@@ -471,10 +512,13 @@ export function recordPageAuthorization(id: string, workspaceId: string, editabl
     shared,
     canUnlock: canUnlock ?? (sameWorkspace && previous.canUnlock),
   });
-  if (previous && (previous.workspaceId !== workspaceId || (previous.editable && newEditLoss))) {
+  const stopsEditing = newEditLoss && (previous?.editable || roleLost);
+  if (previous && (!sameWorkspace || (stopsEditing && !canUnlock))) {
     resourcesLost([id]);
     return false;
   }
+  if (stopsEditing) pageLocked(id);
+  else if (editableAgain) lockChanged(id);
   return true;
 }
 

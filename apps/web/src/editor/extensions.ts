@@ -1,4 +1,5 @@
-import type { AnyExtension } from "@tiptap/core";
+import { Extension, type AnyExtension } from "@tiptap/core";
+import { columnResizing } from "@tiptap/pm/tables";
 import StarterKit from "@tiptap/starter-kit";
 import { TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
@@ -43,6 +44,12 @@ import { TabsBlockView } from "./TabsBlockView";
 import { FileAttachmentView, FileQuote } from "./fileBlocks";
 import { ReactNodeViewRenderer } from "@tiptap/react";
 import { t } from "@nibloft/shared";
+
+/** Tiptap leaves this out of an editor opened read-only (`resizable`), but a page opened locked can be unlocked. */
+const TableResizing = Extension.create({
+  name: "tableResizing",
+  addProseMirrorPlugins: () => [columnResizing({ View: null, defaultCellMinWidth: 25 })],
+});
 
 /** Extensions shared by the collaborative editor and the read-only public view. Keep both schemas identical. */
 export function baseExtensions(opts: {
@@ -91,7 +98,8 @@ export function baseExtensions(opts: {
     RepeatingTaskItem.configure({ nested: true }),
     TaskRepeatExtension,
     // The block handle selects and drags the table as one node.
-    TableKit.configure({ table: { resizable: true, allowTableNodeSelection: true } }),
+    TableKit.configure({ table: { allowTableNodeSelection: true } }),
+    TableResizing,
     NibloftImage,
     ImageViewer,
     Callout,

@@ -8,6 +8,7 @@ import {
   hasPageAccessLoss,
   hasPageEditLoss,
   hasWorkspaceAccessLoss,
+  lockGeneration,
   mayUseLegacyPage,
   pageAuthorization,
   resourceGeneration,
@@ -41,12 +42,15 @@ export async function verifyDraftAccess(accountId: string, pageId: string, editi
   if (!current() || session.fromOffline || session.data.user.id !== accountId) throw draftAccessError();
   if (refresh) await refreshClientPolicy();
   if (!current()) throw draftAccessError();
+  const locks = lockGeneration(pageId);
   const result = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(pageId)}?offline-access=1`, requestSignal);
   const page = result.data.page;
   if (!current() || result.fromOffline || page?.id !== pageId || !page.workspaceId || (editing && (page.locked !== false || !atLeast(page.role, "editor")))) {
     throw draftAccessError();
   }
-  if (!(await admitPage(pageId, page.workspaceId, atLeast(page.role, "editor") && !page.locked, current, refresh))) throw draftAccessError();
+  const canWrite = atLeast(page.role, "editor");
+  const stillCurrent = (editing?: boolean) => current() && (!editing || locks === lockGeneration(pageId));
+  if (!(await admitPage(pageId, page.workspaceId, canWrite && !page.locked, stillCurrent, refresh, canWrite && page.locked))) throw draftAccessError();
   return page;
 }
 

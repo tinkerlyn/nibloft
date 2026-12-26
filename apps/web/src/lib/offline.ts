@@ -167,7 +167,11 @@ export function canCacheSavedPage(id: string) {
   const journal = activeJournal();
   const path = `/pages/${id}`;
   return (
-    !isOfflineDataPaused() && (!activeOwner || canUseOutbox(activeOwner)) && !isHeld(journal, path) && draftAvailable(path) && !journal.changes.some((change) => change.path === path)
+    !isOfflineDataPaused() &&
+    (!activeOwner || canUseOutbox(activeOwner)) &&
+    !isHeld(journal, path) &&
+    draftAvailable(path) &&
+    !journal.changes.some((change) => change.path === path)
   );
 }
 
@@ -304,7 +308,11 @@ export async function sendOrQueue<T>(path: string, body: Record<string, unknown>
     parked = true;
     parkPageEdit(owner, path, body, pluginId);
   };
-  const stop = subscribeAuthorizationFence(park, pageId, row?.[1]);
+  // A lock stops the edits of that page alone: not the lock itself, nor the cells of a locked database.
+  const onFence = (lockedId?: string) => {
+    if (!lockedId || (lockedId === pageId && !("locked" in body))) park();
+  };
+  const stop = subscribeAuthorizationFence(onFence, pageId, row?.[1]);
   try {
     if (pluginId) {
       if (!workspaceId && pageId) workspaceId = (await verifyDraftAccess(owner, pageId, true, undefined, false)).workspaceId;
@@ -446,7 +454,8 @@ export function flush(checkAccess = false): Promise<void> {
             continue;
           }
           if (isOfflineError(e) || !(e instanceof ApiError) || e.status >= 500 || e.code === "offline_access_locked") break;
-          if (isQueuedAccessRefusal(e)) {
+          // Locked since the check above: kept for the unlock, as when the check finds the lock.
+          if (isQueuedAccessRefusal(e) || e.code === "locked") {
             refresh = holdPages(owner, [pageId]) || refresh;
             deferred.add(pageId);
             continue;
@@ -584,10 +593,7 @@ export async function clearOfflineData({ keepEdits = false, pendingSignOut = fal
   notify();
   window.dispatchEvent(new Event(OFFLINE_PAUSED_KEY));
 
-  await Promise.allSettled([
-    endWorkerSession(keepEdits && !pendingSignOut),
-    keepEdits && !pendingSignOut ? undefined : clearApiData(pendingSignOut),
-  ]);
+  await Promise.allSettled([endWorkerSession(keepEdits && !pendingSignOut), keepEdits && !pendingSignOut ? undefined : clearApiData(pendingSignOut)]);
 }
 
 async function endWorkerSession(hold: boolean) {

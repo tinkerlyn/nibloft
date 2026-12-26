@@ -91,7 +91,8 @@ export function useSurfaceStore(
     if (channel) channel.onmessage = store.peerChanged;
     const unsubscribe = [
       ...(inkRecovery ? [subscribeAuthorization(inkRecovery.prepare)] : []),
-      subscribeAuthorizationFence(() => { if (accountId) store.suspend(); }, pageId),
+      // A lock ends editing, and a store opened to read goes on: it may already have replaced the one that was edited.
+      subscribeAuthorizationFence((lockedId) => { if (accountId && !(lockedId && readOnly)) store.suspend(); }, pageId),
       subscribeToSignOut(checkSession),
       subscribeToOfflinePause(checkSession),
       subscribeToOfflineOwner(checkSession),
