@@ -5,15 +5,18 @@ import { api } from "../lib/api";
 import { capabilitiesKey, useCapabilitiesQuery } from "../lib/capabilities";
 import { PageTypeIcon, pageTypeLabel } from "../page-types/PageTypeIcon";
 
+/** The same entry of the cache as the other pages of the administration that read the settings: always the settings themselves. */
+const settingsKey = ["admin", "settings"];
+
 export function PageTypesAdmin() {
   const qc = useQueryClient();
   const capabilities = useCapabilitiesQuery();
-  const settings = useQuery({ queryKey: ["admin", "settings"], queryFn: () => api<{ settings: InstanceSettings }>("/admin/settings") });
+  const settings = useQuery({ queryKey: settingsKey, queryFn: async () => (await api<{ settings: InstanceSettings }>("/admin/settings")).settings });
   const save = useMutation({
     mutationFn: ({ type, enabled }: { type: string; enabled: boolean }) =>
       api<{ settings: InstanceSettings }>("/admin/settings", { method: "PUT", body: { pageTypes: { [type]: enabled } } }),
     onSuccess: async (data) => {
-      qc.setQueryData(["admin", "settings"], data);
+      qc.setQueryData(settingsKey, data.settings);
       await qc.invalidateQueries({ queryKey: capabilitiesKey });
     },
   });
@@ -45,7 +48,7 @@ export function PageTypesAdmin() {
                 role="switch"
                 aria-label={pageTypeLabel(type)}
                 aria-describedby={`page-type-${type}-help`}
-                checked={save.isPending && save.variables.type === type ? save.variables.enabled : (settings.data.settings.pageTypes?.[type] ?? false)}
+                checked={save.isPending && save.variables.type === type ? save.variables.enabled : (settings.data.pageTypes?.[type] ?? false)}
                 disabled={save.isPending}
                 onChange={(e) => save.mutate({ type, enabled: e.target.checked })}
                 className="mt-1 accent-blue-600"

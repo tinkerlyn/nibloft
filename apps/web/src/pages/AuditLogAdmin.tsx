@@ -65,10 +65,14 @@ function roleLabel(role: unknown): string {
 function said(prefix: "method" | "via" | "reason", value: unknown): string {
   const key = `audit.${prefix}.${String(value)}` as MessageKey;
   const text = t(key);
-  return text === key || !text ? String(value) : text;
+  return text === key ? String(value) : text;
 }
 
-const day = (iso: string) => dateTimeFormat({ dateStyle: "medium" }).format(new Date(iso));
+/** A stored date, in words; as it was stored when it can't be read. */
+function day(stored: string): string {
+  const date = new Date(stored);
+  return Number.isNaN(date.getTime()) ? stored : dateTimeFormat({ dateStyle: "medium" }).format(date);
+}
 
 /** The small facts of a line, in words: roles, the person shared with, the settings changed… */
 export function auditDetails(e: AuditEvent): string[] {
@@ -111,7 +115,7 @@ function Target({ e }: { e: AuditEvent }) {
     const [section, ...id] = (target.label ?? "").split(":");
     const key = `audit.section.${section}` as MessageKey;
     const text = t(key, { id: id.join(":") });
-    return <span>{text === key ? target.label : text}</span>;
+    return <span>{text === key ? target.label || target.id || "—" : text}</span>;
   }
   const label = target.label || (target.type === "page" || target.type === "form" ? t("common.untitled") : "—");
   const linkable = (target.type === "page" || target.type === "form") && target.id && e.action !== "page.deleted";

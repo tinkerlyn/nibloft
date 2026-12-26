@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import type { LucideIcon } from "lucide-react";
+import { SectionErrorBoundary } from "./SectionErrorBoundary";
 
 /** One page of a settings area (Administration, My account), opened from its menu at `<base>/<id>`. */
 export interface SettingsSection {
@@ -75,7 +76,7 @@ export function SettingsLayout({
             data-settings-section={current}
             className="rounded-xl border border-neutral-200 bg-white p-5 shadow-sm sm:p-6 dark:border-neutral-800 dark:bg-neutral-900/40 [&>*+*]:mt-6 [&>*+*]:border-t [&>*+*]:border-neutral-200 [&>*+*]:pt-6 dark:[&>*+*]:border-neutral-800"
           >
-            {children}
+            <SectionErrorBoundary resetOn={current}>{children}</SectionErrorBoundary>
           </div>
           {footer}
         </div>

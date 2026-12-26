@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { completion, currentDateOrder, dateOrderFor, intlLocale, localeLabel, matchLocale, numberFormat, setDateOrder, tIn, type Catalogue, type Locale } from "@nibloft/shared";
+import { completion, currentDateOrder, dateOrderFor, intlLocale, localeLabel, matchLocale, numberFormat, setDateOrder, tIn, type Catalogue, type Locale, type MessageKey } from "@nibloft/shared";
 import { CATALOGUES } from "../../../packages/shared/src/i18n/index.js";
 import { en } from "../../../packages/shared/src/i18n/en.js";
 import { fr } from "../../../packages/shared/src/i18n/fr.js";
+import type { DeviceRevokeReason } from "../src/mobile/sessions/schema.js";
 import { Client, makeApp } from "./helpers.js";
 
 const ACCOUNT = { name: "Ada", email: "ada@example.com", password: "a-long-password" };
@@ -47,6 +48,32 @@ describe("languages", () => {
     } finally {
       catalogue["table.count"] = saved;
     }
+  });
+
+  it("gives a key without a text back, as a value stored by another version may ask for one", () => {
+    for (const locale of ["en", "fr", "de", "es", "it"] as const) {
+      expect(tIn(locale, "audit.reason.from_the_future" as MessageKey)).toBe("audit.reason.from_the_future");
+      expect(tIn(locale, "audit.section." as MessageKey, { id: "x" })).toBe("audit.section.");
+    }
+  });
+
+  it("has words for every reason the activity log gives for the end of an iPad session", () => {
+    // Typed by the reasons themselves: a new one doesn't compile until it is here.
+    const reasons: Record<DeviceRevokeReason, true> = {
+      user_revoked: true,
+      oauth_revoked: true,
+      password_changed: true,
+      password_reset: true,
+      account_disabled: true,
+      account_deleted: true,
+      guests_disabled: true,
+      signed_out_everywhere: true,
+      admin_revoked_all: true,
+      code_reused: true,
+      refresh_reused: true,
+      refresh_recovery_unavailable: true,
+    };
+    for (const reason of Object.keys(reasons)) expect([reason, Object.hasOwn(en, `audit.reason.${reason}`)]).toEqual([reason, true]);
   });
 
   it("chooses the plural form each language needs, falling back to “other”", () => {
