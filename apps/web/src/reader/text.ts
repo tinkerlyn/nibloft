@@ -1,7 +1,7 @@
 /** Text of the pages, for quotes and "Find". Pure functions, tested in test/reader.test.ts. */
 
 // Quotes are shared with the iPad, so that a passage highlighted on either is found again by the other.
-export { cleanQuote, quoteContext, QUOTE_CONTEXT_CHARS as CONTEXT_CHARS } from "@nibloft/shared";
+export { cleanQuote, quoteContext } from "@nibloft/shared";
 
 /**
  * The text of a page as found by "Find": its pieces of text (the text layer's spans) one after the other, with a space

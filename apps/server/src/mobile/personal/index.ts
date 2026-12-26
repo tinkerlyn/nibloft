@@ -31,8 +31,6 @@ import { createPersonalStream } from "./stream.js";
 import { taskMentionDirectory } from "./task-assignees.js";
 import { checkTimerReplay, readTimer, withTimerLog, type TimerLogWrite } from "./timer.js";
 
-export { personalEventRecipients } from "./recipients.js";
-
 const prefix = "/v1/personal";
 function accountScope(method: "GET" | "POST" | "PUT" | "DELETE", route: string, timerPath?: string): { mobileScopes: MobileRouteScope[] } {
   return {

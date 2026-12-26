@@ -90,8 +90,6 @@ export function usePrinting(): boolean {
   return useSyncExternalStore(subscribe, () => printing);
 }
 
-export const isPrinting = () => printing;
-
 if (typeof window !== "undefined") {
   // Ctrl+P, or the browser's menu: same state as the button, with the options last chosen.
   window.addEventListener("beforeprint", () => {

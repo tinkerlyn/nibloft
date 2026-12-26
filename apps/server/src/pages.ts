@@ -1,4 +1,4 @@
-import { and, asc, eq, isNull, max, placeholder, sql } from "drizzle-orm";
+import { and, eq, isNull, max, placeholder, sql } from "drizzle-orm";
 import { resolvePageType, type PageDetail, type PageRole, type PageSummary } from "@nibloft/shared";
 import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
@@ -220,5 +220,3 @@ export function breadcrumbFor(chain: ChainEntry[], canSee: (entry: ChainEntry) =
     .filter(canSee)
     .map((c) => ({ id: c.id, kind: c.kind, title: c.title, icon: c.icon }));
 }
-
-export const orderByPosition = [asc(pages.position), asc(pages.createdAt)];

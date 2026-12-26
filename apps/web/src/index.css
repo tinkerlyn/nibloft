@@ -618,7 +618,6 @@ body {
   --hl-function: #8250df;
   --hl-type: #953800;
   --hl-tag: #116329;
-  --hl-attr: #0550ae;
   --hl-addition-bg: #dafbe1;
   --hl-deletion-bg: #ffebe9;
 }
@@ -630,7 +629,6 @@ body {
   --hl-function: #d2a8ff;
   --hl-type: #ffa657;
   --hl-tag: #7ee787;
-  --hl-attr: #79c0ff;
   --hl-addition-bg: #033a16;
   --hl-deletion-bg: #67060c;
 }

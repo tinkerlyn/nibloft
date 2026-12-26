@@ -10,7 +10,6 @@ import { EnrollmentStore } from "./enrollment/store.js";
 import { createEnrollmentRoute, createRelayHttpServer, type HttpMetric } from "./http.js";
 
 export { loadConfig } from "./config.js";
-export { createRelayHttpServer } from "./http.js";
 export * from "./delivery/index.js";
 
 type RelayOptions = Pick<

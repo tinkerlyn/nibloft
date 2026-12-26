@@ -13,10 +13,14 @@ COPY packages/surface/package.json packages/surface/
 COPY packages/mobile-push-contract/package.json packages/mobile-push-contract/
 RUN pnpm install --frozen-lockfile
 COPY . .
+# The server reads only the journal and the SQL files of its migrations (the snapshots are for writing new ones), and
+# nothing reads the source maps and type declarations of the installed packages: neither goes into the image.
 RUN pnpm build \
  && pnpm --filter @nibloft/server deploy --prod --legacy /out \
- && rm -rf /out/src /out/test /out/build.mjs /out/drizzle.config.ts /out/tsconfig.json /out/dist \
+ && rm -rf /out/src /out/test /out/scripts /out/build.mjs /out/drizzle.config.ts /out/tsconfig.json /out/vitest.config.ts /out/dist \
  && cp -r apps/server/dist apps/server/migrations CHANGELOG.md LICENSE NOTICE.md /out/ \
+ && rm /out/migrations/meta/*_snapshot.json \
+ && find /out/node_modules -type f \( -name '*.map' -o -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' \) -delete \
  && cp -r apps/web/dist /out/web \
  && node scripts/third-party-notices.mjs /out/THIRD-PARTY-NOTICES.txt /out \
  && cp /out/THIRD-PARTY-NOTICES.txt /out/web/ \

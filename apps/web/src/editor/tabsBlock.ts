@@ -74,15 +74,6 @@ export function panelPos(block: PMNode, blockPos: number, index: number): number
   return pos;
 }
 
-/** The tabs a position is in, the outermost first: the block's position and the tab's place in it. */
-export function tabsAround($pos: ResolvedPos): { blockPos: number; index: number }[] {
-  const out: { blockPos: number; index: number }[] = [];
-  for (let d = 1; d <= $pos.depth; d++)
-    if ($pos.node(d).type.name === TABS_PANEL && $pos.node(d - 1).type.name === TABS_BLOCK)
-      out.push({ blockPos: $pos.before(d - 1), index: $pos.index(d - 1) });
-  return out;
-}
-
 /**
  * The depth of "the block" at a position for moving, duplicating or inserting below it: the top-level block, or the
  * block of a tab (a paragraph in a tab moves among the blocks of its tab, not the whole tabs block).

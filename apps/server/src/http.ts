@@ -1,4 +1,4 @@
-import type { FastifyReply, FastifyRequest } from "fastify";
+import type { FastifyRequest } from "fastify";
 import type { ZodType } from "zod";
 import { t } from "@nibloft/shared";
 
@@ -38,5 +38,3 @@ export function requireAdmin(req: FastifyRequest) {
   if (user.role !== "admin") throw forbidden();
   return user;
 }
-
-export type Reply = FastifyReply;
