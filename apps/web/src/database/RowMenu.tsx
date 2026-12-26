@@ -180,7 +180,7 @@ export function RowMenu({
 
   return (
     <Popover anchor={element} onClose={onClose} width={280}>
-      <div role="menu" aria-label={t("rowMenu.label")} data-row-menu>
+      <div role="menu" aria-label={t("rowMenu.label")} data-row-menu data-prefetch={row && rowHref(row)}>
         <input
           ref={search}
           autoFocus

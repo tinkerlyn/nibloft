@@ -1,7 +1,17 @@
 import { useCallback, useSyncExternalStore } from "react";
 import { queryOptions, useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { atLeast } from "@nibloft/shared";
-import type { DatabaseData, GroupSummary, PageDetail, PageSummary, UserDirectoryEntry, WorkspaceSummary } from "@nibloft/shared";
+import type {
+  Backlink,
+  DatabaseData,
+  GroupSummary,
+  LibraryPage,
+  PageDetail,
+  PageGraph,
+  PageSummary,
+  UserDirectoryEntry,
+  WorkspaceSummary,
+} from "@nibloft/shared";
 import { api, apiWithSource } from "./api";
 import { liveStream } from "./live-stream";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
@@ -203,6 +213,18 @@ export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
     meta,
   });
 }
+
+/** The pages that link to or mention this one. */
+export const backlinksQuery = (pageId: string) =>
+  queryOptions({
+    queryKey: ["backlinks", pageId],
+    queryFn: async () => (await api<{ pages: Backlink[] }>(`/pages/${pageId}/backlinks`)).pages,
+    staleTime: 0,
+  });
+
+export const libraryQuery = queryOptions({ queryKey: ["library"], queryFn: async () => (await api<{ pages: LibraryPage[] }>("/pages/all")).pages });
+
+export const graphQuery = queryOptions({ queryKey: ["graph"], queryFn: () => api<PageGraph>("/pages/graph") });
 
 /** The current user's starred pages, in their chosen order. */
 export function useFavorites() {

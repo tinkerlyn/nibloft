@@ -12,8 +12,9 @@ import {
   type SimulationLinkDatum,
   type SimulationNodeDatum,
 } from "d3-force";
-import { customIconId, t, type PageGraph } from "@nibloft/shared";
-import { api } from "../lib/api";
+import { customIconId, t } from "@nibloft/shared";
+import { restOn } from "../lib/prefetch";
+import { graphQuery } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 
 interface Node extends SimulationNodeDatum {
@@ -31,7 +32,7 @@ const radius = (n: Node) => 5 + Math.sqrt(n.degree) * 2.5;
 
 /** Every page as a dot, and the links between them, as in Obsidian. A click opens the page. */
 export function GraphPage() {
-  const graph = useQuery({ queryKey: ["graph"], queryFn: () => api<PageGraph>("/pages/graph") });
+  const graph = useQuery(graphQuery);
   const [children, setChildren] = useState(true);
   const [orphans, setOrphans] = useState(true);
   const data = useMemo(() => {
@@ -315,6 +316,7 @@ export function graphCanvasRef(nodes: Node[], links: Link[], navigate: (path: st
         if (n !== hover) {
           hover = n;
           el.style.cursor = n ? "pointer" : "grab";
+          restOn(n && `/page/${n.id}`);
           draw();
         }
         return;

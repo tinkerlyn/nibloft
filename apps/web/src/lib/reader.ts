@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import type { AnnotationColor, AnnotationReferences, FileInfo, ReaderSettings, ReaderSettingsInput } from "@nibloft/shared";
 import { api } from "./api";
 
@@ -27,12 +27,17 @@ export const attachmentIdOf = (url: unknown) =>
 export const isPdfFile = (f: { mimeType?: string | null; name?: string | null; filename?: string | null }) =>
   f.mimeType === "application/pdf" || /\.pdf$/i.test(f.name ?? f.filename ?? "");
 
-export function useFileInfo(attachmentId: string, enabled = true) {
-  return useQuery({
+export const fileInfoQuery = (attachmentId: string) =>
+  queryOptions({
     queryKey: readerKeys.info(attachmentId),
     queryFn: () => api<FileInfo>(`/attachments/${attachmentId}/info`),
-    enabled: !!attachmentId && enabled,
     staleTime: 60_000,
+  });
+
+export function useFileInfo(attachmentId: string, enabled = true) {
+  return useQuery({
+    ...fileInfoQuery(attachmentId),
+    enabled: !!attachmentId && enabled,
     retry: (count, error) => count < 2 && !(error instanceof Error && "status" in error && [403, 404].includes((error as { status: number }).status)),
   });
 }

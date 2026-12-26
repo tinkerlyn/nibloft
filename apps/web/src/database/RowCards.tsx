@@ -60,6 +60,7 @@ export function RowCards({
           if (!(e.target as HTMLElement).closest("a")) navigate(rowHref(row));
         }}
         aria-label={row.title || t("common.untitled")}
+        data-prefetch={rowHref(row)}
         className="cursor-pointer rounded-lg border border-neutral-200 bg-white px-3 py-2 active:bg-neutral-50 dark:border-neutral-800 dark:bg-neutral-900 dark:active:bg-neutral-800"
       >
         <div className="font-medium">

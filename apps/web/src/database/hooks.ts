@@ -25,8 +25,9 @@ import type {
   DatabaseViewInfo,
   ViewOwner,
 } from "@nibloft/shared";
-import { api, apiIfChanged, createRow, jsonRowType } from "../lib/api";
-import { sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
+import { atLeast } from "@nibloft/shared";
+import { api, apiIfChanged, apiWithSource, createRow, jsonRowType } from "../lib/api";
+import { isQueuedAccessRefusal, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { hasPageAccessLoss } from "../lib/offline-authorization";
 
 export const dbKey = (id: string) => ["database", id] as const;
@@ -46,6 +47,22 @@ export interface RowData extends Pick<DatabaseData, "properties" | "role" | "peo
   row: DatabaseRow;
 }
 export const rowKey = (rowId: string) => ["database-row", rowId] as const;
+
+export const rowQuery = (databaseId: string, rowId: string) =>
+  queryOptions({
+    queryKey: rowKey(rowId),
+    queryFn: async () => {
+      const hold = observeQueuedPageAccess(rowId);
+      try {
+        const { data, fromOffline } = await apiWithSource<RowData>(`/databases/${databaseId}/rows/${rowId}`);
+        if (!fromOffline && !atLeast(data.role, "editor")) hold();
+        return data;
+      } catch (error) {
+        if (isQueuedAccessRefusal(error)) hold();
+        throw error;
+      }
+    },
+  });
 
 /** A row as an open (or recently open) table, board or other view of its database has it. */
 export function rowFromDatabase(qc: QueryClient, databaseId: string, rowId: string): RowData | undefined {

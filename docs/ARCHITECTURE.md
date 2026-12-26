@@ -215,6 +215,8 @@ that `embeds.ts` checks when a plugin loads and `apps/web/src/plugins/embeds.ts`
   before anything is drawn. `vite.chunks.ts` keeps the number of files the app starts with small.
 - Data comes through TanStack Query (`lib/queries.ts`, `lib/api.ts`); the server pushes "this changed" events
   (`lib/live.ts`) that refresh what is on screen.
+- What a link opens is loaded ahead when the pointer rests on it (`lib/prefetch.ts`). Links need nothing for it; anything
+  else that opens a place says which with `data-prefetch="/page/<id>"`.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content
   merges when the connection returns (Yjs for Documents), and ordinary database changes wait in a queue and are replayed in order.
 - `page-types/registry.ts` maps type strings to lazy authenticated and public bodies. `TypedPage.tsx` picks the body and
