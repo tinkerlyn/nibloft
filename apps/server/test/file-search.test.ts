@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
 import { attachments } from "../src/db/schema.js";
-import { detectTools, type ExtractTools } from "../src/extract.js";
+import { createExtractor, detectTools, type ExtractTools } from "../src/extract.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -18,6 +18,11 @@ beforeAll(async () => {
 beforeEach(async () => {
   app = await makeApp();
   boris = await setupAdmin(app);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
 const fixture = (name: string) => fs.readFileSync(path.join(import.meta.dirname, "fixtures", name));
@@ -57,6 +62,49 @@ describe("search in attached files", { timeout: 60_000 }, () => {
     // Accents and case don't matter; the file name is searched too.
     expect((await search(boris, "PLOMBIER"))[0]?.file?.id).toBe(notes);
     expect((await search(boris, "travaux"))[0]?.file?.id).toBe(notes);
+  });
+
+  it("reads the waiting files oldest first, past those that need a missing tool, one at a time from the queue", async () => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Maison");
+    app.extractor.stop();
+    const files = [];
+    for (const [i, [name, type]] of (
+      [
+        ["scan.pdf", "application/pdf"],
+        ["a.txt", "text/plain"],
+        ["photo.png", "image/png"],
+        ["b.txt", "text/plain"],
+      ] as const
+    ).entries()) {
+      const id = await upload(boris, page, name, type, Buffer.from(`Content of ${name}`));
+      app.db
+        .update(attachments)
+        .set({ createdAt: new Date(1_750_000_000_000 - i * 1000) })
+        .where(eq(attachments.id, id))
+        .run();
+      files.push(id);
+    }
+    // No tool can be found, as on a server without them.
+    vi.stubEnv("PATH", path.join(app.config.dataDir, "no-tools"));
+    const prepare = vi.spyOn(app.db.$client, "prepare");
+    const extractor = createExtractor(app.db, app.config.dataDir, { warn: vi.fn() });
+    await extractor.drain();
+    extractor.stop();
+    const queue = prepare.mock.calls.map(([sql]) => sql).filter((sql) => /^select .* from "attachments" .*"text_status" = \?/.test(sql));
+    const read = prepare.mock.calls.filter(([sql]) => sql.startsWith('update "attachments"')).length;
+    prepare.mockRestore();
+    expect(files.map((id) => status(id))).toEqual([
+      { s: "pending", t: null },
+      { s: "done", t: "Content of a.txt" },
+      { s: "pending", t: null },
+      { s: "done", t: "Content of b.txt" },
+    ]);
+    expect(read).toBe(2);
+    // One query for each file, and a last one that finds none left; each takes a single file from the queue's index.
+    expect(queue).toHaveLength(5);
+    const plan = app.db.$client.prepare(`EXPLAIN QUERY PLAN ${queue[0]}`).all("pending", "[]", 1) as { detail: string }[];
+    expect(plan[0]!.detail).toBe("SCAN attachments USING INDEX attachments_pending_text_idx");
+    expect(queue[0]).toMatch(/limit \?$/);
   });
 
   it("only shows files of pages the reader can open, and not in the trash", async () => {

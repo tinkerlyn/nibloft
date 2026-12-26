@@ -8,12 +8,16 @@ import { toSummary } from "./pages.js";
 
 /** Pages the user can read that link to or mention a page, most recently edited first. */
 export function listBacklinks(db: Db, userId: string, pageId: string): Backlink[] {
-  // Page ids are unique strings: a quick text search narrows down the pages, then their content is checked.
+  // The links index of the Library gives the pages that may link here, with those saved since it was last updated: every
+  // page the index hasn't read yet is waiting in mobile_library_link_work. Their content is then checked.
+  const indexed = sql`${pages.id} IN (
+    SELECT body_id FROM mobile_library_links WHERE target_id = ${pageId} AND kind = 'body'
+    UNION SELECT page_id FROM mobile_library_link_work)`;
   const candidates = db
     .select()
     .from(pages)
-    .where(and(ne(pages.id, pageId), isNull(pages.deletedAt), sql`instr(${pages.contentJson}, ${pageId}) > 0`))
-    .orderBy(sql`${pages.updatedAt} desc`)
+    .where(and(indexed, ne(pages.id, pageId), isNull(pages.deletedAt), sql`instr(${pages.contentJson}, ${pageId}) > 0`))
+    .orderBy(sql`${pages.updatedAt} desc, ${pages}.rowid`)
     .all();
   const matched = candidates.flatMap((p) => {
     const content = p.contentJson as ProseMirrorNode | null;

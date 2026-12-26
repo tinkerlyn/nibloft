@@ -201,6 +201,28 @@ describe("page history", { timeout: 20000 }, () => {
 });
 
 describe("history retention", () => {
+  it("makes the same versions as when the content was compared first", async () => {
+    const page = await boris.createPage(await boris.personalWorkspace(), "Journal");
+    const start = Date.now();
+    // Every mix of: too soon, same content, same title, forced, restored.
+    for (let mix = 0; mix < 32; mix++) {
+      const [soon, sameContent, sameTitle, force, restored] = [1, 2, 4, 8, 16].map((bit) => (mix & bit) !== 0) as [boolean, boolean, boolean, boolean, boolean];
+      app.db.delete(pageSnapshots).run();
+      app.db.update(pages).set({ title: "Journal" }).where(eq(pages.id, page)).run();
+      expect(recordSnapshot(app.db, page, { content: paragraph("a"), now: new Date(start) })).toBe(true);
+      if (!sameTitle) app.db.update(pages).set({ title: "Carnet" }).where(eq(pages.id, page)).run();
+      const made = recordSnapshot(app.db, page, {
+        content: paragraph(sameContent ? "a" : "b"),
+        now: new Date(start + (soon ? 1 : 11) * 60_000),
+        force,
+        ...(restored ? { restoredFrom: new Date(start) } : {}),
+      });
+      const unchanged = !restored && sameTitle && sameContent;
+      expect(made, JSON.stringify({ soon, sameContent, sameTitle, force, restored })).toBe(!unchanged && (force || !soon));
+      expect(await versions(page)).toHaveLength(made ? 2 : 1);
+    }
+  });
+
   it("throttles versions while editing and thins out old ones", async () => {
     const ws = await boris.personalWorkspace();
     const page = await boris.createPage(ws, "Journal");

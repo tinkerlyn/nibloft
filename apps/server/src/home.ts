@@ -6,8 +6,8 @@ import type { Db, DbLike } from "./db/index.js";
 import { pages, pageVisits, users } from "./db/schema.js";
 import { accountSpace } from "./own-space.js";
 import { encodeContent, setProsemirrorJSON, type ProseMirrorNode } from "./collab.js";
-import { getPageRole } from "./permissions.js";
-import { getPageMeta, toSummary } from "./pages.js";
+import { getPageRole, pageReader } from "./permissions.js";
+import { pageMeta, toSummary } from "./pages.js";
 
 /** Widgets of a new home page; users then arrange it like any page. */
 const DEFAULT_HOME: ProseMirrorNode = {
@@ -56,9 +56,15 @@ export function homePageOf(db: DbLike, userId: string): string | null {
 
 /** How many visits are kept per user. */
 const KEPT_VISITS = 100;
+/** How many of them are read at once. */
+const VISITS_READ = 25;
+/** Opening the page visited last again within this time records nothing: it is already the most recent one. */
+const SAME_VISIT = 60_000;
 
 export function recordVisit(db: Db, userId: string, pageId: string) {
   const now = new Date();
+  const latest = db.select().from(pageVisits).where(eq(pageVisits.userId, userId)).orderBy(desc(pageVisits.visitedAt)).limit(1).get();
+  if (latest?.pageId === pageId && now.getTime() - latest.visitedAt.getTime() < SAME_VISIT) return;
   db.insert(pageVisits)
     .values({ userId, pageId, visitedAt: now })
     .onConflictDoUpdate({ target: [pageVisits.userId, pageVisits.pageId], set: { visitedAt: now } })
@@ -90,13 +96,26 @@ export function recordVisit(db: Db, userId: string, pageId: string) {
 /** Pages the user opened lately, most recent first: those still readable and out of the trash, home page aside. */
 export function recentPages(db: Db, userId: string, limit: number): RecentPage[] {
   const home = homePageOf(db, userId);
-  const visits = db.select().from(pageVisits).where(eq(pageVisits.userId, userId)).orderBy(desc(pageVisits.visitedAt)).limit(KEPT_VISITS).all();
   const result: RecentPage[] = [];
-  for (const v of visits) {
-    if (result.length >= limit) break;
-    if (v.pageId === home || !getPageRole(db, userId, v.pageId)) continue;
-    const page = getPageMeta(db, v.pageId);
-    if (page) result.push({ ...toSummary(page), cover: page.cover, coverPosition: page.coverPosition, visitedAt: v.visitedAt.toISOString() });
+  // A few at a time: the first ones are nearly always enough.
+  for (let offset = 0; offset < KEPT_VISITS && result.length < limit; offset += VISITS_READ) {
+    const visits = db
+      .select({ ...pageMeta, visitedAt: pageVisits.visitedAt })
+      .from(pageVisits)
+      .innerJoin(pages, eq(pages.id, pageVisits.pageId))
+      .where(eq(pageVisits.userId, userId))
+      .orderBy(desc(pageVisits.visitedAt))
+      .limit(VISITS_READ)
+      .offset(offset)
+      .all();
+    const canRead = pageReader(
+      db,
+      userId,
+      visits.map((v) => v.id),
+    );
+    for (const v of visits)
+      if (v.id !== home && canRead(v.id))
+        result.push({ ...toSummary(v), cover: v.cover, coverPosition: v.coverPosition, visitedAt: v.visitedAt.toISOString() });
   }
-  return result;
+  return result.slice(0, limit);
 }

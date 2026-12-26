@@ -1,10 +1,10 @@
 import type { FastifyPluginAsync } from "fastify";
 import { asc, eq } from "drizzle-orm";
-import { reorderFavoritesInput, type PageSummary } from "@nibloft/shared";
-import { favorites } from "../db/schema.js";
+import { reorderFavoritesInput } from "@nibloft/shared";
+import { favorites, pages } from "../db/schema.js";
 import { parseBody, requireUser } from "../http.js";
-import { getPageRole } from "../permissions.js";
-import { getPageMeta, toSummary } from "../pages.js";
+import { pageReader } from "../permissions.js";
+import { pageMeta, toSummary } from "../pages.js";
 import { addFavorite, removeFavorite, reorderFavorites } from "../sidebar-actions.js";
 
 /** Each user's starred pages, shown at the top of their sidebar. */
@@ -16,18 +16,18 @@ export const favoriteRoutes: FastifyPluginAsync = async (app) => {
   app.get("/", async (req) => {
     const user = requireUser(req);
     const rows = db
-      .select()
+      .select(pageMeta)
       .from(favorites)
+      .innerJoin(pages, eq(pages.id, favorites.pageId))
       .where(eq(favorites.userId, user.id))
       .orderBy(asc(favorites.position), asc(favorites.createdAt), asc(favorites.pageId))
       .all();
-    const result: PageSummary[] = [];
-    for (const f of rows) {
-      if (!getPageRole(db, user.id, f.pageId)) continue;
-      const page = getPageMeta(db, f.pageId);
-      if (page && page.kind !== "block") result.push(toSummary(page));
-    }
-    return { pages: result };
+    const canRead = pageReader(
+      db,
+      user.id,
+      rows.map((p) => p.id),
+    );
+    return { pages: rows.filter((p) => canRead(p.id) && p.kind !== "block").map(toSummary) };
   });
 
   app.put<{ Params: { pageId: string } }>("/:pageId", async (req) => {

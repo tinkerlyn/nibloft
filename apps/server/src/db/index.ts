@@ -47,6 +47,8 @@ export function openDb(file: string): Db {
     sqlite.pragma("journal_mode = WAL");
     sqlite.pragma("synchronous = FULL");
     sqlite.pragma("foreign_keys = ON");
+    // Pages of the database kept in memory: 64 MB, filled as they are read (SQLite's default is 16 MB).
+    sqlite.pragma("cache_size = -65536");
     const db = drizzle(sqlite, { schema }) as Db;
     migrate(db, { migrationsFolder: migrations.drizzle });
     // After an upgrade, move its writes into the database file and empty the WAL: until then, what a migration erased is

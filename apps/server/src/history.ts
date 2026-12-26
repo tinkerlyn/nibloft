@@ -27,9 +27,17 @@ export function recordSnapshot(
   const now = opts.now ?? new Date();
   const page = db.select({ title: pages.title, kind: pages.kind, pageType: pages.pageType }).from(pages).where(eq(pages.id, pageId)).get();
   if (!page || isTypedPage(page)) return false;
-  const last = db.select().from(pageSnapshots).where(eq(pageSnapshots.pageId, pageId)).orderBy(desc(pageSnapshots.createdAt)).limit(1).get();
-  if (last && !opts.restoredFrom && last.title === page.title && JSON.stringify(last.content) === JSON.stringify(opts.content)) return false;
+  const last = db
+    .select({ id: pageSnapshots.id, createdAt: pageSnapshots.createdAt })
+    .from(pageSnapshots)
+    .where(eq(pageSnapshots.pageId, pageId))
+    .orderBy(desc(pageSnapshots.createdAt))
+    .limit(1)
+    .get();
+  // First the check that doesn't read the last version's content: most saves end here.
   if (last && !opts.force && now.getTime() - last.createdAt.getTime() < SNAPSHOT_INTERVAL) return false;
+  const saved = last && !opts.restoredFrom ? getSnapshot(db, pageId, last.id) : undefined;
+  if (saved?.title === page.title && JSON.stringify(saved.content) === JSON.stringify(opts.content)) return false;
   db.insert(pageSnapshots)
     .values({
       id: randomUUID(),
