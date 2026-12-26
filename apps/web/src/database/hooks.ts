@@ -1,5 +1,15 @@
-import { useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState, useSyncExternalStore } from "react";
+import {
+  mutationOptions,
+  queryOptions,
+  replaceEqualDeep,
+  useMutation,
+  useQuery,
+  useQueryClient,
+  type Mutation,
+  type Query,
+  type QueryClient,
+} from "@tanstack/react-query";
 import type {
   CellValue,
   DatabaseData,
@@ -30,29 +40,62 @@ interface RowResponse {
   people: Record<string, string>;
 }
 
+/** One row opened as a page, with what its cells need of its database. */
+export interface RowData extends Pick<DatabaseData, "properties" | "role" | "people" | "related" | "rollupTargets"> {
+  row: DatabaseRow;
+}
+export const rowKey = (rowId: string) => ["database-row", rowId] as const;
+
+/** A row as an open (or recently open) table, board or other view of its database has it. */
+export function rowFromDatabase(qc: QueryClient, databaseId: string, rowId: string): RowData | undefined {
+  for (const [, data] of qc.getQueriesData<DatabaseData>({ queryKey: dbKey(databaseId) })) {
+    const row = data?.rows.find((r) => r.id === rowId);
+    if (!data || !row) continue;
+    const { properties, role, people, related, rollupTargets } = data;
+    return { row, properties, role, people, related, rollupTargets };
+  }
+}
+
 /**
- * Server version of each database answer, by the answer itself: a copy changed here (a cell being edited) is not in
- * the map, so it is always asked again in full.
+ * Server version of each database answer, by the object kept for it: a copy changed here is not in the map, so it is
+ * asked again in full once.
  */
-const versions = new WeakMap<DatabaseData, string>();
+const versions = new WeakMap<object, string>();
+
+/** How a database is read and kept, for `useQuery` and `prefetchQuery`; with `owner`, as shown in that linked view. */
+export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
+  queryOptions({
+    queryKey: linkedKey(id, owner) as readonly string[],
+    queryFn: async ({ client, queryKey }) => {
+      const current = client.getQueryData<DatabaseData>(queryKey);
+      const res = await apiIfChanged<{ database: DatabaseData }>(`/databases/${id}${linkedQuery(owner)}`, current && versions.get(current));
+      // Unchanged: the same object, so nothing renders again (or the one changed here in the meantime).
+      if (!res.data) return client.getQueryData<DatabaseData>(queryKey) ?? current!;
+      if (res.etag) versions.set(res.data.database, res.etag);
+      return res.data.database;
+    },
+    // What is kept is the answer merged into the copy before it, another object: the version goes with it.
+    structuralSharing: (before, answer) => {
+      const kept = replaceEqualDeep(before, answer) as object;
+      const version = versions.get(answer as object);
+      if (version) versions.set(kept, version);
+      return kept;
+    },
+    // Going back from a row read for a while shows its table at once.
+    gcTime: 30 * 60_000,
+  });
 
 /** A database; with `owner`, as shown in that linked view (its own views). */
 export function useDatabase(id: string, owner?: ViewOwner | null) {
   const { pending, locked } = useOfflineQueue();
-  const qc = useQueryClient();
-  const key = linkedKey(id, owner);
+  const withEdits = useCellEdits(id);
   return useQuery({
-    queryKey: key,
-    queryFn: async () => {
-      const current = qc.getQueryData<DatabaseData>(key);
-      const res = await apiIfChanged<{ database: DatabaseData }>(`/databases/${id}${linkedQuery(owner)}`, current && versions.get(current));
-      // Unchanged: the same object, so nothing renders again.
-      if (!res.data) return current!;
-      if (res.etag) versions.set(res.data.database, res.etag);
-      return res.data.database;
-    },
-    // Cells changed offline show their new value until the server has them.
-    select: pending || locked ? (data) => withQueuedChanges(data) : undefined,
+    ...databaseQuery(id, owner),
+    // Cells on their way to the server, or changed offline, show their new value until the server has them.
+    select:
+      withEdits || pending || locked
+        ? (data) => withQueuedChanges(withEdits ? { ...data, rows: data.rows.map((row) => withEdits(row, data.properties)) } : data)
+        : undefined,
     enabled: !!id,
     // Picks up changes made by other people.
     refetchInterval: () => (document.visibilityState === "visible" ? 5000 : false),
@@ -64,6 +107,101 @@ export function useDatabaseList() {
   return useQuery({ queryKey: ["databases"], queryFn: async () => (await api<{ databases: DatabaseSummary[] }>("/databases")).databases });
 }
 
+interface CellEdit {
+  rowId: string;
+  propId: string;
+  value: CellValue;
+  pluginId?: string;
+}
+type CellMutation = Mutation<RowResponse | null, Error, CellEdit>;
+
+const cellEditKey = (databaseId: string) => ["database-cell", databaseId] as const;
+/** The latest cell edits of a database, oldest first. */
+const cellMutations = (qc: QueryClient, databaseId: string) =>
+  qc.getMutationCache().findAll({ mutationKey: cellEditKey(databaseId) }) as unknown as CellMutation[];
+/** Edits of the same row made after this one that the server answered before it. */
+const answeredLater = (all: CellMutation[], edit: CellEdit) =>
+  all
+    .slice(all.findIndex((m) => m.state.variables === edit) + 1)
+    .flatMap(({ state }) => (state.status === "success" && state.data && state.variables?.rowId === edit.rowId ? [state.variables] : []));
+
+function withCell(row: DatabaseRow, { propId, value }: CellEdit, properties: DatabaseProperty[]): DatabaseRow {
+  const title = properties.find((p) => p.id === propId)?.type === "title" ? String(value ?? "") : row.title;
+  return { ...row, title, values: { ...row.values, [propId]: value } };
+}
+
+/**
+ * Edits the server has not answered yet. They are laid over what is read, like the changes kept offline, so that no
+ * answer from before them can bring an old value back, and a refused one leaves nothing to undo.
+ */
+export function pendingCells(qc: QueryClient, databaseId: string) {
+  const all = cellMutations(qc, databaseId);
+  return all.filter(({ state }) => {
+    const edit = state.status === "pending" && state.variables;
+    return edit && !answeredLater(all, edit).some((later) => later.propId === edit.propId);
+  });
+}
+
+/** Puts the edits on their way to the server into a row; null when there are none. */
+export function useCellEdits(databaseId: string) {
+  const qc = useQueryClient();
+  const ids = useSyncExternalStore(qc.getMutationCache().subscribe, () =>
+    pendingCells(qc, databaseId)
+      .map((m) => m.mutationId)
+      .join(),
+  );
+  return useMemo(() => {
+    if (!ids) return null;
+    const edits = pendingCells(qc, databaseId).map((m) => m.state.variables!);
+    return (row: DatabaseRow, properties: DatabaseProperty[]) =>
+      edits.reduce((shown, edit) => (edit.rowId === row.id ? withCell(shown, edit, properties) : shown), row);
+  }, [qc, databaseId, ids]);
+}
+
+/** Changes a cell, shown at once (`useCellEdits`) in every view of the database and on the row's page. */
+export const cellMutation = (qc: QueryClient, id: string) =>
+  mutationOptions({
+    mutationKey: cellEditKey(id),
+    // Kept for later when the server can't be reached.
+    mutationFn: ({ rowId, propId, value, pluginId }: CellEdit) =>
+      sendOrQueue<RowResponse>(`/databases/${id}/rows/${rowId}`, { values: { [propId]: value } }, pluginId),
+    onSuccess: (res, edit) => {
+      if (!res) return;
+      const { row, related, people } = res;
+      const later = answeredLater(cellMutations(qc, id), edit);
+      const merge = <T extends Pick<DatabaseData, "related" | "people">>(d: T) => ({
+        ...d,
+        related: { ...d.related, ...related },
+        people: { ...d.people, ...people },
+      });
+      // The answers can come in another order than the edits: an older one only brings its own cell, if still current.
+      const updated = (r: DatabaseRow, properties: DatabaseProperty[]) =>
+        !later.length ? row : later.some((e) => e.propId === edit.propId) ? r : withCell(r, edit, properties);
+
+      // A read sent before this answer may still bring the old value: it starts again after the update.
+      const shows = ({ queryKey: [kind, of] }: Query) => (kind === "database" && of === id) || (kind === "database-row" && of === row.id);
+      const reading = new Set(qc.getQueryCache().findAll({ predicate: shows, fetchStatus: "fetching" }));
+      void qc.cancelQueries({ predicate: (q) => reading.has(q) });
+      qc.setQueriesData<DatabaseData>(
+        { queryKey: dbKey(id) },
+        (d) => d && { ...merge(d), rows: d.rows.map((r) => (r.id === row.id ? updated(r, d.properties) : r)) },
+      );
+      qc.setQueryData<RowData>(rowKey(row.id), (d) => d && { ...merge(d), row: updated(d.row, d.properties) });
+
+      const known = qc.getQueryData<RowData>(rowKey(row.id)) ?? rowFromDatabase(qc, id, row.id);
+      const prop = known?.properties.find((p) => p.id === edit.propId);
+      const touchesOtherRows = (prop?.type === "relation" && prop.config.databaseId === id) || prop?.type === "date";
+      // Other databases may show this row through relations and rollups; in this one, a relation to itself (sub-items,
+      // dependencies) changes the other side, and moving a date can move the rows waiting on it.
+      void qc.invalidateQueries({ predicate: (q) => reading.has(q) || (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) });
+    },
+    onError: (err, { rowId }) => {
+      alert(err instanceof Error ? err.message : String(err));
+      void qc.invalidateQueries({ queryKey: dbKey(id) });
+      void qc.invalidateQueries({ queryKey: rowKey(rowId) });
+    },
+  });
+
 /** Mutations of a database, with the local copy updated right away. */
 export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const qc = useQueryClient();
@@ -72,25 +210,7 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   // Every copy of the database: the page itself and its linked views.
   const refresh = () => qc.invalidateQueries({ queryKey: dbKey(id) });
 
-  const updateCell = useMutation({
-    // Kept for later when the server can't be reached.
-    mutationFn: ({ rowId, propId, value, pluginId }: { rowId: string; propId: string; value: CellValue; pluginId?: string }) =>
-      sendOrQueue<RowResponse>(`/databases/${id}/rows/${rowId}`, { values: { [propId]: value } }, pluginId),
-    onSuccess: (res, { propId }) => {
-      if (!res) return;
-      const { row, related, people } = res;
-      const prop = qc.getQueryData<DatabaseData>(key)?.properties.find((p) => p.id === propId);
-      const touchesOtherRows = (prop?.type === "relation" && prop.config.databaseId === id) || prop?.type === "date";
-      patch((d) => ({ ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows: d.rows.map((r) => (r.id === row.id ? row : r)) }));
-      // Other databases may show this row through relations and rollups; in this one, a relation to itself (sub-items,
-      // dependencies) changes the other side, and moving a date can move the rows waiting on it.
-      return qc.invalidateQueries({ predicate: (q) => q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows) });
-    },
-    onError: (err) => {
-      alert(err instanceof Error ? err.message : String(err));
-      return refresh();
-    },
-  });
+  const updateCell = useMutation(cellMutation(qc, id));
 
   const addRow = useMutation({
     mutationFn: (values: Partial<NewRowValues> = {}) => createRow(id, values),

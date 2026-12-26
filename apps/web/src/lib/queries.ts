@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { atLeast } from "@nibloft/shared";
-import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry, WorkspaceSummary } from "@nibloft/shared";
+import type { DatabaseData, GroupSummary, PageDetail, PageSummary, UserDirectoryEntry, WorkspaceSummary } from "@nibloft/shared";
 import { api, apiWithSource } from "./api";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
 import { sessionStamp } from "./session-change";
@@ -64,6 +64,16 @@ export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<
   await qc.cancelQueries(page);
   if (stamp === sessionStamp() && canCacheSavedPage(id)) qc.setQueryData<PageDetail>(keys.page(id), (current) => current && { ...current, ...patch });
   if (reloading) void qc.invalidateQueries(page);
+  // A row's title and icon are also in the databases kept from before: going back to one shows them at once.
+  const { title, icon } = patch;
+  if (title === undefined && icon === undefined) return;
+  qc.setQueriesData<DatabaseData>({ queryKey: ["database"] }, (d) => {
+    if (!d?.rows.some((r) => r.id === id)) return;
+    const titleProp = d.properties.find((p) => p.type === "title")?.id;
+    const values = titleProp && title !== undefined ? { [titleProp]: title } : {};
+    const saved = { ...(title !== undefined && { title }), ...(icon !== undefined && { icon }) };
+    return { ...d, rows: d.rows.map((r) => (r.id === id ? { ...r, ...saved, values: { ...r.values, ...values } } : r)) };
+  });
 }
 
 /** Marks the page view's own use of a page (not a link or a tab showing it): live changes reload only those. */

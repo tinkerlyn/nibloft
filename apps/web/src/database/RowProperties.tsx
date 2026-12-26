@@ -2,31 +2,22 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   atLeast,
   cellHasValue,
-  type CellValue,
+  dependencyProps,
+  subItemProps,
+  type DatabaseData,
   type DatabaseProperty,
-  type DatabaseRow,
-  type PageRole,
   type PropertiesView,
-  type RelatedRow,
   type SelectOption,
 } from "@nibloft/shared";
 import { api, apiWithSource } from "../lib/api";
-import { isQueuedAccessRefusal, isQueuedPageHeld, observeQueuedPageAccess, sendOrQueue, useOfflineQueue, withQueuedRow } from "../lib/offline";
+import { isQueuedAccessRefusal, isQueuedPageHeld, observeQueuedPageAccess, useOfflineQueue, withQueuedRow } from "../lib/offline";
 import { Cell } from "./Cell";
+import { cellMutation, dbKey, rowFromDatabase, rowKey, useCellEdits, type RowData } from "./hooks";
 import { PropertyIcon } from "./icons";
 import { newOption } from "./OptionPicker";
 import { t } from "@nibloft/shared";
 import { RowStructure } from "./subItems";
 import { DatabasePluginWorkspace, usePluginResourceWorkspace } from "../plugins/resourceScope";
-
-interface RowData {
-  properties: DatabaseProperty[];
-  row: DatabaseRow;
-  role: PageRole;
-  people: Record<string, string>;
-  related: Record<string, RelatedRow>;
-  rollupTargets: Record<string, DatabaseProperty | null>;
-}
 
 /**
  * Name of a property in the list of an opened row. A long name goes on a second line, and past that the whole name
@@ -60,8 +51,9 @@ export function RowProperties({
 }) {
   const qc = useQueryClient();
   const workspaceId = usePluginResourceWorkspace(databaseId, true);
-  const key = ["database-row", rowId] as const;
+  const key = rowKey(rowId);
   const { pending } = useOfflineQueue();
+  const withEdits = useCellEdits(databaseId);
   const q = useQuery({
     queryKey: key,
     queryFn: async () => {
@@ -75,22 +67,13 @@ export function RowProperties({
         throw error;
       }
     },
-    // Values changed offline show until the server has them.
-    select: pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, d.row) }) : undefined,
+    // Opened from a view of its database: what that view has shows until the answer.
+    placeholderData: () => rowFromDatabase(qc, databaseId, rowId),
+    // Values on their way to the server, or changed offline, show until the server has them.
+    select: withEdits || pending ? (d: RowData) => ({ ...d, row: withQueuedRow(databaseId, withEdits ? withEdits(d.row, d.properties) : d.row) }) : undefined,
   });
 
-  const update = useMutation({
-    mutationFn: ({ propId, value, pluginId }: { propId: string; value: CellValue; pluginId?: string }) =>
-      sendOrQueue<{ row: DatabaseRow; related: Record<string, RelatedRow>; people: Record<string, string> }>(`/databases/${databaseId}/rows/${rowId}`, {
-        values: { [propId]: value },
-      }, pluginId),
-    onSuccess: (res) =>
-      res &&
-      qc.setQueryData<RowData>(key, (d) => (d ? { ...d, row: res.row, related: { ...d.related, ...res.related }, people: { ...d.people, ...res.people } } : d)),
-    onError: (err) => alert(err instanceof Error ? err.message : String(err)),
-    // Relations and rollups can show this row in other databases too.
-    onSettled: () => qc.invalidateQueries({ queryKey: ["database"] }),
-  });
+  const update = useMutation(cellMutation(qc, databaseId));
 
   if (!q.data || view === "hidden" || isQueuedPageHeld(rowId)) return null;
   const { properties, row, role, people, related, rollupTargets } = q.data;
@@ -101,7 +84,15 @@ export function RowProperties({
   const createOption = (prop: DatabaseProperty) => async (name: string): Promise<SelectOption> => {
     const options = prop.config.options ?? [];
     const o = newOption(name, options);
-    await api(`/databases/${databaseId}/properties/${prop.id}`, { method: "PATCH", body: { config: { ...prop.config, options: [...options, o] } } });
+    const { property } = await api<{ property: DatabaseProperty }>(`/databases/${databaseId}/properties/${prop.id}`, {
+      method: "PATCH",
+      body: { config: { ...prop.config, options: [...options, o] } },
+    });
+    // Views of the database kept from before name the new option too.
+    qc.setQueriesData<DatabaseData>(
+      { queryKey: dbKey(databaseId) },
+      (d) => d && { ...d, properties: d.properties.map((p) => (p.id === property.id ? property : p)) },
+    );
     await qc.invalidateQueries({ queryKey: key });
     return o;
   };
@@ -124,13 +115,13 @@ export function RowProperties({
               rollupTarget={rollupTargets[p.id]}
               editable={editable}
               variant="panel"
-              onChange={(value, pluginId) => update.mutate({ propId: p.id, value, pluginId })}
+              onChange={(value, pluginId) => update.mutate({ rowId, propId: p.id, value, pluginId })}
               onCreateOption={createOption(p)}
             />
           </div>
         </div>
       ))}
-      <RowStructure databaseId={databaseId} rowId={rowId} />
+      {(subItemProps(properties) || dependencyProps(properties)) && <RowStructure databaseId={databaseId} rowId={rowId} />}
     </div>
     </DatabasePluginWorkspace.Provider>
   );
