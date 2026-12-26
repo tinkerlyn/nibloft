@@ -41,6 +41,12 @@ const ALIGN_LABELS: Record<ImageAlign, () => string> = {
   right: () => t("image.alignRight"),
 };
 
+/**
+ * The size of each image already shown, by address: the page doesn't keep it, so an image holds its place (and the text
+ * below doesn't jump) only when it is loaded again.
+ */
+const shownSizes = new Map<string, { width: number; height: number }>();
+
 /** The address that downloads a file of this server instead of showing it. */
 function downloadUrl(src: string): string {
   return /^\/api\/(attachments|public)\//.test(src) ? `${src}${src.includes("?") ? "&" : "?"}download` : src;
@@ -65,6 +71,7 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
   const figure = useRef<HTMLElement>(null);
   const frame = useRef<HTMLDivElement>(null);
   const captionRef = useRef<HTMLTextAreaElement>(null);
+  const [loading, setLoading] = useState(true);
   const [liveWidth, setLiveWidth] = useState<number | null>(null);
   const [menu, setMenu] = useState<{ kind: "align" | "more"; anchor: HTMLElement } | null>(null);
   const [cropping, setCropping] = useState(false);
@@ -171,6 +178,8 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
   const scale = 1 / (crop?.w || 1);
   const sizes = shownWidth ? `${Math.round(shownWidth * scale)}px` : scale === 1 ? "(max-width: 768px) 100vw, 768px" : `${Math.round(768 * scale)}px`;
   const styles = crop ? cropStyles(crop) : null;
+  // Only while it loads: once there, the image has its own size, which can change with the window. (A crop's frame keeps its own ratio.)
+  const reserved = loading ? shownSizes.get(src) : undefined;
   // Comment and full screen are for everyone who can see the bar; the rest changes the page.
   const showBar = !!src && (editable || canComment);
   const showHandles = !!src && editable;
@@ -197,7 +206,22 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
               <img src={src} srcSet={srcSet} sizes={sizes} alt={alt} draggable={false} data-image-img="" style={styles.image} />
             </div>
           ) : (
-            <img src={src} srcSet={srcSet} sizes={sizes} alt={alt} draggable={false} data-image-img="" style={shownWidth ? { width: "100%" } : undefined} />
+            <img
+              src={src}
+              srcSet={srcSet}
+              sizes={sizes}
+              alt={alt}
+              draggable={false}
+              data-image-img=""
+              width={reserved?.width}
+              height={reserved?.height}
+              onLoad={(e) => {
+                shownSizes.set(src, { width: e.currentTarget.naturalWidth, height: e.currentTarget.naturalHeight });
+                setLoading(false);
+              }}
+              onError={() => setLoading(false)}
+              style={shownWidth ? { width: "100%" } : undefined}
+            />
           )}
 
           {showHandles &&

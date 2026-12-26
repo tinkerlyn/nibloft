@@ -106,9 +106,9 @@ export function RowProperties({
     return o;
   };
 
+  // With every property empty and "only those with a value", no line is left under the title.
   return (
     <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
-    // With every property empty and "only those with a value", no line is left under the title.
     <div className={shown.length ? "mt-4 space-y-0.5 border-b border-neutral-200 pb-4 text-sm dark:border-neutral-800" : ""} aria-label={t("row.properties")}>
       {shown.map((p) => (
         <div key={p.id} className="flex items-start gap-2">

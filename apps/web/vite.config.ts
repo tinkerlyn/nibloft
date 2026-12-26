@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -67,8 +68,24 @@ function pdfjsAssets(): Plugin {
   };
 }
 
+/**
+ * The built page loads public/theme.js, which blocks drawing, from /assets/ under a name with its hash: browsers and the
+ * service worker then keep it, instead of asking the server for it at every start.
+ */
+function themeScript(): Plugin {
+  const source = fs.readFileSync(new URL("./public/theme.js", import.meta.url));
+  const fileName = `assets/theme-${createHash("sha256").update(source).digest("hex").slice(0, 8)}.js`;
+  return {
+    name: "nibloft-theme-script",
+    transformIndexHtml: (html, { bundle }) => (bundle ? html.replace('src="/theme.js"', `src="/${fileName}"`) : html),
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName, source });
+    },
+  };
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss(), licenceAssets(), pdfjsAssets()],
+  plugins: [react(), tailwindcss(), licenceAssets(), pdfjsAssets(), themeScript()],
   resolve: {
     alias: { "@nibloft/surface": fileURLToPath(new URL("../../packages/surface/src/index.ts", import.meta.url)) },
   },

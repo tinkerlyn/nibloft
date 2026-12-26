@@ -19,8 +19,6 @@ interface SidebarState {
 }
 const SidebarContext = createContext<SidebarState | null>(null);
 const COLLAPSED_KEY = "nibloft-sidebar-collapsed";
-/** How long the page takes to fade in (--nt-dur-slow in index.css). */
-const SLIDE_MS = 240;
 const reducedMotion = () => !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 
 const WIDTH_KEY = "nibloft-sidebar-width";
@@ -88,19 +86,7 @@ export function SidebarLayout({
   }, [collapsed]);
   const hideTimer = useRef<number | undefined>(undefined);
   const location = useLocation();
-  const main = useRef<HTMLElement>(null);
   useEffect(() => setOpen(false), [location.pathname]);
-  // A gentle fade when moving to another page; nothing is remounted for it.
-  useEffect(() => {
-    if (reducedMotion()) return;
-    main.current?.animate?.(
-      [
-        { opacity: 0, transform: "translateY(4px)" },
-        { opacity: 1, transform: "none" },
-      ],
-      { duration: SLIDE_MS, easing: "cubic-bezier(0.16, 1, 0.3, 1)" },
-    );
-  }, [location.pathname]);
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && !e.defaultPrevented && setOpen(false);
@@ -201,7 +187,7 @@ export function SidebarLayout({
     : "md:bottom-0 md:z-30 md:translate-x-0";
   return (
     <SidebarContext.Provider value={state}>
-      {/* overflow-hidden: the fade-in nudges the page down 4px, which must not make the window scroll. */}
+      {/* overflow-hidden: the panes scroll, never the window. */}
       <div
         className={`flex h-full overflow-hidden print:block print:h-auto print:overflow-visible ${resizing ? "cursor-col-resize select-none" : ""}`}
         style={{ "--sidebar-w": `${width}px` } as React.CSSProperties}
@@ -267,7 +253,7 @@ export function SidebarLayout({
         <div className="flex min-w-0 flex-1 flex-col print:block">
           {top && <div hidden={focused}>{top}</div>}
           {/* Not scrolled itself: each pane of the split view scrolls (components/SplitView.tsx). */}
-          <main ref={main} className="min-h-0 min-w-0 flex-1 overflow-hidden print:overflow-visible">
+          <main className="min-h-0 min-w-0 flex-1 overflow-hidden print:overflow-visible">
             <SurfaceFocusContext.Provider value={surfaceFocus}>{children}</SurfaceFocusContext.Provider>
           </main>
         </div>
