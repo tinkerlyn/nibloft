@@ -1,7 +1,7 @@
 # Builds the desktop app's installers for a release and attaches them to the tag's GitHub release.
 #
-# DORMANT: GitHub Actions is switched off while the repository is private, so this workflow has never run. Until it
-# does, the same is done by hand on a Mac: `pnpm release desktop <version> --upload` (docs/RELEASING.md). Use one
+# DORMANT: GitHub Actions is switched off, by choice, so this workflow has never run. Until it does, the same is
+# done by hand on a Mac: `pnpm release desktop <version>`, then `--skip-build --upload` (docs/RELEASING.md). Use one
 # route or the other for a release, not both.
 #
 # On a pushed tag v1.2.3 or v1.2.3-beta.1, or by hand for an existing tag: one "build" job per system builds all of
@@ -13,9 +13,10 @@
 # Only the attach jobs can write to the repository (contents: write, GH_TOKEN), and they never see the signing secrets
 # or run the build. The build jobs read the repository and hold the secrets, behind the "desktop-release" environment.
 #
-# Before switching Actions on, set up in the repository's settings:
-# - Rules > Rulesets: a tag ruleset for `v*` that restricts creations, updates and deletions, with repository
-#   administrators as the only bypass. A tag starts a signed release build, so only an administrator may push one.
+# Already set up in the repository's settings: a tag ruleset for `v*` that restricts creations, updates and deletions,
+# with administrators as the only bypass. A tag starts a signed release build, so only an administrator may push one.
+#
+# Before switching Actions on, set up there:
 # - Environments: "desktop-release", with required reviewers (an administrator approves every release build, also one
 #   started by hand), and deployment branches and tags limited to the tag pattern `v*`.
 # - The secrets, as secrets of that environment (not repository secrets), all optional (unsigned without them):

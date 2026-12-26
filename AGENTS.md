@@ -1,8 +1,7 @@
 # Nibloft: agent instructions
 
-Repository: `tinkerlyn/nibloft`, under AGPL-3.0-only. It is private for now and will be made public: write code,
-documentation, issues and pull requests as if they were public already, with no secrets, private addresses or
-personal details.
+Repository: `tinkerlyn/nibloft`, under AGPL-3.0-only. It is public: write code, documentation,
+issues and pull requests with no secrets, private addresses or personal details.
 
 ## The private counterpart
 

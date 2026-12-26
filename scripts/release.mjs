@@ -430,7 +430,7 @@ function desktop(options, input) {
     console.log(`Check ${relative(root, out)} against ${tag} and attach ${platforms.join(", ")} to its GitHub release, manifests last.`);
   }
   // Updaters read the update manifests of the newest release (a beta app) or of the "latest" one (a stable app): a
-  // release without them is an error for every installed app until the next one.
+  // release without them is an error for every installed app until they are attached.
   if (options["dry-run"]) {
     if (options.upload && options["skip-build"]) {
       if (!existsSync(out)) throw new Error(`${relative(root, out)} does not exist. Build the installers first.`);

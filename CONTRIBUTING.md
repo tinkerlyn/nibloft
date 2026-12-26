@@ -58,7 +58,7 @@ branch and there are no nightly builds.
 | Tag `v1.2.3-beta.1` | Same, then publishes `:1.2.3-beta.1` and `:beta` |
 | Tag `v1.2.3` | Same, then publishes `:1.2.3`, `:1.2` and `:latest` |
 
-GitHub Actions is switched off while the repository is private, so for now these run on a maintainer's computer.
+GitHub Actions is switched off for now, by choice, so these run on a maintainer's computer.
 
 Releases are betas and stable versions cut by hand, with one version number for the server, web, iPad and desktop apps.
 How to cut them, and the rules around them: [docs/RELEASING.md](docs/RELEASING.md). Pull requests don't edit

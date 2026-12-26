@@ -6,7 +6,6 @@ Releases are cut by hand, whenever there is something worth trying. The commands
 
 - [Versions and channels](#versions-and-channels)
 - [Cutting a beta](#cutting-a-beta)
-- [Building before publishing](#building-before-publishing)
 - [Making a version stable](#making-a-version-stable)
 - [The iPad app](#the-ipad-app)
 - [The desktop app](#the-desktop-app)
@@ -54,62 +53,54 @@ What servers see:
 
 ## Cutting a beta
 
-1. **Look at what is waiting.** `pnpm release status` shows the version in the files, the last tags, the commits since
-   the last release (web and server, iPad) and whether an iPad build is due.
+The image and the installers are built before the release is published. Installed apps read the newest release (beta
+apps) or the "latest" one (stable apps), and between the moment a release appears and the moment its desktop files are
+attached, they find nothing. Building first keeps that to the time the upload takes, under a minute.
+
+1. **Look at what is waiting.** `git fetch origin --tags`, then `pnpm release status` shows the version in the files, the
+   last tags, the commits since the last release (web and server, iPad) and whether an iPad build is due.
 2. **First beta of a new version only: raise the version.** `pnpm release bump 0.2.0` changes every `package.json`
    (the iPad app reads its version from there too) and checks that the iPad licence notices still build. Merge it as
    an ordinary pull request.
-3. **Write the notes.** `pnpm release notes --summarize --out notes.md` lists the merged pull requests since the last
-   tag, grouped into web and server and iPad, and asks Claude for up to seven highlights in plain words. Read them and
-   correct anything wrong or unclear: these notes are the beta's GitHub release.
-4. **Build the iPad app, if due**, from the same commit, by the route in
+3. **Choose the commit.** `git fetch origin --tags && git rev-parse origin/main` prints it. Write it down: it is `<commit>`
+   in every step below, however much is merged or checked out in the meantime.
+4. **Write the notes.** `pnpm release notes --to <commit> --summarize --out notes.md` lists the merged pull requests since
+   the last tag, grouped into web and server and iPad, and asks Claude for up to seven highlights in plain words. Read
+   them and correct anything wrong or unclear: these notes are the beta's GitHub release.
+5. **Build the iPad app, if due**, from `<commit>`, by the route in
    [apps/mobile/docs/testflight.md](../apps/mobile/docs/testflight.md). Note its build number.
-5. **Tag it.** `pnpm release tag 0.2.0-beta.1 --ipad-build 10 --notes notes.md --push --github-release` checks that
-   the files say 0.2.0 and the commit is on `main`, creates the tag (the iPad build number goes into it) and publishes
-   the GitHub pre-release. Leave out `--ipad-build` when there is no iPad build.
-6. **Build the server image.** `pnpm release image 0.2.0-beta.1 --push` builds the tagged commit with
-   `VERSION=0.2.0-beta.1` and pushes `:0.2.0-beta.1` and `:beta`. Once GitHub Actions is switched on, the tag push does
-   this by itself ([ci.yml](../.github/workflows/ci.yml)).
-7. **Build the desktop installers.** `pnpm release desktop 0.2.0-beta.1 --upload` builds the tagged commit for macOS,
-   Windows and Linux and attaches the installers and update manifests to the pre-release (see
-   [The desktop app](#the-desktop-app)). The upload comes after the tag, which creates the release the files go to. Do
-   not leave it for later: a beta app reads the newest release, and until the files are attached it finds nothing.
-8. **Check beta.nibloft.com.** It follows the image tag `:beta` by itself, so step 6 also updates it. The snapshot
-   (see [Rules](#rules)) has to be made before that step.
+6. **Tag it on this computer only.** `pnpm release tag 0.2.0-beta.1 --ref <commit> --ipad-build 10` checks that the files
+   say 0.2.0, that the commit is on `main` and that the iPad build number is higher than the last recorded one, and
+   creates the tag. Leave out `--ipad-build` when there is no iPad build. The build commands only need the tag to exist
+   here. It must not reach GitHub yet: no `git push --tags` or `--follow-tags`, from any checkout or worktree of this
+   repository, since they share their tags.
+7. **Build the server image and the desktop installers.** The two can run at the same time:
+   - `pnpm release image 0.2.0-beta.1 --push` builds the tagged commit with `VERSION=0.2.0-beta.1` and pushes
+     `:0.2.0-beta.1` and `:beta`. beta.nibloft.com follows `:beta` by itself, so make its snapshot (see
+     [Rules](#rules)) before this command.
+   - `pnpm release desktop 0.2.0-beta.1` builds the installers for macOS, Windows and Linux (see
+     [The desktop app](#the-desktop-app)). Without `--upload`: that option needs the GitHub release, which doesn't
+     exist yet.
+8. **Publish the release.** Delete the local tag and make the real one, from the same commit:
 
-Steps 5 to 7 in this order leave the release without desktop files while the installers are built. To avoid that, build
-first and publish afterwards: see [Building before publishing](#building-before-publishing).
+   ```sh
+   git tag -d v0.2.0-beta.1
+   pnpm release tag 0.2.0-beta.1 --ref <commit> --ipad-build 10 --notes notes.md --push --github-release
+   ```
+
+   This makes the checks again, pushes the tag (the iPad build number is in it) and publishes the GitHub pre-release. The
+   local tag has to go first because the command refuses a tag that exists. It may be deleted only because it was never
+   pushed.
+9. **Attach the installers at once.** `pnpm release desktop 0.2.0-beta.1 --skip-build --upload` compares the version and the
+   commit recorded with the build with the tag, then uploads the installers and update manifests. If the two tags were
+   made from different commits, it refuses the files; that is what `--ref` prevents.
+10. **Check beta.nibloft.com**, which has updated itself since step 7.
+
+If a build shows that something is wrong, delete the local tag: the release has not happened. An image that was already
+pushed has been published, though, so then the fix gets a new version. Once GitHub Actions is switched on, the pushed tag
+builds the image by itself ([ci.yml](../.github/workflows/ci.yml)).
 
 Testers on the iPad get the build through TestFlight as usual. A fix becomes the next beta, `0.2.0-beta.2`.
-
-## Building before publishing
-
-The apps that are installed read the newest release (beta apps) or the "latest" one (stable apps). From the moment a
-release is published until its desktop files are attached, they find nothing, and *Check for Updates…* says that the app
-couldn't check. For 0.3.0 that lasted about two and a half minutes, because the image was pushed and the installers were
-uploaded after the tag, one after the other. The order below keeps it to the upload alone, under a minute for
-0.3.0-beta.1. It is the same for a beta and for a stable version:
-
-1. **Create the tag locally**: the `pnpm release tag` command of the release, without `--push` and `--github-release`:
-   `pnpm release tag 0.2.0`. It makes all its checks. The build commands only need the tag to exist here.
-2. **Build.** These two can run at the same time:
-   - `pnpm release image 0.2.0 --push`. This already publishes the image, under all its names (`:latest` for a stable
-     version, `:beta` for a beta). Without `--push` it only builds: the same command with `--push` later finds the
-     finished steps in Docker's build cache and pushes.
-   - `pnpm release desktop 0.2.0` (with `--signed` once a system is signed), **without `--upload`**: that option asks for
-     the GitHub release before it builds.
-3. **Delete the local tag and make the real one** straight away: `git tag -d v0.2.0`, then
-   `pnpm release tag 0.2.0 --notes notes.md --push --github-release`. The command refuses a tag that already exists
-   locally, so the first one has to go. Here and only here a tag may be deleted: it was never pushed. For a beta with an
-   iPad build, this is the command that needs `--ipad-build`.
-4. **Attach the installers at once**: `pnpm release desktop 0.2.0 --skip-build --upload`. It compares the version and the
-   commit in the build stamp with the tag. The new tag is another tag object on the same commit, so the files
-   still match.
-
-Until step 3, the local tag must not reach GitHub: no `git push --tags` or `--follow-tags`, from any checkout or worktree
-of this repository, since they share their tags. A pushed `v*` tag is published and stays. If a build shows that
-something is wrong, delete the local tag, and the release has not happened (an image that was pushed has been
-published, though, so then the fix gets a new version).
 
 ## Making a version stable
 
@@ -126,27 +117,38 @@ therefore a release candidate, cut after the changelog is merged.
    [Cutting a beta](#cutting-a-beta). Test it on beta.nibloft.com and in TestFlight. `pnpm release status` now says
    "Ready for stable: yes". If it needs a fix, merge the fix, rewrite the section with
    `pnpm release changelog 0.2.0 --notes notes.md --replace`, merge that, and cut another beta.
-4. **Tag it.** `pnpm release tag 0.2.0 --notes notes.md --push --github-release` tags the release candidate's commit,
-   however much has been merged since, and publishes the notes as the GitHub release, which becomes "latest" so that
-   servers with the update check see it. (If more was merged before the release candidate, first regenerate the notes
-   with `--to v0.2.0-beta.N`.) The command refuses a commit whose CHANGELOG.md lacks the 0.2.0 section;
-   `--ref <commit> --allow-new-commit` releases a commit other than the last beta's.
+4. **Finish the notes.** If more was merged before the release candidate, first regenerate them with
+   `--to v0.2.0-beta.N`. When the candidate has an iPad build, write the line at the end of `notes.md` by hand:
+   "iPad TestFlight build 11 carries this release."
+5. **Tag it on this computer only.** `pnpm release tag 0.2.0 --ref v0.2.0-beta.N`, where `v0.2.0-beta.N` is the release
+   candidate, tags the candidate's commit, however much has been merged since. As for a beta, this tag must not reach
+   GitHub yet. The command refuses a commit whose CHANGELOG.md lacks the 0.2.0 section, and a commit other than the last
+   beta's unless `--allow-new-commit` is given too.
 
-   Leave out `--ipad-build`: the beta's tag has recorded the build already, and the command refuses a number that is not
-   higher than the last recorded one. The command then doesn't mention the iPad build in the GitHub release either, so
-   write the line at the end of `notes.md` by hand: "iPad TestFlight build 11 carries this release."
+   Leave out `--ipad-build`, here and in step 7: the build that carries the release is the candidate's, and the
+   candidate's tag records it. The flag is only for a new iPad build made for the stable version itself, uploaded after the
+   candidate's. The command accepts only a number higher than the last recorded one, so it refuses the candidate's
+   own number. With the flag, the command adds the line about TestFlight to the GitHub release itself, so leave it out of
+   `notes.md`.
+6. **Build the server image and the desktop installers.** The two can run at the same time:
+   - `pnpm release image 0.2.0 --push` pushes `:0.2.0`, `:0.2` and `:latest`. From then on the image is published, a
+     little before the release.
+   - `pnpm release desktop 0.2.0` (with `--signed` once a system is signed), without `--upload`. Unlike the iPad build, the
+     installers are built again, with the stable version number.
+7. **Publish the release.** Delete the local tag and make the real one, from the same commit:
 
-   To have the image and the installers ready before the release appears, use the order in
-   [Building before publishing](#building-before-publishing) for steps 4 to 6.
-5. **Build the server image.** `pnpm release image 0.2.0 --push` pushes `:0.2.0`, `:0.2` and `:latest`.
-6. **Build the desktop installers.** `pnpm release desktop 0.2.0 --upload` (with `--signed` once a system is signed)
-   attaches them to the release. Unlike the iPad build, they are built again, with the stable version number. The
-   tag has just made this the "latest" release, which is what every stable app reads, so do it now: until the files
-   are attached, those apps find no update, and a check by hand says that it failed.
-7. **Promote the iPad build.** Add the release candidate's TestFlight build to the group "Occasional builds". Nothing
+   ```sh
+   git tag -d v0.2.0
+   pnpm release tag 0.2.0 --ref v0.2.0-beta.N --notes notes.md --push --github-release
+   ```
+
+   This publishes the notes as the GitHub release, which becomes "latest", so that servers with the update check see it.
+8. **Attach the installers at once.** `pnpm release desktop 0.2.0 --skip-build --upload`. Every stable app now reads this
+   release: until the files are attached, those apps find no update, and a check by hand says that it failed.
+9. **Promote the iPad build.** Add the release candidate's TestFlight build to the group "Occasional builds". Nothing
    is rebuilt. When the App Store comes, this is the build submitted for review.
-8. **Deploy it to app.nibloft.com**, with a snapshot first. It stays on the version its operator set until they change it.
-9. **Start the next version** when its first beta is near: `pnpm release bump 0.3.0` in a pull request.
+10. **Deploy it to app.nibloft.com**, with a snapshot first. It stays on the version its operator set until they change it.
+11. **Start the next version** when its first beta is near: `pnpm release bump 0.3.0` in a pull request.
 
 ## The iPad app
 
@@ -177,13 +179,14 @@ GitHub releases of this repository.
   server 0.4.0. A beta is the same code built with the beta's version string; a stable version is a new build with the
   stable version number, not the beta promoted.
 - **Every release carries the desktop files**, beta or stable. The updater reads the newest release (a beta app) or the
-  "latest" one (a stable app), and a release without the files means installed apps find nothing until the next one.
+  "latest" one (a stable app), and finds nothing in a release without the files until they are attached.
   Tags made before the Electron app existed (up to `v0.2.0-beta.1`) cannot get installers.
-- **Building and attaching.** After `pnpm release tag <version> --push --github-release` has created the release,
-  `pnpm release desktop <version> --upload [--signed]` exports the tagged commit, installs its dependencies, builds
-  the installers of all three systems into `apps/desktop/release/<version>/` and attaches them to the release. It
-  checks first that the release exists, is not a draft, and is a pre-release exactly when the version is a beta. The
-  tag must exist locally, also with `--skip-build`. For a tag made before the Electron app existed it says so and stops.
+- **Building and attaching.** `pnpm release desktop <version> [--signed]` exports the tagged commit, installs its
+  dependencies and builds the installers of all three systems into `apps/desktop/release/<version>/`. Once the release is
+  published, `pnpm release desktop <version> --skip-build --upload` attaches them to it. `--upload` without `--skip-build`
+  does both in one go, for a release that is already published. It checks first that the release exists, is not a
+  draft, and is a pre-release exactly when the version is a beta. The tag must exist locally, also with
+  `--skip-build`. For a tag made before the Electron app existed it says so and stops.
   The build writes `build-stamp.json` into the output folder: the version and, for each system, the commit, whether
   the working tree was clean, whether it was signed and its architectures. Before uploading, the command checks the
   folder against the tag. The stamp must say this version and the tag's commit, built from a tree without changes
@@ -259,7 +262,7 @@ Built into the workflow:
 
 - Its build jobs (one per system) only read the repository and take the signing secrets from the `desktop-release`
   environment. Separate attach jobs, which never see the secrets or run the build, alone can write to the release.
-  They check the files against the tag, with the same rules as `pnpm release desktop --upload`.
+  They check the files against the tag, with the same rules as `pnpm release desktop <version> --upload`.
 
 Still to set up:
 
@@ -284,21 +287,23 @@ Still to set up:
 
 - **Upgrades are tested from the last stable version.** `apps/server/test/release-upgrade.test.ts` upgrades the databases
   that the released v0.2.0 and v0.3.0 servers wrote. After the next stable release, make one with that version too:
-  `apps/server/test/fixtures/release-v0.3.0.ts` says how. The older ones stay as long as people may still upgrade from them.
+  `apps/server/test/fixtures/release-v0.3.0.ts` says how. It works mostly through that server's API, and calls the server's
+  own history and collaboration helpers directly for page versions and some page contents. The older databases stay as
+  long as people may still upgrade from them.
 - **A stable version is the last beta's commit**, and that beta already carries the version's changelog. Anything
   else becomes a new beta first.
 - **A beta is never "latest"** on GitHub, so that no server is offered it.
 - **Every release carries the desktop files**, installers and manifests, betas included (see
-  [The desktop app](#the-desktop-app)). A release without them leaves installed apps with nothing to find.
+  [The desktop app](#the-desktop-app)). Until they are attached, installed apps find nothing in it.
 - **Once signed, always signed.** When a system's installers have been signed (macOS, or Windows), every later release
   must be signed too: a signed app refuses an unsigned update, so people would be stuck on the old version. The setting
-  that enforces it is `desktopMustBeSigned` in `scripts/release/lib.mjs`, empty today: `pnpm release desktop --upload`
+  that enforces it is `desktopMustBeSigned` in `scripts/release/lib.mjs`, empty today: `pnpm release desktop <version> --upload`
   refuses unsigned installers for the systems named there. Add `"mac"` in the change that switches macOS signing on
   (together with cookie encryption, see [DESKTOP.md](DESKTOP.md#signing)) and `"win"` in the one that switches on Azure
   Trusted Signing.
 - **Published tags never move and are never deleted.** A bad release is followed by a new version. A tag that was only
   made locally, to build from it, is not published yet: keep it off GitHub until the release (see
-  [Building before publishing](#building-before-publishing)).
+  [Cutting a beta](#cutting-a-beta)).
 - **Snapshot before every update.** The server migrates its database at startup and cannot go back. After restoring a
   snapshot, start once with `NIBLOFT_ROTATE_SYNC_INCARNATION=1`, so that the iPad's sync notices the rollback
   ([DEPLOYMENT.md](DEPLOYMENT.md)).

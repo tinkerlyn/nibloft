@@ -318,8 +318,8 @@ downloads; the dmg is for people. Nothing is signed without `--signed`.
 
 The folder also holds files that are never uploaded: `build-stamp.json`, electron-builder's `builder-debug.yml`, and the
 unpacked apps the installers were made from (`mac`, `mac-arm64`, `win-unpacked`, `win-arm64-unpacked`, `linux-unpacked`,
-`linux-arm64-unpacked`). `pnpm release desktop --upload` picks the 20 files itself. The folder is not in git and can be
-deleted after the upload.
+`linux-arm64-unpacked`). `pnpm release desktop <version> --upload` picks the 20 files itself. The folder is not in git
+and can be deleted after the upload.
 
 ## Trying updates locally
 
@@ -375,7 +375,7 @@ be done on a Mac. For the owner:
 
 A signed macOS app updates itself. **Once a system's installers are signed they must stay signed:** a signed app
 refuses an unsigned update. `desktopMustBeSigned` in `scripts/release/lib.mjs` enforces this: it names the systems
-whose unsigned installers `pnpm release desktop --upload` refuses. It is empty today.
+whose unsigned installers `pnpm release desktop <version> --upload` refuses. It is empty today.
 
 **Windows** is unsigned for now. Azure Trusted Signing can be switched on with `AZURE_TENANT_ID`, `AZURE_CLIENT_ID`,
 `AZURE_CLIENT_SECRET`, `AZURE_TRUSTED_SIGNING_ENDPOINT`, `AZURE_TRUSTED_SIGNING_ACCOUNT_NAME`,
@@ -388,10 +388,10 @@ computer only. With `--signed` and none of them set, the Windows installers are 
 ## Releasing
 
 The desktop app has the same version number and the same tags as everything else, and each release carries its
-installers: see [The desktop app](RELEASING.md#the-desktop-app) in the release guide. The command is
-`pnpm release desktop <version> --upload [--signed]`, after the tag and its GitHub release exist. Without `--upload` it
-only needs the tag to exist locally, so the installers can be built
-[before the release is published](RELEASING.md#building-before-publishing).
+installers: see [The desktop app](RELEASING.md#the-desktop-app) in the release guide. They are built before the release is
+published, with `pnpm release desktop <version> [--signed]`, which only needs the tag to exist locally. Right after the
+release is published, `pnpm release desktop <version> --skip-build --upload` attaches them. The order of all steps is in
+[Cutting a beta](RELEASING.md#cutting-a-beta) and [Making a version stable](RELEASING.md#making-a-version-stable).
 `--upload` refuses a folder whose `build-stamp.json` does not match the tag's version and commit, or that was
 built from a tree with changes. Tags made before the Electron app existed (up to `v0.2.0-beta.1`) cannot get installers; the
 command says so.
