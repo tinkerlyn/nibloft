@@ -121,7 +121,12 @@ export function baseExtensions(opts: {
     SyncedBlock.configure({ pageId: opts.publicToken ? null : (opts.pageId ?? null), ancestors: opts.syncedAncestors ?? [] }),
     ...WIDGETS.map((w) => w.configure({ publicToken: opts.publicToken ?? null, pageId: opts.publicToken ? null : (opts.pageId ?? null) })),
     WidgetCommands,
-    ...pluginNodes(opts.plugins, opts.publicToken ? null : (opts.pageId ?? null), opts.workspaceId, opts.pluginCanWrite),
+    ...pluginNodes(
+      opts.plugins,
+      opts.publicToken ? null : (opts.pageId ?? null),
+      opts.publicToken ? undefined : (opts.workspaceId ?? null),
+      opts.pluginCanWrite,
+    ),
     BlockAttributes,
     HandleTargets,
     ColumnResize,

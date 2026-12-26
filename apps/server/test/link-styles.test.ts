@@ -6,7 +6,7 @@ import { Client, makeApp, setupAdmin } from "./helpers.js";
 import { extractLinkMeta, fallbackPreview, fetchLinkPreview } from "../src/link-preview.js";
 import { toMarkdown } from "../src/markdown.js";
 import { parseHtml } from "../src/html-in.js";
-import { checkContent, parseInline } from "../src/markdown-in.js";
+import { checkContent, ContentError, parseInline } from "../src/markdown-in.js";
 import { prosemirrorToText, setProsemirrorJSON, yDocToProsemirrorJSON, type ProseMirrorNode } from "../src/collab.js";
 import type { OutboundResponse } from "../src/net.js";
 
@@ -135,6 +135,40 @@ describe("link chips and cards", () => {
 
   it("are exported to Markdown as links", () => {
     expect(toMarkdown(doc, links)).toBe("See [Example \\[site\\]](https://example.com)\n\n- [Alpha](https://a.example) — First one\n- Bad");
+  });
+
+  it("pass the content check as the editor stores them", () => {
+    const stored = page([
+      { type: "paragraph", content: [chip("https://example.com", "Example", "📘"), chip("/page/notes", "Notes"), chip("", "No address yet")] },
+      cards([
+        { href: "https://a.example", title: "Alpha", description: "First one", image: "/api/attachments/a.png", icon: "https://a.example/favicon.ico" },
+        { href: "mailto:a@example.com", title: "Beta", description: "", image: null, icon: null },
+      ]),
+    ]);
+    expect(checkContent(stored, "someone")).toEqual(stored);
+  });
+
+  it("are refused with an address ordinary links can't have, and keep only what they can have", () => {
+    for (const href of ["javascript:alert(1)", " JavaScript:x", "java\tscript:x", "data:text/html,x", "//evil.example", "/\\evil.example", 42]) {
+      expect(
+        () => checkContent(page([{ type: "paragraph", content: [{ type: "linkChip", attrs: { href, title: "Bad" } }] }]), "someone"),
+        String(href),
+      ).toThrow(ContentError);
+      if (typeof href === "string")
+        expect(() => checkContent(page([cards([{ href: "https://a.example" }, { href, title: "Bad" }])]), "someone"), href).toThrow(ContentError);
+    }
+    const odd = page([
+      { type: "paragraph", content: [{ type: "linkChip", attrs: { href: "https://a.example", title: { a: 1 }, icon: 3 } }] },
+      cards([{ href: "https://a.example", title: 3, image: "javascript:alert(1)", extra: "x" }, null]),
+      { type: "linkCards", attrs: { cards: "nope" } },
+    ]);
+    expect(checkContent(odd, "someone")).toEqual(
+      page([
+        { type: "paragraph", content: [chip("https://a.example", "")] },
+        cards([{ href: "https://a.example", title: "", description: "", image: null, icon: null }]),
+        cards([]),
+      ]),
+    );
   });
 
   it("are found by search", () => {

@@ -9,9 +9,10 @@ export interface PluginNodeOptions {
   pluginId: string;
   pluginName: string;
   block: PluginBlock;
-  /** The page being edited; null on public pages. */
+  /** The page being edited; null on public pages and in the history. */
   pageId: string | null;
-  workspaceId?: string;
+  /** The page's space; null when it isn't known here, undefined on public pages, which have none to check. */
+  workspaceId: string | null | undefined;
   pluginCanWrite?: () => boolean;
 }
 
@@ -50,7 +51,7 @@ function parse(data: unknown): Record<string, unknown> {
 export function PluginBlockView({ node, extension, editor, updateAttributes }: NodeViewProps) {
   useAppPluginsVersion();
   const { pluginId, pluginName, block, pageId, workspaceId, pluginCanWrite } = extension.options as PluginNodeOptions;
-  const workspace = pageId ? workspaceId ?? authorizedPageWorkspace(pageId) ?? null : null;
+  const workspace = pageId ? (workspaceId ?? authorizedPageWorkspace(pageId) ?? null) : workspaceId;
   const Renderer = blockRenderer(pluginId, block.id, workspace, pageId ?? undefined);
   const current = capturePluginAccess(pluginId, workspace, pageId ?? undefined);
   return (

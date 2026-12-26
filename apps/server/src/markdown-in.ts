@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { ProseMirrorNode } from "./collab.js";
-import { fileQuoteAttrs, MAX_TAB_TITLE, OPTION_COLORS, safeHref } from "@nibloft/shared";
+import { fileQuoteAttrs, linkCards, MAX_TAB_TITLE, OPTION_COLORS, safeHref } from "@nibloft/shared";
 
 type Mark = { type: string; attrs?: Record<string, unknown> };
 
@@ -447,7 +447,7 @@ const NODES = new Set([
   "detailsContent", "columns", "column", "fileAttachment", "pageLink", "dateMention", "userMention", "databaseBlock", "calendarBlock", "tableOfContents",
   "recentPages", "favoritesList", "tasksList", "upcomingEvents", "databaseRows", "buttonBlock", "chart", "progressBar", "countdown", "pomodoro",
   "habitTracker", "clock", "weather", "quoteOfDay", "imageCarousel", "drawing", "video", "mathInline", "mathBlock", "syncedBlock", "tabsBlock",
-  "tabsPanel", "fileQuote",
+  "tabsPanel", "fileQuote", "linkChip", "linkCards",
 ]);
 const MARKS = new Set(["bold", "italic", "strike", "underline", "code", "link", "textColor", "highlight"]);
 /** Marks whose only attribute is one of the blocks' colors, never a free CSS value. */
@@ -458,6 +458,15 @@ const isOptionColor = (c: unknown) => typeof c === "string" && (OPTION_COLORS as
 const MAX_LATEX = 10_000;
 
 export class ContentError extends Error {}
+
+/** The address of a link chip or card: the rule of ordinary links, but refused aloud, as the block is nothing without it. */
+function linkAddress(href: unknown): string {
+  // One without an address yet is kept, as in the editor.
+  if (href === undefined || href === null || href === "") return "";
+  const safe = safeHref(href);
+  if (!safe) throw new ContentError("a link with an address that isn't allowed");
+  return safe;
+}
 
 /**
  * Checks ProseMirror JSON sent through the API: known blocks and marks only, safe addresses, at most `maxNodes` nodes.
@@ -505,6 +514,14 @@ export function checkContent(json: unknown, userId: string, maxNodes = 20_000): 
       const quote = fileQuoteAttrs(attrs);
       if (!quote) throw new ContentError("fileQuote without attachmentId");
       attrs = { ...quote };
+    }
+    if (n.type === "linkChip") {
+      const { href, title, icon } = n.attrs ?? {};
+      attrs = { ...attrs, href: linkAddress(href), title: typeof title === "string" ? title : "", icon: typeof icon === "string" ? icon : null };
+    }
+    if (n.type === "linkCards") {
+      const cards = linkCards(n.attrs?.cards).map((c) => ({ ...c, href: linkAddress(c.href), image: c.image && SAFE_URL.test(c.image) ? c.image : null }));
+      attrs = { ...attrs, cards };
     }
     const content = Array.isArray(n.content) ? n.content.map((c) => walk(c, depth + 1)) : undefined;
     return { type: n.type, ...(attrs ? { attrs } : {}), ...(content?.length ? { content } : {}) };
