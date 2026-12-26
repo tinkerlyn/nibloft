@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
+import { precompress } from "./precompress";
 
 const require = createRequire(import.meta.url);
 
@@ -85,7 +86,7 @@ function themeScript(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), tailwindcss(), licenceAssets(), pdfjsAssets(), themeScript()],
+  plugins: [react(), tailwindcss(), licenceAssets(), pdfjsAssets(), themeScript(), precompress()],
   resolve: {
     alias: { "@nibloft/surface": fileURLToPath(new URL("../../packages/surface/src/index.ts", import.meta.url)) },
   },

@@ -18,6 +18,7 @@ import { createCoverSearch, type CoverEndpoints, type CoverSearch } from "./cove
 import { databaseRoutes } from "./routes/databases.js";
 import { cleanOrphanFiles } from "./attachments.js";
 import { configureFileStore, fileStore } from "./files.js";
+import { compressAnswers } from "./compression.js";
 import { DEFAULT_TRUST_PROXY, type Config } from "./config.js";
 import type { Db } from "./db/index.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
@@ -606,6 +607,8 @@ export async function buildApp(opts: {
     if (fileStore(opts.config.dataDir).kind === "folder") await cleaning;
     return payload;
   });
+  // After the hooks above, which read the answer.
+  compressAnswers(app);
 
   app.get("/api/health", async () => ({
     ok: true,
@@ -729,7 +732,9 @@ export async function buildApp(opts: {
       root: webDir,
       wildcard: false,
       index: false,
-      globIgnore: ["index.html", "manifest.webmanifest"],
+      // Compressed copies written by the build (apps/web/precompress.ts), for the browsers that take them.
+      preCompressed: true,
+      globIgnore: ["index.html", "manifest.webmanifest", "**/*.br", "**/*.gz"],
       cacheControl: false,
       setHeaders: (res, file) => {
         // Built files carry a hash in their name: browsers may keep them for good.
