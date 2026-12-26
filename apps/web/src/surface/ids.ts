@@ -50,8 +50,3 @@ export function uuidv7(now = Date.now()): string {
   }
   return s;
 }
-
-const CANONICAL = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-
-/** Whether a value is an id in the contract's canonical form (uppercase is refused, not normalised). */
-export const isCanonicalId = (value: unknown): value is string => typeof value === "string" && CANONICAL.test(value);

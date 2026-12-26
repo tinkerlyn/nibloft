@@ -233,5 +233,3 @@ export const mobileArea: MobileArea = {
     );
   },
 };
-
-export { assetIdentity } from "./manifest.js";

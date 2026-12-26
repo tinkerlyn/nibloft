@@ -48,8 +48,6 @@ import { decidePrompt } from "./prompt.js";
 import { UpdateScheduler } from "./scheduler.js";
 import { createUpdaterPort } from "./updater.js";
 
-export { channelOf } from "./policy.js";
-
 export interface UpdatesConfig {
   appVersion: string;
   isPackaged: boolean;

@@ -12,8 +12,6 @@ import { documentWriteBudget } from "./budget.js";
 import { applyDocumentUpdates, documentSequence, prepareUpdates, readDocumentState, requireDocument } from "./store.js";
 import { decodeVector } from "./wire.js";
 
-export { readDocumentState, requireDocument } from "./store.js";
-
 const clockOf = (tx: Parameters<typeof assertMobileGeneration>[0]) => ({
   incarnation: mobileGeneration(tx),
   ...tx.get<{ seq: string }>(sql.raw(documentClockQuery))!,

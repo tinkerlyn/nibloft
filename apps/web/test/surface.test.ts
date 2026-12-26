@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { derivedItemId, encodeStroke, STROKE_LIMITS, validateStrokeBytes } from "@nibloft/surface";
+import { derivedItemId, encodeStroke, isCanonicalId, isOrderKey, STROKE_LIMITS, validateStrokeBytes } from "@nibloft/surface";
 import { notebookSeed } from "../src/surface/dev/seed";
 import { itemsEntry, replacePatch, sheetAddedEntry, sheetChangedEntry, sheetDeletedEntry, UndoHistory } from "../src/surface/history";
-import { isCanonicalId, uuidv7 } from "../src/surface/ids";
+import { uuidv7 } from "../src/surface/ids";
 import { finishStroke, pressureWidth, strokePayload, type InkSample, type StrokeStyle } from "../src/surface/ink/capture";
 import { decodeItemStroke, StrokeCache } from "../src/surface/ink/cache";
 import { eraseFrom, erasePart, eraseWhole } from "../src/surface/ink/erase";
@@ -20,7 +20,7 @@ import {
   zoomStep,
 } from "../src/surface/notebook/layout";
 import { paperColors, paperGeometry, SHEET_SIZES } from "../src/surface/notebook/paper";
-import { compareByOrder, isOrderKey, keyAfter, keyBetween, keysBetween } from "../src/surface/order";
+import { compareByOrder, keyAfter, keyBetween, keyBetweenLoose, keysBetween } from "../src/surface/order";
 import { applyMergePatch, createMemorySurfaceStore, liveSheets, sameSheets, type SurfaceStore } from "../src/surface/store";
 import type { Affine, NewItem, SurfaceItem } from "../src/surface/types";
 
@@ -84,6 +84,15 @@ describe("order keys", () => {
     expect(compareByOrder({ order: "a0", id: "b" }, { order: "a0", id: "a" })).toBeGreaterThan(0);
     expect(isOrderKey("")).toBe(false);
     expect(isOrderKey("a".repeat(65))).toBe(false);
+  });
+
+  it("never make a key longer than the protocol takes", () => {
+    // The longest key there can be: the only one between it and the next integer would have 65 characters.
+    const full = `a0${"z".repeat(62)}`;
+    expect(() => keyBetween(full, "a1")).toThrow(RangeError);
+    expect(keyBetweenLoose(full, "a1")).toBe("a1");
+    // Above the highest key of all there is none: the notebook and the board catch this.
+    expect(() => keyAfter("z".repeat(64))).toThrow(RangeError);
   });
 });
 

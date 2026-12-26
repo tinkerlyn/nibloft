@@ -49,8 +49,6 @@ export const rectBounds = (r: Rect): Bounds => [
   Math.max(r[1], r[1] + r[3]),
 ];
 
-export const boundsRect = (b: Bounds): Rect => [b[0], b[1], b[2] - b[0], b[3] - b[1]];
-
 export function unionAll(boxes: Iterable<Bounds>): Bounds | null {
   let out: Bounds | null = null;
   for (const b of boxes)

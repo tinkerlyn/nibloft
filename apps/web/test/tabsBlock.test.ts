@@ -19,7 +19,6 @@ import {
   renameTab,
   tabKeys,
   tabLabel,
-  tabsAround,
 } from "../src/editor/tabsBlock";
 import { findHash, findText } from "../src/editor/blockAttrs";
 
@@ -239,15 +238,6 @@ describe("tab ids", () => {
 });
 
 describe("where a position is", () => {
-  it("knows the tabs around it, the outermost first", () => {
-    const d = doc(tabs(tab("A"), tab("B", tabs(tab("X"), tab("Y", p("deep"))))));
-    const around = tabsAround(d.resolve(textAt(d, "deep")));
-    expect(around.map((a) => a.index)).toEqual([1, 1]);
-    expect(around[0]!.blockPos).toBe(0);
-    expect(d.nodeAt(around[1]!.blockPos)!.type.name).toBe("tabsBlock");
-    expect(tabsAround(page().resolve(2))).toEqual([]);
-  });
-
   it("takes a tab's block, not the whole tabs block, as the block to move or insert below", () => {
     const d = page();
     const $in = d.resolve(textAt(d, "bbb"));

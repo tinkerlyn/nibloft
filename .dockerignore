@@ -11,3 +11,14 @@ data
 apps/desktop
 apps/mobile
 THIRD-PARTY-NOTICES.txt
+
+# Not read by either image build, so that changing them alone reuses the cached build.
+.github
+docs
+**/*.md
+!CHANGELOG.md
+!NOTICE.md
+apps/*/test
+apps/*/bench
+packages/*/test
+**/*.test.*

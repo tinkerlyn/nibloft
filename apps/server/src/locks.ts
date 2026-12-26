@@ -20,9 +20,3 @@ export const lockedError = (kind: string) => new HttpError(423, "locked", t(kind
 export function assertUnlocked(page: { locked: boolean; kind: string }) {
   if (page.locked) throw lockedError(page.kind);
 }
-
-/** Same, by id. */
-export function assertUnlockedId(db: DbLike, pageId: string) {
-  const row = db.select({ locked: pages.locked, kind: pages.kind }).from(pages).where(eq(pages.id, pageId)).get();
-  if (row) assertUnlocked(row);
-}

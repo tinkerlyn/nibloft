@@ -37,8 +37,6 @@ export function addRelease(points: DrawnPoint[], release: DrawnPoint) {
 /** The tools of the pen menu (the eraser removes whole strokes). */
 export type PenTool = "pen" | "highlighter" | "eraser";
 
-/** Pen colors offered (a palette color name is kept as it is). */
-export const INK_COLORS = ["#1f2937", "#2563eb", "#dc2626", "#16a34a", "#ca8a04"] as const;
 /** Widths offered, in CSS pixels of a page at 100%, for the pen and the highlighter. */
 export const INK_WIDTHS: Record<"pen" | "highlighter", [number, number, number]> = { pen: [1.5, 2.5, 4.5], highlighter: [10, 16, 24] };
 
