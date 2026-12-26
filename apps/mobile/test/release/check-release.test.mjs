@@ -1,5 +1,7 @@
 import { removeTestTempDirSync } from "../../../../scripts/test-temp.mjs";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -16,6 +18,7 @@ import {
   checkUsageStrings,
   checkWorksheetCoverage,
   dependencyFingerprint,
+  inspectSdkArchive,
   listedPods,
   packageIdentity,
   parsePrivacyWorksheet,
@@ -177,6 +180,50 @@ describe("release SDK requirements, source availability and final mode", () => {
     expect(() => checkSdkArchive(hermes.name, item, files)).toThrow("missing the XCFramework publisher signature");
     files.add("hermes.xcframework/_CodeSignature/CodeResources");
     expect(() => checkSdkArchive(hermes.name, item, files)).not.toThrow();
+  });
+
+  it("reports a known point only for the exact archive that was reviewed", () => {
+    const dir = mkdtempSync(join(tmpdir(), "nibloft-release-test-"));
+    try {
+      const item = { version: "1.0.0", xcframework: "sdk.xcframework", deviceFramework: "ios-arm64/sdk.framework" };
+      const framework = join(dir, "source", item.xcframework, item.deviceFramework);
+      mkdirSync(framework, { recursive: true });
+      writeFileSync(join(framework, "Info.plist"), "reviewed");
+      const archive = join(dir, "sdk.tar.gz");
+      execFileSync("tar", ["-czf", archive, "-C", join(dir, "source"), "."]);
+      const known = { ...item, status: "known", sha256: createHash("sha256").update(readFileSync(archive)).digest("hex") };
+      expect(inspectSdkArchive("hermes-engine", known, archive, dir)).toMatch(/^KNOWN POINT, not a pass: .*hermes-engine 1\.0\.0.*native-privacy\.md/);
+      // Another listed SDK with the same gaps, reviewed or not, still fails.
+      for (const status of ["missing", "verified"]) {
+        expect(() => inspectSdkArchive("Alamofire", { ...item, status }, archive, dir)).toThrow(
+          "Alamofire 1.0.0 Release artifact is missing its own PrivacyInfo.xcprivacy and the XCFramework publisher signature",
+        );
+      }
+      writeFileSync(join(framework, "Info.plist"), "changed");
+      execFileSync("tar", ["-czf", archive, "-C", join(dir, "source"), "."]);
+      expect(() => inspectSdkArchive("hermes-engine", known, archive, dir)).toThrow("Release archive is not the reviewed one");
+    } finally {
+      removeTestTempDirSync(dir);
+    }
+  });
+
+  it("knows only the pinned Hermes and fails another version or a known point without a checksum", () => {
+    const requirements = JSON.parse(readFileSync(new URL("../../release/apple-sdk-requirements.json", import.meta.url), "utf8"));
+    const pinned = {
+      version: "260318099.0.5",
+      status: "known",
+      sha256: "4e137490ffdf5b145bd629c5cabdfe9aee54573308d7c357bc3300ac78d64507",
+    };
+    expect(Object.keys(requirements.artifacts)).toEqual(["hermes-engine"]);
+    expect(requirements.artifacts["hermes-engine"]).toMatchObject(pinned);
+    const pod = { name: "hermes-engine", version: pinned.version };
+    expect(() => checkSdkReview([pod], requirements)).not.toThrow();
+    expect(() => checkSdkReview([{ ...pod, version: "260318099.0.9" }], requirements)).toThrow("hermes-engine 260318099.0.9 needs its own manifest");
+    expect(() => checkSdkReview([pod, { name: "Alamofire", version: "5.0.0" }], requirements)).toThrow("Alamofire 5.0.0 needs its own manifest");
+    expect(() => checkSdkReview([pod], { artifacts: { "hermes-engine": { ...pinned, sha256: undefined } } })).toThrow("needs the SHA-256");
+    expect(() => checkFinal("", [], requirements, { bundle: "com.example.app", nativeLock: true, app: true, sourceArchive: true })).toThrow(
+      "resolve hermes-engine SDK evidence",
+    );
   });
 
   it("requires an unauthenticated response and rejects redirects to sign-in", async () => {
