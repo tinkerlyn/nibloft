@@ -20,4 +20,17 @@ The reviewed CocoaPods lock and the framework names match one SDK on Apple's lis
 | --- | --- | --- | --- |
 | Hermes | `hermes-engine 260318099.0.5` | Missing in the downloaded Debug and Release device artifacts. The app's manifest does not satisfy this SDK obligation. | Missing from the upstream Release XCFramework and device slice. The iPad app's eventual distribution signature would be separate. |
 
-The offline check compares the reviewed result with the pod snapshot. With resolved iOS artifacts available it inspects the upstream Release archive and reports the missing items as an error. Before final submission, resolve this with a reviewed Hermes artifact that carries its own manifest and signature, then rerun the check. Source and manifest inspection cannot confirm the publisher's identity. Verify the SDK signer in Xcode before submitting. Use the signed build's privacy report to check all embedded manifests.
+The offline check compares the reviewed result with the pod snapshot. With resolved iOS artifacts available it inspects the upstream Release archive. An SDK whose archive lacks its manifest or signature fails the check, except for the known point below. Source and manifest inspection cannot confirm the publisher's identity. Verify the SDK signer in Xcode before submitting. Use the signed build's privacy report to check all embedded manifests.
+
+### Known point: Hermes without a manifest and signature
+
+`release:check` prints this point on every run instead of failing. It covers one artifact: `hermes-engine 260318099.0.5` as shipped with React Native 0.88.2, whose Release archive has the SHA-256 recorded in the [machine-readable list](apple-sdk-requirements.json). Maven Central and React Native's mirror both publish that checksum. Another version, another checksum or another listed SDK without its manifest or signature fails the check. Without installed pods the check compares only the version, and says so. `--final` keeps listing the point, so that it is looked at again before a submission.
+
+Reviewed on 26 December 2026:
+
+- **What Apple asks for.** [Apple's list](https://developer.apple.com/support/third-party-SDK-requirements/) has an entry "hermes", without saying whose. A listed SDK needs a privacy manifest in a new app, and in an update that adds the SDK. It also needs a signature when it is used as a binary dependency. [Apple's documentation](https://developer.apple.com/documentation/bundleresources/adding-a-privacy-manifest-to-your-app-or-third-party-sdk) says that since 12 February 2025 apps submitted for review must contain the manifests of these SDKs.
+- **What the artifacts contain.** The pinned Release archive has no `PrivacyInfo.xcprivacy` and no signature. The newest one on Maven Central, 260318099.0.9, which React Native 0.89.1 uses, has neither. An upgrade would not change this.
+- **Why it probably does not apply.** A Hermes maintainer [wrote on 9 April 2024](https://github.com/meta/hermes/issues/1216) that Apple's representatives had told them the entry means [Imgur's Hermes](https://github.com/Imgur/Hermes), not the JavaScript engine, "based on current policies". This is second-hand. No page by Apple that confirms it was found.
+- **What Apple has said about this app.** According to the project's notes, no TestFlight upload so far drew a warning about Hermes. TestFlight uploads are not submissions for App Store review.
+
+Look at this again when the Hermes version changes, when Apple sends a warning or rejection that names Hermes (ITMS-91061 for a missing manifest or ITMS-91065 for a missing signature), and at the first App Store submission: the owner should read Apple's answer to it with this point in mind.

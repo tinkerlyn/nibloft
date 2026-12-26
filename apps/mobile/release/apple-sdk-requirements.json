@@ -102,7 +102,8 @@
       "releaseArchive": "hermes-engine-artifacts/hermes-ios-260318099.0.5-release.tar.gz",
       "xcframework": "destroot/Library/Frameworks/universal/hermesvm.xcframework",
       "deviceFramework": "ios-arm64/hermesvm.framework",
-      "status": "missing"
+      "sha256": "4e137490ffdf5b145bd629c5cabdfe9aee54573308d7c357bc3300ac78d64507",
+      "status": "known"
     }
   }
 }

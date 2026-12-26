@@ -39,7 +39,7 @@ Expo prebuild owns the native project. `app.config.ts` controls iPad-only device
 
 Run `pnpm --filter @nibloft/mobile release:check` after a frozen install. It runs offline, exports the iOS Metro graph to a temporary directory, and compares it with the generated notices and reviewed CocoaPods snapshot. Add `--network` to check the About source URL without credentials. On macOS, use `--ios-dir /path/to/ios` for the generated plists and, when pods are installed, the real CocoaPods lock and SDK archives. Add `--app /path/to/Nibloft.app` to compare the shipped plist, manifest, localized prompts and notice resources.
 
-Use `--final` for submission. It fails while review placeholders, privacy questions, the missing Hermes SDK evidence or release inputs remain unresolved. Supply the demo credentials privately in App Store Connect. The default About source link also needs a public destination. It returned HTTP 404 without credentials during release verification. See the [Corresponding Source workflow](legal/README.md) for the public archive and matching build settings.
+Use `--final` for submission. It fails while review placeholders, privacy questions, the [known Hermes point](release/native-privacy.md#known-point-hermes-without-a-manifest-and-signature) or release inputs remain unresolved. Supply the demo credentials privately in App Store Connect. The default About source link also needs a public destination. It returned HTTP 404 without credentials during release verification. See the [Corresponding Source workflow](legal/README.md) for the public archive and matching build settings.
 
 ## Extending the app
 

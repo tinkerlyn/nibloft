@@ -262,8 +262,11 @@ export function listedPods(pods, requirements) {
 export function checkSdkReview(pods, requirements) {
   for (const { name, version } of pods) {
     const item = requirements.artifacts[name];
-    if (item?.version !== version || !["missing", "verified"].includes(item.status)) {
+    if (item?.version !== version || !["missing", "known", "verified"].includes(item.status)) {
       throw new Error(`Apple-listed SDK ${name} ${version} needs its own manifest and a publisher signature review.`);
+    }
+    if (item.status === "known" && !/^[a-f0-9]{64}$/.test(item.sha256 ?? "")) {
+      throw new Error(`The known point for ${name} ${version} needs the SHA-256 of its Release archive.`);
     }
   }
   for (const name of Object.keys(requirements.artifacts)) {
@@ -278,6 +281,36 @@ export function checkSdkArchive(name, item, files) {
   if (!files.has(`${framework}/PrivacyInfo.xcprivacy`)) missing.push("its own PrivacyInfo.xcprivacy");
   if (!files.has(`${item.xcframework}/_CodeSignature/CodeResources`)) missing.push("the XCFramework publisher signature");
   if (missing.length) throw new Error(`${name} ${item.version} Release artifact is missing ${missing.join(" and ")}.`);
+}
+
+export const knownSdkPoint = (name, { version }) =>
+  `KNOWN POINT, not a pass: Apple-listed SDK ${name} ${version} ships without its own privacy manifest and publisher signature. Read "Known point" in apps/mobile/release/native-privacy.md.`;
+
+/**
+ * Inspects an Apple-listed SDK's Release archive and returns what to print about it. An artifact recorded as "known" may
+ * lack its manifest and signature, but only the exact archive that was reviewed, by its checksum.
+ */
+export function inspectSdkArchive(name, item, archive, temp, run = (cmd, args) => execFileSync(cmd, args, { encoding: "utf8" })) {
+  if (item.status === "known") {
+    const sha256 = createHash("sha256").update(readFileSync(archive)).digest("hex");
+    if (sha256 !== item.sha256) {
+      throw new Error(
+        `${name} ${item.version} Release archive is not the reviewed one (SHA-256 ${sha256}, reviewed ${item.sha256}). The known point in release/native-privacy.md does not cover it.`,
+      );
+    }
+    return knownSdkPoint(name, item);
+  }
+  const files = new Set(
+    run("tar", ["-tf", archive])
+      .split("\n")
+      .map((file) => file.replace(/^\.\//, "")),
+  );
+  checkSdkArchive(name, item, files);
+  const signaturePath = join(temp, item.xcframework);
+  run("tar", ["-xf", archive, "-C", temp]);
+  readPlist(join(signaturePath, item.deviceFramework, "PrivacyInfo.xcprivacy"));
+  run("codesign", ["--verify", "--strict", signaturePath]);
+  return `Apple-listed SDK ${name} ${item.version}: own manifest and XCFramework signature present.`;
 }
 
 export function checkFinal(notes, rows, sdk, { bundle, nativeLock, app, sourceArchive } = {}) {
@@ -450,24 +483,15 @@ async function main() {
     for (const { name, version } of listed) {
       const item = requirements.artifacts[name];
       if (!hasPods) {
-        console.log(
-          `Apple-listed SDK ${name} ${version}: ${item.status === "missing" ? "the reviewed artifact lacks an SDK manifest and signature" : "reviewed"}.`,
-        );
+        if (item.status === "known") console.log(`${knownSdkPoint(name, item)} Its archive was not checked: no pods are installed.`);
+        else
+          console.log(
+            `Apple-listed SDK ${name} ${version}: ${item.status === "missing" ? "the reviewed artifact lacks an SDK manifest and signature" : "reviewed"}.`,
+          );
         continue;
       }
       try {
-        const archive = join(ios, "Pods", item.releaseArchive);
-        const files = new Set(
-          run("tar", ["-tf", archive])
-            .split("\n")
-            .map((file) => file.replace(/^\.\//, "")),
-        );
-        checkSdkArchive(name, item, files);
-        const signaturePath = join(temp, item.xcframework);
-        run("tar", ["-xf", archive, "-C", temp]);
-        readPlist(join(signaturePath, item.deviceFramework, "PrivacyInfo.xcprivacy"));
-        run("codesign", ["--verify", "--strict", signaturePath]);
-        console.log(`Apple-listed SDK ${name} ${version}: own manifest and XCFramework signature present.`);
+        console.log(inspectSdkArchive(name, item, join(ios, "Pods", item.releaseArchive), temp, run));
       } catch (error) {
         errors.push(error.stderr?.trim() || error.message);
       }
@@ -571,7 +595,10 @@ async function main() {
       }
     }
     if (errors.length) throw new Error(errors.join("\n"));
-    console.log(`Release evidence passed for ${new Set(bundled.map(identity)).size} Metro packages and ${pods.length} resolved pod roots.`);
+    const known = listed.filter(({ name }) => requirements.artifacts[name].status === "known").map(({ name }) => name);
+    console.log(
+      `Release evidence passed for ${new Set(bundled.map(identity)).size} Metro packages and ${pods.length} resolved pod roots${known.length ? `, except for the known point above: ${known.join(", ")}` : ""}.`,
+    );
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
