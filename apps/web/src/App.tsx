@@ -15,7 +15,6 @@ import { PublicFormPage } from "./pages/PublicFormPage";
 import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { t } from "@nibloft/shared";
 import { placeRoutes } from "./routes";
-import { feedbackRoutes, FeedbackReturn } from "./feedback/routes";
 import { accountAuthorization, authorizationGeneration, authorizationVersion, subscribeAuthorization } from "./lib/offline-authorization";
 import { isWaitingForServer, subscribeServerWait } from "./lib/server-identity";
 import { offlineAccessMessage } from "./lib/offline-access-message";
@@ -95,8 +94,6 @@ function PrivateApp() {
         <Route path="/invite/:token" element={<InvitePage />} />
         <Route path="/forgot" element={<ForgotPasswordPage />} />
         <Route path="/reset/:token" element={<ResetPasswordPage />} />
-        <Route path="/feedback/return" element={<Navigate to="/login" replace state={{ from: location.pathname + location.search }} />} />
-        {feedbackRoutes()}
         <Route path="*" element={<Navigate to="/login" replace state={{ from: location.pathname + location.search }} />} />
       </Routes>
     );
@@ -122,7 +119,6 @@ function PrivateApp() {
     <Routes key={authorizationGeneration()}>
       {/* Signed in while the login page was open: go where the visitor was headed (a consent page, a shared link). */}
       <Route path="/login" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
-      <Route path="/feedback/return" element={<FeedbackReturn />} />
       <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
       {/* The setup assistant takes the whole screen, without the sidebar. */}
       {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}

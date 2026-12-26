@@ -11,7 +11,6 @@ import { CapturePage } from "./components/QuickCapture";
 import { AccountPage } from "./pages/AccountPage";
 import { LibraryPage } from "./pages/LibraryPage";
 import { TasksPage } from "./tasks/TasksPage";
-import { feedbackRoutes } from "./feedback/routes";
 import { FilePage } from "./pages/FilePage";
 
 // The graph (and its layout code) loads only when opened.
@@ -39,7 +38,6 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
         }
       />
       <Route path="/reminders" element={<RemindersPage />} />
-      {feedbackRoutes()}
       <Route path="/tasks" element={<TasksPage />} />
       {user.role !== "guest" && <Route path="/capture" element={<CapturePage />} /> }
       {/* A settings area opens on its first section, each on its own page (components/SettingsLayout.tsx). */}

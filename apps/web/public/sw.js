@@ -16,7 +16,7 @@ const LIVE_POLICY = /^\/api\/(?:auth\/(?:me|workspaces\/[^/]+)|mobile\/v1\/(?:ac
 const LIVE_PUBLIC_LINK = /^\/api\/pages\/[^/]+\/public-link\/?$/;
 const LIVE_TEAM_INVITATIONS = /^\/api\/auth\/team-invitations(?:\/|$)/;
 // Downloads, answers that depend on what is typed, and the live event stream are never kept.
-const NOT_KEPT = /^\/api\/(health|events|search|feedback(?:\/|$)|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
+const NOT_KEPT = /^\/api\/(health|events|search|covers\/search|auth\/(?!me$)|admin\/backup|import\/)|\/export(\/|$|\?)/;
 const SHELL = "/index.html";
 // What a request is for: the "destination" of the browser's request, or the file's extension for a request read back
 // from the cache, which no longer knows it.

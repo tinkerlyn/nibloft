@@ -22,7 +22,7 @@ export function teamIfMatch(req: FastifyRequest): string | undefined {
 
 export function checkTeamRevision(db: DbLike, teamId: string, expected: string | undefined) {
   if (expected !== undefined && expected !== teamRevisionTag(db, teamId)) {
-    throw new HttpError(412, "team_revision_conflict", t("feedback.conflict"));
+    throw new HttpError(412, "team_revision_conflict", t("error.revisionConflict"));
   }
 }
 
