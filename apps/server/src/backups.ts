@@ -23,6 +23,7 @@ import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { fileStore, isFileId } from "./files.js";
 import { holdBackupFiles } from "./attachments.js";
 import { prepareBackupDatabase } from "./backup-database.js";
+import { zipSources } from "./zip-sources.js";
 
 const ROW = "default";
 /** The copies this feature makes, and deletes when there are too many: nothing else in the folder is touched. */
@@ -54,13 +55,14 @@ export async function fullBackupZip(app: FastifyInstance) {
       copy.close();
     }
     const zip = new yazl.ZipFile();
-    zip.addFile(snapshot, "nibloft.db");
+    const sources = zipSources(zip);
+    sources.addFile(snapshot, "nibloft.db");
     const addDir = (dir: string, prefix: string) => {
       if (!fs.existsSync(dir)) return;
       for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) addDir(full, `${prefix}/${entry.name}`);
-        else if (entry.isFile() && !entry.name.endsWith(".part")) zip.addFile(full, `${prefix}/${entry.name}`);
+        else if (entry.isFile() && !entry.name.endsWith(".part")) sources.addFile(full, `${prefix}/${entry.name}`);
       }
     };
     // Attached files kept in a bucket aren't copied: the bucket has its own copies (versioning, replication). A note says
@@ -70,14 +72,13 @@ export async function fullBackupZip(app: FastifyInstance) {
       // Private stages and uploads that completed after the database snapshot have no entry in this copy.
       for (const id of originals) {
         const file = path.join(dataDir, "uploads", id);
-        if (fs.existsSync(file)) zip.addFile(file, `uploads/${id}`);
+        if (fs.existsSync(file)) sources.addFile(file, `uploads/${id}`);
       }
     }
     if (files.kind === "s3") zip.addBuffer(Buffer.from(`${t("backup.s3MatchedRestore", { bucket: files.describe() })}\n`), "ATTACHED-FILES.txt");
     // The keys devices receive reminders with: without them, each device would have to turn notifications on again.
-    if (fs.existsSync(path.join(dataDir, "vapid.json"))) zip.addFile(path.join(dataDir, "vapid.json"), "vapid.json");
+    if (fs.existsSync(path.join(dataDir, "vapid.json"))) sources.addFile(path.join(dataDir, "vapid.json"), "vapid.json");
     const stream = zip.outputStream as Readable;
-    zip.on("error", (error) => stream.destroy(error));
     stream.once("end", cleanup).once("close", cleanup);
     zip.end();
     return { stream, cleanup };

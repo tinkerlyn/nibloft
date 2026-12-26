@@ -123,6 +123,8 @@ export async function sendAttachment(
     .header("x-content-type-options", "nosniff")
     .header("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
     .header("cache-control", opts.noStore ? "private, no-store" : "private, max-age=3600");
+  // Only the headers are sent: nothing to transfer.
+  if (reply.request.method === "HEAD") opened?.stream.destroy();
   return reply.send(opened?.stream);
 }
 

@@ -20,7 +20,10 @@ export interface FileStore {
   /** Moves a file written at `tempPath()` into the store under `id`; returns its size. */
   putFile(id: string, file: string, contentType?: string): Promise<number>;
   putBuffer(id: string, data: Buffer, contentType?: string): Promise<void>;
-  /** The file, or part of it (`range` inclusive), with its whole size; null when it's missing. */
+  /**
+   * The file, or part of it (`range` inclusive), with its whole size; null when it's missing. Reading it can fail at any
+   * point: use something that notices (`pipeline`, `finished`, a loop, a reply, `zipSources`), never `pipe` alone.
+   */
   open(id: string, range?: { start: number; end: number }): Promise<{ stream: Readable; size: number } | null>;
   /** The file's size; null when it's missing. */
   size(id: string): Promise<number | null>;
@@ -96,6 +99,14 @@ function safeId(id: string) {
   return id;
 }
 
+/**
+ * A stream can fail before whoever asked for it listens (a reply still running its hooks): that error waits on the
+ * stream, where `pipeline`, `finished`, a loop and a reply all find it, instead of ending the process.
+ */
+function handedOver(stream: Readable): Readable {
+  return stream.on("error", () => {});
+}
+
 export class FolderStore implements FileStore {
   readonly kind = "folder" as const;
   constructor(readonly dir: string) {}
@@ -131,7 +142,7 @@ export class FolderStore implements FileStore {
   async open(id: string, range?: { start: number; end: number }) {
     const size = await this.size(id);
     if (size === null) return null;
-    return { stream: fs.createReadStream(this.path(id), range), size };
+    return { stream: handedOver(fs.createReadStream(this.path(id), range)), size };
   }
   async size(id: string) {
     try {
@@ -226,7 +237,7 @@ export class S3Store implements FileStore {
     if (!res || !res.body) return null;
     // "bytes 0-99/1234" for a part, Content-Length for the whole file.
     const total = /\/(\d+)$/.exec(res.headers.get("content-range") ?? "")?.[1] ?? res.headers.get("content-length");
-    return { stream: Readable.fromWeb(res.body as never), size: Number(total ?? 0) };
+    return { stream: handedOver(Readable.fromWeb(res.body as never)), size: Number(total ?? 0) };
   }
   size(id: string) {
     return this.client.head(safeId(id));
@@ -245,11 +256,12 @@ export class S3Store implements FileStore {
     for await (const o of this.client.list()) if (isFileId(o.key)) yield { id: o.key, modified: o.modified };
   }
   async withLocalFile<T>(id: string, fn: (file: string) => Promise<T>) {
-    const opened = await this.open(id);
-    if (!opened) return null;
     const dir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "nibloft-file-"));
     const file = path.join(dir, safeId(id));
     try {
+      // Opened once there is somewhere to write it, so that the transfer never waits unread.
+      const opened = await this.open(id);
+      if (!opened) return null;
       await pipeline(opened.stream, fs.createWriteStream(file));
       return await fn(file);
     } finally {

@@ -107,6 +107,22 @@ describe("attached files in a bucket", () => {
     page = await boris.createPage(await boris.personalWorkspace(), "Devis");
   });
 
+  it("doesn't start a transfer it has nowhere to write", async () => {
+    const id = await upload(boris, page, "plan.bin", "application/x-plan", Buffer.from("plan"));
+    const store = fileStore(app.config.dataDir);
+    const tmp = process.env.TMPDIR;
+    s3.requests.length = 0;
+    process.env.TMPDIR = path.join(app.config.dataDir, "missing");
+    try {
+      await expect(store.withLocalFile(id, async () => "read")).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      if (tmp === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = tmp;
+    }
+    expect(s3.requests.filter((r) => r.path.endsWith(id))).toEqual([]);
+    expect(await store.withLocalFile(id, (file) => fs.promises.readFile(file, "utf8"))).toBe("plan");
+  });
+
   it("stores uploads in the bucket, not in the data folder, and serves them with byte ranges", async () => {
     const id = await upload(boris, page, "devis.txt", "text/plain", Buffer.from("Devis du couvreur : 4 200 €"));
     expect([...s3.objects.keys()]).toEqual([`instance-a/${id}`]);

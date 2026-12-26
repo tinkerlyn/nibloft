@@ -12,6 +12,10 @@ export interface FakeS3 {
   settings: (extra?: Partial<S3Settings>) => S3Settings;
   objects: Map<string, { data: Buffer; type: string; modified: Date }>;
   requests: { method: string; path: string }[];
+  /** Answers a request to an object in the bucket's place, or lets it be (false): for transfers that go wrong. */
+  fault: ((req: http.IncomingMessage, res: http.ServerResponse, data: Buffer) => boolean) | null;
+  /** Downloads not over yet. */
+  sending: Set<http.ServerResponse>;
   close: () => Promise<void>;
 }
 
@@ -24,7 +28,9 @@ const error = (res: http.ServerResponse, status: number, code: string) =>
 export async function startFakeS3(bucket = "nibloft-files"): Promise<FakeS3> {
   const objects: FakeS3["objects"] = new Map();
   const requests: FakeS3["requests"] = [];
+  const sending: FakeS3["sending"] = new Set();
   const server = http.createServer(async (req, res) => {
+    if (req.method === "PUT" && fake.fault?.(req, res, Buffer.alloc(0))) return;
     const chunks: Buffer[] = [];
     for await (const c of req) chunks.push(c as Buffer);
     const body = Buffer.concat(chunks);
@@ -96,6 +102,11 @@ export async function startFakeS3(bucket = "nibloft-files"): Promise<FakeS3> {
       case "GET":
       case "HEAD": {
         if (!object) return req.method === "HEAD" ? res.writeHead(404).end() : error(res, 404, "NoSuchKey");
+        if (req.method === "GET") {
+          sending.add(res);
+          res.on("close", () => sending.delete(res));
+          if (fake.fault?.(req, res, object.data)) return;
+        }
         const headers: Record<string, string> = { "content-type": url.searchParams.get("response-content-type") ?? object.type };
         const disposition = url.searchParams.get("response-content-disposition");
         if (disposition) headers["content-disposition"] = disposition;
@@ -119,13 +130,20 @@ export async function startFakeS3(bucket = "nibloft-files"): Promise<FakeS3> {
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return {
+  const fake: FakeS3 = {
     url,
     objects,
     requests,
+    fault: null,
+    sending,
     settings: (extra = {}) => ({ bucket, endpoint: url, prefix: "", pathStyle: true, redirect: false, ...KEY, ...extra }),
-    close: () => new Promise((r) => server.close(() => r())),
+    close: () =>
+      new Promise((r) => {
+        server.close(() => r());
+        server.closeAllConnections();
+      }),
   };
+  return fake;
 }
 
 /** The environment that points Nibloft at the fake bucket. */
