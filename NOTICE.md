@@ -137,4 +137,4 @@ Newest last. Keep this list up to date with each significant change.
 - 2026-12-25: administrators can delete someone else's account, and name the next owner of a team that would lose its only
   one. People who are a team's only owner can no longer delete themselves and leave the team without an owner.
 - 2026-12-26: removed the native feedback added on 2026-12-20 from the web app and server: its pages, its API and the
-  Quackback integration. Its database tables are kept, unused.
+  Quackback integration, and its database tables with the reports stored in them.
