@@ -178,8 +178,11 @@ it("reads the tree, the lists of databases and the background queues from their 
   const { db } = app;
   const boris = await setupAdmin(app);
   const ws = await boris.personalWorkspace();
+  db.insert(pages).values({ id: "row", workspaceId: ws, kind: "row" }).run();
+  db.insert(pages).values({ id: "below-row", workspaceId: ws, parentId: "row" }).run();
   const prepare = vi.spyOn(db.$client, "prepare");
   await boris.get(`/api/workspaces/${ws}/pages`);
+  const parents = prepare.mock.calls.map(([source]) => source).filter((source) => source.includes('+"pages"."workspace_id"'));
   await boris.get("/api/databases");
   await boris.get("/api/search/databases");
   const statements = [...new Set(prepare.mock.calls.map(([source]) => source))].filter((source) => /kind"? IN \('page', 'database'\)/.test(source));
@@ -191,6 +194,8 @@ it("reads the tree, the lists of databases and the background queues from their 
     const params = source.includes("@reachUser") ? { reachUser: "u", reachSpaces: "[]", reachToken: null } : source.match(/\?/g)!.map(() => "x");
     expect(plan(source, params), source).toMatch(/SEARCH (p|pages) USING INDEX pages_tree_idx \(kind=\?/);
   }
+  expect(parents).toHaveLength(1);
+  expect(plan(parents[0]!, ["[]", ws])).toMatch(/^SEARCH pages USING INDEX sqlite_autoindex_pages_1 \(id=\?\)/);
   const files = db.select().from(attachments).where(eq(attachments.textStatus, "pending")).orderBy(attachments.createdAt).toSQL();
   expect(plan(files.sql, files.params)).toBe("SCAN attachments USING INDEX attachments_pending_text_idx");
   const due = db

@@ -130,10 +130,9 @@ export const treeKinds = sql`${pages.kind} IN ('page', 'database')`;
 export const byRowid = sql`+${pages}.rowid`;
 
 export function listWorkspacePages(db: Db, workspaceId: string): PageMeta[] {
-  const inSpace = eq(pages.workspaceId, workspaceId);
-  const rows = db.select(pageMeta).from(pages).where(and(inSpace, treeKinds)).orderBy(byRowid).all();
+  const rows = db.select(pageMeta).from(pages).where(and(eq(pages.workspaceId, workspaceId), treeKinds)).orderBy(byRowid).all();
   // A page can be below a row or a synced block. Those parents are needed too: they hide the pages below them, and one
-  // of them, or a page above it, may be in the trash.
+  // of them, or a page above it, may be in the trash. The "+" has SQLite look them up by id, not read the whole space.
   const known = new Set(rows.map((p) => p.id));
   for (let level = rows; level.length; ) {
     const missing = [...new Set(level.map((p) => p.parentId))].filter((id) => id !== null && !known.has(id));
@@ -141,7 +140,7 @@ export function listWorkspacePages(db: Db, workspaceId: string): PageMeta[] {
     level = db
       .select(pageMeta)
       .from(pages)
-      .where(and(inSpace, sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify(missing)}))`))
+      .where(sql`${pages.id} IN (SELECT value FROM json_each(${JSON.stringify(missing)})) AND +${pages.workspaceId} = ${workspaceId}`)
       .all();
     for (const parent of level) {
       known.add(parent.id);
