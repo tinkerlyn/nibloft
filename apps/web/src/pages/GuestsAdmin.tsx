@@ -22,7 +22,7 @@ export function GuestsAdmin() {
   const [error, setError] = useState<unknown>(null);
 
   const refresh = () =>
-    Promise.all([qc.invalidateQueries({ queryKey: ["admin", "guests"] }), qc.invalidateQueries({ queryKey: ["admin", "users"] })]);
+    Promise.all([qc.invalidateQueries({ queryKey: ["admin", "guests"] }), qc.invalidateQueries({ queryKey: ["admin", "users"] }), qc.invalidateQueries({ queryKey: ["users"] })]);
   const update = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: { role?: "member"; disabled?: boolean } }) => api(`/admin/users/${id}`, { method: "PATCH", body: patch }),
     onSettled: refresh,

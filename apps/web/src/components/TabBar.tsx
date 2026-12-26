@@ -37,7 +37,7 @@ import {
   useTabs,
   type Tab,
 } from "../lib/tabs";
-import { fetchWorkspacePages, keys, usePage, useSharedPages, useWorkspaces } from "../lib/queries";
+import { usePage, useSharedPages, useWorkspaces, workspacePagesQuery } from "../lib/queries";
 import { useFileInfo } from "../lib/reader";
 import { pageTitle } from "../lib/tree";
 import { PageGlyph } from "../lib/icons";
@@ -130,7 +130,7 @@ export function usePageSummaries() {
   const workspaces = useWorkspaces().data ?? [];
   const shared = useSharedPages().data;
   const lists = useQueries({
-    queries: workspaces.map((ws) => ({ queryKey: keys.pages(ws.id), queryFn: () => fetchWorkspacePages(ws.id) })),
+    queries: workspaces.map((ws) => workspacePagesQuery(ws.id)),
   });
   // Drawn again only when a list changes.
   const version = lists.map((l) => l.dataUpdatedAt).join();

@@ -130,7 +130,7 @@ function UsersAdmin() {
   const updateUser = useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: { role?: MemberRole; disabled?: boolean } }) =>
       api(`/admin/users/${id}`, { method: "PATCH", body: patch }),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["admin", "users"] }),
+    onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ["admin", "users"] }), qc.invalidateQueries({ queryKey: ["users"] })]),
   });
   const resetTwoFactor = useMutation({
     mutationFn: (id: string) => api(`/admin/users/${id}/2fa`, { method: "DELETE" }),

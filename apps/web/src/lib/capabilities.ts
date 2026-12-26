@@ -20,6 +20,8 @@ export function useCapabilitiesQuery(enabled = true) {
     queryKey: capabilitiesKey,
     queryFn: readCapabilities,
     enabled,
+    // Changed in the administration, which invalidates it here; elsewhere, seen within a minute.
+    staleTime: 60_000,
     refetchOnWindowFocus: "always",
     retry: false,
   });

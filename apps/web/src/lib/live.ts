@@ -5,6 +5,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
+import { liveStream } from "./live-stream";
 import { isPageView, keys } from "./queries";
 import { readerKeys } from "./reader";
 import { dispatchPluginLive } from "../plugins/registry";
@@ -15,8 +16,7 @@ export const surfaceLiveEvent = "nibloft:surface-live";
 export type SurfaceLiveEvent =
   { type: "surface"; pageId: string; seq: number } | { type: "page"; pageId: string } | { type: "pages" | "access" | "connected" | "disconnected" };
 
-let streamConnected = false;
-export const surfaceStreamConnected = () => streamConnected;
+export const surfaceStreamConnected = () => liveStream.connected;
 const emitSurfaceEvent = (detail: SurfaceLiveEvent) => window.dispatchEvent(new CustomEvent(surfaceLiveEvent, { detail }));
 
 type LiveEvent =
@@ -31,11 +31,20 @@ type LiveEvent =
  * What a change to a space's page tree (or to every space's, after a lost connection) may have changed: the sidebar
  * and lists, and the pages open in that space, which may have been renamed, moved, put in the trash or restored by
  * someone else (a page in the trash no longer loads, and shows as such). Only the page views reload: links and tabs
- * showing a page keep what they have (each reload is a request, and counts as a visit of that page).
+ * showing a page keep what they have (each reload is a request), and the pages opened before reload when next shown.
+ * Without a space, access may have changed too: what was kept of pages no longer shown goes, so that none shows again
+ * before the server allowed it.
  */
-export const refreshTree = (qc: QueryClient, workspaceId?: string) =>
-  Promise.all([
+export const refreshTree = (qc: QueryClient, workspaceId?: string) => {
+  if (!workspaceId) qc.removeQueries({ queryKey: ["page"], predicate: (query) => query.getObserversCount() === 0 });
+  return Promise.all([
     qc.invalidateQueries({ queryKey: workspaceId ? keys.pages(workspaceId) : ["pages"] }),
+    qc.invalidateQueries({
+      queryKey: ["page"],
+      // Not what is nested under a page's key (a file's body).
+      predicate: (query) => query.queryKey.length === 2 && (!workspaceId || (query.state.data as PageDetail | undefined)?.workspaceId === workspaceId),
+      refetchType: "none",
+    }),
     qc.invalidateQueries({
       queryKey: ["page"],
       predicate: (query) =>
@@ -53,6 +62,7 @@ export const refreshTree = (qc: QueryClient, workspaceId?: string) =>
     qc.invalidateQueries({ queryKey: ["library"] }),
     qc.invalidateQueries({ queryKey: ["graph"] }),
   ]);
+};
 
 export const refreshSharingViews = (qc: QueryClient) =>
   Promise.all([
@@ -70,6 +80,9 @@ export function refreshGrantAccess(qc: QueryClient) {
     qc.resetQueries({ queryKey: teamWorkspacesKey }),
     qc.invalidateQueries({ queryKey: ["page"] }),
     qc.invalidateQueries({ queryKey: ["file-info"] }),
+    // The people and groups one sees are those one shares something with.
+    qc.invalidateQueries({ queryKey: keys.users }),
+    qc.invalidateQueries({ queryKey: keys.groups }),
     refreshSharingViews(qc),
     refreshTree(qc),
   ]);
@@ -126,11 +139,12 @@ export function useLiveEvents(signedIn: boolean) {
           refreshSharingViews(qc),
         ]);
       }
-      opened = streamConnected = true;
+      opened = liveStream.connected = true;
+      liveStream.since = openedAt;
       emitSurfaceEvent({ type: "connected" });
     };
     const onError = () => {
-      streamConnected = false;
+      liveStream.connected = false;
       emitSurfaceEvent({ type: "disconnected" });
       source.close();
       if (openedAt && Date.now() - openedAt > 60_000) failures = 0;
@@ -164,7 +178,7 @@ export function useLiveEvents(signedIn: boolean) {
       clearTimeout(retry);
       window.removeEventListener("online", onOnline);
       source.close();
-      streamConnected = false;
+      liveStream.connected = false;
       emitSurfaceEvent({ type: "disconnected" });
       window.removeEventListener(instanceSettingsSaved, refreshCapabilities);
     };

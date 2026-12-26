@@ -63,4 +63,32 @@ describe("home page", () => {
     expect(recent.map((p: { title: string }) => p.title)).toEqual(["A"]);
     expect((await boris.get("/api/recent")).json().pages.map((p: { title: string }) => p.title)).toEqual(["A", "B"]);
   });
+
+  it("counts a page as visited when it is opened, not when the web app only reads it", async () => {
+    const titles = async (c: Client) => (await c.get("/api/recent")).json().pages.map((p: { title: string }) => p.title);
+    const ws = await boris.personalWorkspace();
+    const a = await boris.createPage(ws, "A");
+    const b = await boris.createPage(ws, "B");
+    const read = await boris.request("GET", `/api/pages/${a}`, undefined, { "x-nibloft-app-read": "1" });
+    expect(read.json().page.title).toBe("A");
+    expect(await titles(boris)).toEqual([]);
+
+    expect((await boris.post(`/api/pages/${a}/visit`)).statusCode).toBe(200);
+    await new Promise((r) => setTimeout(r, 5));
+    expect((await boris.post(`/api/pages/${b}/visit`)).statusCode).toBe(200);
+    expect(await titles(boris)).toEqual(["B", "A"]);
+    await boris.request("GET", `/api/pages/${a}`, undefined, { "x-nibloft-app-read": "1" });
+    expect(await titles(boris)).toEqual(["B", "A"]);
+
+    // Nobody can say it of a page they can't read.
+    const alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "motdepasse-alice" });
+    expect((await alice.post(`/api/pages/${a}/visit`)).statusCode).toBe(404);
+    expect(await titles(alice)).toEqual([]);
+
+    const { token } = (await boris.post("/api/tokens", { name: "Script", workspaceIds: [ws], readOnly: false, expiresInDays: null })).json();
+    const headers = { authorization: `Bearer ${token}` };
+    expect((await app.inject({ method: "GET", url: `/api/pages/${a}`, headers })).statusCode).toBe(200);
+    expect((await app.inject({ method: "POST", url: `/api/pages/${a}/visit`, headers })).statusCode).toBe(403);
+    expect(await titles(boris)).toEqual(["B", "A"]);
+  });
 });

@@ -53,7 +53,7 @@ function ScopedWorkspacePage({ id, scope }: { id: string; scope: string }) {
   const setNewUser = (userId: string) => setPicked({ scope: grantScope, userId });
   const [newRole, setNewRole] = useState<WorkspaceRole>("editor");
 
-  const refreshAll = () => Promise.all([qc.invalidateQueries({ queryKey: ["members", id] }), qc.invalidateQueries({ queryKey: keys.workspaces }), qc.invalidateQueries({ queryKey: ["pages"] })]);
+  const refreshAll = () => Promise.all([qc.invalidateQueries({ queryKey: ["members", id] }), qc.invalidateQueries({ queryKey: keys.workspaces }), qc.invalidateQueries({ queryKey: ["pages"] }), qc.invalidateQueries({ queryKey: keys.users })]);
 
   const rename = useMutation({ mutationFn: (n: string) => api(`/workspaces/${id}`, { method: "PATCH", body: { name: n } }), onSuccess: refreshAll });
   const setIcon = useMutation({ mutationFn: (icon: string | null) => api(`/workspaces/${id}`, { method: "PATCH", body: { icon } }), onSuccess: refreshAll });
