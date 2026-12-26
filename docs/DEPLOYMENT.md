@@ -454,9 +454,13 @@ whole configuration is:
 
 ```
 notes.example.com {
+    @files path /assets/*
+    encode @files zstd gzip
     reverse_proxy nibloft:3000
 }
 ```
+
+Caddy passes live events (`/api/events`) on at once by itself.
 
 With Nginx (Nginx Proxy Manager does the same with *Websockets Support* ticked):
 
@@ -466,6 +470,9 @@ server {
     server_name notes.example.com;
     # ssl_certificate and ssl_certificate_key here
     client_max_body_size 500m;                 # IMPORT_MAX_MB (attached files: MAX_UPLOAD_MB)
+    gzip on;
+    gzip_proxied any;
+    gzip_types text/css text/javascript application/javascript application/manifest+json image/svg+xml;
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -479,6 +486,11 @@ server {
     }
 }
 ```
+
+The `encode` and `gzip` lines are optional. Versions after 0.3.1 send their files and larger answers compressed already, and
+a proxy passes those on unchanged. The lines help older versions, and what the proxy serves itself. They leave out
+the API (`application/json`) on purpose: some of its answers hold tokens and secret links, which compression can help an
+attacker guess. Nibloft itself compresses the large answers that hold none.
 
 **The visitor's address.** Several limits count by the visitor's address: password sign-in (10 requests a minute from an address across all
 accounts, and 20 wrong passwords in 15 minutes for one address and account), the second factor, the connections of
