@@ -94,7 +94,8 @@ leave controls, focus cues and text contrast to the user's theme. Keep the actua
 | `GET /api/users` | The people you work with (`id`, `name`, `email`), for person columns and mentions: those who share a space or a page with you. Administrators get everyone. |
 | `GET /api/workspaces` | The token's spaces, with your role in each (`viewer` with a read-only token). |
 | `GET /api/workspaces/:id/pages` | Every page and database of a space (`id`, `parentId`, `kind`, `pageType`, `title`, `icon`, `position`…). Database rows are not listed: query their database. |
-| `GET /api/pages/:id` | A page's frame, including structural `kind`, `pageType`, your role and the breadcrumb you can see. |
+| `GET /api/pages/:id` | A page's frame, including structural `kind`, `pageType`, your role and the breadcrumb you can see. With a session, it also counts as opening the page, for "Recently visited"; not with a token, nor with the header `X-Nibloft-App-Read: 1`. |
+| `POST /api/pages/:id/visit` | With a session, says that the page was opened, for "Recently visited". No body. |
 | `GET /api/pages/:id/body` | Versioned descriptor for the Document content, File original, Notebook or Whiteboard. Structural or unfamiliar types return `unsupported: true`. See [Page types](PAGE_TYPES.md#read-the-frame-and-body). |
 | `GET /api/pages/:id/surface` | Notebook or Whiteboard manifest with scopes, edit actions, and a weak ETag. |
 | `GET /api/pages/:id/surface/scopes/:scopeId/items` | Full or delta read of one sheet or board, with paging and a cursor on the last page. |

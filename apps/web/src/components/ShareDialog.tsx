@@ -99,7 +99,8 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
     },
     onSuccess: () => {
       setNewUser("");
-      return invalidate();
+      // Someone new to them can be mentioned from now on.
+      return Promise.all([invalidate(), qc.invalidateQueries({ queryKey: ["users"] })]);
     },
   });
   const removeShare = useMutation({

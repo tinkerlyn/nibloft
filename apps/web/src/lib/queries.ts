@@ -1,7 +1,9 @@
-import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useCallback, useSyncExternalStore } from "react";
+import { queryOptions, useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { atLeast } from "@nibloft/shared";
 import type { DatabaseData, GroupSummary, PageDetail, PageSummary, UserDirectoryEntry, WorkspaceSummary } from "@nibloft/shared";
 import { api, apiWithSource } from "./api";
+import { liveStream } from "./live-stream";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
 import { sessionStamp } from "./session-change";
 
@@ -16,18 +18,34 @@ export const keys = {
   favorites: ["favorites"] as const,
 };
 
+/**
+ * How long an answer is used again without asking the server: every screen, button and link that shows it would
+ * otherwise ask again as it appears. Live events and the person's own changes invalidate what they change before that.
+ */
+const MINUTE = 60_000;
+/** The page lists: each change to them sends an event, so while the stream is up they only go out of date by it. */
+const listFreshness = () => (liveStream.connected ? 5 * MINUTE : 10_000);
+
 export function useWorkspaces() {
-  return useQuery({ queryKey: keys.workspaces, queryFn: async () => (await api<{ workspaces: WorkspaceSummary[] }>("/workspaces")).workspaces });
+  return useQuery({
+    queryKey: keys.workspaces,
+    queryFn: async () => (await api<{ workspaces: WorkspaceSummary[] }>("/workspaces")).workspaces,
+    // An event tells about access and names, not about an icon or the order chosen on another device.
+    staleTime: MINUTE,
+  });
 }
 
-export const fetchWorkspacePages = async (workspaceId: string) =>
-  (await api<{ pages: PageSummary[] }>(`/workspaces/${workspaceId}/pages`)).pages;
+export const workspacePagesQuery = (workspaceId: string) =>
+  queryOptions({
+    queryKey: keys.pages(workspaceId),
+    queryFn: async () => (await api<{ pages: PageSummary[] }>(`/workspaces/${workspaceId}/pages`)).pages,
+    staleTime: listFreshness,
+  });
 
 export function useWorkspacePages(workspaceId: string) {
   const { pending } = useOfflineQueue();
   return useQuery({
-    queryKey: keys.pages(workspaceId),
-    queryFn: () => fetchWorkspacePages(workspaceId),
+    ...workspacePagesQuery(workspaceId),
     select: pending ? (pages) => withQueuedPages(pages) : undefined,
   });
 }
@@ -37,12 +55,64 @@ export function useSharedPages() {
   return useQuery({
     queryKey: keys.shared,
     queryFn: async () => (await api<{ pages: (PageSummary & { shared: boolean })[] }>("/pages/shared")).pages,
+    staleTime: listFreshness,
     select: pending ? (pages) => withQueuedPages(pages) : undefined,
   });
 }
 
+const listed = new WeakMap<QueryClient, { lists: PageSummary[][]; pages: Map<string, PageSummary> }>();
+
+/** The pages in the lists the sidebar already has, by id (rows are in none). Built again only when a list changes. */
+function listedPages(qc: QueryClient) {
+  const lists = [qc.getQueryData<PageSummary[]>(keys.shared), ...qc.getQueriesData<PageSummary[]>({ queryKey: ["pages"] }).map(([, list]) => list)].filter(
+    (list) => list !== undefined,
+  );
+  const last = listed.get(qc);
+  if (last && last.lists.length === lists.length && lists.every((list, i) => list === last.lists[i])) return last.pages;
+  const pages = new Map(lists.flat().map((page) => [page.id, page]));
+  listed.set(qc, { lists, pages });
+  return pages;
+}
+
+/** A page's title and icon from those lists, following them; `loading` while a first list is on its way. */
+export function useListedPage(id: string) {
+  const qc = useQueryClient();
+  const { pending } = useOfflineQueue();
+  const isList = (query: Query) => ["workspaces", "pages", "shared"].includes(String(query.queryKey[0]));
+  const subscribe = useCallback((listener: () => void) => qc.getQueryCache().subscribe(({ query }) => isList(query) && listener()), [qc]);
+  const find = () => listedPages(qc).get(id);
+  const page = useSyncExternalStore(subscribe, find, find);
+  const awaited = () => qc.isFetching({ predicate: (query) => isList(query) && query.state.data === undefined }) > 0;
+  const loading = useSyncExternalStore(subscribe, awaited, awaited);
+  return { page: page && pending ? withQueuedPages([page])[0] : page, loading };
+}
+
+/** What is already known of a page not loaded yet, from the lists or the database it was picked in. */
+export function knownPage(qc: QueryClient, id: string) {
+  const pages = listedPages(qc);
+  const page = pages.get(id) ?? qc.getQueryData<PageSummary[]>(keys.favorites)?.find((favorite) => favorite.id === id);
+  let known: Pick<PageSummary, "id" | "title" | "icon" | "kind" | "pageType" | "parentId"> | undefined = page;
+  let role: string | undefined = page && qc.getQueryData<WorkspaceSummary[]>(keys.workspaces)?.find((space) => space.id === page.workspaceId)?.role;
+  if (!known) {
+    for (const [, database] of qc.getQueriesData<DatabaseData>({ queryKey: ["database"] })) {
+      const row = database?.rows.find((item) => item.id === id);
+      if (!row) continue;
+      known = { ...row, kind: "row", parentId: database!.id };
+      role = database!.role;
+      break;
+    }
+  }
+  if (!known) return;
+  const breadcrumb: PageSummary[] = [];
+  for (let above = pages.get(known.parentId ?? ""); above && !breadcrumb.includes(above); above = pages.get(above.parentId ?? "")) breadcrumb.unshift(above);
+  return { ...withQueuedPages([known])[0]!, breadcrumb, editable: ["owner", "full", "editor"].includes(role ?? "") };
+}
+export type KnownPage = NonNullable<ReturnType<typeof knownPage>>;
+
 /** Use the same label as PageLinkView on copy, without fetching or changing the stored document. */
 export function cachedPageTitle(qc: QueryClient, id: string) {
+  const page = listedPages(qc).get(id);
+  if (page) return withQueuedPages([page])[0]!.title;
   const state = qc.getQueryState<PageDetail>(keys.page(id));
   if (state?.status === "error") return null;
   return state?.data ? withQueuedPage(state.data).title : undefined;
@@ -54,7 +124,8 @@ export function cachedPageTitle(qc: QueryClient, id: string) {
  * cancelled first (the page keeps its data). It may have been bringing someone else's change, and many saves send no
  * live event of their own to reload the page (cover, width, description, database rows…): a cancelled reload is
  * started again after the cache write. It reads the page after the save, so it can't bring the older values back.
- * Only the page itself is touched, not the queries nested under its key (a file's body).
+ * Only the page itself is touched, not the queries nested under its key (a file's body), and its title and icon in
+ * the lists that hold it.
  */
 export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<PageDetail>) {
   if (!canCacheSavedPage(id)) return;
@@ -62,7 +133,14 @@ export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<
   const page = { queryKey: keys.page(id), exact: true };
   const reloading = qc.isFetching(page) > 0;
   await qc.cancelQueries(page);
-  if (stamp === sessionStamp() && canCacheSavedPage(id)) qc.setQueryData<PageDetail>(keys.page(id), (current) => current && { ...current, ...patch });
+  if (stamp === sessionStamp() && canCacheSavedPage(id)) {
+    qc.setQueryData<PageDetail>(keys.page(id), (current) => current && { ...current, ...patch });
+    const shown = { ...(patch.title !== undefined && { title: patch.title }), ...(patch.icon !== undefined && { icon: patch.icon }) };
+    if (Object.keys(shown).length)
+      qc.setQueriesData<PageSummary[]>({ predicate: ({ queryKey }) => ["pages", "shared", "favorites"].includes(String(queryKey[0])) }, (list) =>
+        list?.some((page) => page.id === id) ? list.map((page) => (page.id === id ? { ...page, ...shown } : page)) : undefined,
+      );
+  }
   if (reloading) void qc.invalidateQueries(page);
   // A row's title and icon are also in the databases kept from before: going back to one shows them at once.
   const { title, icon } = patch;
@@ -80,9 +158,9 @@ export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<
 export const PAGE_VIEW = { pageView: true } as const;
 export const isPageView = (meta: Record<string, unknown> | undefined) => meta?.pageView === true;
 
-export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
-  const { pending } = useOfflineQueue();
-  return useQuery({
+/** A page's detail. Reading it is not opening it: the page view says when a page is opened (pages/PagePage.tsx). */
+export const pageQuery = (id: string) =>
+  queryOptions({
     queryKey: keys.page(id),
     queryFn: async () => {
       const hold = observeQueuedPageAccess(id);
@@ -95,6 +173,17 @@ export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
         throw error;
       }
     },
+    // Short: others' changes to the cover, width or description send no event. A row is always asked for again: its
+    // title and icon also change in its database's table, which says nothing here.
+    staleTime: ({ state }) => (state.data?.kind === "row" ? 0 : 10_000),
+    // A page opened earlier shows at once, and is read again behind.
+    gcTime: 30 * MINUTE,
+  });
+
+export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
+  const { pending } = useOfflineQueue();
+  return useQuery({
+    ...pageQuery(id),
     // Title or icon changed offline shows until the server has it.
     select: pending ? (page) => withQueuedPage(page) : undefined,
     enabled: !!id && enabled,
@@ -104,17 +193,17 @@ export function usePage(id: string, enabled = true, meta?: typeof PAGE_VIEW) {
 
 /** The current user's starred pages, in their chosen order. */
 export function useFavorites() {
-  return useQuery({ queryKey: keys.favorites, queryFn: async () => (await api<{ pages: PageSummary[] }>("/favorites")).pages });
+  return useQuery({ queryKey: keys.favorites, queryFn: async () => (await api<{ pages: PageSummary[] }>("/favorites")).pages, staleTime: MINUTE });
 }
 
 /** Everyone the user can mention or pick. Not enabled: only what is already loaded, without asking the server. */
 export function useUserDirectory(enabled = true) {
-  return useQuery({ queryKey: keys.users, queryFn: async () => (await api<{ users: UserDirectoryEntry[] }>("/users")).users, enabled });
+  return useQuery({ queryKey: keys.users, queryFn: async () => (await api<{ users: UserDirectoryEntry[] }>("/users")).users, enabled, staleTime: MINUTE });
 }
 
 /** The groups of people, to share with or mention (not for guests, who don't see them). */
 export function useGroups(enabled = true) {
-  return useQuery({ queryKey: keys.groups, queryFn: async () => (await api<{ groups: GroupSummary[] }>("/groups")).groups, enabled });
+  return useQuery({ queryKey: keys.groups, queryFn: async () => (await api<{ groups: GroupSummary[] }>("/groups")).groups, enabled, staleTime: MINUTE });
 }
 
 /** Refreshes everything that shows page lists (sidebar trees, shared section, open pages). */

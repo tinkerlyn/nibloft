@@ -70,6 +70,22 @@ it("does not reload the pages an open page links to: one request per change, for
   for (const page of [open, ...links]) page.unsubscribe();
 });
 
+it("asks again for a page opened earlier in the space, once it is shown again", async () => {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(qc);
+  const body = [...keys.page("before"), "body"];
+  qc.setQueryData(keys.page("before"), { id: "before", workspaceId: "w1" } as PageDetail);
+  qc.setQueryData(keys.page("elsewhere"), { id: "elsewhere", workspaceId: "w2" } as PageDetail);
+  qc.setQueryData(body, { pageType: "file" });
+
+  await refreshTree(qc, "w1");
+  expect(qc.getQueryState(keys.page("before"))?.isInvalidated).toBe(true);
+  expect(qc.getQueryState(keys.page("elsewhere"))?.isInvalidated).toBe(false);
+  await refreshTree(qc);
+  expect(qc.getQueryState(keys.page("elsewhere"))?.isInvalidated).toBe(true);
+  expect(qc.getQueryState(body)?.isInvalidated).toBe(false);
+});
+
 it("clears stale sharing data and prevents an in-flight directory read from restoring it", async () => {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   clients.push(qc);

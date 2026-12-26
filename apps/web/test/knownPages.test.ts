@@ -1,0 +1,135 @@
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import type { DatabaseData, PageDetail, PageSummary, WorkspaceSummary } from "@nibloft/shared";
+import { createElement, type FunctionComponent, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PageSkeleton } from "../src/components/Skeleton";
+import { PageLinkView } from "../src/editor/PageLinkView";
+import { liveStream } from "../src/lib/live-stream";
+import * as queries from "../src/lib/queries";
+
+const { cachedPageTitle, keys, knownPage, pageQuery, showSavedPage, workspacePagesQuery } = queries;
+
+vi.mock("../src/lib/queries", async (importOriginal) => {
+  const original = await importOriginal<typeof import("../src/lib/queries")>();
+  return { ...original, usePage: vi.fn(original.usePage) };
+});
+
+vi.mock("../src/lib/offline", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/lib/offline")>()),
+  useOfflineQueue: () => ({ pending: 0 }),
+}));
+vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
+vi.mock("../src/lib/branding", () => ({ BrandLogo: () => null, useBranding: () => ({ name: "Nibloft", customName: false, logoUrl: null }) }));
+
+const page = (id: string, title: string, more: Partial<PageSummary> = {}): PageSummary => ({
+  id,
+  title,
+  icon: null,
+  kind: "page",
+  pageType: "document",
+  workspaceId: "w1",
+  parentId: null,
+  position: 0,
+  ...more,
+});
+
+let qc: QueryClient;
+beforeEach(() => {
+  qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  qc.setQueryData<WorkspaceSummary[]>(keys.workspaces, [{ id: "w1", name: "Space", kind: "account", role: "owner", icon: null }]);
+  qc.setQueryData(keys.pages("w1"), [page("root", "Projects"), page("sub", "Plan", { parentId: "root", icon: "🚀" })]);
+});
+afterEach(() => {
+  qc.clear();
+  liveStream.connected = false;
+  vi.clearAllMocks();
+});
+
+const render = (element: ReactElement) => renderToStaticMarkup(createElement(QueryClientProvider, { client: qc }, createElement(MemoryRouter, null, element)));
+const link = (pageId: string) =>
+  render(createElement(PageLinkView as unknown as FunctionComponent<{ node: object }>, { node: { attrs: { pageId, title: "Old title" } } }));
+const asked = () => vi.mocked(queries.usePage).mock.lastCall?.[1];
+
+it("shows a page link from the sidebar's lists, and asks only for a page in none of them", () => {
+  expect(link("sub")).toMatch(/🚀.* Plan</);
+  expect(asked()).toBe(false);
+  // A database's row, or a page not shared.
+  expect(link("row")).toContain("Old title");
+  expect(asked()).toBe(true);
+  // Taken out of the trash: an earlier refusal doesn't hide it.
+  qc.getQueryCache()
+    .build(qc, { queryKey: keys.page("sub") })
+    .setState({ status: "error", error: new Error("not found") });
+  expect(link("sub")).toContain("Plan");
+  expect(cachedPageTitle(qc, "sub")).toBe("Plan");
+});
+
+it("waits for the first lists before asking for a linked page", async () => {
+  qc.removeQueries({ queryKey: ["pages"] });
+  const list = Promise.withResolvers<PageSummary[]>();
+  const loading = qc.fetchQuery({ queryKey: keys.pages("w1"), queryFn: () => list.promise });
+  expect(link("sub")).toContain("Old title");
+  expect(asked()).toBe(false);
+  list.resolve([page("sub", "Plan")]);
+  await loading;
+  expect(link("sub")).toContain("Plan");
+});
+
+it("draws the known title, icon and pages above while the page loads", () => {
+  const known = knownPage(qc, "sub")!;
+  expect(known).toMatchObject({ title: "Plan", icon: "🚀", editable: true });
+  expect(known.breadcrumb.map((above) => above.id)).toEqual(["root"]);
+  const html = render(createElement(PageSkeleton, { page: known }));
+  expect(html).toMatch(/<h1[^>]*data-known-title[^>]*>Plan<\/h1>/);
+  expect(html).toContain('href="/page/root"');
+  // Nothing in it can be edited: the role and the lock aren't known yet.
+  expect(html).not.toMatch(/<textarea|<input/);
+
+  expect(knownPage(qc, "unknown")).toBeUndefined();
+  expect(render(createElement(PageSkeleton, {}))).not.toContain("data-known-title");
+});
+
+it("knows a row from its open database, under it", () => {
+  qc.setQueryData(["database", "root"], {
+    id: "root",
+    role: "viewer",
+    rows: [{ id: "row", title: "Task", icon: null, pageType: "document" }],
+  } as unknown as DatabaseData);
+  const known = knownPage(qc, "row")!;
+  expect(known).toMatchObject({ title: "Task", kind: "row", editable: false });
+  expect(known.breadcrumb.map((above) => above.title)).toEqual(["Projects"]);
+});
+
+it("puts a saved title or icon in the lists that hold the page, and leaves the others alone", async () => {
+  qc.setQueryData(keys.pages("w2"), [page("other", "Other", { workspaceId: "w2" })]);
+  qc.setQueryData(keys.favorites, [page("sub", "Plan")]);
+  const untouched = qc.getQueryData(keys.pages("w2"));
+  await showSavedPage(qc, "sub", { title: "Roadmap" });
+  expect(qc.getQueryData<PageSummary[]>(keys.pages("w1"))).toMatchObject([{ title: "Projects" }, { title: "Roadmap", icon: "🚀" }]);
+  expect(qc.getQueryData<PageSummary[]>(keys.favorites)).toMatchObject([{ title: "Roadmap" }]);
+  await showSavedPage(qc, "sub", { icon: null });
+  expect(qc.getQueryData<PageSummary[]>(keys.pages("w1"))).toMatchObject([{}, { title: "Roadmap", icon: null }]);
+  const list = qc.getQueryData(keys.pages("w1"));
+  await showSavedPage(qc, "sub", { fullWidth: true });
+  expect(qc.getQueryData(keys.pages("w1"))).toBe(list);
+  expect(qc.getQueryData(keys.pages("w2"))).toBe(untouched);
+});
+
+it("keeps lists for long only while live events tell about them, and always asks again for a row", () => {
+  const stale = (options: object, age: number, data: unknown) => {
+    const queryKey = (options as { queryKey: readonly unknown[] }).queryKey;
+    qc.setQueryData(queryKey, data, { updatedAt: Date.now() - age });
+    return new QueryObserver(qc, options as ConstructorParameters<typeof QueryObserver>[1]).getCurrentResult().isStale;
+  };
+  const list = workspacePagesQuery("w1");
+  expect(stale(list, 60_000, [])).toBe(true);
+  expect(stale(list, 5_000, [])).toBe(false);
+  liveStream.connected = true;
+  expect(stale(list, 60_000, [])).toBe(false);
+  expect(stale(list, 301_000, [])).toBe(true);
+  expect(stale(pageQuery("p"), 5_000, { id: "p", kind: "page" } as PageDetail)).toBe(false);
+  expect(stale(pageQuery("p"), 11_000, { id: "p", kind: "page" } as PageDetail)).toBe(true);
+  expect(stale(pageQuery("r"), 1, { id: "r", kind: "row" } as PageDetail)).toBe(true);
+});

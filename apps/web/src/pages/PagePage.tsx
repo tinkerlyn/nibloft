@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  ChevronRight,
   Columns2,
   Copy,
   CornerUpRight,
@@ -34,7 +33,8 @@ import {
   type PageSummary,
   type PropertiesView,
 } from "@nibloft/shared";
-import { api, ApiError } from "../lib/api";
+import { api, ApiError, isOnline } from "../lib/api";
+import { surfaceStreamConnected } from "../lib/live";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
 import { OpenPageContext, useOpenResource } from "../lib/open-resource";
 import { offlineAccessMessage } from "../lib/offline-access-message";
@@ -42,7 +42,7 @@ import { blockContentAction, captureContentAccess, contentLinkEvents } from "../
 import { useWorkspacePolicy } from "../lib/client-policy";
 import { canUseOfflineOwner, parkPageEdit, sendOrQueue } from "../lib/offline";
 import { sessionStamp } from "../lib/session-change";
-import { keys, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
+import { keys, knownPage, PAGE_VIEW, showSavedPage, usePage, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { useRegisterActions } from "../lib/actions";
 import { usePageActions } from "../lib/pageActions";
 import { MoveDialog } from "../components/PageMenu";
@@ -65,7 +65,7 @@ import { DatabaseTable } from "../database/DatabaseTable";
 import { RowProperties } from "../database/RowProperties";
 import { dbKey } from "../database/hooks";
 import { Popover } from "../database/Popover";
-import { MenuButton } from "../components/SidebarLayout";
+import { pageBarClass, pageColumnClass, pageTitleClass, PageTrail } from "../components/PageFrame";
 import { isMac } from "../components/QuickCapture";
 import { SyncStatus } from "../components/SyncStatus";
 import { useSession } from "../lib/session";
@@ -74,7 +74,7 @@ import { useComments } from "../comments/queries";
 import { nextRunText, recurrenceText, RecurrenceDialog, useRecurrence } from "../components/RecurrenceDialog";
 import { useTypedCreation } from "../components/TypedCreation";
 import { PageTypeIcon } from "../page-types/PageTypeIcon";
-import { PageGlyph, pageIcon } from "../lib/icons";
+import { pageIcon } from "../lib/icons";
 import { DatabaseIntro } from "../components/DatabaseIntro";
 import { PageSkeleton } from "../components/Skeleton";
 import { hasSplitRoom, openInSidePane, usePane, usePaneNarrow } from "../lib/panes";
@@ -85,11 +85,17 @@ import { usePageInference } from "../text-inference/usePageInference";
 export function PagePage({ id: given }: { id?: string }) {
   const { id: param = "" } = useParams();
   const id = given ?? param;
+  const qc = useQueryClient();
   const page = usePage(id, true, PAGE_VIEW);
   useOpenResource(id, page.data?.breadcrumb?.map((above) => above.id));
   const unavailable = page.isError && page.error instanceof ApiError && [401, 403, 404].includes(page.error.status);
   useWorkspacePolicy(unavailable ? undefined : page.data?.workspaceId);
-  if (page.isLoading) return <PageSkeleton />;
+  // "Recently visited": said once per opening, here only. Reading a page (a link's title, a reload) is not opening it.
+  const opened = page.data && !unavailable && !page.data.home && page.data.kind !== "block" ? page.data.id : undefined;
+  useEffect(() => {
+    if (opened && isOnline()) void api(`/pages/${opened}/visit`, { method: "POST" }).catch(() => {});
+  }, [opened]);
+  if (page.isLoading) return <PageSkeleton page={knownPage(qc, id)} />;
   if (page.error instanceof ApiError && page.error.code === "offline_access_locked") {
     return <p className="p-6 text-sm text-neutral-500" role="status">{offlineAccessMessage()}</p>;
   }
@@ -221,8 +227,12 @@ function PageView({ page }: { page: PageDetail }) {
     const saved = await sendOrQueue(`/pages/${page.id}`, patch);
     // On the page as it is now (it may have been refetched since this save started), and not undone by a stale reload.
     if (saved) await showSavedPage(qc, page.id, patch);
-    await qc.invalidateQueries({ queryKey: ["pages"] });
-    await qc.invalidateQueries({ queryKey: keys.shared });
+    // The lists already have the new title or icon, and the server's event reloads them. Without the event stream they
+    // are asked for here; also for a template, which leaves the lists (or comes back) without an event.
+    const inLists = patch.title !== undefined || patch.icon !== undefined;
+    if (saved && (patch.template !== undefined || (inLists && !surfaceStreamConnected()))) {
+      await Promise.all([qc.invalidateQueries({ queryKey: keys.pages(page.workspaceId) }), qc.invalidateQueries({ queryKey: keys.shared })]);
+    }
     if (page.kind === "database") await qc.invalidateQueries({ queryKey: dbKey(page.id) });
     if (page.kind === "row" && page.parentId) await qc.invalidateQueries({ queryKey: dbKey(page.parentId) });
   }
@@ -260,11 +270,6 @@ function PageView({ page }: { page: PageDetail }) {
   }
 
   const toggleLock = () => save({ locked: !page.locked });
-  // The table's two row controls and their gap take 2.375rem to the left of the first column.
-  const margins = page.fullWidth
-    ? page.kind === "database" ? "pl-[max(var(--nt-gutter-full),2.375rem)] pr-(--nt-gutter-full)" : "px-(--nt-gutter-full)"
-    : page.kind === "database" ? "pl-[max(var(--nt-gutter),2.375rem)] pr-(--nt-gutter)" : "px-(--nt-gutter)";
-
   const creationDialog = usePalette(page, {
     lock: toggleLock,
     share: openShare,
@@ -278,22 +283,8 @@ function PageView({ page }: { page: PageDetail }) {
   return (
     <div ref={root} onCopyCapture={guard} onCutCapture={guard} onDragStartCapture={guard} onContextMenuCapture={guard}>
       {creationDialog}
-      <header className="print:hidden flex items-center justify-between gap-2 px-(--nt-bar-gutter) py-1.5 text-sm max-md:sticky max-md:top-0 max-md:z-30 max-md:border-b max-md:border-neutral-200 max-md:bg-white/95 max-md:backdrop-blur sm:gap-4 md:py-2 dark:max-md:border-neutral-800 dark:max-md:bg-neutral-900/95">
-        <nav className="flex min-w-0 items-center gap-1 text-neutral-500">
-          <MenuButton />
-          {page.breadcrumb.map((b) => (
-            // On phones, only the parent page is shown, as a way back.
-            <span key={b.id} className={`min-w-0 items-center gap-1 ${b === page.breadcrumb[page.breadcrumb.length - 1] ? "flex" : "hidden md:flex"}`}>
-              <Link to={`/page/${b.id}`} className="truncate rounded px-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
-                <PageGlyph icon={b.icon} kind={b.kind} generic={false} /> {pageTitle(b.title)}
-              </Link>
-              <ChevronRight size={14} className="shrink-0" />
-            </span>
-          ))}
-          <span className="truncate px-1 text-neutral-800 dark:text-neutral-200">
-            <PageGlyph icon={page.icon} kind={page.kind} generic={false} /> {pageTitle(title)}
-          </span>
-        </nav>
+      <header className={pageBarClass}>
+        <PageTrail page={page} title={title} />
         <div className="flex shrink-0 items-center gap-1">
           <SyncStatus />
           {!narrow && <EditedAt pageId={page.id} updatedAt={page.updatedAt} />}
@@ -365,9 +356,7 @@ function PageView({ page }: { page: PageDetail }) {
       {page.cover && (
         <PageCover pageId={page.id} cover={page.cover} position={page.coverPosition} credit={page.coverCredit} editable={canEdit} onChange={save} />
       )}
-      <div
-        className={`mx-auto pb-24 ${page.cover ? "pt-6" : "pt-(--nt-gutter-y)"} ${margins} ${page.fullWidth ? "max-w-none" : page.kind === "database" ? "max-w-6xl" : "max-w-3xl"}`}
-      >
+      <div className={pageColumnClass(page)}>
         <div className="flex flex-wrap items-end gap-1">
           {!page.home && <IconPicker icon={page.icon} editable={canEdit} onChange={(icon) => save({ icon })} />}
           {canEdit && !page.cover && <AddCoverButton pageId={page.id} onChange={save} />}
@@ -393,7 +382,7 @@ function PageView({ page }: { page: PageDetail }) {
             }}
             placeholder={page.template ? t("template.untitled") : t("common.untitled")}
             aria-label={t("page.titleLabel")}
-            className={`w-full resize-none overflow-hidden bg-transparent text-3xl font-bold outline-none ${narrow ? "" : "sm:text-4xl"} placeholder:text-neutral-300 dark:placeholder:text-neutral-600`}
+            className={`w-full resize-none overflow-hidden bg-transparent outline-none ${pageTitleClass(narrow)} placeholder:text-neutral-300 dark:placeholder:text-neutral-600`}
           />
         )}
         {page.kind === "database" && <DatabaseIntro page={page} canEdit={canEdit} onSave={(description) => save({ description })} />}

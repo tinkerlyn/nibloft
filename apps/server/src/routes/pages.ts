@@ -281,9 +281,17 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string } }>("/:id", async (req) => {
     const user = requireUser(req);
     const page = readablePageDetail(db, user.id, req.params.id);
-    // Scripts reading pages with a token don't fill "Recently visited".
-    if (!req.tokenScope) recordVisit(db, user.id, page.id);
+    // Scripts reading pages with a token don't fill "Recently visited". Nor do the web app's own reads: it also reads
+    // pages it only names or checks (links, tabs, a page about to be opened), and says which one is opened (below).
+    if (!req.tokenScope && req.headers["x-nibloft-app-read"] !== "1") recordVisit(db, user.id, page.id);
     return { page };
+  });
+
+  app.post<{ Params: { id: string } }>("/:id/visit", async (req) => {
+    const user = requireUser(req);
+    const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
+    recordVisit(db, user.id, page.id);
+    return { ok: true };
   });
 
   app.patch<{ Params: { id: string } }>("/:id", async (req) => {
