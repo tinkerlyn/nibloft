@@ -526,6 +526,9 @@ export const pages = sqliteTable(
     index("pages_workspace_idx").on(t.workspaceId),
     // Children of a page; with the clocks, so that a database's version is read from the index alone (databaseVersion).
     index("pages_parent_clock_idx").on(t.parentId, t.syncClock, t.updatedAt),
+    // The pages and databases of a space, and all databases, without reading the rows. SQLite only uses it for a query
+    // that repeats this condition as it is written here: see treeKinds (pages.ts).
+    index("pages_tree_idx").on(t.kind, t.workspaceId).where(sql`${t.kind} IN ('page', 'database')`),
   ],
 );
 
@@ -693,7 +696,12 @@ export const attachments = sqliteTable(
     // Pages of a PDF, counted the first time the reader asks; null until then or when it can't be counted.
     pageCount: integer("page_count"),
   },
-  (t) => [index("attachments_page_idx").on(t.pageId), index("attachments_author_idx").on(t.createdBy)],
+  (t) => [
+    index("attachments_page_idx").on(t.pageId),
+    index("attachments_author_idx").on(t.createdBy),
+    // The queue of files whose text is still to be read (extract.ts).
+    index("attachments_pending_text_idx").on(t.createdAt).where(sql`${t.textStatus} = 'pending'`),
+  ],
 );
 
 export const filePageBodies = sqliteTable("file_page_bodies", {
@@ -968,7 +976,12 @@ export const reminders = sqliteTable(
     dismissedAt: integer("dismissed_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
-  (t) => [uniqueIndex("reminders_mention_unique").on(t.pageId, t.mentionId), index("reminders_user_idx").on(t.userId, t.remindAt)],
+  (t) => [
+    uniqueIndex("reminders_mention_unique").on(t.pageId, t.mentionId),
+    index("reminders_user_idx").on(t.userId, t.remindAt),
+    // The reminders still to be sent (reminders.ts).
+    index("reminders_unsent_idx").on(t.remindAt).where(sql`${t.notifiedAt} IS NULL AND ${t.dismissedAt} IS NULL`),
+  ],
 );
 
 /** Devices that receive notifications (Web Push), one per browser or installed app. */

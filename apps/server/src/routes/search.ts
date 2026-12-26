@@ -23,7 +23,7 @@ import {
   updateSavedSearchInput,
 } from "@nibloft/shared";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
-import { getChain, getPageChains, isTrashed, memberWorkspaceIds, pageReader, pageRolesFromChains, roleFromChain } from "../permissions.js";
+import { getPageChains, memberWorkspaceIds, pageReader, pageRolesFromChains } from "../permissions.js";
 import { currentTokenScope, scopeAllows } from "../api-tokens.js";
 import { pages, savedSearches } from "../db/schema.js";
 import { MAX_SAVED_SEARCHES, toSavedSearch } from "../saved-searches.js";
@@ -411,15 +411,13 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
       .prepare(
         `${scope.cte}
          SELECT p.id, p.title, p.icon, p.workspace_id AS workspaceId FROM pages p
-          WHERE p.kind = 'database' AND p.deleted_at IS NULL AND p.template = 0 AND ${scope.where}
-          ORDER BY p.title COLLATE NOCASE LIMIT 2000`,
+          WHERE p.kind IN ('page', 'database') AND p.kind = 'database' -- both: the first is the condition of pages_tree_idx
+            AND p.deleted_at IS NULL AND p.template = 0 AND ${scope.where}
+          ORDER BY p.title COLLATE NOCASE, p.workspace_id, p.rowid LIMIT 2000`,
       )
       .all(scope.params) as SearchDatabase[];
-    const databases = rows.filter((d) => {
-      const chain = getChain(db, d.id);
-      return !isTrashed(chain) && atLeast(roleFromChain(db, user.id, chain), "viewer");
-    });
-    return { databases: databases.slice(0, 500) };
+    const canRead = pageReader(db, user.id, rows.map((d) => d.id));
+    return { databases: rows.filter((d) => canRead(d.id)).slice(0, 500) };
   });
 
   // Saved searches: the user's own, by name.
