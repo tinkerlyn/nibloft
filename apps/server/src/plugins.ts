@@ -31,6 +31,7 @@ import {
   readTimerRunKey,
 } from "@nibloft/shared";
 import { insertAttachment } from "./attachments.js";
+import { readEmbeds, readSites, siteProvider, type EmbedProvider } from "./embeds.js";
 import type { Db, DbLike } from "./db/index.js";
 import { pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
 import { listProperties, optionValueById, validateValues } from "./databases.js";
@@ -287,6 +288,9 @@ interface Runtime {
 
 interface Installed {
   manifest: PluginManifest;
+  /** Embed providers of the manifest, and the text setting whose sites are embedded too. */
+  embeds: EmbedProvider[];
+  embedSites?: string;
   dir: string;
   builtin: boolean;
   runtime: Runtime | null;
@@ -337,10 +341,13 @@ export class PluginManager {
         const file = path.join(dir, "manifest.json");
         if (!fs.existsSync(file)) continue;
         try {
-          const manifest = pluginManifestSchema.parse(JSON.parse(fs.readFileSync(file, "utf8")));
+          const raw = JSON.parse(fs.readFileSync(file, "utf8"));
+          const manifest = pluginManifestSchema.parse(raw);
           if (this.installed.has(manifest.id)) throw new Error(`plugin "${manifest.id}" is already installed elsewhere`);
           for (const f of [manifest.server, manifest.client]) if (f) this.resolveFile(dir, f);
-          this.installed.set(manifest.id, { manifest, dir, builtin, runtime: null, error: null });
+          const embeds = readEmbeds(raw.embeds, (message) => this.opts.log.warn(`Plugin ${manifest.id}: ${message}`));
+          const embedSites = manifest.settings.find((s) => s.type === "text" && s.key === raw.embedSites)?.key;
+          this.installed.set(manifest.id, { manifest, embeds, embedSites, dir, builtin, runtime: null, error: null });
         } catch (e) {
           const error = e instanceof Error ? e.message : String(e);
           this.broken.push({ dir, error });
@@ -760,7 +767,8 @@ export class PluginManager {
         builtin: p.builtin,
         enabled: this.isEnabled(p),
         error: p.error,
-        settings: settings.map(localizeSetting),
+        // A list of sites is typed one per line.
+        settings: settings.map((s) => ({ ...localizeSetting(s), multiline: s.key === p.embedSites })),
         values,
       };
     });
@@ -779,6 +787,11 @@ export class PluginManager {
       }
       if (v === null) delete settings[key];
       else if (s.type === "password") settings[key] = this.encrypt(String(this.checkValue(s, v)));
+      else if (key === p.embedSites) {
+        const sites = readSites(String(this.checkValue(s, v)), this.opts.appUrl);
+        if (sites.includes(null)) throw new HttpError(400, "invalid_setting", t("error.invalidValue", { name: localized(s.label) }));
+        settings[key] = sites.join("\n");
+      }
       else settings[key] = this.checkValue(s, v);
     }
     const enabled = input.enabled ?? this.isEnabled(p);
@@ -846,7 +859,7 @@ export class PluginManager {
   }
 
   /** Every installed plugin's blocks (so pages keep them even when a plugin is off), and the enabled ones' code. */
-  clientList(userId?: string): ClientPluginInfo[] {
+  clientList(userId?: string): (ClientPluginInfo & { embeds: EmbedProvider[] })[] {
     const allowed = pluginsAllowed(this.db, pluginAccountScope(userId));
     return [...this.installed.values()].map((p) => {
       const enabled = allowed && !!p.runtime;
@@ -859,8 +872,15 @@ export class PluginManager {
         blocks: p.manifest.blocks.map(localizeBlock),
         propertyTypes: p.manifest.propertyTypes.map(localizePropertyType),
         formulaFunctions: enabled ? (p.runtime?.formulas.map((f) => f.info) ?? []) : [],
+        embeds: enabled ? this.embedProviders(p) : [],
       };
     });
+  }
+
+  /** The plugin's embed providers, then the sites its administrator allowed. */
+  private embedProviders(p: Installed): EmbedProvider[] {
+    const sites = readSites(String((p.embedSites && this.settingsOf(p)[p.embedSites]) ?? ""), this.opts.appUrl);
+    return [...p.embeds, ...sites.filter((site) => site !== null).map(siteProvider)];
   }
 
   /** A column type of an enabled plugin. */

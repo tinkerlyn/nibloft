@@ -18,7 +18,7 @@ The **Embeds** plugin that ships with Nibloft is a complete example: [`apps/serv
 
 ```
 my_plugin/
-├── manifest.json   required
+├── manifest.json   required (enough on its own to add an embed provider)
 ├── server.js       server code (ES module), optional
 ├── client.js       browser code (ES module), optional
 └── assets/         files served as they are (libraries, styles, images), optional
@@ -72,6 +72,56 @@ Every text of the manifest (`name`, `description`, block `title`, `description` 
 Each user sees the texts in their language, or in English when theirs is missing. Block keywords of every language
 are searched in the `/` menu. In code, `nibloft.locale` (browser) and `nibloft.locale()` (server, during a request)
 give the user's language (`"en"`, `"fr"`…) to pick the plugin's own texts.
+
+## Adding an embed provider
+
+An embed provider tells Nibloft which addresses of a site can be shown in a page, and where that site's player is. It is
+an entry of `embeds` in the manifest. The `/embed` block draws it, pasting such an address offers **Embed**, and public
+pages show it too, all through the **Embeds** plugin, which must be on. No code is needed: this `manifest.json`, alone in
+its folder, is a complete plugin.
+
+```json
+{
+  "id": "miro",
+  "name": "Miro boards",
+  "version": "1.0.0",
+  "embeds": [
+    {
+      "id": "miro",
+      "name": "Miro",
+      "icon": "🟨",
+      "match": ["miro.com/app/board/{id}", "www.miro.com/app/board/{id}"],
+      "src": "https://miro.com/app/live-embed/{id}/",
+      "origins": ["https://miro.com"],
+      "ratio": "4/3"
+    }
+  ]
+}
+```
+
+| Field | Content |
+|---|---|
+| `id`, `name` | an id, and the site's name (the title of the frame) |
+| `icon` | optional emoji, shown in the menu after pasting |
+| `match` | the addresses it recognises: a host, then parts of the path, then optional `?key=part&key=part`. A part is a word that must be there, `{name}` (one part, kept under that name), `{name:track\|episode}` (one of these words, kept too) or `*` (anything). What follows in the address is ignored. The host is exact: list `example.org` and `www.example.org` if both exist. Only `https` addresses are matched, and `https://` isn't written. |
+| `src` | the player's address: `https://`, a host written out, then a path that may hold the names of `match` and `{address}` (the whole address, encoded). Leave it out when the address itself can be framed. |
+| `origins` | every origin the frame loads from: the player's own, and those it redirects to. Exact `https` origins. |
+| `height` or `ratio` | a height in pixels (50 to 2000), or a ratio such as `"4/3"`. `"16/9"` by default. |
+| `permissions` | optional, what the frame may ask the browser for, from this list only: `"camera"`, `"microphone"`, `"display-capture"` |
+
+Patterns are not regular expressions, and there are no other fields. The sandbox is the same for every embed and
+can't be changed. When the server starts, an entry it can't accept (a player outside `origins`, a permission outside
+the list, an unknown field…) is left out with a warning in the server log, and the rest of the plugin works. The
+first provider that knows an address is used, starting with those that ship with Nibloft. Pages only keep the
+address: when a provider goes away, its embeds become link cards.
+
+Video sites (YouTube, Vimeo, Dailymotion, Loom, Twitch, Google Drive, PeerTube) are shared with the Video block and the
+iPad app, and still live in `packages/shared/src/video.ts`.
+
+An administrator who only wants to show their own Grafana or another tool needs no plugin: **Administration › Plugins ›
+Embeds › Other sites to embed** takes `https` origins, one per line. Addresses on these sites are framed as they are. The
+site must allow being framed (`frame-ancestors`, `X-Frame-Options`). A plugin can offer such a setting too: `"embedSites"`
+in its manifest names a setting of type `text`, which Nibloft then checks and uses this way.
 
 ## Server side (`server.js`)
 
@@ -249,6 +299,8 @@ export function activate(nibloft) {
 - `setData(object)`: replaces the block's data.
 - `editable`: false for viewers and on public pages.
 - `pageId`: the page the block is in (to create or find things next to it); null on public pages.
+- `findEmbed(url)`: how to show an address in a frame, from the [embed providers](#adding-an-embed-provider) of the
+  plugins that are on and allowed in the page's space: `{ name, icon, src, height, ratio, permissions }`, or null.
 - `nibloft.api(path, { method, body })`: calls one of the plugin's routes (`/api/plugins/<id><path>`).
 - `nibloft.locale`: the interface language. The page reloads when the user changes it.
 

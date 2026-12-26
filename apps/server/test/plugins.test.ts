@@ -3,7 +3,9 @@ import http from "node:http";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
+import { eq } from "drizzle-orm";
 import { pluginManifestSchema } from "@nibloft/shared";
+import { plugins } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 const DEMO_SERVER = `
@@ -53,6 +55,16 @@ function writeDemo(dataDir: string) {
   fs.writeFileSync(path.join(dataDir, "plugins", "broken", "manifest.json"), '{"id": "Bad Id"}');
 }
 
+const MIRO = { id: "miro", name: "Miro", match: ["miro.com/app/board/{id}"], src: "https://miro.com/app/live-embed/{id}/", origins: ["https://miro.com"] };
+
+/** A plugin without any code: its folder holds a manifest only. */
+function writeMiro(dataDir: string) {
+  const dir = path.join(dataDir, "plugins", "miro");
+  fs.mkdirSync(dir);
+  const manifest = { id: "miro", name: "Miro", version: "1.0.0", embeds: [{ ...MIRO, id: "bad", src: "https://elsewhere.example/{id}" }, MIRO] };
+  fs.writeFileSync(path.join(dir, "manifest.json"), JSON.stringify(manifest));
+}
+
 let app: FastifyInstance;
 let boris: Client;
 let alice: Client;
@@ -62,6 +74,7 @@ beforeEach(async () => {
   app = await makeApp((d) => {
     dataDir = d;
     writeDemo(d);
+    writeMiro(d);
   });
   boris = await setupAdmin(app);
   alice = await inviteUser(app, boris, { name: "Alice", email: "alice@example.com", password: "alice-password" });
@@ -99,6 +112,7 @@ describe("plugins", () => {
       ["rating", false, true],
       ["timer", true, true],
       ["demo", false, false],
+      ["miro", false, false],
     ]);
     expect(admin.broken).toHaveLength(1);
     expect((await alice.get("/api/admin/plugins")).statusCode).toBe(403);
@@ -184,6 +198,36 @@ describe("plugins", () => {
     } finally {
       server.close();
     }
+  });
+});
+
+describe("embed providers", () => {
+  const embeds = async (id: string, client = new Client(app)) =>
+    ((await client.get("/api/plugins")).json().plugins as { id: string; embeds: { id: string; origins: string[] }[] }[]).find((p) => p.id === id)!.embeds;
+
+  it("come from plugins that are on, one with only a manifest included, without the entries that can't be used", async () => {
+    expect(await embeds("miro")).toEqual([]);
+    await boris.patch("/api/admin/plugins/miro", { enabled: true });
+    expect(await embeds("miro")).toEqual([MIRO]);
+    expect((await embeds("embed")).map((e) => e.id)).toEqual(["spotify", "spotify_list", "figma", "google_maps", "codepen"]);
+    await boris.patch("/api/admin/plugins/embed", { enabled: false });
+    expect(await embeds("embed")).toEqual([]);
+  });
+
+  it("include the sites the administrator allows, exact https origins only", async () => {
+    const save = (allowedSites: string) => boris.patch("/api/admin/plugins/embed", { values: { allowedSites } });
+    expect((await save("https://grafana.example.org\nhttps://*.example.org")).statusCode).toBe(400);
+    expect((await save("https://grafana.example.org/d/1")).statusCode).toBe(400);
+    const saved = await save(" https://grafana.example.org/ https://tools.example.org:8443 ");
+    expect(saved.json().plugin.values.allowedSites).toBe("https://grafana.example.org\nhttps://tools.example.org:8443");
+    expect((await embeds("embed")).slice(5)).toEqual([
+      { id: "site", name: "grafana.example.org", match: ["grafana.example.org"], origins: ["https://grafana.example.org"] },
+      { id: "site", name: "tools.example.org:8443", match: ["tools.example.org:8443"], origins: ["https://tools.example.org:8443"] },
+    ]);
+    // A value stored some other way is checked again when it is read.
+    const settings = { allowedSites: "https://*.example.org https://ok.example.org" };
+    app.db.update(plugins).set({ settings }).where(eq(plugins.id, "embed")).run();
+    expect((await embeds("embed")).slice(5).map((e) => e.origins)).toEqual([["https://ok.example.org"]]);
   });
 });
 

@@ -178,7 +178,7 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
                 ) : (
                   <>
                     {changes && <p className="mb-3 text-sm text-neutral-500">{t("history.firstVersion")}</p>}
-                    <ReadOnly content={version.data.content as JSONContent} />
+                    <ReadOnly content={version.data.content as JSONContent} workspaceId={page.workspaceId} />
                   </>
                 ))}
             </>
@@ -268,22 +268,22 @@ function Changes({ before, after, loading, onRestore }: { before: Node | undefin
   );
 }
 
-function ReadOnly({ content }: { content: JSONContent }) {
+function ReadOnly({ content, workspaceId }: { content: JSONContent; workspaceId: string }) {
   const plugins = usePlugins();
   if (!plugins.data && !plugins.isError) return null;
-  return <ReadOnlyEditor content={content} plugins={plugins.data ?? []} />;
+  return <ReadOnlyEditor content={content} plugins={plugins.data ?? []} workspaceId={workspaceId} />;
 }
 
-function ReadOnlyEditor({ content, plugins }: { content: JSONContent; plugins: ClientPluginInfo[] }) {
+function ReadOnlyEditor({ content, plugins, workspaceId }: { content: JSONContent; plugins: ClientPluginInfo[]; workspaceId: string }) {
   const qc = useQueryClient();
   const editor = useEditor(
     {
       editable: false,
       content,
-      extensions: baseExtensions({ collaborative: false, plugins, pageLink: { titleFor: (id) => cachedPageTitle(qc, id) } }),
+      extensions: baseExtensions({ collaborative: false, plugins, workspaceId, pageLink: { titleFor: (id) => cachedPageTitle(qc, id) } }),
       editorProps: { attributes: { class: "nibloft-content" } },
     },
-    [content, plugins],
+    [content, plugins, workspaceId],
   );
   return <EditorContent editor={editor} />;
 }
