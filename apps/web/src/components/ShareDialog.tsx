@@ -87,7 +87,13 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
   const [newRole, setNewRole] = useState<PageRole>("viewer");
   const [copied, setCopied] = useState(false);
 
-  const invalidate = () => Promise.all([qc.invalidateQueries({ queryKey: ["shares", page.id] }), qc.invalidateQueries({ queryKey: ["public-link", page.id] })]);
+  const invalidate = () =>
+    Promise.all([
+      qc.invalidateQueries({ queryKey: ["shares", page.id] }),
+      qc.invalidateQueries({ queryKey: ["public-link", page.id] }),
+      // Someone new to them can be mentioned from now on.
+      qc.invalidateQueries({ queryKey: ["users"] }),
+    ]);
 
   const setShare = useMutation({
     // "group:<id>" picked: the page is shared with the group.
@@ -99,8 +105,7 @@ function ScopedShareDialog({ page, onClose, scope }: { page: PageDetail; onClose
     },
     onSuccess: () => {
       setNewUser("");
-      // Someone new to them can be mentioned from now on.
-      return Promise.all([invalidate(), qc.invalidateQueries({ queryKey: ["users"] })]);
+      return invalidate();
     },
   });
   const removeShare = useMutation({

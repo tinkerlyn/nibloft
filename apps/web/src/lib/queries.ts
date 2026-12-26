@@ -23,8 +23,12 @@ export const keys = {
  * otherwise ask again as it appears. Live events and the person's own changes invalidate what they change before that.
  */
 const MINUTE = 60_000;
-/** The page lists: each change to them sends an event, so while the stream is up they only go out of date by it. */
-const listFreshness = () => (liveStream.connected ? 5 * MINUTE : 10_000);
+/**
+ * The page lists: each change to them sends an event, so while the stream is up they only go out of date by it. Not a
+ * list read before the stream was up: nothing told about the changes in between.
+ */
+const listFreshness = ({ state }: { state: { dataUpdatedAt: number } }) =>
+  liveStream.connected && state.dataUpdatedAt >= liveStream.since ? 5 * MINUTE : 10_000;
 
 export function useWorkspaces() {
   return useQuery({
@@ -109,6 +113,10 @@ export function knownPage(qc: QueryClient, id: string) {
 }
 export type KnownPage = NonNullable<ReturnType<typeof knownPage>>;
 
+/** Whether it is a list of pages (a space's, shared, favorites) with this page in it. */
+const listsPage = ({ queryKey, state }: Query, id: string) =>
+  ["pages", "shared", "favorites"].includes(String(queryKey[0])) && Array.isArray(state.data) && (state.data as PageSummary[]).some((page) => page.id === id);
+
 /** Use the same label as PageLinkView on copy, without fetching or changing the stored document. */
 export function cachedPageTitle(qc: QueryClient, id: string) {
   const page = listedPages(qc).get(id);
@@ -132,15 +140,19 @@ export async function showSavedPage(qc: QueryClient, id: string, patch: Partial<
   const stamp = sessionStamp();
   const page = { queryKey: keys.page(id), exact: true };
   const reloading = qc.isFetching(page) > 0;
-  await qc.cancelQueries(page);
+  const shown = { ...(patch.title !== undefined && { title: patch.title }), ...(patch.icon !== undefined && { icon: patch.icon }) };
+  const lists = Object.keys(shown).length ? qc.getQueryCache().findAll({ predicate: (query) => listsPage(query, id) }) : [];
+  const outdated = lists.filter(({ state }) => state.isInvalidated || state.fetchStatus !== "idle");
+  await Promise.all([qc.cancelQueries(page), qc.cancelQueries({ predicate: (query) => lists.includes(query) })]);
   if (stamp === sessionStamp() && canCacheSavedPage(id)) {
     qc.setQueryData<PageDetail>(keys.page(id), (current) => current && { ...current, ...patch });
-    const shown = { ...(patch.title !== undefined && { title: patch.title }), ...(patch.icon !== undefined && { icon: patch.icon }) };
-    if (Object.keys(shown).length)
-      qc.setQueriesData<PageSummary[]>({ predicate: ({ queryKey }) => ["pages", "shared", "favorites"].includes(String(queryKey[0])) }, (list) =>
-        list?.some((page) => page.id === id) ? list.map((page) => (page.id === id ? { ...page, ...shown } : page)) : undefined,
-      );
+    // As old as before: this says nothing of the other pages in the list.
+    for (const { queryKey, state } of lists)
+      qc.setQueryData<PageSummary[]>(queryKey, (list) => list?.map((page) => (page.id === id ? { ...page, ...shown } : page)), {
+        updatedAt: state.dataUpdatedAt,
+      });
   }
+  if (outdated.length) void qc.invalidateQueries({ predicate: (query) => outdated.includes(query) });
   if (reloading) void qc.invalidateQueries(page);
   // A row's title and icon are also in the databases kept from before: going back to one shows them at once.
   const { title, icon } = patch;
@@ -174,8 +186,9 @@ export const pageQuery = (id: string) =>
       }
     },
     // Short: others' changes to the cover, width or description send no event. A row is always asked for again: its
-    // title and icon also change in its database's table, which says nothing here.
-    staleTime: ({ state }) => (state.data?.kind === "row" ? 0 : 10_000),
+    // title and icon also change in its database's table, which says nothing here. So is any page while the event
+    // stream is down: nothing would tell that it is no longer shared.
+    staleTime: ({ state }) => (state.data?.kind === "row" || !liveStream.connected ? 0 : 10_000),
     // A page opened earlier shows at once, and is read again behind.
     gcTime: 30 * MINUTE,
   });

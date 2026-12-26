@@ -1,7 +1,7 @@
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { PageDetail } from "@nibloft/shared";
 import { afterEach, expect, it, vi } from "vitest";
-import { refreshSharingViews, refreshTree } from "../src/lib/live";
+import { refreshGrantAccess, refreshSharingViews, refreshTree } from "../src/lib/live";
 import { keys, PAGE_VIEW } from "../src/lib/queries";
 import { teamDirectoryKey } from "../src/team-workspaces/client";
 
@@ -81,9 +81,27 @@ it("asks again for a page opened earlier in the space, once it is shown again", 
   await refreshTree(qc, "w1");
   expect(qc.getQueryState(keys.page("before"))?.isInvalidated).toBe(true);
   expect(qc.getQueryState(keys.page("elsewhere"))?.isInvalidated).toBe(false);
-  await refreshTree(qc);
-  expect(qc.getQueryState(keys.page("elsewhere"))?.isInvalidated).toBe(true);
   expect(qc.getQueryState(body)?.isInvalidated).toBe(false);
+  // After a lost connection or changed access, nothing kept of a page shows before the server allowed it again.
+  const shown = openPage(qc, "shown", "w2", async () => "Ouverte");
+  await refreshTree(qc);
+  expect(
+    qc
+      .getQueryCache()
+      .findAll({ queryKey: ["page"] })
+      .map(({ queryKey }) => queryKey[1]),
+  ).toEqual(["shown"]);
+  shown.unsubscribe();
+});
+
+it("asks again for the people and groups one sees when one's access changed", async () => {
+  const qc = new QueryClient();
+  clients.push(qc);
+  qc.setQueryData(keys.users, [{ id: "u1", name: "Avery" }]);
+  qc.setQueryData(keys.groups, [{ id: "g1", name: "Design" }]);
+  await refreshGrantAccess(qc);
+  expect(qc.getQueryState(keys.users)?.isInvalidated).toBe(true);
+  expect(qc.getQueryState(keys.groups)?.isInvalidated).toBe(true);
 });
 
 it("clears stale sharing data and prevents an in-flight directory read from restoring it", async () => {

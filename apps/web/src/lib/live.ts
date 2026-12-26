@@ -32,9 +32,12 @@ type LiveEvent =
  * and lists, and the pages open in that space, which may have been renamed, moved, put in the trash or restored by
  * someone else (a page in the trash no longer loads, and shows as such). Only the page views reload: links and tabs
  * showing a page keep what they have (each reload is a request), and the pages opened before reload when next shown.
+ * Without a space, access may have changed too: what was kept of pages no longer shown goes, so that none shows again
+ * before the server allowed it.
  */
-export const refreshTree = (qc: QueryClient, workspaceId?: string) =>
-  Promise.all([
+export const refreshTree = (qc: QueryClient, workspaceId?: string) => {
+  if (!workspaceId) qc.removeQueries({ queryKey: ["page"], predicate: (query) => query.getObserversCount() === 0 });
+  return Promise.all([
     qc.invalidateQueries({ queryKey: workspaceId ? keys.pages(workspaceId) : ["pages"] }),
     qc.invalidateQueries({
       queryKey: ["page"],
@@ -59,6 +62,7 @@ export const refreshTree = (qc: QueryClient, workspaceId?: string) =>
     qc.invalidateQueries({ queryKey: ["library"] }),
     qc.invalidateQueries({ queryKey: ["graph"] }),
   ]);
+};
 
 export const refreshSharingViews = (qc: QueryClient) =>
   Promise.all([
@@ -76,6 +80,9 @@ export function refreshGrantAccess(qc: QueryClient) {
     qc.resetQueries({ queryKey: teamWorkspacesKey }),
     qc.invalidateQueries({ queryKey: ["page"] }),
     qc.invalidateQueries({ queryKey: ["file-info"] }),
+    // The people and groups one sees are those one shares something with.
+    qc.invalidateQueries({ queryKey: keys.users }),
+    qc.invalidateQueries({ queryKey: keys.groups }),
     refreshSharingViews(qc),
     refreshTree(qc),
   ]);
@@ -133,6 +140,7 @@ export function useLiveEvents(signedIn: boolean) {
         ]);
       }
       opened = liveStream.connected = true;
+      liveStream.since = openedAt;
       emitSurfaceEvent({ type: "connected" });
     };
     const onError = () => {

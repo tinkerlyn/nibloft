@@ -43,7 +43,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   qc.clear();
-  liveStream.connected = false;
+  Object.assign(liveStream, { connected: false, since: 0 });
   vi.clearAllMocks();
 });
 
@@ -129,7 +129,46 @@ it("keeps lists for long only while live events tell about them, and always asks
   liveStream.connected = true;
   expect(stale(list, 60_000, [])).toBe(false);
   expect(stale(list, 301_000, [])).toBe(true);
+  // Read before the stream was up: a change in between was told to nobody.
+  liveStream.since = Date.now() - 30_000;
+  expect(stale(list, 60_000, [])).toBe(true);
+  expect(stale(list, 20_000, [])).toBe(false);
   expect(stale(pageQuery("p"), 5_000, { id: "p", kind: "page" } as PageDetail)).toBe(false);
   expect(stale(pageQuery("p"), 11_000, { id: "p", kind: "page" } as PageDetail)).toBe(true);
   expect(stale(pageQuery("r"), 1, { id: "r", kind: "row" } as PageDetail)).toBe(true);
+  // Without the stream, nothing would tell that the page is no longer shared.
+  liveStream.connected = false;
+  expect(stale(pageQuery("p"), 1, { id: "p", kind: "page" } as PageDetail)).toBe(true);
+});
+
+it("doesn't let a list on its way bring the title from before the save back, nor take an outdated list for a new one", async () => {
+  let server = "Plan";
+  const shown: string[] = [];
+  const observer = new QueryObserver(qc, {
+    queryKey: keys.pages("w1"),
+    staleTime: Infinity,
+    queryFn: async () => {
+      const read = server;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return [page("sub", read), page("new", "Added by someone else")];
+    },
+  });
+  const stop = observer.subscribe(({ data }) => void (data && shown.push(data.find((item) => item.id === "sub")!.title)));
+  void qc.invalidateQueries({ queryKey: keys.pages("w1") });
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  server = "Roadmap";
+  await showSavedPage(qc, "sub", { title: "Roadmap" });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  expect(shown.slice(shown.indexOf("Roadmap"))).not.toContain("Plan");
+  // What the cancelled answer was for still arrives.
+  expect(qc.getQueryData<PageSummary[]>(keys.pages("w1"))?.map((item) => item.id)).toEqual(["sub", "new"]);
+  stop();
+
+  const read = Date.now() - 40_000;
+  qc.setQueryData(keys.favorites, [page("sub", "Plan")], { updatedAt: read });
+  await showSavedPage(qc, "sub", { title: "Launch" });
+  expect(qc.getQueryState(keys.favorites)).toMatchObject({ dataUpdatedAt: read, isInvalidated: false });
+  await qc.invalidateQueries({ queryKey: keys.favorites });
+  await showSavedPage(qc, "sub", { title: "Launch 2" });
+  expect(qc.getQueryState(keys.favorites)).toMatchObject({ isInvalidated: true, data: [{ title: "Launch 2" }] });
 });

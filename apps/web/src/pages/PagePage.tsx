@@ -33,8 +33,9 @@ import {
   type PageSummary,
   type PropertiesView,
 } from "@nibloft/shared";
-import { api, ApiError, isOnline } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { surfaceStreamConnected } from "../lib/live";
+import { useVisit } from "../lib/visit";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
 import { OpenPageContext, useOpenResource } from "../lib/open-resource";
 import { offlineAccessMessage } from "../lib/offline-access-message";
@@ -90,11 +91,7 @@ export function PagePage({ id: given }: { id?: string }) {
   useOpenResource(id, page.data?.breadcrumb?.map((above) => above.id));
   const unavailable = page.isError && page.error instanceof ApiError && [401, 403, 404].includes(page.error.status);
   useWorkspacePolicy(unavailable ? undefined : page.data?.workspaceId);
-  // "Recently visited": said once per opening, here only. Reading a page (a link's title, a reload) is not opening it.
-  const opened = page.data && !unavailable && !page.data.home && page.data.kind !== "block" ? page.data.id : undefined;
-  useEffect(() => {
-    if (opened && isOnline()) void api(`/pages/${opened}/visit`, { method: "POST" }).catch(() => {});
-  }, [opened]);
+  useVisit(page.data && !unavailable && !page.data.home && page.data.kind !== "block" ? page.data.id : undefined);
   if (page.isLoading) return <PageSkeleton page={knownPage(qc, id)} />;
   if (page.error instanceof ApiError && page.error.code === "offline_access_locked") {
     return <p className="p-6 text-sm text-neutral-500" role="status">{offlineAccessMessage()}</p>;
@@ -228,9 +225,9 @@ function PageView({ page }: { page: PageDetail }) {
     // On the page as it is now (it may have been refetched since this save started), and not undone by a stale reload.
     if (saved) await showSavedPage(qc, page.id, patch);
     // The lists already have the new title or icon, and the server's event reloads them. Without the event stream they
-    // are asked for here; also for a template, which leaves the lists (or comes back) without an event.
+    // are asked for here.
     const inLists = patch.title !== undefined || patch.icon !== undefined;
-    if (saved && (patch.template !== undefined || (inLists && !surfaceStreamConnected()))) {
+    if (saved && inLists && !surfaceStreamConnected()) {
       await Promise.all([qc.invalidateQueries({ queryKey: keys.pages(page.workspaceId) }), qc.invalidateQueries({ queryKey: keys.shared })]);
     }
     if (page.kind === "database") await qc.invalidateQueries({ queryKey: dbKey(page.id) });
