@@ -209,6 +209,10 @@ that `embeds.ts` checks when a plugin loads and `apps/web/src/plugins/embeds.ts`
 
 - `pages/` are the screens, `components/` what they share, `editor/` the TipTap editor and its blocks,
   `database/` the views and cells, `buttons/`, `comments/`, `plugins/` their features.
+- A visitor downloads what they need (`lib/screens.ts`): the sign-in page and public forms come with the app itself; public
+  pages, the signed-in app (`places.ts`), settings, administration and the graph are loaded when opened, or ahead of time
+  with `preloadPlace(path)`. Of the languages, only English is in the app's code; `lib/i18n.ts` loads the person's own
+  before anything is drawn. `vite.chunks.ts` keeps the number of files the app starts with small.
 - Data comes through TanStack Query (`lib/queries.ts`, `lib/api.ts`); the server pushes "this changed" events
   (`lib/live.ts`) that refresh what is on screen.
 - Offline (`lib/offline.ts` and the service worker): pages already opened are kept in the browser, page content

@@ -73,7 +73,8 @@ function retrySignOut() {
   return signingOut;
 }
 
-export async function readSession(): Promise<PublicUser | null> {
+/** Who is signed in. `prepare` gets ready what the app needs to be drawn for them, while the rest is checked. */
+export async function readSession(prepare?: (user: PublicUser) => Promise<unknown>): Promise<PublicUser | null> {
   if (hasPendingSignOut()) {
     await retrySignOut();
     return null;
@@ -94,11 +95,16 @@ export async function readSession(): Promise<PublicUser | null> {
   // Only a live session check can unlock the retained editor data.
   if (!isCurrentSession() || (isOfflineDataPaused() && session.fromOffline)) return null;
   const { user } = session.data;
+  const prepared = prepare?.(user);
   const claim = await claimOfflineData(user.id, isCurrentSession, session.fromOffline);
   if (!claim || !isCurrentSession()) return null;
   startPolicySession(user.id, user.role === "guest", session.fromOffline);
   if (!session.fromOffline) {
     await waitForAccountPolicy();
+    if (!isCurrentSession() || isOfflineDataPaused()) return null;
+  }
+  if (prepared) {
+    await prepared;
     if (!isCurrentSession() || isOfflineDataPaused()) return null;
   }
   if (claim === "activated" && !session.fromOffline) void flush(true);

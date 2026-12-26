@@ -71,6 +71,9 @@ export function hasExpiredOfflineSession() {
   return isOfflineDataPaused() && !!storedOwner();
 }
 
+/** Whether the last session here has not ended, as far as this browser knows: a guess, to load ahead what it needs. */
+export const expectsSession = () => !!storedOwner() && !isOfflineDataPaused();
+
 export function subscribeToOfflinePause(listener: () => void) {
   const onStorage = (event: StorageEvent) => {
     if (event.key === OFFLINE_PAUSED_KEY && event.newValue === "1") listener();

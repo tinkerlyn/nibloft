@@ -1,4 +1,4 @@
-import { lazy, Suspense, useSyncExternalStore } from "react";
+import { lazy, Suspense, useEffect, useSyncExternalStore } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { signOut } from "./lib/session-actions";
 import { useSession } from "./lib/session";
@@ -7,13 +7,12 @@ import { ForgotPasswordPage, ResetPasswordPage } from "./pages/PasswordPages";
 import { MobileStepUpPage } from "./pages/MobileStepUpPage";
 import { LoginPage } from "./pages/LoginPage";
 import { InvitePage } from "./pages/InvitePage";
-import { AppShell } from "./components/AppShell";
-import { SetupAssistantPage } from "./pages/SetupAssistant";
-import { PublicPage } from "./pages/PublicPage";
 import { OauthAuthorizePage } from "./pages/OauthAuthorizePage";
 import { PublicFormPage } from "./pages/PublicFormPage";
 import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
+import { ChunkErrorBoundary } from "./components/ChunkErrorBoundary";
 import { t } from "@nibloft/shared";
+import { AppShell, preloadApp, preloadPlace, preloadRest, PublicPage, SetupAssistantPage } from "./lib/screens";
 import { placeRoutes } from "./routes";
 import { accountAuthorization, authorizationGeneration, authorizationVersion, subscribeAuthorization } from "./lib/offline-authorization";
 import { isWaitingForServer, subscribeServerWait } from "./lib/server-identity";
@@ -53,10 +52,14 @@ export function App() {
   }
   if (location.pathname.startsWith("/p/")) {
     return (
-      <Routes>
-        <Route path="/p/:token" element={<PublicPage />} />
-        <Route path="/p/:token/:pageId" element={<PublicPage />} />
-      </Routes>
+      <ChunkErrorBoundary resetOn={location.key}>
+        <Suspense fallback={null}>
+          <Routes>
+            <Route path="/p/:token" element={<PublicPage />} />
+            <Route path="/p/:token/:pageId" element={<PublicPage />} />
+          </Routes>
+        </Suspense>
+      </ChunkErrorBoundary>
     );
   }
   return <PrivateApp />;
@@ -68,13 +71,23 @@ function PrivateApp() {
   const paused = useSyncExternalStore(subscribeServerWait, isWaitingForServer);
   const authorization = accountAuthorization();
   const location = useLocation();
+  const account = user?.id;
+  useEffect(() => {
+    if (loading) return;
+    if (!user) return preloadApp();
+    // At once, the app's frame and the place asked for; the rest once that is there.
+    void preloadPlace(window.location.pathname);
+    return preloadRest(user);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once for each account, not at each reading of the session
+  }, [loading, account]);
   if (signingOut)
     return (
       <div className="flex h-full items-center justify-center p-4 text-center text-sm text-neutral-500" role="status">
         {t("offline.signOutPending")}
       </div>
     );
-  if (loading) return <div className="flex h-full items-center justify-center text-sm text-neutral-500">{t("common.loading")}</div>;
+  const loadingScreen = <div className="flex h-full items-center justify-center text-sm text-neutral-500">{t("common.loading")}</div>;
+  if (loading) return loadingScreen;
 
   if (needsSetup) {
     return (
@@ -116,15 +129,20 @@ function PrivateApp() {
   }
 
   return (
-    <Routes key={authorizationGeneration()}>
-      {/* Signed in while the login page was open: go where the visitor was headed (a consent page, a shared link). */}
-      <Route path="/login" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
-      <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
-      {/* The setup assistant takes the whole screen, without the sidebar. */}
-      {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}
-      {/* The places of the app, also shown in the side pane of the split view (routes.tsx). */}
-      <Route element={<AppShell />}>{placeRoutes(user)}</Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+    <ChunkErrorBoundary resetOn={location.key}>
+      {/* The same screen as while the session is read: nothing changes on screen until the app's frame is there. */}
+      <Suspense fallback={loadingScreen}>
+        <Routes key={authorizationGeneration()}>
+          {/* Signed in while the login page was open: go where the visitor was headed (a consent page, a shared link). */}
+          <Route path="/login" element={<Navigate to={returnAfterLogin(location.state)} replace />} />
+          <Route path="/oauth/authorize" element={<OauthAuthorizePage />} />
+          {/* The setup assistant takes the whole screen, without the sidebar. */}
+          {user.role === "admin" && <Route path="/admin/setup" element={<SetupAssistantPage />} />}
+          {/* The places of the app, also shown in the side pane of the split view (routes.tsx). */}
+          <Route element={<AppShell />}>{placeRoutes(user)}</Route>
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
+    </ChunkErrorBoundary>
   );
 }

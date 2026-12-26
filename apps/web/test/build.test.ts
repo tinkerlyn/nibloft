@@ -1,0 +1,59 @@
+import { fileURLToPath } from "node:url";
+import { CATALOGUES, completion, LOCALES, type Catalogue } from "@nibloft/shared";
+import { build, type Rolldown } from "vite";
+import { beforeAll, describe, expect, it } from "vitest";
+
+type Chunk = Rolldown.OutputChunk;
+let chunks: Chunk[];
+/** The files a browser needs before a part of the app can run. */
+let withImports: (chunk: Chunk) => Set<Chunk>;
+let start: Set<Chunk>;
+
+beforeAll(async () => {
+  const result = await build({
+    root: fileURLToPath(new URL("../", import.meta.url)),
+    logLevel: "silent",
+    publicDir: false,
+    build: { write: false, minify: false },
+  });
+  if (Array.isArray(result) || !("output" in result)) throw new Error("Expected a web build with one output");
+  chunks = result.output.flatMap((file) => (file.type === "chunk" ? [file] : []));
+  withImports = (chunk) => {
+    const found = new Set([chunk]);
+    for (const { imports } of found) for (const other of chunks) if (imports.includes(other.fileName)) found.add(other);
+    return found;
+  };
+  start = withImports(chunks.find((chunk) => chunk.isEntry)!);
+}, 120_000);
+
+const has = (files: Iterable<Chunk>, module: RegExp) => [...files].some((chunk) => chunk.moduleIds.some((id) => module.test(id)));
+
+describe("the built app", () => {
+  it("starts with English alone, has the other languages apart, and knows how complete each is", () => {
+    const code = [...start].map((chunk) => chunk.code.replace(/\s/g, "")).join("");
+    const text = (catalogue: Catalogue) => JSON.stringify(catalogue["offline.screenFailed"]);
+    expect(code.includes(text(CATALOGUES.en).replace(/\s/g, ""))).toBe(true);
+    for (const locale of LOCALES.filter((l) => l !== "en")) {
+      expect(code.includes(text(CATALOGUES[locale]).replace(/\s/g, "")), locale).toBe(false);
+      expect(
+        chunks.filter((chunk) => chunk.code.includes(text(CATALOGUES[locale]))),
+        locale,
+      ).toHaveLength(1);
+      expect(code.includes(`["${locale}",${completion(locale)}]`), locale).toBe(true);
+    }
+  });
+
+  it("starts without the editor, and gets it and the signed-in app in a few files", () => {
+    const editor = /prosemirror|@tiptap/;
+    expect(has(start, editor)).toBe(false);
+    for (const [part, files] of [
+      ["places.ts", 2],
+      ["pages/PublicPage.tsx", 1],
+    ] as const) {
+      const chunk = chunks.find(({ moduleIds }) => moduleIds.some((id) => id.endsWith(`/apps/web/src/${part}`)))!;
+      const needed = [...withImports(chunk)].filter((other) => !start.has(other));
+      expect(has(needed, editor), part).toBe(true);
+      expect(needed.length, part).toBeLessThanOrEqual(files);
+    }
+  });
+});

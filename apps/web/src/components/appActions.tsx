@@ -118,6 +118,6 @@ export function useAppActions({ capture, newSpace, gallery }: { capture: () => v
 /** As in the account page: saved for the account, then everything is drawn again in the new language. */
 async function changeLanguage(locale: Locale) {
   await api("/auth/me", { method: "PATCH", body: { locale } });
-  setLocale(locale);
+  await setLocale(locale);
   window.location.reload();
 }

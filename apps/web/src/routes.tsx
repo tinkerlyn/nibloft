@@ -1,20 +1,29 @@
-import { lazy, Suspense } from "react";
-import { Route } from "react-router-dom";
+import { Suspense } from "react";
+import { Outlet, Route } from "react-router-dom";
 import type { PublicUser } from "@nibloft/shared";
-import { GuestHomePage, HomePage } from "./pages/HomePage";
-import { AdminPage } from "./pages/AdminPage";
-import { PagePage } from "./pages/PagePage";
-import { WorkspacePage } from "./pages/WorkspacePage";
-import { TrashPage } from "./pages/TrashPage";
-import { RemindersPage } from "./pages/RemindersPage";
-import { CapturePage } from "./components/QuickCapture";
-import { AccountPage } from "./pages/AccountPage";
-import { LibraryPage } from "./pages/LibraryPage";
-import { TasksPage } from "./tasks/TasksPage";
-import { FilePage } from "./pages/FilePage";
+import {
+  AccountPage,
+  AdminPage,
+  CapturePage,
+  FilePage,
+  GraphPage,
+  GuestHomePage,
+  HomePage,
+  LibraryPage,
+  PagePage,
+  PageSkeleton,
+  RemindersPage,
+  TasksPage,
+  TrashPage,
+  WorkspacePage,
+} from "./lib/screens";
 
-// The graph (and its layout code) loads only when opened.
-const GraphPage = lazy(() => import("./pages/GraphPage").then((m) => ({ default: m.GraphPage })));
+/** Around all the places, so that the one shown stays until the code of the next one is there. */
+const PLACE = (
+  <Suspense fallback={<PageSkeleton />}>
+    <Outlet />
+  </Suspense>
+);
 
 /**
  * The places of the app, inside its frame. Drawn by the main pane (under the app shell) and by the side pane of the
@@ -22,21 +31,14 @@ const GraphPage = lazy(() => import("./pages/GraphPage").then((m) => ({ default:
  */
 export function placeRoutes(user: Pick<PublicUser, "role">) {
   return (
-    <>
+    <Route element={PLACE}>
       <Route index element={user.role === "guest" ? <GuestHomePage /> : <HomePage />} />
       <Route path="/page/:id" element={<PagePage />} />
       <Route path="/file/:attachmentId" element={<FilePage />} />
       <Route path="/workspace/:id" element={<WorkspacePage />} />
       <Route path="/trash" element={<TrashPage />} />
       <Route path="/pages" element={<LibraryPage />} />
-      <Route
-        path="/graph"
-        element={
-          <Suspense fallback={null}>
-            <GraphPage />
-          </Suspense>
-        }
-      />
+      <Route path="/graph" element={<GraphPage />} />
       <Route path="/reminders" element={<RemindersPage />} />
       <Route path="/tasks" element={<TasksPage />} />
       {user.role !== "guest" && <Route path="/capture" element={<CapturePage />} /> }
@@ -45,6 +47,6 @@ export function placeRoutes(user: Pick<PublicUser, "role">) {
       <Route path="/account/:section" element={<AccountPage />} />
       {user.role === "admin" && <Route path="/admin" element={<AdminPage />} />}
       {user.role === "admin" && <Route path="/admin/:section" element={<AdminPage />} />}
-    </>
+    </Route>
   );
 }
