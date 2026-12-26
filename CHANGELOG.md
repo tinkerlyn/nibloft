@@ -8,6 +8,18 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-26
+
+- **Write Documents on the iPad** (iPad): Edit text, lists, to-dos, quotes, callouts, code blocks and toggles in a native editor, also offline and while others work on the same page. The editor is new, and tables, images and other special blocks can only be viewed there for now.
+- **Boards, calendars and timelines** (iPad): Database views open as they do in the browser, and you can drag cards and entries to move or reschedule them.
+- **Public links show only what you choose**: Pick which views of a database a public link shows. Visitors get the rows and columns of those views and nothing else.
+- **PDFs, Notebooks and Whiteboards** (iPad): Search a PDF and highlight its text, add, move and delete Notebook sheets, and put text, sticky notes and shapes on a Whiteboard.
+- **Pinned panes**: With two panes side by side, pin one to keep it in place. Links, the sidebar and search then open pages in the other one.
+- **Typing is kept in more cases**: The editor reconnects and saves your text when someone moves the page you have open, and a tab left open during an update no longer reloads by itself while you type.
+- **Accounts and teams**: Administrators can delete someone's account and choose the next owner of their team. Through a new API, a server can also have teams with their own spaces, and limits for each account or team.
+
+[All changes in 0.3.0](https://github.com/tinkerlyn/nibloft/releases/tag/v0.3.0)
+
 ## [0.2.0] - 2026-12-18
 
 - **Nibloft for iPad** (iPad): A new iPad app where you can read pages, edit databases, comment and write with Apple Pencil, even offline.
