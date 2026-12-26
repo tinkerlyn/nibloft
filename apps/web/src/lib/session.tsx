@@ -222,11 +222,7 @@ export function watchSessionAccess(qc: QueryClient) {
 }
 
 /** The session, once the texts in its user's language are there: the app is never drawn in another one first. */
-async function readSessionInLanguage() {
-  const user = await readSession();
-  if (user && user.locale !== currentLocale()) await loadLocale(user.locale);
-  return user;
-}
+const readSessionInLanguage = () => readSession((user) => loadLocale(user.locale));
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();

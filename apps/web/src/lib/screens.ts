@@ -62,6 +62,8 @@ const admin = code(() => Promise.all([import("../pages/AdminPage"), import("../p
 
 export const PublicPage = screen(publicPage, (m) => m.PublicPage);
 export const AppShell = screen(places, (m) => m.AppShell);
+/** While one of the others loads. It is there as soon as the frame is. */
+export const PageSkeleton = screen(places, (m) => m.PageSkeleton);
 export const HomePage = screen(places, (m) => m.HomePage);
 export const GuestHomePage = screen(places, (m) => m.GuestHomePage);
 export const PagePage = screen(places, (m) => m.PagePage);
@@ -111,14 +113,12 @@ export function preloadRest(user: Pick<PublicUser, "role">): () => void {
   return () => clearTimeout(timer);
 }
 
-/** Loads the app while someone fills in the sign-in form; a visitor who does nothing there downloads nothing more. */
-export function preloadOnUse(): () => void {
-  const events = ["pointerdown", "keydown", "input"];
-  const stop = () => events.forEach((event) => document.removeEventListener(event, start, true));
-  const start = () => {
-    stop();
-    void idle().then(places.preload);
-  };
-  events.forEach((event) => document.addEventListener(event, start, true));
-  return stop;
+/**
+ * Loads the app while the sign-in page is on screen and the browser has nothing to do. Not only once someone types: with
+ * a saved password, signing in is a single click, and the app would then have to be waited for.
+ */
+export function preloadApp(): () => void {
+  let left = false;
+  void idle().then(() => (left ? undefined : places.preload()));
+  return () => void (left = true);
 }

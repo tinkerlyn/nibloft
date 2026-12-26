@@ -28,10 +28,11 @@ const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: false, refetchOnWindowFocus: false, networkMode: "always" }, mutations: { networkMode: "always" } },
 });
 
+// Someone who was signed in here: the code of the app and of the place asked for comes along with the texts and the session.
+if (expectsSession() && !/^\/[pf]\//.test(window.location.pathname)) void preloadPlace(window.location.pathname);
+
 // Once the texts of the person's language are there, so that nothing is ever drawn in another one.
 void startLocale.then(() => {
-  // Someone who was signed in here: the code of the app and of the place asked for comes along with the session.
-  if (expectsSession() && !/^\/[pf]\//.test(window.location.pathname)) void preloadPlace(window.location.pathname);
   createRoot(document.getElementById("root")!).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>

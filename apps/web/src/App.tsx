@@ -12,7 +12,7 @@ import { PublicFormPage } from "./pages/PublicFormPage";
 import { ConfirmEmailPage } from "./pages/ConfirmEmailPage";
 import { ChunkErrorBoundary } from "./components/ChunkErrorBoundary";
 import { t } from "@nibloft/shared";
-import { AppShell, preloadOnUse, preloadPlace, preloadRest, PublicPage, SetupAssistantPage } from "./lib/screens";
+import { AppShell, preloadApp, preloadPlace, preloadRest, PublicPage, SetupAssistantPage } from "./lib/screens";
 import { placeRoutes } from "./routes";
 import { accountAuthorization, authorizationGeneration, authorizationVersion, subscribeAuthorization } from "./lib/offline-authorization";
 import { isWaitingForServer, subscribeServerWait } from "./lib/server-identity";
@@ -74,7 +74,7 @@ function PrivateApp() {
   const account = user?.id;
   useEffect(() => {
     if (loading) return;
-    if (!user) return preloadOnUse();
+    if (!user) return preloadApp();
     // At once, the app's frame and the place asked for; the rest once that is there.
     void preloadPlace(window.location.pathname);
     return preloadRest(user);

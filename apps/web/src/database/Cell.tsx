@@ -63,7 +63,7 @@ export interface CellProps {
 
 // Inline text ignores overflow. Cap the link at the cell width but leave space after short links for editing.
 const LINK_VALUE = "inline-block max-w-full truncate align-top";
-const EMPTY = <span className="text-neutral-300 dark:text-neutral-600">{t("cell.empty")}</span>;
+const empty = () => <span className="text-neutral-300 dark:text-neutral-600">{t("cell.empty")}</span>;
 
 /** Displays a cell and edits it in place, with an editor suited to the column type. */
 export function Cell(props: CellProps) {
@@ -168,7 +168,7 @@ function ProgressBar({ value, label }: { value: number; label: string }) {
 function Display(props: CellProps) {
   const { prop, value, people, variant, fileUrl = (id) => `/api/attachments/${id}`, related = {}, rowHref = (id) => `/page/${id}` } = props;
   const wrap = variant === "panel" ? "flex flex-wrap gap-1" : "flex gap-1 overflow-hidden whitespace-nowrap";
-  if (value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0)) return variant === "panel" ? EMPTY : null;
+  if (value === null || value === undefined || value === "" || (Array.isArray(value) && value.length === 0)) return variant === "panel" ? empty() : null;
   switch (prop.type) {
     case "title":
       return <span className="font-medium wrap-anywhere">{String(value)}</span>;

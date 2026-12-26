@@ -1,7 +1,6 @@
 import { Suspense } from "react";
 import { Outlet, Route } from "react-router-dom";
 import type { PublicUser } from "@nibloft/shared";
-import { PageSkeleton } from "./components/Skeleton";
 import {
   AccountPage,
   AdminPage,
@@ -12,6 +11,7 @@ import {
   HomePage,
   LibraryPage,
   PagePage,
+  PageSkeleton,
   RemindersPage,
   TasksPage,
   TrashPage,

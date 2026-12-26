@@ -122,7 +122,7 @@ async function fixture({ desktop = false, phone = false, shortSession = false } 
   const { getSessionUser, watchSessionAccess } = await import("../src/lib/session");
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: Infinity } } });
   cleanup.push(() => qc.clear(), watchSessionAccess(qc), trackWorkspacePolicy(personal), trackWorkspacePolicy(shared), endPolicySession);
-  const me = new QueryObserver(qc, { queryKey: ["me"], queryFn: readSession });
+  const me = new QueryObserver(qc, { queryKey: ["me"], queryFn: () => readSession() });
   const capabilities = new QueryObserver(qc, {
     queryKey: capabilitiesKey,
     queryFn: readCapabilities,

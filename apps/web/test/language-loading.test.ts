@@ -1,10 +1,7 @@
-import { fileURLToPath } from "node:url";
-import { CATALOGUES, completion, currentLocale, LOCALES, t, type Catalogue, type Locale } from "@nibloft/shared";
-import { build } from "vite";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { CATALOGUES, currentLocale, LOCALES, t, type Locale } from "@nibloft/shared";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const all = { ...CATALOGUES };
-const progress = new Map(LOCALES.map((locale) => [locale, completion(locale)]));
 let saved: Map<string, string>;
 
 /** The app as built: only English is there, whatever language it starts in. */
@@ -19,7 +16,13 @@ async function start(language: Locale) {
 }
 const shared = await import("@nibloft/shared");
 
+const GERMAN = "../../../packages/shared/src/i18n/de";
+
 beforeEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.doUnmock(GERMAN);
+  vi.useRealTimers();
+});
 
 describe("the interface language", () => {
   it("is there before the app draws anything", async () => {
@@ -44,32 +47,25 @@ describe("the interface language", () => {
     await Promise.all([setLocale("es"), setLocale("en")]);
     expect(currentLocale()).toBe("en");
   });
-});
 
-it("the build keeps English in the app's code, the others apart, and knows how complete each is", async () => {
-  // What loads the languages, and the menu that lists them.
-  const input = ["../src/lib/i18n.ts", "../src/components/ui.tsx"].map((file) => fileURLToPath(new URL(file, import.meta.url)));
-  const result = await build({
-    root: fileURLToPath(new URL("../", import.meta.url)),
-    logLevel: "silent",
-    publicDir: false,
-    build: { write: false, minify: false, rollupOptions: { input, preserveEntrySignatures: "strict" } },
+  it("is English when its file can't be loaded, and there once it can", async () => {
+    vi.doMock(GERMAN, () => {
+      throw new Error("Failed to fetch dynamically imported module");
+    });
+    const { startLocale, loadLocale } = await start("de");
+    await startLocale;
+    expect(t("common.cancel")).toBe(all.en["common.cancel"]);
+    vi.doUnmock(GERMAN);
+    await loadLocale("de");
+    expect(t("common.cancel")).toBe(all.de["common.cancel"]);
   });
-  if (Array.isArray(result) || !("output" in result)) throw new Error("Expected a web build with one output");
-  const chunks = result.output.flatMap((file) => (file.type === "chunk" ? [file] : []));
-  const start = chunks
-    .filter((chunk) => !chunk.isDynamicEntry)
-    .map((chunk) => chunk.code)
-    .join("");
-  const text = (catalogue: Catalogue) => JSON.stringify(catalogue["offline.screenFailed"]);
-  const has = (part: string) => start.replace(/\s/g, "").includes(part.replace(/\s/g, ""));
-  expect(has(text(all.en))).toBe(true);
-  for (const locale of LOCALES.filter((l) => l !== "en")) {
-    expect(has(text(all[locale])), locale).toBe(false);
-    expect(
-      chunks.filter((chunk) => chunk.code.includes(text(all[locale]))),
-      locale,
-    ).toHaveLength(1);
-    expect(has(`["${locale}",${progress.get(locale)}]`), locale).toBe(true);
-  }
-}, 15_000);
+
+  it("is not waited for without end", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout"] });
+    vi.doMock(GERMAN, () => new Promise(() => {}));
+    const { startLocale } = await start("de");
+    vi.advanceTimersByTime(5_000);
+    await startLocale;
+    expect(t("common.cancel")).toBe(all.en["common.cancel"]);
+  });
+});

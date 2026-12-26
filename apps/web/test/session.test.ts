@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "../src/lib/api";
 import { claimOfflineData, clearOfflineData, isOfflineDataPaused } from "../src/lib/offline";
-import { hasPendingSignOut, readSession, signOut } from "../src/lib/session-actions";
+import { discardSessionRead, hasPendingSignOut, readSession, signOut } from "../src/lib/session-actions";
 
 vi.mock("../src/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/api")>()),
@@ -60,6 +60,24 @@ describe("session and offline data", () => {
     });
     await expect(readSession()).resolves.toEqual(user);
     expect(claimOfflineData).toHaveBeenCalledExactlyOnceWith("alice", expect.any(Function), false);
+  });
+
+  it("waits for what the app needs for this user, but not into another session", async () => {
+    const user = { id: "alice" };
+    vi.mocked(fetch).mockImplementation(async () => Response.json({ user }));
+    let ready = () => {};
+    const prepare = vi.fn(() => new Promise<void>((resolve) => (ready = resolve)));
+    const first = readSession(prepare);
+    await vi.waitFor(() => expect(claimOfflineData).toHaveBeenCalledOnce());
+    expect(prepare).toHaveBeenCalledExactlyOnceWith(user);
+    ready();
+    await expect(first).resolves.toEqual(user);
+
+    const second = readSession(prepare);
+    await vi.waitFor(() => expect(claimOfflineData).toHaveBeenCalledTimes(2));
+    discardSessionRead();
+    ready();
+    await expect(second).resolves.toBeNull();
   });
 
   it("keeps all local data when the user declines sign-out", async () => {
