@@ -49,6 +49,9 @@ export function openDb(file: string): Db {
     sqlite.pragma("foreign_keys = ON");
     const db = drizzle(sqlite, { schema }) as Db;
     migrate(db, { migrationsFolder: migrations.drizzle });
+    // After an upgrade, move its writes into the database file and empty the WAL: until then, what a migration erased is
+    // still in both. The connection is new, so any change so far comes from a migration.
+    if (sqlite.prepare("SELECT total_changes()").pluck().get() !== 0) sqlite.pragma("wal_checkpoint(TRUNCATE)");
     migrateMobile(sqlite, migrations.mobile);
     startMobileGeneration(sqlite, sqlite.name);
     return db;

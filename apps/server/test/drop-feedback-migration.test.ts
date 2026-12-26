@@ -86,3 +86,47 @@ it("drops the tables with their rows on upgrade, keeps the accounts, and account
     removeTestTempDirSync(dir);
   }
 });
+
+// With one, the upgrade writes too little for SQLite to checkpoint by itself.
+it.each([1, 20])("erases the text and screenshots of %i report(s) from the database file and its WAL", (reports) => {
+  const dir = makeTestTempDir("erase-feedback-migration-");
+  const file = path.join(dir, "nibloft.db");
+  // Each stretch of 32 bytes carries a mark, so that a leftover of any page shows.
+  const marked = (mark: string, length: number) => Array.from({ length }, (_, i) => `${mark}-${i}`.padEnd(32, ".")).join("");
+  const marks = ["report-title-mark", "report-body-mark", "screenshot-mark", "screenshot-name-mark"];
+  /** The marks that can be read in the files as they are on disk. */
+  const readable = () => {
+    const bytes = Buffer.concat([file, `${file}-wal`].filter((name) => fs.existsSync(name)).map((name) => fs.readFileSync(name)));
+    return marks.filter((mark) => bytes.includes(mark));
+  };
+  try {
+    vi.stubEnv("MIGRATIONS_DIR", migrationFolder(path.join(dir, "old"), journal.entries.filter(({ tag }) => tag < drop)));
+    const { $client: raw } = openDb(file);
+    vi.unstubAllEnvs();
+    raw.exec("INSERT INTO users (id, name, email, password_hash) VALUES ('member', 'Member', 'member@example.test', 'unused')");
+    for (let i = 1; i <= reports; i++) {
+      // Reports within a page and over several, and screenshots of 32 to 640 kB.
+      raw.prepare("INSERT INTO feedback_submissions VALUES (?, 'member', 'bug', ?, ?, NULL, '2026-12-21')").run(`report-${i}`, `report-title-mark-${i}`, marked("report-body-mark", i * 40));
+      raw
+        .prepare("INSERT INTO feedback_attachments VALUES (?, 'member', ?, ?, ?, '2026-12-21')")
+        .run(`file-${i}`, `report-${i}`, `screenshot-name-mark-${i}.png`, Buffer.from(marked("screenshot-mark", i * 1000)));
+    }
+    raw.close();
+    expect(readable()).toEqual(marks);
+
+    const { $client: upgraded } = openDb(file);
+    try {
+      // The server is still running: nothing waits for it to stop.
+      expect(readable()).toEqual([]);
+      expect(upgraded.pragma("secure_delete", { simple: true })).toBe(0);
+      expect(upgraded.pragma("integrity_check")).toEqual([{ integrity_check: "ok" }]);
+      expect(upgraded.prepare("SELECT name FROM users").pluck().all()).toEqual(["Member"]);
+    } finally {
+      upgraded.close();
+    }
+    expect(readable()).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    removeTestTempDirSync(dir);
+  }
+});
