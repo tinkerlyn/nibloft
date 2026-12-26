@@ -1,7 +1,8 @@
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import type { PageDetail } from "@nibloft/shared";
+import { cellMutation, pendingCells } from "../src/database/hooks";
 import { authorizedCollab } from "../src/editor/authorized-collab";
 import { api } from "../src/lib/api";
 import { endPolicySession, startPolicySession, waitForClientPolicy } from "../src/lib/client-policy";
@@ -530,6 +531,16 @@ describe("what else shows a refused resource", () => {
     expect(authorizationGeneration()).toBe(fences.generation);
     await expect(api("/pages/open")).rejects.toMatchObject({ code: "offline_access_locked" });
     expect(authorizationGeneration()).toBe(fences.generation + 1);
+  });
+
+  it("shows a cell edit still on its way to nobody else once its account signed out", () => {
+    const qc = new QueryClient();
+    cleanups.push(() => qc.clear(), watchSessionAccess(qc));
+    const unanswered = { ...cellMutation(qc, "database"), mutationFn: () => new Promise<null>(() => {}) };
+    void new MutationObserver(qc, unanswered).mutate({ rowId: "row", propId: "state", value: "unsent" });
+    expect(pendingCells(qc, "database")).toHaveLength(1);
+    endPolicySession();
+    expect(pendingCells(qc, "database")).toEqual([]);
   });
 
   it("lets a key through that finds an unrelated loss, and stops clicks and keys in what was lost", async () => {

@@ -21,6 +21,7 @@ import {
 } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { Button, ErrorText, Select, useClosing } from "../components/ui";
+import { databaseQuery } from "../database/hooks";
 import { PropertyIcon } from "../database/icons";
 import { BUTTON_STYLES } from "./ButtonAction";
 import { copyText, randomId } from "../lib/browser";
@@ -131,11 +132,7 @@ export function ButtonEditor({
   const [adding, setAdding] = useState(false);
   const target = useRef<((text: string) => void) | null>(null);
   const insertCtx = { focus: (f: (text: string) => void) => (target.current = f), insert: (text: string) => target.current?.(text) };
-  const rowDb = useQuery({
-    queryKey: ["database", rowDatabaseId],
-    queryFn: async () => (await api<{ database: DatabaseData }>(`/databases/${rowDatabaseId}`)).database,
-    enabled: !!rowDatabaseId,
-  });
+  const rowDb = useQuery({ ...databaseQuery(rowDatabaseId ?? ""), enabled: !!rowDatabaseId });
 
   const setStep = (i: number, step: ButtonStep) => setConfig((c) => ({ ...c, steps: c.steps.map((s, k) => (k === i ? step : s)) }));
   const moveStep = (i: number, by: number) =>
@@ -421,11 +418,8 @@ function StepEditor({
 }) {
   const databases = useDatabases();
   const templates = useQuery({ queryKey: ["page-templates"], queryFn: async () => (await api<{ pages: PageSummary[] }>("/pages/templates")).pages });
-  const target = useQuery({
-    queryKey: ["database", step.type === "add_row" ? step.databaseId : null],
-    queryFn: async () => (await api<{ database: DatabaseData }>(`/databases/${(step as { databaseId: string }).databaseId}`)).database,
-    enabled: step.type === "add_row" && !!step.databaseId,
-  });
+  const targetId = (step.type === "add_row" && step.databaseId) || "";
+  const target = useQuery({ ...databaseQuery(targetId), enabled: !!targetId });
   const field = (label: string, input: ReactNode) => (
     <label className="block text-sm">
       <span className="mb-0.5 block text-xs text-neutral-500">{label}</span>

@@ -25,7 +25,7 @@ import { sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline"
 import { pageTitle } from "../lib/tree";
 import { CalendarGrid, calendarTypeButton, moveDate, placeRow, type CalendarEntry, type CalendarMode } from "./Calendar";
 import { colorLabel, OPTION_CLASSES } from "./format";
-import { dbKey, useDatabaseList } from "./hooks";
+import { databaseQuery, dbKey, useDatabaseList } from "./hooks";
 import { Popover } from "./Popover";
 import { copyText } from "../lib/browser";
 import { pageIcon } from "../lib/icons";
@@ -40,9 +40,12 @@ export function useSourceDatabases(sources: CalendarSource[], token: string | nu
   const { pending, locked } = useOfflineQueue();
   const queries = useQueries({
     queries: sources.map((s) => ({
-      queryKey: token ? ["public", token, "database", s.databaseId] : dbKey(s.databaseId),
-      queryFn: async () =>
-        (await api<{ database: DatabaseData }>(token ? `/public/${token}/databases/${s.databaseId}` : `/databases/${s.databaseId}`)).database,
+      ...(token
+        ? {
+            queryKey: ["public", token, "database", s.databaseId],
+            queryFn: async () => (await api<{ database: DatabaseData }>(`/public/${token}/databases/${s.databaseId}`)).database,
+          }
+        : databaseQuery(s.databaseId)),
       select: !token && (pending || locked) ? (data: DatabaseData) => withQueuedChanges(data) : undefined,
       retry: false,
       refetchInterval: () => (document.visibilityState === "visible" && !token ? 5000 : false),
