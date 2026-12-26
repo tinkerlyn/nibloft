@@ -9,7 +9,7 @@ import { imageWidth, sendImageVariant } from "../image-variants.js";
 import type { ProseMirrorNode } from "../collab.js";
 import { HttpError, notFound, parseBody } from "../http.js";
 import { verifyPassword } from "../auth/password.js";
-import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
+import { isExpired, isProtected, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { getChain, isTrashed } from "../permissions.js";
 import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
@@ -69,6 +69,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   const resolve = (req: FastifyRequest<{ Params: { token: string } }>, reply: FastifyReply) => {
     const link = find(req, reply, req.params.token);
     requireOpen(app, req, reply, "page", link);
+    // Said again as the answer leaves: files and resized images set a header of their own, for an hour.
+    if (isProtected(link)) markManaged(req);
     return link;
   };
 
@@ -418,6 +420,8 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     if (!a) throw notFound();
     const width = imageWidth(req.query.w);
     if (width && (await sendImageVariant(reply, app.config.dataDir, a, width))) return reply;
-    return sendAttachment(reply, app.config.dataDir, a, { range: req.headers.range, fetchMode: fetchModeOf(req) });
+    // A bucket's own answer would say nothing about keeping the file, and its link outlive the public one: a protected
+    // link's files are sent by the server.
+    return sendAttachment(reply, app.config.dataDir, a, { range: req.headers.range, fetchMode: fetchModeOf(req), noStore: isProtected(link) });
   });
 };
