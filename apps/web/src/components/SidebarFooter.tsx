@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
-import { AlertTriangle, ChevronsUpDown, LogOut, MessageSquarePlus, ShieldCheck, Trash2, User } from "lucide-react";
+import { AlertTriangle, ChevronsUpDown, LogOut, ShieldCheck, Trash2, User } from "lucide-react";
 import { t, type PublicUser } from "@nibloft/shared";
-import { useFeedbackSession } from "../feedback/api";
 import { useBranding } from "../lib/branding";
 import { signOut } from "../lib/session-actions";
 import { Avatar } from "./Avatar";
@@ -34,7 +33,6 @@ export function SidebarFooter({ user, showTrash }: { user: PublicUser; showTrash
   const closeSidebar = useCloseSidebar();
   const navigate = useNavigate();
   const branding = useBranding();
-  const feedback = useFeedbackSession(user.id);
   const credit = branding.customName || branding.logoUrl ? t("branding.poweredBy") : null;
   const admin = user.role === "admin";
   const update = useUpdateStatus(admin).data;
@@ -120,17 +118,6 @@ export function SidebarFooter({ user, showTrash }: { user: PublicUser; showTrash
           <LogOut size={17} /> {t("auth.logout")}
         </button>
       </div>
-      {feedback.data?.enabled && (
-        <NavLink
-          to="/feedback"
-          onClick={followLink}
-          title={t("feedback.title")}
-          aria-label={t("feedback.title")}
-          className="flex size-11 shrink-0 items-center justify-center rounded-md text-neutral-500 hover:bg-neutral-200/50 hover:text-neutral-900 aria-[current=page]:bg-neutral-200/70 aria-[current=page]:text-neutral-900 dark:text-neutral-400 dark:hover:bg-neutral-800/60 dark:hover:text-neutral-100 dark:aria-[current=page]:bg-neutral-800 dark:aria-[current=page]:text-neutral-100"
-        >
-          <MessageSquarePlus size={18} aria-hidden />
-        </NavLink>
-      )}
       {showTrash && (
         <NavLink
           to="/trash"

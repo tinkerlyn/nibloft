@@ -62,7 +62,7 @@ export function patchStorageAllocations(tx: DbLike, teamId: string, expectedRevi
   if (!parsed.success) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
   const before = readStorageAllocations(tx, teamId);
   if (before.revision !== expectedRevision) {
-    throw new HttpError(412, "storage_allocation_revision_conflict", t("feedback.conflict"), { revision: before.revision });
+    throw new HttpError(412, "storage_allocation_revision_conflict", t("error.revisionConflict"), { revision: before.revision });
   }
   const current = new Map(before.allocations.map(({ accountId, bytes }) => [accountId, bytes]));
   let grows = false;

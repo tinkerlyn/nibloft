@@ -1,5 +1,4 @@
 import { accountManagementDestination } from "@nibloft/shared";
-import { feedbackFromEnv, type FeedbackConfig } from "./feedback/config.js";
 import { mobileRedirectsFromEnv } from "./mobile/sessions/client.js";
 import path from "node:path";
 import { s3SettingsFromEnv, type S3Settings } from "./s3.js";
@@ -64,7 +63,6 @@ export interface Config {
   mobilePasswordSignIn?: boolean;
   appleWebCredentialApps?: string[];
   mobilePushRelayOrigin?: string;
-  feedback?: FeedbackConfig;
   aiProvider?: AiProviderConfig;
   /** Where account and team backups may go (BACKUP_DESTINATIONS_FILE). Off by default. */
   backupDestinations?: BackupDestinationsFile;
@@ -132,7 +130,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     appUrl,
     appSecret,
     ssoStrictLinking: ssoStrictLinking === "true",
-    feedback: feedbackFromEnv(env),
     aiProvider: aiProviderFromEnv(env),
     backupDestinations: backupDestinationsFromEnv(env),
     webDir: env.WEB_DIR ? path.resolve(env.WEB_DIR) : null,

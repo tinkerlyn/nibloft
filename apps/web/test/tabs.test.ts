@@ -1,15 +1,17 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   activate,
   close,
   EMPTY,
   follow,
+  getTabs,
   insertNear,
   move,
   open,
   othersOf,
   pinOf,
   rightOf,
+  setTabsUser,
   sideOf,
   togglePin,
   withPin,
@@ -197,5 +199,25 @@ describe("the pinned pane of the split view", () => {
     const s = withPin(withSide({ ...three(), enabled: false }, "/page/x"), "side");
     expect(pinOf(withTabs(s, true))).toBe("side");
     expect(pinOf(follow({ ...s, enabled: true, tabs: [], active: null }, "/page/a"))).toBe("side");
+  });
+});
+
+describe("tabs saved on places that no longer exist", () => {
+  afterEach(() => {
+    setTabsUser(null);
+    vi.unstubAllGlobals();
+  });
+
+  it("are dropped, and a side pane showing one is closed", () => {
+    const tab = (id: string, path: string, side?: string) => ({ id, path, pinned: true, side });
+    const saved = {
+      tabs: [tab("1", "/inbox"), tab("2", "/feedback/mine/abc?x=1"), tab("3", "/roadmap"), tab("4", "/page/a", "/feedback"), tab("5", "/page/feedback")],
+      active: "2",
+    };
+    vi.stubGlobal("localStorage", { getItem: (key: string) => (key === "nibloft-tabs:ada" ? JSON.stringify(saved) : "1") });
+    setTabsUser("ada");
+    expect(getTabs().tabs.map((t) => t.path)).toEqual(["/page/a", "/page/feedback"]);
+    expect(getTabs().tabs[0]!.side).toBeUndefined();
+    expect(getTabs().active).toBeNull();
   });
 });

@@ -22,7 +22,7 @@ function checkOffer(req: FastifyRequest, offer: typeof teamInvitations.$inferSel
   if (typeof value !== "string" || !/^"team-invitation-[A-Za-z0-9_-]+\.\d+"$/.test(value.trim())) {
     throw new HttpError(400, "invalid_if_match", t("error.invalidInput"));
   }
-  if (value.trim() !== inviteTag(offer)) throw new HttpError(412, "invitation_revision_conflict", t("feedback.conflict"));
+  if (value.trim() !== inviteTag(offer)) throw new HttpError(412, "invitation_revision_conflict", t("error.revisionConflict"));
 }
 
 function eligibleInvitations(db: DbLike, userId: string, email: string, now: Date) {

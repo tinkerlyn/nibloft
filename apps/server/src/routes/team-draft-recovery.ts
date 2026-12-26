@@ -261,7 +261,7 @@ export const browserDraftRecoveryRoutes: FastifyPluginAsync = async (app) => {
           .get();
         if (!row || row.state === "invalidated") throw notFound();
         if (row.state === decision && row.decidedBy === ownerId) return { state: decision };
-        if (row.state !== "pending") throw new HttpError(409, "recovery_already_decided", t("feedback.conflict"));
+        if (row.state !== "pending") throw new HttpError(409, "recovery_already_decided", t("error.revisionConflict"));
         db.update(requests).set({ state: decision, decidedBy: ownerId }).where(eq(requests.id, requestId)).run();
         audit(db, req, { action: `team_draft_recovery.${decision}`, ...recoveryAuditTarget(row.scope, requestId) }, { atomic: true });
         return { state: decision };

@@ -197,7 +197,8 @@ let user: string | null = null;
 let state: TabsState = EMPTY;
 const listeners = new Set<() => void>();
 
-const retiredDestination = (path: string) => /^\/inbox\/?(?:[?#]|$)/.test(path);
+/** Places that no longer exist (Inbox, and the feedback pages): a tab saved on one is dropped. */
+const retiredDestination = (path: string) => /^\/(?:inbox\/?|(?:feedback|roadmap)(?:\/[^?#]*)?)(?:[?#]|$)/.test(path);
 
 function read(userId: string): TabsState {
   try {

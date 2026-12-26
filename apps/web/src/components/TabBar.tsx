@@ -9,8 +9,6 @@ import {
   Home,
   Library,
   ListChecks,
-  MessageSquare,
-  Map as MapIcon,
   Pin,
   PinOff,
   Plus,
@@ -51,8 +49,7 @@ import { expectMain, hasSplitRoom, leavesPinnedMain, openInSidePane } from "../l
 const TAB_TYPE = "application/x-nibloft-tab";
 
 /** The places of the app a tab can show (not the setup assistant, public links or the API). */
-const TAB_PATH =
-  /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin|feedback(?:\/(?!return(?:\/|$))[^/]+(?:\/[^/]+)?)?|roadmap(?:\/[^/]+)?)?\/?$/;
+const TAB_PATH = /^\/(page\/[^/]+|file\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|tasks|capture|account|sync|admin)?\/?$/;
 export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
 const here = () => location.pathname + location.search + location.hash;
@@ -182,13 +179,11 @@ export function usePlace(path: string, pages: Map<string, PageSummary>): { title
     "/reminders": [t("reminders.title"), <Bell size={14} key="i" />],
     "/trash": [t("trash.title"), <Trash2 size={14} key="i" />],
     "/capture": [t("capture.capture"), <SquarePen size={14} key="i" />],
-    "/feedback": [t("feedback.title"), <MessageSquare size={14} key="i" />],
-    "/roadmap": [t("feedback.roadmap"), <MapIcon size={14} key="i" />],
     "/account": [t("account.title"), <User size={14} key="i" />],
     "/admin": [t("admin.title"), <Settings size={14} key="i" />],
   };
   // A settings area's sections (/admin/sso) are under its name.
-  const [title, glyph] = places[pathname.replace(/(.)\/$/, "$1").replace(/^\/(admin|account|feedback|roadmap)\/.*/, "/$1")] ?? [pathname, null];
+  const [title, glyph] = places[pathname.replace(/(.)\/$/, "$1").replace(/^\/(admin|account)\/.*/, "/$1")] ?? [pathname, null];
   return { title, icon: icon(glyph) };
 }
 
