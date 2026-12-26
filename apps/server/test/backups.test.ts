@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { randomBytes } from "node:crypto";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { tIn, type BackupSchedule } from "@nibloft/shared";
 import type { FastifyInstance } from "fastify";
 import { DiskInstance } from "./disk-instance.js";
@@ -17,7 +18,7 @@ const schedule = (destination: unknown, extra: Record<string, unknown> = {}) =>
 const basic = (credentials: string) => `Basic ${Buffer.from(credentials).toString("base64")}`;
 
 /** A WebDAV folder in memory: MKCOL, PUT, PROPFIND (depth 1) and DELETE, behind one user and password. */
-async function fakeDav(credentials = "boris:app-pass") {
+async function fakeDav(credentials = "boris:app-pass", full = false) {
   const files = new Map<string, Buffer>();
   /** The credentials of every request received, right or wrong. */
   const seen = new Set<string | undefined>();
@@ -25,6 +26,8 @@ async function fakeDav(credentials = "boris:app-pass") {
     seen.add(req.headers.authorization);
     if (req.headers.authorization !== basic(credentials)) return res.writeHead(401).end();
     const name = decodeURIComponent((req.url ?? "").replace(/^\/dav\/Nibloft\/?/, ""));
+    // No room left: said without waiting for the end of the copy.
+    if (full && req.method === "PUT") return void req.once("data", () => res.writeHead(507, { connection: "close" }).end());
     const chunks: Buffer[] = [];
     req.on("data", (c) => chunks.push(c));
     req.on("end", () => {
@@ -92,6 +95,25 @@ describe("automatic backup copies", () => {
       expect(fs.existsSync(path.join(dir, "other.txt"))).toBe(true);
       expect(fs.readFileSync(path.join(dir, copies[0]!)).subarray(0, 2).toString()).toBe("PK");
     });
+  });
+
+  it("close the copy when WebDAV refuses it before its end", async () => {
+    // Node 26 closes it by itself, earlier versions don't.
+    const dav = await fakeDav(undefined, true);
+    const opened = vi.spyOn(fs, "createReadStream");
+    try {
+      fs.mkdirSync(path.join(app.config.dataDir, "icons"), { recursive: true });
+      fs.writeFileSync(path.join(app.config.dataDir, "icons", "large"), randomBytes(8 * 1024 * 1024));
+      await schedule({ type: "webdav", url: dav.url, username: "boris", password: "app-pass" });
+      expect((await run()).lastError).not.toBeNull();
+      const copy = () =>
+        opened.mock.calls.flatMap(([file], i) => (/nibloft-backup-.*\.part$/.test(String(file)) ? [opened.mock.results[i]!.value as fs.ReadStream] : []));
+      expect(copy()).toHaveLength(1);
+      await vi.waitFor(() => expect(copy()[0]!.closed).toBe(true));
+    } finally {
+      opened.mockRestore();
+      dav.close();
+    }
   });
 
   describe("sent to WebDAV", () => {

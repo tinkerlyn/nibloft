@@ -537,6 +537,11 @@ export async function buildApp(opts: {
   });
 
   app.setErrorHandler((err, req, reply) => {
+    // A file that failed before its first byte: the answer is now an error, not that file to save, resume or cache.
+    if (reply.hasHeader("content-disposition")) {
+      for (const name of ["content-type", "content-disposition", "content-range", "accept-ranges", "etag"]) reply.removeHeader(name);
+      reply.header("cache-control", "no-store");
+    }
     const operatorRequest = req.mobilePrincipal && (isOperatorRequest(req) || req.routeOptions.url === "/api/mobile/v1/account/step-up/start");
     if (err instanceof HttpError && (!operatorRequest || err.statusCode < 500)) {
       if (err instanceof PdfValidationUnavailable) reply.header("retry-after", err.retryAfter);
@@ -580,6 +585,8 @@ export async function buildApp(opts: {
       const frames = stack?.startsWith(header) ? stack.slice(header.length) : undefined;
       req.log.error({ code, stack: frames }, "Device administrator request failed.");
     } else if (req.routeOptions.url?.startsWith("/api/mobile/v1/push/")) req.log.error("Native push request failed.");
+    // The person left in the middle of an upload: nothing is wrong here.
+    else if (req.raw.aborted && (err as { code?: string }).code === "ECONNRESET") req.log.info({ err }, "The client left before the end of its request");
     else req.log.error(err);
     return reply.status(500).send({ error: "internal", message: withLocale(requestLocale(req), () => t("error.internal")) });
   });

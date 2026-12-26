@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { createWriteStream, promises as fs } from "node:fs";
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { inArray, sql } from "drizzle-orm";
@@ -46,6 +46,7 @@ import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { checkDatabaseExport, type mobileExport } from "./mobile/parity/content-admin/interchange.js";
 import { documentPageReader, pageReader, pageRolesForReaders } from "./permissions.js";
+import { zipSources } from "./zip-sources.js";
 
 // --- Cell values ------------------------------------------------------------------------------
 
@@ -298,6 +299,7 @@ export async function exportPagesZip(
 
   const zip = new yazl.ZipFile();
   const stream = zip.outputStream as Readable;
+  const sources = zipSources(zip);
   const addText = (content: string, name: string) => {
     const bytes = Buffer.from(content);
     mobile?.countBytes(bytes.length, true);
@@ -424,14 +426,7 @@ export async function exportPagesZip(
   // left empty.
   const store = fileStore(dataDir);
   for (const f of portable ? [] : files) {
-    entries.push(() =>
-      zip.addReadStreamLazy(filePaths.get(f.id)!, (cb) => {
-        store.open(f.id).then(
-          (opened) => cb(null, opened?.stream ?? Readable.from([])),
-          (err) => cb(err, Readable.from([])),
-        );
-      }),
-    );
+    entries.push(() => sources.addStream(filePaths.get(f.id)!, async () => (await store.open(f.id))?.stream ?? null));
   }
   // Snapshot required originals before sending headers. A missing or corrupt object fails the whole request even
   // if it occurs deep in a database. Staging also keeps a concurrent purge from cutting off the response.
@@ -453,7 +448,7 @@ export async function exportPagesZip(
       for (const [index, id] of surfaces.entries()) {
         const staged = path.join(staging, "surface-" + index + ".json");
         stageSurfaceArchive(db, userId, id, staged, mobile?.countBytes);
-        entries.push(() => zip.addFile(staged, paths.get(id)! + SURFACE_ARCHIVE_SUFFIX));
+        entries.push(() => sources.addFile(staged, paths.get(id)! + SURFACE_ARCHIVE_SUFFIX));
       }
       // The root asset manifest also identifies a mixed workspace ZIP with no ordinary attachments or surface entries.
       if (mixedWorkspace || (containsSurfaces && files.length)) {
@@ -491,7 +486,7 @@ export async function exportPagesZip(
             size,
             sha256,
           });
-          entries.push(() => zip.addFile(staged, name, { compress: false }));
+          entries.push(() => sources.addFile(staged, name, { compress: false }));
         }
         const assetManifest = surfaceAssetManifest.parse({ version: SURFACE_ASSET_VERSION, assets });
         const bytes = Buffer.from(JSON.stringify(assetManifest));
@@ -508,7 +503,7 @@ export async function exportPagesZip(
       if (archiveIds.some((id) => !canStillRead(id))) throw notFound();
       for (const { entry, original } of originals) {
         const staged = path.join(staging, original.id);
-        entries.push(() => zip.addFile(staged, entry.path, { compress: false }));
+        entries.push(() => sources.addFile(staged, entry.path, { compress: false }));
       }
       if (originals.length) {
         mobile?.countBytes(manifest.length, true);
@@ -522,7 +517,6 @@ export async function exportPagesZip(
     cleanup();
     throw error;
   }
-  zip.on("error", (error) => stream.destroy(error));
   stream.once("close", cleanup).once("end", cleanup);
   zip.end();
   return { stream, hasFileManifest: originals.length > 0 };

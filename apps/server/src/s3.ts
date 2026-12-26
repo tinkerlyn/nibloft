@@ -1,6 +1,5 @@
 import { createHash, createHmac } from "node:crypto";
-import fs from "node:fs";
-import { Readable } from "node:stream";
+import { sendFile } from "./file-body.js";
 
 /**
  * A small client for S3-compatible storage (AWS S3, MinIO, Backblaze B2, Cloudflare R2, Garage, Ceph…): the few calls
@@ -140,7 +139,7 @@ const unescapeXml = (s: string) =>
     .replace(/&#x([0-9a-f]+);/gi, (_, n: string) => String.fromCodePoint(parseInt(n, 16)))
     .replace(/&amp;/g, "&");
 
-type Body = Buffer | { file: string; size: number } | null;
+type Body = Buffer | { stream: ReadableStream; size: number } | null;
 
 export class S3Client {
   constructor(readonly settings: S3Settings) {}
@@ -174,7 +173,7 @@ export class S3Client {
     const init: RequestInit & { duplex?: "half" } = { method, headers, signal: AbortSignal.timeout(30 * 60_000) };
     if (Buffer.isBuffer(body)) init.body = new Uint8Array(body.buffer, body.byteOffset, body.length) as Uint8Array<ArrayBuffer>;
     else if (body) {
-      init.body = Readable.toWeb(fs.createReadStream(body.file)) as ReadableStream;
+      init.body = body.stream;
       init.duplex = "half";
     }
     let res: Response;
@@ -197,9 +196,12 @@ export class S3Client {
   async put(key: string, body: Buffer | { file: string; size: number }, contentType = "application/octet-stream", createOnly = false) {
     const headers: Record<string, string> = { "content-type": contentType };
     if (createOnly) headers["if-none-match"] = "*";
-    const res = await this.send("PUT", key, { body, headers });
-    if (!res.ok) await this.fail(res, "Upload");
-    await res.body?.cancel();
+    const upload = async (body: Body) => {
+      const res = await this.send("PUT", key, { body, headers });
+      if (!res.ok) await this.fail(res, "Upload");
+      await res.body?.cancel();
+    };
+    await (Buffer.isBuffer(body) ? upload(body) : sendFile(body.file, (stream) => upload({ stream, size: body.size })));
   }
 
   /** The object, or part of it (`range` inclusive); null when it doesn't exist. */
