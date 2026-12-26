@@ -8,6 +8,14 @@ Nibloft started from Nootion 4.3.1 (plus unreleased changes, commit `1b2888a`). 
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-26
+
+- **Images no longer restart the server**: A server that keeps its files in an S3 bucket could restart when someone opened a page with images, which reconnected everyone's editors and broke off uploads. 0.3.0 and 0.2.0 are affected, so update if you use a bucket.
+- **A broken export stops only itself**: A file transfer that breaks during an export or a backup no longer restarts the server for everyone.
+- **Protected public links leave nothing behind**: Browsers no longer keep files and images from a public link with a password or an end date. Someone at the same computer can't reopen them after the link ends or without the password.
+
+[All changes in 0.3.1](https://github.com/tinkerlyn/nibloft/releases/tag/v0.3.1)
+
 ## [0.3.0] - 2026-12-26
 
 - **Write Documents on the iPad** (iPad): Edit text, lists, to-dos, quotes, callouts, code blocks and toggles in a native editor, also offline and while others work on the same page. The editor is new, and tables, images and other special blocks can only be viewed there for now.
