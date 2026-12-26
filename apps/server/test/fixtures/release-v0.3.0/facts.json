@@ -1,0 +1,1737 @@
+{
+  "generatedAt": 1798296521866,
+  "users": {
+    "admin": "ad4a76c1-5ee7-43c4-bc00-0b40cb1cf231",
+    "alice": "68ad1fcc-9547-4b58-9edb-6b776b4ba05f",
+    "editor": "9b5b55b4-8572-4f23-8fd9-e927ca6f32e9",
+    "reader": "d57bbc0b-6744-4f45-ad0a-c0310400b768",
+    "linked": "91fffeed-4ac5-4d41-8885-75e1f538c72c",
+    "former": "0f341df3-9a5a-43b2-af94-7158926f6855",
+    "disabled": "5186373c-553d-4878-866b-206f43f21406",
+    "leaver": "487c84b8-e332-4812-90d9-eeb34aa91948",
+    "founder": "1ab6ae9a-9f81-4528-931a-a471b5fec134",
+    "mate": "fad98206-ab03-4107-accc-789e78c9109c",
+    "moved": "dd1e221f-f7d8-4fd9-afc8-865e9c077dc6",
+    "applicant": "2aec87a0-484e-4d5e-8b32-99ee6d2399c4",
+    "guest": "cd86ecd6-088b-40bc-a454-16eec3de40db"
+  },
+  "spaces": {
+    "team": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+    "left": "895fc851-d3b8-43a1-b828-45fb15f82ef9",
+    "orphan": "a80d1eda-9687-451a-a731-00a60aec6ab7",
+    "held": "fcec4b62-a1cf-46c3-94e5-9624fc0c1ffe",
+    "secret": "2fb9a3d9-d0e4-405b-ab6b-c6c5412a2e0a",
+    "starter": "343e4de2-f3b6-4f05-bee8-f6d392067b67",
+    "adminStarter": "b66a68d1-a634-4f41-8b60-9f4d17f40d7d"
+  },
+  "pages": {
+    "plan": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+    "child": "0190c689-16cd-4aa5-bac0-82cf4adbec0e",
+    "own": "e8f96a22-39e3-4bfa-b8be-354d2becc876",
+    "ownLeaver": "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2",
+    "ownFormer": "b864da7e-bfee-464a-945a-595a402d8677",
+    "ownHeld": "e619078b-1135-4d41-8636-5fd2e0f72a75",
+    "confidential": "862949c3-cdeb-44e9-a0ce-2774e351898b",
+    "shared": "c778a63c-0823-479d-82e1-ccfc02019f48",
+    "locked": "615c009c-31f7-47d3-8288-f088791107d3",
+    "template": "0f291f83-2f7d-4cfb-a775-8297abf12081",
+    "trashed": "64b3d3f2-b356-4597-b98c-e0524592dc24",
+    "suppliers": "5a3482e0-79fd-45a9-9282-dc05795971c8",
+    "invoices": "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c",
+    "supplier": "f6d01f07-acbf-4a4f-aa29-365d29789552",
+    "invoice": "91759a32-a9a2-40b9-a7df-bd97a9033c6c",
+    "filePage": "97ca8853-0201-473b-9493-f4fb4a115aa9",
+    "formPage": "e0be4473-0933-4ea9-a542-4c2debb9eb10",
+    "agenda": "4845d24f-2d38-4bc3-afe0-5e76f9f34dec",
+    "synced": "6ddff434-a170-4e06-8105-256b9909718f",
+    "logs": "141240d6-e84b-460a-a853-1da1d647e5ad"
+  },
+  "notebook": {
+    "page": "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee",
+    "scopeId": "f9b362f9-05e0-451e-9665-a9a818d778ee"
+  },
+  "whiteboard": {
+    "page": "beda6592-b9fa-438a-9a8f-1c010e436bfb",
+    "scopeId": "beda6592-b9fa-438a-9a8f-1c010e436bfb"
+  },
+  "group": "bb0a8a01-21f5-4ab2-93bb-20f07d75bdf9",
+  "columns": {
+    "amount": "1785dcad-0373-4d2f-bb18-5d5645937874",
+    "files": "2a5f00bb-6771-4ec7-91a6-80ccf454bd71",
+    "relation": "401807d9-f18e-4e10-843e-1b3b38f60fa1",
+    "title": "ef1871d8-7673-4bf8-b18d-26b78cec416a"
+  },
+  "attachments": {
+    "note": "14d728f6-bce8-4915-92ce-002d9037a4b9",
+    "receipt": "602fd823-203f-43fb-8473-d3aa0436e886",
+    "original": "6170c411-3b53-4575-b59a-ddd6a3812bc6"
+  },
+  "cookies": {
+    "admin": "nibloft_session=r5R1PtY9n7PujkgKUxDpSHZH6wWMnpKOfSBsHARb7uY",
+    "alice": "nibloft_session=QnkDxktjfUGqixNIbe9j1RLEBVakMmGclTE2t9pcvjI",
+    "editor": "nibloft_session=ixaZYH6gBQ1JyixLFOiJQyu7__zVqmYIkqa5CMHp9QY",
+    "reader": "nibloft_session=rL0ZPRLvIDCFIc6gXINxHU28gk00ZC1jt2FuYzXLDkI",
+    "linked": "nibloft_session=y72CHtz-0q7rioi9SdIZuHH4QFMbUI5EeHQEraN5ZaQ",
+    "disabled": "nibloft_session=P0t55d4Ryj-8Mj9x6HariwtzuaXByIRI2WA_kS0JIE4",
+    "leaver": "nibloft_session=xuvt-0KSfipKVuYuG6q2_7i-NP18a34daoNgGc-dgbc",
+    "guest": "nibloft_session=LnbTtqO7r7hGZ8vi91bo-JpvsUp3y2eTUwOd-ymrybU",
+    "founder": "nibloft_session=grwCYZdvR5abPumT1D66oN5K7cYGskaVHwi7JqYMtHs",
+    "mate": "nibloft_session=NZFVWUbDRk4hDMc78aEG81kTk4yzoL7SBSkmX7ACbGw",
+    "moved": "nibloft_session=aN7E80qE9EZlRvxvWXXhJShspDsjhuhm61weZ75GyTA",
+    "applicant": "nibloft_session=mBMJb3VdtqxtmLX5EPIHNd0PFIcf4enhT_TZ66mjztE"
+  },
+  "tokens": {
+    "write": "nt_dhyqLYt14a56-YaFjoC7ytK5BdiC3waOmsERsjJmo8I",
+    "read": "nt_mtaQy3Ll5vSMNfLxBtxitbo5sA4QmbGSjz0jVtbuycQ"
+  },
+  "publicLinks": {
+    "open": "XM9JcqZ0o8Pfbq0cxYMGuzvRifEgHG5iXZXv9K32ooI",
+    "guarded": "QslAPogJPV61ylgTd33bB4WUBf4YyPDlpGBSW-KfrIc",
+    "password": "link-password",
+    "form": "DUx3s9sWj3-pdq4V8f4ZKY_x"
+  },
+  "pending": {
+    "invitation": "kc9HvrnQPzsxmRJoABxKr6X_XDV19HSOs7k1tiDJ5qo",
+    "guestInvitation": "IclBoLwtuz0vR4sj6bkZbvHfNRjsmGa6beQJEVcro8Y",
+    "reset": "49qH0dJf6Smp9HjcgbiRWj7hKqX0XWWLbkkf1E2N_X8",
+    "confirmation": "RdJQGU3wCYTWuPyXHDLIEu7ZMOY469yCTW8VY0kGoFU"
+  },
+  "password": "fixture-password",
+  "devices": {
+    "admin": {
+      "tokens": {
+        "access_token": "nm_at_IAZ8h54U-Y5DR0iVqShsAbdfVGSeLZu7YYDmRYAc01g",
+        "token_type": "Bearer",
+        "expires_in": 720,
+        "refresh_token": "nm_rt_hu7R1yyI1vlpWt2Uui1gKu1dTTJS68MBzAC5CB_JQlE"
+      },
+      "catalog": {
+        "entries": [
+          {
+            "type": "sidebar",
+            "hidden": [],
+            "homePageId": null,
+            "inboxPageId": null,
+            "captureTargetPageId": null
+          },
+          {
+            "type": "space",
+            "id": "b66a68d1-a634-4f41-8b60-9f4d17f40d7d",
+            "name": "Espace personnel",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 0
+          },
+          {
+            "type": "space",
+            "id": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "name": "Team",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 1
+          },
+          {
+            "type": "space",
+            "id": "2fb9a3d9-d0e4-405b-ab6b-c6c5412a2e0a",
+            "name": "Private",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 2
+          },
+          {
+            "type": "page",
+            "id": "0190c689-16cd-4aa5-bac0-82cf4adbec0e",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan details",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+              "createdAt": 1798296520481,
+              "spaceRow": 2,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "0f291f83-2f7d-4cfb-a775-8297abf12081",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Template",
+            "icon": null,
+            "position": 2,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520535,
+              "spaceRow": 11,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520477,
+              "spaceRow": 1,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "5a3482e0-79fd-45a9-9282-dc05795971c8",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Suppliers",
+            "icon": null,
+            "position": 4,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520557,
+              "spaceRow": 13,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "615c009c-31f7-47d3-8288-f088791107d3",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Locked",
+            "icon": "🔒",
+            "position": 1,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520527,
+              "spaceRow": 10,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "862949c3-cdeb-44e9-a0ce-2774e351898b",
+            "workspaceId": "2fb9a3d9-d0e4-405b-ab6b-c6c5412a2e0a",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Confidential",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520520,
+              "spaceRow": 8,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "notebook",
+            "title": "Sketches",
+            "icon": null,
+            "position": 7,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520671,
+              "spaceRow": 18,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "97ca8853-0201-473b-9493-f4fb4a115aa9",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "file",
+            "title": "Rent",
+            "icon": null,
+            "position": 6,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520657,
+              "spaceRow": 17,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Invoices",
+            "icon": null,
+            "position": 5,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520562,
+              "spaceRow": 14,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "beda6592-b9fa-438a-9a8f-1c010e436bfb",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "whiteboard",
+            "title": "Ideas",
+            "icon": null,
+            "position": 8,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520682,
+              "spaceRow": 19,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "c778a63c-0823-479d-82e1-ccfc02019f48",
+            "workspaceId": "2fb9a3d9-d0e4-405b-ab6b-c6c5412a2e0a",
+            "parentId": "862949c3-cdeb-44e9-a0ce-2774e351898b",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Shared alone",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "862949c3-cdeb-44e9-a0ce-2774e351898b",
+              "createdAt": 1798296520523,
+              "spaceRow": 9,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "e0be4473-0933-4ea9-a542-4c2debb9eb10",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Form",
+            "icon": null,
+            "position": 9,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520750,
+              "spaceRow": 20,
+              "sharedGrant": null
+            }
+          }
+        ],
+        "watermark": {
+          "incarnation": "80215c49c19741411973584e59898911",
+          "seq": "1",
+          "frameCount": 16,
+          "proof": "k8vcwTuxFtSrRExohLBcR8730J4G_jrpLBuh7Ch3FDU"
+        }
+      },
+      "personal": {
+        "cursor": {
+          "stream": "personal",
+          "generation": "80215c49c19741411973584e59898911",
+          "position": "c.8.sGTYaAp1Ct-eWHqN0ejDOr.0.0.-MMvnibiQ0OwCS-MarFB0Z.jyWvFGe50LoIp-BF8biNghojtORRWtqFXryX7DqK9AI"
+        },
+        "baseline": "hTklKmfLy9N987vaxfp9eNw2FKpbSlVmxf_4kxsdvD4VLbBqJ5Y6LxsS-xN98qSJFQbgWfsJRhrL6mczAL5K1JKoiBN9lUpfiMQtkl7xSxy8oXLCBDXLhkBHxP2U9j1SJGXVgzTLAnK29wSU9ILcMm_g27TKGGxjNNGQgZSVnhAxpZYXEJ-TVBDWAMNMhVZtuRpz4_RjgQpazHMDQOY11bHZMTU_YPFS4LmOIq4o-bmjRWPB9HiVx0D0uXDMnQk_t_NfjjUYbDTcyugx0Pdl6I3QkcXnOt3dWjgxxHHAoF96MUmAKCF-9Dmae_m2EOM9mHC9ClkQiEJ95X9LO41wYQ"
+      },
+      "links": {
+        "stream": "libraryLinks",
+        "generation": "80215c49c19741411973584e59898911",
+        "position": "TbPhWJmFCSz4BiOTQbC3bA.G9DhmvVuO_nZARsOhAzKxQr2YkX9kvDqgI3jdPav1EM"
+      }
+    },
+    "alice": {
+      "tokens": {
+        "access_token": "nm_at_sAlHmGhbxcdermCiTFw2H5E74vfgQCrlZo2F1hYp49g",
+        "token_type": "Bearer",
+        "expires_in": 720,
+        "refresh_token": "nm_rt_J8UlRY35aNOXC7SiZuQuKdby8ScuK8Fst3bqgRfvzt8"
+      },
+      "catalog": {
+        "entries": [
+          {
+            "type": "sidebar",
+            "hidden": [
+              "capture"
+            ],
+            "homePageId": null,
+            "inboxPageId": null,
+            "captureTargetPageId": "e8f96a22-39e3-4bfa-b8be-354d2becc876"
+          },
+          {
+            "type": "space",
+            "id": "343e4de2-f3b6-4f05-bee8-f6d392067b67",
+            "name": "Personal space",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 0
+          },
+          {
+            "type": "space",
+            "id": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "name": "Team",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 1
+          },
+          {
+            "type": "space",
+            "id": "895fc851-d3b8-43a1-b828-45fb15f82ef9",
+            "name": "Left by its maker",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 2
+          },
+          {
+            "type": "space",
+            "id": "a80d1eda-9687-451a-a731-00a60aec6ab7",
+            "name": "Maker deleted",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 3
+          },
+          {
+            "type": "space",
+            "id": "fcec4b62-a1cf-46c3-94e5-9624fc0c1ffe",
+            "name": "Owner disabled",
+            "kind": "shared",
+            "icon": null,
+            "role": "viewer",
+            "order": 4
+          },
+          {
+            "type": "page",
+            "id": "0190c689-16cd-4aa5-bac0-82cf4adbec0e",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan details",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+              "createdAt": 1798296520481,
+              "spaceRow": 2,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "0f291f83-2f7d-4cfb-a775-8297abf12081",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Template",
+            "icon": null,
+            "position": 2,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520535,
+              "spaceRow": 11,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520477,
+              "spaceRow": 1,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2",
+            "workspaceId": "895fc851-d3b8-43a1-b828-45fb15f82ef9",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Written before leaving",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520513,
+              "spaceRow": 5,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "4845d24f-2d38-4bc3-afe0-5e76f9f34dec",
+            "workspaceId": "343e4de2-f3b6-4f05-bee8-f6d392067b67",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Agenda",
+            "icon": null,
+            "position": 1,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520765,
+              "spaceRow": 21,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "5a3482e0-79fd-45a9-9282-dc05795971c8",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Suppliers",
+            "icon": null,
+            "position": 4,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520557,
+              "spaceRow": 13,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "615c009c-31f7-47d3-8288-f088791107d3",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Locked",
+            "icon": "🔒",
+            "position": 1,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520527,
+              "spaceRow": 10,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "notebook",
+            "title": "Sketches",
+            "icon": null,
+            "position": 7,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520671,
+              "spaceRow": 18,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "97ca8853-0201-473b-9493-f4fb4a115aa9",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "file",
+            "title": "Rent",
+            "icon": null,
+            "position": 6,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520657,
+              "spaceRow": 17,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b864da7e-bfee-464a-945a-595a402d8677",
+            "workspaceId": "a80d1eda-9687-451a-a731-00a60aec6ab7",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Written by a deleted account",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520515,
+              "spaceRow": 6,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Invoices",
+            "icon": null,
+            "position": 5,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520562,
+              "spaceRow": 14,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "beda6592-b9fa-438a-9a8f-1c010e436bfb",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "whiteboard",
+            "title": "Ideas",
+            "icon": null,
+            "position": 8,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520682,
+              "spaceRow": 19,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "e0be4473-0933-4ea9-a542-4c2debb9eb10",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Form",
+            "icon": null,
+            "position": 9,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520750,
+              "spaceRow": 20,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "e619078b-1135-4d41-8636-5fd2e0f72a75",
+            "workspaceId": "fcec4b62-a1cf-46c3-94e5-9624fc0c1ffe",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Of a disabled owner",
+            "icon": null,
+            "position": 0,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520518,
+              "spaceRow": 7,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "e8f96a22-39e3-4bfa-b8be-354d2becc876",
+            "workspaceId": "343e4de2-f3b6-4f05-bee8-f6d392067b67",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Alice's notes",
+            "icon": null,
+            "position": 0,
+            "role": "full",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520506,
+              "spaceRow": 4,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "favorite",
+            "pageId": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+            "order": 0
+          }
+        ],
+        "watermark": {
+          "incarnation": "80215c49c19741411973584e59898911",
+          "seq": "1",
+          "frameCount": 22,
+          "proof": "XA0bSoMLRPcyaac-VSAJVenE4_JJXwBaaHhXSpgcfOM"
+        }
+      },
+      "personal": {
+        "cursor": {
+          "stream": "personal",
+          "generation": "80215c49c19741411973584e59898911",
+          "position": "c.9.rBanz2wXOP5gPJyV_Aw3sc.1894276800000.0.UkQ4cUAIL3pbffznvDHEd2.J1mV3nTi7Eh0VWhMKHwnc7y9ZJXaNV4A4KfHEeTmLgI"
+        },
+        "baseline": "srT4i_N6Uh3G9e5awqfUbkbumST5LhhWmoln9WJtGSlweC2_qfmhaWETM8jpkPQOIgpJtG5ryxyS6V8_sxTZm_JmSIc_nmkBswwRTIV1_-FYgNiR2xAz56MCo6K5mWh0hnhPpD4LXERr2EVjysKfTyVzHTsDdeDcg8O4NyKibmbKMOI_86LjPZj9PueKhmn7qAgXsq6Pj3PPgBGghNpHUTGllhcQn5NUENYAw0yFVm25GnPj9GOBClrMcwNA5jXVt_NfjjUYbDTcyugx0Pdl6I3QkcXnOt3dWjgxxHHAoF-6jeABgByu7k7jhYPyUfjJI41htWSiPpYTDC8cw115NuPZCk_R35kL-CmY9glZde6OOLbp8AxIANS_tE7nxtHj"
+      },
+      "links": {
+        "stream": "libraryLinks",
+        "generation": "80215c49c19741411973584e59898911",
+        "position": "RotXSM_Zo67f33H9_R5Cpg.sn7OyBaFO-oPg-Oe1w7z6TvIiLnpN1QIDi-hmkHDLtA"
+      }
+    },
+    "reader": {
+      "tokens": {
+        "access_token": "nm_at_Zj_rc31b50ePH0lx2Q9TnX5yNEfv2TH3y_nbkzVGreQ",
+        "token_type": "Bearer",
+        "expires_in": 720,
+        "refresh_token": "nm_rt_1rzoom979wqbv3CWU8PrcnBspKD0PLFXSXLvR8Y8CQM"
+      },
+      "catalog": {
+        "entries": [
+          {
+            "type": "sidebar",
+            "hidden": [],
+            "homePageId": null,
+            "inboxPageId": null,
+            "captureTargetPageId": null
+          },
+          {
+            "type": "space",
+            "id": "4df5a017-4485-40c5-9e41-48d52e602725",
+            "name": "Personal space",
+            "kind": "shared",
+            "icon": null,
+            "role": "owner",
+            "order": 0
+          },
+          {
+            "type": "space",
+            "id": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "name": "Team",
+            "kind": "shared",
+            "icon": null,
+            "role": "viewer",
+            "order": 1
+          },
+          {
+            "type": "page",
+            "id": "0190c689-16cd-4aa5-bac0-82cf4adbec0e",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan details",
+            "icon": null,
+            "position": 0,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+              "createdAt": 1798296520481,
+              "spaceRow": 2,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "0f291f83-2f7d-4cfb-a775-8297abf12081",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Template",
+            "icon": null,
+            "position": 2,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520535,
+              "spaceRow": 11,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Plan",
+            "icon": null,
+            "position": 0,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520477,
+              "spaceRow": 1,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "5a3482e0-79fd-45a9-9282-dc05795971c8",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Suppliers",
+            "icon": null,
+            "position": 4,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520557,
+              "spaceRow": 13,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "615c009c-31f7-47d3-8288-f088791107d3",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Locked",
+            "icon": "🔒",
+            "position": 1,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520527,
+              "spaceRow": 10,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "notebook",
+            "title": "Sketches",
+            "icon": null,
+            "position": 7,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520671,
+              "spaceRow": 18,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "97ca8853-0201-473b-9493-f4fb4a115aa9",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "file",
+            "title": "Rent",
+            "icon": null,
+            "position": 6,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520657,
+              "spaceRow": 17,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "database",
+            "pageType": null,
+            "title": "Invoices",
+            "icon": null,
+            "position": 5,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520562,
+              "spaceRow": 14,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "beda6592-b9fa-438a-9a8f-1c010e436bfb",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "whiteboard",
+            "title": "Ideas",
+            "icon": null,
+            "position": 8,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520682,
+              "spaceRow": 19,
+              "sharedGrant": null
+            }
+          },
+          {
+            "type": "page",
+            "id": "c778a63c-0823-479d-82e1-ccfc02019f48",
+            "workspaceId": "2fb9a3d9-d0e4-405b-ab6b-c6c5412a2e0a",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Shared alone",
+            "icon": null,
+            "position": 0,
+            "role": "editor",
+            "tree": {
+              "section": "shared",
+              "parentId": null,
+              "createdAt": 1798296520523,
+              "spaceRow": null,
+              "sharedGrant": "1:0000000000000000001:0000000000000000001"
+            }
+          },
+          {
+            "type": "page",
+            "id": "e0be4473-0933-4ea9-a542-4c2debb9eb10",
+            "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Form",
+            "icon": null,
+            "position": 9,
+            "role": "viewer",
+            "tree": {
+              "section": "space",
+              "parentId": null,
+              "createdAt": 1798296520750,
+              "spaceRow": 20,
+              "sharedGrant": null
+            }
+          }
+        ],
+        "watermark": {
+          "incarnation": "80215c49c19741411973584e59898911",
+          "seq": "1",
+          "frameCount": 14,
+          "proof": "IOMu5VyS4lit0GrydYklkb_Yj_INNzlof3zxxeWl0pA"
+        }
+      },
+      "personal": {
+        "cursor": {
+          "stream": "personal",
+          "generation": "80215c49c19741411973584e59898911",
+          "position": "c.1.Sx0ZmshyTksd9v8nCv1f-k.0.0.P7TXSe-djwhgSyTuA1c8ZE.2y5P4EvXeXKvguQm4FjIGD7ULYv18MWLlVHpHwPxqo0"
+        },
+        "baseline": "n973OEyLiW4D9ZpqnbZzqGu6jGc09-s2Vxv4u8fes74"
+      },
+      "links": {
+        "stream": "libraryLinks",
+        "generation": "80215c49c19741411973584e59898911",
+        "position": "o-Hgu5yek0PRo1AYrB6RBA.Y63dWn7Ts33StKI-EQi4K1WXRBShCeCidJVGJ66G9cA"
+      }
+    },
+    "guest": {
+      "tokens": {
+        "access_token": "nm_at_g9zh3uSQjwlmCr72YEZ0VwUx3KB5Yju81QqNPON7hyU",
+        "token_type": "Bearer",
+        "expires_in": 720,
+        "refresh_token": "nm_rt_VAp3AQHOQj03EdjHYb4dbfGIWvAUp10GWq4ST4BcWnw"
+      },
+      "catalog": {
+        "entries": [
+          {
+            "type": "sidebar",
+            "hidden": [],
+            "homePageId": null,
+            "inboxPageId": null,
+            "captureTargetPageId": null
+          },
+          {
+            "type": "page",
+            "id": "c778a63c-0823-479d-82e1-ccfc02019f48",
+            "workspaceId": "2fb9a3d9-d0e4-405b-ab6b-c6c5412a2e0a",
+            "parentId": null,
+            "kind": "page",
+            "pageType": "document",
+            "title": "Shared alone",
+            "icon": null,
+            "position": 0,
+            "role": "commenter",
+            "tree": {
+              "section": "shared",
+              "parentId": null,
+              "createdAt": 1798296520523,
+              "spaceRow": null,
+              "sharedGrant": "0:0000000000000000001"
+            }
+          }
+        ],
+        "watermark": {
+          "incarnation": "80215c49c19741411973584e59898911",
+          "seq": "1",
+          "frameCount": 2,
+          "proof": "TLgFVchV6bo7u_XIPHZ-T3dTwsK-P9AcIHPtLv1HYA0"
+        }
+      },
+      "personal": {
+        "cursor": {
+          "stream": "personal",
+          "generation": "80215c49c19741411973584e59898911",
+          "position": "c.0.bk3d8rvgS6j2sWBlG3hyke.0.0.47DEQpj8HBSa-_TImW-5JC.pn0v6cX-yKA9SwkqqH3yCtHu3l80QFmQwpoubanSmzg"
+        },
+        "baseline": ""
+      },
+      "links": {
+        "stream": "libraryLinks",
+        "generation": "80215c49c19741411973584e59898911",
+        "position": "4n5q4ul3obNjOjFZyhY-rw.T1XBFOxLv68dLZQW4rV65e3lI-6s-hz2yRN0XVAoAVc"
+      }
+    }
+  },
+  "document": {
+    "id": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+    "incarnation": "80215c49c19741411973584e59898911",
+    "sequence": "3",
+    "update": "AwKjqYvdDQABAQdkZWZhdWx0AQADGuzewv4FAEemp6fqAgADCXBhcmFncmFwaMfs3sL-BQCmp6fqAgADC3N5bmNlZEJsb2Nrx-zewv4FAaanp-oCAAMIdGFza0xpc3TH7N7C_gUCpqen6gIAAwlwYXJhZ3JhcGjH7N7C_gUDpqen6gIAAwlwYXJhZ3JhcGgHAOzewv4FAAaH7N7C_gUFAwtwYWdlTWVudGlvbgQA7N7C_gUFE0ZpbmFsIHZlcnNpb24sIHNlZSAoAOzewv4FBgZwYWdlSWQBdyQwMTkwYzY4OS0xNmNkLTRhYTUtYmFjMC04MmNmNGFkYmVjMGUoAOzewv4FAQhzb3VyY2VJZAF3JDZkZGZmNDM0LWExNzAtNGUwNi04MTA1LTI1NmI5OTA5NzE4ZgcA7N7C_gUCAwh0YXNrSXRlbSgA7N7C_gUcB2Jsb2NrSWQBdwZ0YXNrLTEoAOzewv4FHAdjaGVja2VkAXkHAOzewv4FHAMJcGFyYWdyYXBoBwDs3sL-BR8GBADs3sL-BSANQm9vayB0aGUgcm9vbQcA7N7C_gUDAwtkYXRlTWVudGlvbigA7N7C_gUuAmlkAXcDZHVlKADs3sL-BS4EZGF0ZQF3CjIwMzAtMDEtMTAoAOzewv4FLghyZW1pbmRBdAF3GDIwMzAtMDEtMTBUMTI6MDA6MDAuMDAwWigA7N7C_gUuCnJlbWluZFVzZXIBdyQ2OGFkMWZjYy05NTQ3LTRiNTgtOWVkYi02Yjc3NmI0YmEwNWYoAOzewv4FLghyZW1pbmRlcgF9AAcA7N7C_gUEAwt1c2VyTWVudGlvbigA7N7C_gU0AmlkAXcJbWVudGlvbi0xKADs3sL-BTQGdXNlcklkAXckNjhhZDFmY2MtOTU0Ny00YjU4LTllZGItNmI3NzZiNGJhMDVmKADs3sL-BTQEbmFtZQF3BUFsaWNlAqanp-oCAEGjqYvdDQABAAwCo6mL3Q0BAASmp6fqAgEADQ"
+  },
+  "rows": {
+    "stream": "database",
+    "generation": "80215c49c19741411973584e59898911",
+    "position": "p.B1WDf3pTwiGXKg04K9ZXNw.7.Z8KmApBL6BRRrfJNcIIPCb_lVzllOmnWQuCqv1_kEIg"
+  },
+  "commands": {
+    "incarnation": "80215c49c19741411973584e59898911",
+    "commands": [
+      {
+        "id": "01a2b2d3-4ab7-7f70-86ad-65f883ba64ae",
+        "type": "page.rename",
+        "payload": {
+          "id": "0190c689-16cd-4aa5-bac0-82cf4adbec0e",
+          "title": "Renamed on the iPad"
+        },
+        "base": {
+          "title": "1798296520481.1798296520481.5c1bb604dde7f22da982d84dd46eeb9993193dfde1b8258d4c756a050b65dab4.f8b722c84f919d13762e7fb36cd975a5cbe91b680b9a794ac43a8c5ac4245fcf"
+        },
+        "dependsOn": []
+      }
+    ]
+  },
+  "commandOutcome": {
+    "incarnation": "80215c49c19741411973584e59898911",
+    "outcomes": [
+      {
+        "id": "01a2b2d3-4ab7-7f70-86ad-65f883ba64ae",
+        "outcome": "applied",
+        "target": {
+          "id": "0190c689-16cd-4aa5-bac0-82cf4adbec0e",
+          "revision": "1798296521404.1798296520481.5702dd430ac722c0da7219f1b6dbc8ac59d0a3cf548de7a8165295e265a606f5.f7bd558de825c1dca377ca500763ac838d51f120771bf99fe74387644ef3af77",
+          "fields": {
+            "title": {
+              "revision": "1798296521399.1798296520481.20325ac06527756c4d3698f52a0b4e8845d010c5a8483379bbd8148e32a4b478.8317c9cf9646c63cb9766b9ddc3e4305b8908b614afdfe8e81497d676eb729aa",
+              "value": "Renamed on the iPad"
+            },
+            "icon": {
+              "revision": "1798296520481.1798296520481.74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b.0cc694a7f6b3d8ad357cb4a1c55272df4a6e4d20c21061650e16d414641cb9f2",
+              "value": null
+            },
+            "pageType": {
+              "revision": "0.1798296520481.64ac8e615520cd1ae43ab0d47cfc9e750a82d13f9c47d468dab7cd8c982b7859.63962a5bcf2fa34d2f2aa04b9e4875b57476f06cb53bb04100082ae5b922614a",
+              "value": "document"
+            },
+            "location": {
+              "revision": "1798296520481.1798296520481.1100afe9865292ca8eb4233bfc5ca302433c51197c98614542b82519dbc144f9.d9fe53ce6c67bf837b1ce9df2db28b42537207af2901668fc99b8d2825bb162c",
+              "value": {
+                "parentId": "33020112-3d61-41c0-ac91-bbeb73bdd27e",
+                "workspaceId": "b7b64c2b-4f83-442d-8083-53cd51a76773",
+                "position": 0
+              }
+            },
+            "lifecycle": {
+              "revision": "1798296520481.1798296520481.74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b.8c30c451cd338325f8bab5ddfd54ff097f4ba13e2f528a8f37ef84c32b6b1aa9",
+              "value": null
+            }
+          }
+        }
+      }
+    ]
+  },
+  "timerLog": {
+    "incarnation": "80215c49c19741411973584e59898911",
+    "command": {
+      "id": "01a2b2d3-4ace-76bf-8695-4b95d8aa8842",
+      "type": "timer.log",
+      "payload": {
+        "id": "01a2b2d3-4ace-76bf-8695-4b95d8aa8842",
+        "input": {
+          "trackerId": "work",
+          "mode": "stopwatch",
+          "start": "2026-12-08T09:00",
+          "end": "2026-12-08T09:25",
+          "focusMs": 1500000
+        }
+      },
+      "base": {},
+      "dependsOn": []
+    }
+  },
+  "timerOutcome": {
+    "incarnation": "80215c49c19741411973584e59898911",
+    "outcomes": [
+      {
+        "id": "01a2b2d3-4ace-76bf-8695-4b95d8aa8842",
+        "outcome": "applied",
+        "target": {
+          "id": "01a2b2d3-4ace-76bf-8695-4b95d8aa8842",
+          "revision": "0.0.9d8a8069232844329e42453cb1c4e180f445decf37409b57f3a2d3bf976c61ca.358c43b6c29faa0452cc0ee5575c8977b896acef786f21e97fbbac1c0b5635a9",
+          "fields": {
+            "rowId": {
+              "revision": "0.0.b7c867a4b876bc36d6e4a36d1a2ec6f0bdf449d1774c57b37b77942940968199.40653139f2f5bcf49839e056b65b91502a6903a67921e6cb341543359f92755e",
+              "value": "d3c3fd80-a88c-4458-b321-3c5db24045b0"
+            }
+          }
+        }
+      }
+    ]
+  },
+  "cover": "/api/attachments/d874ddda-ff2b-4d7f-934b-5b76330b433b",
+  "feed": "http://localhost:3000/api/ical/oibUsVzGQDtK56JFSxfJcm-SFIXmzqVLoKEav8pc7OM.ics",
+  "studio": {
+    "id": "0115a1a7-c8a6-4fc8-97f4-649991c184b3",
+    "space": "9d026494-5405-4633-ac8c-771b08239d55",
+    "group": "4cf25c14-7bc5-45ac-a7c0-7837dfd89d09",
+    "staged": "838ddb75-a0b4-4f69-9453-5638fdd2f561",
+    "policy": {
+      "limits": {
+        "activeMembers": 5,
+        "storageBytes": 50000000,
+        "historyDays": 30,
+        "aiRequestsPerDay": 40
+      },
+      "features": {
+        "memberApproval": true,
+        "publicForms": false
+      },
+      "pluginAllowlist": [
+        "timer"
+      ]
+    },
+    "accountPolicy": {
+      "limits": {
+        "apiCallsPerMinute": 120,
+        "storageBytes": 10000000
+      },
+      "features": {
+        "publicLinks": false
+      }
+    },
+    "provisioning": "nmk_innuWQzt0k0ZGAnp1qg5JhsHLKR5lzPiA82HjZqKvTs",
+    "key": "nmk_g65czXwhqDjtzQPOzqsUfYDB5ox4Q0DZt_yVWW5eS6w",
+    "waiting": {
+      "waitingId": "cbfecb4f-a1b7-45ca-b23b-8a82440885c0",
+      "accountId": "2aec87a0-484e-4d5e-8b32-99ee6d2399c4",
+      "role": "member",
+      "validMinutes": 1440
+    },
+    "draft": {
+      "instanceId": "06fc67ec96cd544e36b0acf33a7e6781",
+      "teamId": "0115a1a7-c8a6-4fc8-97f4-649991c184b3",
+      "workspaceId": "9d026494-5405-4633-ac8c-771b08239d55",
+      "scopeId": "f27f5434-c216-41f8-ae43-e50959577713",
+      "draftRef": "e4bef299-2a09-40bd-ad71-6a8792ef8b2c"
+    },
+    "draftRequest": "25371479-8aaa-41f6-96cd-995930ed2e3a",
+    "roadmap": {
+      "id": "b62e5594-e25e-4538-9b0b-6481f5b513e0",
+      "row": "021ce693-d910-4530-a968-96e8a15e80f8",
+      "budget": "f18dca7e-2e96-48f4-be26-966aec5a392f",
+      "evidence": "6279137f-f0f7-4110-b544-ee9dc5462315",
+      "file": "785abaf3-e96a-4de4-ba06-bf52149b1523",
+      "publicView": "886fffdc-202a-4edf-a429-dea1f2cf4c8b",
+      "link": "OfkvqUk2p2rQ2JpxAOlI1_g9FOeiwhay0O3Oa9FBhwk"
+    },
+    "guide": "6d31620d-4d99-48b0-9365-44d1ffd063d0",
+    "backup": "d4e99d1c-6cf4-4773-bbef-31aa55b537e1"
+  },
+  "ssoIdentity": {
+    "issuer": "http://127.0.0.1:54416/tenant-1/v2.0",
+    "subject": "linked-subject"
+  },
+  "oauth": {
+    "clientId": "c1573a8b-b9ed-49ad-b3c8-d756fdf925ea",
+    "access": "nt_F2Ov3EqNN3L_Z1UcRi-e1phKeFNqhwN76lxrlrWTBq8",
+    "refresh": "jvauFMYG2HPqhpQiX8OcKvxGlNCjHOCoOgzZTRv0HaI"
+  },
+  "access": {
+    "admin": {
+      "spaces": [
+        [
+          "b66a68d1-a634-4f41-8b60-9f4d17f40d7d",
+          "owner"
+        ],
+        [
+          "b7b64c2b-4f83-442d-8083-53cd51a76773",
+          "owner"
+        ],
+        [
+          "2fb9a3d9-d0e4-405b-ab6b-c6c5412a2e0a",
+          "owner"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": "full",
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": "full",
+        "141240d6-e84b-460a-a853-1da1d647e5ad": "full",
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": "full",
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": "full",
+        "615c009c-31f7-47d3-8288-f088791107d3": "full",
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": "full",
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": "full",
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": "full",
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": "full",
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": "full",
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": "full",
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": "full",
+        "c778a63c-0823-479d-82e1-ccfc02019f48": "full",
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": "full",
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": "full",
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": "full"
+      }
+    },
+    "alice": {
+      "spaces": [
+        [
+          "343e4de2-f3b6-4f05-bee8-f6d392067b67",
+          "owner"
+        ],
+        [
+          "b7b64c2b-4f83-442d-8083-53cd51a76773",
+          "owner"
+        ],
+        [
+          "895fc851-d3b8-43a1-b828-45fb15f82ef9",
+          "owner"
+        ],
+        [
+          "a80d1eda-9687-451a-a731-00a60aec6ab7",
+          "owner"
+        ],
+        [
+          "fcec4b62-a1cf-46c3-94e5-9624fc0c1ffe",
+          "viewer"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": "full",
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": "full",
+        "141240d6-e84b-460a-a853-1da1d647e5ad": "full",
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": "full",
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": "full",
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": "full",
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": "full",
+        "615c009c-31f7-47d3-8288-f088791107d3": "full",
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": "full",
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": "full",
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": "full",
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": "full",
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": "full",
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": "full",
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": "full",
+        "c778a63c-0823-479d-82e1-ccfc02019f48": 404,
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": "full",
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": "full",
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": "viewer",
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": "full",
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": "full"
+      }
+    },
+    "editor": {
+      "spaces": [
+        [
+          "6482aa70-f206-464e-a308-2aa8a9fce1c2",
+          "owner"
+        ],
+        [
+          "b7b64c2b-4f83-442d-8083-53cd51a76773",
+          "editor"
+        ],
+        [
+          "a80d1eda-9687-451a-a731-00a60aec6ab7",
+          "owner"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": "full",
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": "full",
+        "141240d6-e84b-460a-a853-1da1d647e5ad": "full",
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": "full",
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": "full",
+        "615c009c-31f7-47d3-8288-f088791107d3": "full",
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": "full",
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": "full",
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": "full",
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": "full",
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": "full",
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": "full",
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": "full",
+        "c778a63c-0823-479d-82e1-ccfc02019f48": 404,
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": "full",
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": "full",
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": "full"
+      }
+    },
+    "reader": {
+      "spaces": [
+        [
+          "4df5a017-4485-40c5-9e41-48d52e602725",
+          "owner"
+        ],
+        [
+          "b7b64c2b-4f83-442d-8083-53cd51a76773",
+          "viewer"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": "viewer",
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": "viewer",
+        "141240d6-e84b-460a-a853-1da1d647e5ad": "viewer",
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": "viewer",
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": "viewer",
+        "615c009c-31f7-47d3-8288-f088791107d3": "viewer",
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": "viewer",
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": "viewer",
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": "viewer",
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": "viewer",
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": "viewer",
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": "viewer",
+        "c778a63c-0823-479d-82e1-ccfc02019f48": "editor",
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": "viewer",
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": "viewer",
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": "viewer"
+      }
+    },
+    "linked": {
+      "spaces": [
+        [
+          "e1ebd2ae-8642-4746-a46c-8ec9cffa3ac3",
+          "owner"
+        ],
+        [
+          "b7b64c2b-4f83-442d-8083-53cd51a76773",
+          "commenter"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": "commenter",
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": "commenter",
+        "141240d6-e84b-460a-a853-1da1d647e5ad": "commenter",
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": "commenter",
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": "commenter",
+        "615c009c-31f7-47d3-8288-f088791107d3": "commenter",
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": "commenter",
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": "viewer",
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": "commenter",
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": "commenter",
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": "commenter",
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": "commenter",
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": "commenter",
+        "c778a63c-0823-479d-82e1-ccfc02019f48": "viewer",
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": "commenter",
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": "commenter",
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": "commenter"
+      }
+    },
+    "disabled": {
+      "spaces": 401,
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": 401,
+        "021ce693-d910-4530-a968-96e8a15e80f8": 401,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": 401,
+        "141240d6-e84b-460a-a853-1da1d647e5ad": 401,
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": 401,
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 401,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 401,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": 401,
+        "615c009c-31f7-47d3-8288-f088791107d3": 401,
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 401,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 401,
+        "6ddff434-a170-4e06-8105-256b9909718f": 401,
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 401,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": 401,
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": 401,
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": 401,
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 401,
+        "b864da7e-bfee-464a-945a-595a402d8677": 401,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": 401,
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": 401,
+        "c778a63c-0823-479d-82e1-ccfc02019f48": 401,
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": 401,
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": 401,
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 401,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 401,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": 401
+      }
+    },
+    "leaver": {
+      "spaces": [
+        [
+          "ffe03e85-d4a4-481b-b5bb-f56f2d6b0df4",
+          "owner"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": 404,
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": 404,
+        "141240d6-e84b-460a-a853-1da1d647e5ad": 404,
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": 404,
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": 404,
+        "615c009c-31f7-47d3-8288-f088791107d3": 404,
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": 404,
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": 404,
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": 404,
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": 404,
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": 404,
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": 404,
+        "c778a63c-0823-479d-82e1-ccfc02019f48": 404,
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": 404,
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": 404,
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": 404
+      }
+    },
+    "guest": {
+      "spaces": [],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": 404,
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": 404,
+        "141240d6-e84b-460a-a853-1da1d647e5ad": 404,
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": 404,
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": 404,
+        "615c009c-31f7-47d3-8288-f088791107d3": 404,
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": 404,
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": 404,
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": 404,
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": 404,
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": 404,
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": 404,
+        "c778a63c-0823-479d-82e1-ccfc02019f48": "commenter",
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": 404,
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": 404,
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": 404
+      }
+    },
+    "founder": {
+      "spaces": [
+        [
+          "5cc5bf2c-cffb-4c48-8cba-a3706ee70436",
+          "owner"
+        ],
+        [
+          "9d026494-5405-4633-ac8c-771b08239d55",
+          "owner"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": 404,
+        "021ce693-d910-4530-a968-96e8a15e80f8": "full",
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": 404,
+        "141240d6-e84b-460a-a853-1da1d647e5ad": 404,
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": 404,
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": 404,
+        "615c009c-31f7-47d3-8288-f088791107d3": 404,
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": "full",
+        "6ddff434-a170-4e06-8105-256b9909718f": 404,
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": 404,
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": 404,
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": 404,
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": "full",
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": 404,
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": 404,
+        "c778a63c-0823-479d-82e1-ccfc02019f48": 404,
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": 404,
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": 404,
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": 404
+      }
+    },
+    "mate": {
+      "spaces": [
+        [
+          "2a8e14ca-ce07-4aef-88f2-4d14563cdb3a",
+          "owner"
+        ],
+        [
+          "9d026494-5405-4633-ac8c-771b08239d55",
+          "editor"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": 404,
+        "021ce693-d910-4530-a968-96e8a15e80f8": "full",
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": 404,
+        "141240d6-e84b-460a-a853-1da1d647e5ad": 404,
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": 404,
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": 404,
+        "615c009c-31f7-47d3-8288-f088791107d3": 404,
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": "full",
+        "6ddff434-a170-4e06-8105-256b9909718f": 404,
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": 404,
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": 404,
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": 404,
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": "full",
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": 404,
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": 404,
+        "c778a63c-0823-479d-82e1-ccfc02019f48": 404,
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": 404,
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": 404,
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": 404
+      }
+    },
+    "moved": {
+      "spaces": [
+        [
+          "40af8e24-a724-41ba-9a3c-3e5dd55e4eba",
+          "owner"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": 404,
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": 404,
+        "141240d6-e84b-460a-a853-1da1d647e5ad": 404,
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": 404,
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": 404,
+        "615c009c-31f7-47d3-8288-f088791107d3": 404,
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": 404,
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": 404,
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": 404,
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": 404,
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": 404,
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": 404,
+        "c778a63c-0823-479d-82e1-ccfc02019f48": 404,
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": 404,
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": 404,
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": 404
+      }
+    },
+    "applicant": {
+      "spaces": [
+        [
+          "89a28893-6e8c-473d-addb-3d80d16aa334",
+          "owner"
+        ]
+      ],
+      "pages": {
+        "0190c689-16cd-4aa5-bac0-82cf4adbec0e": 404,
+        "021ce693-d910-4530-a968-96e8a15e80f8": 404,
+        "0f291f83-2f7d-4cfb-a775-8297abf12081": 404,
+        "141240d6-e84b-460a-a853-1da1d647e5ad": 404,
+        "33020112-3d61-41c0-ac91-bbeb73bdd27e": 404,
+        "3616b8ec-99f5-42fe-89ca-a7b71bc6c4d2": 404,
+        "4845d24f-2d38-4bc3-afe0-5e76f9f34dec": 404,
+        "5a3482e0-79fd-45a9-9282-dc05795971c8": 404,
+        "615c009c-31f7-47d3-8288-f088791107d3": 404,
+        "64b3d3f2-b356-4597-b98c-e0524592dc24": 404,
+        "6d31620d-4d99-48b0-9365-44d1ffd063d0": 404,
+        "6ddff434-a170-4e06-8105-256b9909718f": 404,
+        "862949c3-cdeb-44e9-a0ce-2774e351898b": 404,
+        "8f95cb8a-3a0e-4527-b4f9-8624aca0f4ee": 404,
+        "91759a32-a9a2-40b9-a7df-bd97a9033c6c": 404,
+        "97ca8853-0201-473b-9493-f4fb4a115aa9": 404,
+        "b62e5594-e25e-4538-9b0b-6481f5b513e0": 404,
+        "b864da7e-bfee-464a-945a-595a402d8677": 404,
+        "b97c19c6-5cc9-4cc3-8c71-8eaf9c6d724c": 404,
+        "beda6592-b9fa-438a-9a8f-1c010e436bfb": 404,
+        "c778a63c-0823-479d-82e1-ccfc02019f48": 404,
+        "d3c3fd80-a88c-4458-b321-3c5db24045b0": 404,
+        "e0be4473-0933-4ea9-a542-4c2debb9eb10": 404,
+        "e619078b-1135-4d41-8636-5fd2e0f72a75": 404,
+        "e8f96a22-39e3-4bfa-b8be-354d2becc876": 404,
+        "f6d01f07-acbf-4a4f-aa29-365d29789552": 404
+      }
+    }
+  }
+}

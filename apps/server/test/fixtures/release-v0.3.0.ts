@@ -1,15 +1,18 @@
-// Makes the database in release-v0.2.0/ with the released server itself, through its own API. Kept to show what is in it and
-// to make the one of a later release. In a checkout of v0.2.0, copy this file to apps/server/test/fixtures/release.test.ts and
-// run `RELEASE_FIXTURE=/path/to/release-v0.2.0 pnpm vitest run fixtures/release.test` in apps/server. Every name and secret is made up.
-import { randomUUID } from "node:crypto";
+// Makes the database in release-v0.3.0/ with the released server itself, through its own API. Kept to show what is in it and
+// to make the one of a later release. In a checkout of v0.3.0, copy this file to apps/server/test/fixtures/release.test.ts and
+// run `RELEASE_FIXTURE=/path/to/release-v0.3.0 pnpm vitest run fixtures/release.test` in apps/server. Every name and secret is made up.
+// Then rename this file after the new release, and keep the older folders: release-upgrade.test.ts upgrades each of them. The script
+// that made release-v0.2.0/ is this file as it was in v0.3.0 (release-v0.2.0.ts).
+import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { gzipSync } from "node:zlib";
 import type { MobileLibraryLinksPage, MobilePersonalPage } from "@nibloft/shared";
 import { bytesToBase64, encodeStroke } from "@nibloft/surface";
-import type { LightMyRequestResponse } from "fastify";
+import type { FastifyInstance, InjectOptions, LightMyRequestResponse } from "fastify";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
+import { bindDocument, type Block, type EditIntent } from "../../../../packages/document-model/src/index.js";
 import { makeTestTempDir } from "../../../../scripts/test-temp.mjs";
 import { buildApp } from "../../src/app.js";
 import { currentStep, totpCode } from "../../src/auth/totp.js";
@@ -17,8 +20,10 @@ import { writeContent, type ProseMirrorNode } from "../../src/collab.js";
 import { loadConfig } from "../../src/config.js";
 import { openDb } from "../../src/db/index.js";
 import { recordSnapshot } from "../../src/history.js";
+import { configuredBackupDestinations } from "../../src/machine/configured-backup-destinations.js";
 import { s256 } from "../../src/oauth.js";
 import { pages } from "../../src/db/schema.js";
+import { fakeBackupDestinationS3 } from "../backup-destination-double.js";
 import { Client, inviteUser, setupAdmin } from "../helpers.js";
 import { fingerprint } from "../mobile-personal-test-helpers.js";
 import { bearer, signInDevice } from "../mobile-session-helpers.js";
@@ -49,21 +54,37 @@ function multipart(name: string, type: string, bytes: Buffer, fields: Record<str
 
 it("writes the release fixture", { timeout: 600_000 }, async () => {
   const dataDir = makeTestTempDir("nibloft-release-");
+  // Backup destinations are in a file of the operator's, read at every use. The database keeps the jobs.
+  const operatorDir = fs.realpathSync(makeTestTempDir("nibloft-release-operator-"));
+  const destinationsFile = path.join(operatorDir, "destinations.json");
+  const allowDestinations = (...destinations: object[]) =>
+    fs.writeFileSync(destinationsFile, JSON.stringify({ scratchDir: path.join(operatorDir, "scratch"), destinations }));
+  allowDestinations();
+  const storage = fakeBackupDestinationS3();
   const config = loadConfig({
     APP_SECRET: "release-fixture-secret",
     APP_URL: "http://localhost:3000",
     DATA_DIR: dataDir,
     DEMO_PAGE: "false",
     UPDATE_CHECK: "false",
+    BACKUP_DESTINATIONS_FILE: destinationsFile,
+    AI_PROVIDER_ORIGIN: "https://ai.example.test",
+    AI_PROVIDER_CREDENTIAL: "fixture-provider-credential",
   });
   const mails: { to: string; text: string }[] = [];
-  const app = await buildApp({ db: openDb(path.join(dataDir, "nibloft.db")), config, mailSender: async (mail) => void mails.push(mail) });
+  const app = await buildApp({
+    db: openDb(path.join(dataDir, "nibloft.db")),
+    config,
+    mailSender: async (mail) => void mails.push(mail),
+    machineBackups: configuredBackupDestinations(config.backupDestinations, { transport: storage.transport }),
+    aiTransport: async (url, init) => aiAnswer(url.pathname, JSON.parse(String(init.body))),
+  });
   const idp = await startFakeOidc();
   const anon = new Client(app);
 
   // People
   const admin = await setupAdmin(app);
-  const join = (name: string) => inviteUser(app, admin, { name, email: `${name.toLowerCase()}@example.test`, password: PASSWORD, locale: "en" });
+  const join = (name: string, from = app) => inviteUser(from, admin, { name, email: `${name.toLowerCase()}@example.test`, password: PASSWORD, locale: "en" });
   const alice = await join("Alice");
   const editor = await join("Editor");
   const reader = await join("Reader");
@@ -71,9 +92,18 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const former = await join("Former");
   const disabled = await join("Disabled");
   const leaver = await join("Leaver");
+  // From another address: one may accept ten invitations a minute.
+  const elsewhere = { inject: (request: InjectOptions) => app.inject({ ...request, remoteAddress: "192.0.2.1" }) } as unknown as FastifyInstance;
+  const founder = await join("Founder", elsewhere);
+  const mate = await join("Mate", elsewhere);
+  const moved = await join("Moved", elsewhere);
+  const applicant = await join("Applicant", elsewhere);
   const id = Object.fromEntries(
     await Promise.all(
-      Object.entries({ admin, alice, editor, reader, linked, former, disabled, leaver }).map(async ([name, client]) => [name, await client.id()]),
+      Object.entries({ admin, alice, editor, reader, linked, former, disabled, leaver, founder, mate, moved, applicant }).map(async ([name, client]) => [
+        name,
+        await client.id(),
+      ]),
     ),
   ) as Record<string, string>;
   ok(await admin.put("/api/admin/settings", { pageTypes: { file: true, notebook: true, whiteboard: true } }));
@@ -278,7 +308,8 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     linked.cookie = `nibloft_session=${answer.cookies.find(({ name }) => name === "nibloft_session")!.value}`;
   };
   await ssoLogin();
-  expect(app.db.$client.prepare("SELECT sso_subject FROM users WHERE id = ?").pluck().get(id.linked)).toBeTruthy();
+  const identity = app.db.$client.prepare("SELECT issuer, subject FROM sso_identities WHERE user_id = ?").get(id.linked);
+  expect(identity).toEqual({ issuer: idp.issuer, subject: "linked-subject" });
   const key = new FakeAuthenticator();
   const { options } = ok(await editor.post("/api/auth/passkeys/options", { password: PASSWORD }));
   ok(await editor.post("/api/auth/passkeys", { name: "Laptop", response: key.create(options) }));
@@ -296,15 +327,170 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     ok(await admin.post("/api/tokens", { name: "Script", workspaceIds, readOnly, expiresInDays: null })).token as string;
   const tokens = { write: await token(false, [team]), read: await token(true, [secret]) };
 
-  // Pending: two invitations, a password reset and a changed address
+  // A team made by an integration: its owner and members, who waits and who was removed, limits, groups, spaces and keys
+  const machine = async (secret: string, method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => {
+    const response = await anon.request(method, `/api/machine/v1${url}`, body, { ...bearer(secret), ...headers });
+    expect(response.statusCode, `${method} ${url} ${response.body}`).toBeLessThan(300);
+    return { body: response.body ? response.json() : undefined, etag: String(response.headers.etag) };
+  };
+  const once = () => ({ "idempotency-key": randomUUID() });
+  const issueKey = async (name: string, scope: object, actions: string[]) =>
+    ok(await admin.post("/api/admin/machine-keys", { name, scope, actions })) as { secret: string; key: { id: string } };
+  const integration = await issueKey("Provisioning", { kind: "instance" }, [
+    "accounts:read",
+    "accounts:write",
+    "teams:write",
+    "team-keys:write",
+    "members:read",
+    "members:write",
+    "policy:read",
+    "policy:write",
+    "usage:read",
+    "scoped-backups:run",
+  ]);
+  const { secret: provisioning } = integration;
+  const studio = (await machine(provisioning, "POST", "/teams", { name: "Studio", ownerId: id.founder }, once())).body.team.id as string;
+  const studioPath = `/teams/${studio}`;
+  await machine(provisioning, "PUT", `${studioPath}/members/${id.mate}`, { role: "admin" });
+  await machine(provisioning, "PUT", `${studioPath}/members/${id.moved}`, { role: "member" });
+  const teamKey = (
+    await machine(
+      provisioning,
+      "POST",
+      `${studioPath}/keys`,
+      { name: "Studio members", actions: ["members:read", "members:write", "groups:read", "groups:write", "policy:read", "policy:write", "usage:read"] },
+      once(),
+    )
+  ).body as { secret: string; key: { id: string } };
+  const teamPolicy = {
+    limits: { activeMembers: 5, storageBytes: 50_000_000, historyDays: 30, aiRequestsPerDay: 40 },
+    features: { memberApproval: true, publicForms: false },
+    pluginAllowlist: ["timer"],
+  };
+  await machine(teamKey.secret, "PATCH", `${studioPath}/policy`, teamPolicy, { "if-match": '"0"' });
+  const accountPolicy = { limits: { apiCallsPerMinute: 120, storageBytes: 10_000_000 }, features: { publicLinks: false } };
+  await machine(provisioning, "PATCH", `/accounts/${id.mate}/policy`, accountPolicy, { "if-match": '"0"' });
+  await machine(teamKey.secret, "PATCH", `${studioPath}/storage-allocations`, { allocations: { [id.mate!]: 5_000_000 } }, { "if-match": '"0"' });
+
+  const studioSpace = ok(await founder.post(`/api/teams/${studio}/workspaces`, { name: "Studio space" })).workspace.id as string;
+  await member(founder, studioSpace, id.moved!, "editor");
+  const teamGroup = async (method: string, url: string, body?: object) => {
+    const { etag } = await machine(teamKey.secret, "GET", `${studioPath}/groups`);
+    return (await machine(teamKey.secret, method, `${studioPath}/groups${url}`, body, { "if-match": etag })).body;
+  };
+  const crew = (await teamGroup("POST", "", { name: "Crew" })).group.id as string;
+  await teamGroup("PUT", `/${crew}/members/${id.mate}`);
+  ok(await founder.put(`/api/workspaces/${studioSpace}/groups`, { groupId: crew, role: "editor" }));
+
+  // The applicant asked and was approved, and has not come in yet.
+  const refused = await anon.request("PUT", `/api/machine/v1${studioPath}/members/${id.applicant}`, { role: "member" }, bearer(teamKey.secret));
+  expect(refused.statusCode, refused.body).toBe(409);
+  const capacity = await machine(teamKey.secret, "GET", `${studioPath}/member-capacity`);
+  const waiting = { waitingId: capacity.body.waiting[0].id, accountId: id.applicant, role: "member", validMinutes: 1440 };
+  await machine(teamKey.secret, "POST", `${studioPath}/member-approvals`, waiting, { "if-match": capacity.etag, ...once() });
+  await machine(teamKey.secret, "POST", `${studioPath}/invitations`, { email: "invited@example.test", role: "member" });
+  const staged = (await machine(provisioning, "POST", "/accounts/staged", { name: "Staged", email: "staged@example.test" }, once())).body.account.id as string;
+
+  // Someone removed from the team asks for a draft left on their device.
+  const recovery = ok(await moved.post("/api/auth/draft-recovery/scope", { workspaceId: studioSpace }));
+  await machine(teamKey.secret, "DELETE", `${studioPath}/members/${id.moved}`);
+  const draft = { ...recovery, draftRef: randomUUID() };
+  const draftRequest = ok(await moved.post("/api/auth/draft-recovery/request", draft)).requestId as string;
+
+  // A database of which a public link shows one view, without a column
+  const roadmap = ok(await founder.post("/api/databases", { workspaceId: studioSpace, title: "Roadmap" })).database;
+  const roadmapProperty = async (body: object) => ok(await founder.post(`/api/databases/${roadmap.id}/properties`, body)).property.id as string;
+  const budget = await roadmapProperty({ name: "Budget", type: "number" });
+  const evidence = await roadmapProperty({ name: "Evidence", type: "file" });
+  const idea = ok(await founder.post(`/api/databases/${roadmap.id}/rows`, { values: { [roadmap.properties[0].id]: "Dark mode", [budget]: 4242 } })).row
+    .id as string;
+  const publicView = ok(await founder.post(`/api/databases/${roadmap.id}/views`, { name: "For everyone", type: "table" })).view.id as string;
+  const hideBudget = { columns: [{ propertyId: budget, hidden: true }] };
+  ok(await founder.patch(`/api/databases/${roadmap.id}/views/${publicView}`, { config: hideBudget }));
+  const chosen = ok(await founder.put(`/api/pages/${roadmap.id}/public-link`, { views: { [roadmap.id]: [publicView] } })).link.token as string;
+
+  // A Document as the iPad's editor writes it, with its strict updates, and a file added to a row there
+  const guide = await founder.createPage(studioSpace, "Studio guide");
+  const founderAuth = bearer((await signInDevice(anon, founder)).access_token);
+  const current = ok(await anon.request("GET", `${mobile}/documents/snapshot?id=${guide}`, undefined, founderAuth));
+  const generation = ok(await anon.request("GET", `${mobile}/catalog/snapshot`, undefined, founderAuth)).watermark.incarnation as string;
+  const updates = editOnIpad(current.update, { id: id.founder!, name: "Founder" }).map((update) => ({
+    id: uuidv7(),
+    update: Buffer.from(update).toString("base64url"),
+  }));
+  while (updates.length) {
+    const batch = { id: guide, incarnation: generation, strict: true, updates: updates.splice(0, 16) };
+    ok(await anon.post(`${mobile}/documents/updates`, batch, founderAuth));
+  }
+  const { tasks } = ok(await founder.get(`/api/tasks?workspaceId=${studioSpace}`));
+  expect(tasks).toHaveLength(1);
+  ok(await founder.post("/api/tasks/check", { pageId: guide, key: tasks[0].key, text: tasks[0].text, checked: true }));
+  const sketch = Buffer.from("Made on the iPad\n");
+  const upload = {
+    incarnation: generation,
+    requestId: uuidv7(),
+    filename: "sketch.txt",
+    mediaType: "text/plain",
+    size: sketch.length,
+    sha256: createHash("sha256").update(sketch).digest("hex"),
+    target: { kind: "fileCell", workspaceId: studioSpace, databaseId: roadmap.id, rowId: idea, propertyId: evidence },
+  };
+  const uploads = `${mobile}/assets/uploads`;
+  const { stageId } = ok(await anon.post(uploads, upload, founderAuth));
+  const chunk = `${uploads}?${new URLSearchParams({ incarnation: generation, stageId, offset: "0" })}`;
+  ok(await anon.request("PATCH", chunk, sketch, { ...founderAuth, "content-type": "application/octet-stream" }));
+  const { fileUpload } = ok(await anon.post(`${uploads}/finalize`, { incarnation: generation, stageId, requestId: uuidv7() }, founderAuth));
+  const { fields } = ok(await anon.request("GET", `${mobile}/commands/revisions?id=${idea}`, undefined, founderAuth));
+  const cell = {
+    id: uuidv7(),
+    type: "row.setCells",
+    dependsOn: [],
+    base: { [`p:${evidence}`]: fields[`p:${evidence}`].revision },
+    payload: {
+      id: idea,
+      databaseId: roadmap.id,
+      values: { [evidence]: [{ id: fileUpload.attachmentId, name: "sketch.txt" }] },
+      exactBases: true,
+      fileUploadId: upload.requestId,
+    },
+  };
+  expect(ok(await anon.post(`${mobile}/commands`, { incarnation: generation, commands: [cell] }, founderAuth)).outcomes[0].outcome).toBe("applied");
+
+  // History being thinned out, an answer of the AI provider, a backup of the team and the schedule of the server's own
+  recordSnapshot(app.db, guide, { content: doc(paragraph(text("Before the rewrite"))), authors: [id.founder!], force: true });
+  ok(await founder.post(`/api/workspaces/${studioSpace}/history-retention/review`));
+  const question = { resourceId: guide, input: "Summarise" };
+  const { quoteId, confirmation: quoted } = ok(await founder.post("/api/ai/v1/quotes", { ...question, model: "example-text" }));
+  ok(await founder.post("/api/ai/v1/requests", { ...question, quoteId, confirmation: quoted }));
+  const destination = { name: "studio-backups", generation: randomUUID() };
+  allowDestinations({ ...destination, scope: { kind: "team", id: studio }, s3: storage.target(destination.name, destination.generation).settings });
+  const capture = { destination: destination.name, generation: destination.generation, operation: "capture" };
+  const backup = (await machine(provisioning, "POST", `${studioPath}/backups`, capture, once())).body.id as string;
+  await expect
+    .poll(() => app.db.$client.prepare("SELECT state FROM machine_backup_jobs WHERE id = ?").pluck().get(backup), { timeout: 60_000 })
+    .toBe("succeeded");
+  const schedule = {
+    frequency: "weekly",
+    weekday: (new Date().getUTCDay() + 3) % 7,
+    timeZone: "UTC",
+    destination: { type: "webdav", url: "https://files.example.test/backups/", username: "backup", password: "webdav-password" },
+    keep: 4,
+  };
+  ok(await admin.put("/api/admin/backups/schedule", schedule));
+
+  // Pending: two invitations, a password reset and changed addresses, one of them confirmed
   const invitation = ok(await admin.post("/api/admin/invitations", { email: "new@example.test" })).url.split("/invite/")[1] as string;
   const guestInvitation = ok(await admin.post(`/api/pages/${plan}/guests`, { email: "later@example.test", role: "viewer" })).url.split("/invite/")[1] as string;
   ok(await anon.post("/api/auth/forgot", { email: "reader@example.test" }));
   ok(await alice.patch("/api/auth/me", { email: "alice-new@example.test", currentPassword: PASSWORD }));
-  await expect.poll(() => mails.filter(({ to }) => to === "reader@example.test" || to === "alice-new@example.test").length).toBe(2);
+  const mateMail = "mate@studio.example.test";
+  ok(await mate.patch("/api/auth/me", { email: mateMail, currentPassword: PASSWORD }));
+  const expected = ["reader@example.test", "alice-new@example.test", mateMail];
+  await expect.poll(() => mails.filter(({ to }) => expected.includes(to)).length).toBe(3);
   const mailed = (to: string, route: string) => mails.find((mail) => mail.to === to)!.text.match(new RegExp(`/${route}[/#?=a-z]*?([\\w-]{20,})`))![1]!;
   const reset = mailed("reader@example.test", "reset");
   const confirmation = mailed("alice-new@example.test", "confirm-email");
+  ok(await mate.post("/api/auth/confirm-email", { token: mailed(mateMail, "confirm-email") }));
 
   // iPads, each with a state of its own to continue from
   const devices: Record<string, unknown> = {};
@@ -365,7 +551,10 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
   const db = openDb(path.join(dataDir, "nibloft.db"));
   const again = await buildApp({ db, config, mailSender: async () => undefined });
   const cookies = Object.fromEntries(
-    Object.entries({ admin, alice, editor, reader, linked, disabled, leaver, guest }).map(([name, client]) => [name, client.cookie]),
+    Object.entries({ admin, alice, editor, reader, linked, disabled, leaver, guest, founder, mate, moved, applicant }).map(([name, client]) => [
+      name,
+      client.cookie,
+    ]),
   );
   const allPages = db
     .select({ id: pages.id })
@@ -434,6 +623,23 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
     timerOutcome,
     cover,
     feed,
+    studio: {
+      id: studio,
+      space: studioSpace,
+      group: crew,
+      staged,
+      policy: teamPolicy,
+      accountPolicy,
+      provisioning,
+      key: teamKey.secret,
+      waiting,
+      draft,
+      draftRequest,
+      roadmap: { id: roadmap.id, row: idea, budget, evidence, file: fileUpload.attachmentId, publicView, link: chosen },
+      guide,
+      backup,
+    },
+    ssoIdentity: identity,
     oauth: { clientId, access: oauth.access_token, refresh: oauth.refresh_token },
     access,
   };
@@ -455,4 +661,58 @@ it("writes the release fixture", { timeout: 600_000 }, async () => {
 function uuidv7(now = Date.now()) {
   const time = now.toString(16).padStart(12, "0");
   return `${time.slice(0, 8)}-${time.slice(8)}-7${randomUUID().slice(15)}`;
+}
+
+/** What the AI provider answers: a price, then an answer. */
+function aiAnswer(route: string, body: Record<string, string>) {
+  if (route === "/v1/requests")
+    return Response.json({
+      quoteId: body.quoteId,
+      status: "settled",
+      usage: { inputTokens: 10, cachedInputTokens: 2, outputTokens: 4 },
+      answer: "A made-up answer.",
+    });
+  const price = {
+    quoteId: randomUUID(),
+    confirmation: "made-up confirmation",
+    model: body.model,
+    expiresAt: Date.now() + 60_000,
+    inputTokenUpperBound: 80,
+    outputTokenLimit: 20,
+    maxCredits: 3,
+    customerRate: { id: "fixture-rate", perMillion: { input: 1, cachedInput: 0, output: 2 } },
+  };
+  return Response.json(price, { status: 201 });
+}
+
+/** Types a toggle, a callout, code and a repeating to-do with the iPad's own editor model. One update for each edit. */
+function editOnIpad(update: string | null, user: { id: string; name: string }) {
+  const typed = new Y.Doc();
+  if (update) Y.applyUpdate(typed, Buffer.from(update, "base64url"));
+  const updates: Uint8Array[] = [];
+  typed.on("update", (change: Uint8Array) => updates.push(change));
+  const model = bindDocument(typed.getXmlFragment("default"), { user, now: Date.now }, { trailingParagraph: true });
+  const edit = (intent: EditIntent) => {
+    const result = model.apply(intent, model.project().revision);
+    if (!result.ok) throw new Error(`${intent.type}: ${result.reason}`);
+    return result;
+  };
+  const all = (blocks: readonly Block[]): Block[] => blocks.flatMap((block) => [block, ...(block.kind === "block" ? all(block.children) : [])]);
+  const named = (name: string) => all(model.project().blocks).filter((block) => block.kind !== "opaque-block" && block.name === name);
+  const type = (block: Block["ref"], value: string) =>
+    edit({ type: "replaceText", range: { from: { block, offset: 0 }, to: { block, offset: 0 } }, text: value });
+  const line = (value: string) => {
+    const [block] = edit({ type: "insertBlock", blockType: "paragraph" }).inserted;
+    type(block!, value);
+    return block!;
+  };
+  edit({ type: "wrapInToggle", block: line("How we work") });
+  type(all(named("detailsContent")).find((block) => block.kind === "text-block")!.ref, "Kept in the toggle");
+  edit({ type: "wrapInCallout", block: line("Mind the step") });
+  edit({ type: "setBlockType", block: line("const answer = 42;"), blockType: "codeBlock" });
+  edit({ type: "setBlockAttribute", block: named("codeBlock")[0]!.ref, key: "language", value: "typescript" });
+  edit({ type: "convertToList", block: line("Water the plants"), listType: "taskList" });
+  edit({ type: "setBlockAttribute", block: named("taskItem")[0]!.ref, key: "repeat", value: "1w:1,4" });
+  model.destroy();
+  return updates;
 }
