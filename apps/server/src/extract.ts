@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import type { Db } from "./db/index.js";
 import { attachments } from "./db/schema.js";
 import { fileStore } from "./files.js";
@@ -136,10 +136,10 @@ export function createExtractor(db: Db, dataDir: string, log: { warn: (o: unknow
         const next = db
           .select()
           .from(attachments)
-          .where(eq(attachments.textStatus, "pending"))
+          .where(and(eq(attachments.textStatus, "pending"), sql`${attachments.id} NOT IN (SELECT value FROM json_each(${JSON.stringify([...skipped])}))`))
           .orderBy(asc(attachments.createdAt))
-          .all()
-          .find((a) => !skipped.has(a.id));
+          .limit(1)
+          .get();
         if (!next) break;
         let status: "done" | "unsupported" | "failed" = "failed";
         let text: string | null = null;

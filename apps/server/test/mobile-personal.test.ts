@@ -22,10 +22,12 @@ import { advanceCommandRetention } from "../src/mobile/commands/store.js";
 import * as projection from "../src/mobile/personal/projection.js";
 import { createPersonalStream } from "../src/mobile/personal/stream.js";
 import * as taskDirectory from "../src/mobile/personal/task-assignees.js";
+import { libraryLinkIndexer } from "../src/mobile/library/link-index.js";
 import { indexedTaskIdentity } from "../src/mobile/personal/targets.js";
-import { noteTaskChecked } from "../src/tasks.js";
+import { noteTaskChecked, refreshPageTasks } from "../src/tasks.js";
 import { deviceSessions } from "../src/mobile/sessions/schema.js";
 import { syncMentions } from "../src/mentions.js";
+import { refreshCellsText } from "../src/search-index.js";
 import { personalInventory } from "./mobile-personal-inventory.js";
 import { bearer, PATH, signInDevice, type TokenPair } from "./mobile-session-helpers.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -415,6 +417,10 @@ it("keeps task cursors independent while a mixed feed follows saved-search write
   const poll = (previous: Replica, includeSavedSearches?: true) =>
     call(device, "/changes", { cursor: previous.cursor, baseline: fingerprint(previous.frames), includeSavedSearches });
 
+  // Any write to the database, also one of the background indexes, has the directory read again. Leave them nothing to do.
+  refreshPageTasks(app.db);
+  refreshCellsText(app.db);
+  libraryLinkIndexer(app.db)(100_000, Infinity);
   // Prime the visibility stamp after the snapshot's task index work.
   expect(json(await poll(mixed, true))).toMatchObject({ changes: [], cursor: mixed.cursor });
   const loadDirectory = vi.spyOn(taskDirectory, "taskMentionDirectory");

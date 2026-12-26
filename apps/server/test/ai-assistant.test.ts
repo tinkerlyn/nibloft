@@ -135,6 +135,8 @@ async function server({ assistant = true, disk = false } = {}) {
       app = await start(provider);
     },
     reset() {
+      // A request left open by an earlier test is asked about again seconds later, which would count as a call of this one.
+      app.db.update(aiProviderRequests).set({ status: "canceled" }).where(eq(aiProviderRequests.status, "pending")).run();
       calls.length = 0;
       logs.length = 0;
       Object.assign(state, initial);

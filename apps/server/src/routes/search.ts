@@ -407,13 +407,18 @@ export const searchRoutes: FastifyPluginAsync = async (app) => {
   app.get("/databases", async (req) => {
     const user = requireUser(req);
     const scope = reach(db, user.id);
+    // Those of the user's spaces, from their index, then those shared with them, by id: never every database there is.
+    const columns = "p.id, p.title, p.icon, p.workspace_id AS workspaceId, p.rowid AS made";
+    const wanted = `p.kind IN ('page', 'database') AND p.kind = 'database' -- both: the first is the condition of pages_tree_idx
+                    AND p.deleted_at IS NULL AND p.template = 0 AND ${scope.where}`;
     const rows = db.$client
       .prepare(
         `${scope.cte}
-         SELECT p.id, p.title, p.icon, p.workspace_id AS workspaceId FROM pages p
-          WHERE p.kind IN ('page', 'database') AND p.kind = 'database' -- both: the first is the condition of pages_tree_idx
-            AND p.deleted_at IS NULL AND p.template = 0 AND ${scope.where}
-          ORDER BY p.title COLLATE NOCASE, p.workspace_id, p.rowid LIMIT 2000`,
+         SELECT id, title, icon, workspaceId FROM (
+           SELECT ${columns} FROM pages p WHERE ${wanted} AND p.workspace_id IN (SELECT value FROM json_each(@reachSpaces))
+           UNION
+           SELECT ${columns} FROM reach_shared r CROSS JOIN pages p ON p.id = r.id WHERE ${wanted}
+         ) ORDER BY title COLLATE NOCASE, workspaceId, made LIMIT 2000`,
       )
       .all(scope.params) as SearchDatabase[];
     const canRead = pageReader(db, user.id, rows.map((d) => d.id));
