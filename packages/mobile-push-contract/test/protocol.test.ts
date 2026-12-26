@@ -308,13 +308,15 @@ describe("key and signature rules", () => {
 
   it("documents which edge cases raw Node verification accepts without the rule", () => {
     const rawAccepts = ed25519.signatures.filter((v) => rawNodeVerify(v.publicKey, Buffer.from(v.message, "hex"), v.signature)).map((v) => v.name);
-    expect(rawAccepts).toEqual([
-      "valid signature",
+    // Node refuses small-order keys and R values itself since 24.19 and 26.5; earlier versions and Node 22 accept these.
+    const dependsOnNodeVersion = [
       "identity key, identity R, S = 0 (verifies for any message without the check)",
       "order-8 key, order-2 R, S = 0",
-      "mixed-order key, k mod 8 = 0",
       "honest key, identity R, S = k·a",
-    ]);
+    ];
+    expect(ed25519.signatures.map((v) => v.name)).toEqual(expect.arrayContaining(dependsOnNodeVersion));
+    // Every version still accepts the mixed-order key, so the contract's own rule stays necessary.
+    expect(rawAccepts.filter((name) => !dependsOnNodeVersion.includes(name))).toEqual(["valid signature", "mixed-order key, k mod 8 = 0"]);
   });
 
   it("never calls the platform verifier for a rejected key or signature", () => {
