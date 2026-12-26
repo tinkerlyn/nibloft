@@ -8,7 +8,7 @@ import { parseArgs } from "node:util";
 import {
   bumpManifest, checkDesktopStamp, collectNotes, compareVersions, desktopMustBeSigned, desktopPlatforms, desktopStampFile, desktopUploadPlan,
   hasChangelogSection, imageTags, insertChangelog,
-  ipadBuildDue, ipadBuildTrailer, ipadManifest, parseCommitLog, parseTag, previousTag, releaseFlags, releaseTitle, renderNotes,
+  ipadBuildFiles, ipadBuildTrailer, ipadManifest, parseCommitLog, parseTag, previousTag, releaseFlags, releaseTitle, renderNotes,
   repository, requireDesktopRelease, requireIpadBuild, requireVersion, stableRef, workspaceManifests,
 } from "./release/lib.mjs";
 
@@ -33,6 +33,10 @@ Stable tags default to the latest beta's commit, whose CHANGELOG.md must
 already have the version's section. Pass --ref and --allow-new-commit to
 use another commit. --github-release requires --push and --notes. Image
 builds default to --load.
+
+Status says an iPad build is due when a file under apps/mobile or packages/ that
+can end up in the app differs from the last recorded build, and names the files.
+Documents, tests and a package.json's version line don't count.
 
 Desktop builds the tagged commit's installers into apps/desktop/release/<version>
 (unsigned unless --signed; Windows and Linux are cross-built on a Mac). --upload
@@ -119,6 +123,29 @@ function ipadReleaseBuilds(tags, remote = new Map()) {
   return builds.sort((a, b) => b.build - a.build);
 }
 
+function contentsAt(commit, path) {
+  try {
+    return git("show", `${commit}:${path}`);
+  } catch {
+    return null;
+  }
+}
+
+// What differs from the last iPad build's commit, not what was committed since: a change that was undone doesn't count.
+function printIpadBuildDue(lastIpad, head) {
+  const base = lastIpad && resolveCommit(`refs/tags/${lastIpad.name}`);
+  const list = base ? ["diff", "--name-only", "--no-renames", "-z", base, head] : ["ls-tree", "-r", "--name-only", "-z", head];
+  const files = ipadBuildFiles(git(...list).split("\0").filter(Boolean),
+    (path) => [base && contentsAt(base, path), contentsAt(head, path)]);
+  if (!files.length) console.log("iPad build due: no");
+  else if (!base) console.log("iPad build due: yes, none is recorded yet");
+  else {
+    console.log(`iPad build due: yes, ${files.length} ${files.length === 1 ? "file that can change the app differs" : "files that can change the app differ"} from ${lastIpad.name}`);
+    for (const file of files.slice(0, 10)) console.log(`  ${file}`);
+    if (files.length > 10) console.log(`  and ${files.length - 10} more`);
+  }
+}
+
 function status() {
   const head = resolveCommit("HEAD");
   const versions = manifests().map(({ file, contents }) => ({
@@ -132,9 +159,6 @@ function status() {
   const previous = previousTag(tags);
   const commits = parseCommitLog(commitLog(previous && resolveCommit(`refs/tags/${previous.name}`), head));
   const [lastIpad] = ipadReleaseBuilds(tags);
-  const sinceIpad = lastIpad
-    ? parseCommitLog(commitLog(resolveCommit(`refs/tags/${lastIpad.name}`), head))
-    : previous ? parseCommitLog(commitLog(null, head)) : commits;
 
   const nextVersion = stable && compareVersions(current, stable) <= 0
     ? [stable.numbers[0], stable.numbers[1], stable.numbers[2] + 1].join(".")
@@ -149,7 +173,7 @@ function status() {
     const count = commits.filter((commit) => commit.group === group || (group !== "other" && commit.group === "both")).length;
     console.log(`  ${label}: ${count}`);
   }
-  console.log(`iPad build due: ${ipadBuildDue(sinceIpad.flatMap((commit) => commit.files)) ? "yes" : "no"}`);
+  printIpadBuildDue(lastIpad, head);
   console.log(`Last iPad build: ${lastIpad ? `${lastIpad.build} (${lastIpad.name})` : "none recorded"}`);
   const desktopCommits = commits.filter((commit) => commit.files.some((path) => path.startsWith("apps/desktop/"))).length;
   console.log(`Desktop app: ${desktopCommits} commits since ${previous?.name ?? "the start of history"} (every release needs its installers)`);
