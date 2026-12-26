@@ -8,6 +8,11 @@ import { showSavedPage } from "../src/lib/queries";
 
 vi.hoisted(() => vi.stubGlobal("document", { querySelector: () => null, documentElement: { style: {} }, visibilityState: "visible" }));
 vi.mock("../src/lib/offline", async (importOriginal) => ({ ...(await importOriginal<typeof import("../src/lib/offline")>()), sendOrQueue: vi.fn() }));
+vi.mock("../src/lib/resource-authorization", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../src/lib/resource-authorization")>()),
+  // The account may read its offline copy.
+  offlineResponse: (_path: string, data: unknown) => ({ data }),
+}));
 
 const row = (id: string, state: CellValue, title = id) => ({ id, title, icon: null, values: { name: title, state, note: "" } }) as unknown as DatabaseRow;
 const properties = [
@@ -21,6 +26,8 @@ let server: { rows: DatabaseRow[]; version: number };
 let asked: { validator: string | null; status: number }[];
 /** Holds the answers to database reads back, as they were when asked. */
 let hold: Promise<void> | undefined;
+/** Without network: reads get the browser's offline copy, which is the first answer. */
+let offline: boolean;
 let qc: QueryClient;
 let patches: { values: Record<string, CellValue>; answer: (row: DatabaseRow | null) => void; refuse: (error: Error) => void }[];
 let edits: MutationObserver<unknown, Error, { rowId: string; propId: string; value: CellValue }>;
@@ -44,7 +51,9 @@ beforeEach(async () => {
   server = { rows: [row("a", "todo"), row("b", "todo")], version: 1 };
   asked = [];
   hold = undefined;
+  offline = false;
   patches = [];
+  const offlineRows = server.rows;
   vi.stubGlobal("alert", vi.fn());
   vi.stubGlobal(
     "fetch",
@@ -52,6 +61,10 @@ beforeEach(async () => {
       const validator = (init.headers as Record<string, string>)["if-none-match"] ?? null;
       const { rows, version } = server;
       const etag = `"${version}"`;
+      if (offline) {
+        const database = { id: "db", title: "Tasks", role: "owner", properties, views: [], rows: offlineRows, people: {}, related: {}, rollupTargets: {} };
+        return Response.json({ database }, { headers: { etag: '"1"', "x-nibloft-offline": "1" } });
+      }
       const status = validator === etag ? 304 : 200;
       asked.push({ validator, status });
       await hold;
@@ -182,6 +195,36 @@ it("keeps two cells of a row edited together, in whatever order they are answere
   patches[0]!.answer(first);
   await settled();
   expect([shown("a"), shown("a", "note")]).toEqual(["done", "urgent"]);
+});
+
+it("reads the row again after answers in another order, for what the server computes from both edits", async () => {
+  qc.setQueryData<RowData>(rowKey("a"), rowFromDatabase(qc, "db", "a"));
+  edit("done");
+  edit("urgent", "note");
+  await settled();
+  patches[1]!.answer(change("a", { note: "urgent" }));
+  await settled();
+  expect(qc.getQueryState(rowKey("a"))!.isInvalidated).toBe(false);
+  patches[0]!.answer(change("a", { state: "done" }));
+  await settled();
+  expect(qc.getQueryState(rowKey("a"))!.isInvalidated).toBe(true);
+  expect(qc.getQueryState(dbKey("db"))!.isInvalidated).toBe(true);
+});
+
+it("keeps a saved cell when the network goes, instead of the older offline copy", async () => {
+  edit("done");
+  await settled();
+  patches[0]!.answer(change("a", { state: "done" }));
+  await settled();
+  offline = true;
+  await poll();
+  await poll();
+  expect(shown("a")).toBe("done");
+
+  // A change that is not saved (rows being deleted) still gives way to the offline copy.
+  qc.setQueryData<DatabaseData>(dbKey("db"), (d) => d && { ...d, rows: [] });
+  await poll();
+  expect(kept().rows).toHaveLength(2);
 });
 
 it("updates every copy of the row: linked views and its own page", async () => {

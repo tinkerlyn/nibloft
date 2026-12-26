@@ -27,6 +27,7 @@ import type {
 } from "@nibloft/shared";
 import { api, apiIfChanged, createRow, jsonRowType } from "../lib/api";
 import { sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
+import { hasPageAccessLoss } from "../lib/offline-authorization";
 
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
@@ -61,6 +62,8 @@ export function rowFromDatabase(qc: QueryClient, databaseId: string, rowId: stri
  * asked again in full once.
  */
 const versions = new WeakMap<object, string>();
+/** Copies with a cell the server has saved since they were read: the browser's offline copy is older than these. */
+const savedSince = new WeakSet<object>();
 
 /** How a database is read and kept, for `useQuery` and `prefetchQuery`; with `owner`, as shown in that linked view. */
 export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
@@ -70,7 +73,10 @@ export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
       const current = client.getQueryData<DatabaseData>(queryKey);
       const res = await apiIfChanged<{ database: DatabaseData }>(`/databases/${id}${linkedQuery(owner)}`, current && versions.get(current));
       // Unchanged: the same object, so nothing renders again (or the one changed here in the meantime).
-      if (!res.data) return client.getQueryData<DatabaseData>(queryKey) ?? current!;
+      const kept = client.getQueryData<DatabaseData>(queryKey);
+      if (!res.data) return kept ?? current!;
+      // Without network, a saved cell doesn't go back to what it was; rows no longer accessible are left out as ever.
+      if (res.fromOffline && kept && savedSince.has(kept) && !kept.rows.some((row) => hasPageAccessLoss(row.id))) return kept;
       if (res.etag) versions.set(res.data.database, res.etag);
       return res.data.database;
     },
@@ -186,14 +192,17 @@ export const cellMutation = (qc: QueryClient, id: string) =>
         { queryKey: dbKey(id) },
         (d) => d && { ...merge(d), rows: d.rows.map((r) => (r.id === row.id ? updated(r, d.properties) : r)) },
       );
+      for (const [, d] of qc.getQueriesData<DatabaseData>({ queryKey: dbKey(id) })) if (d) savedSince.add(d);
       qc.setQueryData<RowData>(rowKey(row.id), (d) => d && { ...merge(d), row: updated(d.row, d.properties) });
 
       const known = qc.getQueryData<RowData>(rowKey(row.id)) ?? rowFromDatabase(qc, id, row.id);
       const prop = known?.properties.find((p) => p.id === edit.propId);
       const touchesOtherRows = (prop?.type === "relation" && prop.config.databaseId === id) || prop?.type === "date";
       // Other databases may show this row through relations and rollups; in this one, a relation to itself (sub-items,
-      // dependencies) changes the other side, and moving a date can move the rows waiting on it.
-      void qc.invalidateQueries({ predicate: (q) => reading.has(q) || (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) });
+      // dependencies) changes the other side, and moving a date can move the rows waiting on it. After answers in another
+      // order than the edits, what the server computes from both (formulas, rollups) is read again.
+      const again = (q: Query) => reading.has(q) || (later.length > 0 && shows(q));
+      void qc.invalidateQueries({ predicate: (q) => again(q) || (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) });
     },
     onError: (err, { rowId }) => {
       alert(err instanceof Error ? err.message : String(err));

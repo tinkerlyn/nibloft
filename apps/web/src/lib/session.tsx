@@ -94,6 +94,8 @@ export function watchSessionAccess(qc: QueryClient) {
   });
   const stopFence = subscribeAuthorizationFence(() => {
     qc.removeQueries({ predicate: (query) => query.queryKey[0] !== "me" && query.queryKey[0] !== "setup" });
+    // An edit still on its way shows only to the account that made it.
+    qc.getMutationCache().clear();
   });
   let recheck: ReturnType<typeof setTimeout> | undefined;
   const lost = new Set<string>();
