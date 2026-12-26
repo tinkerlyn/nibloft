@@ -90,4 +90,26 @@ describe("the activity page", () => {
       expect(html).toContain(shown);
     expect(html).not.toMatch(/audit\.(reason|method|via|section)\./);
   });
+
+  // Each alone, so that one line's fault can't hide another's. JSON may hold an object no text can be made of.
+  const odd = { toString: null, code: 7 };
+  it.each<[string, Partial<AuditEvent>, string[]]>([
+    ["a time that can't be read", { createdAt: "some time" }, ["some time"]],
+    ["an object as the reason", { details: { reason: odd } }, ['{"toString":null,"code":7}']],
+    ["a number as the reason", { details: { reason: 42 } }, ["42"]],
+    ["nothing as the reason", { details: { reason: null } }, []],
+    ["an object as the way to sign in", { details: { method: odd } }, ['"code":7']],
+    ["objects, numbers and nothing among the settings", { details: { keys: [odd, 5, null, "name"] } }, ['"code":7', "5, null, name"]],
+    ["a text in place of the settings", { details: { keys: "name" } }, ["name"]],
+    ["an object in place of the settings", { details: { keys: odd } }, ['"code":7']],
+    ["nothing in place of the settings", { details: { keys: null } }, []],
+    ["objects as roles and people", { details: { from: odd, to: odd, with: odd, member: odd, group: odd, token: odd } }, ['"code":7']],
+    ["a number as the end date", { details: { expiresAt: 12345 } }, ["12345"]],
+    ["a list in place of the details", { details: ["loose"] as unknown as AuditEvent["details"] }, ['["loose"]']],
+  ])("shows a line with %s", (_, stored, shown) => {
+    const html = page({ ...event("settings.changed", ["settings", "server"]), ...stored }).replaceAll("&quot;", '"');
+    expect(lines(html)).toBe(1);
+    for (const value of shown) expect(html).toContain(value);
+    expect(html).not.toContain("[object Object]");
+  });
 });

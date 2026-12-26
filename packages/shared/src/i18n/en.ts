@@ -309,7 +309,7 @@ export const en = {
   "audit.reason.password_reset": "password reset by e-mail",
   "audit.reason.refresh_recovery_unavailable": "the iPad's session couldn't be renewed",
   "audit.reason.refresh_reused": "refresh token used twice",
-  "audit.reason.signed_out_everywhere": "signed out everywhere",
+  "audit.reason.signed_out_everywhere": "session ended by a sign-out request",
   "audit.reason.sso_only": "password sign-in turned off",
   "audit.reason.unverified_email": "address not verified by the provider",
   "audit.reason.user_revoked": "revoked under My account",

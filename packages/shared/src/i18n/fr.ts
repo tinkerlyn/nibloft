@@ -314,7 +314,7 @@ export const fr: Messages = {
   "audit.reason.password_reset": "mot de passe réinitialisé par e-mail",
   "audit.reason.refresh_recovery_unavailable": "la session de l'iPad n'a pas pu être renouvelée",
   "audit.reason.refresh_reused": "jeton de renouvellement utilisé deux fois",
-  "audit.reason.signed_out_everywhere": "déconnexion partout",
+  "audit.reason.signed_out_everywhere": "session terminée par une demande de déconnexion",
   "audit.reason.sso_only": "connexion par mot de passe désactivée",
   "audit.reason.unverified_email": "adresse non vérifiée par le fournisseur",
   "audit.reason.user_revoked": "révoquée dans « Mon compte »",

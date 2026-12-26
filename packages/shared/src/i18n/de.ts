@@ -315,7 +315,7 @@ export const de: Catalogue = {
   "audit.reason.password_reset": "Passwort per E-Mail zurückgesetzt",
   "audit.reason.refresh_recovery_unavailable": "die Sitzung des iPads konnte nicht erneuert werden",
   "audit.reason.refresh_reused": "Aktualisierungstoken zweimal verwendet",
-  "audit.reason.signed_out_everywhere": "überall abgemeldet",
+  "audit.reason.signed_out_everywhere": "Sitzung durch eine Abmeldeanforderung beendet",
   "audit.reason.sso_only": "Anmeldung mit Passwort ausgeschaltet",
   "audit.reason.unverified_email": "Adresse vom Anbieter nicht bestätigt",
   "audit.reason.user_revoked": "unter „Mein Konto“ widerrufen",

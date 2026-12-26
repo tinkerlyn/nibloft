@@ -50,9 +50,14 @@ function queryOf(f: Filters, extra: Record<string, string> = {}) {
   return p.toString();
 }
 
+/** A stored value as text: as it is, or in JSON when it isn't the text expected (a number, a list, an object). */
+const plain = (value: unknown): string => (typeof value === "string" ? value : (JSON.stringify(value) ?? ""));
+/** A stored list, or whatever is there instead of one. */
+const listed = (value: unknown): string => (Array.isArray(value) ? value.map(plain).join(", ") : plain(value));
+
 /** A role of any kind (page, space, account), in words. */
 function roleLabel(role: unknown): string {
-  const r = String(role);
+  const r = plain(role);
   if (["full", "editor", "commenter", "viewer"].includes(r)) return pageRoleLabel(r as PageRole);
   if (r === "owner") return workspaceRoleLabel(r as WorkspaceRole);
   if (r === "admin") return t("admin.admin");
@@ -63,9 +68,9 @@ function roleLabel(role: unknown): string {
 
 /** A coded value ("password", "sso"…) in words, when there is a translation for it. */
 function said(prefix: "method" | "via" | "reason", value: unknown): string {
-  const key = `audit.${prefix}.${String(value)}` as MessageKey;
+  const key = `audit.${prefix}.${plain(value)}` as MessageKey;
   const text = t(key);
-  return text === key ? String(value) : text;
+  return text === key ? plain(value) : text;
 }
 
 /** A stored date, in words; as it was stored when it can't be read. */
@@ -77,33 +82,34 @@ function day(stored: string): string {
 /** The small facts of a line, in words: roles, the person shared with, the settings changed… */
 export function auditDetails(e: AuditEvent): string[] {
   const d = e.details ?? {};
+  if (typeof d !== "object" || Array.isArray(d)) return [plain(d)];
   const out: string[] = [];
   if (d.method) out.push(said("method", d.method));
   if (d.via) out.push(said("via", d.via));
   if (d.reason) out.push(said("reason", d.reason));
-  if (e.action === "auth.login_failed" && d.email) out.push(t("audit.detail.email", { value: String(d.email) }));
-  if (d.with) out.push(t("audit.detail.with", { value: String(d.with) }));
-  if (d.member) out.push(t("audit.detail.member", { value: String(d.member) }));
-  if (d.group) out.push(t("audit.detail.group", { value: String(d.group) }));
-  if (e.action.startsWith("account.passkey_") && d.name) out.push(t("audit.detail.name", { value: String(d.name) }));
-  if (e.action === "group.renamed" && d.from) out.push(t("audit.detail.renamedFrom", { value: String(d.from) }));
-  if (e.action === "account.email_changed") out.push(t("audit.detail.emailChange", { from: String(d.from), to: String(d.to) }));
+  if (e.action === "auth.login_failed" && d.email) out.push(t("audit.detail.email", { value: plain(d.email) }));
+  if (d.with) out.push(t("audit.detail.with", { value: plain(d.with) }));
+  if (d.member) out.push(t("audit.detail.member", { value: plain(d.member) }));
+  if (d.group) out.push(t("audit.detail.group", { value: plain(d.group) }));
+  if (e.action.startsWith("account.passkey_") && d.name) out.push(t("audit.detail.name", { value: plain(d.name) }));
+  if (e.action === "group.renamed" && d.from) out.push(t("audit.detail.renamedFrom", { value: plain(d.from) }));
+  if (e.action === "account.email_changed") out.push(t("audit.detail.emailChange", { from: plain(d.from), to: plain(d.to) }));
   else if (e.action === "group.renamed") {
     // Its old name is said above.
   } else if (d.from && d.to) out.push(t("audit.detail.roleChange", { from: roleLabel(d.from), to: roleLabel(d.to) }));
   else if (d.role && e.action !== "account.created") out.push(t("audit.detail.role", { value: roleLabel(d.role) }));
   else if (d.from && d.role) out.push(t("audit.detail.roleChange", { from: roleLabel(d.from), to: roleLabel(d.role) }));
-  if ((e.action === "page.guest_invited" || e.action === "account.email_confirmed") && d.email) out.push(t("audit.detail.email", { value: String(d.email) }));
-  if (Array.isArray(d.keys) && d.keys.length) out.push(t("audit.detail.keys", { value: d.keys.join(", ") }));
-  if (Array.isArray(d.newOwners)) out.push(t("audit.detail.newOwners", { value: d.newOwners.join(", ") }));
-  if (Array.isArray(d.teamsDeleted)) out.push(t("audit.detail.teamsDeleted", { value: d.teamsDeleted.join(", ") }));
+  if ((e.action === "page.guest_invited" || e.action === "account.email_confirmed") && d.email) out.push(t("audit.detail.email", { value: plain(d.email) }));
+  if (Array.isArray(d.keys) ? d.keys.length : d.keys) out.push(t("audit.detail.keys", { value: listed(d.keys) }));
+  if (d.newOwners) out.push(t("audit.detail.newOwners", { value: listed(d.newOwners) }));
+  if (d.teamsDeleted) out.push(t("audit.detail.teamsDeleted", { value: listed(d.teamsDeleted) }));
   if (d.removed) out.push(t("audit.detail.removed"));
   if (typeof d.pages === "number" && d.pages > 1) out.push(t("audit.detail.pages", { count: d.pages }));
   if (d.password) out.push(t("audit.detail.password"));
-  if (typeof d.expiresAt === "string") out.push(t("audit.detail.expiresAt", { value: day(d.expiresAt) }));
+  if (d.expiresAt) out.push(t("audit.detail.expiresAt", { value: typeof d.expiresAt === "string" ? day(d.expiresAt) : plain(d.expiresAt) }));
   if (d.readOnly) out.push(t("audit.detail.readOnly"));
   if (d.left) out.push(t("audit.detail.left"));
-  if (d.token) out.push(t("audit.detail.token", { value: String(d.token) }));
+  if (d.token) out.push(t("audit.detail.token", { value: plain(d.token) }));
   return out;
 }
 
@@ -147,14 +153,15 @@ function Line({ e }: { e: AuditEvent }) {
   const failed = e.action === "auth.login_failed";
   const details = auditDetails(e);
   const when = new Date(e.createdAt);
+  const readable = !Number.isNaN(when.getTime());
   return (
     <li className="flex gap-3 px-3 py-2.5" data-audit-event={e.action}>
       <Icon size={16} className={`mt-0.5 shrink-0 ${failed ? "text-red-500" : "text-neutral-400"}`} aria-hidden />
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline justify-between gap-x-3">
           <span className={`font-medium ${failed ? "text-red-600 dark:text-red-400" : ""}`}>{auditActionLabel(e.action)}</span>
-          <time dateTime={e.createdAt} className="text-xs text-neutral-500 tabular-nums" title={when.toISOString()}>
-            {dateTimeFormat({ dateStyle: "short", timeStyle: "medium" }).format(when)}
+          <time dateTime={e.createdAt} className="text-xs text-neutral-500 tabular-nums" title={readable ? when.toISOString() : undefined}>
+            {readable ? dateTimeFormat({ dateStyle: "short", timeStyle: "medium" }).format(when) : plain(e.createdAt)}
           </time>
         </div>
         <div className="text-neutral-600 dark:text-neutral-400">

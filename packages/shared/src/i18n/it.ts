@@ -313,7 +313,7 @@ export const it: Catalogue = {
   "audit.reason.password_reset": "password reimpostata via email",
   "audit.reason.refresh_recovery_unavailable": "non è stato possibile rinnovare la sessione dell'iPad",
   "audit.reason.refresh_reused": "token di aggiornamento usato due volte",
-  "audit.reason.signed_out_everywhere": "disconnesso ovunque",
+  "audit.reason.signed_out_everywhere": "sessione terminata da una richiesta di disconnessione",
   "audit.reason.sso_only": "accesso con password disattivato",
   "audit.reason.unverified_email": "indirizzo non verificato dal provider",
   "audit.reason.user_revoked": "revocata in «Il mio account»",

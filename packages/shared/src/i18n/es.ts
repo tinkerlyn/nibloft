@@ -315,7 +315,7 @@ export const es: Catalogue = {
   "audit.reason.password_reset": "contraseña restablecida por correo",
   "audit.reason.refresh_recovery_unavailable": "no se pudo renovar la sesión del iPad",
   "audit.reason.refresh_reused": "token de actualización usado dos veces",
-  "audit.reason.signed_out_everywhere": "sesión cerrada en todas partes",
+  "audit.reason.signed_out_everywhere": "sesión finalizada por una solicitud de cierre de sesión",
   "audit.reason.sso_only": "inicio de sesión con contraseña desactivado",
   "audit.reason.unverified_email": "dirección no verificada por el proveedor",
   "audit.reason.user_revoked": "revocada en «Mi cuenta»",

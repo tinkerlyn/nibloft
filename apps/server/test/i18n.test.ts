@@ -54,6 +54,8 @@ describe("languages", () => {
     for (const locale of ["en", "fr", "de", "es", "it"] as const) {
       expect(tIn(locale, "audit.reason.from_the_future" as MessageKey)).toBe("audit.reason.from_the_future");
       expect(tIn(locale, "audit.section." as MessageKey, { id: "x" })).toBe("audit.section.");
+      // Names every object inherits are no texts either.
+      for (const key of ["constructor", "toString", "__proto__"]) expect(tIn(locale, key as MessageKey)).toBe(key);
     }
   });
 
