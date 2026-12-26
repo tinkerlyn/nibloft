@@ -1,7 +1,9 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import sharp from "sharp";
+import { beforeEach, describe, expect, it, onTestFinished } from "vitest";
 import type { FastifyInstance, LightMyRequestResponse } from "fastify";
 import { eq } from "drizzle-orm";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
+import { fakeS3Env, startFakeS3 } from "./s3-fake.js";
 import { publicLinks } from "../src/db/schema.js";
 
 let app: FastifyInstance;
@@ -171,5 +173,84 @@ describe("public link with an end date", () => {
   it("refuses a date that isn't one", async () => {
     const { page } = await publishedPage();
     expect((await boris.put(`/api/pages/${page}/public-link`, { expiresAt: "demain" })).statusCode).toBe(400);
+  });
+});
+
+describe.each(["the data folder", "a bucket", "a bucket that browsers are sent to"])("files behind a public link, kept in %s", (store) => {
+  const HOUR = "private, max-age=3600";
+  const PASSWORD = "sésame-1234";
+
+  async function publishedImage() {
+    if (store !== "the data folder") {
+      const s3 = await startFakeS3();
+      onTestFinished(() => s3.close());
+      app = await makeApp(undefined, fakeS3Env(s3, store === "a bucket" ? {} : { FILES_S3_REDIRECT: "true" }));
+      boris = await setupAdmin(app);
+      anon = new Client(app);
+    }
+    const { page, link } = await publishedPage();
+    const noise = { type: "gaussian", mean: 128, sigma: 40 } as const;
+    const png = await sharp({ create: { width: 900, height: 600, channels: 3, background: "white", noise } })
+      .png()
+      .toBuffer();
+    const boundary = "----nibloft";
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="photo.png"\r\nContent-Type: image/png\r\n\r\n`),
+      png,
+      Buffer.from(`\r\n--${boundary}--\r\n`),
+    ]);
+    const sent = await boris.request("POST", `/api/pages/${page}/attachments`, body, { "content-type": `multipart/form-data; boundary=${boundary}` });
+    expect(sent.statusCode, sent.body).toBe(200);
+    const id = sent.json().attachment.id as string;
+    const own = `/api/attachments/${id}`;
+    const shared = `/api/public/${link.token}/attachments/${id}`;
+    return { page, link, png, own, shared };
+  }
+
+  /** What an answer with the file, a part of it and a smaller copy say about being kept. */
+  async function kept(url: string, headers: Record<string, string> = {}) {
+    const get = (address: string, more = {}) => app.inject({ method: "GET", url: address, headers: { ...headers, ...more } });
+    const [whole, part, small] = [await get(url), await get(url, { range: "bytes=0-9" }), await get(`${url}?w=320`)];
+    expect(small.statusCode).toBe(200);
+    expect(small.headers["content-type"]).toBe("image/webp");
+    return { answers: [whole, part, small].map((res) => res.statusCode), keep: [whole, part, small].map((res) => res.headers["cache-control"]), whole };
+  }
+
+  const redirected = store === "a bucket that browsers are sent to";
+  const asBefore = redirected
+    ? { answers: [302, 302, 200], keep: ["private, no-store", "private, no-store", HOUR] }
+    : { answers: [200, 206, 200], keep: [HOUR, HOUR, HOUR] };
+  const never = { answers: [200, 206, 200], keep: Array(3).fill("private, no-store") };
+
+  it("are not kept by browsers when the link has a password", async () => {
+    const { page, link, png, own, shared } = await publishedImage();
+    await boris.put(`/api/pages/${page}/public-link`, { password: PASSWORD });
+    for (const url of [shared, `${shared}?w=320`]) {
+      const locked = await anon.get(url);
+      expect(locked.statusCode).toBe(401);
+      expect(locked.headers["cache-control"]).toBe("no-store");
+    }
+    const { header: cookie } = unlockCookie(await anon.post(`/api/public/${link.token}/unlock`, { password: PASSWORD }))!;
+    const seen = await kept(shared, { cookie });
+    expect(seen).toMatchObject(never);
+    expect(seen.whole.rawPayload.equals(png)).toBe(true);
+    // The same file, for someone signed in who opens the page itself.
+    expect(await kept(own, { cookie: boris.cookie })).toMatchObject(asBefore);
+  });
+
+  it("are not kept by browsers when the link has an end date", async () => {
+    const { page, png, shared } = await publishedImage();
+    await boris.put(`/api/pages/${page}/public-link`, { expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    const seen = await kept(shared);
+    expect(seen).toMatchObject(never);
+    expect(seen.whole.rawPayload.equals(png)).toBe(true);
+  });
+
+  it("are kept for an hour as before when the link has neither, or no longer has", async () => {
+    const { page, shared } = await publishedImage();
+    expect(await kept(shared)).toMatchObject(asBefore);
+    await boris.put(`/api/pages/${page}/public-link`, { password: PASSWORD, expiresAt: new Date(Date.now() + 60_000).toISOString() });
+    await boris.put(`/api/pages/${page}/public-link`, { password: null, expiresAt: null });
+    expect(await kept(shared)).toMatchObject(asBefore);
   });
 });

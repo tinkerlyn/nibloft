@@ -54,8 +54,9 @@ const NO_STORE = "private, no-store";
 
 /**
  * Registers, for a Fastify plugin, what keeps public answers out of browsers and their offline copies once a policy
- * speaks of the feature: a response to a request marked with the returned function leaves with `cache-control: private,
- * no-store`, whatever the handler set (a downloaded file says "private, max-age=3600").
+ * speaks of the feature, or for files behind a public link with a password or an end date: a response to a request
+ * marked with the returned function leaves with `cache-control: private, no-store`, whatever the handler set (a
+ * downloaded file says "private, max-age=3600").
  */
 export function noStoreWhileManaged(app: FastifyInstance) {
   const marked = new WeakSet<FastifyRequest>();

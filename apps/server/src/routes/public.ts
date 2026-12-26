@@ -9,7 +9,7 @@ import { imageWidth, sendImageVariant } from "../image-variants.js";
 import type { ProseMirrorNode } from "../collab.js";
 import { HttpError, notFound, parseBody } from "../http.js";
 import { verifyPassword } from "../auth/password.js";
-import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
+import { isExpired, isProtected, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
 import { getChain, isTrashed } from "../permissions.js";
 import { attachmentAddresses, type AttachmentAddress } from "../attachment-addresses.js";
 import { secretKey } from "../secrets.js";
@@ -416,8 +416,13 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     const link = resolve(req, reply);
     const a = servedAttachment(link, req.params.id);
     if (!a) throw notFound();
+    // Said again as the answer leaves: a file or a resized image sets a header of its own, for an hour.
+    const noStore = isProtected(link);
+    if (noStore) markManaged(req);
     const width = imageWidth(req.query.w);
     if (width && (await sendImageVariant(reply, app.config.dataDir, a, width))) return reply;
-    return sendAttachment(reply, app.config.dataDir, a, { range: req.headers.range, fetchMode: fetchModeOf(req) });
+    // A bucket's own answer would say nothing about keeping the file, and its link outlive the public one: a protected
+    // link's files are sent by the server.
+    return sendAttachment(reply, app.config.dataDir, a, { range: req.headers.range, fetchMode: fetchModeOf(req), noStore });
   });
 };

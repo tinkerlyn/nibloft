@@ -52,13 +52,16 @@ export function lockOf(app: FastifyInstance, req: FastifyRequest, kind: PublicKi
   return expected.length === given.length && timingSafeEqual(expected, given) ? null : "password_required";
 }
 
+/** Whether a link has a password or an end date: what it shows is then not to be kept by browsers. */
+export const isProtected = (link: { passwordHash: string | null; expiresAt: Date | null }) => !!(link.passwordHash || link.expiresAt);
+
 /**
  * Refuses a request the link doesn't allow yet: 410 once it has expired, 401 while the password hasn't been typed.
  * Answers of a protected link are not kept by browsers or their offline copy.
  */
 export function requireOpen(app: FastifyInstance, req: FastifyRequest, reply: FastifyReply, kind: PublicKind, link: Protected): void {
   const lock = lockOf(app, req, kind, link);
-  if (link.passwordHash || link.expiresAt) reply.header("cache-control", "no-store");
+  if (isProtected(link)) reply.header("cache-control", "no-store");
   if (lock === "link_expired") throw new HttpError(410, lock, t("public.expired"));
   if (lock === "password_required") throw new HttpError(401, lock, t("public.passwordRequired"));
 }
