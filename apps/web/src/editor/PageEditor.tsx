@@ -6,13 +6,13 @@ import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
 import type { IndexeddbPersistence } from "y-indexeddb";
-import { authorizedCollab, openDocumentJournal } from "./authorized-collab";
+import { authorizedCollab, useDocumentEditing } from "./authorized-collab";
 import { useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
-import type { GroupSummary, PageDetail, PageSummary, UserDirectoryEntry } from "@nibloft/shared";
+import { atLeast, type GroupSummary, type PageDetail, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
 import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
 import { cachedPageTitle, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
@@ -102,28 +102,30 @@ export function PageEditor({
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
 }) {
-  const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider; local: IndexeddbPersistence | null; connection: CollabWatch } | null>(null);
+  const [collab, setCollab] = useState<(ReturnType<typeof authorizedCollab> & { doc: Y.Doc; connection: CollabWatch }) | null>(null);
   const plugins = usePlugins();
   const qc = useQueryClient();
   const accountId = useSession().user?.id;
+  const { editing, local } = useDocumentEditing(page.id, canEdit, accountId, collab);
+  // A role given or taken opens the page anew. A lock doesn't: `useDocumentEditing` follows it.
+  const canWrite = atLeast(page.role, "editor");
   useEffect(() => {
     if (!accountId) return;
     const doc = new Y.Doc();
-    const local = openDocumentJournal(accountId, page.id, doc, canEdit);
-    const { provider, destroy } = authorizedCollab(collabUrl(), page.id, doc, accountId, canEdit);
+    // To read, until `useDocumentEditing` says that it may be edited.
+    const access = authorizedCollab(collabUrl(), page.id, doc, accountId, false);
     // Followed from the start, before the editor shows (it waits for the plugins): nothing it goes through is missed.
-    const connection = watchCollab(provider, () => {
+    const connection = watchCollab(access.provider, () => {
       // Refused by the server: the page frame finds out why (in the trash, or no longer shared) and shows it.
       void qc.invalidateQueries({ queryKey: keys.page(page.id) });
     });
-    setCollab({ doc, provider, local, connection });
+    setCollab({ doc, connection, ...access });
     return () => {
       connection.stop();
-      destroy();
-      void local?.destroy();
+      access.destroy();
       doc.destroy();
     };
-  }, [page.id, qc, accountId, canEdit]);
+  }, [page.id, qc, accountId, canWrite]);
   // The editor's schema needs the plugins' blocks: without them, their blocks would be dropped from the page.
   if (plugins.isError) return <p className="text-sm text-red-600">{t("editor.pluginsFailed")}</p>;
   if (!collab || !plugins.data) return null;
@@ -131,12 +133,12 @@ export function PageEditor({
     <CollabEditor
       key={page.id}
       page={page}
-      canEdit={canEdit}
+      canEdit={editing}
       onEmpty={onEmpty}
       comments={comments}
       doc={collab.doc}
       provider={collab.provider}
-      local={collab.local}
+      local={local}
       connection={collab.connection}
       plugins={plugins.data}
     />
@@ -273,13 +275,13 @@ function CollabEditor({
         attributes: { class: "nibloft-content", "aria-label": t("editor.content") },
         handlePaste: (view, event) => {
           const files = Array.from(event.clipboardData?.files ?? []);
-          if (!files.length || !canEdit) return false;
+          if (!files.length || !view.editable) return false;
           void insertFiles(editorRef.current!, page.id, files);
           return true;
         },
         handleDrop: (view, event, _slice, moved) => {
           const files = Array.from((event as DragEvent).dataTransfer?.files ?? []);
-          if (moved || !files.length || !canEdit) return false;
+          if (moved || !files.length || !view.editable) return false;
           const pos = view.posAtCoords({ left: event.clientX, top: event.clientY })?.pos;
           void insertFiles(editorRef.current!, page.id, files, pos);
           return true;
@@ -304,8 +306,15 @@ function CollabEditor({
   const uploads = useEditorUploads(editor, page.id, editable);
   // Nothing to show yet (the server hasn't answered, and this device doesn't have the page): its lines to come.
   const waiting = !synced && hasLocal !== true && connected;
+  const wasTyping = useRef(false);
   useEffect(() => {
-    editor?.setEditable(editable);
+    if (!editor) return;
+    if (!editable) wasTyping.current ||= editor.isFocused;
+    editor.setEditable(editable);
+    if (!editable) return;
+    // Back to where they were typing, unless they went somewhere else meanwhile.
+    if (wasTyping.current && document.activeElement === document.body) editor.commands.focus(null, { scrollIntoView: false });
+    wasTyping.current = false;
   }, [editor, editable]);
   // Known to the reader: a quote of a file goes where the cursor was in this page, when it is open beside the file.
   const pane = usePane();
@@ -389,7 +398,12 @@ function CollabEditor({
         ) : !synced ? (
           <span>{t("common.loading")}</span>
         ) : slowSave ? (
-          <span>{t("editor.saving")}</span>
+          // Typed just before the lock came: the server didn't have it yet.
+          page.locked ? (
+            <span className="text-amber-600">{t("surfaceSync.lockedPending")}</span>
+          ) : (
+            <span>{t("editor.saving")}</span>
+          )
         ) : null}
       </div>
       {/* On touch screens, formatting is in the bar above the keyboard, away from the system's selection menu. */}

@@ -1,7 +1,7 @@
 import { mergeAttributes, Node, type Editor } from "@tiptap/core";
 import { TextSelection } from "@tiptap/pm/state";
 import { Details } from "@tiptap/extension-details";
-import { ReactNodeViewRenderer } from "@tiptap/react";
+import { ReactNodeViewRenderer } from "./nodeView";
 import { copiedPageLink, pastedPageLink, preservePastedLink, type PageTitleLookup } from "./pageLinks";
 import { PageLinkView } from "./PageLinkView";
 import { DatabaseBlockView } from "../database/DatabaseBlockView";

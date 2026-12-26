@@ -4,7 +4,7 @@ import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
-import { authorizedCollab, openDocumentJournal } from "./authorized-collab";
+import { authorizedCollab, useDocumentEditing } from "./authorized-collab";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { Copy, ExternalLink, Plus, RefreshCw, Unlink } from "lucide-react";
@@ -175,7 +175,7 @@ function SyncedContent({
           </div>
         </Popover>
       )}
-      <SyncedEditor id={id} editable={canEdit} ancestors={[...ancestors, id]} plugins={plugins.data} />
+      <SyncedEditor id={id} canEdit={canEdit} canWrite={atLeast(block.role, "editor")} ancestors={[...ancestors, id]} plugins={plugins.data} />
     </div>
   );
 }
@@ -185,23 +185,34 @@ function collabUrl(): string {
 }
 
 /** The synced block's own editor, on the hidden page holding its content: live, kept offline, as any page. */
-function SyncedEditor({ id, editable, ancestors, plugins }: { id: string; editable: boolean; ancestors: string[]; plugins: ClientPluginInfo[] }) {
-  const [collab, setCollab] = useState<{ doc: Y.Doc; provider: HocuspocusProvider } | null>(null);
+function SyncedEditor({
+  id,
+  canEdit,
+  canWrite,
+  ancestors,
+  plugins,
+}: {
+  id: string;
+  canEdit: boolean;
+  canWrite: boolean;
+  ancestors: string[];
+  plugins: ClientPluginInfo[];
+}) {
+  const [collab, setCollab] = useState<(ReturnType<typeof authorizedCollab> & { doc: Y.Doc }) | null>(null);
   const accountId = useSession().user?.id;
+  const { editing } = useDocumentEditing(id, canEdit, accountId, collab);
   useEffect(() => {
     if (!accountId) return;
     const doc = new Y.Doc();
-    const local = openDocumentJournal(accountId, id, doc, editable);
-    const { provider, destroy } = authorizedCollab(collabUrl(), id, doc, accountId, editable, true);
-    setCollab({ doc, provider });
+    const access = authorizedCollab(collabUrl(), id, doc, accountId, false, true);
+    setCollab({ doc, ...access });
     return () => {
-      destroy();
-      void local?.destroy();
+      access.destroy();
       doc.destroy();
     };
-  }, [id, accountId, editable]);
+  }, [id, accountId, canWrite]);
   if (!collab) return null;
-  return <InnerEditor key={id} id={id} editable={editable} ancestors={ancestors} plugins={plugins} doc={collab.doc} provider={collab.provider} />;
+  return <InnerEditor key={id} id={id} editable={editing} ancestors={ancestors} plugins={plugins} doc={collab.doc} provider={collab.provider} />;
 }
 
 /** Blocks of the "/" menu left out inside a synced block: they would make pages under its hidden page. */

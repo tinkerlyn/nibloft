@@ -519,14 +519,14 @@ describe("what else shows a refused resource", () => {
     expect(readJournal("alice").changes).toEqual([]);
   });
 
-  it("becoming read-only fences an embedded page alone, and the open page with the app", async () => {
+  it("a role lowered to reading fences an embedded page alone, and the open page with the app", async () => {
     const fences = watch();
     const embedded = fences.own("database");
     const before = route;
     route = (path, method, init) =>
-      /^\/pages\/(database|open)$/.test(path) ? Response.json({ page: detail(path.split("/")[2]!, { locked: true }) }) : before(path, method, init);
+      /^\/pages\/(database|open)$/.test(path) ? Response.json({ page: detail(path.split("/")[2]!, { role: "viewer" }) }) : before(path, method, init);
     await expect(api("/pages/database")).rejects.toMatchObject({ code: "offline_access_locked" });
-    await expect(api<{ page: PageDetail }>("/pages/database")).resolves.toMatchObject({ page: { locked: true } });
+    await expect(api<{ page: PageDetail }>("/pages/database")).resolves.toMatchObject({ page: { role: "viewer" } });
     expect(embedded).toHaveBeenCalledOnce();
     expect(authorizationGeneration()).toBe(fences.generation);
     await expect(api("/pages/open")).rejects.toMatchObject({ code: "offline_access_locked" });
@@ -563,6 +563,205 @@ describe("what else shows a refused resource", () => {
     expect(press("copy", "fifth")).toBe(false);
     expect(press("keydown", "open")).toBe(false);
     tab.endAuthorization();
+  });
+});
+
+describe("a lock", () => {
+  /** What the server says of a page from now on. */
+  const answer = (id: string, more: object = {}) => {
+    const before = route;
+    route = (path, method, init) => (method === "GET" && path === `/pages/${id}` ? Response.json({ page: detail(id, more) }) : before(path, method, init));
+  };
+  const locked = { locked: true };
+  const follow = () => {
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    cleanups.push(() => qc.clear(), watchSessionAccess(qc));
+    return qc;
+  };
+
+  it("stops the editing of the open page and nothing else, until the unlock", async () => {
+    const qc = follow();
+    const page = new QueryObserver(qc, { queryKey: ["page", "open"], queryFn: async () => (await api<{ page: PageDetail }>("/pages/open")).page });
+    const drawn: unknown[] = [];
+    cleanups.push(page.subscribe(({ data }) => drawn.push(data)));
+    await vi.waitFor(() => expect(page.getCurrentResult().data).toBeTruthy());
+    qc.setQueryData(["pages", "space"], [{ id: "open" }]);
+    const fences = watch();
+    const own = fences.own("open");
+    const reading = resourceGeneration("open");
+    const mayCopy = captureContentAccess("open", "space");
+    const elsewhere = gate();
+    const before = route;
+    route = (path, method, init) => (path === "/databases/database" ? elsewhere.answer : before(path, method, init));
+    const other = api("/databases/database");
+    answer("open", locked);
+    drawn.length = 0;
+    // Found by the editor's connection. The page view learns of it at once.
+    await expect(verifyDraftAccess("alice", "open", false)).resolves.toMatchObject(locked);
+    expect(mayUseDraft("open")).toBe(false);
+    expect(own).toHaveBeenCalledExactlyOnceWith("open");
+    await vi.waitFor(() => expect(page.getCurrentResult().data).toMatchObject(locked));
+
+    const goesOn = () => {
+      expect(authorizationGeneration()).toBe(fences.generation);
+      expect(fences.app).not.toHaveBeenCalled();
+      expect(resourceGeneration("open")).toBe(reading);
+      expect(mayCopy()).toBe(true);
+      expect(mayUseDraft("open", false)).toBe(true);
+      expect(qc.getQueryData(["pages", "space"])).toEqual([{ id: "open" }]);
+      expect(drawn.every(Boolean)).toBe(true);
+    };
+    goesOn();
+    elsewhere.open(Response.json(blocks.database.ok));
+    await expect(other).resolves.toEqual(blocks.database.ok);
+    answer("open");
+    await page.refetch();
+    expect(mayUseDraft("open")).toBe(true);
+    expect(own).toHaveBeenCalledOnce();
+    goesOn();
+  });
+
+  it("isn't undone by an answer from before it, which is asked for again", async () => {
+    const late = gate();
+    const before = route;
+    route = (path, method, init) => (path === "/pages/open" ? late.answer : before(path, method, init));
+    const old = api<{ page: PageDetail }>("/pages/open");
+    route = before;
+    answer("open", locked);
+    await api("/pages/open");
+    late.open(Response.json({ page: detail("open") }));
+    await expect(old).resolves.toMatchObject({ page: locked });
+    expect(mayUseDraft("open")).toBe(false);
+  });
+
+  it("is a lock in the other tabs too, and a role lost since is a loss there", async () => {
+    const fences = watch();
+    const own = fences.own("open");
+    vi.resetModules();
+    const tab = await import("../src/lib/offline-authorization");
+    tab.beginAuthorization("alice", false, false);
+    expect(tab.recordPageAuthorization("open", "space", true, false)).toBe(true);
+    expect(tab.recordPageAuthorization("open", "space", false, true)).toBe(true);
+    expect(mayUseDraft("open")).toBe(false);
+    expect(mayUseDraft("open", false)).toBe(true);
+    expect(own).toHaveBeenCalledExactlyOnceWith("open");
+    expect(authorizationGeneration()).toBe(fences.generation);
+    expect(tab.recordPageAuthorization("open", "space", false, false)).toBe(false);
+    expect(mayUseDraft("open")).toBe(false);
+    expect(fences.app).toHaveBeenCalledOnce();
+    expect(authorizationGeneration()).toBe(fences.generation + 1);
+    tab.endAuthorization();
+  });
+
+  it.each([
+    ["the role is lowered", () => answer("open", { ...locked, role: "viewer" })],
+    ["the page moves to another space", () => answer("open", { ...locked, workspaceId: "elsewhere" })],
+    ["the page is refused", () => refuse(404, "open")],
+  ])("leaves a real loss as it was: %s while it is locked", async (_what, lose) => {
+    const qc = follow();
+    answer("open", locked);
+    await api("/pages/open");
+    qc.setQueryData(["pages", "space"], [{ id: "open" }]);
+    const { app, generation } = watch();
+    const mayCopy = captureContentAccess("open", "space");
+    lose();
+    await expect(api("/pages/open")).rejects.toBeTruthy();
+    expect(authorizationGeneration()).toBe(generation + 1);
+    expect(app).toHaveBeenCalledOnce();
+    expect(mayCopy()).toBe(false);
+    expect(qc.getQueryData(["pages", "space"])).toBeUndefined();
+    expect(mayUseDraft("open")).toBe(false);
+  });
+
+  it("leaves an open PDF to be read, unless commenting was taken away", async () => {
+    const { path, id, ok } = blocks.attachment;
+    cleanups.push(holdOpenResource(id, ["open"]));
+    const { app, generation } = watch();
+    const before = route;
+    const permissions = (role: string) => {
+      route = (at, method, init) => (at === path ? Response.json({ ...ok, permissions: { role, canAnnotate: false } }) : before(at, method, init));
+    };
+    permissions("commenter");
+    await api(path);
+    expect(mayUseDraft(id)).toBe(false);
+    expect(mayUseDraft(id, false)).toBe(true);
+    expect(app).not.toHaveBeenCalled();
+    permissions("viewer");
+    await expect(api(path)).rejects.toMatchObject({ code: "offline_access_locked" });
+    expect(app).toHaveBeenCalledOnce();
+    expect(authorizationGeneration()).toBe(generation + 1);
+  });
+
+  it("turns the page's connection into a reader's, opened again to edit, and a lowered role cuts it off", async () => {
+    class Socket extends EventTarget {
+      readyState = 0;
+      close() {}
+      send() {}
+    }
+    vi.stubGlobal("WebSocket", Socket);
+    const doc = new Y.Doc();
+    const { provider, setEditable, destroy } = authorizedCollab("ws://nibloft.test/collab", "open", doc, "alice", true);
+    cleanups.push(() => doc.destroy(), destroy);
+    const socket = provider.configuration.websocketProvider;
+    const cut = vi.spyOn(socket, "disconnect");
+    const close = vi.fn();
+    const token = provider.configuration.token as () => Promise<string>;
+    answer("open", locked);
+    await expect(token()).resolves.toBe("session");
+    expect(cut).not.toHaveBeenCalled();
+    socket.webSocket = { close } as unknown as typeof socket.webSocket;
+    provider.authenticatedHandler("readonly");
+    expect(close).not.toHaveBeenCalled();
+    answer("open");
+    await api("/pages/open");
+    setEditable(true);
+    expect(close).toHaveBeenCalledOnce();
+    provider.authenticatedHandler("read-write");
+    expect(close).toHaveBeenCalledOnce();
+    answer("open", { role: "viewer" });
+    await expect(token()).rejects.toThrow();
+    expect(cut).toHaveBeenCalledOnce();
+    socket.webSocket = null;
+  });
+
+  it("keeps the title being typed for the unlock, and neither itself nor a cell of a locked database", async () => {
+    follow();
+    await api("/pages/row");
+    const saves: Record<string, ReturnType<typeof gate>> = { "/pages/open": gate(), "/pages/database": gate(), "/databases/database/rows/row": gate() };
+    const before = route;
+    route = (path, method, init) => (method === "PATCH" ? saves[path]!.answer.then((response) => response.clone()) : before(path, method, init));
+    const title = sendOrQueue("/pages/open", { title: "Typed" });
+    const lock = sendOrQueue("/pages/database", { locked: true });
+    const cell = sendOrQueue("/databases/database/rows/row", { values: { name: "Typed" } });
+    await vi.waitFor(() => expect(sent.filter((call) => call.startsWith("PATCH"))).toHaveLength(3));
+    answer("open", locked);
+    answer("database", locked);
+    await api("/pages/open");
+    await api("/pages/database");
+    saves["/pages/open"]!.open(Response.json({ error: "locked" }, { status: 423 }));
+    saves["/pages/database"]!.open(Response.json({ page: detail("database", locked) }));
+    saves["/databases/database/rows/row"]!.open(Response.json({ row: { id: "row" } }));
+    await expect(title).resolves.toBeNull();
+    await expect(lock).resolves.toMatchObject({ page: locked });
+    await expect(cell).resolves.toMatchObject({ row: { id: "row" } });
+    expect(readJournal("alice")).toMatchObject({ heldPages: ["open"], changes: [{ path: "/pages/open", body: { title: "Typed" } }] });
+    route = (path, method, init) => (method === "PATCH" ? Response.json({ page: detail("open", { title: "Typed" }) }) : before(path, method, init));
+    await api("/pages/open");
+    await vi.waitFor(() => expect(readJournal("alice")).toMatchObject({ heldPages: [], changes: [] }));
+    expect(sent.filter((call) => call === "PATCH /pages/open")).toHaveLength(2);
+  });
+
+  it("doesn't drop a waiting edit that it overtakes", async () => {
+    network.onLine = false;
+    authorizationNetwork(false);
+    await sendOrQueue("/pages/open", { title: "Typed offline" });
+    network.onLine = true;
+    authorizationNetwork(true);
+    const before = route;
+    route = (path, method, init) => (method === "PATCH" ? Response.json({ error: "locked" }, { status: 423 }) : before(path, method, init));
+    await flush(true);
+    expect(sent).toContain("PATCH /pages/open");
+    expect(readJournal("alice")).toMatchObject({ heldPages: ["open"], changes: [{ body: { title: "Typed offline" } }] });
   });
 });
 

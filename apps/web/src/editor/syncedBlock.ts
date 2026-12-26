@@ -1,7 +1,7 @@
 import { mergeAttributes, Node, type Editor } from "@tiptap/core";
 import { NodeSelection } from "@tiptap/pm/state";
 import type { Node as PmNode } from "@tiptap/pm/model";
-import { ReactNodeViewRenderer } from "@tiptap/react";
+import { ReactNodeViewRenderer } from "./nodeView";
 import { t, type SyncedBlockInfo } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { SyncedBlockView } from "./SyncedBlockView";

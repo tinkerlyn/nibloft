@@ -1,6 +1,6 @@
 import Image from "@tiptap/extension-image";
 import { mergeAttributes } from "@tiptap/core";
-import { ReactNodeViewRenderer } from "@tiptap/react";
+import { ReactNodeViewRenderer } from "./nodeView";
 import { ImageBlockView } from "./ImageBlockView";
 import { parseAlign, parseCrop, parseWidth } from "./imageGeometry";
 

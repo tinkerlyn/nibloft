@@ -1,4 +1,4 @@
-import { atLeast, type FileInfo, type PageDetail, type SyncedBlockInfo } from "@nibloft/shared";
+import { atLeast, type FileInfo, type PageDetail, type PageRole, type SyncedBlockInfo } from "@nibloft/shared";
 import { matchPolicyPrincipal, resolveWorkspacePolicy, waitForAccountPolicy } from "./client-policy";
 import {
   accountAuthorization,
@@ -136,15 +136,18 @@ export function offlineResponse(path: string, data: unknown): { data: unknown } 
   if (page && pageAuthorization(page, false, true, workspaceId)) return { data };
 }
 
+/** Whether an answer still counts as it did when it was asked for: for reading, or also for editing. */
+type StillCurrent = (editing?: boolean) => boolean;
+
 /** A policy response is paired with live resource access before any local editor is opened. */
-export async function admitPage(id: string, workspaceId: string, editable: boolean, stillCurrent: () => boolean, refresh = false, canUnlock?: boolean) {
+export async function admitPage(id: string, workspaceId: string, editable: boolean, stillCurrent: StillCurrent, refresh = false, canUnlock?: boolean) {
   await waitForAccountPolicy();
   if (!stillCurrent() || !(await matchPolicyPrincipal())) return false;
   await resolveWorkspacePolicy(workspaceId, refresh);
-  return stillCurrent() && recordPageAuthorization(id, workspaceId, editable, canUnlock);
+  return stillCurrent(editable) && recordPageAuthorization(id, workspaceId, editable, canUnlock);
 }
 
-export async function admitLiveResource(path: string, data: unknown, stillCurrent: () => boolean, readPage: (id: string) => Promise<PageDetail | undefined>) {
+export async function admitLiveResource(path: string, data: unknown, stillCurrent: StillCurrent, readPage: (id: string) => Promise<PageDetail | undefined>) {
   if (!hasAuthorizationSession() || !data || typeof data !== "object") return true;
   const requestedPage = pageDetailPath.exec(path)?.[1];
   const page = requestedPage && (data as { page?: PageDetail }).page;
@@ -163,7 +166,10 @@ export async function admitLiveResource(path: string, data: unknown, stillCurren
   if (file) {
     const info = data as FileInfo;
     if (!info.page?.id || !info.workspace?.id || info.file?.id !== file[1]) return false;
-    if (!(await admitPage(attachmentAccessId(file[1]!), info.workspace.id, info.permissions?.canAnnotate === true, stillCurrent))) return false;
+    const canAnnotate = info.permissions?.canAnnotate === true;
+    // Who may comment on the page annotates its files, unless the page is locked.
+    const locked = !canAnnotate && atLeast(info.permissions?.role as PageRole | undefined, "commenter");
+    if (!(await admitPage(attachmentAccessId(file[1]!), info.workspace.id, canAnnotate, stillCurrent, false, locked))) return false;
     resetMappings();
     mapFile(path, data);
   }

@@ -21,6 +21,7 @@ import {
   hasAuthorizationSession,
   invalidatePageAuthorization,
   invalidateWorkspaceAuthorization,
+  lockGeneration,
   resourceGeneration,
   watchLosses,
 } from "./offline-authorization";
@@ -177,12 +178,14 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
   // A page lost elsewhere on the screen leaves this request alone, unless it is for that page or its answer names it.
   const resources = resourcesOf(path);
   const generation = resourceGeneration(...resources);
+  const locks = lockGeneration(...resources);
   const lostSince = watchLosses();
   const read = !init.method || init.method === "GET";
   const privateData =
     /^\/auth\/me\/teams(?:\?|$)/.test(path) || (path !== "/setup" && path !== "/health" && !/^\/(?:public|forms|auth|invitations)(?:[/?#]|$)/.test(path));
-  const stillCurrent = () => {
+  const stillCurrent = (editing = false) => {
     checkAuthorization();
+    if (editing && locks !== lockGeneration(...resources)) return false;
     return stamp === sessionStamp() && generation === resourceGeneration(...resources) && !sessionChanging() && !init.signal?.aborted;
   };
   const locked = () => new ApiError(403, "offline_access_locked", offlineAccessMessage());
@@ -242,6 +245,8 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
       const host = await apiWithSource<{ page: PageDetail }>(`/pages/${encodeURIComponent(id)}?offline-access=1`, init.signal);
       return host.fromOffline ? undefined : host.data.page;
     });
+    // Locked since it was asked for: what the answer says of editing is out of date, and nothing else is.
+    if (!allowed && stillCurrent() && !stillCurrent(true)) return request<T>(path, init);
     if (!allowed || !stillCurrent()) throw locked();
     // An answer that names what was lost in the meantime is from before the loss: it is dropped, and asked for again.
     if (mentions(data, lostSince())) return request<T>(path, init);

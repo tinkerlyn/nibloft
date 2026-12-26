@@ -3,7 +3,7 @@ import Link from "@tiptap/extension-link";
 import { Plugin, PluginKey, TextSelection, type EditorState, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
 import type { Mark, Node as PMNode } from "@tiptap/pm/model";
-import { ReactNodeViewRenderer } from "@tiptap/react";
+import { ReactNodeViewRenderer } from "./nodeView";
 import {
   customIconId,
   customIconUrl,

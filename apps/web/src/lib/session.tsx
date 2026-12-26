@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
-import { currentLocale, setDateOrder, type PublicUser } from "@nibloft/shared";
+import { currentLocale, setDateOrder, type FileInfo, type PublicUser } from "@nibloft/shared";
 import { api, instanceSettingsSaved } from "./api";
 import { applyLocale, loadLocale } from "./i18n";
 import { canUseOfflineOwner, clearOfflineData, flush, isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
@@ -25,6 +25,7 @@ import {
   confirmOfflineInstance,
   lossGeneration,
   subscribeAuthorizationFence,
+  subscribePageLock,
   subscribeResourceLoss,
   suspendAuthorization,
 } from "./offline-authorization";
@@ -148,6 +149,14 @@ export function watchSessionAccess(qc: QueryClient) {
       });
     }, 50);
   });
+  // Locked, or unlocked: that page and its files are read again, unless they are being read, and nothing else is.
+  const stopLocks = subscribePageLock((id) => {
+    const own = ({ queryKey: [kind, key, part], state }: Query) =>
+      (kind === "page" && key === id && !part) || (kind === "file-info" && mentions([key, (state.data as FileInfo | undefined)?.page?.id], [id]));
+    void qc.invalidateQueries({ predicate: own }, { cancelRefetch: false });
+    // What was typed when the lock came waits for this.
+    void flush(true);
+  });
   const authorizeCachedAsset = (event: MessageEvent) => {
     const port = event.ports[0];
     if (event.data?.type !== "nibloft:offline-asset" || !port) return;
@@ -232,6 +241,7 @@ export function watchSessionAccess(qc: QueryClient) {
     stopAccess();
     stopFence();
     stopLosses();
+    stopLocks();
     clearTimeout(recheck);
     stopAccountManagementFocus();
     stopServerWait();
