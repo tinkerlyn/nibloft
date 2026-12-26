@@ -6,6 +6,7 @@ Releases are cut by hand, whenever there is something worth trying. The commands
 
 - [Versions and channels](#versions-and-channels)
 - [Cutting a beta](#cutting-a-beta)
+- [Building before publishing](#building-before-publishing)
 - [Making a version stable](#making-a-version-stable)
 - [The iPad app](#the-ipad-app)
 - [The desktop app](#the-desktop-app)
@@ -67,16 +68,48 @@ What servers see:
    the files say 0.2.0 and the commit is on `main`, creates the tag (the iPad build number goes into it) and publishes
    the GitHub pre-release. Leave out `--ipad-build` when there is no iPad build.
 6. **Build the server image.** `pnpm release image 0.2.0-beta.1 --push` builds the tagged commit with
-   `VERSION=0.2.0-beta.1` and pushes `:0.2.0-beta.1` and `:beta`. Once GitHub Actions runs again, the tag push does
+   `VERSION=0.2.0-beta.1` and pushes `:0.2.0-beta.1` and `:beta`. Once GitHub Actions is switched on, the tag push does
    this by itself ([ci.yml](../.github/workflows/ci.yml)).
 7. **Build the desktop installers.** `pnpm release desktop 0.2.0-beta.1 --upload` builds the tagged commit for macOS,
    Windows and Linux and attaches the installers and update manifests to the pre-release (see
-   [The desktop app](#the-desktop-app)). This comes after the tag, which creates the release the files go to, and
-   after the image, which is the quicker build. Do not leave it for later: a beta app reads the newest release, and
-   until the files are attached it finds nothing.
-8. **Deploy it to beta.nibloft.com**, with a snapshot first (see [Rules](#rules)).
+   [The desktop app](#the-desktop-app)). The upload comes after the tag, which creates the release the files go to. Do
+   not leave it for later: a beta app reads the newest release, and until the files are attached it finds nothing.
+8. **Check beta.nibloft.com.** It follows the image tag `:beta` by itself, so step 6 also updates it. The snapshot
+   (see [Rules](#rules)) has to be made before that step.
+
+Steps 5 to 7 in this order leave the release without desktop files while the installers are built. To avoid that, build
+first and publish afterwards: see [Building before publishing](#building-before-publishing).
 
 Testers on the iPad get the build through TestFlight as usual. A fix becomes the next beta, `0.2.0-beta.2`.
+
+## Building before publishing
+
+The apps that are installed read the newest release (beta apps) or the "latest" one (stable apps). From the moment a
+release is published until its desktop files are attached, they find nothing, and *Check for Updates…* says that the app
+couldn't check. For 0.3.0 that lasted about two and a half minutes, because the image was pushed and the installers were
+uploaded after the tag, one after the other. The order below keeps it to the upload alone, under a minute for
+0.3.0-beta.1. It is the same for a beta and for a stable version:
+
+1. **Create the tag locally**: the `pnpm release tag` command of the release, without `--push` and `--github-release`:
+   `pnpm release tag 0.2.0`. It makes all its checks. The build commands only need the tag to exist here.
+2. **Build.** These two can run at the same time:
+   - `pnpm release image 0.2.0 --push`. This already publishes the image, under all its names (`:latest` for a stable
+     version, `:beta` for a beta). Without `--push` it only builds: the same command with `--push` later finds the
+     finished steps in Docker's build cache and pushes.
+   - `pnpm release desktop 0.2.0` (with `--signed` once a system is signed), **without `--upload`**: that option asks for
+     the GitHub release before it builds.
+3. **Delete the local tag and make the real one** straight away: `git tag -d v0.2.0`, then
+   `pnpm release tag 0.2.0 --notes notes.md --push --github-release`. The command refuses a tag that already exists
+   locally, so the first one has to go. Here and only here a tag may be deleted: it was never pushed. For a beta with an
+   iPad build, this is the command that needs `--ipad-build`.
+4. **Attach the installers at once**: `pnpm release desktop 0.2.0 --skip-build --upload`. It compares the version and the
+   commit in the build stamp with the tag. The new tag is another tag object on the same commit, so the files
+   still match.
+
+Until step 3, the local tag must not reach GitHub: no `git push --tags` or `--follow-tags`, from any checkout or worktree
+of this repository, since they share their tags. A pushed `v*` tag is published and stays. If a build shows that
+something is wrong, delete the local tag, and the release has not happened (an image that was pushed has been
+published, though, so then the fix gets a new version).
 
 ## Making a version stable
 
@@ -98,14 +131,21 @@ therefore a release candidate, cut after the changelog is merged.
    servers with the update check see it. (If more was merged before the release candidate, first regenerate the notes
    with `--to v0.2.0-beta.N`.) The command refuses a commit whose CHANGELOG.md lacks the 0.2.0 section;
    `--ref <commit> --allow-new-commit` releases a commit other than the last beta's.
+
+   Leave out `--ipad-build`: the beta's tag has recorded the build already, and the command refuses a number that is not
+   higher than the last recorded one. The command then doesn't mention the iPad build in the GitHub release either, so
+   write the line at the end of `notes.md` by hand: "iPad TestFlight build 11 carries this release."
+
+   To have the image and the installers ready before the release appears, use the order in
+   [Building before publishing](#building-before-publishing) for steps 4 to 6.
 5. **Build the server image.** `pnpm release image 0.2.0 --push` pushes `:0.2.0`, `:0.2` and `:latest`.
 6. **Build the desktop installers.** `pnpm release desktop 0.2.0 --upload` (with `--signed` once a system is signed)
    attaches them to the release. Unlike the iPad build, they are built again, with the stable version number. The
    tag has just made this the "latest" release, which is what every stable app reads, so do it now: until the files
-   are attached, those apps find no update.
+   are attached, those apps find no update, and a check by hand says that it failed.
 7. **Promote the iPad build.** Add the release candidate's TestFlight build to the group "Occasional builds". Nothing
    is rebuilt. When the App Store comes, this is the build submitted for review.
-8. **Deploy it to app.nibloft.com**, with a snapshot first.
+8. **Deploy it to app.nibloft.com**, with a snapshot first. It stays on the version its operator set until they change it.
 9. **Start the next version** when its first beta is near: `pnpm release bump 0.3.0` in a pull request.
 
 ## The iPad app
@@ -123,7 +163,8 @@ therefore a release candidate, cut after the changelog is merged.
 - **Xcode 27.** From April 2027 Apple only accepts uploads built with the iOS 27 SDK.
 - **External testers and the App Store** need the app's source code to be downloadable by anyone, because the app is
   under the AGPL (the About screen links to it; see [NOTICE.md](../NOTICE.md#nibloft-for-ipad) and
-  [mobile-source.yml](../.github/workflows/mobile-source.yml)). That has to wait until this repository is public.
+  [mobile-source.yml](../.github/workflows/mobile-source.yml)). This repository has been public since 18 December 2026.
+  The workflow, which publishes the source of one exact build, waits for GitHub Actions.
 - **Server first.** iPad builds talk to whichever server their user signs in to, usually app.nibloft.com on a stable
   version. A feature that needs a newer server reaches testers only once that server is deployed.
 
@@ -162,46 +203,75 @@ GitHub releases of this repository.
   Windows can be signed with Azure Trusted Signing, on a Windows computer. A system whose installers must be signed
   is named in `desktopMustBeSigned` in `scripts/release/lib.mjs` (empty today): for it, `--upload` without `--signed`
   fails before building, and a build stamped unsigned is refused.
-- **Visibility.** While the repository is private, GitHub shows installed apps "not found" and they stay quiet.
-  Updates work once it is public.
+- **Visibility.** The repository is public, so installed apps find its releases without signing in.
 
 The same steps are in a workflow, [desktop.yml](../.github/workflows/desktop.yml), for GitHub's runners. It is dormant
 and has never run. Once GitHub Actions is back, use the workflow or the command for a release, not both.
 
 ## Where builds run
 
-GitHub Actions is switched off while the repository is private, so for now everything runs on the Mac:
+GitHub Actions is switched off, by choice, although the repository is public. For now everything runs on the Mac:
 
-- **Server image**: `pnpm release image`. It builds for linux/amd64 under emulation, which is the slowest step. If
-  Docker Desktop's credential helper makes `buildx` push anonymously ("failed to fetch anonymous token"), use a
-  temporary `DOCKER_CONFIG` whose `config.json` has the registry login under `auths` and an empty `credsStore`.
+- **Server image**: `pnpm release image`. It builds for linux/amd64 under emulation. It can run at the same time as the
+  desktop build. If Docker Desktop's credential helper makes `buildx` push anonymously ("failed to fetch anonymous
+  token"), see [Pushing without the credential helper](#pushing-without-the-credential-helper).
 - **iPad app**: the TestFlight route above.
 - **Desktop installers**: `pnpm release desktop`, on the Mac, for all three systems: it cross-builds the Windows and
   Linux installers. Only a macOS build can be signed there; Windows signing needs a Windows computer.
 - **Checks**: run locally before merging; pull requests get no CI.
 
-Once the repository is public, GitHub's runners are free, macOS included. Then the tag push builds the image, pull
-requests are checked again, and the iPad build and its source release can move into workflows. The desktop installers
-already have one, [desktop.yml](../.github/workflows/desktop.yml), which builds each system on its own runner. The
-commands stay the same; only where they run changes. For a given release, use the desktop workflow or
+### Pushing without the credential helper
+
+Give Docker a configuration folder of its own for the push. Its `config.json` holds the registry login itself, names no
+credential helper, and the folder links to Docker Desktop's plugins: without them Docker doesn't know `buildx`. The token
+needs `write:packages`; `$GHCR_USER` is its GitHub user and `$GHCR_TOKEN` the token.
+
+```sh
+export DOCKER_CONFIG="$(mktemp -d)"     # readable by you alone
+ln -s /Applications/Docker.app/Contents/Resources/cli-plugins "$DOCKER_CONFIG/cli-plugins"
+(umask 077; printf '{"auths":{"ghcr.io":{"auth":"%s"}},"credsStore":""}\n' \
+  "$(printf '%s:%s' "$GHCR_USER" "$GHCR_TOKEN" | base64 | tr -d '\n')" > "$DOCKER_CONFIG/config.json")
+docker buildx version                   # finds the plugin
+pnpm release image <version> --push
+rm -r "$DOCKER_CONFIG"; unset DOCKER_CONFIG
+```
+
+The file holds the token in readable form (base64 is no protection), so delete the folder right after the push, also when
+the push failed.
+
+### Before switching GitHub Actions on
+
+GitHub's standard runners are free for a public repository, macOS included. With Actions on, the tag push builds the
+image, pull requests are checked again, and the iPad build and its source release can move into workflows. The desktop
+installers already have one, [desktop.yml](../.github/workflows/desktop.yml), which builds each system on its own runner.
+The commands stay the same; only where they run changes. For a given release, use the desktop workflow or
 `pnpm release desktop`, not both.
 
 The desktop workflow starts on every pushed `v*` tag, builds with the signing secrets and writes to releases, so it
-is set up with care before Actions is switched on (the same list is at the top of the workflow file):
+is set up with care before Actions is switched on (the top of the workflow file has the list too, with the names of the
+secrets).
+
+Already there: the tag ruleset for `v*`, which restricts creating, updating and deleting tags, with administrators as the
+only bypass. A tag starts a signed build, so only an administrator may push one. `pnpm release tag --push` goes through that
+bypass, and GitHub says so in its answer to the push.
+
+Built into the workflow:
 
 - Its build jobs (one per system) only read the repository and take the signing secrets from the `desktop-release`
   environment. Separate attach jobs, which never see the secrets or run the build, alone can write to the release.
   They check the files against the tag, with the same rules as `pnpm release desktop --upload`.
-- A tag ruleset for `v*` that restricts creating, updating and deleting tags, with repository administrators as the
-  only bypass: a tag starts a signed build, so only an administrator may push one.
+
+Still to set up:
+
 - The environment `desktop-release`, with required reviewers (an administrator approves every release build, also one
   started by hand) and deployments limited to the tag pattern `v*`.
 - The signing secrets stored as secrets of that environment, not as repository secrets.
 
 ## Hosting and the private services
 
-- **app.nibloft.com** runs stable versions with real data. **beta.nibloft.com** runs betas with its own data. Both are
-  moving to an EU cloud server; today app.nibloft.com runs on a home server.
+- **app.nibloft.com** runs stable versions with real data. Its operator sets the exact version, so a new release changes
+  nothing there until they deploy it.
+- **beta.nibloft.com** runs betas with its own data. It follows the image tag `:beta` by itself.
 - **Hosted services** that only nibloft.com needs (billing, the plan catalogue and prices, metered AI, setting up
   dedicated instances, hosting configuration) live in the private repository `tinkerlyn/nibloft-cloud`, under its own
   licence. They run next to the unchanged public image and talk to it through its HTTP API.
@@ -226,7 +296,9 @@ is set up with care before Actions is switched on (the same list is at the top o
   refuses unsigned installers for the systems named there. Add `"mac"` in the change that switches macOS signing on
   (together with cookie encryption, see [DESKTOP.md](DESKTOP.md#signing)) and `"win"` in the one that switches on Azure
   Trusted Signing.
-- **Published tags never move and are never deleted.** A bad release is followed by a new version.
+- **Published tags never move and are never deleted.** A bad release is followed by a new version. A tag that was only
+  made locally, to build from it, is not published yet: keep it off GitHub until the release (see
+  [Building before publishing](#building-before-publishing)).
 - **Snapshot before every update.** The server migrates its database at startup and cannot go back. After restoring a
   snapshot, start once with `NIBLOFT_ROTATE_SYNC_INCARNATION=1`, so that the iPad's sync notices the rollback
   ([DEPLOYMENT.md](DEPLOYMENT.md)).
