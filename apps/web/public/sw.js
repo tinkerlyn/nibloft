@@ -167,7 +167,9 @@ const signOutPending = () => caches.match(PENDING_SIGN_OUT, { cacheName: SESSION
  * names that same account. Refusing it would leave the page on the sign-in form.
  */
 async function rememberSession(copy, version, ends) {
-  const { user } = await copy.clone().json();
+  const user = (await copy.clone().json().catch(() => null))?.user;
+  // Not a session, for example a proxy's own page: nothing to keep, and nothing that can still stand once outdated.
+  if (!user?.id) return version === apiVersion;
   const stands = () => ends === sessionEnds && (version === apiVersion || user.id === account);
   return updateSession(async () => {
     if (!stands() || (await signOutPending())) return false;

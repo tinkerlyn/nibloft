@@ -320,6 +320,60 @@ describe("the service worker's offline copies", () => {
       expect((await reads[1]).type).toBe("error");
       expect(await sw.caches.has(apiCache)).toBe(false);
     });
+
+    it("refuses the second answer when the session expired after the first, and keeps its data held", async () => {
+      const sw = worker();
+      const { reads, answer } = twoReads(sw);
+      answer[0]!(named("bob"));
+      await reads[0];
+      const expired = sw.request(me);
+      answer[2]!(new Response(null, { status: 401 }));
+      expect((await expired).status).toBe(401);
+      answer[1]!(named("bob"));
+      expect((await reads[1]).type).toBe("error");
+      sw.fetch.mockRejectedValue(new TypeError("Offline"));
+      expect((await sw.request(me)).type).toBe("error");
+    });
+
+    it("refuses the second answer when the session ends while its body is being read", async () => {
+      const sw = worker();
+      const { reads, answer } = twoReads(sw);
+      answer[0]!(named("bob"));
+      await reads[0];
+      let body!: ReadableStreamDefaultController<Uint8Array>;
+      answer[1]!(new Response(new ReadableStream({ start: (controller) => void (body = controller) })));
+      // The worker has the answer's headers and waits for the rest.
+      await new Promise((resolve) => setTimeout(resolve));
+      await sw.endSession();
+      body.enqueue(new TextEncoder().encode(JSON.stringify({ user: { id: "bob" } })));
+      body.close();
+      expect((await reads[1]).type).toBe("error");
+      expect(await sw.caches.has(apiCache)).toBe(false);
+    });
+
+    it("refuses an answer from before the session ended at once, without waiting for its body", async () => {
+      const sw = worker();
+      const { reads, answer } = twoReads(sw);
+      answer[0]!(named("bob"));
+      await reads[0];
+      await sw.endSession();
+      answer[1]!(new Response(new ReadableStream()));
+      const waited = new Promise((resolve) => setTimeout(() => resolve({ type: "still waiting" }), 1000));
+      expect(await Promise.race([reads[1], waited])).toMatchObject({ type: "error" });
+    });
+
+    it.each([
+      ["names nobody", () => Response.json({ user: null })],
+      ["is a page", () => new Response("<!doctype html>", { headers: { "content-type": "text/html" } })],
+    ])("refuses a late answer that %s, and keeps the new account", async (_, late) => {
+      const sw = worker();
+      const { reads, answer } = twoReads(sw);
+      answer[0]!(named("bob"));
+      await reads[0];
+      answer[1]!(late());
+      expect((await reads[1]).type).toBe("error");
+      expect(await (await sw.caches.match(me, { cacheName: apiCache }))!.json()).toEqual({ user: { id: "bob" } });
+    });
   });
 
   it("does not rebuild the cache from a still-valid cookie while offline logout is pending", async () => {
