@@ -239,7 +239,9 @@ describe("answers of the API", () => {
     expect((await reader.read()).value).toBe("retry: 5000\n\n");
     await boris.createPage(await boris.personalWorkspace(), "New");
     app.liveEvents.flush();
-    expect((await reader.read()).value).toContain('"type":"pages"');
+    // An event still waiting from the account's creation may come first.
+    let events = "";
+    while (!events.includes('"type":"pages"')) events += (await reader.read()).value;
     leave.abort();
   });
 });
