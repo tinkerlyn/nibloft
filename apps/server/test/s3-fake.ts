@@ -1,8 +1,10 @@
 import http from "node:http";
 import http2 from "node:http2";
 import type { AddressInfo } from "node:net";
+import tls from "node:tls";
 import { createHash } from "node:crypto";
 import { authorization, type S3Settings } from "../src/s3.js";
+import { selfSignedLocalhost } from "./self-signed.js";
 
 /**
  * An S3-compatible server in memory, path-style, for the tests: objects, byte ranges, copies, listing by pages,
@@ -27,7 +29,7 @@ const error = (res: http.ServerResponse, status: number, code: string) =>
   res.writeHead(status, { "content-type": "application/xml" }).end(`<?xml version="1.0"?><Error><Code>${code}</Code><Message>${code}</Message></Error>`);
 
 /** With a certificate for localhost, it speaks HTTP/2 only, as hosted buckets do with `fetch`. */
-export async function startFakeS3(bucket = "nibloft-files", tls?: { cert: string; key: string }): Promise<FakeS3> {
+export async function startFakeS3(bucket = "nibloft-files", certificate?: { cert: string; key: string }): Promise<FakeS3> {
   const objects: FakeS3["objects"] = new Map();
   const requests: FakeS3["requests"] = [];
   const sending: FakeS3["sending"] = new Set();
@@ -135,15 +137,15 @@ export async function startFakeS3(bucket = "nibloft-files", tls?: { cert: string
   const sessions = new Set<http2.ServerHttp2Session>();
   // The compatibility API of HTTP/2 has all that `answer` uses. Whole objects wait in the session's memory (in MB):
   // past its limit, 10 by default, it refuses other requests.
-  const server = tls ? http2.createSecureServer({ ...tls, maxSessionMemory: 1000 }, answer as never) : http.createServer(answer);
-  if (tls)
+  const server = certificate ? http2.createSecureServer({ ...certificate, maxSessionMemory: 1000 }, answer as never) : http.createServer(answer);
+  if (certificate)
     server.on("session", (session: http2.ServerHttp2Session) => {
       sessions.add(session);
       session.on("close", () => sessions.delete(session)).on("error", () => {});
     });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const { port } = server.address() as AddressInfo;
-  const url = tls ? `https://localhost:${port}` : `http://127.0.0.1:${port}`;
+  const url = certificate ? `https://localhost:${port}` : `http://127.0.0.1:${port}`;
   const fake: FakeS3 = {
     url,
     objects,
@@ -171,6 +173,24 @@ export function fakeS3Env(s3: FakeS3, extra: Record<string, string> = {}): Recor
     FILES_S3_SECRET_ACCESS_KEY: KEY.secretAccessKey,
     ...extra,
   };
+}
+
+/** Whether the `fetch` of this Node offers HTTP/2 to a server, as seen from there. Not every supported version does. */
+export async function fetchOffersHttp2(): Promise<boolean> {
+  let offered: string[] = [];
+  const server = tls.createServer({
+    ...selfSignedLocalhost(),
+    ALPNCallback: ({ protocols }) => {
+      offered = protocols;
+      return undefined;
+    },
+  });
+  server.on("tlsClientError", () => {});
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  // It never gets an answer: what it asked for is enough.
+  await fetch(`https://localhost:${(server.address() as AddressInfo).port}`).catch(() => undefined);
+  await new Promise((r) => server.close(r));
+  return offered.includes("h2");
 }
 
 /** Breaks off an answer: the connection over HTTP/1.1, that one stream over HTTP/2. */

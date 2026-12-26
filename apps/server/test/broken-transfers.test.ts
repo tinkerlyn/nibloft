@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import sharp from "sharp";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { ADMIN } from "./helpers.js";
-import { breakOff, fakeS3Env, startFakeS3, type FakeS3 } from "./s3-fake.js";
+import { breakOff, fakeS3Env, fetchOffersHttp2, startFakeS3, type FakeS3 } from "./s3-fake.js";
 import { selfSignedLocalhost } from "./self-signed.js";
 
 /**
@@ -188,6 +188,14 @@ afterAll(async () => {
   await Promise.all(Object.values(buckets).map((bucket) => bucket.s3.close()));
 });
 
+const protocols = ["HTTP/1.1", "HTTP/2"];
+if (!(await fetchOffersHttp2())) {
+  protocols.pop();
+  describe.skip("files in a bucket over HTTP/2: the fetch of this Node doesn't offer it, so the server never uses it either", () => {
+    it("runs where fetch offers HTTP/2", () => {});
+  });
+}
+
 function withServer(protocol?: string) {
   let mine: Server | undefined;
   beforeEach(async () => {
@@ -202,7 +210,7 @@ function withServer(protocol?: string) {
   }, 60_000);
 }
 
-describe.each(["HTTP/1.1", "HTTP/2"])("files in a bucket over %s", (protocol) => {
+describe.each(protocols)("files in a bucket over %s", (protocol) => {
   withServer(protocol);
 
   const start = (res: http.ServerResponse, data: Buffer) => {
@@ -296,97 +304,107 @@ describe.each(["HTTP/1.1", "HTTP/2"])("files in a bucket over %s", (protocol) =>
   });
 });
 
-describe.each([
-  ["a bucket over HTTP/1.1", "HTTP/1.1"],
-  ["a bucket over HTTP/2", "HTTP/2"],
-  ["the data folder", undefined],
-])("smaller copies of images in %s", (_where, protocol) => {
-  withServer(protocol);
+describe.each([...protocols.map((protocol) => [`a bucket over ${protocol}`, protocol] as const), ["the data folder", undefined] as const])(
+  "smaller copies of images in %s",
+  (_where, protocol) => {
+    withServer(protocol);
 
-  /** How often the original was opened: from the bucket, or on the disk. */
-  const originals = (id: string) =>
-    protocol ? s3.requests.filter((r) => r.method === "GET" && r.path.endsWith(id)).length : server.output().slice(mark).split("stored file opened").length - 1;
-  /** Its text is read once for search, when its turn comes: that isn't what these tests count. */
-  const newImage = async (image: Buffer) => {
-    const id = await server.uploadImage(image);
-    if (protocol) await vi.waitFor(() => expect([originals(id), s3.sending.size]).toEqual([1, 0]), { timeout: 20_000, interval: 50 });
-    return id;
-  };
-  const copy = { status: 200, complete: true, headers: { "content-type": "image/webp" } };
-  /** The bucket closes a transfer nobody reads after a while. */
-  const closesIdle: FakeS3["fault"] = (_req, res, data) => {
-    res.writeHead(200, { "content-length": String(data.length) });
-    res.write(FIRST);
-    setTimeout(() => breakOff(res, http2.constants.NGHTTP2_CANCEL), 300);
-    return true;
-  };
-  const settle = () => new Promise((r) => setTimeout(r, 700));
+    /** How often the original was opened: from the bucket, or on the disk. */
+    const originals = (id: string) =>
+      protocol
+        ? s3.requests.filter((r) => r.method === "GET" && r.path.endsWith(id)).length
+        : server.output().slice(mark).split("stored file opened").length - 1;
+    /** Its text is read once for search, when its turn comes: that isn't what these tests count. */
+    const newImage = async (image: Buffer) => {
+      const id = await server.uploadImage(image);
+      if (protocol) await vi.waitFor(() => expect([originals(id), s3.sending.size]).toEqual([1, 0]), { timeout: 20_000, interval: 50 });
+      return id;
+    };
+    const copy = { status: 200, complete: true, headers: { "content-type": "image/webp" } };
+    /** The bucket closes a transfer nobody reads after a while. */
+    const closesIdle: FakeS3["fault"] = (_req, res, data) => {
+      res.writeHead(200, { "content-length": String(data.length) });
+      res.write(FIRST);
+      setTimeout(() => breakOff(res, http2.constants.NGHTTP2_CANCEL), 300);
+      return true;
+    };
+    const settle = () => new Promise((r) => setTimeout(r, 700));
 
-  it.each(["person", "public link"])("sends a kept copy to a %s without opening the original", async (who) => {
-    const id = await newImage(await PHOTO);
-    const base = who === "person" ? "/api/attachments/" : `/api/public/${await server.share()}/attachments/`;
-    expect(await server.get(`${base}${id}?w=640`)).toMatchObject(copy);
-    await settle();
-    s3.requests.length = 0;
-    mark = server.output().length;
-    s3.fault = closesIdle;
-    expect(await server.get(`${base}${id}?w=640`)).toMatchObject(copy);
-    await settle();
-    expect(server.up(), server.output().slice(mark)).toBe(true);
-    expect(problems()).toEqual([]);
-    expect(originals(id)).toBe(0);
-    await stillServes();
-  });
+    it.each(["person", "public link"])("sends a kept copy to a %s without opening the original", async (who) => {
+      const id = await newImage(await PHOTO);
+      const base = who === "person" ? "/api/attachments/" : `/api/public/${await server.share()}/attachments/`;
+      expect(await server.get(`${base}${id}?w=640`)).toMatchObject(copy);
+      await settle();
+      s3.requests.length = 0;
+      mark = server.output().length;
+      s3.fault = closesIdle;
+      expect(await server.get(`${base}${id}?w=640`)).toMatchObject(copy);
+      await settle();
+      expect(server.up(), server.output().slice(mark)).toBe(true);
+      expect(problems()).toEqual([]);
+      expect(originals(id)).toBe(0);
+      await stillServes();
+    });
 
-  it("opens each original once when several copies are asked for together", async () => {
-    const ids = [await newImage(await PHOTO), await newImage(await PHOTO)];
-    s3.requests.length = 0;
-    mark = server.output().length;
-    const asked = ids.flatMap((id) => [id, id, id]).map((id) => server.get(`/api/attachments/${id}?w=640`));
-    for (const answer of await Promise.all(asked)) expect(answer).toMatchObject(copy);
-    await settle();
-    expect(problems()).toEqual([]);
-    // On the disk, the copy is made from the file itself.
-    for (const id of ids) expect(originals(id)).toBe(protocol ? 1 : 0);
-    expect(s3.sending.size + server.openFiles()).toBe(0);
-    await stillServes();
-  });
+    it("opens each original once when several copies are asked for together", async () => {
+      const ids = [await newImage(await PHOTO), await newImage(await PHOTO)];
+      s3.requests.length = 0;
+      mark = server.output().length;
+      const asked = ids.flatMap((id) => [id, id, id]).map((id) => server.get(`/api/attachments/${id}?w=640`));
+      for (const answer of await Promise.all(asked)) expect(answer).toMatchObject(copy);
+      await settle();
+      expect(problems()).toEqual([]);
+      // On the disk, the copy is made from the file itself.
+      for (const id of ids) expect(originals(id)).toBe(protocol ? 1 : 0);
+      expect(s3.sending.size + server.openFiles()).toBe(0);
+      await stillServes();
+    });
 
-  it("opens nothing more for a client that leaves before the end of its copy", async () => {
-    const id = await newImage(await PHOTO);
-    await server.get(`/api/attachments/${id}?w=1920`);
-    await settle();
-    s3.requests.length = 0;
-    mark = server.output().length;
-    s3.fault = closesIdle;
-    await server.get(`/api/attachments/${id}?w=1920`, { leave: () => true });
-    await settle();
-    expect(problems()).toEqual([]);
-    expect(originals(id)).toBe(0);
-    await stillServes();
-  });
+    it("opens nothing more for a client that leaves before the end of its copy", async () => {
+      const id = await newImage(await PHOTO);
+      await server.get(`/api/attachments/${id}?w=1920`);
+      await settle();
+      s3.requests.length = 0;
+      mark = server.output().length;
+      s3.fault = closesIdle;
+      await server.get(`/api/attachments/${id}?w=1920`, { leave: () => true });
+      await settle();
+      expect(problems()).toEqual([]);
+      expect(originals(id)).toBe(0);
+      await stillServes();
+    });
 
-  it("sends the original once when a copy would be no smaller", async () => {
-    const light = await sharp({ create: { width: 200, height: 200, channels: 3, background: "#888", noise: { type: "gaussian", mean: 128, sigma: 40 } } })
-      .jpeg({ quality: 20 })
-      .toBuffer();
-    const id = await newImage(light);
-    await server.get(`/api/attachments/${id}?w=320`);
-    await settle();
-    s3.requests.length = 0;
-    mark = server.output().length;
-    const sent = await server.get(`/api/attachments/${id}?w=320`);
-    expect(sent).toMatchObject({ status: 200, complete: true, headers: { "content-type": "image/jpeg" } });
-    expect(sent.body.equals(light)).toBe(true);
-    await settle();
-    expect(problems()).toEqual([]);
-    expect(originals(id)).toBe(1);
-    await stillServes();
-  });
-});
+    it("sends the original once when a copy would be no smaller", async () => {
+      const light = await sharp({ create: { width: 200, height: 200, channels: 3, background: "#888", noise: { type: "gaussian", mean: 128, sigma: 40 } } })
+        .jpeg({ quality: 20 })
+        .toBuffer();
+      const id = await newImage(light);
+      await server.get(`/api/attachments/${id}?w=320`);
+      await settle();
+      s3.requests.length = 0;
+      mark = server.output().length;
+      const sent = await server.get(`/api/attachments/${id}?w=320`);
+      expect(sent).toMatchObject({ status: 200, complete: true, headers: { "content-type": "image/jpeg" } });
+      expect(sent.body.equals(light)).toBe(true);
+      await settle();
+      expect(problems()).toEqual([]);
+      expect(originals(id)).toBe(1);
+      await stillServes();
+    });
+  },
+);
 
 describe("files in the data folder", () => {
   withServer();
+
+  it("doesn't read the file for its headers alone", async () => {
+    fs.writeFileSync(path.join(server.dataDir, "break-reads"), "");
+    const head = await server.get(server.urls.download, { method: "HEAD" });
+    expect(head).toMatchObject({ status: 200, headers: { "content-length": String(DATA.length) } });
+    await vi.waitFor(() => expect(server.output().slice(mark)).toContain("stored file closed"));
+    expect(problems()).toEqual([]);
+    await stillServes();
+  });
 
   it.each(["download", "export"] as const)("ends one %s when the disk fails", async (what) => {
     fs.writeFileSync(path.join(server.dataDir, "break-reads"), "");

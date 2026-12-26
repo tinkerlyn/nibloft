@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
@@ -24,6 +24,7 @@ import { fileStore, isFileId } from "./files.js";
 import { holdBackupFiles } from "./attachments.js";
 import { prepareBackupDatabase } from "./backup-database.js";
 import { zipSources } from "./zip-sources.js";
+import { sendFile } from "./file-body.js";
 
 const ROW = "default";
 /** The copies this feature makes, and deletes when there are too many: nothing else in the folder is touched. */
@@ -147,14 +148,16 @@ async function toWebdav(dav: Webdav, file: string, name: string, keep: number) {
   // Made if missing; an existing folder answers 405.
   await davFetch(dav, base, { method: "MKCOL" }).catch(() => undefined);
   const size = fs.statSync(file).size;
-  await davCheck(
-    await davFetch(dav, base + encodeURIComponent(name), {
-      method: "PUT",
-      headers: { "content-type": "application/zip", "content-length": String(size) },
-      body: Readable.toWeb(fs.createReadStream(file)) as ReadableStream,
-      duplex: "half",
-    }),
-    "Upload",
+  await sendFile(file, async (body) =>
+    davCheck(
+      await davFetch(dav, base + encodeURIComponent(name), {
+        method: "PUT",
+        headers: { "content-type": "application/zip", "content-length": String(size) },
+        body,
+        duplex: "half",
+      }),
+      "Upload",
+    ),
   );
   const list = await davCheck(
     await davFetch(dav, base, {

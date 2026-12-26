@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { Writable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import yauzl from "yauzl";
 import { authorization, presign, s3SettingsFromEnv } from "../src/s3.js";
 import { FolderStore, S3Store, fileStore, moveFiles, uploadsDir } from "../src/files.js";
 import { cleanOrphanFiles } from "../src/attachments.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
-import { fakeS3Env, startFakeS3, type FakeS3 } from "./s3-fake.js";
+import { breakOff, fakeS3Env, startFakeS3, type FakeS3 } from "./s3-fake.js";
 
 describe("AWS Signature Version 4", () => {
   // The examples of the S3 documentation ("Signature Calculations for the Authorization Header", "Query String").
@@ -229,7 +231,69 @@ describe("downloads straight from the bucket", () => {
   });
 });
 
+describe("files that can't be sent or read to their end", () => {
+  const id = "6f1c3b2a-0000-4000-8000-000000000001";
+  let dir: string;
+  beforeEach(() => {
+    dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "nibloft-broken-"));
+  });
+  afterEach(() => {
+    s3.fault = null;
+    vi.restoreAllMocks();
+  });
+
+  it("closes the file of an upload the bucket refuses before its end", async () => {
+    // Node 26 closes it by itself, earlier versions don't.
+    const opened = vi.spyOn(fs, "createReadStream");
+    const store = new S3Store(s3.settings(), dir);
+    s3.fault = (req, res) => {
+      req.once("data", () => res.writeHead(503, { connection: "close" }).end("<Error><Code>SlowDown</Code></Error>"));
+      return true;
+    };
+    for (let i = 0; i < 5; i++) {
+      const file = store.tempPath();
+      fs.writeFileSync(file, Buffer.alloc(8 * 1024 * 1024));
+      await expect(store.putFile(id, file)).rejects.toThrow();
+    }
+    expect(opened).toHaveBeenCalledTimes(5);
+    await vi.waitFor(() => expect(opened.mock.results.map((r) => (r.value as fs.ReadStream).closed)).toEqual(Array(5).fill(true)));
+  });
+
+  it.each(["bucket", "folder"])("keeps an error that comes before the reader of a file in the %s", async (kind) => {
+    const store = kind === "bucket" ? new S3Store(s3.settings(), dir) : new FolderStore(dir);
+    await store.putBuffer(id, Buffer.alloc(8 * 1024 * 1024));
+    s3.fault = (_req, res, data) => {
+      res.writeHead(200, { "content-length": String(data.length) }).write(data.subarray(0, 1000));
+      setTimeout(() => breakOff(res), 20);
+      return true;
+    };
+    const unhandled: unknown[] = [];
+    const note = (error: unknown) => unhandled.push(error);
+    process.on("uncaughtException", note);
+    onTestFinished(() => void process.off("uncaughtException", note));
+    const { stream } = (await store.open(id))!;
+    if (kind === "folder") stream.destroy(new Error("EIO: i/o error, read"));
+    await vi.waitFor(() => expect(stream.closed).toBe(true));
+    // One of these would have ended the server.
+    expect(unhandled).toEqual([]);
+    await expect(pipeline(stream, new Writable({ write: (_chunk, _encoding, done) => done() }))).rejects.toThrow(kind === "bucket" ? "terminated" : "EIO");
+  });
+});
+
 describe("moving files between the data folder and a bucket", () => {
+  it("opens nothing in the source when the destination has nowhere to write", async () => {
+    const id = "6f1c3b2a-0000-4000-8000-000000000001";
+    const dir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "nibloft-move-"));
+    fs.writeFileSync(path.join(dir, "file"), "");
+    const from = new FolderStore(uploadsDir(dir));
+    fs.mkdirSync(uploadsDir(dir));
+    await from.putBuffer(id, Buffer.from("fichier"));
+    const open = vi.spyOn(from, "open");
+    const report = await moveFiles(from, new S3Store(s3.settings(), path.join(dir, "file", "incoming")));
+    expect(report).toMatchObject({ copied: 0, failed: [{ id }] });
+    expect(open).not.toHaveBeenCalled();
+  });
+
   it("copies everything, skips what is already there, and can remove the source", async () => {
     const dataDir = fs.mkdtempSync(path.join(process.env.TMPDIR ?? "/tmp", "nibloft-move-"));
     const folder = new FolderStore(uploadsDir(dataDir));

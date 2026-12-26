@@ -100,8 +100,8 @@ function safeId(id: string) {
 }
 
 /**
- * A stream can fail before whoever asked for it listens (a reply still running its hooks): that error waits on the
- * stream, where `pipeline`, `finished`, a loop and a reply all find it, instead of ending the process.
+ * A stream can fail before whoever asked for it listens: that error waits on the stream, where `pipeline`, `finished`, a
+ * loop and a reply all find it, instead of ending the process.
  */
 function handedOver(stream: Readable): Readable {
   return stream.on("error", () => {});
