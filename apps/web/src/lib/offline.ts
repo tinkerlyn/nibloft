@@ -167,7 +167,11 @@ export function canCacheSavedPage(id: string) {
   const journal = activeJournal();
   const path = `/pages/${id}`;
   return (
-    !isOfflineDataPaused() && (!activeOwner || canUseOutbox(activeOwner)) && !isHeld(journal, path) && draftAvailable(path) && !journal.changes.some((change) => change.path === path)
+    !isOfflineDataPaused() &&
+    (!activeOwner || canUseOutbox(activeOwner)) &&
+    !isHeld(journal, path) &&
+    draftAvailable(path) &&
+    !journal.changes.some((change) => change.path === path)
   );
 }
 
@@ -584,10 +588,7 @@ export async function clearOfflineData({ keepEdits = false, pendingSignOut = fal
   notify();
   window.dispatchEvent(new Event(OFFLINE_PAUSED_KEY));
 
-  await Promise.allSettled([
-    endWorkerSession(keepEdits && !pendingSignOut),
-    keepEdits && !pendingSignOut ? undefined : clearApiData(pendingSignOut),
-  ]);
+  await Promise.allSettled([endWorkerSession(keepEdits && !pendingSignOut), keepEdits && !pendingSignOut ? undefined : clearApiData(pendingSignOut)]);
 }
 
 async function endWorkerSession(hold: boolean) {

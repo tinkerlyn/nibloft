@@ -88,11 +88,7 @@ export const FileAttachment = Node.create({
     const { url, name, size } = node.attrs;
     // Files of this server or web addresses only: what other people wrote in the page never becomes a link that runs code.
     const href = typeof url === "string" && /^(\/api\/(attachments|public)\/|https?:\/\/)/i.test(url) ? `${url}?download` : undefined;
-    return [
-      "a",
-      { "data-file": "", class: "file-attachment", href, target: "_blank", rel: "noopener" },
-      `📎 ${name} · ${formatSize(size)}`,
-    ];
+    return ["a", { "data-file": "", class: "file-attachment", href, target: "_blank", rel: "noopener" }, `📎 ${name} · ${formatSize(size)}`];
   },
   addCommands() {
     return {
@@ -235,21 +231,37 @@ export const DatabaseBlock = Node.create<{ publicToken: string | null; pageId: s
       hideIcon: { default: false, parseHTML: (el) => el.dataset.hideIcon === "true", renderHTML: (a) => (a.hideIcon ? { "data-hide-icon": "true" } : {}) },
       // The title's style (text, heading 1…3), its bold, italic, underline, strike and color; folding the rows away.
       // BlockLook.tsx reads them, ignoring values it doesn't know.
-      titleStyle: { default: null, parseHTML: (el) => el.dataset.titleStyle || null, renderHTML: (a) => (a.titleStyle ? { "data-title-style": a.titleStyle } : {}) },
+      titleStyle: {
+        default: null,
+        parseHTML: (el) => el.dataset.titleStyle || null,
+        renderHTML: (a) => (a.titleStyle ? { "data-title-style": a.titleStyle } : {}),
+      },
       titleFormat: {
         default: [],
         parseHTML: (el) => (el.dataset.titleFormat ?? "").split(" ").filter(Boolean),
         renderHTML: (a) => (Array.isArray(a.titleFormat) && a.titleFormat.length ? { "data-title-format": a.titleFormat.join(" ") } : {}),
       },
-      titleColor: { default: null, parseHTML: (el) => el.dataset.titleColor || null, renderHTML: (a) => (a.titleColor ? { "data-title-color": a.titleColor } : {}) },
-      collapsible: { default: false, parseHTML: (el) => el.dataset.collapsible === "true", renderHTML: (a) => (a.collapsible ? { "data-collapsible": "true" } : {}) },
+      titleColor: {
+        default: null,
+        parseHTML: (el) => el.dataset.titleColor || null,
+        renderHTML: (a) => (a.titleColor ? { "data-title-color": a.titleColor } : {}),
+      },
+      collapsible: {
+        default: false,
+        parseHTML: (el) => el.dataset.collapsible === "true",
+        renderHTML: (a) => (a.collapsible ? { "data-collapsible": "true" } : {}),
+      },
     };
   },
   parseHTML() {
     return [{ tag: "div[data-database]", getAttrs: (el) => ({ pageId: (el as HTMLElement).dataset.database || null }) }];
   },
   renderHTML({ node, HTMLAttributes }) {
-    return ["div", mergeAttributes(HTMLAttributes, { "data-database": node.attrs.pageId ?? "" }), node.attrs.linked ? t("linkedView.name") : t("common.database")];
+    return [
+      "div",
+      mergeAttributes(HTMLAttributes, { "data-database": node.attrs.pageId ?? "" }),
+      node.attrs.linked ? t("linkedView.name") : t("common.database"),
+    ];
   },
   addNodeView() {
     // The table handles its own clicks and keys.

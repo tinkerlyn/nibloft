@@ -7,7 +7,14 @@ import { applyLocale, loadLocale } from "./i18n";
 import { canUseOfflineOwner, clearOfflineData, flush, isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
 import { discardSessionRead, hasPendingSignOut, readSession, subscribeToSignOut } from "./session-actions";
 import { startSurfaceOutbox } from "../surface/sync/outbox";
-import { cancelClientPolicyReads, endPolicySession, refreshClientPolicy, suspendWorkspacePluginPolicies, watchAccountManagementFocus, watchPolicyAccess } from "./client-policy";
+import {
+  cancelClientPolicyReads,
+  endPolicySession,
+  refreshClientPolicy,
+  suspendWorkspacePluginPolicies,
+  watchAccountManagementFocus,
+  watchPolicyAccess,
+} from "./client-policy";
 import { capabilitiesKey } from "./capabilities";
 import { brandingKey } from "./branding";
 import {
@@ -26,7 +33,26 @@ import { mayServeOfflineAsset, mentions } from "./resource-authorization";
 import { sessionChanging, sessionStamp, subscribeToSessionChange } from "./session-change";
 
 let syncStarted = false;
-const resourceQueries = new Set([capabilitiesKey[0], "team-workspaces", "team-directory", "team-groups", "workspaces", "pages", "shared", "page", "database", "database-row", "synced-block", "file-info", "shares", "members", "public-link", "button-public-link", "plugin-resource-workspace", "plugin-database-workspaces"]);
+const resourceQueries = new Set([
+  capabilitiesKey[0],
+  "team-workspaces",
+  "team-directory",
+  "team-groups",
+  "workspaces",
+  "pages",
+  "shared",
+  "page",
+  "database",
+  "database-row",
+  "synced-block",
+  "file-info",
+  "shares",
+  "members",
+  "public-link",
+  "button-public-link",
+  "plugin-resource-workspace",
+  "plugin-database-workspaces",
+]);
 
 interface SessionState {
   user: PublicUser | null;
@@ -47,7 +73,11 @@ export function watchSessionAccess(qc: QueryClient) {
   sessionCache = qc;
   let principalRead: { stamp: string; done: Promise<{ userId: string | null | undefined; instanceId?: string }> } | undefined;
   // Discovery is optional on older and mobile-disabled servers.
-  const instanceIdentity = () => readServerIdentity(AbortSignal.timeout(1500)).then((id) => id ?? undefined, () => undefined);
+  const instanceIdentity = () =>
+    readServerIdentity(AbortSignal.timeout(1500)).then(
+      (id) => id ?? undefined,
+      () => undefined,
+    );
   const verifyPrincipal = async (accountId: string) => {
     const stamp = sessionStamp();
     if (principalRead?.stamp !== stamp) {
@@ -114,8 +144,7 @@ export function watchSessionAccess(qc: QueryClient) {
       const gone = [...lost];
       lost.clear();
       void qc.invalidateQueries({
-        predicate: (query) =>
-          !mentions(query.queryKey, gone) && (resourceQueries.has(String(query.queryKey[0])) || mentions(query.state.data, gone)),
+        predicate: (query) => !mentions(query.queryKey, gone) && (resourceQueries.has(String(query.queryKey[0])) || mentions(query.state.data, gone)),
       });
     }, 50);
   });

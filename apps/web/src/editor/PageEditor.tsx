@@ -394,7 +394,12 @@ function CollabEditor({
       </div>
       {/* On touch screens, formatting is in the bar above the keyboard, away from the system's selection menu. */}
       {editor && canEdit && !touch && (
-        <FormatMenu editor={editor} pageId={page.id} workspaceId={page.workspaceId} onComment={comments?.canComment ? () => startComment(editor, comments) : undefined} />
+        <FormatMenu
+          editor={editor}
+          pageId={page.id}
+          workspaceId={page.workspaceId}
+          onComment={comments?.canComment ? () => startComment(editor, comments) : undefined}
+        />
       )}
       {/* People who may only comment, and phones, get a menu with just "Comment". */}
       {editor && comments?.canComment && (touch || !canEdit) && <CommentMenu editor={editor} onComment={() => startComment(editor, comments)} />}

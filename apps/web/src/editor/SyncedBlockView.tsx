@@ -8,7 +8,16 @@ import { authorizedCollab, openDocumentJournal } from "./authorized-collab";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { Copy, ExternalLink, Plus, RefreshCw, Unlink } from "lucide-react";
-import { atLeast, t, type ClientPluginInfo, type PageSummary, type SyncedBlockInfo, type SyncedBlockSummary, type UserDirectoryEntry, type GroupSummary } from "@nibloft/shared";
+import {
+  atLeast,
+  t,
+  type ClientPluginInfo,
+  type PageSummary,
+  type SyncedBlockInfo,
+  type SyncedBlockSummary,
+  type UserDirectoryEntry,
+  type GroupSummary,
+} from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { useSession } from "../lib/session";
 import { cachedPageTitle, keys, useRefreshPages } from "../lib/queries";

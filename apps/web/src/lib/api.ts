@@ -180,20 +180,20 @@ async function request<T>(path: string, init: RequestOptions & { etag?: string |
   const lostSince = watchLosses();
   const read = !init.method || init.method === "GET";
   const privateData =
-    /^\/auth\/me\/teams(?:\?|$)/.test(path) ||
-    (path !== "/setup" && path !== "/health" && !/^\/(?:public|forms|auth|invitations)(?:[/?#]|$)/.test(path));
+    /^\/auth\/me\/teams(?:\?|$)/.test(path) || (path !== "/setup" && path !== "/health" && !/^\/(?:public|forms|auth|invitations)(?:[/?#]|$)/.test(path));
   const stillCurrent = () => {
     checkAuthorization();
     return stamp === sessionStamp() && generation === resourceGeneration(...resources) && !sessionChanging() && !init.signal?.aborted;
   };
   const locked = () => new ApiError(403, "offline_access_locked", offlineAccessMessage());
   if (privateData && sessionChanging()) throw locked();
-  if (privateData && init.method && init.method !== "GET" && hasAuthorizationSession() &&
-      ["locked", "unknown"].includes(accountAuthorization())) throw locked();
+  if (privateData && init.method && init.method !== "GET" && hasAuthorizationSession() && ["locked", "unknown"].includes(accountAuthorization()))
+    throw locked();
   const onError = beginApiOperation(path, init.method ?? "GET");
   const changesSession =
     (init.method === "POST" &&
-      (["/auth/login", "/auth/login/2fa", "/auth/login/passkey", "/auth/logout", "/auth/logout-everywhere", "/setup"].includes(path) || /^\/invitations\/[^/]+\/accept$/.test(path))) ||
+      (["/auth/login", "/auth/login/2fa", "/auth/login/passkey", "/auth/logout", "/auth/logout-everywhere", "/setup"].includes(path) ||
+        /^\/invitations\/[^/]+\/accept$/.test(path))) ||
     (path === "/auth/me" && (init.method === "DELETE" || (init.method === "PATCH" && !!(init.body as { newPassword?: string } | undefined)?.newPassword)));
   let res: Response;
   const headers: Record<string, string> = {};
