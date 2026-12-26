@@ -6,7 +6,7 @@ import { brotliCompressSync, brotliDecompressSync, gunzipSync, gzipSync } from "
 import Fastify, { type FastifyInstance } from "fastify";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
-import { compressAnswers, SECRET_ROUTES } from "../src/compression.js";
+import { COMPRESSED_ROUTES, compressAnswers } from "../src/compression.js";
 
 const BROWSER = "gzip, deflate, br, zstd";
 const SCRIPT = `export const text = "${"nibloft ".repeat(500)}";`;
@@ -128,7 +128,13 @@ describe("answers of the API", () => {
     expect(again.headers.vary).toBe("accept-encoding");
   });
 
-  it("are never compressed on routes that answer with a secret", async () => {
+  it("are compressed on the listed routes only", async () => {
+    // Every listed route exists, and none of them is of a kind that answers with a secret.
+    for (const url of COMPRESSED_ROUTES) {
+      expect(app.hasRoute({ method: "GET", url }) || app.hasRoute({ method: "GET", url: `${url}/` }), url).toBe(true);
+      expect(url).not.toMatch(/\/(?:admin|ai|auth|automations|calendar-feeds|forms|guests|invitations|machine|mobile|oauth|public-link|setup|tokens)\b/);
+    }
+
     // Real answers, made long enough.
     const workspaceIds = [await boris.personalWorkspace()];
     for (let i = 0; i < 12; i++) {
@@ -138,56 +144,58 @@ describe("answers of the API", () => {
     expect(tokens.rawPayload.length).toBeGreaterThan(1024);
     expect(tokens.headers["content-encoding"]).toBeUndefined();
 
-    // Every kind, by the address it is registered under: checked to exist, then answered at length.
-    const routes = [
-      ["POST", "/api/auth/login"],
-      ["POST", "/api/auth/2fa/setup"],
-      ["POST", "/api/auth/2fa/recovery-codes"],
-      ["POST", "/api/auth/passkeys/options"],
-      ["POST", "/api/auth/desktop/token"],
-      ["GET", "/api/auth/sso/link"],
-      ["GET", "/api/auth/mobile-step-up/request"],
-      ["POST", "/api/setup"],
-      ["POST", "/api/tokens"],
-      ["POST", "/api/oauth/token"],
-      ["POST", "/api/oauth/register"],
-      ["GET", "/api/invitations/:token"],
-      ["POST", "/api/admin/invitations"],
-      ["POST", "/api/admin/machine-keys"],
-      ["POST", "/api/admin/sso/scim-token"],
-      ["GET", "/api/machine/v1/instance"],
-      ["GET", "/api/calendar-feeds/:pageId/:blockId"],
-      ["GET", "/api/pages/:id/public-link"],
-      ["PUT", "/api/pages/:id/public-link"],
-      ["POST", "/api/pages/:id/guests"],
-      ["GET", "/api/buttons/public-link"],
-      ["GET", "/api/databases/:id/automations"],
-      ["PUT", "/api/automations/:id"],
-      ["GET", "/api/mobile/discovery"],
-      ["GET", "/api/plugins/:id/*"],
-    ] as const;
+    // A route nobody listed, a write, and a refusal, at length.
     const long = Fastify();
     compressAnswers(long);
     const answer = { text: "text ".repeat(1000) };
-    for (const [method, url] of routes) {
-      expect(app.hasRoute({ method, url }), `${method} ${url}`).toBe(true);
-      long.route({ method, url, handler: async () => answer });
-    }
+    long.get("/api/new", async () => answer);
     long.get("/api/pages/:id", async () => answer);
-    const ask = (method: "GET" | "POST" | "PUT", url: string) => long.inject({ method, url: url.replace("*", "x"), headers: { "accept-encoding": BROWSER } });
-    for (const [method, url] of routes) {
-      const res = await ask(method, url);
-      expect(res.statusCode, url).toBe(200);
-      expect(res.headers["content-encoding"], `${method} ${url}`).toBeUndefined();
-    }
-    // Each exclusion is needed by one of these, and other routes are compressed.
-    for (const secret of SECRET_ROUTES)
-      expect(
-        routes.some(([, url]) => secret.test(url)),
-        String(secret),
-      ).toBe(true);
-    expect((await ask("GET", "/api/pages/:id")).headers["content-encoding"]).toBe("br");
+    long.post("/api/workspaces", async () => answer);
+    long.get("/api/workspaces", async (_req, reply) => reply.code(403).send(answer));
+    const ask = async (method: "GET" | "POST", url: string) =>
+      (await long.inject({ method, url, headers: { "accept-encoding": BROWSER } })).headers["content-encoding"];
+    expect(await ask("GET", "/api/pages/1")).toBe("br");
+    expect(await ask("GET", "/api/new")).toBeUndefined();
+    expect(await ask("POST", "/api/workspaces")).toBeUndefined();
+    expect(await ask("GET", "/api/workspaces")).toBeUndefined();
     await long.close();
+  });
+
+  it("are not compressed when they hold a webhook address or a public link", async () => {
+    const space = await boris.personalWorkspace();
+    const button = { label: "Go", steps: [{ type: "webhook", url: "https://hooks.example.com/secret" }] };
+    const text = Array.from({ length: 60 }, () => ({ type: "paragraph", content: [{ type: "text", text: "Some ordinary text" }] }));
+    const pageWith = async (block: object) => {
+      const page = await boris.createPage(space, "Page");
+      expect((await boris.put(`/api/pages/${page}/content`, { content: { type: "doc", content: [block, ...text] } })).statusCode).toBe(200);
+      return page;
+    };
+    const encodingOf = async (url: string, holds: string) => {
+      const plain = await get(url);
+      expect(plain.statusCode, url).toBe(200);
+      expect(plain.rawPayload.length, url).toBeGreaterThan(1024);
+      expect(plain.body.includes(holds), url).toBe(true);
+      return (await get(url, BROWSER)).headers["content-encoding"];
+    };
+
+    const id = (await boris.post("/api/databases", { workspaceId: space, parentId: null, title: "Tasks" })).json().database.id;
+    for (let i = 0; i < 10; i++) await boris.post(`/api/databases/${id}/rows`, { values: {}, title: `Row ${i}` });
+    expect(await encodingOf(`/api/databases/${id}`, "Row 1")).toBe("br");
+    expect((await boris.post(`/api/databases/${id}/properties`, { name: "Go", type: "button", config: { button } })).statusCode).toBe(200);
+    expect(await encodingOf(`/api/databases/${id}`, "hooks.example.com/secret")).toBeUndefined();
+
+    const hooked = await pageWith({ type: "buttonBlock", attrs: { id: "b1", config: button } });
+    expect(await encodingOf(`/api/pages/${hooked}/content`, "hooks.example.com/secret")).toBeUndefined();
+
+    const boundary = "----nibloft";
+    const body = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\ntext\r\n--${boundary}--\r\n`;
+    const shared = await pageWith(text[0]!);
+    const token = (await boris.put(`/api/pages/${shared}/public-link`, {})).json().link.token;
+    expect(await encodingOf(`/api/public/${token}/pages/${shared}`, "ordinary")).toBe("br");
+    const upload = await boris.request("POST", `/api/pages/${shared}/attachments`, body, { "content-type": `multipart/form-data; boundary=${boundary}` });
+    const file = { type: "fileAttachment", attrs: { url: upload.json().attachment.url, name: "a.txt" } };
+    expect((await boris.put(`/api/pages/${shared}/content`, { content: { type: "doc", content: [file, ...text] } })).statusCode).toBe(200);
+    expect(await encodingOf(`/api/public/${token}/pages/${shared}`, `/api/public/${token}/`)).toBeUndefined();
   });
 
   it("include the browser code of plugins", async () => {
@@ -212,8 +220,8 @@ describe("answers of the API", () => {
 
     const tagged = Fastify();
     compressAnswers(tagged);
-    tagged.get("/", async (_req, reply) => reply.header("etag", '"team-1"').send({ text }));
-    const res = await tagged.inject({ url: "/", headers: { "accept-encoding": BROWSER } });
+    tagged.get("/api/pages/:id", async (_req, reply) => reply.header("etag", '"team-1"').send({ text }));
+    const res = await tagged.inject({ url: "/api/pages/1", headers: { "accept-encoding": BROWSER } });
     expect(res.headers["content-encoding"]).toBeUndefined();
     await tagged.close();
   });

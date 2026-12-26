@@ -487,10 +487,10 @@ server {
 }
 ```
 
-The `encode` and `gzip` lines are optional. Versions after 0.3.1 send their files and answers compressed already, and a
-proxy passes those on unchanged. The lines help older versions, and what the proxy serves itself. They leave out
+The `encode` and `gzip` lines are optional. Versions after 0.3.1 send their files and larger answers compressed already, and
+a proxy passes those on unchanged. The lines help older versions, and what the proxy serves itself. They leave out
 the API (`application/json`) on purpose: some of its answers hold tokens and secret links, which compression can help an
-attacker guess. Nibloft compresses the others itself.
+attacker guess. Nibloft itself compresses the large answers that hold none.
 
 **The visitor's address.** Several limits count by the visitor's address: password sign-in (10 requests a minute from an address across all
 accounts, and 20 wrong passwords in 15 minutes for one address and account), the second factor, the connections of

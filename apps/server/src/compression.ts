@@ -8,19 +8,62 @@ const MIN_BYTES = 1024;
 const COMPRESSIBLE = /^(?:text\/(?!event-stream)|application\/(?:[\w.-]+\+)?json\b)/i;
 
 /**
- * Routes whose answers can hold a secret: sign-in, two-factor and passkey setup, tokens and keys, invitation, public
- * and calendar links, webhook addresses, and whatever a plugin answers. They are never compressed: the size of a
- * compressed answer tells how much of it repeats, so someone who can get text of their choice into the same answer
- * could guess the secret piece by piece (the BREACH attack). A route that starts to answer with a secret belongs here.
- * The device API is left out as a whole: it hands out sessions, and counts the bytes it sends.
+ * The large answers worth compressing, by route: any other route is left alone until it is added here. The size of a
+ * compressed answer tells how much of it repeats, so someone who can get text of their choice into the same answer as
+ * a secret could guess the secret piece by piece (the BREACH attack). So never list a route that answers with a
+ * session, token, key, password or secret link. Only reads are compressed.
  */
-export const SECRET_ROUTES = [
-  /^\/api\/(?:admin|ai|auth|automations|calendar-feeds|invitations|machine|mobile|oauth|setup|tokens)(?:\/|$)/,
-  /^\/api\/(?:pages\/:id|buttons)\/public-link$/,
-  /^\/api\/pages\/:id\/guests$/,
-  /^\/api\/databases\/:id\/automations$/,
-  /^\/api\/plugins\/:id\/\*$/,
-];
+export const COMPRESSED_ROUTES = new Set([
+  "/manifest.webmanifest",
+  "/api/attachments/:id/annotations",
+  "/api/comments/notifications",
+  "/api/databases",
+  "/api/databases/:id",
+  "/api/databases/:id/properties",
+  "/api/databases/:id/rows/:rowId",
+  "/api/favorites",
+  "/api/gallery",
+  "/api/groups",
+  "/api/icons",
+  "/api/inbox",
+  "/api/pages/:id",
+  "/api/pages/:id/backlinks",
+  "/api/pages/:id/body",
+  "/api/pages/:id/content",
+  "/api/pages/:id/history",
+  "/api/pages/:id/history/:versionId",
+  "/api/pages/:id/surface",
+  "/api/pages/:id/surface/scopes/:scopeId/items",
+  "/api/pages/:pageId/comments",
+  "/api/pages/all",
+  "/api/pages/graph",
+  "/api/pages/shared",
+  "/api/pages/templates",
+  "/api/plugins",
+  "/api/public/:token",
+  "/api/public/:token/databases/:id",
+  "/api/public/:token/pages/:pageId",
+  "/api/public/:token/pages/:pageId/surface",
+  "/api/public/:token/pages/:pageId/surface/scopes/:scopeId/items",
+  "/api/recent",
+  "/api/search",
+  "/api/search/databases",
+  "/api/synced-blocks",
+  "/api/synced-blocks/:id",
+  "/api/tasks",
+  "/api/users",
+  "/api/whats-new",
+  "/api/workspaces",
+  "/api/workspaces/:id/members",
+  "/api/workspaces/:id/pages",
+  "/api/workspaces/:id/trash",
+]);
+
+/**
+ * Secrets that pages and databases can hold beside text of people who may not see them (answers to a public form):
+ * where a button sends its webhook, and the public link in the addresses of its files.
+ */
+const holdsSecret = (answer: string) => answer.includes('"webhook"') || answer.includes("/api/public/");
 
 /** The browser code plugins ship: small scripts and styles, read from the disk. */
 const PLUGIN_FILES = /^\/api\/plugins\/:id\/(?:client\.js|assets\/\*)$/;
@@ -36,20 +79,23 @@ function acceptedEncoding(header: string | undefined): "br" | "gzip" | null {
 }
 
 /**
- * Compresses the JSON and text answers of the routes registered on this app, and the browser code of plugins. No other
- * stream (attached files, exports, answers a plugin streams); live events and MCP write to the connection themselves.
+ * Compresses the app's page, the answers of COMPRESSED_ROUTES, and the browser code of plugins. No other stream
+ * (attached files, exports, answers a plugin streams); live events and MCP write to the connection themselves.
  *
- * Not an async hook: a request refused in an onRequest hook goes on to the next one unless its answer has left by then,
- * so an answer that is not compressed must not be held back, not even by a tick.
+ * Not an async hook, and successful answers only: a request refused in an onRequest hook goes on to the next one unless
+ * its answer has left by then, so a refusal must not be held back, not even by a tick.
  */
 export function compressAnswers(app: FastifyInstance) {
   app.addHook("onSend", (req, reply, payload, done) => {
-    const route = req.routeOptions.url ?? "";
-    if (SECRET_ROUTES.some((secret) => secret.test(route))) return done(null, payload);
+    // No route: the app's page.
+    const route = req.routeOptions.url?.replace(/(?<=.)\/$/, "");
+    const plugin = !!route && PLUGIN_FILES.test(route);
+    if ((req.method !== "GET" && req.method !== "HEAD") || (route && !plugin && !COMPRESSED_ROUTES.has(route))) return done(null, payload);
     // A strong ETag names exact bytes (and comes back in If-Match): its answer stays as it is.
     if (String(reply.getHeader("etag") ?? "").startsWith('"')) return done(null, payload);
     const eligible =
-      (typeof payload === "string" ? Buffer.byteLength(payload) >= MIN_BYTES : payload instanceof Readable && PLUGIN_FILES.test(route)) &&
+      reply.statusCode === 200 &&
+      (typeof payload === "string" ? Buffer.byteLength(payload) >= MIN_BYTES && !holdsSecret(payload) : plugin && payload instanceof Readable) &&
       COMPRESSIBLE.test(String(reply.getHeader("content-type"))) &&
       !reply.hasHeader("content-encoding");
     // "Not modified" varies as the answer it stands for.
@@ -59,11 +105,16 @@ export function compressAnswers(app: FastifyInstance) {
     const encoding = eligible && acceptedEncoding(req.headers["accept-encoding"]?.toString());
     if (!encoding) return done(null, payload);
     const compress = (data: Buffer) => {
-      reply.header("content-encoding", encoding).removeHeader("content-length");
+      const finish = (err: Error | null, compressed: Buffer) => {
+        if (err) return done(err);
+        // Only now: were it to fail, the error is sent as plain text.
+        reply.header("content-encoding", encoding).removeHeader("content-length");
+        done(null, compressed);
+      };
       // Brotli's own default (11) takes hundreds of times longer, for answers used once.
       const params = { [constants.BROTLI_PARAM_QUALITY]: 4, [constants.BROTLI_PARAM_SIZE_HINT]: data.length };
-      if (encoding === "br") brotliCompress(data, { params }, done);
-      else gzip(data, done);
+      if (encoding === "br") brotliCompress(data, { params }, finish);
+      else gzip(data, finish);
     };
     if (typeof payload === "string") compress(Buffer.from(payload));
     else buffer(payload as Readable).then(compress, done);

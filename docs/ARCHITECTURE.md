@@ -44,8 +44,8 @@ built web app, the API under `/api`, the collaborative editing websocket and the
    (`pages.ts`, `databases.ts`, `buttons.ts`…).
 4. Errors are `HttpError`s with a code and a translated message (`http.ts`); "not allowed to see" is answered as
    404, like "doesn't exist", so that ids can't be probed.
-5. JSON and text answers leave compressed (`compression.ts`), except on routes that can answer with a secret: a new
-   route that returns a token, key or secret link has to be added to `SECRET_ROUTES` there.
+5. The large reads listed in `COMPRESSED_ROUTES` (`compression.ts`) leave compressed, others as they are: a new route
+   is not compressed until someone lists it. Never list one that answers with a token, key or secret link.
 
 Routes are thin on purpose: the same modules are called by the REST API, the MCP server (`mcp.ts`), buttons,
 automations and plugins.
