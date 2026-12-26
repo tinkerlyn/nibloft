@@ -131,6 +131,9 @@ self.addEventListener("activate", (event) => {
 // Only a live, successful session check can create the API cache. A deleted cache stays closed
 // even if the worker is stopped and then restarted.
 let apiVersion = 0;
+// How often the session ended or was held, and the account the last change of account led to.
+let sessionEnds = 0;
+let account;
 let sessionUpdates = Promise.resolve();
 
 function updateSession(update) {
@@ -141,11 +144,13 @@ function updateSession(update) {
 
 function endSession() {
   apiVersion++;
+  sessionEnds++;
   return updateSession(() => caches.delete(API_CACHE));
 }
 
 function holdSession() {
   apiVersion++;
+  sessionEnds++;
   return updateSession(async () => (await caches.open(SESSION_CACHE)).put(HELD_SESSION, new Response()));
 }
 
@@ -156,20 +161,27 @@ self.addEventListener("message", (event) => {
 
 const signOutPending = () => caches.match(PENDING_SIGN_OUT, { cacheName: SESSION_CACHE });
 
-async function rememberSession(copy, version) {
+/**
+ * Keeps who is signed in, and says whether the page may have this answer. Signing in makes the page ask twice at once.
+ * The first answer names a new account, which outdates every request under way; the second one still stands when it
+ * names that same account. Refusing it would leave the page on the sign-in form.
+ */
+async function rememberSession(copy, version, ends) {
   const { user } = await copy.clone().json();
+  const stands = () => ends === sessionEnds && (version === apiVersion || user.id === account);
   return updateSession(async () => {
-    if ((await signOutPending()) || version !== apiVersion) return false;
+    if (!stands() || (await signOutPending())) return false;
     const previous = await caches.match(ME, { cacheName: API_CACHE });
     const lastUser = (await previous?.json().catch(() => null))?.user;
-    if (version !== apiVersion) return false;
+    if (!stands()) return false;
     if (lastUser?.id !== user.id) {
+      account = user.id;
       version = ++apiVersion;
       await caches.delete(API_CACHE);
     }
     await (await caches.open(API_CACHE)).put(ME, copy);
     if (await caches.has(SESSION_CACHE)) await (await caches.open(SESSION_CACHE)).delete(HELD_SESSION);
-    return version === apiVersion;
+    return stands();
   });
 }
 
@@ -250,11 +262,13 @@ self.addEventListener("fetch", (event) => {
       return Response.error();
     };
     if (url.pathname === ME) {
+      const ends = sessionEnds;
       event.respondWith(
         network.then(async (res) => {
-          if (version !== apiVersion) return Response.error();
+          // After a change of account, only an answer that names an account can still stand (see rememberSession).
+          if (ends !== sessionEnds || (!res.ok && version !== apiVersion)) return Response.error();
           if (res.status === 401) await holdSession().catch(() => {});
-          if (res.ok && !(await rememberSession(res.clone(), version).catch(() => true))) return Response.error();
+          if (res.ok && !(await rememberSession(res.clone(), version, ends).catch(() => true))) return Response.error();
           return res;
         }, offline),
       );

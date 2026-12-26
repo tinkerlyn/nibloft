@@ -265,6 +265,63 @@ describe("the service worker's offline copies", () => {
     expect(await (await sw.request(attachment)).text()).toBe("New file");
   });
 
+  describe("two session reads under way at once, as right after signing in", () => {
+    const named = (id: string) => Response.json({ user: { id } });
+    /** Sends two reads before either is answered. */
+    function twoReads(sw: ReturnType<typeof worker>) {
+      const answer: ((response: Response) => void)[] = [];
+      sw.fetch.mockImplementation(() => new Promise((resolve) => answer.push(resolve)));
+      return { reads: [sw.request(me), sw.request(me)] as const, answer };
+    }
+
+    it.each([
+      ["on a first visit", undefined],
+      ["after another account", "alice"],
+    ])("answers both with the account that signed in, %s", async (_, previous) => {
+      const sw = worker();
+      if (previous) await (await sw.caches.open(apiCache)).put(me, named(previous));
+      const { reads, answer } = twoReads(sw);
+      answer[0]!(named("bob"));
+      expect(await (await reads[0]).json()).toEqual({ user: { id: "bob" } });
+      answer[1]!(named("bob"));
+      expect(await (await reads[1]).json()).toEqual({ user: { id: "bob" } });
+      expect(await (await sw.caches.match(me, { cacheName: apiCache }))!.json()).toEqual({ user: { id: "bob" } });
+    });
+
+    it("refuses a late answer that names the account before, and keeps the new one", async () => {
+      const sw = worker();
+      await (await sw.caches.open(apiCache)).put(me, named("alice"));
+      const { reads, answer } = twoReads(sw);
+      answer[1]!(named("bob"));
+      expect((await reads[1]).status).toBe(200);
+      answer[0]!(named("alice"));
+      expect((await reads[0]).type).toBe("error");
+      expect(await (await sw.caches.match(me, { cacheName: apiCache }))!.json()).toEqual({ user: { id: "bob" } });
+    });
+
+    it("refuses a late answer that says nobody is signed in, without holding the new session", async () => {
+      const sw = worker();
+      const { reads, answer } = twoReads(sw);
+      answer[1]!(named("bob"));
+      await reads[1];
+      answer[0]!(new Response(null, { status: 401 }));
+      expect((await reads[0]).type).toBe("error");
+      sw.fetch.mockRejectedValue(new TypeError("Offline"));
+      expect(await (await sw.request(me)).json()).toEqual({ user: { id: "bob" } });
+    });
+
+    it("refuses the second answer when the session ended after the first", async () => {
+      const sw = worker();
+      const { reads, answer } = twoReads(sw);
+      answer[0]!(named("bob"));
+      await reads[0];
+      await sw.endSession();
+      answer[1]!(named("bob"));
+      expect((await reads[1]).type).toBe("error");
+      expect(await sw.caches.has(apiCache)).toBe(false);
+    });
+  });
+
   it("does not rebuild the cache from a still-valid cookie while offline logout is pending", async () => {
     const sw = worker();
     await (await sw.caches.open("nibloft-session")).put("/.nibloft/sign-out-pending", new Response());

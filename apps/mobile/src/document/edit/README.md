@@ -3124,6 +3124,9 @@ Actions is off for this repository). A change to the editor session, the journal
   left in the temp directory: a run's temporary root or web build that holds the harness's marker file
   (`.nibloft-mixed-harness`) and whose run's process is gone. Folders without the marker, such as other suites' run
   roots, and folders of a run still going are kept (`leftovers.mixed.mjs`).
+- **Not about the editor.** `sign-in.mixed.mjs` checks the web app's sign-in with its real service worker, which every
+  other scenario blocks. It is here because this harness has the repository's only real browser. Run it after changing
+  `apps/web/public/sw.js` or how the web app reads its session.
 - **Record.** A run ends with one line (`record.mts`): the commit, whether the tree had changes, the counts, and the
   expected failures by name, so that a pass can be tied to a commit.
 - **Strict updates are the default.** Every device of the harness sends strict updates, as the app does against a server
