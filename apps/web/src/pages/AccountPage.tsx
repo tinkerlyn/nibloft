@@ -670,7 +670,7 @@ function LanguageSection({ user }: { user: PublicUser }) {
     setError(null);
     try {
       await api("/auth/me", { method: "PATCH", body });
-      if ("locale" in body) setLocale(body.locale);
+      if ("locale" in body) await setLocale(body.locale);
       // Everything on screen (and plugins) is drawn again in the new language, or with the dates in the new order.
       window.location.reload();
     } catch (err) {

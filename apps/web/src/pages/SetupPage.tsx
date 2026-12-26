@@ -29,10 +29,16 @@ export function SetupPage() {
     }
   }
 
+  function chooseLanguage(locale: Locale) {
+    setForm({ ...form, locale });
+    // Drawn again in the new language, once its texts are there.
+    void setLocale(locale).then(() => setForm((f) => ({ ...f })));
+  }
+
   return (
     <AuthCard title={t("setup.title")} subtitle={t("setup.subtitle")}>
       <form onSubmit={submit} className="space-y-4">
-        <LanguageSelect value={form.locale} onChange={(locale: Locale) => (setLocale(locale), setForm({ ...form, locale }))} />
+        <LanguageSelect value={form.locale} onChange={chooseLanguage} />
         <Field label={t("auth.name")} value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} required autoFocus />
         <Field label={t("auth.email")} type="email" value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} required />
         <Field label={t("auth.newPassword")} type="password" minLength={8} value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} required autoComplete="new-password" />

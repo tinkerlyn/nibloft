@@ -1,0 +1,124 @@
+import { createElement, lazy, useState, type ComponentType } from "react";
+import type { PublicUser } from "@nibloft/shared";
+
+/** A part of the app's code that is loaded when it is needed, or ahead (`preload`). */
+export function code<M>(load: () => Promise<M>) {
+  let loaded: M | undefined;
+  let loading: Promise<M> | undefined;
+  const get = () =>
+    (loading ??= load().then(
+      (module) => (loaded = module),
+      (error: unknown) => {
+        // The next attempt asks for the file again.
+        loading = undefined;
+        throw error;
+      },
+    ));
+  return {
+    get,
+    loaded: () => loaded,
+    /** Never fails: a file that can't be loaded is reported when a screen in it is opened (ChunkErrorBoundary). */
+    preload: () =>
+      get().then(
+        () => {},
+        () => {},
+      ),
+  };
+}
+
+/**
+ * A screen in such a part. Unlike with React's lazy() alone, one already loaded is drawn at once: lazy() always shows
+ * the loading state first, if only for an instant.
+ */
+export function screen<M, P extends object>(part: ReturnType<typeof code<M>>, pick: (module: M) => ComponentType<P>): ComponentType<P> {
+  const waiting = () =>
+    lazy(() =>
+      part.get().then(
+        (module) => ({ default: pick(module) }),
+        (error: unknown) => {
+          // Opened again later, it is asked for again. Not at once: React draws the screen again to report the failure.
+          setTimeout(() => (Waiting = waiting()), 1_000);
+          throw error;
+        },
+      ),
+    ) as unknown as ComponentType<P>;
+  let Waiting = waiting();
+  return function Screen(props: P) {
+    // Kept as long as the screen is shown: another component in its place would start it afresh.
+    const [Shown] = useState<ComponentType<P>>(() => {
+      const module = part.loaded();
+      return module ? pick(module) : Waiting;
+    });
+    return createElement(Shown, props);
+  };
+}
+
+// The pages for signed-out people aren't here: they are small enough to come with the app itself (App.tsx).
+const publicPage = code(() => import("../pages/PublicPage"));
+const places = code(() => import("../places"));
+const account = code(() => import("../pages/AccountPage"));
+const graph = code(() => import("../pages/GraphPage"));
+const admin = code(() => Promise.all([import("../pages/AdminPage"), import("../pages/SetupAssistant")]));
+
+export const PublicPage = screen(publicPage, (m) => m.PublicPage);
+export const AppShell = screen(places, (m) => m.AppShell);
+export const HomePage = screen(places, (m) => m.HomePage);
+export const GuestHomePage = screen(places, (m) => m.GuestHomePage);
+export const PagePage = screen(places, (m) => m.PagePage);
+export const FilePage = screen(places, (m) => m.FilePage);
+export const WorkspacePage = screen(places, (m) => m.WorkspacePage);
+export const TrashPage = screen(places, (m) => m.TrashPage);
+export const LibraryPage = screen(places, (m) => m.LibraryPage);
+export const RemindersPage = screen(places, (m) => m.RemindersPage);
+export const TasksPage = screen(places, (m) => m.TasksPage);
+export const CapturePage = screen(places, (m) => m.CapturePage);
+export const AccountPage = screen(account, (m) => m.AccountPage);
+export const GraphPage = screen(graph, (m) => m.GraphPage);
+export const AdminPage = screen(admin, ([m]) => m.AdminPage);
+export const SetupAssistantPage = screen(admin, ([, m]) => m.SetupAssistantPage);
+
+/** The places with code of their own, by the first part of their path (routes.tsx). The others are in places.ts. */
+const OWN_CODE = new Map<string, { preload: () => Promise<void> }>([
+  ["account", account],
+  ["graph", graph],
+  ["admin", admin],
+]);
+
+/**
+ * Loads the code of a place of the app before it is opened, given its path: "/page/<id>" (a page or a database),
+ * "/tasks", "/account"… Search needs no more than the app's frame. Costs nothing once loaded, and never fails.
+ */
+export async function preloadPlace(path: string): Promise<void> {
+  await Promise.all([places.preload(), OWN_CODE.get(path.split(/[/?#]/)[1] ?? "")?.preload()]);
+}
+
+const idle = () =>
+  new Promise<void>((resolve) =>
+    typeof requestIdleCallback === "function" ? requestIdleCallback(() => resolve(), { timeout: 2_000 }) : setTimeout(resolve, 200),
+  );
+
+/**
+ * Loads the rest of what a person can open while the browser has nothing to do, so that opening it doesn't wait and
+ * works offline. Not in the first moments, which belong to the page being opened.
+ */
+export function preloadRest(user: Pick<PublicUser, "role">): () => void {
+  const timer = setTimeout(async () => {
+    for (const part of [account, graph, ...(user.role === "admin" ? [admin] : [])]) {
+      await idle();
+      await part.preload();
+    }
+  }, 1_500);
+  return () => clearTimeout(timer);
+}
+
+/** Loads the app while someone fills in the sign-in form; a visitor who does nothing there downloads nothing more. */
+export function preloadOnUse(): () => void {
+  const events = ["pointerdown", "keydown", "input"];
+  const stop = () => events.forEach((event) => document.removeEventListener(event, start, true));
+  const start = () => {
+    stop();
+    void idle().then(places.preload);
+  };
+  events.forEach((event) => document.addEventListener(event, start, true));
+  return stop;
+}

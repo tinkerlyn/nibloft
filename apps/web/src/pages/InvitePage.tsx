@@ -53,6 +53,12 @@ export function InvitePage() {
     }
   }
 
+  function chooseLanguage(locale: Locale) {
+    setForm({ ...form, locale });
+    // Drawn again in the new language, once its texts are there.
+    void setLocale(locale).then(() => setForm((f) => ({ ...f })));
+  }
+
   if (invitation.isLoading) return null;
   const sso = invitation.data?.sso;
   if (invitation.isError) {
@@ -96,10 +102,7 @@ export function InvitePage() {
         <form onSubmit={submit} className="space-y-4">
           <LanguageSelect
             value={form.locale}
-            onChange={(locale: Locale) => (
-              setLocale(locale),
-              setForm({ ...form, locale })
-            )}
+            onChange={chooseLanguage}
           />
           <Field
             label={t("auth.name")}

@@ -34,7 +34,8 @@ You need Node.js 22 and pnpm (see [CONTRIBUTING.md](../CONTRIBUTING.md)).
    You can translate a part and leave the rest out: missing texts are shown in English.
 
 2. Register it in `packages/shared/src/i18n/index.ts`: add the code to `LOCALES`, its name written in the language to
-   `LOCALE_NAMES`, the catalogue to `CATALOGUES` and the Intl locale (`pl-PL`) to `INTL`. If
+   `LOCALE_NAMES`, the catalogue to `CATALOGUES` and the Intl locale (`pl-PL`) to `INTL`. Add it to `FILES` in
+   `apps/web/src/lib/i18n.ts` too: the web app loads each language as a file of its own. If
    [Zod](https://zod.dev) has the language, add it to `i18n/zod.ts`; if
    [emojibase-data](https://github.com/milesj/emojibase) has it, add it to `EMOJI_DATA` in
    `apps/web/src/components/IconPicker.tsx` and, for the iPad app, to `EMOJI_LOCALES` in

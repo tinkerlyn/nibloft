@@ -70,7 +70,7 @@ function Fact({ ok, label, children }: { ok: boolean; label: string; children: R
 
 async function changeLanguage(locale: Locale) {
   await api("/auth/me", { method: "PATCH", body: { locale } });
-  setLocale(locale);
+  await setLocale(locale);
   // Everything is drawn again in the new language, on the same step.
   window.location.reload();
 }

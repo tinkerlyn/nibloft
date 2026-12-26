@@ -3,7 +3,7 @@ import { flushSync } from "react-dom";
 import { useQuery, useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { currentLocale, setDateOrder, type PublicUser } from "@nibloft/shared";
 import { api, instanceSettingsSaved } from "./api";
-import { setLocale } from "./i18n";
+import { applyLocale, loadLocale } from "./i18n";
 import { canUseOfflineOwner, clearOfflineData, flush, isOfflineDataPaused, setFlushedHandler, startOfflineSync, subscribeToOfflinePause } from "./offline";
 import { discardSessionRead, hasPendingSignOut, readSession, subscribeToSignOut } from "./session-actions";
 import { startSurfaceOutbox } from "../surface/sync/outbox";
@@ -221,12 +221,19 @@ export function watchSessionAccess(qc: QueryClient) {
   };
 }
 
+/** The session, once the texts in its user's language are there: the app is never drawn in another one first. */
+async function readSessionInLanguage() {
+  const user = await readSession();
+  if (user && user.locale !== currentLocale()) await loadLocale(user.locale);
+  return user;
+}
+
 export function SessionProvider({ children }: { children: ReactNode }) {
   const qc = useQueryClient();
   const setup = useQuery({ queryKey: ["setup"], queryFn: () => api<{ needsSetup: boolean }>("/setup") });
   const me = useQuery({
     queryKey: ["me"],
-    queryFn: readSession,
+    queryFn: readSessionInLanguage,
     refetchOnWindowFocus: "always",
     refetchOnReconnect: "always",
     refetchInterval: (query) => (query.state.data || hasPendingSignOut() ? 30_000 : false),
@@ -280,7 +287,7 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
   }, [qc]);
   // The signed-in user's language wins over the browser's; set before the app below renders.
-  if (user && user.locale !== currentLocale()) setLocale(user.locale);
+  if (user && user.locale !== currentLocale()) applyLocale(user.locale);
   // Likewise the order of day and month, for the dates typed and written.
   setDateOrder(user?.dateOrder);
   const value: SessionState = {
