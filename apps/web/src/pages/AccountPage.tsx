@@ -5,7 +5,7 @@ import { TeamGroupsSettings } from "../team-groups/TeamGroupsSettings";
 import { canCreateInTeam } from "../team-workspaces/client";
 import { useTeamWorkspaces } from "../team-workspaces/queries";
 import { DeviceSessions } from "../components/DeviceSessions";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { Suspense, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { BookOpen, Bot, ExternalLink, Import, SquarePen, Languages, Mail, Monitor, Moon, Palette, Plug, Settings, ShieldCheck, Sparkles, Sun, Trash2, UserRound, Users } from "lucide-react";
@@ -40,7 +40,8 @@ import { SidebarShortcutsSetting } from "../components/SidebarShortcutsSetting";
 import { useShortcutIds } from "../components/SidebarToolbar";
 import { Button, ErrorText, Field, LanguageSelect, Rich, Select } from "../components/ui";
 import { setLocale } from "../lib/i18n";
-import { NotionImport } from "../components/NotionImport";
+import { useModuleOn } from "../lib/modules";
+import { NotionImport } from "../lib/screens";
 import { PasskeysPanel } from "../components/Passkeys";
 import { SsoLink } from "../components/SsoLink";
 import { SsoMailbox } from "../components/SsoMailbox";
@@ -903,11 +904,12 @@ function DemoSection() {
 }
 
 function ImportSection() {
+  const notion = useModuleOn("core_notion_import");
   return (
     <Section title={t("account.import")}>
       <p className="mb-2 text-sm text-neutral-600 dark:text-neutral-400">{t("account.importIntro")}</p>
       <ul className="mb-5 list-disc space-y-1 pl-5 text-sm text-neutral-600 dark:text-neutral-400">
-        {(["account.importFiles", "account.importNotion", "account.importCsv", "account.importBackup"] as const).map((k) => (
+        {(["account.importFiles", "account.importNotion", "account.importCsv", "account.importBackup"] as const).filter((k) => notion || k !== "account.importNotion").map((k) => (
           <li key={k}>
             <Rich text={t(k)} />
           </li>
@@ -915,7 +917,11 @@ function ImportSection() {
       </ul>
       <div className="space-y-6">
         <FileImportSection />
-        <NotionImport />
+        {notion && (
+          <Suspense>
+            <NotionImport />
+          </Suspense>
+        )}
       </div>
     </Section>
   );

@@ -140,3 +140,5 @@ Newest last. Keep this list up to date with each significant change.
   Quackback integration, and its database tables with the reports stored in them.
 - 2026-12-26: embed providers are entries of a plugin's manifest instead of code in the Embeds plugin inherited from Nootion;
   pasting an address they know offers to embed it, and administrators can allow their own sites.
+- 2026-12-27: administrators can switch off the graph, the Notion import and calendar feeds in Administration › Plugins; their
+  data stays.

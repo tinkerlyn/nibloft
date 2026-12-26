@@ -43,6 +43,14 @@ describe("the built app", () => {
     }
   });
 
+  it("keeps what comes with a module out of every other part", () => {
+    for (const module of [/\/pages\/GraphPage\.tsx$/, /\/components\/NotionImport\.tsx$/]) {
+      const own = chunks.filter((chunk) => has([chunk], module));
+      expect(own).toHaveLength(1);
+      expect(chunks.filter((chunk) => chunk !== own[0] && has(withImports(chunk), module))).toEqual([]);
+    }
+  });
+
   it("starts without the editor, and gets it and the signed-in app in a few files", () => {
     const editor = /prosemirror|@tiptap/;
     expect(has(start, editor)).toBe(false);

@@ -7,6 +7,7 @@ import {
   acceptPluginList, personalPluginRefusal, pluginPolicy, pluginPolicySession, refreshWorkspacePluginDecision, subscribeClientPolicy,
   waitForAccountPolicy, workspacePluginDecision, workspacePluginRefusal, workspacePluginVersion,
 } from "../lib/client-policy";
+import { setModulesOff } from "../lib/modules";
 import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
 import { authorizedPageWorkspace, hasPageAccessLoss, subscribeAuthorization, subscribeAuthorizationFence, subscribeResourceLoss, workspaceAuthorization } from "../lib/offline-authorization";
 import type { SelectionPanel } from "../editor/selectionPanel";
@@ -744,15 +745,16 @@ export async function loadPlugins(signal?: AbortSignal): Promise<ClientPluginInf
   const policy = pluginPolicy();
   const principal = pluginPolicySession();
   const {
-    data: { plugins },
+    data: { plugins, modulesOff },
     fromOffline,
-  } = await apiWithSource<{ plugins: (ClientPluginInfo & { embeds?: EmbedProvider[] })[] }>("/plugins", signal);
+  } = await apiWithSource<{ plugins: (ClientPluginInfo & { embeds?: EmbedProvider[] })[]; modulesOff?: string[] }>("/plugins", signal);
   const checkSession = () => {
     signal?.throwIfAborted();
     if (principal !== pluginPolicySession()) throw new DOMException("Plugin session changed", "AbortError");
   };
   checkSession();
   if (!fromOffline && plugins.some((p) => p.enabled)) acceptPluginList(policy);
+  setModulesOff(modulesOff ?? []);
   // An older server sends none, and visitors without an account get none: a public page brings its own.
   for (const p of plugins) embeds.set(p.id, p.embeds ?? []);
   setEnabledPlugins(plugins.filter((p) => p.enabled).map((p) => p.id));

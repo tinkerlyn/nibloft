@@ -1,5 +1,6 @@
 import { createElement, lazy, useState, type ComponentType } from "react";
 import type { PublicUser } from "@nibloft/shared";
+import { moduleOn } from "./modules";
 
 /** A part of the app's code that is loaded when it is needed, or ahead (`preload`). */
 export function code<M>(load: () => Promise<M>) {
@@ -58,6 +59,7 @@ const publicPage = code(() => import("../pages/PublicPage"));
 const places = code(() => import("../places"));
 const account = code(() => import("../pages/AccountPage"));
 const graph = code(() => import("../pages/GraphPage"));
+const notionImport = code(() => import("../components/NotionImport"));
 const admin = code(() => Promise.all([import("../pages/AdminPage"), import("../pages/SetupAssistant")]));
 
 export const PublicPage = screen(publicPage, (m) => m.PublicPage);
@@ -76,6 +78,8 @@ export const TasksPage = screen(places, (m) => m.TasksPage);
 export const CapturePage = screen(places, (m) => m.CapturePage);
 export const AccountPage = screen(account, (m) => m.AccountPage);
 export const GraphPage = screen(graph, (m) => m.GraphPage);
+/** A part of the import settings, apart because its module can be off. */
+export const NotionImport = screen(notionImport, (m) => m.NotionImport);
 export const AdminPage = screen(admin, ([m]) => m.AdminPage);
 export const SetupAssistantPage = screen(admin, ([, m]) => m.SetupAssistantPage);
 
@@ -88,10 +92,11 @@ const OWN_CODE = new Map<string, { preload: () => Promise<void> }>([
 
 /**
  * Loads the code of a place of the app before it is opened, given its path: "/page/<id>" (a page or a database),
- * "/tasks", "/account"… Search needs no more than the app's frame. Costs nothing once loaded, and never fails.
+ * "/tasks", "/account"… Search needs no more than the app's frame. Costs nothing once loaded, and never fails. What is
+ * off with its module is never loaded, here or below.
  */
 export async function preloadPlace(path: string): Promise<void> {
-  await Promise.all([places.preload(), OWN_CODE.get(path.split(/[/?#]/)[1] ?? "")?.preload()]);
+  await Promise.all([places.preload(), moduleOn(path) && OWN_CODE.get(path.split(/[/?#]/)[1] ?? "")?.preload()]);
 }
 
 const idle = () =>
@@ -105,9 +110,9 @@ const idle = () =>
  */
 export function preloadRest(user: Pick<PublicUser, "role">): () => void {
   const timer = setTimeout(async () => {
-    for (const part of [account, graph, ...(user.role === "admin" ? [admin] : [])]) {
+    for (const [place, part] of OWN_CODE) {
       await idle();
-      await part.preload();
+      if ((place !== "admin" || user.role === "admin") && moduleOn(`/${place}`)) await part.preload();
     }
   }, 1_500);
   return () => clearTimeout(timer);

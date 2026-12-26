@@ -36,6 +36,7 @@ import type { Db, DbLike } from "./db/index.js";
 import { pluginUserData, pluginUserStore, plugins, users } from "./db/schema.js";
 import { listProperties, optionValueById, validateValues } from "./databases.js";
 import type { LiveEvents } from "./events.js";
+import { readModule, type ModuleParts } from "./modules.js";
 import { fileStore, streamToTemp } from "./files.js";
 import { HttpError, notFound, unauthorized } from "./http.js";
 import { workspaceScope, type PolicyScope } from "./policy.js";
@@ -291,6 +292,8 @@ interface Installed {
   /** Embed providers of the manifest, and the text setting whose sites are embedded too. */
   embeds: EmbedProvider[];
   embedSites?: string;
+  /** Set for a feature of Nibloft itself, which has a switch but no code here. */
+  module?: ModuleParts;
   dir: string;
   builtin: boolean;
   runtime: Runtime | null;
@@ -345,9 +348,11 @@ export class PluginManager {
           const manifest = pluginManifestSchema.parse(raw);
           if (this.installed.has(manifest.id)) throw new Error(`plugin "${manifest.id}" is already installed elsewhere`);
           for (const f of [manifest.server, manifest.client]) if (f) this.resolveFile(dir, f);
-          const embeds = readEmbeds(raw.embeds, (message) => this.opts.log.warn(`Plugin ${manifest.id}: ${message}`));
+          const warn = (message: string) => this.opts.log.warn(`Plugin ${manifest.id}: ${message}`);
+          const embeds = readEmbeds(raw.embeds, warn);
+          const module = builtin ? readModule(raw.module, warn) : undefined;
           const embedSites = manifest.settings.find((s) => s.type === "text" && s.key === raw.embedSites)?.key;
-          this.installed.set(manifest.id, { manifest, embeds, embedSites, dir, builtin, runtime: null, error: null });
+          this.installed.set(manifest.id, { manifest, embeds, embedSites, module, dir, builtin, runtime: null, error: null });
         } catch (e) {
           const error = e instanceof Error ? e.message : String(e);
           this.broken.push({ dir, error });
@@ -382,8 +387,23 @@ export class PluginManager {
     return row ? row.enabled : p.builtin && p.manifest.enabledByDefault;
   }
 
+  /** Whether policies can name it: they are about plugins, not about modules. */
   isInstalled(id: string): boolean {
-    return this.installed.has(id);
+    const p = this.installed.get(id);
+    return !!p && !p.module;
+  }
+
+  /**
+   * Everything that is off with its module: the module's id, its routes and its places in the web app. The `plugins`
+   * policy and team allowlists don't count here: refusing plugins must not take features of Nibloft away.
+   */
+  modulesOff(): string[] {
+    return [...this.installed.values()].flatMap((p) => (p.module && !p.runtime ? [p.manifest.id, ...p.module.routes, ...p.module.places] : []));
+  }
+
+  /** Whether a module is on, by its id or by a route: false for the routes it declares and those under them. */
+  moduleOn(name: string): boolean {
+    return !this.modulesOff().some((off) => name === off || name.startsWith(`${off}/`));
   }
 
   // --- Settings ---------------------------------------------------------------------------------
@@ -748,7 +768,7 @@ export class PluginManager {
 
   // --- Admin ------------------------------------------------------------------------------------
 
-  adminList(): AdminPluginInfo[] {
+  adminList(): (AdminPluginInfo & { module: boolean })[] {
     return [...this.installed.values()].map((p) => {
       const stored = this.row(p.manifest.id)?.settings ?? {};
       const values: AdminPluginInfo["values"] = {};
@@ -765,6 +785,7 @@ export class PluginManager {
         author: p.manifest.author ?? null,
         homepage: p.manifest.homepage ?? null,
         builtin: p.builtin,
+        module: !!p.module,
         enabled: this.isEnabled(p),
         error: p.error,
         // A list of sites is typed one per line.
@@ -860,11 +881,12 @@ export class PluginManager {
 
   /**
    * Every installed plugin's blocks (so pages keep them even when a plugin is off), and the enabled ones' code. Embed
-   * providers only for people signed in: see publishedEmbeds.
+   * providers only for people signed in: see publishedEmbeds. Without the modules: see modulesOff.
    */
   clientList(userId?: string): (ClientPluginInfo & { embeds: EmbedProvider[] })[] {
     const allowed = pluginsAllowed(this.db, pluginAccountScope(userId));
-    return [...this.installed.values()].map((p) => {
+    const list = [...this.installed.values()].filter((p) => !p.module);
+    return list.map((p) => {
       const enabled = allowed && !!p.runtime;
       return {
         id: p.manifest.id,

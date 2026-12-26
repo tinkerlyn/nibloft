@@ -1,0 +1,20 @@
+{
+  "id": "core_notion_import",
+  "name": {
+    "en": "Import from Notion",
+    "fr": "Importer depuis Notion",
+    "de": "Aus Notion importieren",
+    "es": "Importar desde Notion",
+    "it": "Importa da Notion"
+  },
+  "version": "1.0.0",
+  "description": {
+    "en": "Brings whole Notion workspaces into a space through Notion's API, from My account › Import. Turning it off stops an import in progress; what was imported and the saved secrets stay.",
+    "fr": "Récupère des espaces Notion entiers dans un espace par l'API de Notion, depuis Mon compte › Importer. La désactivation arrête un import en cours ; ce qui a été importé et les secrets enregistrés restent.",
+    "de": "Holt ganze Notion-Arbeitsbereiche über die API von Notion in einen Bereich, unter Mein Konto › Importieren. Das Ausschalten stoppt einen laufenden Import; Importiertes und gespeicherte Secrets bleiben.",
+    "es": "Trae a un espacio áreas de trabajo de Notion completas mediante la API de Notion, desde Mi cuenta › Importar. Al desactivarlo se detiene la importación en curso; lo importado y los secretos guardados se conservan.",
+    "it": "Porta in uno spazio interi spazi di lavoro Notion tramite l'API di Notion, da Il mio account › Importa. La disattivazione ferma un'importazione in corso; ciò che è stato importato e i secret salvati restano."
+  },
+  "enabledByDefault": true,
+  "module": { "routes": ["/api/import/notion"] }
+}

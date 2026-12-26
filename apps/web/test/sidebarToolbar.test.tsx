@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { SidebarToolbar } from "../src/components/SidebarToolbar";
 import { SidebarLayout } from "../src/components/SidebarLayout";
 import { endPolicySession, personalPluginRefusal, refreshClientPolicy, startPolicySession, waitForAccountPolicy } from "../src/lib/client-policy";
+import { setModulesOff } from "../src/lib/modules";
 import { activateClient, setEnabledPlugins } from "../src/plugins/registry";
 
 vi.mock("../src/components/QuickCapture", () => ({ isMac: () => true, captureShortcutLabel: () => "⌘⌥N" }));
@@ -94,6 +95,14 @@ it("respects hidden shortcuts, keeps optional pages and exposes the full reminde
   expect(html).toContain('href="/graph"');
   expect(html).toContain("99+");
   expect(html).toContain(t("reminders.title") + " (123)");
+});
+
+it("leaves out a shortcut whose module is off, which comes back to its place", () => {
+  setModulesOff(["core_graph", "/graph"]);
+  const off = names(sidebar([]));
+  setModulesOff([]);
+  expect(off).toEqual(["home", "tasks", "reminders", "library", "search", "capture", "plugin:timer"]);
+  expect(names(sidebar([]))).toContain("graph");
 });
 
 it("limits guest shortcuts to Shared, Notifications and Search", () => {

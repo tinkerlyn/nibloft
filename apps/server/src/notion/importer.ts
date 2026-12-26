@@ -61,6 +61,8 @@ export interface ImportOptions {
   workspaceId: string;
   /** Where top-level Notion pages go: a page of the space, or its root. */
   parentId: string | null;
+  /** Throws once the import may not go on: called at each write. */
+  requireTarget: (tx: DbLike) => void;
   userId: string;
   job: ImportJob;
   /** Pages imported before are imported again even when they didn't change in Notion. */
@@ -279,7 +281,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
 
   // Access can change while an import runs: it is read again wherever something is written. Without the space, or the page
   // the import goes under, the import stops there. A page that is out of reach on its own is left as it is.
-  const requireTarget = (tx: DbLike) => requireImportTarget(tx, o.userId, o.workspaceId, o.parentId);
+  const { requireTarget } = o;
   const requireEditable = (tx: DbLike, pageId: string) => {
     requireTarget(tx);
     const page = getPageMeta(tx, pageId);

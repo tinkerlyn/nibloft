@@ -1,11 +1,13 @@
 import { useId, useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, CircleAlert, CircleCheck, Search, X } from "lucide-react";
-import { t, type AdminPluginInfo, type PluginSetting } from "@nibloft/shared";
+import { appName, t, type AdminPluginInfo, type PluginSetting } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { Button, ErrorText, Rich } from "../components/ui";
 
 type Values = Record<string, string | number | boolean | null>;
+/** `module`: a feature of Nibloft itself. An older server has none. */
+type Listed = AdminPluginInfo & { module?: boolean };
 
 /** Lowercase, without accents, so that "integration" finds "Intégrations". */
 function fold(text: string) {
@@ -19,14 +21,14 @@ function matches(p: AdminPluginInfo, query: string) {
 
 /**
  * Administration section: turn plugins on or off and fill in their settings. The setup assistant shows some of them
- * only (`only`) or all but some (`except`).
+ * only (`only`) or all but some (`except`). The features of Nibloft that have the same switch come after them, except there.
  */
 export function PluginsAdmin({ only, except }: { only?: string[]; except?: string[] } = {}) {
   const qc = useQueryClient();
   const [query, setQuery] = useState("");
   const list = useQuery({
     queryKey: ["admin", "plugins"],
-    queryFn: () => api<{ plugins: AdminPluginInfo[]; broken: { dir: string; error: string }[] }>("/admin/plugins"),
+    queryFn: () => api<{ plugins: Listed[]; broken: { dir: string; error: string }[] }>("/admin/plugins"),
   });
   const update = useMutation({
     mutationFn: ({ id, ...body }: { id: string; enabled?: boolean; values?: Values }) => api(`/admin/plugins/${id}`, { method: "PATCH", body }),
@@ -34,10 +36,18 @@ export function PluginsAdmin({ only, except }: { only?: string[]; except?: strin
     onSettled: () => Promise.all([qc.invalidateQueries({ queryKey: ["admin", "plugins"] }), qc.invalidateQueries({ queryKey: ["plugins"] })]),
   });
   const plugins = useMemo(
-    () => (list.data?.plugins ?? []).filter((p) => (!only || only.includes(p.id)) && !except?.includes(p.id)),
+    () => (list.data?.plugins ?? []).filter((p) => !p.module && (!only || only.includes(p.id)) && !except?.includes(p.id)),
     [list.data, only, except],
   );
   const shown = useMemo(() => plugins.filter((p) => matches(p, query)), [plugins, query]);
+  const modules = only || except ? [] : (list.data?.plugins ?? []).filter((p) => p.module && matches(p, query));
+  const rows = (of: Listed[]) => (
+    <ul className="divide-y divide-neutral-200 overflow-hidden rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
+      {of.map((p) => (
+        <PluginRow key={p.id} plugin={p} pending={update.isPending} onUpdate={(body) => update.mutateAsync({ id: p.id, ...body })} />
+      ))}
+    </ul>
+  );
 
   return (
     <section>
@@ -76,15 +86,19 @@ export function PluginsAdmin({ only, except }: { only?: string[]; except?: strin
           </span>
         </div>
       )}
-      {shown.length > 0 && (
-        <ul className="divide-y divide-neutral-200 overflow-hidden rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
-          {shown.map((p) => (
-            <PluginRow key={p.id} plugin={p} pending={update.isPending} onUpdate={(body) => update.mutateAsync({ id: p.id, ...body })} />
-          ))}
-        </ul>
-      )}
+      {shown.length > 0 && rows(shown)}
       {list.data && !plugins.length && <p className="text-sm text-neutral-500">{t("plugins.none")}</p>}
-      {plugins.length > 0 && !shown.length && <p className="py-2 text-sm text-neutral-500">{t("plugins.noMatch", { query: query.trim() })}</p>}
+      {plugins.length > 0 && !shown.length && !modules.length && (
+        <p className="py-2 text-sm text-neutral-500">{t("plugins.noMatch", { query: query.trim() })}</p>
+      )}
+      {modules.length > 0 && (
+        <>
+          <h3 className="mt-6 mb-2 text-sm font-medium" data-modules>
+            {appName()} <span className="font-normal text-neutral-400">· {t("plugins.builtin")}</span>
+          </h3>
+          {rows(modules)}
+        </>
+      )}
       {list.data?.broken.map((b) => (
         <p key={b.dir} className="mt-3 rounded-md bg-red-50 p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300">
           {t("plugins.broken", { dir: b.dir, error: b.error })}
@@ -110,7 +124,7 @@ function PluginRow({
   pending,
   onUpdate,
 }: {
-  plugin: AdminPluginInfo;
+  plugin: Listed;
   pending: boolean;
   onUpdate: (body: { enabled?: boolean; values?: Values }) => Promise<unknown>;
 }) {
@@ -135,10 +149,12 @@ function PluginRow({
           <span className="min-w-0 flex-1">
             <span className="flex items-baseline gap-2">
               <span className="truncate font-medium">{p.name}</span>
-              <span className="hidden shrink-0 text-xs text-neutral-400 sm:inline">
-                v{p.version}
-                {p.builtin && ` · ${t("plugins.builtin")}`}
-              </span>
+              {!p.module && (
+                <span className="hidden shrink-0 text-xs text-neutral-400 sm:inline">
+                  v{p.version}
+                  {p.builtin && ` · ${t("plugins.builtin")}`}
+                </span>
+              )}
             </span>
             {!open && <span className="block truncate text-sm text-neutral-500">{p.description}</span>}
           </span>

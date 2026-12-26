@@ -4,6 +4,7 @@ import { NavLink } from "react-router-dom";
 import { t, type SidebarItem } from "@nibloft/shared";
 import { PluginSidebarShortcut } from "../plugins/AppContributions";
 import { pluginSidebarItems, useAppPluginsVersion } from "../plugins/registry";
+import { moduleOn } from "../lib/modules";
 import { DEFAULT_SHORTCUTS, useSidebarFullWidth, useSidebarOrder } from "../lib/sidebarShortcuts";
 import { balanceShortcutRows, shortcutGrid, shortcutsPerRow } from "../lib/shortcutRows";
 import { captureShortcutLabel, isMac } from "./QuickCapture";
@@ -17,10 +18,13 @@ interface Props {
   capture: () => void;
 }
 
-/** The ids of every shortcut button there is now, in their default order: the built-in ones, then the plugins'. */
+/** Where the shortcuts that are destinations lead. */
+const PLACES: Partial<Record<string, string>> = { home: "/", tasks: "/tasks", reminders: "/reminders", library: "/pages", graph: "/graph" };
+
+/** The ids of every shortcut button there is now, in their default order: the built-in ones (whose module is on), then the plugins'. */
 export function useShortcutIds() {
   useAppPluginsVersion();
-  return [...DEFAULT_SHORTCUTS, ...pluginSidebarItems().map(([id]) => `plugin:${id}`)];
+  return [...DEFAULT_SHORTCUTS.filter((id) => moduleOn(PLACES[id] ?? id)), ...pluginSidebarItems().map(([id]) => `plugin:${id}`)];
 }
 
 /**
@@ -74,12 +78,12 @@ export function SidebarToolbar({ userId, guest, hidden, due, search, capture }: 
   const wide = useSidebarFullWidth(userId);
   const group = useRef<HTMLDivElement>(null);
   useBalancedRows(group, !wide);
-  const links: Record<string, [string, LucideIcon, string]> = {
-    home: ["/", guest ? Share2 : Home, guest ? t("sidebar.shared") : t("home.title")],
-    tasks: ["/tasks", ListChecks, t("tasks.title")],
-    reminders: ["/reminders", Bell, t("reminders.title")],
-    library: ["/pages", Library, t("library.title")],
-    graph: ["/graph", Waypoints, t("graph.title")],
+  const links: Record<string, [LucideIcon, string]> = {
+    home: [guest ? Share2 : Home, guest ? t("sidebar.shared") : t("home.title")],
+    tasks: [ListChecks, t("tasks.title")],
+    reminders: [Bell, t("reminders.title")],
+    library: [Library, t("library.title")],
+    graph: [Waypoints, t("graph.title")],
   };
   // Hidden shortcuts keep their slot in the order; they are only left out here.
   const label = (text: string) => <span className={wide ? "min-w-0 truncate" : "hidden touch:block"}>{text}</span>;
@@ -91,7 +95,8 @@ export function SidebarToolbar({ userId, guest, hidden, due, search, capture }: 
     const link = links[id];
     if (link) {
       if (guest && id !== "home" && id !== "reminders") return null;
-      const [to, Icon, text] = link;
+      const to = PLACES[id]!;
+      const [Icon, text] = link;
       const count = id === "reminders" && due > 0 ? due : 0;
       const title = count ? `${text} (${count})` : text;
       return (

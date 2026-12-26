@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import { Outlet, Route } from "react-router-dom";
+import { Navigate, Outlet, Route, useLocation } from "react-router-dom";
 import type { PublicUser } from "@nibloft/shared";
 import {
   AccountPage,
@@ -17,13 +17,20 @@ import {
   TrashPage,
   WorkspacePage,
 } from "./lib/screens";
+import { useModuleOn } from "./lib/modules";
 
-/** Around all the places, so that the one shown stays until the code of the next one is there. */
-const PLACE = (
-  <Suspense fallback={<PageSkeleton />}>
-    <Outlet />
-  </Suspense>
-);
+/**
+ * Around all the places, so that the one shown stays until the code of the next one is there. One whose module is off is
+ * like an address that doesn't exist: it goes to Home, without loading any code.
+ */
+function Place() {
+  if (!useModuleOn(useLocation().pathname)) return <Navigate to="/" replace />;
+  return (
+    <Suspense fallback={<PageSkeleton />}>
+      <Outlet />
+    </Suspense>
+  );
+}
 
 /**
  * The places of the app, inside its frame. Drawn by the main pane (under the app shell) and by the side pane of the
@@ -31,7 +38,7 @@ const PLACE = (
  */
 export function placeRoutes(user: Pick<PublicUser, "role">) {
   return (
-    <Route element={PLACE}>
+    <Route element={<Place />}>
       <Route index element={user.role === "guest" ? <GuestHomePage /> : <HomePage />} />
       <Route path="/page/:id" element={<PagePage />} />
       <Route path="/file/:attachmentId" element={<FilePage />} />

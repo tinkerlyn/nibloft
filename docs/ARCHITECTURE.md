@@ -205,6 +205,12 @@ key, and the existing events stream can send plugin messages to one person's tab
 that `embeds.ts` checks when a plugin loads and `apps/web/src/plugins/embeds.ts` matches against addresses. See
 [PLUGINS.md](PLUGINS.md).
 
+A few features of the app itself (the graph, the Notion import, calendar feeds) are **modules**: a manifest without code in
+the same list, naming the routes and places that go away when an administrator switches it off. The server asks
+`plugins.moduleOn()` once, in the first hook of every request (`app.ts`), and answers 404; the web app asks `moduleOn()`
+(`lib/modules.ts`), which starts from a meta tag in the page and follows the list of plugins. See
+[Modules](PLUGINS.md#modules).
+
 ## The web app
 
 - `pages/` are the screens, `components/` what they share, `editor/` the TipTap editor and its blocks,

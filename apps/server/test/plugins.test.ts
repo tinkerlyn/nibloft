@@ -104,6 +104,9 @@ describe("plugins", () => {
     const admin = (await boris.get("/api/admin/plugins")).json();
     expect(admin.plugins.map((p: { id: string; enabled: boolean; builtin: boolean }) => [p.id, p.enabled, p.builtin])).toEqual([
       ["assistant", false, true],
+      ["core_calendar_feeds", true, true],
+      ["core_graph", true, true],
+      ["core_notion_import", true, true],
       ["embed", true, true],
       ["google_calendar", false, true],
       ["map", false, true],

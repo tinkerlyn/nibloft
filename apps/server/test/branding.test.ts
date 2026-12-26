@@ -107,6 +107,13 @@ describe("branding", () => {
     expect((await new Client(app).get("/api/branding/logo")).statusCode).toBe(404);
   });
 
+  it("says in the page what is off with its module, and nothing while all is on", async () => {
+    const page = async () => (await new Client(app).get("/graph")).body;
+    expect(await page()).not.toContain("nibloft-modules-off");
+    await boris.patch("/api/admin/plugins/core_graph", { enabled: false });
+    expect(await page()).toContain('<meta name="nibloft-modules-off" content="core_graph /api/pages/graph /graph" />');
+  });
+
   it("gives the app a custom name, in the page, the manifest and the texts", async () => {
     expect((await alice.put("/api/admin/settings", { appName: "Acme" })).statusCode).toBe(403);
     expect((await boris.put("/api/admin/settings", { appName: "x".repeat(41) })).statusCode).toBe(400);
