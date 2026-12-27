@@ -58,6 +58,7 @@ export function TopBar({
   onZoom,
   tool,
   onTool,
+  editable = false,
   pen,
   panel,
   onPanel,
@@ -74,6 +75,8 @@ export function TopBar({
   onZoom?: (next: number | "fit-width" | "fit-page") => void;
   tool?: Tool;
   onTool?: (tool: Tool) => void;
+  /** Whether the file can be drawn on now: not while it is checked whose drafts may show, although the person may annotate. */
+  editable?: boolean;
   pen?: PenState;
   panel?: boolean;
   onPanel?: () => void;
@@ -163,6 +166,7 @@ export function TopBar({
           aria-label={t("reader.tools")}
           data-reader-tools
         >
+          {/* Greyed only after a moment, so that nothing flickers when the checks are quick. */}
           {tools.map((x) => (
             <button
               key={x.id}
@@ -171,12 +175,13 @@ export function TopBar({
               aria-checked={tool === x.id}
               title={x.key ? `${x.label} (${x.key})` : x.label}
               aria-label={x.label}
+              disabled={!editable && x.id !== "select"}
               onClick={(e) => {
                 if (x.id === "pen" && tool === "pen") return setPenMenu(e.currentTarget);
                 onTool?.(x.id);
                 if (x.id === "pen") setPenMenu(e.currentTarget);
               }}
-              className={`flex h-7 w-7 items-center justify-center rounded-md outline-none transition focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
+              className={`flex h-7 w-7 items-center justify-center rounded-md outline-none transition focus-visible:ring-2 focus-visible:ring-neutral-400/60 disabled:pointer-events-none disabled:opacity-40 disabled:delay-300 disabled:starting:opacity-100 ${
                 tool === x.id
                   ? "bg-white text-neutral-900 shadow-sm dark:bg-neutral-950 dark:text-neutral-100"
                   : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-neutral-100"

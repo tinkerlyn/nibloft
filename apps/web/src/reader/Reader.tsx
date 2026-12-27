@@ -588,6 +588,7 @@ function ReaderView({ info, loaded, embedded, reading, onRead, store }: OpenPdf 
           onZoom={zoomTo}
           tool={tool}
           onTool={setTool}
+          editable={canAnnotate}
           pen={interactions.pen}
           panel={!!panel}
           onPanel={() => setPanel((p) => (p ? null : "annotations"))}
