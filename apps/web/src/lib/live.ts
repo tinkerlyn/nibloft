@@ -2,7 +2,7 @@ import { teamDirectoryKey, teamWorkspacesKey } from "../team-workspaces/client";
 import { teamGroupsKey } from "../team-groups/client";
 import { useEffect } from "react";
 import { useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
-import type { PageDetail } from "@nibloft/shared";
+import type { DatabaseData, PageDetail } from "@nibloft/shared";
 import { instanceSettingsSaved } from "./api";
 import { capabilitiesKey } from "./capabilities";
 import { liveStream, liveTab, setLiveTells } from "./live-stream";
@@ -69,11 +69,16 @@ export const refreshTree = (qc: QueryClient, workspaceId?: string) => {
 
 /** What an event has read again now or did a moment ago; true once another came since. */
 const rereading = new Map<string, boolean>();
-/** The shortest time between two such reads: many people editing a large database don't have it downloaded each time. */
-const REREAD_REST = 1000;
+/**
+ * The time between two such reads: many people editing a large database don't have it downloaded each time. Longer when
+ * a read takes long (a large database, a busy server), up to how often it is asked for without a stream.
+ */
+const rest = (took: number) => Math.min(5000, Math.max(1000, took * 10));
+/** The server writes something every 25 seconds: a stream silent for longer (ms) is lost, though nothing says so. */
+const SILENCE = 60_000;
 
 /**
- * Reads again what the server said has changed: at once, then at most every second or so while changes go on. A read
+ * Reads again what the server said has changed: at once, then at most every second while changes go on. A read
  * under way may be from before the change: it is left to finish, and the next one mostly finds nothing new. A tab nobody
  * sees only takes note, and reads when it is shown.
  */
@@ -83,11 +88,20 @@ export async function reread(qc: QueryClient, queryKey: QueryKey) {
   do {
     rereading.set(id, false);
     await qc.refetchQueries({ queryKey, fetchStatus: "fetching" }, { cancelRefetch: false });
+    const started = Date.now();
     const refetchType = document.visibilityState === "visible" ? "active" : "none";
     await qc.invalidateQueries({ queryKey, refetchType }, { cancelRefetch: false });
-    await new Promise((resolve) => setTimeout(resolve, REREAD_REST));
+    await new Promise((resolve) => setTimeout(resolve, rest(Date.now() - started)));
   } while (rereading.get(id));
   rereading.delete(id);
+}
+
+/** Reads a database again, and those on screen whose relations (and the rollups and formulas through them) read it. */
+function rereadDatabase(qc: QueryClient, id: string) {
+  const ids = new Set([id]);
+  for (const [key, data] of qc.getQueriesData<DatabaseData>({ queryKey: ["database"], type: "active" }))
+    if (data?.properties.some((p) => p.type === "relation" && p.config.databaseId === id)) ids.add(key[1] as string);
+  for (const each of ids) void reread(qc, dbKey(each));
 }
 
 export const refreshSharingViews = (qc: QueryClient) =>
@@ -132,6 +146,12 @@ export function useLiveEvents(signedIn: boolean) {
     let failures = 0;
     let openedAt = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    // When the stream last said something; 0 while there is none, or one of an older server, which sends nothing to see.
+    let heard = 0;
+    // By the clock, not a timer of a minute: those stop while a computer sleeps.
+    const listening = setInterval(() => {
+      if (heard && Date.now() - heard > SILENCE) onError();
+    }, 10_000);
     // The server can end a stream (a person's oldest one when they open too many, or a lagging one): reconnect,
     // waiting longer after each failure, from the stream's own 5 seconds up to 5 minutes. A stream that stayed up a
     // minute counts as healthy again; coming back online reconnects at once.
@@ -148,6 +168,7 @@ export function useLiveEvents(signedIn: boolean) {
     const connect = () => {
       source = new EventSource(`/api/events?tab=${liveTab()}`);
       source.addEventListener("hello", onHello);
+      source.addEventListener("ping", () => (heard = Date.now()));
       source.onopen = onOpen;
       source.onerror = onError;
       source.onmessage = onMessage;
@@ -172,11 +193,13 @@ export function useLiveEvents(signedIn: boolean) {
     };
     // From now on the server tells of these changes: polling slows down, after a last look at what came before.
     const onHello = (e: MessageEvent<string>) => {
+      heard = Date.now();
       setLiveTells((JSON.parse(e.data) as { events: string[] }).events);
       void reread(qc, ["database"]);
       void reread(qc, ["comments"]);
     };
     const onError = () => {
+      heard = 0;
       liveStream.connected = false;
       setLiveTells([]);
       emitSurfaceEvent({ type: "disconnected" });
@@ -199,7 +222,7 @@ export function useLiveEvents(signedIn: boolean) {
           qc.invalidateQueries({ queryKey: ["database", event.pageId] }),
         ]);
       // Not the page: only what it lists.
-      else if (event.type === "database") void reread(qc, dbKey(event.pageId));
+      else if (event.type === "database") rereadDatabase(qc, event.pageId);
       else if (event.type === "comments") void reread(qc, commentsKey(event.pageId));
       // Annotations of a file changed: a reader showing it asks for what changed since its cursor (reader/annotations.ts).
       else if (event.type === "annotations")
@@ -213,6 +236,7 @@ export function useLiveEvents(signedIn: boolean) {
     connect();
     return () => {
       clearTimeout(retry);
+      clearInterval(listening);
       window.removeEventListener("online", onOnline);
       source.close();
       liveStream.connected = false;

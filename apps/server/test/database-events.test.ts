@@ -3,7 +3,7 @@ import type { ServerResponse } from "node:http";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { FastifyInstance } from "fastify";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hashToken } from "../src/auth/tokens.js";
 import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
@@ -164,6 +164,80 @@ describe("who is told that a database changed", () => {
     ok(await edit("f", boris, as(here!)));
     await app.automations.idle();
     expect(told(mine)).toEqual([frame("database", db)]);
+  });
+
+  it("the tab that made the change too, when other rows are computed from it", async () => {
+    const as = { "x-nibloft-tab": "tab-aaaaaaaa" };
+    const mine = tab(await boris.id(), null, as["x-nibloft-tab"]);
+    const path = `/api/databases/${db}`;
+    const { properties } = ok(await boris.put(`${path}/structure`, { subItems: true }));
+    const relation = (role: string) => properties.find((p: any) => p.config.role === role).id;
+    const parent = ok(await boris.post(`${path}/rows`, { title: "Mère" })).row.id;
+    ok(await boris.patch(`${path}/rows/${row}`, { values: { [relation("parent")]: [parent] } }));
+    told(mine);
+    // A relation alone shows nothing of the cell.
+    ok(await edit("a", boris, as));
+    expect(told(mine)).toEqual([]);
+    const config = { relationPropertyId: relation("children"), targetPropertyId: text, rollupFunction: "show_original" };
+    const rollup = ok(await boris.post(`${path}/properties`, { name: "Notes", type: "rollup", config })).property.id;
+    told(mine);
+    const answer = ok(await edit("b", boris, as));
+    expect(answer.row.id).toBe(row);
+    const shown = ok(await boris.get(path)).database.rows.find((r: any) => r.id === parent).values[rollup];
+    expect(JSON.stringify(shown)).toContain('"b"');
+    expect(told(mine)).toEqual([frame("database", db)]);
+  });
+
+  it("only who can read the page of a linked view, when its views change", async () => {
+    ok(await boris.put(`/api/workspaces/${space}/members`, { userId: await alice.id(), role: "editor" }));
+    const secret = await boris.createPage(await boris.personalWorkspace(), "Journal");
+    const mine = tab(await boris.id());
+    const reader = tab(await alice.id());
+    told(mine);
+    reader.length = 0;
+    const linked = `/api/databases/${db}?page=${secret}&block=${randomUUID()}`;
+    const view = ok(await boris.get(linked)).database.views[0].id;
+    expect(told(mine)).toEqual([frame("database", db)]);
+    ok(await boris.patch(`/api/databases/${db}/views/${view}`, { name: "À moi" }));
+    expect(told(mine)).toEqual([frame("database", db)]);
+    expect(reader).toEqual([]);
+    ok(await boris.put(`/api/pages/${secret}/shares`, { userId: await alice.id(), role: "viewer" }));
+    told(mine);
+    reader.length = 0;
+    ok(await boris.patch(`/api/databases/${db}/views/${view}`, { name: "À nous" }));
+    expect(told(mine)).toEqual([frame("database", db)]);
+    expect(reader).toEqual([frame("database", db)]);
+  });
+
+  it("the next time, when telling them failed once, with the server still up", async () => {
+    const mine = tab(await boris.id());
+    told(mine);
+    ok(await edit("perdu"));
+    const { prepare: real } = app.db.$client;
+    const prepare = vi.spyOn(app.db.$client, "prepare").mockImplementation(function (this: typeof app.db.$client, sql: string) {
+      if (sql.includes("SELECT pp.user_id FROM effective_page_permissions")) throw new Error("disk I/O error");
+      return real.call(this, sql);
+    } as typeof real);
+    // Left to the timer: an error thrown there ends the process.
+    await expect.poll(() => prepare.mock.results.some(({ type }) => type === "throw")).toBe(true);
+    prepare.mockRestore();
+    expect(mine).toEqual([]);
+    ok(await edit("suivant"));
+    await expect.poll(() => mine).toEqual([frame("database", db)]);
+  });
+
+  it("a sign of life the app can see, and the comment of old to a token", async () => {
+    const userId = await boris.id();
+    const made = ok(await boris.post("/api/tokens", { name: "Reader", workspaceIds: [space], readOnly: true, expiresInDays: null }));
+    const digest = (secret: string) => hashToken(secret);
+    const beat = (credential: Credential) => {
+      const got: string[] = [];
+      const res = { write: (chunk: string) => got.push(chunk) > 0, end() {}, destroy() {} } as unknown as ServerResponse;
+      app.liveEvents.connect(userId, res, credential).ping();
+      return got;
+    };
+    expect(beat({ kind: "session", userId, digest: digest(boris.cookie.replace("nibloft_session=", "")) })).toEqual(["event: ping\ndata: 1\n\n"]);
+    expect(beat({ kind: "token", userId, tokenId: made.apiToken.id, digest: digest(made.token) })).toEqual([": ping\n\n"]);
   });
 });
 

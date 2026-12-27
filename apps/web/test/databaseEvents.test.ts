@@ -61,6 +61,10 @@ class Stream extends EventTarget {
     this.onopen!();
     this.dispatchEvent(new MessageEvent("hello", { data: '{"events":["database","comments"]}' }));
   }
+  /** Sent every 25 seconds. */
+  beat() {
+    this.dispatchEvent(new MessageEvent("ping", { data: "1" }));
+  }
   tell(type: string, pageId: string) {
     this.onmessage!({ data: JSON.stringify({ type, pageId }) });
   }
@@ -128,7 +132,11 @@ it("asks every minute while the server announces changes, every five seconds oth
   Stream.last.hello();
   await pass(10);
   asked = [];
-  await pass(301_000);
+  for (let i = 0; i < 12; i++) {
+    await pass(25_000);
+    Stream.last.beat();
+  }
+  await pass(1000);
   expect(asked).toEqual([304, 304, 304, 304, 304]);
 
   // The stream ends: often again, at once, until it is back; then what was missed is asked for.
@@ -147,10 +155,47 @@ it("asks every minute while the server announces changes, every five seconds oth
   expect(asked).toHaveLength(0);
 });
 
+it("takes a stream that fell silent for lost: often again, and a new stream", async () => {
+  const silent = Stream.last;
+  silent.hello();
+  await pass(25_000);
+  silent.beat();
+  await pass(55_000);
+  expect(Stream.last).toBe(silent);
+  asked = [];
+  // Nothing says that it is lost: a computer that slept, a proxy that keeps what it is sent.
+  change("missed");
+  await pass(30_000);
+  expect(shown()).toBe("missed");
+  expect(Stream.last).not.toBe(silent);
+  expect(silent.readyState).toBe(Stream.CLOSED);
+  expect(asked.length).toBeGreaterThan(2);
+
+  // An older server says nothing a tab can see: its stream is not given up.
+  const older = Stream.last;
+  older.onopen!();
+  await pass(180_000);
+  expect(Stream.last).toBe(older);
+});
+
+it("reads the databases that read it through a relation too", async () => {
+  const relation = { id: "r", name: "Task", type: "relation", config: { databaseId: "db" }, position: 1 };
+  const read = { projects: vi.fn(async () => ({ properties: [relation] })), apart: vi.fn(async () => ({ properties: [{ ...relation, config: { databaseId: "x" } }] })) };
+  const leave = Object.entries(read).map(([id, queryFn]) => new QueryObserver<unknown>(qc, { queryKey: dbKey(id), queryFn }).subscribe(() => {}));
+  Stream.last.hello();
+  await pass(2000);
+  Object.values(read).forEach((each) => each.mockClear());
+  Stream.last.tell("database", "db");
+  await pass(20);
+  expect(read.projects).toHaveBeenCalledTimes(1);
+  expect(read.apart).not.toHaveBeenCalled();
+  leave.forEach((unsubscribe) => unsubscribe());
+});
+
 it("reads the database of an event again, and nothing else", async () => {
   Stream.last.hello();
-  const others = { page: vi.fn(async () => 1), other: vi.fn(async () => 1), comments: vi.fn(async () => 1) };
-  const watch = (queryKey: readonly string[], queryFn: () => Promise<number>) => new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {});
+  const others = { page: vi.fn(async () => 1), other: vi.fn(async () => ({ properties })), comments: vi.fn(async () => 1) };
+  const watch = (queryKey: readonly string[], queryFn: () => Promise<unknown>) => new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {});
   const leave = [watch(["page", "db"], others.page), watch(dbKey("elsewhere"), others.other), watch(commentsKey("p"), others.comments)];
   await pass(2000);
   Object.values(others).forEach((read) => read.mockClear());
@@ -168,39 +213,52 @@ it("reads the database of an event again, and nothing else", async () => {
   leave.forEach((unsubscribe) => unsubscribe());
 });
 
-it("reads at once, then about once a second while changes go on, and doesn't miss the last", async () => {
+it.each([
+  // What a read takes, and how many there are at most in 12 seconds of changes.
+  [50, 13],
+  [400, 4],
+  [3000, 3],
+])("reads at once, then at most once a second while changes go on (a read of %i ms), and doesn't miss the last", async (delay, most) => {
   Stream.last.hello();
   await pass(2000);
   asked = [];
-  server.delay = 400;
-  for (let i = 0; i < 20; i++) {
+  server.delay = delay;
+  for (let i = 0; i < 80; i++) {
     change(`v${i}`);
     Stream.last.tell("database", "db");
     await pass(150);
   }
-  expect(asked.length).toBeLessThanOrEqual(3);
-  await pass(3000);
-  expect(shown()).toBe("v19");
-  expect(asked.length).toBeLessThanOrEqual(5);
+  expect(asked.length).toBeGreaterThan(1);
+  expect(asked.length).toBeLessThanOrEqual(most);
+  await pass(11_000);
+  expect(shown()).toBe("v79");
 });
 
-it("in a tab nobody sees, waits until it is shown", async () => {
+it.each([
+  [1, "up"],
+  [12, "gone"],
+])("in a tab nobody sees, waits until it is shown, then reads once and asks %i time(s) a minute (its stream is %s)", async (times, stream) => {
   Stream.last.hello();
   await pass(2000);
   asked = [];
   page.document.visibilityState = "hidden";
   change("theirs");
   Stream.last.tell("database", "db");
-  await pass(130_000);
+  for (let i = 0; i < 5; i++) {
+    await pass(25_000);
+    if (stream === "up") Stream.last.beat();
+  }
   expect(asked).toEqual([]);
   page.document.visibilityState = "visible";
   window.dispatchEvent(new Event("visibilitychange"));
   page.document.dispatchEvent(new Event("visibilitychange"));
   await pass(20);
   expect(shown()).toBe("theirs");
+  expect(asked).toEqual([200]);
+  if (stream === "up") Stream.last.beat();
   asked = [];
-  await pass(60_000);
-  expect(asked).toEqual([304]);
+  await pass(61_000);
+  expect(asked).toEqual(Array(times).fill(304));
 });
 
 it("an edit on its way doesn't flicker when an event comes, whatever the order", async () => {

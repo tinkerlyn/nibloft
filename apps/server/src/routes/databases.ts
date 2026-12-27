@@ -329,7 +329,12 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     assertUnlocked(row);
     const edit = prepareRowEdit(db, user.id, req.params.id, req.params.rowId, input);
     const snapshot = rowSnapshot(db, req.params.id, req.params.rowId);
-    app.liveEvents.answeredTo(req, req.params.id, () => db.transaction((tx) => writeRowEdit(tx, user.id, req.params.id, req.params.rowId, edit)));
+    const write = () => db.transaction((tx) => writeRowEdit(tx, user.id, req.params.id, req.params.rowId, edit));
+    // Through a relation, a rollup or formula of another row may read this cell (sub-items adding up in their parent),
+    // and the answer holds this row alone.
+    const has = (...types: string[]) => edit.properties.some((p) => types.includes(p.type));
+    if (has("relation") && has("rollup", "formula")) write();
+    else app.liveEvents.answeredTo(req, req.params.id, write);
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
       await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before: snapshot, after });

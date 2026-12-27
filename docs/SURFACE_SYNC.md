@@ -1436,8 +1436,8 @@ longer after each failure (the stream's `retry` value is the minimum). Close a s
 queueing hints indefinitely. A client MUST ignore event types it does not know.
 
 A bearer client sends `Authorization: Bearer <token>`. The stream sends `retry: 5000` on connect (then, to a session,
-a named event `hello` listing the hints that replace the app's frequent polling) and a comment
-`: ping` every 25 seconds. There are no event ids, live cursors or presence messages. If SSE is unavailable, poll the foreground page every five seconds with `If-None-Match`. Always
+a named event `hello` listing the hints that replace the app's frequent polling) and, every 25 seconds, a comment
+`: ping`, or a named event `ping` to a session: the app takes a stream silent for a minute for lost. There are no event ids, live cursors or presence messages. If SSE is unavailable, poll the foreground page every five seconds with `If-None-Match`. Always
 revalidate upon foregrounding, network recovery and SSE reconnect. Even with SSE, poll the foreground page every
 30 seconds for changes such as a token losing reach that cannot safely be signaled by page id. Background polling
 depends on the OS. One failing page does not stop polling or sending other pages.

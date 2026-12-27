@@ -363,7 +363,7 @@ If Nibloft sits behind an HTTPS reverse proxy, put the `https://…` URL in `APP
 (examples for Caddy and Nginx in [Securing your instance](#securing-your-instance)).
 To connect Claude's connectors to Nibloft, that address must be reachable from the internet (see [MCP.md](MCP.md)).
 The proxy must let **WebSockets** through on `/collab` (real-time collaborative editing): in Nginx Proxy Manager, tick *Websockets Support*.
-`/api/events` is a long-lived stream (server-sent events) that keeps the sidebar up to date when others add pages: Nibloft asks Nginx not to buffer it; other proxies may need buffering turned off for it.
+`/api/events` is a long-lived stream (server-sent events) that shows at once what others change: pages in the sidebar, open databases, comments. Nibloft asks Nginx not to buffer it; other proxies may need buffering turned off for it. Where the stream doesn't get through, open databases ask for changes every 5 seconds instead of once a minute.
 Also check its upload size limit (`client_max_body_size` in Nginx) for attached files.
 
 ## Installing with Docker

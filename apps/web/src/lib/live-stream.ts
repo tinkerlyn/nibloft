@@ -23,11 +23,11 @@ const subscribe = (listener: () => void) => {
 
 /**
  * How often to ask for changes made by others: every minute while the server announces them ("database", "comments"),
- * for what no event tells (formulas and rollups reading another database, the time of the last edit) or one that got
- * lost; every `ms` when it doesn't. Never in a tab nobody sees: shown again, it asks for what it wasn't sent.
+ * for what no event tells (the time of the last edit, a gallery's pictures) or one that got lost; every `ms` when it
+ * doesn't. Never in a tab nobody sees: it asks as soon as it is shown again.
  */
 export function useChangePolling(kind: "database" | "comments", ms: number) {
   const read = () => liveStream.tells.includes(kind);
   const told = useSyncExternalStore(subscribe, read, read);
-  return { refetchInterval: told ? 60_000 : ms, refetchOnWindowFocus: told };
+  return { refetchInterval: told ? 60_000 : ms, refetchOnWindowFocus: true };
 }

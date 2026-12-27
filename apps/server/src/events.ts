@@ -42,7 +42,7 @@ const tabOf = (userId: string | undefined, id: unknown) => (userId && typeof id 
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
  * so every way of changing pages (the interface, the API, agents, buttons, automations, imports) is covered.
  */
-export function createLiveEvents(db: Db) {
+export function createLiveEvents(db: Db, log?: { error: (obj: unknown, msg?: string) => void }) {
   const sqlite = db.$client;
   type Connection = {
     res: ServerResponse;
@@ -60,7 +60,8 @@ export function createLiveEvents(db: Db) {
   const changedFiles = new Set<string>();
   const changedSurfaces = new Set<string>();
   const changedComments = new Set<string>();
-  // With the tab that made all the changes of the burst and was answered with their result (`answeredTo`), if any.
+  // With the tab that made all the changes of the burst and was answered with their result (`answeredTo`), if any. For
+  // the views of a linked view, the id of the page showing it follows the database's.
   const changedDatabases = new Map<string, string | null>();
   let answered: { databaseId: string; tab: string } | null = null;
   let timer: NodeJS.Timeout | null = null;
@@ -175,11 +176,16 @@ export function createLiveEvents(db: Db) {
       const found = reach(databaseId);
       for (const userId of found?.users ?? []) send(userId, { type: "page", pageId: databaseId }, false, found!);
     }
-    for (const [databaseId, tab] of databaseChanges) {
+    for (const [changedId, tab] of databaseChanges) {
+      const [databaseId, hostId] = changedId.split(" ") as [string, string?];
       // The "page" hint just sent has the database read again too.
       if (databases.has(databaseId) || lockedPages.includes(databaseId)) continue;
       const found = reach(databaseId);
-      for (const userId of found?.users ?? []) send(userId, { type: "database", pageId: databaseId }, false, found!, tab);
+      // A linked view belongs to the page showing it: nothing is said of it to who can't read that page.
+      const host = hostId ? reach(hostId) : null;
+      if (hostId && !host) continue;
+      for (const userId of found?.users ?? [])
+        if (!host || host.roleOf(userId, hostId!)) send(userId, { type: "database", pageId: databaseId }, false, found!, tab);
     }
     for (const pageId of commented) {
       const found = reach(pageId);
@@ -250,7 +256,14 @@ export function createLiveEvents(db: Db) {
     };
     queues[kind]?.add(id);
     // A burst of changes (an import, a copied template) makes one message.
-    timer ??= setTimeout(() => outside(flush), 150);
+    timer ??= setTimeout(() => {
+      try {
+        outside(flush);
+      } catch (err) {
+        // Nobody waits for it: an error here would end the server. The tabs find what they missed when they next ask.
+        log?.error({ err }, "live events");
+      }
+    }, 150);
     return null;
   };
   sqlite.function("nibloft_changed", { deterministic: false, varargs: false }, changed);
@@ -262,7 +275,8 @@ export function createLiveEvents(db: Db) {
   const cells = ["title", "icon", "cover", "cover_position", "props", "position", "parent_id", "deleted_at", "template"];
   const own = ["title", "icon", "default_template_id", "deleted_at"];
   const differ = (columns: string[]) => columns.map((c) => `OLD.${c} IS NOT NEW.${c}`).join(" OR ");
-  const parts = { database_properties: ["name", "type", "config", "position"], database_views: ["name", "type", "config", "position"] };
+  const parts = { database_properties: "", database_views: "|| coalesce(' ' || #.owner_page_id, '')" };
+  const shown = ["name", "type", "config", "position"];
   sqlite.exec(`
     CREATE TEMP TRIGGER IF NOT EXISTS live_row_insert AFTER INSERT ON main.pages WHEN NEW.kind = 'row'
       BEGIN SELECT nibloft_changed('database', NEW.parent_id); END;
@@ -273,15 +287,13 @@ export function createLiveEvents(db: Db) {
     CREATE TEMP TRIGGER IF NOT EXISTS live_database_update AFTER UPDATE OF ${own} ON main.pages WHEN NEW.kind = 'database' AND (${differ(own)})
       BEGIN SELECT nibloft_changed('database', NEW.id); END;
     ${Object.entries(parts)
-      .map(
-        ([table, columns]) => `
-    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_insert AFTER INSERT ON main.${table}
-      BEGIN SELECT nibloft_changed('database', NEW.database_id); END;
-    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_update AFTER UPDATE OF ${columns} ON main.${table} WHEN ${differ(columns)}
-      BEGIN SELECT nibloft_changed('database', NEW.database_id); END;
-    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_delete AFTER DELETE ON main.${table}
-      BEGIN SELECT nibloft_changed('database', OLD.database_id); END;`,
-      )
+      .map(([table, host]) => {
+        const tell = (row: string) => `BEGIN SELECT nibloft_changed('database', ${row}.database_id ${host.replace("#", row)}); END;`;
+        return `
+    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_insert AFTER INSERT ON main.${table} ${tell("NEW")}
+    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_update AFTER UPDATE OF ${shown} ON main.${table} WHEN ${differ(shown)} ${tell("NEW")}
+    CREATE TEMP TRIGGER IF NOT EXISTS live_${table}_delete AFTER DELETE ON main.${table} ${tell("OLD")}`;
+      })
       .join("")}
     ${(["INSERT", "UPDATE", "DELETE"] as const)
       .map((op) => {
@@ -406,10 +418,12 @@ export function createLiveEvents(db: Db) {
     };
     set.add(connection);
     clients.set(userId, set);
+    // The app takes a stream that says nothing for a minute for lost (lib/live.ts); a comment never reaches its code.
+    const beat = credential?.kind === "session" ? "event: ping\ndata: 1\n\n" : ": ping\n\n";
     return {
       disconnect,
       ping() {
-        if (admit(connection) && res.write(": ping\n\n") === false) connection.close(true);
+        if (admit(connection) && res.write(beat) === false) connection.close(true);
       },
     };
   }

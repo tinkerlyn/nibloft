@@ -1,7 +1,23 @@
 import { describe, expect, it } from "vitest";
 import { sql } from "drizzle-orm";
 import { openDb } from "../src/db/index.js";
-import { groupMembers, groups, pageGroupPermissions, pagePermissions, pages, users, workspaceGroupMembers, workspaceMembers, workspaces } from "../src/db/schema.js";
+import {
+  groupMembers,
+  groups,
+  pageGroupPermissions,
+  pagePermissions,
+  pages,
+  policies,
+  teamAccessRevocations,
+  teamMembers,
+  teams,
+  users,
+  workspaceGroupMembers,
+  workspaceMembers,
+  workspaceOwnership,
+  workspaces,
+} from "../src/db/schema.js";
+import { getInstanceSettings, saveInstanceSettings } from "../src/settings.js";
 import { getChain, getPageChains, getPageRole, pageReader, pageRolesForReaders } from "../src/permissions.js";
 import { withTokenScope, type TokenScope } from "../src/api-tokens.js";
 
@@ -28,6 +44,23 @@ describe("batched page roles", () => {
         for (const u of U) if (r() < 0.35) db.insert(workspaceMembers).values({ workspaceId: w, userId: u, role: pick(wsRoles) }).run();
         for (const g of G) if (r() < 0.3) db.insert(workspaceGroupMembers).values({ workspaceId: w, groupId: g, role: pick(["editor", "commenter", "viewer"] as const) }).run();
       }
+      // People from outside, who only have shares, and spaces of teams: some take grants inside the team alone, some
+      // turn guests away, and some people's access has ended or waits for a place.
+      const guests = ["guest0", "guest1", "guest2"];
+      for (const id of guests) db.insert(users).values({ id, name: id, email: `${id}@x.test`, passwordHash: "x", role: "guest" }).run();
+      const T = ["t0", "t1"];
+      for (const id of T) {
+        db.insert(teams).values({ id, name: id }).run();
+        if (r() < 0.5) db.insert(policies).values({ scopeKey: `team:${id}`, teamId: id, revision: 1, limits: {}, features: { guests: false } }).run();
+        for (const u of U) {
+          const state = r();
+          if (state < 0.4) db.insert(teamMembers).values({ teamId: id, userId: u, role: "member" }).run();
+          else if (state < 0.55) db.insert(teamMembers).values({ teamId: id, userId: u, role: "member", waitingId: `${id}${u}`, waitingSince: new Date() }).run();
+          else if (state < 0.75) db.insert(teamAccessRevocations).values({ teamId: id, userId: u }).run();
+        }
+      }
+      for (const w of W) if (r() < 0.6) db.insert(workspaceOwnership).values({ workspaceId: w, teamId: pick(T), teamGrantsOnly: r() < 0.5 }).run();
+      const everyone = [...U, ...guests];
       const P: { id: string; ws: string }[] = [];
       for (let i = 0; i < 160; i++) {
         const parent = P.length && r() < 0.75 ? pick(P) : null;
@@ -52,7 +85,7 @@ describe("batched page roles", () => {
       db.insert(pages).values({ id: "cyc-b", workspaceId: "w1", parentId: "cyc-a", kind: "page", title: "b" }).run();
       const pageRoles = ["full", "editor", "commenter", "viewer"] as const;
       for (const p of P) {
-        for (const u of U) if (r() < 0.04) db.insert(pagePermissions).values({ pageId: p.id, userId: u, role: pick(pageRoles) }).onConflictDoNothing().run();
+        for (const u of everyone) if (r() < 0.04) db.insert(pagePermissions).values({ pageId: p.id, userId: u, role: pick(pageRoles) }).onConflictDoNothing().run();
         for (const g of G) if (r() < 0.03) db.insert(pageGroupPermissions).values({ pageId: p.id, groupId: g, role: pick(pageRoles) }).onConflictDoNothing().run();
       }
       const ids = [...P.map((p) => p.id), "orphan", "cyc-a", "cyc-b", "does-not-exist"];
@@ -68,10 +101,12 @@ describe("batched page roles", () => {
         { tokenId: "t", name: "t", workspaceIds: [], readOnly: false },
       ];
       let compared = 0;
-      for (const scope of scopes) {
+      let refused = 0;
+      for (const [scope, allowGuests] of [...scopes.map((scope) => [scope, true] as const), [null, false] as const]) {
+        saveInstanceSettings(db, { ...getInstanceSettings(db), allowGuests });
         withTokenScope(scope, () => {
-          const all = pageRolesForReaders(db, U, ids);
-          for (const u of U) {
+          const all = pageRolesForReaders(db, everyone, ids);
+          for (const u of everyone) {
             const one = pageRolesForReaders(db, [u], ids);
             const reader = pageReader(db, u, ids);
             for (const id of ids) {
@@ -79,6 +114,7 @@ describe("batched page roles", () => {
               expect(all(u, id), `${JSON.stringify(scope)} ${u} ${id}`).toBe(expected);
               expect(one(u, id), `${u} ${id}`).toBe(expected);
               expect(reader(id), `${u} ${id}`).toBe(!!expected && expected !== null);
+              if (!allowGuests && guests.includes(u) && !expected) refused++;
               compared++;
             }
           }
@@ -86,7 +122,8 @@ describe("batched page roles", () => {
           expect(pageRolesForReaders(db, U, [])("u0", "p0")).toBeNull();
         });
       }
-      expect(compared).toBe(4 * U.length * ids.length);
+      expect(compared).toBe(5 * everyone.length * ids.length);
+      expect(refused).toBe(guests.length * ids.length);
       db.$client.close();
     });
   }

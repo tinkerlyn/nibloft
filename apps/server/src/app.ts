@@ -383,7 +383,7 @@ export async function buildApp(opts: {
   const stopSurfaceMaintenance = startSurfaceMaintenance(opts.db, app.log);
   app.addHook("onClose", async () => stopSurfaceMaintenance());
   // Tells open tabs when the page tree or surface changes.
-  const liveEvents = createLiveEvents(opts.db);
+  const liveEvents = createLiveEvents(opts.db, app.log);
   app.decorate("liveEvents", liveEvents);
   app.addHook("preClose", async () => liveEvents.stop());
 
