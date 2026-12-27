@@ -51,12 +51,23 @@ describe("the built app", () => {
     }
   });
 
+  it("keeps the libraries in files that only change with them", () => {
+    const libraries = ["libraries", "editor-libraries"].map((name) => chunks.find((chunk) => chunk.name === name)!);
+    expect(has([libraries[0]!], /\/react-dom\//)).toBe(true);
+    expect(has([libraries[1]!], /\/prosemirror-view\//)).toBe(true);
+    // A file's name also changes with the names of the files it loads.
+    const files = [...new Set(libraries.flatMap((chunk) => [...withImports(chunk)]))];
+    expect(files.flatMap((chunk) => chunk.moduleIds).filter((id) => !id.includes("/node_modules/") || id.includes("/lucide-react/"))).toEqual([
+      "\0rolldown/runtime.js",
+    ]);
+  });
+
   it("starts without the editor, and gets it and the signed-in app in a few files", () => {
     const editor = /prosemirror|@tiptap/;
     expect(has(start, editor)).toBe(false);
     for (const [part, files] of [
-      ["places.ts", 2],
-      ["pages/PublicPage.tsx", 1],
+      ["places.ts", 3],
+      ["pages/PublicPage.tsx", 2],
     ] as const) {
       const chunk = chunks.find(({ moduleIds }) => moduleIds.some((id) => id.endsWith(`/apps/web/src/${part}`)))!;
       const needed = [...withImports(chunk)].filter((other) => !start.has(other));
