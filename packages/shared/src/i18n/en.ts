@@ -2156,6 +2156,8 @@ export const en = {
   "invite.title": "Join Nibloft",
   "command.webLink": "Link to a web page",
   "command.linkCards": "Cards linking to web pages",
+  "command.linkCardsTitle": "Link cards",
+  "command.linkTitle": "Link to page",
   "link.add": "Add a link",
   "link.addCard": "Add a card",
   "link.chooseIcon": "Choose an icon",

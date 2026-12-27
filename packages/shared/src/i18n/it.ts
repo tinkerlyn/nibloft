@@ -2175,6 +2175,8 @@ export const it: Catalogue = {
   "invite.title": "Unisciti a Nibloft",
   "command.webLink": "Link a una pagina web",
   "command.linkCards": "Schede con link a pagine web",
+  "command.linkCardsTitle": "Schede di link",
+  "command.linkTitle": "Link a una pagina",
   "link.add": "Aggiungi un link",
   "link.addCard": "Aggiungi una scheda",
   "link.chooseIcon": "Scegli un'icona",

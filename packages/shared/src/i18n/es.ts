@@ -446,7 +446,7 @@ export const es: Catalogue = {
   "board.noGroup":
     "El tablero ordena las filas en columnas según una propiedad. Añade una columna «Selección» (un estado, por ejemplo) o elige una propiedad con el botón «Columnas».",
   "branding.intro":
-    "Dé a la aplicación su propio nombre y logotipo: sustituyen a los de Nibloft en la barra lateral, en la página de inicio de sesión, en la pestaña del navegador, en la aplicación instalada y en los correos.",
+    "Da a la aplicación tu propio nombre y logotipo: sustituyen a los de Nibloft en la barra lateral, en la página de inicio de sesión, en la pestaña del navegador, en la aplicación instalada y en los correos.",
   "branding.logo": "Logotipo",
   "branding.logoHelp": "PNG, JPEG, WebP, GIF o SVG, de 1 MB como máximo. Una imagen cuadrada queda mejor: también es el icono de la pestaña del navegador.",
   "branding.name": "Nombre",
@@ -458,7 +458,7 @@ export const es: Catalogue = {
   "branding.saved": "Guardado: todos lo verán al cargar de nuevo la página.",
   "branding.signIn": "Aspecto del inicio de sesión",
   "branding.accentColor": "Color de acento",
-  "branding.accentHelp": "Introduzca un color hexadecimal de seis dígitos con # o deje el campo vacío para usar el valor predeterminado.",
+  "branding.accentHelp": "Introduce un color hexadecimal de seis dígitos con # o deja el campo vacío para usar el valor predeterminado.",
   "branding.signInMessage": "Mensaje de inicio de sesión",
   "branding.signInHelp": "Opcional. Una línea de texto sin formato, visible públicamente, de hasta {max} caracteres.",
   "branding.saveSignIn": "Guardar el aspecto",
@@ -2177,6 +2177,8 @@ export const es: Catalogue = {
   "invite.title": "Unirse a Nibloft",
   "command.webLink": "Enlace a una página web",
   "command.linkCards": "Tarjetas con enlaces a páginas web",
+  "command.linkCardsTitle": "Tarjetas de enlace",
+  "command.linkTitle": "Enlace a una página",
   "link.add": "Añadir un enlace",
   "link.addCard": "Añadir una tarjeta",
   "link.chooseIcon": "Elegir un icono",

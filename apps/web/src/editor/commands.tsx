@@ -90,35 +90,127 @@ export interface CommandContext {
   groups?: () => GroupSummary[];
 }
 
-/** `omit`: titles of commands left out (inside a synced block). */
+/** Ids left out of the "/" menu inside a synced block: they would make pages under its hidden page. */
+export const NOT_IN_SYNCED_BLOCK: ReadonlySet<string> = new Set(["page", "database", "syncedBlock"]);
+
+/** A "/" command. `id` names it in code and `english` is its English name, typed in any language: neither is shown. */
+function block(id: string, english: string | undefined, ...args: Parameters<typeof item>) {
+  return { ...item(...args), id, english };
+}
+
+/** `omit`: ids of commands left out. */
 export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new Set()) {
   const del = (e: Editor, r: Range) => e.chain().focus().deleteRange(r);
   const all = [
-    item("Text", t("command.text"), <Text size={16} />, (e, r) => del(e, r).setParagraph().run(), "paragraph"),
-    item("Heading 1", t("command.h1"), <Heading1 size={16} />, (e, r) => del(e, r).setHeading({ level: 1 }).run(), "h1 title"),
-    item("Heading 2", t("command.h2"), <Heading2 size={16} />, (e, r) => del(e, r).setHeading({ level: 2 }).run(), "h2 title"),
-    item("Heading 3", t("command.h3"), <Heading3 size={16} />, (e, r) => del(e, r).setHeading({ level: 3 }).run(), "h3 title"),
-    item("Bullet list", t("command.bullets"), <List size={16} />, (e, r) => del(e, r).toggleBulletList().run(), "ul"),
-    item("Numbered list", t("command.numbers"), <ListOrdered size={16} />, (e, r) => del(e, r).toggleOrderedList().run(), "ordered ol"),
-    item("To-do list", t("command.todo"), <CheckSquare size={16} />, (e, r) => del(e, r).toggleTaskList().run(), "todo task checkbox"),
-    item("Quote", t("command.quote"), <Quote size={16} />, (e, r) => del(e, r).toggleBlockquote().run(), "blockquote"),
-    item("Callout", t("command.callout"), <Lightbulb size={16} />, (e, r) => del(e, r).setCallout().run(), "note info"),
-    item("Toggle", t("command.toggle"), <ListCollapse size={16} />, (e, r) => del(e, r).insertToggle().run(), "collapse details fold"),
-    item("Toggle heading 1", t("command.toggleH1"), <ListCollapse size={16} />, (e, r) => del(e, r).insertToggle(1).run(), "collapse h1"),
-    item("Toggle heading 2", t("command.toggleH2"), <ListCollapse size={16} />, (e, r) => del(e, r).insertToggle(2).run(), "collapse h2"),
-    item("Toggle heading 3", t("command.toggleH3"), <ListCollapse size={16} />, (e, r) => del(e, r).insertToggle(3).run(), "collapse h3"),
-    item("Table of contents", t("command.toc"), <ListTree size={16} />, (e, r) => del(e, r).insertTableOfContents().run(), "toc outline summary headings"),
-    item("2 columns", t("command.columns2"), <Columns2 size={16} />, (e, r) => del(e, r).insertColumns(2).run(), "columns side layout"),
-    item("3 columns", t("command.columns3"), <Columns3 size={16} />, (e, r) => del(e, r).insertColumns(3).run(), "columns side layout"),
-    item(
+    block("text", "Text", t("format.text"), t("command.text"), <Text size={16} />, (e, r) => del(e, r).setParagraph().run(), "paragraph"),
+    block("h1", "Heading 1", t("format.h1"), t("command.h1"), <Heading1 size={16} />, (e, r) => del(e, r).setHeading({ level: 1 }).run(), "h1 title"),
+    block("h2", "Heading 2", t("format.h2"), t("command.h2"), <Heading2 size={16} />, (e, r) => del(e, r).setHeading({ level: 2 }).run(), "h2 title"),
+    block("h3", "Heading 3", t("format.h3"), t("command.h3"), <Heading3 size={16} />, (e, r) => del(e, r).setHeading({ level: 3 }).run(), "h3 title"),
+    block("bulletList", "Bullet list", t("toolbar.bulletList"), t("command.bullets"), <List size={16} />, (e, r) => del(e, r).toggleBulletList().run(), "ul"),
+    block(
+      "numberedList",
+      "Numbered list",
+      t("mobileDocumentInput.ordered"),
+      t("command.numbers"),
+      <ListOrdered size={16} />,
+      (e, r) => del(e, r).toggleOrderedList().run(),
+      "ordered ol",
+    ),
+    block(
+      "todoList",
+      "To-do list",
+      t("toolbar.taskList"),
+      t("command.todo"),
+      <CheckSquare size={16} />,
+      (e, r) => del(e, r).toggleTaskList().run(),
+      "todo task checkbox",
+    ),
+    block(
+      "quote",
+      "Quote",
+      t("mobileDocumentInput.quote"),
+      t("command.quote"),
+      <Quote size={16} />,
+      (e, r) => del(e, r).toggleBlockquote().run(),
+      "blockquote",
+    ),
+    block("callout", "Callout", t("tour.art.callout"), t("command.callout"), <Lightbulb size={16} />, (e, r) => del(e, r).setCallout().run(), "note info"),
+    block(
+      "toggle",
+      "Toggle",
+      t("command.toggle"),
+      t("command.toggle"),
+      <ListCollapse size={16} />,
+      (e, r) => del(e, r).insertToggle().run(),
+      "collapse details fold",
+    ),
+    block(
+      "toggleH1",
+      "Toggle heading 1",
+      t("command.toggleH1"),
+      t("command.toggleH1"),
+      <ListCollapse size={16} />,
+      (e, r) => del(e, r).insertToggle(1).run(),
+      "collapse h1",
+    ),
+    block(
+      "toggleH2",
+      "Toggle heading 2",
+      t("command.toggleH2"),
+      t("command.toggleH2"),
+      <ListCollapse size={16} />,
+      (e, r) => del(e, r).insertToggle(2).run(),
+      "collapse h2",
+    ),
+    block(
+      "toggleH3",
+      "Toggle heading 3",
+      t("command.toggleH3"),
+      t("command.toggleH3"),
+      <ListCollapse size={16} />,
+      (e, r) => del(e, r).insertToggle(3).run(),
+      "collapse h3",
+    ),
+    block(
+      "toc",
+      "Table of contents",
+      t("toc.title"),
+      t("command.toc"),
+      <ListTree size={16} />,
+      (e, r) => del(e, r).insertTableOfContents().run(),
+      "toc outline summary headings",
+    ),
+    block(
+      "columns2",
+      "2 columns",
+      t("command.columns2"),
+      t("command.columns2"),
+      <Columns2 size={16} />,
+      (e, r) => del(e, r).insertColumns(2).run(),
+      "columns side layout",
+    ),
+    block(
+      "columns3",
+      "3 columns",
+      t("command.columns3"),
+      t("command.columns3"),
+      <Columns3 size={16} />,
+      (e, r) => del(e, r).insertColumns(3).run(),
+      "columns side layout",
+    ),
+    block(
+      "tabs",
       "Tabs",
+      t("tabsBlock.label"),
       t("command.tabsBlock"),
       <PanelTop size={16} />,
       (e, r) => del(e, r).insertTabsBlock().run(),
       "tab tabs sections layout onglet onglets registerkarte reiter pestaña pestañas scheda schede",
     ),
-    item("Code", t("command.code"), <Code size={16} />, (e, r) => del(e, r).toggleCodeBlock().run(), "codeblock"),
-    item(
+    block("code", "Code", t("editor.code"), t("command.code"), <Code size={16} />, (e, r) => del(e, r).toggleCodeBlock().run(), "codeblock"),
+    block(
+      "mermaid",
+      "Mermaid",
       "Mermaid",
       t("command.mermaid"),
       <Workflow size={16} />,
@@ -129,24 +221,46 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
           .run(),
       "diagram flowchart chart sequence graph gantt schema",
     ),
-    item(
+    block(
+      "equation",
       "Equation",
+      t("command.equation"),
       t("command.equation"),
       <Sigma size={16} />,
       (e, r) => del(e, r).insertMathBlock().run(),
       "math maths latex formula formule katex équation tex",
     ),
-    item(
+    block(
+      "inlineEquation",
       "Inline equation",
+      t("command.inlineEquation"),
       t("command.inlineEquation"),
       <Radical size={16} />,
       (e, r) => del(e, r).insertMathInline().run(),
       "math maths latex formula formule katex équation tex inline ligne",
     ),
-    item("Table", t("command.table"), <Table size={16} />, (e, r) => del(e, r).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(), "grid"),
-    item("Divider", t("command.divider"), <Minus size={16} />, (e, r) => del(e, r).setHorizontalRule().run(), "hr separator"),
-    item(
+    block(
+      "table",
+      "Table",
+      t("view.table"),
+      t("command.table"),
+      <Table size={16} />,
+      (e, r) => del(e, r).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run(),
+      "grid",
+    ),
+    block(
+      "divider",
+      "Divider",
+      t("mobileDocumentInput.divider"),
+      t("command.divider"),
+      <Minus size={16} />,
+      (e, r) => del(e, r).setHorizontalRule().run(),
+      "hr separator",
+    ),
+    block(
+      "image",
       "Image",
+      t("image.quote"),
       t("command.image"),
       <ImageIcon size={16} />,
       async (e, r) => {
@@ -155,8 +269,10 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       },
       "photo picture img",
     ),
-    item(
+    block(
+      "file",
       "File",
+      t("pageType.file"),
       t("command.file"),
       <Paperclip size={16} />,
       async (e, r) => {
@@ -165,8 +281,10 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       },
       "pdf attachment upload",
     ),
-    item(
+    block(
+      "page",
       "Page",
+      t("gallery.page"),
       t("command.page"),
       <FileText size={16} />,
       async (e, r) => {
@@ -180,8 +298,10 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       },
       "subpage",
     ),
-    item(
+    block(
+      "database",
       "Database",
+      t("common.database"),
       t("command.database"),
       <Database size={16} />,
       async (e, r) => {
@@ -195,36 +315,46 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       },
       "db table",
     ),
-    item(
+    block(
+      "linkedView",
       "Linked view",
+      t("linkedView.name"),
       t("command.linkedView"),
       <Link2 size={16} />,
       (e, r) => del(e, r).insertLinkedView().run(),
       "linked database view existing filtered vue liée base existante filtrée lien",
     ),
-    item(
+    block(
+      "syncedBlock",
       "Synced block",
+      t("synced.name"),
       t("command.synced"),
       <RefreshCw size={16} />,
       (e, r) => del(e, r).insertSyncedBlock().run(),
       "synced sync bloc synchronisé synchroniser copie partagé shared reuse réutiliser",
     ),
-    item(
+    block(
+      "button",
       "Button",
+      t("command.button"),
       t("command.button"),
       <MousePointerClick size={16} />,
       (e, r) => del(e, r).insertButton().run(),
       "action automation form webhook bouton formulaire",
     ),
-    item(
+    block(
+      "drawing",
       "Drawing",
+      t("command.drawing"),
       t("command.drawing"),
       <Brush size={16} />,
       (e, r) => del(e, r).insertDrawing().run(),
       "dessin draw sketch croquis whiteboard tableau blanc canvas miro pen stylo",
     ),
-    item(
+    block(
+      "link",
       "Link",
+      t("editor.link"),
       t("command.webLink"),
       <Link size={16} />,
       (e, r) => {
@@ -233,8 +363,10 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       },
       "url web address href lien adresse chip bookmark",
     ),
-    item(
+    block(
+      "linkCards",
       "Link cards",
+      t("command.linkCardsTitle"),
       t("command.linkCards"),
       <LayoutGrid size={16} />,
       (e, r) => {
@@ -243,83 +375,151 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       },
       "bookmark card gallery url web preview lien carte signet galerie aperçu",
     ),
-    item(
+    block(
+      "video",
       "Video",
+      t("command.video"),
       t("command.video"),
       <Film size={16} />,
       (e, r) => del(e, r).insertVideo().run(),
       "vidéo youtube vimeo dailymotion loom peertube twitch embed intégrer film movie mp4",
     ),
-    item("Calendar", t("command.calendar"), <CalendarDays size={16} />, (e, r) => del(e, r).insertCalendar().run(), "agenda events dates ical"),
-    item("Recent pages", t("command.recentPages"), <Clock size={16} />, (e, r) => del(e, r).insertWidget("recentPages").run(), "widget visited history home"),
-    item("Favorites", t("command.favoritesList"), <Star size={16} />, (e, r) => del(e, r).insertWidget("favoritesList").run(), "widget starred home"),
-    item(
+    block(
+      "calendar",
+      "Calendar",
+      t("view.calendar"),
+      t("command.calendar"),
+      <CalendarDays size={16} />,
+      (e, r) => del(e, r).insertCalendar().run(),
+      "agenda events dates ical",
+    ),
+    block(
+      "recentPages",
+      "Recent pages",
+      t("command.recentPages"),
+      t("command.recentPages"),
+      <Clock size={16} />,
+      (e, r) => del(e, r).insertWidget("recentPages").run(),
+      "widget visited history home",
+    ),
+    block(
+      "favorites",
+      "Favorites",
+      t("favorites.title"),
+      t("command.favoritesList"),
+      <Star size={16} />,
+      (e, r) => del(e, r).insertWidget("favoritesList").run(),
+      "widget starred home",
+    ),
+    block(
+      "tasks",
       "Tasks",
+      t("tasks.title"),
       t("command.tasksList"),
       <ListChecks size={16} />,
       (e, r) => del(e, r).insertWidget("tasksList").run(),
       "widget to-do todo checklist tâches home",
     ),
-    item(
+    block(
+      "upcomingEvents",
       "Upcoming events",
+      t("widget.upcoming"),
       t("command.upcomingEvents"),
       <CalendarClock size={16} />,
       (e, r) => del(e, r).insertWidget("upcomingEvents").run(),
       "widget agenda next home",
     ),
-    item(
+    block(
+      "databaseRows",
       "Database rows",
+      t("widget.rows"),
       t("command.databaseRows"),
       <ListChecks size={16} />,
       (e, r) => del(e, r).insertWidget("databaseRows").run(),
       "widget todo tasks list home",
     ),
-    item(
+    block(
+      "chart",
       "Chart",
+      t("command.chart"),
       t("command.chart"),
       <BarChart3 size={16} />,
       (e, r) => del(e, r).insertWidget("chart").run(),
       "widget graph graphique diagramme stats bar pie donut",
     ),
-    item(
+    block(
+      "progressBar",
       "Progress bar",
+      t("command.progressBar"),
       t("command.progressBar"),
       <Gauge size={16} />,
       (e, r) => del(e, r).insertWidget("progressBar").run(),
       "widget progression goal objectif year année",
     ),
-    item(
+    block(
+      "countdown",
       "Countdown",
+      t("command.countdown"),
       t("command.countdown"),
       <Hourglass size={16} />,
       (e, r) => del(e, r).insertWidget("countdown").run(),
       "widget compte rebours deadline timer",
     ),
-    item("Pomodoro", t("command.pomodoro"), <Timer size={16} />, (e, r) => del(e, r).insertWidget("pomodoro").run(), "widget minuteur focus timer"),
-    item(
+    block(
+      "pomodoro",
+      "Pomodoro",
+      t("widget.pomodoro"),
+      t("command.pomodoro"),
+      <Timer size={16} />,
+      (e, r) => del(e, r).insertWidget("pomodoro").run(),
+      "widget minuteur focus timer",
+    ),
+    block(
+      "habitTracker",
       "Habit tracker",
+      t("command.habitTracker"),
       t("command.habitTracker"),
       <Grid3x3 size={16} />,
       (e, r) => del(e, r).insertWidget("habitTracker").run(),
       "widget habitude streak suivi",
     ),
-    item("Clock", t("command.clock"), <Clock3 size={16} />, (e, r) => del(e, r).insertWidget("clock").run(), "widget horloge heure time zone"),
-    item("Weather", t("command.weather"), <CloudSun size={16} />, (e, r) => del(e, r).insertWidget("weather").run(), "widget météo meteo forecast"),
-    item(
+    block(
+      "clock",
+      "Clock",
+      t("command.clock"),
+      t("command.clock"),
+      <Clock3 size={16} />,
+      (e, r) => del(e, r).insertWidget("clock").run(),
+      "widget horloge heure time zone",
+    ),
+    block(
+      "weather",
+      "Weather",
+      t("command.weather"),
+      t("command.weather"),
+      <CloudSun size={16} />,
+      (e, r) => del(e, r).insertWidget("weather").run(),
+      "widget météo meteo forecast",
+    ),
+    block(
+      "quoteOfDay",
       "Quote of the day",
+      t("command.quoteOfDay"),
       t("command.quoteOfDay"),
       <MessageSquareQuote size={16} />,
       (e, r) => del(e, r).insertWidget("quoteOfDay").run(),
       "widget citation jour daily",
     ),
-    item(
+    block(
+      "carousel",
       "Carousel",
+      t("command.carousel"),
       t("command.carousel"),
       <Images size={16} />,
       (e, r) => del(e, r).insertWidget("imageCarousel").run(),
       "widget carrousel diaporama slideshow gallery images",
     ),
-    item("Link to page", t("command.link"), <Link2 size={16} />, (e, r) => del(e, r).insertContent("@").run(), "mention"),
+    block("pageLink", "Link to page", t("command.linkTitle"), t("command.link"), <Link2 size={16} />, (e, r) => del(e, r).insertContent("@").run(), "mention"),
   ];
   const contributions = () => {
     if (ctx.pluginCanWrite && !ctx.pluginCanWrite()) return [];
@@ -327,7 +527,9 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
     return [
       // Other places to pick files from (cloud drives…), from plugins (before their blocks: "/nextcloud" picks files, "/nextcloud link" a link block).
       ...fileSources(workspace, ctx.pageId).map((source) =>
-        item(
+        block(
+          `file:${source.label}`,
+          undefined,
           source.label,
           t("command.fileFrom", { source: source.label }),
           <span className="w-4 text-center text-base leading-none">{source.icon ?? "📁"}</span>,
@@ -347,7 +549,9 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
         const current = capturePluginAccess(p.id, workspace, ctx.pageId);
         if (!current()) return [];
         return p.blocks.map((b) =>
-          item(
+          block(
+            `plugin:${p.id}:${b.id}`,
+            undefined,
             b.title,
             b.description,
             <span className="w-4 text-center text-base leading-none">{b.icon}</span>,
@@ -365,16 +569,35 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
   };
   return ({ query }: { query: string }) => {
     const q = norm(query).trim();
-    // Typing on past a non-matching command closes the menu.
-    if (q.length > 25) return [];
-    // Searched in English and in the user's language. "/heading1" and "/heading 1" both match "Heading 1".
+    // Typing on past a non-matching command closes the menu. The longest name in any language is shorter than this.
+    if (q.length > 40) return [];
+    // "/heading1" and "/heading 1" both match "Heading 1".
+    const squash = (text: string) => norm(text).replace(/[\s-]/g, "");
     const compact = q.replace(/[\s-]/g, "");
-    const found = [...all, ...contributions()].filter(
-      (i) => !omit.has(i.title) && (norm(`${i.title} ${i.hint} ${i.keywords}`).includes(q) || norm(`${i.title}|${i.hint}`).replace(/[\s-]/g, "").includes(compact)),
-    );
-    // Names starting with what was typed come first: "/2 col" puts "2 columns" before "Toggle heading 2".
-    const starts = (i: (typeof all)[number]) => norm(i.title).startsWith(q) || norm(i.hint ?? "").startsWith(q);
-    return [...found.filter(starts), ...found.filter((i) => !starts(i))];
+    const has = (name: string, ...more: string[]) => norm([name, ...more].join(" ")).includes(q) || squash(name).includes(compact);
+    const begins = (text = "") => norm(text).startsWith(q);
+    // A command of Nibloft is searched by its English name in every language, then by the name shown. A plugin's has
+    // the one name.
+    const matches = [...all, ...contributions()]
+      .filter((i) => !omit.has(i.id))
+      .map((i) => {
+        const name = i.english ?? i.title;
+        const hint = i.hint ?? "";
+        const byEnglish = has(name, hint, i.keywords) || squash(`${name}|${hint}`).includes(compact);
+        return { i, name, byEnglish };
+      })
+      .filter((m) => m.byEnglish || has(m.i.title));
+    // What begins an English name gives the same first entry in every language, whatever the translated names.
+    const englishTyped = matches.some((m) => m.i.english !== undefined && begins(m.i.english));
+    const rank = ({ i, name, byEnglish }: (typeof matches)[number]) => {
+      // A whole name picks its entry: "/karte" is the map, not the cards whose description starts that way.
+      if (!englishTyped && norm(i.title) === q) return 0;
+      // Names and descriptions starting with what was typed: "/2 col" puts "2 columns" before "Toggle heading 2".
+      if (begins(name) || begins(i.hint) || (!englishTyped && begins(i.title))) return 1;
+      return byEnglish || begins(i.title) ? 2 : 3;
+    };
+    // A description that only repeats the name isn't shown.
+    return matches.sort((x, y) => rank(x) - rank(y)).map(({ i }) => (i.hint === i.title ? { ...i, hint: "" } : i));
   };
 }
 
