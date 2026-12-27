@@ -83,6 +83,7 @@ import { createTaskIndexer } from "./tasks.js";
 import { builtinPluginsDir, PluginManager } from "./plugins.js";
 import { requirePluginRequestRoute, withPluginRequest } from "./plugin-policy.js";
 import { createExtractor, type Extractor } from "./extract.js";
+import { minuteLimiter } from "./rate-limit.js";
 import { createNotifier, type Notifier, type PushSender } from "./reminders.js";
 import { reminderRoutes } from "./routes/reminders.js";
 import { apiTokenRoutes } from "./routes/api-tokens.js";
@@ -240,25 +241,8 @@ const CONTENT_SECURITY_POLICY = [
 // The weather widget calls the forecast and city search APIs directly.
 const WEATHER_CONNECT_ORIGINS = ["https://api.open-meteo.com", "https://geocoding-api.open-meteo.com"];
 
-/** Requests a personal token can make per minute. */
+/** Requests a personal token, or an iPad session, can make per minute. No limit when the setting isn't a number. */
 const TOKEN_REQUESTS_PER_MINUTE = Number(process.env.API_RATE_LIMIT ?? 300);
-
-/** Counts requests per key over a sliding minute; false once the limit is reached. */
-function rateLimiter(perMinute: number) {
-  const hits = new Map<string, number[]>();
-  return (key: string, now = Date.now()) => {
-    const recent = (hits.get(key) ?? []).filter((t) => now - t < 60_000);
-    if (recent.length >= perMinute) {
-      hits.set(key, recent);
-      return false;
-    }
-    recent.push(now);
-    hits.set(key, recent);
-    // Keys that went quiet are forgotten now and then.
-    if (hits.size > 1000) for (const [k, times] of hits) if (now - times[times.length - 1]! >= 60_000) hits.delete(k);
-    return true;
-  };
-}
 
 export async function buildApp(opts: {
   db: Db;
@@ -311,7 +295,7 @@ export async function buildApp(opts: {
   app.decorateRequest("creationReplay", false);
   app.decorateRequest("spaceAdminReplay", false);
   app.decorateRequest("surfaceCommitted", false);
-  const tokenLimiter = rateLimiter(TOKEN_REQUESTS_PER_MINUTE);
+  const tokenLimiter = minuteLimiter(Number.isNaN(TOKEN_REQUESTS_PER_MINUTE) ? Infinity : TOKEN_REQUESTS_PER_MINUTE);
   // Reads the text of attached files in the background, for search.
   const extractor = createExtractor(opts.db, opts.config.dataDir, app.log);
   app.decorate("extractor", extractor);

@@ -78,19 +78,6 @@ export function setUnlockCookie(app: FastifyInstance, reply: FastifyReply, kind:
   });
 }
 
-/** Counts password attempts per link over a sliding minute; false once the limit is reached. */
-export function unlockLimiter(perMinute = UNLOCK_ATTEMPTS_PER_MINUTE) {
-  const hits = new Map<string, number[]>();
-  return (key: string, now = Date.now()) => {
-    const recent = (hits.get(key) ?? []).filter((at) => now - at < 60_000);
-    const allowed = recent.length < perMinute;
-    if (allowed) recent.push(now);
-    hits.set(key, recent);
-    if (hits.size > 1000) for (const [k, times] of hits) if (!times.length || now - times[times.length - 1]! >= 60_000) hits.delete(k);
-    return allowed;
-  };
-}
-
 export const tooManyAttempts = () => new HttpError(429, "too_many_attempts", t("public.tooManyAttempts"));
 
 /** The columns to write for a change of protection; fields left out of the input are left as they are. */

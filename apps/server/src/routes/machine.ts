@@ -21,6 +21,7 @@ import { INTERNAL_HEADER } from "../internal.js";
 import { openInvitation } from "../invitations.js";
 import { effectivePolicy, patchPolicy, readPolicy, type PolicyScope } from "../policy.js";
 import { policyMessage } from "../policy-messages.js";
+import { minuteLimiter } from "../rate-limit.js";
 import { currentVersion } from "../updates.js";
 import { administrativeProvisioningState, findUserByEmail, insertUser } from "../users.js";
 import { INVITATION_TTL_MS } from "./admin.js";
@@ -217,19 +218,6 @@ const approvalEvidenceInput = z.union([
 ]);
 const inviteMemberInput = z.strictObject({ email: z.email().trim().toLowerCase().max(254), role: z.enum(["admin", "member"]).default("member") });
 
-/** Counts requests per key over a sliding minute; false once the limit is reached. */
-function rateLimiter(perMinute: number) {
-  const hits = new Map<string, number[]>();
-  return (key: string, now = Date.now()) => {
-    const recent = (hits.get(key) ?? []).filter((at) => now - at < 60_000);
-    const allowed = recent.length < perMinute;
-    if (allowed) recent.push(now);
-    hits.set(key, recent);
-    if (hits.size > 1000) for (const [k, times] of hits) if (!times.length || now - times[times.length - 1]! >= 60_000) hits.delete(k);
-    return allowed;
-  };
-}
-
 type Person = { id: string; name: string; email: string; role: "admin" | "member" | "guest"; disabled: boolean; createdAt: Date };
 const toAccount = (u: Person) => ({ id: u.id, name: u.name, email: u.email, role: u.role, disabled: u.disabled, createdAt: u.createdAt.toISOString() });
 const personFields = { id: users.id, name: users.name, email: users.email, role: users.role, disabled: users.disabled, createdAt: users.createdAt };
@@ -251,7 +239,7 @@ const machineActor = (req: FastifyRequest) => ({ machineKey: req.machine!.key.na
  * personal token, and leaves a line in the machine activity log.
  */
 export const machineRoutes: FastifyPluginAsync<{ ai?: AiService; backups: MachineBackupJobs }> = async (app, { ai, backups }) => {
-  const limiter = rateLimiter(MACHINE_REQUESTS_PER_MINUTE);
+  const limiter = minuteLimiter(MACHINE_REQUESTS_PER_MINUTE);
   app.decorateRequest("machine", null);
 
   const requestKey = (req: FastifyRequest, db: DbLike = app.db) => {
