@@ -9,6 +9,7 @@ import {
   type Mutation,
   type Query,
   type QueryClient,
+  type QueryKey,
 } from "@tanstack/react-query";
 import type {
   CellValue,
@@ -31,6 +32,7 @@ import { isQueuedAccessRefusal, observeQueuedPageAccess, sendOrQueue, useOffline
 import { hasPageAccessLoss } from "../lib/offline-authorization";
 import { toastError } from "../components/Toasts";
 import { useChangePolling } from "../lib/live-stream";
+import { noteRead, readMark, readSince } from "../lib/reads";
 
 export const dbKey = (id: string) => ["database", id] as const;
 /** A linked view's copy: the same database with that block's views (refreshed along with the database's key). */
@@ -58,6 +60,7 @@ export const rowQuery = (databaseId: string, rowId: string) =>
       try {
         const { data, fromOffline } = await apiWithSource<RowData>(`/databases/${databaseId}/rows/${rowId}`);
         if (!fromOffline && !atLeast(data.role, "editor")) hold();
+        noteRead(rowKey(rowId));
         return data;
       } catch (error) {
         if (isQueuedAccessRefusal(error)) hold();
@@ -97,6 +100,7 @@ export const databaseQuery = (id: string, owner?: ViewOwner | null) =>
       // Without network, a saved cell doesn't go back to what it was; rows no longer accessible are left out as ever.
       if (res.fromOffline && kept && savedSince.has(kept) && !kept.rows.some((row) => hasPageAccessLoss(row.id))) return kept;
       if (res.etag) versions.set(res.data.database, res.etag);
+      noteRead(queryKey);
       return res.data.database;
     },
     // What is kept is the answer merged into the copy before it, another object: the version goes with it.
@@ -191,39 +195,64 @@ export const cellMutation = (qc: QueryClient, id: string) =>
     // Kept for later when the server can't be reached.
     mutationFn: ({ rowId, propId, value, pluginId }: CellEdit) =>
       sendOrQueue<RowResponse>(`/databases/${id}/rows/${rowId}`, { values: { [propId]: value } }, pluginId, true),
-    onSuccess: (res, edit) => {
+    onMutate: (edit) => ({
+      since: readMark(),
+      // Edits of the same row on their way before this one.
+      before: cellMutations(qc, id).filter(({ state }) => state.status === "pending" && state.variables !== edit && state.variables?.rowId === edit.rowId),
+    }),
+    onSuccess: (res, edit, { since, before }) => {
       if (!res) return;
       const { row, related, people } = res;
       const later = answeredLater(cellMutations(qc, id), edit);
+      // Answered meanwhile, and not taken before this one by the server's clock: this answer may lack their cell; of two
+      // edits of the same cell, nothing else tells which one it took last.
+      const meanwhile = before.flatMap(({ state: { data, variables } }) =>
+        data && data.row.updatedAt >= row.updatedAt ? [{ propId: variables!.propId, saved: data.row.values }] : [],
+      );
+      const sameCell = meanwhile.some((e) => e.propId === edit.propId);
+      const lacksOne = meanwhile.some(({ propId, saved }) => propId !== edit.propId && replaceEqualDeep(saved[propId], row.values[propId]) !== saved[propId]);
+      const shownIn = (key: QueryKey) => {
+        const copy = qc.getQueryData<DatabaseData | RowData>(key);
+        return copy && ("rows" in copy ? copy.rows.find((r) => r.id === row.id) : copy.row);
+      };
+      /**
+       * What a copy shows may be newer than this answer. Not when it was read before the server took this edit: most reads
+       * are for a change to another row, and reading again after each would go on for as long as one keeps editing.
+       */
+      const newer = (key: QueryKey, r = shownIn(key)) =>
+        later.length > 0 || lacksOne || (readSince(key, since) && (!r || (r.updatedAt >= row.updatedAt && replaceEqualDeep(r, row) !== r)));
       // The same objects when the answer names nobody and nothing new: every cell on screen is given them.
       const merge = <T extends Pick<DatabaseData, "related" | "people">>(d: T) => ({
         ...d,
         related: replaceEqualDeep(d.related, { ...d.related, ...related }),
         people: replaceEqualDeep(d.people, { ...d.people, ...people }),
       });
-      // The answers can come in another order than the edits: an older one only brings its own cell, if still current.
-      const updated = (r: DatabaseRow, properties: DatabaseProperty[]) =>
-        !later.length ? row : later.some((e) => e.propId === edit.propId) ? r : withCell(r, edit, properties);
+      // An answer that may be older than what is shown only brings its own cell, if still current.
+      const updated = (key: QueryKey, r: DatabaseRow, properties: DatabaseProperty[]) =>
+        !newer(key, r) ? row : later.some((e) => e.propId === edit.propId) ? r : withCell(r, edit, properties);
 
-      // A read sent before this answer may still bring the old value: it starts again after the update.
+      // What may be newer than this answer is read again after the update. So is what is being read: a read sent before
+      // this answer may still bring the old value.
       const shows = ({ queryKey: [kind, of] }: Query) => (kind === "database" && of === id) || (kind === "database-row" && of === row.id);
-      const reading = new Set(qc.getQueryCache().findAll({ predicate: shows, fetchStatus: "fetching" }));
-      void qc.cancelQueries({ predicate: (q) => reading.has(q) });
-      qc.setQueriesData<DatabaseData>(
-        { queryKey: dbKey(id) },
-        (d) => d && { ...merge(d), rows: d.rows.map((r) => (r.id === row.id ? updated(r, d.properties) : r)) },
+      const again = new Set(
+        qc.getQueryCache().findAll({ predicate: (q) => shows(q) && (q.state.fetchStatus === "fetching" || sameCell || newer(q.queryKey)) }),
       );
-      for (const [, d] of qc.getQueriesData<DatabaseData>({ queryKey: dbKey(id) })) if (d) savedSince.add(d);
-      qc.setQueryData<RowData>(rowKey(row.id), (d) => d && { ...merge(d), row: updated(d.row, d.properties) });
+      void qc.cancelQueries({ predicate: (q) => again.has(q) });
+      for (const { queryKey } of qc.getQueryCache().findAll({ queryKey: dbKey(id) })) {
+        const kept = qc.setQueryData<DatabaseData>(
+          queryKey,
+          (d) => d && { ...merge(d), rows: d.rows.map((r) => (r.id === row.id ? updated(queryKey, r, d.properties) : r)) },
+        );
+        if (kept) savedSince.add(kept);
+      }
+      qc.setQueryData<RowData>(rowKey(row.id), (d) => d && { ...merge(d), row: updated(rowKey(row.id), d.row, d.properties) });
 
       const known = qc.getQueryData<RowData>(rowKey(row.id)) ?? rowFromDatabase(qc, id, row.id);
       const prop = known?.properties.find((p) => p.id === edit.propId);
       const touchesOtherRows = (prop?.type === "relation" && prop.config.databaseId === id) || prop?.type === "date";
       // Other databases may show this row through relations and rollups; in this one, a relation to itself (sub-items,
-      // dependencies) changes the other side, and moving a date can move the rows waiting on it. After answers in another
-      // order than the edits, what the server computes from both (formulas, rollups) is read again.
-      const again = (q: Query) => reading.has(q) || (later.length > 0 && shows(q));
-      void qc.invalidateQueries({ predicate: (q) => again(q) || (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) });
+      // dependencies) changes the other side, and moving a date can move the rows waiting on it.
+      void qc.invalidateQueries({ predicate: (q) => again.has(q) || (q.queryKey[0] === "database" && (q.queryKey[1] !== id || touchesOtherRows)) });
     },
     onError: (err, { rowId }) => {
       toastError(err);
@@ -239,13 +268,26 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const patch = (fn: (d: DatabaseData) => DatabaseData) => qc.setQueryData<DatabaseData>(key, (d) => (d ? fn(d) : d));
   // Every copy of the database: the page itself and its linked views.
   const refresh = () => qc.invalidateQueries({ queryKey: dbKey(id) });
+  /**
+   * Adds the row, column or view an answer brings. A read that arrived since the change was sent (`since`) may have it
+   * already, and newer; if it has not, it may be gone again, so the database is read once more. So it is when a read is
+   * under way: one sent before the change would take the item off the screen until the next.
+   */
+  const add = (since: number, list: "rows" | "properties" | "views", itemId: string, fn: (d: DatabaseData) => DatabaseData) => {
+    const read = readSince(key, since);
+    if (read && qc.getQueryData<DatabaseData>(key)?.[list].some((item) => item.id === itemId)) return;
+    const reading = qc.isFetching({ queryKey: key, exact: true }) > 0;
+    patch(fn);
+    if (read || reading) void refresh();
+  };
 
   const updateCell = useMutation(cellMutation(qc, id));
 
   const addRow = useMutation({
     mutationFn: (values: Partial<NewRowValues> = {}) => createRow(id, values),
-    onSuccess: ({ row, related, people }) =>
-      patch((d) => ({ ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows: [...d.rows, row] })),
+    onMutate: readMark,
+    onSuccess: ({ row, related, people }, _values, since) =>
+      add(since, "rows", row.id, (d) => ({ ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows: [...d.rows, row] })),
   });
 
   const deleteRows = useMutation({
@@ -258,8 +300,9 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const insertRow = useMutation({
     mutationFn: ({ values = {}, links, after, pageType }: Partial<NewRowValues> & { after: string | null }) =>
       api<RowResponse>(`/databases/${id}/rows`, { method: "POST", body: { values, links, after, ...jsonRowType(pageType) } }),
-    onSuccess: ({ row, related, people }, { after }) =>
-      patch((d) => {
+    onMutate: readMark,
+    onSuccess: ({ row, related, people }, { after }, since) =>
+      add(since, "rows", row.id, (d) => {
         const rows = d.rows.filter((r) => r.id !== row.id);
         rows.splice(after === null ? 0 : rows.findIndex((r) => r.id === after) + 1, 0, row);
         return { ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows };
@@ -270,8 +313,9 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   /** Copies a row right after it. */
   const duplicateRow = useMutation({
     mutationFn: (rowId: string) => api<RowResponse>(`/databases/${id}/rows/${rowId}/duplicate`, { method: "POST", body: {} }),
-    onSuccess: ({ row, related, people }, rowId) => {
-      patch((d) => {
+    onMutate: readMark,
+    onSuccess: ({ row, related, people }, rowId, since) => {
+      add(since, "rows", row.id, (d) => {
         const rows = [...d.rows];
         rows.splice(rows.findIndex((r) => r.id === rowId) + 1, 0, row);
         return { ...d, related: { ...d.related, ...related }, people: { ...d.people, ...people }, rows };
@@ -310,8 +354,9 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
   const addProperty = useMutation({
     mutationFn: (p: { name: string; type: PropertyType; config?: PropertyConfig; twoWay?: boolean }) =>
       api<{ property: DatabaseProperty }>(`/databases/${id}/properties`, { method: "POST", body: { config: {}, ...p } }),
-    onSuccess: ({ property }) => {
-      patch((d) => ({ ...d, properties: [...d.properties, property] }));
+    onMutate: readMark,
+    onSuccess: ({ property }, _sent, since) => {
+      add(since, "properties", property.id, (d) => ({ ...d, properties: [...d.properties, property] }));
       // Rollups are computed by the server; a two-way relation adds a column elsewhere.
       if (property.type === "rollup" || property.type === "relation") return qc.invalidateQueries({ queryKey: ["database"] });
     },
@@ -346,7 +391,8 @@ export function useDatabaseActions(id: string, owner?: ViewOwner | null) {
 
   const createView = useMutation({
     mutationFn: (body: { name: string; type: ViewType; duplicateOf?: string }) => api<{ view: DatabaseViewInfo }>(`/databases/${id}/views`, { method: "POST", body: owner ? { ...body, owner } : body }),
-    onSuccess: ({ view }) => patch((d) => ({ ...d, views: [...d.views, view] })),
+    onMutate: readMark,
+    onSuccess: ({ view }, _sent, since) => add(since, "views", view.id, (d) => ({ ...d, views: [...d.views, view] })),
     onError: toastError,
   });
 

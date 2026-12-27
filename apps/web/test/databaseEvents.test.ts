@@ -1,9 +1,9 @@
 import { MutationObserver, QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { CellValue, DatabaseData, DatabaseRow } from "@nibloft/shared";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { commentsKey } from "../src/comments/queries";
+import { commentsKey, commentsQuery, useThreadUpdate } from "../src/comments/queries";
 import { api } from "../src/lib/api";
-import { cellMutation, databaseQuery, dbKey, pendingCells } from "../src/database/hooks";
+import { cellMutation, databaseQuery, dbKey, pendingCells, useDatabaseActions } from "../src/database/hooks";
 import { useLiveEvents } from "../src/lib/live";
 import { nameEdit, useChangePolling } from "../src/lib/live-stream";
 import { sendOrQueue } from "../src/lib/offline";
@@ -35,6 +35,7 @@ vi.mock("react", async (importOriginal) => ({
 vi.mock("@tanstack/react-query", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@tanstack/react-query")>()),
   useQueryClient: () => page.client,
+  useMutation: (options: object) => ({ mutateAsync: (sent: unknown) => new MutationObserver(page.client as QueryClient, options).mutate(sent as never) }),
 }));
 vi.mock("../src/plugins/registry", () => ({ dispatchPluginLive: () => {} }));
 vi.mock("../src/lib/client-policy", async (importOriginal) => ({
@@ -72,7 +73,8 @@ class Stream extends EventTarget {
 }
 
 const properties = [{ id: "state", name: "State", type: "text", config: {}, position: 0 }];
-const row = (state: string) => ({ id: "a", title: "A", icon: null, values: { state } }) as unknown as DatabaseRow;
+const row = (state: string, version = 1) =>
+  ({ id: "a", title: "A", icon: null, values: { state }, updatedAt: new Date(version).toISOString() }) as unknown as DatabaseRow;
 /** What the server has, its version, the answers it gave, and how long it takes. */
 let server: { state: string; version: number; delay: number };
 let asked: number[];
@@ -100,7 +102,17 @@ beforeEach(async () => {
       asked.push(status);
       await new Promise((resolve) => setTimeout(resolve, delay));
       if (status === 304) return new Response(null, { status });
-      const database = { id: "db", title: "Tasks", role: "owner", properties, views: [], rows: [row(state)], people: {}, related: {}, rollupTargets: {} };
+      const database = {
+        id: "db",
+        title: "Tasks",
+        role: "owner",
+        properties,
+        views: [],
+        rows: [row(state, version)],
+        people: {},
+        related: {},
+        rollupTargets: {},
+      };
       return Response.json({ database }, { headers: { etag } });
     }),
   );
@@ -295,6 +307,150 @@ it("an edit on its way doesn't flicker when an event comes, whatever the order",
   // Sent so that this tab doesn't read what the answer brought.
   expect(vi.mocked(sendOrQueue).mock.calls[0]!.at(-1)).toBe(true);
   cache();
+});
+
+it.each([900, 3000])("shows a colleague's later value once the answer to one's own edit comes, %i ms late", async (late) => {
+  Stream.last.hello();
+  await pass(2000);
+  let answer!: () => void;
+  vi.mocked(sendOrQueue).mockImplementation(
+    (() => new Promise((resolve) => (answer = () => resolve({ row: row("mine", 2), related: {}, people: {} } as never)))) as never,
+  );
+  const seen: CellValue[] = [];
+  const cache = qc.getQueryCache().subscribe(() => void (seen.at(-1) !== shown() && seen.push(shown() as CellValue)));
+  asked = [];
+  void new MutationObserver<unknown, Error, never>(qc, cellMutation(qc, "db") as never).mutate({ rowId: "a", propId: "state", value: "mine" } as never);
+  await pass(10);
+  change("mine");
+  change("theirs");
+  Stream.last.tell("database", "db");
+  await pass(late);
+  expect(shown()).toBe("mine");
+  answer();
+  await pass(20);
+  expect(shown()).toBe("theirs");
+  await pass(5000);
+  expect(seen).toEqual(["mine", "theirs"]);
+  expect(asked).toEqual([200, 200]);
+  cache();
+});
+
+it("adds a new row, column or view once, and not over what was read before its answer", async () => {
+  const base = { id: "db", role: "owner", people: {}, related: {}, rollupTargets: {} };
+  let has: Pick<DatabaseData, "rows" | "properties" | "views">;
+  let late: Promise<void> | undefined;
+  let answer!: (body: object) => void;
+  let reads = 0;
+  vi.mocked(fetch).mockImplementation((async (_url: string, init: RequestInit) => {
+    if (init.method === "POST") return new Promise((resolve) => (answer = (body) => resolve(Response.json(body))));
+    reads++;
+    const database = { ...base, ...has };
+    await late;
+    return Response.json({ database });
+  }) as never);
+  const actions = useDatabaseActions("db");
+  const cases = [
+    ["rows", "row", () => actions.addRow.mutateAsync({})],
+    ["rows", "row", () => actions.insertRow.mutateAsync({ after: null })],
+    ["rows", "row", () => actions.duplicateRow.mutateAsync("a")],
+    ["properties", "property", () => actions.addProperty.mutateAsync({ name: "New", type: "text" })],
+    ["views", "view", () => actions.createView.mutateAsync({ name: "New", type: "table" })],
+  ] as const;
+  const kept = () => qc.getQueryData<DatabaseData>(dbKey("db"))!;
+  const old = { rows: [row("todo")], properties, views: [] } as unknown as typeof has;
+  const made = { id: "new", title: "made", name: "made", type: "text", config: {}, values: {} };
+  for (const [list, name, create] of cases) {
+    const begin = async () => {
+      has = old;
+      await view.refetch();
+      const done = create();
+      await pass(10);
+      return { done };
+    };
+    // Alone: the answer is added, and nothing is read.
+    let { done } = await begin();
+    reads = 0;
+    has = { ...old, [list]: [...old[list], made] };
+    answer({ [name]: made, related: {}, people: {} });
+    await pass(10);
+    await done;
+    expect(kept()[list].filter((item) => item.id === "new")).toEqual([made]);
+    // A copied row can show in other databases too: they are all read.
+    expect(reads).toBe(create === cases[2][2] ? 1 : 0);
+
+    // Read, with a colleague's change to it, before the answer.
+    ({ done } = await begin());
+    has = { ...old, [list]: [...old[list], { ...made, title: "theirs", name: "theirs" }] };
+    await view.refetch();
+    answer({ [name]: made, related: {}, people: {} });
+    await pass(10);
+    await done;
+    expect(kept()[list]).toEqual(has[list]);
+
+    // A read sent before it was made is answered after it: it never goes away again.
+    ({ done } = await begin());
+    let release!: () => void;
+    late = new Promise((resolve) => (release = resolve));
+    void view.refetch();
+    await pass(10);
+    late = undefined;
+    has = { ...old, [list]: [...old[list], made] };
+    answer({ [name]: made, related: {}, people: {} });
+    const there: boolean[] = [];
+    const watch = qc.getQueryCache().subscribe(() => void there.push(kept()[list].some((item) => item.id === "new")));
+    await pass(10);
+    release();
+    await pass(10);
+    await done;
+    watch();
+    expect(there.slice(there.indexOf(true))).not.toContain(false);
+    expect(kept()[list]).toEqual(has[list]);
+
+    // Made and deleted again before the answer.
+    ({ done } = await begin());
+    has = { ...old, rows: [row("theirs")] };
+    await view.refetch();
+    answer({ [name]: made, related: {}, people: {} });
+    await pass(10);
+    await done;
+    expect(kept()[list]).toEqual(has[list]);
+  }
+});
+
+it("keeps a colleague's reply read before the late answer to one's own", async () => {
+  let threads = [{ id: "t", comments: ["first"] }];
+  let answer!: (body: object) => void;
+  let reads = 0;
+  vi.mocked(fetch).mockImplementation((async (_url: string, init: RequestInit) => {
+    if (init.method === "POST") return new Promise((resolve) => (answer = (body) => resolve(Response.json(body))));
+    reads++;
+    return Response.json({ threads });
+  }) as never);
+  const leave = new QueryObserver(qc, commentsQuery("p")).subscribe(() => {});
+  const shownThreads = () => qc.getQueryData(commentsKey("p"));
+  const update = useThreadUpdate("p");
+  const reply = () => update(() => api("/comments/threads/t/replies", { method: "POST", body: {} }));
+  await pass(10);
+  let done = reply();
+  await pass(10);
+  reads = 0;
+  threads = [{ id: "t", comments: ["first", "mine"] }];
+  answer({ thread: threads[0] });
+  await pass(10);
+  await done;
+  expect(shownThreads()).toEqual(threads);
+  expect(reads).toBe(0);
+
+  done = reply();
+  await pass(10);
+  const late = { id: "t", comments: ["first", "mine", "again"] };
+  threads = [{ id: "t", comments: [...late.comments, "theirs"] }];
+  await qc.invalidateQueries({ queryKey: commentsKey("p") });
+  answer({ thread: late });
+  await pass(10);
+  await done;
+  expect(shownThreads()).toEqual(threads);
+  leave();
 });
 
 it("knows its own edit by the id it went with: once, for half a minute, and only as long as the same person is signed in", async () => {
