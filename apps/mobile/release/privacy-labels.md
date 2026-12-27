@@ -50,4 +50,4 @@ In configured builds, the iPad registers for APNs after a person enables a notif
 - The [profile picker](../src/account/profile/ProfileSection.tsx) sends a user-selected image through the [avatar API](../src/account/profile/api.ts). The [sync engine](../src/sync/engine.ts) sends queued edits and Document changes to the chosen server. The [replica](../src/storage/README.md) keeps the local copy, including supported offline edits.
 - The [relay listener and store](../../push-relay/src/) process the enrollment, send and operational fields listed above. Push rollout decisions and deployment-specific logging need owner confirmation before the privacy label is submitted.
 
-<!-- Reviewed push wire fingerprint: 17deb3bb79cd27236d7ec8548e64587ddc6d5cb8a4307a91e05ba2a006ab354c -->
+<!-- Reviewed push wire fingerprint: e97591fd5c59021fddc0fa320ccbb2445f4544a6fa486344e62a18f0d57ccd65 -->
