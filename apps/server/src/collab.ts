@@ -83,6 +83,10 @@ function sameStyle(a: unknown, b: unknown) {
  * Writes the text of an empty line, to the byte what `line.insert(line.length, text, styles)` writes for each piece. That
  * looks for the end of the line from its start every time, which took minutes for a long line with many styles: here the
  * place is kept from one piece to the next. (`applyDelta` keeps it too, but writes more: it ends every style after each piece.)
+ *
+ * It follows `insertText` in Yjs' YText.js, with its `minimizeAttributeChanges` (`pass`, before the text),
+ * `insertAttributes` and `insertNegatedAttributes` (`restored`). test/storing-text.test.ts compares it with `insert`:
+ * after a new version of Yjs, a failure there means that this has to follow.
  */
 function fillText(line: Y.XmlText, run: ProseMirrorNode[]) {
   line.doc!.transact((transaction) => {
@@ -109,16 +113,17 @@ function fillText(line: Y.XmlText, run: ProseMirrorNode[]) {
     };
     const pieces = run.map((n) => ({
       text: n.text!,
-      styles: new Map<string, unknown>((n.marks ?? []).map((m) => [m.type, m.type === "link" ? linkAttrs(m.attrs) : (m.attrs ?? {})])),
+      // An object, as in Yjs: it decides the order of the styles.
+      styles: Object.fromEntries<unknown>((n.marks ?? []).map((m) => [m.type, m.type === "link" ? linkAttrs(m.attrs) : (m.attrs ?? {})])),
     }));
     for (let i = 0; i < pieces.length; i++) {
       let { text } = pieces[i]!;
-      const wanted = new Map(pieces[i]!.styles);
-      for (const key of current.keys()) if (!wanted.has(key)) wanted.set(key, null);
-      pass((key) => wanted.get(key) ?? null, style);
+      const wanted = { ...pieces[i]!.styles };
+      for (const key of current.keys()) if (wanted[key] === undefined) wanted[key] = null;
+      pass((key) => wanted[key] ?? null, style);
       // What goes back to how it was after the text.
       const restored = new Map<string, unknown>();
-      for (const [key, value] of wanted) {
+      for (const [key, value] of Object.entries(wanted)) {
         const before = current.get(key) ?? null;
         if (sameStyle(before, value)) continue;
         restored.set(key, before);
@@ -127,7 +132,7 @@ function fillText(line: Y.XmlText, run: ProseMirrorNode[]) {
       }
       // Yjs joins the pieces that follow each other like this, but takes long over many: they are joined beforehand.
       const goesOn = ({ styles }: (typeof pieces)[number]) =>
-        styles.size === current.size && [...styles].every(([key, value]) => sameStyle(current.get(key), value));
+        Object.keys(styles).length === current.size && Object.entries(styles).every(([key, value]) => sameStyle(current.get(key), value));
       while (!restored.size && i + 1 < pieces.length && goesOn(pieces[i + 1]!)) text += pieces[++i]!.text;
       const written = add(new Y.ContentString(text));
       pass(

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { LINK_DEFAULTS, setProsemirrorJSON, yDocToProsemirrorJSON, type ProseMirrorNode } from "../src/collab.js";
 import { parseMarkdown } from "../src/markdown-in.js";
@@ -56,6 +56,7 @@ function storesAsInserted(paragraphs: ProseMirrorNode[], before: ProseMirrorNode
 const bold = { type: "bold" };
 const italic = { type: "italic" };
 const link = (href: string) => ({ type: "link", attrs: { href } });
+const unknown = (attrs: Mark["attrs"]) => ({ type: "unknown", attrs });
 
 describe("stored text", () => {
   it.each<[string, ProseMirrorNode[]]>([
@@ -68,6 +69,11 @@ describe("stored text", () => {
     ["half an emoji in each piece", [text("a\ud83d", bold), text("\ude00b", bold), text("\ud83d"), text("\ude00")]],
     ["a line break in a style", [text("a", bold), { type: "hardBreak" }, text("b", bold), text(""), { type: "hardBreak" }]],
     ["the same style twice", [text("a", link("https://a.org"), bold, link("https://b.org"))]],
+    ["attributes in another order", [text("a", unknown({ a: 1, b: null })), text("b", unknown({ b: null, a: 1 })), text("c", unknown({ a: 1 }))]],
+    ["attributes almost the same", [text("a", unknown({ a: 1 })), text("b", unknown({ a: "1" })), text("c", unknown({ a: null })), text("d", unknown({}))]],
+    ["attributes that hold others", [text("a", unknown({ a: { b: 1 } })), text("b", unknown({ a: { b: 1 } }))]],
+    ["names that are numbers", [text("a", bold, { type: "10" }, { type: "2" }), text("b", { type: "2" }), text("c")]],
+    ["a name that every object has", [text("a", { type: "constructor" }), text("b"), text("c", bold), text("d")]],
     ["nothing", []],
   ])("%s", (_name, content) => storesAsInserted([paragraph(content), paragraph([text("after")])]));
 
@@ -80,7 +86,9 @@ describe("stored text", () => {
       () => link(`https://${below(2)}.org`),
       () => ({ type: "textColor", attrs: { color: ["red", "blue"][below(2)] } }),
       () => ({ type: "highlight", attrs: { color: "yellow" } }),
-      () => ({ type: "unknown", attrs: { nested: { a: below(2) }, none: null } }),
+      () => unknown({ nested: { a: below(2) }, none: null }),
+      () => unknown([{ a: 1, b: "1" }, { b: "1", a: 1 }, { a: "1", b: "1" }, { a: 1 }][below(4)]),
+      () => ({ type: ["10", "2"][below(2)]! }),
     ];
     const line = () => {
       const pool = Array.from({ length: 1 + below(4) }, () => styles[below(styles.length)]!);
@@ -106,26 +114,42 @@ describe("stored text", () => {
 });
 
 describe("a large text", () => {
-  /** Processor time for one text of up to 512 KB, as in reading-time.test.ts: it takes well under a second, and took minutes. */
-  const MOST_MS = 10_000;
-  it.each<[string, (size: number) => ProseMirrorNode]>([
-    ["one line with many styles", (size) => parseMarkdown("**a** *b* `c` [d](https://e.org) ".repeat(size / 32))],
-    ["one line, bold, with many styles in it", (size) => parseMarkdown(`**${"a *b* `c` ".repeat(size / 10)}**`)],
-    ["many lines with styles", (size) => parseMarkdown("Some **bold** and *italic* text.\n\n".repeat(size / 34))],
+  afterEach(() => vi.restoreAllMocks());
+
+  /** What Yjs does to store a text: how many items it looks at, and how many it joins afterwards. Time depends on the computer. */
+  function work(json: ProseMirrorNode) {
+    const done = { looked: 0, joined: 0 };
+    const { prototype } = Y.Item;
+    const deleted = Object.getOwnPropertyDescriptor(prototype, "deleted")!.get!;
+    const { mergeWith } = prototype;
+    vi.spyOn(prototype, "deleted", "get").mockImplementation(function (this: Y.Item) {
+      done.looked++;
+      return deleted.call(this) as boolean;
+    });
+    vi.spyOn(prototype, "mergeWith").mockImplementation(function (this: Y.Item, right) {
+      const joined = mergeWith.call(this, right);
+      if (joined) done.joined++;
+      return joined;
+    });
+    setProsemirrorJSON(newDoc(), json);
+    vi.restoreAllMocks();
+    return done;
+  }
+
+  it.each<[string, (times: number) => ProseMirrorNode]>([
+    ["one line with many styles", (times) => parseMarkdown("**a** *b* `c` [d](https://e.org) ".repeat(times))],
+    ["one line, bold, with many styles in it", (times) => parseMarkdown(`**${"a *b* `c` ".repeat(times)}**`)],
+    ["many lines with styles", (times) => parseMarkdown("Some **bold** and *italic* text.\n\n".repeat(times))],
     [
       "many pieces in the same style",
-      (size) => ({ type: "doc", content: [paragraph(Array.from({ length: size / 2 }, (_, i) => text("a", ...(i % 3 ? [] : [italic]))))] }),
+      (times) => ({ type: "doc", content: [paragraph(Array.from({ length: times * 3 }, (_, i) => text("a", ...(i % 3 ? [] : [italic]))))] }),
     ],
-    ["many links next to each other", (size) => parseMarkdown("[a](https://a.org)[b](https://b.org)".repeat(size / 36))],
-  ])("%s", { timeout: 120_000 }, (_name, make) => {
-    // Sizes double, so that a slow way is caught long before the largest.
-    for (let size = 16 * 1024; size <= 512 * 1024; size *= 2) {
-      const json = make(size);
-      const doc = newDoc();
-      const start = process.cpuUsage();
-      setProsemirrorJSON(doc, json);
-      const { user, system } = process.cpuUsage(start);
-      expect((user + system) / 1000, `${size / 1024} KB`).toBeLessThan(MOST_MS);
-    }
+    ["many links next to each other", (times) => parseMarkdown("[a](https://a.org)[b](https://b.org)".repeat(times))],
+  ])("%s: twice the text is twice the work", (_name, make) => {
+    const [once, twice] = [work(make(100)), work(make(200))];
+    expect(once.looked).toBeGreaterThan(100);
+    expect(twice.looked).toBeLessThan(once.looked * 2.1);
+    // Joining a piece moves all that follow, so none may be left to join.
+    expect(twice.joined).toBe(0);
   });
 });
