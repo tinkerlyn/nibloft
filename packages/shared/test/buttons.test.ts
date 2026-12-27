@@ -50,7 +50,7 @@ test("unknown names become empty", () => {
     ["a{{unknown}}b{{row.Gone}}c", "abc"],
     ["{{constructor}}{{__proto__}}{{toString}}", ""],
     ["{{ }}|{{ \n }}", "|"],
-    // A formula is worked out before, by the server (FORMULA_TEMPLATE).
+    // Without a way to compute formulas.
     ["{{= 1 + 1}}", ""],
   ]);
   cases([["{{user}}", ""]], {});
@@ -74,6 +74,18 @@ test("braces that hold no placeholder stay as written", () => {
 
 test("values are put in as they are, and not read as templates themselves", () => {
   cases([["{{a}} {{b}} {{c}}{{d}}me}}", "{{me}} $& $1 $$ {{me}}"]], { a: "{{me}}", b: "$& $1 $$", c: "{", d: "{", me: "secret" });
+});
+
+test("a formula is computed once, and its result is not read as a template either", () => {
+  const results: Record<string, string> = { 'prop("Note")': "{{me}} {{= secret}}", "1 + 1": "2", "": "none", open: "{{", close: "}}" };
+  const fill = (text: string, escape?: (value: string) => string) => fillTemplate(text, vars, escape, (expression) => results[expression.trim()]!);
+  assert.equal(fill('{{= prop("Note") }}|{{me}}'), "{{me}} {{= secret}}|u1");
+  assert.equal(fill("{{=1 + 1}}{{ \n=1 + 1 }}{{=}}"), "22none");
+  assert.equal(fill("{{=open}}me{{=close}} {{=open}}me}}"), "{{me}} {{me}}");
+  assert.equal(
+    fill("{{=1 + 1}}{{me}}", (value) => `[${value}]`),
+    "[2][u1]",
+  );
 });
 
 test("escape adapts every value to where it is put", () => {

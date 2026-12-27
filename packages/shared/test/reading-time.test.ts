@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { accountManagementDestination } from "../src/account-management.js";
-import { cellFromText, fillTemplate, FORMULA_TEMPLATE } from "../src/buttons.js";
+import { cellFromText, fillTemplate } from "../src/buttons.js";
 import { evaluateFormula, parseFormula } from "../src/formula.js";
 import { normalizeHref } from "../src/links.js";
 import { mobileRedirectUriSchema } from "../src/mobile.js";
@@ -31,7 +31,7 @@ staysQuick("a placeholder that is never closed", (n) => fillTemplate(`{{${" ".re
 staysQuick("a placeholder with many spaces", (n) => fillTemplate(`{{${" a".repeat(n / 2)}}`, {}));
 staysQuick("many opening braces", (n) => fillTemplate("{{ ".repeat(n / 3), {}));
 staysQuick("many placeholders and many columns", (n) => fillTemplate("{{a}}".repeat(n / 5), columns));
-staysQuick("a formula that is never closed", (n) => `{{${" ".repeat(n)}={{=${" ".repeat(n)}`.replace(FORMULA_TEMPLATE, ""));
+staysQuick("a formula that is never closed", (n) => fillTemplate(`{{${" ".repeat(n)}={{=${" ".repeat(n)}`, {}, undefined, String));
 staysQuick("a long text for a date", (n) => {
   for (const text of ["remind a ", "a la 1", "1 "])
     assert.throws(() => cellFromText("date", text.repeat(n / text.length), { now: new Date(2026, 11, 27), userId: "u" }));

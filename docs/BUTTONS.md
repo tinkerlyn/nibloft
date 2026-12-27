@@ -65,6 +65,9 @@ becomes Done" with the steps:
 
 A formula that fails stops the steps with its message, listed in the automation's runs.
 
+Only the text written in the step is searched for variables and formulas. What they insert (a column's text, a form
+answer, a formula's result) is kept as it is, even when it holds double braces.
+
 ## Automations
 
 A database's **automations** run the same steps by themselves: when a row is added, when a column changes, when a

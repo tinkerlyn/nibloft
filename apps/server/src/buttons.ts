@@ -6,7 +6,6 @@ import {
   dateOrderFor,
   fillTemplate,
   FormulaError,
-  FORMULA_TEMPLATE,
   PEOPLE_TYPES,
   uniqueIdText,
   type CellValue,
@@ -245,18 +244,17 @@ export function* buttonExecution(
    * {{= formula}}: computed as a formula column of the current row would be, e.g. {{= dateAdd(prop("Due"), 1, "weeks")}}.
    * Someone without an account gets none: a formula reads the row's columns.
    */
-  const formulas = (text: string, escape: (v: string) => string = (v) => v) =>
-    text.replace(FORMULA_TEMPLATE, (_, expression: string) => {
-      if (anonymous) return "";
-      try {
-        const value = withPluginFormulaScope(db, ctx.pageId, () => evaluateExpression(db, expression, ctx.row ?? null, canReadAs(db, user.id), formulaNow));
-        return escape(formulaText(value));
-      } catch (err) {
-        if (err instanceof FormulaError) throw new HttpError(400, "bad_formula", t("button.formulaFailed", { expression: expression.trim(), message: err.message }));
-        throw err;
-      }
-    });
-  const fill = (text: string) => fillTemplate(formulas(text), vars);
+  const formula = (expression: string) => {
+    if (anonymous) return "";
+    try {
+      return formulaText(withPluginFormulaScope(db, ctx.pageId, () => evaluateExpression(db, expression, ctx.row ?? null, canReadAs(db, user.id), formulaNow)));
+    } catch (err) {
+      if (err instanceof FormulaError)
+        throw new HttpError(400, "bad_formula", t("button.formulaFailed", { expression: expression.trim(), message: err.message }));
+      throw err;
+    }
+  };
+  const fill = (text: string, escape?: (v: string) => string) => fillTemplate(text, vars, escape, formula);
   const created = (id: string, title: string) => {
     result.created.push({ id, title });
     Object.assign(vars, { "created.id": id, "created.title": title, "created.url": `${base}/page/${id}` });
@@ -330,11 +328,7 @@ export function* buttonExecution(
         // Someone without an account never chooses the server called: the host is the one the author wrote.
         if (anonymous && hostOf(url) !== hostOf(fillTemplate(step.url, {}).trim())) throw new HttpError(400, "bad_url", t("button.badUrl"));
         const body = step.body?.trim()
-          ? fillTemplate(
-              formulas(step.body, (v) => JSON.stringify(v).slice(1, -1)),
-              vars,
-              (v) => JSON.stringify(v).slice(1, -1),
-            )
+          ? fill(step.body, (v) => JSON.stringify(v).slice(1, -1))
           : JSON.stringify({
               button: config.label,
               user: anonymous ? null : { id: user.id, name: user.name, email: user.email },

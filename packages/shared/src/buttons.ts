@@ -97,21 +97,30 @@ export interface RunButtonResult {
 /** The variables offered in steps, for the editor's suggestions. `row.` and `form.` are followed by a name. */
 export const BUTTON_VARIABLES = ["today", "now", "user", "user.email", "me", "page.title", "page.url", "row.title", "created.url", "created.title"] as const;
 
-/** {{= formula}} in a step's text: computed on the row the step runs for (its columns read with prop("…")). */
-export const FORMULA_TEMPLATE = /\{\{\s*=([^{}]*?)\}\}/g;
-
-/** Replaces {{variables}} in a text; unknown ones become empty. `escape` adapts values (e.g. to sit inside JSON). */
-export function fillTemplate(text: string, vars: Record<string, string>, escape: (v: string) => string = (v) => v): string {
+/**
+ * Replaces {{variables}} in a text; unknown ones become empty. `formula` computes {{= formula}}, which is empty without
+ * it. `escape` adapts values (e.g. to sit inside JSON).
+ * Only the text itself is a template: values are put in as they are, whatever they hold. They may come from someone
+ * who must not choose what is filled in, such as a visitor answering a public form.
+ */
+export function fillTemplate(
+  text: string,
+  vars: Record<string, string>,
+  escape: (v: string) => string = (v) => v,
+  formula?: (expression: string) => string,
+): string {
   let values: Map<string, string> | undefined;
   // The spaces around a name are cut off afterwards: a pattern that also looks for them tries every way to share them out.
-  return text.replace(/\{\{([^{}]+)\}\}/g, (_, name: string) => {
+  return text.replace(/\{\{([^{}]+)\}\}/g, (_, inside: string) => {
+    const name = inside.trim();
+    if (formula && name.startsWith("=")) return escape(formula(name.slice(1)));
     // Of names that differ only in case, the first one counts.
     values ??= new Map(
       Object.entries(vars)
         .reverse()
         .map(([key, value]) => [key.toLowerCase(), value]),
     );
-    return escape(values.get(name.trim().toLowerCase()) ?? "");
+    return escape(values.get(name.toLowerCase()) ?? "");
   });
 }
 
