@@ -10,6 +10,12 @@ import { createSession, SESSION_COOKIE, SESSION_TTL_MS, type SessionOrigin } fro
 export const SIGNED_IN_HINT_COOKIE = "nibloft_signed_in";
 
 /**
+ * Has the browser drop the files it kept (`KEPT_FILE` in http.ts) from its own cache: nothing of the person before stays
+ * on a shared computer. The service worker does the same with its offline copies.
+ */
+const forgetKeptFiles = (reply: FastifyReply) => reply.header("clear-site-data", '"cache"');
+
+/**
  * Every sign-in goes through here: password, two-factor code, passkey, SSO, invitation, first administrator, the
  * desktop app's sign-in through the browser (`desktop-sign-in.ts`). `from`, for a session made from another one, is what
  * it takes over from that one (`createSession`).
@@ -32,14 +38,16 @@ export function startSession(
     expires: expiresAt,
   });
   setSignedInHint(app, reply, ttlMs);
+  forgetKeptFiles(reply);
   if (proofStartedAt !== undefined) markStepUpAuthentication(reply.request, reply, token, proofStartedAt);
   return { token, expiresAt };
 }
 
-/** Signs this browser out: the session cookie, and the signed-in hint. */
+/** Signs this browser out: the session cookie, the signed-in hint, and the files it kept. */
 export function clearSessionCookie(app: FastifyInstance, reply: FastifyReply): void {
   reply.clearCookie(SESSION_COOKIE, { path: "/" });
   clearSignedInHint(app, reply);
+  forgetKeptFiles(reply);
 }
 
 /** Lasts as long as the session it stands for. */

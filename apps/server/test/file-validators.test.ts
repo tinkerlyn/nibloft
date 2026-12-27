@@ -4,7 +4,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import type { FastifyInstance } from "fastify";
 import sharp from "sharp";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
+import { ADMIN, Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
 let boris: Client;
@@ -144,6 +144,21 @@ describe("attached files the browser already has", () => {
     await boris.delete(`/api/pages/${page}/public-link`);
     expect((await answers()).map((r) => r.statusCode)).toEqual([404, 404]);
   });
+});
+
+it("has the browser drop the files it kept when someone signs in or out", async () => {
+  const credentials = { email: ADMIN.email, password: ADMIN.password };
+  for (const [route, body] of [
+    ["/api/auth/logout", {}],
+    ["/api/auth/login", credentials],
+    ["/api/auth/logout-everywhere", {}],
+  ] as const) {
+    const res = await boris.post(route, body);
+    expect(res.statusCode, route).toBe(200);
+    expect(res.headers["clear-site-data"], route).toBe('"cache"');
+  }
+  await boris.post("/api/auth/login", credentials);
+  expect((await boris.get("/api/auth/me")).headers["clear-site-data"]).toBeUndefined();
 });
 
 describe("plugin files the browser already has", () => {
