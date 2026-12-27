@@ -47,6 +47,7 @@ import { TaskRepeatDialog } from "./TaskRepeatDialog";
 import { canTurnIntoSynced, copySyncedBlock, turnIntoSynced, unsyncBlock } from "./syncedBlock";
 import { blockRange, blocksIn, deleteRange, duplicateRange, extendTo, moveRange, selectBlocks, type BlockRange } from "./blockSelection";
 import { tableDescendantDeduction } from "./handleTargets";
+import { toastError } from "../components/Toasts";
 
 /**
  * Which blocks the handle follows, inside others too (a list's items, a column's blocks, a tab's blocks). Not a tab
@@ -517,7 +518,7 @@ function BlockMenu({
                 id: "synced-unsync",
                 label: t("synced.unsync"),
                 icon: <Unlink size={16} />,
-                run: act(() => void unsyncBlock(editor, block.node, () => block.pos).catch((err: Error) => alert(err.message))),
+                run: act(() => void unsyncBlock(editor, block.node, () => block.pos).catch(toastError)),
               },
             ]
           : canTurnIntoSynced(editor, block)
@@ -526,7 +527,7 @@ function BlockMenu({
                   id: "synced-turn",
                   label: t("synced.turnInto"),
                   icon: <RefreshCw size={16} />,
-                  run: act(() => void turnIntoSynced(editor, pageId, block).catch((err: Error) => alert(`${t("synced.failed")} ${err.message}`))),
+                  run: act(() => void turnIntoSynced(editor, pageId, block).catch((err: Error) => toastError(`${t("synced.failed")} ${err.message}`))),
                 },
               ]
             : []),

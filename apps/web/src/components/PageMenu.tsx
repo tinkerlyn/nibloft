@@ -17,6 +17,7 @@ import { canOrganise, moveToSpace, SpaceMoveConfirm } from "./SpaceMove";
 import { hasTypedBody } from "../page-types/type";
 import { useCapabilities } from "../lib/capabilities";
 import { pageIcon } from "../lib/icons";
+import { toastError } from "./Toasts";
 
 /** Where a menu opens: under a button, or where the mouse was right-clicked. */
 export type MenuAnchor = HTMLElement | { x: number; y: number };
@@ -75,7 +76,7 @@ export function PageMenu({
 
   const run = (action: () => Promise<unknown> | void) => () => {
     onClose();
-    void Promise.resolve(action()).catch((e: Error) => alert(e.message));
+    void Promise.resolve(action()).catch(toastError);
   };
 
   async function trash() {

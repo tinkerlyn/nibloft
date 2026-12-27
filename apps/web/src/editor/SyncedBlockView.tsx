@@ -37,6 +37,7 @@ import { UploadRecoveryActions, useEditorUploads } from "./UploadRecovery";
 import { colorFor } from "./PageEditor";
 import { copySyncedBlock, unsyncBlock, type SyncedBlockOptions } from "./syncedBlock";
 import { LinkEditorHost } from "./LinkEditor";
+import { toastError } from "../components/Toasts";
 
 export const syncedKey = (id: string) => ["synced-block", id] as const;
 
@@ -73,7 +74,7 @@ export function SyncedBlockView({ node, extension, editor, updateAttributes, get
           const pos = getPos();
           if (pos !== undefined) copySyncedBlock(editor, pos);
         }}
-        onUnsync={() => void unsyncBlock(editor, node, getPos).catch((err: Error) => alert(err.message))}
+        onUnsync={() => void unsyncBlock(editor, node, getPos).catch(toastError)}
       />
     </NodeViewWrapper>
   );

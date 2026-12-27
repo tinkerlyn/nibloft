@@ -13,6 +13,7 @@ import { formatMentionDate } from "../lib/reminders";
 import { usePane } from "../lib/panes";
 import { flashBlock } from "../editor/blockAttrs";
 import { historyLines, pairChanges, restoreBlock, type DiffLine } from "../editor/historyRestore";
+import { toastError } from "./Toasts";
 
 const when = (iso: string) => new Date(iso).toLocaleString(intlLocale(), { dateStyle: "medium", timeStyle: "short" });
 
@@ -109,8 +110,8 @@ export function HistoryDialog({ page, onClose }: { page: PageDetail; onClose: ()
     if (!canRestore || restoring) return;
     const result = restoreBlock(page, pane, line, (message) => confirm(message));
     if (result === "cancelled") return;
-    if (result === "unavailable") return alert(t("history.blockUnavailable"));
-    if (result === "stale") return alert(t("history.blockStale"));
+    if (result === "unavailable") return toastError(t("history.blockUnavailable"));
+    if (result === "stale") return toastError(t("history.blockStale"));
     onClose();
     const { editor, pos } = result;
     editor.commands.focus(null, { scrollIntoView: false });

@@ -1,13 +1,11 @@
 import { useContext, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
-import { ChevronDown, ChevronRight, GripVertical, Maximize2, Plus, Trash2 } from "lucide-react";
+import { ChevronDown, ChevronRight, Plus, Trash2 } from "lucide-react";
 import { SkeletonLines } from "../components/Skeleton";
 import {
   applyView,
   nestRows,
   subItemProps,
   subItemsOf,
-  type TreeRow,
   canGroupBy,
   canMoveBetweenGroups,
   groupRows,
@@ -33,7 +31,6 @@ import {
   type ViewColumn,
   type ViewOwner,
 } from "@nibloft/shared";
-import { Cell } from "./Cell";
 import { PropertyMenu } from "./PropertyMenu";
 import { PropertyIcon } from "./icons";
 import { Popover } from "./Popover";
@@ -54,15 +51,17 @@ import { CREATABLE_TYPES } from "@nibloft/shared";
 import { usePluginPropertyTypes } from "../plugins/registry";
 import { DatabasePluginWorkspace, usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { NewRowControl } from "./NewRowControl";
-import { isTypedBody, pageIcon, TypeGlyph } from "../lib/icons";
+import { pageIcon } from "../lib/icons";
+import { lossGeneration } from "../lib/offline-authorization";
+import { sessionStamp } from "../lib/session-change";
+import { columnWidth, gutterClass, TableRow, type RowHandlers, type RowLead, type RowsProps, type ShownColumn } from "./TableRow";
 import { RowMenu } from "./RowMenu";
 import type { MenuAnchor } from "../components/PageMenu";
 import { countGroupRows, limitGroups, ShowMoreRows, useShownRows } from "./progressive";
 import { useFoldedRows } from "./subItems";
 import { GroupDropLine, GroupGrip, saveGroupOrder, useGroupDrag } from "./grouping";
 
-const DEFAULT_WIDTH = 180;
-const TITLE_WIDTH = 260;
+const rowPage = (row: DatabaseRow) => `/page/${row.id}`;
 
 /** Table view of a database the user is signed in to. */
 export function DatabaseTable({ id, compact, owner, chrome }: { id: string; compact?: boolean; owner?: ViewOwner | null; chrome?: Chrome }) {
@@ -73,7 +72,7 @@ export function DatabaseTable({ id, compact, owner, chrome }: { id: string; comp
   if (db.isError || !db.data) return <div className="py-4 text-sm text-neutral-500">{t("database.notFound")}</div>;
   return (
     <DatabasePluginWorkspace.Provider value={workspaceId ?? null}>
-      <DatabaseViews data={db.data} actions={actions} compact={compact} chrome={chrome} rowHref={(r) => `/page/${r.id}`} />
+      <DatabaseViews data={db.data} actions={actions} compact={compact} chrome={chrome} rowHref={rowPage} />
     </DatabasePluginWorkspace.Provider>
   );
 }
@@ -181,7 +180,7 @@ export function TableView({
   const prefill = (group?: { prop: DatabaseProperty; key: string }) => newRowValues(ctx, view?.config ?? {}, group);
   const addRow = (group?: { prop: DatabaseProperty; key: string }) => actions!.addRow.mutate(prefill(group));
   const columns = useMemo(() => orderedColumns(data.properties, view?.config.columns), [data.properties, view?.config.columns]);
-  const visible = columns.filter((c) => !c.col.hidden);
+  const visible = useMemo(() => columns.filter((c) => !c.col.hidden), [columns]);
   const hidden = columns.filter((c) => c.col.hidden);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<{ propId: string; anchor: HTMLElement } | null>(null);
@@ -200,9 +199,17 @@ export function TableView({
   const sorted = (view?.config.sorts ?? []).length > 0;
   const groupOf = useMemo(() => new Map((groups ?? []).flatMap((g) => g.rows.map((r) => [r.id, g.key] as const))), [groups]);
   // Sub-items: rows under their parent (grouped tables stay flat, a row being in one group only).
-  const sub = subItemProps(data.properties);
+  const parentProp = subItemProps(data.properties)?.parent.id;
   const [folded, toggleFold] = useFoldedRows(data.id);
-  const tree = useMemo(() => (sub && !groups ? nestRows(rows, data.rows, sub.parent.id, folded) : null), [sub, groups, rows, data.rows, folded]);
+  const tree = useMemo(() => (parentProp && !groups ? nestRows(rows, data.rows, parentProp, folded) : null), [parentProp, groups, rows, data.rows, folded]);
+  const nodes = useMemo(
+    () =>
+      tree?.slice(0, limit).map(({ row, ...place }) => {
+        const progress = place.childCount ? subItemsOf(data.properties, data.rows, row) : null;
+        return { row, lead: { ...place, open: !folded.has(row.id), done: progress?.done ?? null, total: progress?.items.length ?? 0 } };
+      }),
+    [tree, limit, data.properties, data.rows, folded],
+  );
 
   /** The rows a menu acts on: the selection when the row is part of it, else the row alone. */
   const menuRows = (rowId: string) => (selected.has(rowId) && selected.size > 1 ? data.rows.filter((r) => selected.has(r.id)) : data.rows.filter((r) => r.id === rowId));
@@ -245,7 +252,7 @@ export function TableView({
     }
   }
 
-  const widthOf = (c: { prop: DatabaseProperty; col: ViewColumn }) => widths[c.prop.id] ?? c.col.width ?? (c.prop.type === "title" ? TITLE_WIDTH : DEFAULT_WIDTH);
+  const widthOf = (c: ShownColumn) => columnWidth(c, widths);
 
   function saveColumns(next: ViewColumn[]) {
     if (view && actions && structure) actions.updateView.mutate({ viewId: view.id, config: { ...view.config, columns: next } });
@@ -280,7 +287,7 @@ export function TableView({
     window.addEventListener("pointerup", onUp);
   }
 
-  const createOption = (prop: DatabaseProperty) => async (name: string): Promise<SelectOption> => {
+  const createOption = async (prop: DatabaseProperty, name: string): Promise<SelectOption> => {
     const options = prop.config.options ?? [];
     const o = newOption(name, options);
     await actions!.updateProperty.mutateAsync({ propId: prop.id, config: { ...prop.config, options: [...options, o] } });
@@ -289,185 +296,68 @@ export function TableView({
 
   const menuProp = menu && data.properties.find((p) => p.id === menu.propId);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
-  const gutter = editable ? "w-8 shrink-0" : "w-0 shrink-0";
+  const gutter = gutterClass(editable);
 
-  /** Before a title, in a tree: the indent, and the arrow that folds the sub-items with their progress. */
-  const treeLead = (node: TreeRow) => {
-    const progress = node.childCount ? subItemsOf(data.properties, data.rows, node.row) : null;
-    const open = !folded.has(node.row.id);
-    return (
-      <span className="flex h-[34px] shrink-0 items-center" style={{ paddingLeft: 4 + node.depth * 20 }} data-tree-depth={node.depth}>
-        {node.childCount ? (
-          <button
-            type="button"
-            aria-label={open ? t("subItems.collapse") : t("subItems.expand")}
-            aria-expanded={open}
-            onClick={() => toggleFold(node.row.id)}
-            className="flex h-5 w-5 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700 dark:hover:bg-neutral-800 dark:hover:text-neutral-200"
-          >
-            {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-          </button>
-        ) : (
-          <span className="w-5" />
-        )}
-        {progress && progress.done !== null && (
-          <span
-            className={`ml-0.5 rounded px-1 text-[11px] tabular-nums ${progress.done === progress.items.length ? "bg-green-100 text-green-700 dark:bg-green-900/40 dark:text-green-300" : "bg-neutral-100 text-neutral-500 dark:bg-neutral-800"}`}
-            title={t("subItems.progress", { done: progress.done, count: progress.items.length })}
-            data-sub-progress
-          >
-            {progress.done}/{progress.items.length}
-          </span>
-        )}
-      </span>
-    );
+  const inTopHalf = (e: React.DragEvent) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return e.clientY < r.top + r.height / 2;
   };
-
-  const renderRow = (row: DatabaseRow, node?: TreeRow) => (
-            <div
-              key={row.id}
-              role="row"
-              data-row-id={row.id}
-              onContextMenu={(e) => openRowMenu(e, row.id)}
-              onDragOver={(e) => {
-                if (!rowDrag.current) return;
-                e.preventDefault();
-                const r = e.currentTarget.getBoundingClientRect();
-                const before = e.clientY < r.top + r.height / 2;
-                if (dropAt?.rowId !== row.id || dropAt.before !== before) setDropAt({ rowId: row.id, before });
-              }}
-              onDrop={(e) => {
-                if (!rowDrag.current) return;
-                e.preventDefault();
-                const r = e.currentTarget.getBoundingClientRect();
-                dropRow(row, e.clientY < r.top + r.height / 2);
-              }}
-              title={node?.context ? t("subItems.context") : undefined}
-              className={`group relative flex border-b border-neutral-200 dark:border-neutral-800 ${menuTargets?.has(row.id) ? "bg-blue-50/60 dark:bg-blue-950/30" : ""} ${node?.context ? "text-neutral-400 dark:text-neutral-500" : ""}`}
-            >
-              {dropAt?.rowId === row.id && <div className={`pointer-events-none absolute inset-x-0 z-10 h-0.5 bg-blue-500 ${dropAt.before ? "-top-px" : "-bottom-px"}`} />}
-              {actions && (
-                <div className="absolute right-full top-0 flex h-full items-start pr-0.5 pt-1.5 opacity-0 group-hover:opacity-100 has-[:focus-visible]:opacity-100" data-row-handle>
-                  {editable && (
-                    <button
-                      type="button"
-                      title={t("table.addRowBelow")}
-                      aria-label={t("table.addRowBelow")}
-                      onClick={() => addRowBelow(row)}
-                      className="flex h-6 w-5 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 dark:hover:bg-neutral-800 dark:hover:text-neutral-300"
-                    >
-                      <Plus size={15} />
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    title={editable && sorted ? t("table.rowHandleSorted") : editable ? t("table.rowHandle") : t("rowMenu.label")}
-                    aria-label={t("rowMenu.label")}
-                    aria-haspopup="menu"
-                    draggable={editable && !sorted}
-                    onDragStart={(e) => {
-                      rowDrag.current = row.id;
-                      e.dataTransfer.effectAllowed = "move";
-                      e.dataTransfer.setData("text/plain", row.title);
-                      const el = e.currentTarget.closest("[role=row]");
-                      if (el) e.dataTransfer.setDragImage(el, 40, 16);
-                    }}
-                    onDragEnd={() => {
-                      rowDrag.current = null;
-                      setDropAt(null);
-                    }}
-                    onClick={(e) => openRowMenu(e, row.id)}
-                    className={`flex h-6 w-4 items-center justify-center rounded text-neutral-400 hover:bg-neutral-100 hover:text-neutral-600 dark:hover:bg-neutral-800 dark:hover:text-neutral-300 ${editable && !sorted ? "cursor-grab active:cursor-grabbing" : ""}`}
-                  >
-                    <GripVertical size={15} />
-                  </button>
-                </div>
-              )}
-              <div className={`${gutter} flex items-center justify-center`}>
-                {editable && (
-                  <input
-                    type="checkbox"
-                    aria-label={t("table.selectRow")}
-                    className={`h-3.5 w-3.5 accent-blue-600 ${selected.has(row.id) ? "" : "opacity-0 group-hover:opacity-60"}`}
-                    checked={selected.has(row.id)}
-                    onChange={() =>
-                      setSelected((s) => {
-                        const n = new Set(s);
-                        if (n.has(row.id)) n.delete(row.id);
-                        else n.add(row.id);
-                        return n;
-                      })
-                    }
-                  />
-                )}
-              </div>
-              {visible.map((c) => (
-                <div
-                  key={c.prop.id}
-                  style={{ width: widthOf(c) }}
-                  className="relative shrink-0 border-r border-neutral-200 dark:border-neutral-800"
-                  data-prefetch={c.prop.type === "title" ? rowHref(row) : undefined}
-                >
-                  {c.prop.type === "title" && (row.icon || node || isTypedBody(row.pageType)) ? (
-                    // The row's page icon sits between any sub-item indent and the title.
-                    <div className="flex items-start">
-                      {node && treeLead(node)}
-                      {row.icon && (
-                        <span className="flex h-[34px] shrink-0 items-center pl-2 leading-none [&_img]:h-4 [&_img]:w-4" data-row-icon>
-                          {pageIcon(row.icon)}
-                        </span>
-                      )}
-                      {isTypedBody(row.pageType) && (
-                        <span className="flex h-[34px] shrink-0 items-center pl-1.5">
-                          <TypeGlyph type={row.pageType} small={!!row.icon} />
-                        </span>
-                      )}
-                      <div className="min-w-0 flex-1">
-                      <Cell
-                        prop={c.prop}
-                        value={c.prop.type === "title" ? row.title : (row.values[c.prop.id] ?? null)}
-                        rowId={row.id}
-                        databaseId={data.id}
-                        people={data.people}
-                        editable={editable}
-                        fileUrl={fileUrl}
-                        related={data.related}
-                        rollupTarget={data.rollupTargets[c.prop.id]}
-                        rowHref={(id) => rowHref({ id } as DatabaseRow)}
-                        onChange={(value: CellValue, pluginId) => actions?.updateCell.mutate({ rowId: row.id, propId: c.prop.id, value, pluginId })}
-                        onCreateOption={structure ? createOption(c.prop) : undefined}
-                      />
-                      </div>
-                    </div>
-                  ) : (
-                    <Cell
-                      prop={c.prop}
-                      value={c.prop.type === "title" ? row.title : (row.values[c.prop.id] ?? null)}
-                      rowId={row.id}
-                      databaseId={data.id}
-                      people={data.people}
-                      editable={editable}
-                      fileUrl={fileUrl}
-                      related={data.related}
-                      rollupTarget={data.rollupTargets[c.prop.id]}
-                      rowHref={(id) => rowHref({ id } as DatabaseRow)}
-                      onChange={(value: CellValue, pluginId) => actions?.updateCell.mutate({ rowId: row.id, propId: c.prop.id, value, pluginId })}
-                      onCreateOption={structure ? createOption(c.prop) : undefined}
-                    />
-                  )}
-                  {c.prop.type === "title" && (
-                    <Link
-                      to={rowHref(row)}
-                      title={t("common.open")}
-                      aria-label={t("table.openRow", { title: row.title || t("common.untitled") })}
-                      className="absolute right-1 top-1.5 z-[5] flex items-center gap-1 rounded border border-neutral-200 bg-white px-1.5 py-0.5 text-xs text-neutral-500 opacity-0 hover:bg-neutral-100 group-hover:opacity-100 dark:border-neutral-700 dark:bg-neutral-900"
-                    >
-                      <Maximize2 size={11} /> {t("common.open")}
-                    </Link>
-                  )}
-                </div>
-              ))}
-            </div>
+  const on = useRef<RowHandlers>(null!);
+  on.current = {
+    openMenu: openRowMenu,
+    addBelow: addRowBelow,
+    toggleSelected: (rowId) =>
+      setSelected((s) => {
+        const n = new Set(s);
+        if (n.has(rowId)) n.delete(rowId);
+        else n.add(rowId);
+        return n;
+      }),
+    toggleFold,
+    drag: (rowId) => {
+      rowDrag.current = rowId;
+      if (!rowId) setDropAt(null);
+    },
+    dragOver: (e, row) => {
+      if (!rowDrag.current) return;
+      e.preventDefault();
+      const before = inTopHalf(e);
+      if (dropAt?.rowId !== row.id || dropAt.before !== before) setDropAt({ rowId: row.id, before });
+    },
+    drop: (e, row) => {
+      if (!rowDrag.current) return;
+      e.preventDefault();
+      dropRow(row, inTopHalf(e));
+    },
+    change: (rowId, propId, value, pluginId) => actions?.updateCell.mutate({ rowId, propId, value, pluginId }),
+    createOption,
+  };
+  const shared: RowsProps = {
+    databaseId: data.id,
+    people: data.people,
+    related: data.related,
+    rollupTargets: data.rollupTargets,
+    columns: visible,
+    widths,
+    editable,
+    structure,
+    menu: !!actions,
+    sorted,
+    rowHref,
+    fileUrl,
+    fence: `${lossGeneration()} ${sessionStamp()}`,
+    on,
+  };
+  const renderRow = (row: DatabaseRow, lead?: RowLead) => (
+    <TableRow
+      key={row.id}
+      row={row}
+      {...shared}
+      {...lead}
+      selected={selected.has(row.id)}
+      highlighted={!!menuTargets?.has(row.id)}
+      dropLine={dropAt?.rowId === row.id ? (dropAt.before ? "before" : "after") : undefined}
+    />
   );
 
   const renderCalcs = (calcRows: DatabaseRow[]) =>
@@ -644,8 +534,8 @@ export function TableView({
             })
           ) : (
             <>
-              {tree
-                ? (tree.length > limit ? tree.slice(0, limit) : tree).map((n) => renderRow(n.row, n))
+              {nodes
+                ? nodes.map(({ row, lead }) => renderRow(row, lead))
                 : (rows.length > limit ? rows.slice(0, limit) : rows).map((r) => renderRow(r))}
               <ShowMoreRows shown={Math.min(limit, (tree ?? rows).length)} total={(tree ?? rows).length} onMore={more} className="sticky left-0" />
               {renderCalcs(rows)}

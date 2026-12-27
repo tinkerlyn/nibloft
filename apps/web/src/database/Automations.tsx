@@ -6,6 +6,7 @@ import { api } from "../lib/api";
 import { Button, CancelButton, Modal, Select } from "../components/ui";
 import { ButtonEditor } from "../buttons/ButtonEditor";
 import { recurrenceText, ScheduleFields } from "../components/RecurrenceDialog";
+import { toastError } from "../components/Toasts";
 
 const automationsKey = (databaseId: string) => ["automations", databaseId] as const;
 
@@ -228,7 +229,7 @@ function AutomationEditor({ data, automation, onDone }: { data: DatabaseData; au
           await api(automation ? `/automations/${automation.id}` : `/databases/${data.id}/automations`, { method: automation ? "PUT" : "POST", body });
           onDone();
         } catch (e) {
-          alert(e instanceof Error ? e.message : String(e));
+          toastError(e);
         }
       }}
     />

@@ -10,6 +10,7 @@ import { Button, useClosing } from "../components/ui";
 import { useComments, useThreadUpdate } from "./queries";
 import { createPortal } from "react-dom";
 import { usePaneOverlay } from "../lib/panes";
+import { toastError } from "../components/Toasts";
 
 /** A passage picked in the page, waiting for its first comment. */
 export interface DraftAnchor {
@@ -377,7 +378,7 @@ function Composer({
       setText("");
       setMentioned(new Map());
     } catch (e) {
-      alert(e instanceof Error ? e.message : String(e));
+      toastError(e);
     } finally {
       setBusy(false);
     }

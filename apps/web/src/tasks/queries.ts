@@ -1,6 +1,7 @@
 import { keepPreviousData, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { dayString, type TaskEntry, type TasksResponse } from "@nibloft/shared";
 import { api } from "../lib/api";
+import { toastError } from "../components/Toasts";
 
 export interface TaskFilters {
   workspaceId?: string;
@@ -53,7 +54,7 @@ export function useCheckTask() {
       await api("/tasks/check", { method: "POST", body: { pageId: task.pageId, key: task.key, text: task.text, checked, today: dayString(new Date()) } });
     } catch (e) {
       // Offline, no right to edit, or the page changed meanwhile (409): the list is read again and says why.
-      alert(e instanceof Error ? e.message : String(e));
+      toastError(e);
     } finally {
       await qc.invalidateQueries({ queryKey: tasksKey });
     }

@@ -30,15 +30,19 @@ export function toast(input: ToastInput) {
   return item.id;
 }
 
+/** Says that something failed, without stopping the person: for errors with no place of their own on the screen. */
+export const toastError = (error: unknown) => void toast({ text: error instanceof Error ? error.message : String(error), tone: "error" });
+
 export function dismissToast(id: number) {
   toasts = toasts.filter((x) => x.id !== id);
   emit();
 }
 
 const subscribe = (l: () => void) => (listeners.add(l), () => void listeners.delete(l));
+const shown = () => toasts;
 
 export function Toasts() {
-  const list = useSyncExternalStore(subscribe, () => toasts);
+  const list = useSyncExternalStore(subscribe, shown, shown);
   if (!list.length) return null;
   return (
     <div className="pointer-events-none fixed inset-x-0 bottom-4 z-[60] flex flex-col items-center gap-2 px-4 print:hidden" role="status" aria-live="polite">
@@ -51,9 +55,11 @@ export function Toasts() {
 
 function ToastItem({ item }: { item: Toast }) {
   useEffect(() => {
-    const timer = window.setTimeout(() => dismissToast(item.id), item.tone === "error" ? 7000 : 4500);
+    // A long text stays longer.
+    const time = Math.max(item.tone === "error" ? 7000 : 4500, item.text.length * 70);
+    const timer = window.setTimeout(() => dismissToast(item.id), time);
     return () => window.clearTimeout(timer);
-  }, [item.id, item.tone]);
+  }, [item.id, item.tone, item.text]);
   return (
     <div
       className={`nt-pop-up pointer-events-auto flex max-w-md items-center gap-3 rounded-lg border px-3 py-2 text-sm shadow-lg ${
@@ -61,9 +67,10 @@ function ToastItem({ item }: { item: Toast }) {
           ? "border-red-200 bg-red-50 text-red-800 dark:border-red-900 dark:bg-red-950 dark:text-red-200"
           : "border-neutral-200 bg-white text-neutral-800 dark:border-neutral-700 dark:bg-neutral-900 dark:text-neutral-200"
       }`}
+      role={item.tone === "error" ? "alert" : undefined}
       data-toast
     >
-      <span className="min-w-0 flex-1">{item.text}</span>
+      <span className="min-w-0 flex-1 whitespace-pre-line wrap-anywhere">{item.text}</span>
       {item.link && (
         <Link
           to={item.link.to}

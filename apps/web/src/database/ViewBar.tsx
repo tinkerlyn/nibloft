@@ -55,6 +55,7 @@ import { PropertyIcon } from "./icons";
 import { AddFilterMenu, FilterBar, newFilter, type FilterFocus } from "./Filters";
 import type { useDatabaseActions } from "./hooks";
 import { api } from "../lib/api";
+import { toast, toastError } from "../components/Toasts";
 
 type Actions = ReturnType<typeof useDatabaseActions>;
 
@@ -570,10 +571,10 @@ function importCsv(databaseId: string): Promise<boolean> {
         const lines = [t("import.done", { count: res.imported })];
         if (res.createdColumns.length) lines.push(t("import.created", { names: res.createdColumns.join(", ") }));
         if (res.ignoredColumns.length) lines.push(t("import.ignored", { names: res.ignoredColumns.join(", ") }));
-        alert(lines.join("\n"));
+        toast({ text: lines.join("\n") });
         resolve(true);
       } catch (e) {
-        alert(e instanceof Error ? e.message : String(e));
+        toastError(e);
         resolve(false);
       }
     };

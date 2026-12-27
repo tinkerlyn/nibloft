@@ -15,7 +15,7 @@ import { keys, useFavorites, useRefreshPages, useSharedPages, useWorkspacePages,
 import { useSession } from "../lib/session";
 import { WhatsNewDialog } from "./WhatsNew";
 import { OnboardingTour } from "./OnboardingTour";
-import { buildTree, pageTitle } from "../lib/tree";
+import { pageTitle } from "../lib/tree";
 import { DRAG_TYPE, FAVORITE_TYPE, PageTree } from "./PageTree";
 import { TabBar, useTabsSync } from "./TabBar";
 import { PendingSpaceMoveDialog, readDraggedSpace, type PendingSpaceMove } from "./SpaceMove";
@@ -47,6 +47,7 @@ import { useLiveEvents } from "../lib/live";
 import { usePrefetch } from "../lib/prefetch";
 import { PageGlyph, pageIcon } from "../lib/icons";
 import { IconPanel, remember } from "./IconPicker";
+import { toastError } from "./Toasts";
 
 export function AppShell() {
   const { user } = useSession();
@@ -313,7 +314,7 @@ function SpaceIcon({ workspace }: { workspace: WorkspaceSummary }) {
     setAnchor(null);
     if (icon) remember(icon);
     qc.setQueryData<WorkspaceSummary[]>(keys.workspaces, (old) => old?.map((w) => (w.id === workspace.id ? { ...w, icon } : w)));
-    await api(`/workspaces/${workspace.id}`, { method: "PATCH", body: { icon } }).catch((err: Error) => alert(err.message));
+    await api(`/workspaces/${workspace.id}`, { method: "PATCH", body: { icon } }).catch(toastError);
     await qc.invalidateQueries({ queryKey: keys.workspaces });
   }
 
@@ -373,7 +374,7 @@ function WorkspaceSection({ workspace, reorderable, label }: { workspace: Worksp
       setPending({ page: { id, title: source.title, workspaceId: source.workspaceId }, to: workspace.id, parentId: null });
       return;
     }
-    await api(`/pages/${id}/move`, { method: "POST", body: { parentId: null } }).catch((err: Error) => alert(err.message));
+    await api(`/pages/${id}/move`, { method: "POST", body: { parentId: null } }).catch(toastError);
     await refresh();
   }
 
@@ -442,7 +443,7 @@ function WorkspaceSection({ workspace, reorderable, label }: { workspace: Worksp
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
       {importing && createPortal(<FileImportDialog workspaceId={workspace.id} onClose={() => setImporting(false)} />, document.body)}
       <div hidden={collapsed} className="pl-3">
-        {pages.data && <PageTree nodes={buildTree(pages.data)} all={pages.data} workspaceId={workspace.id} editable={canEdit} />}
+        {pages.data && <PageTree pages={pages.data} workspaceId={workspace.id} editable={canEdit} />}
       </div>
     </div>
   );
@@ -541,7 +542,7 @@ function SharedSection() {
   return (
     <div>
       <SectionHeader icon={<Share2 size={12} />} label={t("sidebar.shared")} />
-      <PageTree nodes={buildTree(shared.data)} all={shared.data} workspaceId="" editable={false} />
+      <PageTree pages={shared.data} workspaceId="" editable={false} />
     </div>
   );
 }
