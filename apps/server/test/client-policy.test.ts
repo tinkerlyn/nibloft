@@ -121,6 +121,40 @@ it("reports the stored cookie expiry on both GETs without rolling the session fo
   expect(expired.headers[offlineMode]).toBeUndefined();
 });
 
+it("names the account in the answers that the web app checks, and only to a browser session", async () => {
+  const named = (response: { headers: Record<string, unknown> }) => response.headers["nibloft-account"];
+  fileIn("own", 1);
+  const paths = ["/api/pages/page-own", "/api/attachments/file-own/info", self, workspace("own")];
+  for (const path of paths) {
+    const response = await alice.get(path);
+    expect(response.statusCode).toBe(200);
+    expect(named(response)).toBe("alice");
+  }
+  // A refusal is an answer too: whose it is decides what it means.
+  const refused = await alice.get(workspace("other"));
+  expect([refused.statusCode, named(refused)]).toEqual([404, "alice"]);
+  expect(named(await signedIn("bob").get("/api/pages/page-own"))).toBe("bob");
+
+  for (const path of ["/api/auth/me", "/api/workspaces", "/api/pages/page-own/body", "/api/capabilities"]) expect(named(await alice.get(path))).toBeUndefined();
+  const { token } = createApiToken(app.db, "alice", { name: "Reader", workspaceIds: ["own"], readOnly: true, expiresInDays: null });
+  const link = await alice.put("/api/pages/page-own/public-link", {});
+  expect(link.statusCode).toBe(200);
+  const stranger = new Client(app);
+  for (const client of [stranger, alice]) expect(named(await client.get(`/api/public/${link.json().link.url.split("/p/")[1]}`))).toBeUndefined();
+  for (const path of paths) {
+    expect(named(await stranger.get(path))).toBeUndefined();
+    // Whatever cookie comes with it.
+    const byToken = await alice.request("GET", path, undefined, { authorization: `Bearer ${token}` });
+    expect(named(byToken)).toBeUndefined();
+  }
+
+  const guest = signedIn("guest");
+  expect(named(await guest.get("/api/pages/page-own"))).toBe("guest");
+  saveInstanceSettings(app.db, { ...DEFAULT_INSTANCE_SETTINGS, allowGuests: false });
+  const signedOut = await guest.get("/api/pages/page-own");
+  expect([signedOut.statusCode, named(signedOut)]).toEqual([401, undefined]);
+});
+
 it("uses the current SSO proof bound and the original cookie expiry, including for a derived session", async () => {
   enableBrowserAuthorization();
   const now = Date.now();

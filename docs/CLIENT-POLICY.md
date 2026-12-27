@@ -92,6 +92,37 @@ Signing out follows the same origin rule. Typing that began in one of the accoun
 workspace included, becomes recovery text the person can export, if the page is still there and that ownership is
 confirmed in the current session when they sign out. All other pending edits stay locked.
 
+## Whose answer it is
+
+To a browser session, four reads name the account they were answered for in the header `Nibloft-Account`:
+
+- `GET /api/pages/:id`
+- `GET /api/attachments/:id/info`
+- `GET /api/auth/me/policy`
+- `GET /api/auth/workspaces/:workspaceId/policy`, also when it answers `403` or `404`
+
+It is the caller's own `id`, as in `GET /api/auth/me`. Personal API tokens, devices, public links and requests without
+a session never get it.
+
+The web app must not show or keep an answer made for another account, for example after someone else signed in to the
+same browser from another tab. With the header it compares the account and is done. Without it (an older server) it
+asks `GET /api/auth/me` after each of these answers. An answer that names another account is dropped, and who is signed
+in is asked for before the tab's session ends.
+
+The web app also uses a policy again for at most 30 seconds from when it asked for it: for the next page of the same
+space, for the editor's connection, and once after a return to the tab. It stops counting before that when:
+
+- an `access` event arrives (all policies are then asked for at once), or the event stream was not up all along;
+- the tab comes back to the foreground, was suspended or goes offline;
+- the session changes or ends;
+- this tab or another one was refused a page, database, block, file or space;
+- something changed what the space stores, or the server refused a write because of a policy.
+
+The page itself doesn't follow this rule. It is used again for at most 10 seconds, and only while the event stream is
+up. Each connection of its editor asks for it, and the answer carries the role and the lock. Limits and features
+change without an event, so a changed one can be seen up to 30 seconds later when moving between pages. The server
+applies it at once in any case.
+
 ## Workspace list
 
 `GET /api/workspaces` with the browser session returns `200` and every workspace where the signed-in account holds a
