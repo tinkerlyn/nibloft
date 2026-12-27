@@ -25,8 +25,8 @@ import {
 import { t } from "@nibloft/shared";
 import { Popover } from "../../database/Popover";
 import type { ToolSettings } from "../ink/tools";
-import { Choice, ColorSwatches, FingerDrawingChoice, HistoryButtons, iconBtn, isMac, menuRow, SaveStatus, StyleGlyph, ToolStyle } from "../notebook/Toolbar";
 import type { SurfaceStatus } from "../store";
+import { Choice, ColorSwatches, FingerDrawingChoice, HistoryButtons, iconBtn, isMac, menuRow, SaveStatus, StyleGlyph, ToolStyle } from "../ToolbarParts";
 import type { SurfaceColor } from "../types";
 import { zoomStep, type Camera, type Signal } from "./camera";
 import {
