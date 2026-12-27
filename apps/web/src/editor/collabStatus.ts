@@ -82,6 +82,8 @@ export function watchSaves(pageId: string, accountId: string | undefined, provid
   };
   provider.on("unsyncedChanges", onUnsynced);
   doc.on("update", onUpdate);
+  // Typed before the page was left, and kept open since (document-pool.ts): what became of it meanwhile is told now.
+  if (provider.isSynced && unsent.has(key)) onUnsynced({ number: Number(provider.hasUnsyncedChanges) });
   return () => {
     clearTimeout(timer);
     onSlow(false);

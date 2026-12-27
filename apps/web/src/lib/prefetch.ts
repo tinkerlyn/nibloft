@@ -1,8 +1,9 @@
 import { useEffect } from "react";
 import { useQueryClient, type FetchQueryOptions, type QueryClient, type QueryFunction, type QueryKey } from "@tanstack/react-query";
-import type { PageDetail } from "@nibloft/shared";
+import { hasDocumentBody, type PageDetail } from "@nibloft/shared";
 import { commentsQuery } from "../comments/queries";
 import { databaseQuery, dbKey, rowFromDatabase, rowQuery } from "../database/hooks";
+import { warm as warmDocument } from "../editor/document-pool";
 import { isFileBody, pageBodyQuery } from "../page-types/fileBody";
 import { preloadSurface } from "../page-types/registry";
 import { tasksQuery } from "../tasks/queries";
@@ -12,6 +13,7 @@ import { isPlacePath } from "./panes";
 import { backlinksQuery, graphQuery, isPageView, keys, knownPage, libraryQuery, pageQuery } from "./queries";
 import { fileInfoQuery } from "./reader";
 import { preloadPlace } from "./screens";
+import { getSessionUser } from "./session";
 
 /**
  * Loads what a link opens while the person is still pointing at it, so that it is there when they click.
@@ -21,8 +23,8 @@ import { preloadPlace } from "./screens";
  * for a moment, or the keyboard to reach it; pressing it starts at once. What is loaded goes in the query cache, under
  * the same keys and with the same requests and access checks as when the place is opened. Reading is not visiting
  * (lib/visit.ts), and pointing changes nothing on screen: what can't be read any more is only taken off it when the
- * place is opened (`readAhead` in lib/api.ts). Nor is anything kept for offline use before that (public/sw.js). Public
- * pages have no such listener.
+ * place is opened (`readAhead` in lib/api.ts). Nor is anything kept for offline use before that (public/sw.js). The text
+ * of a Document waits in a pool of its own (editor/document-pool.ts). Public pages have no such listener.
  */
 
 /** How long the pointer rests on a target before it is loaded: less, and moving down a list loads all of it. */
@@ -177,14 +179,17 @@ export function createWarmer(qc: QueryClient): Warm {
   }
 
   /** What the view of a page asks for once it has the page. */
-  const content = ({ id, kind, pageType, parentId }: Pick<PageDetail, "id" | "kind" | "pageType" | "parentId">) =>
-    Promise.all([
+  const content = ({ id, kind, pageType, parentId }: Pick<PageDetail, "id" | "kind" | "pageType" | "parentId">) => {
+    const account = getSessionUser()?.id;
+    return Promise.all([
       preloadSurface(pageType),
+      account && hasDocumentBody({ kind, pageType }) && warmDocument(id, account),
       read(backlinksQuery(id)),
       kind === "database" ? database(id) : read(commentsQuery(id)),
       // From a view of its database, a row already has its properties.
       kind === "row" && parentId && !rowFromDatabase(qc, parentId, id) && read(rowQuery(parentId, id)),
     ]);
+  };
 
   /** Which PDF a File page shows, then what is known of it. The PDF itself is only read once the page is opened. */
   async function file(page: PageDetail) {

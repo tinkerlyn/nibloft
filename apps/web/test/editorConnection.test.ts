@@ -299,6 +299,32 @@ describe("what the page says of its saves", () => {
     stop();
   });
 
+  it("tells what became of it when the page was kept open meanwhile, and nothing of a page that was only read", () => {
+    let stop = open();
+    unsynced(0);
+    type();
+    unsynced(1);
+    stop();
+    // Back before the server has it.
+    stop = open();
+    vi.advanceTimersByTime(1500);
+    expect(slow).toHaveBeenCalledWith(true);
+    stop();
+    // Confirmed while nobody looked.
+    unsynced(0);
+    expect(marks).not.toHaveBeenCalled();
+    stop = open();
+    expect(marks).toHaveBeenCalledExactlyOnceWith(PAGE, true);
+    stop();
+    slow.mockClear();
+    unsynced(1);
+    stop = open();
+    vi.advanceTimersByTime(1500);
+    expect(slow).not.toHaveBeenCalledWith(true);
+    stop();
+    expect(marks).toHaveBeenCalledOnce();
+  });
+
   it("says nothing to the next account in this tab of what the last one left unsent, nor keeps it with its copy", async () => {
     const stop = open();
     type();

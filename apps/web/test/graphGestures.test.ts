@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { graphCanvasRef } from "../src/pages/GraphPage";
 
+vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
+vi.mock("../src/lib/branding", () => ({ BrandLogo: () => null, useBranding: () => ({ name: "Nibloft", customName: false, logoUrl: null }) }));
+
 // Run the actual canvas handlers and D3 layout synchronously, before the first simulation tick.
 let detach: (() => void) | undefined;
 afterEach(() => {
