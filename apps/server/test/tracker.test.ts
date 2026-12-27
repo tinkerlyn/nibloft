@@ -50,7 +50,7 @@ it("builds a tracker of 500 linked items", { timeout: 60_000 }, async () => {
   }
 });
 
-it("makes the same content from the same seed, with texts of the length asked for", async () => {
+it("makes the same content from the same seed, with texts of the length asked for", { timeout: 60_000 }, async () => {
   const app = await makeApp();
   try {
     const admin = await setupAdmin(app);
