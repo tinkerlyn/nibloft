@@ -1,3 +1,7 @@
+import { IndexeddbPersistence } from "y-indexeddb";
+import type * as Y from "yjs";
+import { markSaved } from "../lib/saved";
+
 /** The parts of a HocuspocusProvider (with its own socket) the editor's connection state is read from. */
 export interface CollabProvider {
   isSynced: boolean;
@@ -5,6 +9,7 @@ export interface CollabProvider {
   off(event: string, fn: (...args: never[]) => void): unknown;
   configuration: { websocketProvider: { status: string; webSocket: { close(): void } | null } };
 }
+type SavingProvider = Pick<CollabProvider, "isSynced" | "on" | "off">;
 
 /**
  * The editor's connection, as the person should see it.
@@ -26,18 +31,52 @@ export interface CollabState {
  * milliseconds; `hasLocal`: it has the text) and whether an exchange with the server takes long (`slow`).
  * - `waiting`: there is no text to show yet. With this device's copy, the text shows at once, whatever the server does.
  * - `notice`: the word on the connection, if there is something to say.
+ * - `writable`: whether what is typed goes to the page's own text. A page this device doesn't have, whose server can't be
+ *   reached, looks empty: what is typed there would mix with its real text once that comes.
  */
 export function editorShows(
   { connected, loaded, live, denied }: CollabState,
   { online, reading, hasLocal, slow }: { online: boolean; reading: boolean; hasLocal: boolean; slow: boolean },
-): { waiting: boolean; notice: "denied" | "offline" | "reconnecting" | "saving" | null } {
+): { waiting: boolean; notice: "denied" | "offline" | "reconnecting" | "saving" | null; writable: boolean } {
   const waiting = !loaded && !hasLocal && (reading || connected);
-  if (denied) return { waiting, notice: "denied" };
+  const writable = !denied && (loaded || hasLocal || (online && connected));
+  if (denied) return { waiting, notice: "denied", writable };
   // Whether this device has the page is what "offline" tells: known once its copy is read.
-  if (!connected && !(online && loaded)) return { waiting, notice: reading ? null : "offline" };
+  if (!connected && !(online && loaded)) return { waiting, notice: reading ? null : "offline", writable };
   // Online, coming back (the server reset the connection, or the page was closed on it), or slow to come the first time.
-  if (loaded ? !live || !connected : hasLocal && slow) return { waiting, notice: "reconnecting" };
-  return { waiting, notice: loaded && slow ? "saving" : null };
+  if (loaded ? !live || !connected : hasLocal && slow) return { waiting, notice: "reconnecting", writable };
+  return { waiting, notice: loaded && slow ? "saving" : null, writable };
+}
+
+/** Pages with something typed here that the server hasn't confirmed: still so after leaving the page and coming back. */
+const unsent = new Set<string>();
+
+/**
+ * Follows what is typed into a page until the server has it: marks the page as saved then, and says when an exchange with
+ * the server takes long (`onSlow`). Not for a page only opened, whose first exchange ends the same way.
+ */
+export function watchSaves(pageId: string, provider: SavingProvider, doc: Y.Doc, onSlow: (slow: boolean) => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onUnsynced = ({ number }: { number: number }) => {
+    if (number) return void (timer ??= setTimeout(() => onSlow(true), 1500));
+    clearTimeout(timer);
+    timer = undefined;
+    onSlow(false);
+    if (unsent.delete(pageId)) markSaved(pageId, true);
+  };
+  const onUpdate = (_: Uint8Array, origin: unknown) => {
+    if (origin === provider) {
+      if (provider.isSynced) markSaved(pageId, false);
+    } else if (!(origin instanceof IndexeddbPersistence)) unsent.add(pageId);
+  };
+  provider.on("unsyncedChanges", onUnsynced);
+  doc.on("update", onUpdate);
+  return () => {
+    clearTimeout(timer);
+    onSlow(false);
+    provider.off("unsyncedChanges", onUnsynced);
+    doc.off("update", onUpdate);
+  };
 }
 
 /** The connection of one provider, for `useSyncExternalStore`: `get` always returns the current state. */

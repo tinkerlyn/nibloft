@@ -5,7 +5,7 @@ import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
 import * as Y from "yjs";
-import { IndexeddbPersistence } from "y-indexeddb";
+import type { IndexeddbPersistence } from "y-indexeddb";
 import { authorizedCollab, useDocumentEditing } from "./authorized-collab";
 import { useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
@@ -13,7 +13,6 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Bold, Code, Italic, Link as LinkIcon, List, ListOrdered, MessageSquarePlus, Strikethrough, Underline } from "lucide-react";
 import { atLeast, type GroupSummary, type PageDetail, type PageSummary, type UserDirectoryEntry } from "@nibloft/shared";
-import { markSaved } from "../lib/saved";
 import { useSession } from "../lib/session";
 import { cachedPageTitle, keys, useGroups, useRefreshPages, useUserDirectory } from "../lib/queries";
 import { baseExtensions } from "./extensions";
@@ -46,7 +45,7 @@ import { SkeletonLines } from "../components/Skeleton";
 import { blankDocument } from "../lib/gallery";
 import { registerEditor } from "../lib/editors";
 import { usePane } from "../lib/panes";
-import { editorShows, watchCollab, type CollabWatch } from "./collabStatus";
+import { editorShows, watchCollab, watchSaves, type CollabWatch } from "./collabStatus";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -195,31 +194,7 @@ function CollabEditor({
   // "Saving…" only when it takes a while (a slow connection): a save is usually too quick to read. Each key typed is a
   // save, so only a slow one is a state: the menus around the text aren't drawn again as someone types.
   const [slowSave, setSlowSave] = useState(false);
-  useEffect(() => {
-    let timer: number | undefined;
-    let edited = false;
-    const onUnsynced = ({ number }: { number: number }) => {
-      if (number) return void (timer ??= window.setTimeout(() => setSlowSave(true), 1500));
-      window.clearTimeout(timer);
-      timer = undefined;
-      setSlowSave(false);
-      // Shown in the page's top bar: "Saved", then "Edited at 14:32". Not for a page only opened, whose first exchange ends here too.
-      if (edited) markSaved(page.id, true);
-      edited = false;
-    };
-    const onUpdate = (_: Uint8Array, origin: unknown) => {
-      if (origin !== provider) edited ||= !(origin instanceof IndexeddbPersistence);
-      else if (provider.isSynced) markSaved(page.id, false);
-    };
-    provider.on("unsyncedChanges", onUnsynced);
-    doc.on("update", onUpdate);
-    return () => {
-      window.clearTimeout(timer);
-      setSlowSave(false);
-      provider.off("unsyncedChanges", onUnsynced);
-      doc.off("update", onUpdate);
-    };
-  }, [doc, provider, page.id]);
+  useEffect(() => watchSaves(page.id, provider, doc, setSlowSave), [doc, provider, page.id]);
   // Whether this device already had the page: only then can it be edited before the server answers.
   const [hasLocal, setHasLocal] = useState<boolean | null>(null);
   useEffect(() => {
@@ -326,13 +301,11 @@ function CollabEditor({
     editor.storage.image.openThread = comments ? (id) => commentsRef.current?.onOpen(id) : null;
   }
 
-  // Offline, a page never opened on this device can't be edited: typing into an empty copy would duplicate its content
-  // once merged with the server's.
   const online = useOnline();
-  // Refused by the server, nothing typed would be saved.
-  const editable = canEdit && !denied && (online || synced || hasLocal !== false);
+  const { waiting, notice, writable } = editorShows(state, { online, reading: !!local && hasLocal === null, hasLocal: !!hasLocal, slow: slowSave });
+  // Refused by the server, nothing typed would be saved; nor is a page to be typed in before its text is known.
+  const editable = canEdit && writable;
   const uploads = useEditorUploads(editor, page.id, editable);
-  const { waiting, notice } = editorShows(state, { online, reading: !!local && hasLocal === null, hasLocal: !!hasLocal, slow: slowSave });
   const wasTyping = useRef(false);
   useEffect(() => {
     if (!editor) return;

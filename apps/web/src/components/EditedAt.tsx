@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Check } from "lucide-react";
 import { intlLocale, t } from "@nibloft/shared";
-import { useLastSaved } from "../lib/saved";
+import { savedShownFor, useLastSaved } from "../lib/saved";
 
 const time = (d: Date) => new Intl.DateTimeFormat(intlLocale(), { hour: "2-digit", minute: "2-digit" }).format(d);
 const sameDay = (a: Date, b: Date) => a.toDateString() === b.toDateString();
@@ -27,9 +27,10 @@ export function EditedAt({ pageId, updatedAt }: { pageId: string; updatedAt: str
   const at = new Date(Math.max(Date.parse(updatedAt) || 0, local?.at ?? 0));
   const [justSaved, setJustSaved] = useState(false);
   useEffect(() => {
-    if (!local?.own) return;
-    setJustSaved(true);
-    const timer = window.setTimeout(() => setJustSaved(false), 2000);
+    const left = savedShownFor(local);
+    setJustSaved(left > 0);
+    if (!left) return;
+    const timer = window.setTimeout(() => setJustSaved(false), left);
     return () => window.clearTimeout(timer);
   }, [local]);
   // Ticks once a minute, so "today" becomes "yesterday" after midnight.
