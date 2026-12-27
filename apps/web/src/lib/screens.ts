@@ -1,4 +1,4 @@
-import { createElement, lazy, useState, type ComponentType } from "react";
+import { createElement, lazy, useEffect, useState, type ComponentType } from "react";
 import type { PublicUser } from "@nibloft/shared";
 import { moduleOn } from "./modules";
 
@@ -52,6 +52,26 @@ export function screen<M, P extends object>(part: ReturnType<typeof code<M>>, pi
     });
     return createElement(Shown, props);
   };
+}
+
+/**
+ * What is in such a part, once it is there. For something that shows its own loading state: one shown by Suspense stays
+ * for 300 ms, even when the code comes the next moment. A file that can't be loaded is reported as with a screen.
+ */
+export function useCode<M>(part: ReturnType<typeof code<M>>): M | undefined {
+  const [module, setModule] = useState(part.loaded);
+  const [failure, setFailure] = useState<{ error: unknown }>();
+  useEffect(() => {
+    if (part.loaded()) return setModule(part.loaded);
+    let open = true;
+    part.get().then(
+      () => open && setModule(part.loaded),
+      (error: unknown) => open && setFailure({ error }),
+    );
+    return () => void (open = false);
+  }, [part]);
+  if (failure) throw failure.error;
+  return module;
 }
 
 // The pages for signed-out people aren't here: they are small enough to come with the app itself (App.tsx).

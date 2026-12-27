@@ -1,7 +1,7 @@
 import { Suspense, type ComponentType } from "react";
 import { renderToReadableStream, renderToString } from "react-dom/server.browser";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { code, screen } from "../src/lib/screens";
+import { code, screen, useCode } from "../src/lib/screens";
 
 const Tasks = ({ name }: { name: string }) => <p>{name}</p>;
 const inFrame = (Place: ComponentType<{ name: string }>) => (
@@ -56,5 +56,18 @@ describe("screens loaded on demand", () => {
     vi.advanceTimersByTime(1_000);
     const stream = await renderToReadableStream(<Place name="Tasks" />);
     expect(await new Response(stream).text()).toContain("<p>Tasks</p>");
+  });
+});
+
+describe("code whose loading state its user shows", () => {
+  it("is there at once when loaded ahead, and doesn't suspend while it isn't", async () => {
+    const part = code(async () => ({ Tasks }));
+    const Place = ({ name }: { name: string }) => {
+      const Tasks = useCode(part)?.Tasks;
+      return Tasks ? <Tasks name={name} /> : <p>own state</p>;
+    };
+    expect(renderToString(inFrame(Place))).toContain("own state");
+    await part.preload();
+    expect(renderToString(inFrame(Place))).toContain("<p>Tasks</p>");
   });
 });

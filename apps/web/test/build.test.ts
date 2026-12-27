@@ -51,6 +51,16 @@ describe("the built app", () => {
     }
   });
 
+  it("gives each drawing its own code, and not the other's", () => {
+    const own = { NotebookSurface: /\/surface\/notebook\//, WhiteboardSurface: /\/surface\/whiteboard\// };
+    for (const [page, code] of Object.entries(own)) {
+      const needed = withImports(chunks.find((chunk) => has([chunk], new RegExp(`/page-types/${page}\\.tsx$`)))!);
+      for (const other of Object.values(own)) expect(has(needed, other), `${page} ${other}`).toBe(other === code);
+    }
+    const app = chunks.find((chunk) => has([chunk], /\/apps\/web\/src\/places\.ts$/))!;
+    expect(has(withImports(app), /\/surface\/(notebook|whiteboard)\/|\/page-types\/SyncedSurface\.tsx$/)).toBe(false);
+  });
+
   it("keeps the libraries in files that only change with them", () => {
     const libraries = ["libraries", "editor-libraries"].map((name) => chunks.find((chunk) => chunk.name === name)!);
     expect(has([libraries[0]!], /\/react-dom\//)).toBe(true);
@@ -60,6 +70,15 @@ describe("the built app", () => {
     expect(files.flatMap((chunk) => chunk.moduleIds).filter((id) => !id.includes("/node_modules/") || id.includes("/lucide-react/"))).toEqual([
       "\0rolldown/runtime.js",
     ]);
+  });
+
+  it("has one KaTeX, for the formulas and for those in diagrams", () => {
+    const copies = chunks.filter((chunk) => has([chunk], /\/katex\/dist\/katex\.m?js$/));
+    expect(
+      copies,
+      "KaTeX is in the build more than once. Set `katex` in apps/web/package.json to a version Mermaid takes too (`pnpm --filter @nibloft/web why katex`). " +
+        "If the newer one fixes a security problem, keep it and change this test: a second copy only costs about 63 kB.",
+    ).toHaveLength(1);
   });
 
   it("has the dialogs in a file of their own", () => {

@@ -1,14 +1,12 @@
-import { t } from "@nibloft/shared";
 import Whiteboard from "../surface/whiteboard/WhiteboardSurface";
-import { SyncedPage, SyncedSurface } from "./NotebookSurface";
 import type { SurfaceProps } from "./registry";
+import { SyncedPage, SyncedSurface } from "./SyncedSurface";
 
 export default function WhiteboardSurface({ page }: SurfaceProps) {
-  const loading = t("whiteboard.loading");
   return (
-    <SyncedSurface page={page} type="whiteboard" loading={loading}>
+    <SyncedSurface page={page} type="whiteboard">
       {(store) => (
-        <SyncedPage page={page} store={store} loading={loading}>
+        <SyncedPage page={page} store={store}>
           {(canEdit) => <Whiteboard pageId={page.id} workspaceId={page.workspaceId} store={store} canEdit={canEdit} />}
         </SyncedPage>
       )}

@@ -43,6 +43,9 @@ export function memoryStorage(key?: string, initial?: PageState): SurfaceStorage
   };
 }
 
+/** Whether changes to this page are in this tab's memory alone, because the device's storage failed (`browserStorage`). */
+export const heldInMemory = (key: string) => [...(memoryPages.get(key)?.journal.values() ?? [])].some((entry) => entry.phase !== "acknowledged");
+
 type Meta = Omit<PageState, "reads" | "journal"> & { version: string; revision?: number };
 type Data = PageState["reads"] | PageState["journal"];
 type Delta = { from?: string; version: string; read: string[]; gesture: string[] };
