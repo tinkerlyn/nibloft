@@ -2,6 +2,7 @@ import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { DatabaseData, PageSummary } from "@nibloft/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { databaseQuery } from "../src/database/hooks";
+import { warm as warmDocument } from "../src/editor/document-pool";
 import { createIntent, createWarmer, mayPrefetch, targetOf, watchPointing } from "../src/lib/prefetch";
 import { keys, PAGE_VIEW, pageQuery } from "../src/lib/queries";
 import { preloadPlace } from "../src/lib/screens";
@@ -11,6 +12,9 @@ vi.mock("../src/lib/i18n", () => ({ setLocale: () => {} }));
 vi.mock("../src/lib/branding", () => ({ BrandLogo: () => null, useBranding: () => ({ name: "Nibloft", customName: false, logoUrl: null }) }));
 vi.mock("../src/page-types/registry", () => ({ preloadSurface: vi.fn(async () => {}) }));
 vi.mock("../src/lib/screens", () => ({ preloadPlace: vi.fn(async () => {}) }));
+vi.mock("../src/editor/document-pool", () => ({ warm: vi.fn(async () => {}) }));
+let account: { id: string } | null = null;
+vi.mock("../src/lib/session", async (load) => ({ ...(await load<object>()), getSessionUser: () => account }));
 
 const page = new EventTarget() as EventTarget & { visibilityState: string };
 const browser = { onLine: true, connection: { saveData: false, effectiveType: "4g" } };
@@ -292,6 +296,20 @@ describe("what is loaded", () => {
     expect(qc.getQueryData(pageQuery("doc").queryKey)).toMatchObject({ id: "doc" });
     await warm("/page/doc");
     expect(paths()).toEqual([]);
+  });
+
+  it("a Document's text, for who is signed in, and not of what has none", async () => {
+    vi.mocked(warmDocument).mockClear();
+    await warm("/page/doc");
+    expect(warmDocument).not.toHaveBeenCalled();
+    account = { id: "alice" };
+    vi.advanceTimersByTime(20_000);
+    for (const id of ["doc", "row", "board", "db0"]) await warm(`/page/${id}`);
+    account = null;
+    expect(vi.mocked(warmDocument).mock.calls).toEqual([
+      ["doc", "alice"],
+      ["row", "alice"],
+    ]);
   });
 
   it("a database with its rows, once in a while and only so many a minute", async () => {

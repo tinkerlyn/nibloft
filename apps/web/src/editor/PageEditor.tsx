@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { EditorContent, useEditor, useEditorState, type Editor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
 import Collaboration from "@tiptap/extension-collaboration";
 import CollaborationCaret from "@tiptap/extension-collaboration-caret";
 import type { HocuspocusProvider } from "@hocuspocus/provider";
-import * as Y from "yjs";
+import type * as Y from "yjs";
 import type { IndexeddbPersistence } from "y-indexeddb";
-import { authorizedCollab, useDocumentEditing } from "./authorized-collab";
+import { useDocumentEditing } from "./authorized-collab";
+import { acquire, release, type PooledDocument } from "./document-pool";
 import { useOnline } from "../lib/api";
 import { NodeSelection } from "@tiptap/pm/state";
 import { useQueryClient } from "@tanstack/react-query";
@@ -46,7 +47,7 @@ import { WaitingLines } from "../components/WaitingLines";
 import { blankDocument } from "../lib/gallery";
 import { registerEditor } from "../lib/editors";
 import { usePane } from "../lib/panes";
-import { collabUrl, editorShows, keepUnsent, watchCollab, watchSaves, type CollabWatch } from "./collabStatus";
+import { editorShows, keepUnsent, watchCollab, watchSaves, type CollabWatch } from "./collabStatus";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -82,7 +83,7 @@ interface Peer {
 }
 
 /**
- * Collaborative editor of a page body. Creates one Yjs document and connection per page.
+ * Collaborative editor of a page body, with one Yjs document and connection per page, which outlive it for a moment.
  * The document is also kept in the browser (IndexedDB): the page opens and can be edited offline,
  * and the changes merge with everyone else's when the connection comes back.
  */
@@ -101,7 +102,7 @@ export function PageEditor({
   onEmpty?: (empty: boolean, blank: boolean) => void;
   comments?: EditorComments;
 }) {
-  const [collab, setCollab] = useState<(ReturnType<typeof authorizedCollab> & { doc: Y.Doc; connection: CollabWatch; since: number }) | null>(null);
+  const [collab, setCollab] = useState<(PooledDocument & { connection: CollabWatch; since: number }) | null>(null);
   const plugins = usePlugins();
   const qc = useQueryClient();
   const accountId = useSession().user?.id;
@@ -109,23 +110,21 @@ export function PageEditor({
   // A role given or taken opens the page anew. A lock doesn't: `useDocumentEditing` follows it.
   const canWrite = atLeast(page.role, "editor");
   const waited = useRef<number | null>(opened);
-  useEffect(() => {
+  // Before the page is drawn: a document that is already there shows without the lines that stand for one to come.
+  useLayoutEffect(() => {
     if (!accountId) return;
     const since = waited.current ?? performance.now();
     waited.current = null;
-    const doc = new Y.Doc();
-    // To read, until `useDocumentEditing` says that it may be edited.
-    const access = authorizedCollab(collabUrl(), page.id, doc, accountId, false);
+    const document = acquire(page.id, accountId, canWrite);
     // Followed from the start, before the editor shows (it waits for the plugins): nothing it goes through is missed.
-    const connection = watchCollab(access.provider, () => {
+    const connection = watchCollab(document.provider, () => {
       // Refused by the server: the page frame finds out why (in the trash, or no longer shared) and shows it.
       void qc.invalidateQueries({ queryKey: keys.page(page.id) });
     });
-    setCollab({ doc, connection, since, ...access });
+    setCollab({ ...document, connection, since });
     return () => {
       connection.stop();
-      access.destroy();
-      doc.destroy();
+      release(document);
     };
   }, [page.id, qc, accountId, canWrite]);
   // The editor's schema needs the plugins' blocks: without them, their blocks would be dropped from the page.
@@ -218,6 +217,8 @@ function CollabEditor({
       setPeers(others);
     };
     provider.on("awarenessChange", onAwareness);
+    // Who came while this page was kept open (document-pool.ts).
+    onAwareness({ states: Array.from(provider.awareness!.getStates(), ([clientId, state]) => ({ clientId, ...state })) });
     return () => {
       provider.off("awarenessChange", onAwareness);
     };

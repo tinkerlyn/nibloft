@@ -21,7 +21,15 @@ import { verifyDraftAccess } from "../src/lib/draft-access";
 import { refreshGrantAccess } from "../src/lib/live";
 import { liveStream } from "../src/lib/live-stream";
 import { claimOfflineData } from "../src/lib/offline";
-import { accountAuthorization, authorizationNetwork, holdOpenResource, suspendAuthorization, workspaceAuthorization } from "../src/lib/offline-authorization";
+import {
+  accountAuthorization,
+  authorizationGeneration,
+  authorizationNetwork,
+  hasPageAccessLoss,
+  holdOpenResource,
+  suspendAuthorization,
+  workspaceAuthorization,
+} from "../src/lib/offline-authorization";
 import { keys, PAGE_VIEW, pageQuery } from "../src/lib/queries";
 import { fileInfoQuery } from "../src/lib/reader";
 import { readSessionInLanguage, watchSessionAccess } from "../src/lib/session";
@@ -456,25 +464,29 @@ describe("an answer made for someone else", () => {
   });
 });
 
+/** The connection of a page's editor, with a socket that only pretends, and what it is asked to send. */
+function editorOf(id: string, editing: boolean, aside = false) {
+  vi.stubGlobal(
+    "WebSocket",
+    class extends EventTarget {
+      readyState = 0;
+      close() {}
+      send() {}
+    },
+  );
+  const doc = new Y.Doc();
+  const collab = authorizedCollab("ws://nibloft.test/collab", id, doc, "alice", editing, false, aside);
+  cleanups.push(() => doc.destroy(), collab.destroy);
+  const said = vi.spyOn(collab.provider, "sendStateless").mockImplementation(() => {});
+  return { ...collab, token: collab.provider.configuration.token as () => Promise<string>, said };
+}
+
 describe("the editor's connection", () => {
   const connect = (editing = true) => verifyDraftAccess("alice", "one", editing, undefined, "together");
 
   it("asks for the page once it is open, and nothing else, each time it connects", async () => {
     await signedIn();
-    vi.stubGlobal(
-      "WebSocket",
-      Object.assign(
-        class extends EventTarget {
-          readyState = 0;
-          close() {}
-          send() {}
-        },
-      ),
-    );
-    const doc = new Y.Doc();
-    const { provider, destroy } = authorizedCollab("ws://nibloft.test/collab", "one", doc, "alice", true);
-    cleanups.push(() => doc.destroy(), destroy);
-    const token = provider.configuration.token as () => Promise<string>;
+    const { token } = editorOf("one", true);
     for (let i = 0; i < 2; i++) {
       expect(
         await calls(async () => {
@@ -558,6 +570,154 @@ describe("the editor's connection", () => {
   it("leaves the checks before an upload as they were", async () => {
     await signedIn();
     expect(await calls(() => verifyDraftAccess("alice", "one", true))).toEqual(expect.arrayContaining([SIGNED_IN, ACCOUNT, SPACE, "GET /pages/one"]));
+  });
+});
+
+// A page whose link is pointed at, or that was just left (src/editor/document-pool.ts).
+describe("the connection of a page nobody looks at", () => {
+  it("passes the checks of an open one, and says that nobody looks", async () => {
+    await signedIn();
+    await pass(31_000);
+    const { token } = editorOf("two", false, true);
+    const held = gate();
+    const before = route;
+    route = (path, method) => (path === "/pages/two" ? held.answer : before(path, method));
+    sent.length = 0;
+    const answer = token();
+    for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+    // The policies that are due are asked for once the person is known to see the page.
+    expect(sent).toEqual(["GET /pages/two"]);
+    held.open(await before("/pages/two", "GET"));
+    await expect(answer).resolves.toBe("aside");
+    expect(sent).toEqual(expect.arrayContaining([ACCOUNT, SPACE]));
+  });
+
+  it("is refused without a word: only opening the page finds out that it is lost", async () => {
+    await signedIn();
+    await pass(31_000);
+    const generation = authorizationGeneration();
+    const { token, setAside } = editorOf("two", false, true);
+    refuse("two");
+    expect(await calls(() => expect(token()).rejects.toThrow())).toEqual(["GET /pages/two"]);
+    expect(hasPageAccessLoss("two")).toBe(false);
+    expect(authorizationGeneration()).toBe(generation);
+    setAside(false);
+    await expect(token()).rejects.toMatchObject({ status: 404 });
+    expect(hasPageAccessLoss("two")).toBe(true);
+  });
+
+  it("counts as opened from the click on, also with its check under way", async () => {
+    await signedIn();
+    const { token, setAside } = editorOf("two", false, true);
+    const held = gate();
+    route = () => held.answer;
+    const answer = token();
+    setAside(false);
+    held.open(refusal(404));
+    await expect(answer).rejects.toMatchObject({ status: 404 });
+    expect(hasPageAccessLoss("two")).toBe(true);
+  });
+
+  it("isn't asked for ahead where the server doesn't say whose answer it is", async () => {
+    names = false;
+    await signedIn();
+    const { token } = editorOf("two", false, true);
+    expect(await calls(() => expect(token()).rejects.toThrow())).toEqual([]);
+  });
+
+  it("shows nobody there, and tells the server when that changes", async () => {
+    await signedIn();
+    const { provider, token, setAside, said } = editorOf("two", false, true);
+    expect(provider.awareness!.getLocalState()).toBeNull();
+    // As a cursor would.
+    provider.setAwarenessField("user", { name: "Alice" });
+    expect(provider.awareness!.getLocalState()).toBeNull();
+    await token();
+    // Opened before the server let it in.
+    setAside(false);
+    expect(said).not.toHaveBeenCalled();
+    provider.authenticatedHandler("read-write");
+    expect(said.mock.calls).toEqual([["open"]]);
+    provider.setAwarenessField("user", { name: "Alice" });
+    expect(provider.awareness!.getLocalState()).toEqual({ user: { name: "Alice" } });
+    setAside(true);
+    expect(provider.awareness!.getLocalState()).toBeNull();
+    expect(said.mock.calls).toEqual([["open"], ["aside"]]);
+    // Not twice, and as part of the token when it connects again.
+    provider.authenticatedHandler("read-write");
+    expect(said).toHaveBeenCalledTimes(2);
+    setAside(false);
+    await expect(token()).resolves.toBe("session");
+  });
+
+  describe("once it is opened, with its text there already", () => {
+    const shown = async () => {
+      await signedIn();
+      const editor = editorOf("two", false, true);
+      await editor.token();
+      editor.provider.isSynced = true;
+      const line = editor.provider.configuration.websocketProvider.webSocket as { readyState: number };
+      line.readyState = 1;
+      const lost = vi.fn();
+      editor.provider.on("close", lost);
+      return { ...editor, line, lost };
+    };
+
+    it("checks who is signed in and the page, as a new connection does, and stays", async () => {
+      const { setAside, isLive, lost } = await shown();
+      expect(await calls(() => setAside(false))).toEqual(["GET /pages/two"]);
+      expect(await calls(() => setAside(true))).toEqual([]);
+      expect(isLive()).toBe(true);
+      expect(lost).not.toHaveBeenCalled();
+    });
+
+    it("doesn't count from the moment the server closes its connection", async () => {
+      const { isLive, line } = await shown();
+      expect(isLive()).toBe(true);
+      line.readyState = 2;
+      expect(isLive()).toBe(false);
+    });
+
+    it("sends nothing more after the answer that someone else is signed in", async () => {
+      const { setAside, isLive, lost, token } = await shown();
+      cookie = "bob";
+      setAside(false);
+      await vi.waitFor(() => expect(lost).toHaveBeenCalled());
+      expect(isLive()).toBe(false);
+      await expect(token()).rejects.toThrow();
+    });
+
+    it("closes a page that was lost, and leaves a newer connection alone", async () => {
+      const { setAside, isLive, lost, token } = await shown();
+      const held = gate();
+      const before = route;
+      route = () => held.answer;
+      setAside(false);
+      route = before;
+      await token();
+      held.open(Response.json({ error: "unavailable" }, { status: 503 }));
+      for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+      expect(lost).not.toHaveBeenCalled();
+      setAside(true);
+      refuse("two");
+      setAside(false);
+      await vi.waitFor(() => expect(hasPageAccessLoss("two")).toBe(true));
+      expect(isLive()).toBe(false);
+    });
+  });
+
+  it("has no copy on this device", async () => {
+    await signedIn();
+    const { copy, setEditable, setAside } = editorOf("one", false, true);
+    const openCopy = vi.fn();
+    vi.stubGlobal("indexedDB", { open: () => (openCopy(), {}) });
+    setEditable(true);
+    expect(copy(true)).toBeNull();
+    expect(openCopy).not.toHaveBeenCalled();
+    setAside(false);
+    setEditable(true);
+    expect(copy(true)).not.toBeNull();
+    expect(openCopy).toHaveBeenCalledOnce();
   });
 });
 

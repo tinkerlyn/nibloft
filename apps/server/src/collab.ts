@@ -26,7 +26,11 @@ export const CONTENT_FIELD = "default";
 
 export { prosemirrorToText, type ProseMirrorNode };
 
-type CollabContext = { userId: string; device?: undefined } | { userId?: undefined; device: DeviceCollabSocket };
+/**
+ * `aside`: nobody looks at the page there. A browser loads a page ahead, and keeps one that was just left for a moment
+ * (apps/web/src/editor/document-pool.ts). It says so with its token, and with a stateless message when that changes.
+ */
+type CollabContext = { userId: string; device?: undefined; aside?: boolean } | { userId?: undefined; device: DeviceCollabSocket; aside?: undefined };
 
 /** Converts the Yjs representation written by y-prosemirror back to ProseMirror JSON, without needing the editor schema. */
 function yToJson(item: Y.XmlElement | Y.XmlText | Y.XmlFragment): ProseMirrorNode[] {
@@ -178,6 +182,35 @@ export function createCollab(db: Db) {
     recordRoomBaseline(documentName, row?.json);
   }
 
+  /** Pages are connected to this room, and nobody looks at any of them. */
+  function isAside(documentName: string) {
+    const connections = hocuspocus.documents.get(documentName)?.getConnections() ?? [];
+    return connections.length > 0 && connections.every(({ context }) => (context as CollabContext).aside);
+  }
+
+  /**
+   * Once nobody looks at the page any more: what was typed is stored now, and kept as a version, as when the last
+   * connection closes. What stays connected is passive from then on, and leaves no trace of its own.
+   */
+  async function leaveEditingRoom(document: Y.Doc, documentName: string) {
+    const left = () => hocuspocus.documents.get(documentName) === document && !passiveRooms.has(document) && isAside(documentName);
+    if (!left()) return;
+    await hocuspocus.debouncer.executeNow(`onStoreDocument-${documentName}`);
+    if (!left() || dirtyRooms.has(document)) return;
+    try {
+      keepLastVersion(document, documentName);
+    } catch (error) {
+      // Nothing waits for this, so it must not reject. The room stays as it is, and tries again when it is unloaded.
+      return console.error(`[collab] No version kept of ${documentName}`, error);
+    }
+    passiveRooms.add(document);
+  }
+
+  function keepLastVersion(document: Y.Doc, documentName: string) {
+    recordSnapshot(db, documentName, { content: encodeContent(document).json, authors: editors.get(documentName), force: true });
+    editors.delete(documentName);
+  }
+
   function storeDocument(
     tx: DbLike,
     documentName: string,
@@ -238,6 +271,7 @@ export function createCollab(db: Db) {
       requireDocumentRoom(documentName);
       // Viewers and commenters receive updates but cannot send any; nor can anyone while the page is locked.
       connectionConfig.readOnly = !atLeast(role, "editor") || isLocked(db, documentName);
+      if (token === "aside") return { aside: true };
     },
 
     async onLoadDocument({ document, documentName, context }) {
@@ -250,7 +284,7 @@ export function createCollab(db: Db) {
         roomSizes.set(document, roomSizes.get(document)! + update.byteLength);
       });
       // The content as it was before anyone edits it, if the history doesn't have it yet.
-      if (context.device) passiveRooms.add(document);
+      if (context.device || context.aside) passiveRooms.add(document);
       else recordRoomBaseline(documentName, row?.json);
       return document;
     },
@@ -263,15 +297,31 @@ export function createCollab(db: Db) {
           connection.webSocket.close(4000, "revalidate");
           return;
         }
-        startEditingRoom(connection.document, documentName);
+        if (!context.aside) startEditingRoom(connection.document, documentName);
         return;
       }
       const sync = context.device.connected();
       if (sync) connection.handleMessage(sync);
     },
 
-    async onDisconnect({ context }) {
+    async onStateless({ payload, connection, document, documentName }) {
+      const context = connection.context as CollabContext;
+      if (context.device || (payload !== "open" && payload !== "aside")) return;
+      context.aside = payload === "aside";
+      if (context.aside) return leaveEditingRoom(document, documentName);
+      try {
+        startEditingRoom(document, documentName);
+      } catch (error) {
+        // Hocuspocus does not wait for this hook, so it must not reject. Opening the page again tries again.
+        console.error(`[collab] No version kept of ${documentName}`, error);
+        passiveRooms.add(document);
+        connection.webSocket.close(4000, "revalidate");
+      }
+    },
+
+    async onDisconnect({ context, document, documentName }) {
       context.device?.end("revalidate");
+      await leaveEditingRoom(document, documentName);
     },
 
     async onChange({ document, documentName, context }) {
@@ -304,8 +354,7 @@ export function createCollab(db: Db) {
     // And one when the last of them leaves.
     async beforeUnloadDocument({ document, documentName }) {
       if (discardedRooms.has(document) || passiveRooms.has(document)) return;
-      recordSnapshot(db, documentName, { content: encodeContent(document).json, authors: editors.get(documentName), force: true });
-      editors.delete(documentName);
+      keepLastVersion(document, documentName);
     },
   });
   const scheduleStore = hocuspocus.storeDocumentHooks.bind(hocuspocus);
@@ -331,7 +380,7 @@ export function createCollab(db: Db) {
       const room = hocuspocus.documents.get(pageId);
       if (!room) return;
       if (update) Y.applyUpdate(room, update, { source: "local", skipStoreHooks: true });
-      if (update) passiveRooms.delete(room);
+      if (update && !isAside(pageId)) passiveRooms.delete(room);
       committedRooms.add(room);
       dirtyRooms.delete(room);
       roomSizes.set(room, size);

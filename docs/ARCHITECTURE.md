@@ -106,6 +106,14 @@ Server-side writes to an existing Document (including the API's Markdown and MCP
 `writeContent` or `appendContent` in `collab.ts`, so that people with the page open see the change arrive like anyone
 else's. `markdown.ts` and `markdown-in.ts` turn content into Markdown and back; `history.ts` keeps versions.
 
+In the browser, a Document outlives its editor for a moment (`editor/document-pool.ts`): one that was just left stays
+connected for up to 30 seconds, and one whose link is pointed at is connected ahead. Three at most, and none after a
+loss of access, a lock, a sign-out or a closed connection. Opening one shows its text at once and beside that asks who
+is signed in and what they may do with the page, as a new connection does. Nobody looks at such a page, so its
+connection says that it is "aside", as its token (`aside` instead of `session`) or as a stateless message (`aside`,
+`open`) when that changes. For the server, a room with only such connections is like one that nobody has open: what
+was typed is stored and kept as a version at once, and nothing more is written.
+
 ## Page types and the surface store
 
 `pages.kind` is the structural role (`page`, `row`, `database` or `block`). The nullable `pages.page_type` column
