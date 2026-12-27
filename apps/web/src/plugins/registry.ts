@@ -2,12 +2,14 @@ import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { currentLocale, FormulaError, t, registerFormulaFunction, type ClientPluginInfo, type Locale } from "@nibloft/shared";
-import { apiWithSource, ApiError, beginApiOperation } from "../lib/api";
+import { apiIfChanged, ApiError, beginApiOperation } from "../lib/api";
 import {
   acceptPluginList, personalPluginRefusal, pluginPolicy, pluginPolicySession, refreshWorkspacePluginDecision, subscribeClientPolicy,
   waitForAccountPolicy, workspacePluginDecision, workspacePluginRefusal, workspacePluginVersion,
 } from "../lib/client-policy";
+import { keepPlugins, readKeptPlugins, type PluginList } from "../lib/kept-plugins";
 import { setModulesOff } from "../lib/modules";
+import { canUseOfflineOwner } from "../lib/offline";
 import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
 import { authorizedPageWorkspace, hasPageAccessLoss, subscribeAuthorization, subscribeAuthorizationFence, subscribeResourceLoss, workspaceAuthorization } from "../lib/offline-authorization";
 import type { SelectionPanel } from "../editor/selectionPanel";
@@ -258,6 +260,10 @@ const renderers = new Map<string, React.ComponentType<PluginBlockProps>>();
 const loaded = new Map<string, Promise<void>>();
 const formulaStubs = new Map<string, () => void>();
 const formulaPlugins = new Map<string, string>();
+/** Plugins whose browser code is on its way. */
+const arriving = new Set<string>();
+/** Where the policy of a space last let a plugin draw: see KeptPlugins. */
+const drawnIn = new Set<string>();
 const enabled = new Set<string>();
 const enabledVersions = new Map<string, object>();
 let catalogueAccount: string | undefined;
@@ -305,9 +311,12 @@ export function subscribeToAppPlugins(listener: () => void) {
   return () => appListeners.delete(listener);
 }
 
-export function pluginAvailableInWorkspace(id: string, workspaceId?: string | null, pageId?: string) {
-  return !!workspaceId && pluginAvailable(id) && workspacePluginDecision(workspaceId, id) === "allowed" &&
+const reaches = (id: string, workspaceId?: string | null, pageId?: string): workspaceId is string =>
+  !!workspaceId && pluginAvailable(id) &&
     (!pageId || (!hasPageAccessLoss(pageId) && (authorizedPageWorkspace(pageId) ?? workspaceId) === workspaceId));
+
+export function pluginAvailableInWorkspace(id: string, workspaceId?: string | null, pageId?: string) {
+  return reaches(id, workspaceId, pageId) && workspacePluginDecision(workspaceId, id) === "allowed";
 }
 
 export function capturePluginAccess(id: string, workspaceId?: string | null, pageId?: string) {
@@ -552,10 +561,25 @@ export const fileCellSources = (workspaceId?: string | null, databaseId?: string
 
 /**
  * Whether a plugin draws content here. `undefined` is a public page: visitors have no space whose policy could be read,
- * so the plugin only has to be on. `null` is a space that isn't known (yet): refused.
+ * so the plugin only has to be on. `null` is a space that isn't known (yet): refused. While the policy of the space can't
+ * be asked for, offline for example, what it last said counts. Only for what is shown: everything a plugin does goes by
+ * `pluginAvailableInWorkspace`.
  */
-const drawsIn = (pluginId: string, workspaceId: string | null | undefined, resourceId?: string) =>
-  workspaceId === undefined ? pluginAvailable(pluginId) : pluginAvailableInWorkspace(pluginId, workspaceId, resourceId);
+function drawsIn(pluginId: string, workspaceId: string | null | undefined, resourceId?: string) {
+  if (workspaceId === undefined) return pluginAvailable(pluginId);
+  if (!reaches(pluginId, workspaceId, resourceId)) return false;
+  const place = `${workspaceId}:${pluginId}`;
+  const decision = workspacePluginDecision(workspaceId, pluginId);
+  if (decision === "unknown") return drawnIn.has(place) && workspaceAuthorization(workspaceId) !== "locked";
+  const allowed = decision === "allowed";
+  if (allowed !== drawnIn.has(place)) {
+    if (allowed) drawnIn.add(place);
+    else drawnIn.delete(place);
+    const kept = readKept();
+    if (kept) keepPlugins(pluginPolicy()!.accountId, { ...kept, drawnIn: [...drawnIn] });
+  }
+  return allowed;
+}
 
 /** The cell component of a plugin's column type, when the plugin is on. */
 export const propertyCell = (pluginId: string, typeId: string, workspaceId: string | null | undefined, databaseId?: string) =>
@@ -563,6 +587,10 @@ export const propertyCell = (pluginId: string, typeId: string, workspaceId: stri
 
 export const blockRenderer = (pluginId: string, blockId: string, workspaceId: string | null | undefined, pageId?: string) =>
   drawsIn(pluginId, workspaceId, pageId) ? renderers.get(`${pluginId}.${blockId}`) : undefined;
+
+/** Whether a block will be drawn as soon as its plugin's code is there. */
+export const blockArriving = (pluginId: string, workspaceId: string | null | undefined, pageId?: string) =>
+  arriving.has(pluginId) && drawsIn(pluginId, workspaceId, pageId);
 
 /** Embed providers declared by the plugins that are on and allowed in this space. */
 export const embedProviders = (workspaceId: string | null, pageId?: string) =>
@@ -723,6 +751,8 @@ export function setEnabledPlugins(ids: readonly string[]) {
       commandLists,
       accountSections,
       liveHandlers,
+      arriving,
+      drawnIn,
     ]) {
       contributions.clear();
     }
@@ -741,42 +771,16 @@ export function setEnabledPlugins(ids: readonly string[]) {
   appPluginsChanged();
 }
 
-export async function loadPlugins(signal?: AbortSignal): Promise<ClientPluginInfo[]> {
-  const policy = pluginPolicy();
-  const principal = pluginPolicySession();
-  const {
-    data: { plugins, modulesOff },
-    fromOffline,
-  } = await apiWithSource<{ plugins: (ClientPluginInfo & { embeds?: EmbedProvider[] })[]; modulesOff?: string[] }>("/plugins", signal);
-  const checkSession = () => {
-    signal?.throwIfAborted();
-    if (principal !== pluginPolicySession()) throw new DOMException("Plugin session changed", "AbortError");
-  };
-  checkSession();
-  if (!fromOffline && plugins.some((p) => p.enabled)) acceptPluginList(policy);
-  setModulesOff(modulesOff ?? []);
-  // An older server sends none, and visitors without an account get none: a public page brings its own.
+/** The list this account last got, while the session here is still that account's. */
+function readKept() {
+  const accountId = pluginPolicy()?.accountId;
+  return accountId && canUseOfflineOwner(accountId) ? readKeptPlugins(accountId) : undefined;
+}
+
+/** Makes a list of plugins the one in use: what is on, and what the app has to know of it. Their code comes apart. */
+function adoptList(plugins: PluginList["plugins"]) {
   for (const p of plugins) embeds.set(p.id, p.embeds ?? []);
   setEnabledPlugins(plugins.filter((p) => p.enabled).map((p) => p.id));
-  const generation = catalogueGeneration;
-  await Promise.all(
-    plugins
-      .filter((p) => p.enabled && p.clientUrl)
-      .map((p) => {
-        let promise = loaded.get(p.clientUrl!);
-        if (!promise) {
-          const url = p.clientUrl!;
-          promise = loadClient(p, generation).catch((error) => {
-            // A failed import must not permanently suppress later activation.
-            if (catalogueGeneration === generation) loaded.delete(url);
-            console.warn(`Plugin ${p.id}: could not load its browser code`, error);
-          });
-          loaded.set(url, promise);
-        }
-        return promise;
-      }),
-  );
-  checkSession();
   // Formula functions of plugins are computed by the server; the editor only needs to know them.
   const names = new Set<string>();
   formulaPlugins.clear();
@@ -797,6 +801,70 @@ export async function loadPlugins(signal?: AbortSignal): Promise<ClientPluginInf
     }
   }
   for (const [name, remove] of formulaStubs) if (!names.has(name)) (remove(), formulaStubs.delete(name));
+}
+
+function loadClients(plugins: ClientPluginInfo[]) {
+  const generation = catalogueGeneration;
+  return Promise.all(
+    plugins
+      .filter((p) => p.enabled && p.clientUrl)
+      .map((p) => {
+        let promise = loaded.get(p.clientUrl!);
+        if (!promise) {
+          const url = p.clientUrl!;
+          arriving.add(p.id);
+          promise = loadClient(p, generation)
+            .catch((error) => {
+              // A failed import must not permanently suppress later activation.
+              if (catalogueGeneration === generation) loaded.delete(url);
+              console.warn(`Plugin ${p.id}: could not load its browser code`, error);
+            })
+            .then(() => {
+              if (catalogueGeneration !== generation) return;
+              arriving.delete(p.id);
+              appPluginsChanged();
+            });
+          loaded.set(url, promise);
+        }
+        return promise;
+      }),
+  );
+}
+
+/**
+ * Starts with the list this device kept, if it has one: what it says is on shows until the server has answered, or for as
+ * long as it can't be reached. Modules aren't taken from it: the page itself says which are off, and is newer.
+ */
+export function startFromKept(): ClientPluginInfo[] | undefined {
+  const kept = readKept();
+  if (!kept) return undefined;
+  adoptList(kept.plugins);
+  for (const place of kept.drawnIn) drawnIn.add(place);
+  void loadClients(kept.plugins);
+  appPluginsChanged();
+  return kept.plugins;
+}
+
+export async function loadPlugins(signal?: AbortSignal): Promise<ClientPluginInfo[]> {
+  const policy = pluginPolicy();
+  const principal = pluginPolicySession();
+  const kept = readKept();
+  const { data, etag, fromOffline } = await apiIfChanged<PluginList>("/plugins", kept?.etag, signal);
+  const checkSession = () => {
+    signal?.throwIfAborted();
+    if (principal !== pluginPolicySession()) throw new DOMException("Plugin session changed", "AbortError");
+  };
+  checkSession();
+  // Without data, the one kept still holds.
+  const { plugins, modulesOff } = data ?? kept!;
+  if (!fromOffline && plugins.some((p) => p.enabled)) acceptPluginList(policy);
+  setModulesOff(modulesOff ?? []);
+  adoptList(plugins);
+  if (data && etag && policy && !fromOffline && canUseOfflineOwner(policy.accountId)) {
+    keepPlugins(policy.accountId, { etag, plugins, modulesOff, drawnIn: [...drawnIn] });
+  }
+  await loadClients(plugins);
+  checkSession();
   appPluginsChanged();
   return plugins;
 }
@@ -810,7 +878,11 @@ export function usePluginPropertyTypes(workspaceId: string | null | undefined, d
   })));
 }
 
-/** Installed plugins, with the browser code of the enabled ones loaded. Pages wait for it: their content may hold plugin blocks. */
+/**
+ * Installed plugins. Pages wait for them: their content may hold plugin blocks. With a list kept from an earlier visit
+ * they come at once, and `dataUpdatedAt` is 0 until the server has answered; without one, once the code of the enabled
+ * ones is loaded. A failed refresh leaves the list as it was, and the editors made from it.
+ */
 export function usePlugins() {
   const policy = React.useSyncExternalStore(subscribeClientPolicy, pluginPolicy);
   const { user, loading } = useSession();
@@ -819,15 +891,10 @@ export function usePlugins() {
   const key = ["plugins", accountId] as const;
   return useQuery({
     queryKey: key,
-    queryFn: async ({ signal }) => {
-      try {
-        return await loadPlugins(signal);
-      } catch (error) {
-        const previous = qc.getQueryData<ClientPluginInfo[]>(key);
-        // Keep the editor's existing block schema during a failed background refresh.
-        if (previous && error instanceof ApiError && error.status === 0) return previous;
-        throw error;
-      }
+    queryFn: ({ signal }) => {
+      const kept = accountId && accountId === pluginPolicy()?.accountId && !qc.getQueryData(key) ? startFromKept() : undefined;
+      if (kept) qc.setQueryData(key, kept, { updatedAt: 0 });
+      return loadPlugins(signal);
     },
     enabled: !loading && accountId === policy?.accountId,
     staleTime: Infinity,

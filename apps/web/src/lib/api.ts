@@ -172,8 +172,8 @@ export function apiWithTag<T>(path: string, init: RequestOptions = {}) {
  * A GET answered "not modified" (data: null) when the server's version is still `etag`, so that refreshing a large
  * answer that didn't change costs neither the download nor the parsing.
  */
-export function apiIfChanged<T>(path: string, etag: string | null | undefined) {
-  return request<T>(path, { etag });
+export function apiIfChanged<T>(path: string, etag: string | null | undefined, signal?: AbortSignal) {
+  return request<T>(path, { etag, signal });
 }
 
 let ahead: (() => boolean) | undefined;

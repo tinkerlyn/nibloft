@@ -13,6 +13,7 @@ import {
   subscribeAuthorization,
   subscribeAuthorizationFence,
 } from "./offline-authorization";
+import { forgetPlugins } from "./kept-plugins";
 import { draftAccessError, mayUseDraft, verifyDraftAccess } from "./draft-access";
 import { endPolicySession, pluginPolicy, policyMessage, refreshClientPolicy, refreshWorkspacePluginDecision, waitForClientPolicy } from "./client-policy";
 import { sessionChanging, sessionStamp, stableSession, subscribeToSessionChange } from "./session-change";
@@ -590,6 +591,7 @@ export async function clearOfflineData({ keepEdits = false, pendingSignOut = fal
   } catch {
     pausedInMemory = true;
   }
+  if (!keepEdits || pendingSignOut) forgetPlugins();
   notify();
   window.dispatchEvent(new Event(OFFLINE_PAUSED_KEY));
 
@@ -661,6 +663,7 @@ export async function claimOfflineData(userId: string, isCurrentSession = () => 
     saveJournal(userId, { ...journal, sessionStamp: stamp });
   }
   if (previous !== userId) {
+    forgetPlugins(userId);
     activeOwner = null;
     notify();
   }

@@ -144,6 +144,27 @@ describe("plugins", () => {
     expect((await alice.get("/api/plugins/demo/hello/x")).statusCode).toBe(404);
   });
 
+  it("answers that the list hasn't changed, until it has for that account", async () => {
+    const list = (client: Client, tag?: string) => client.request("GET", "/api/plugins", undefined, tag ? { "if-none-match": tag } : {});
+    const first = await list(alice);
+    const tag = first.headers.etag as string;
+    expect(first.headers["cache-control"]).toBe("private, no-store");
+    const same = await list(alice, tag);
+    expect([same.statusCode, same.body]).toEqual([304, ""]);
+    // A visitor without an account gets another list: no embed providers.
+    expect((await list(new Client(app), tag)).statusCode).toBe(200);
+    for (const [id, field] of [
+      ["embed", "plugins"],
+      ["core_graph", "modulesOff"],
+    ]) {
+      const before = (await list(alice)).headers.etag as string;
+      await boris.patch(`/api/admin/plugins/${id}`, { enabled: false });
+      const changed = await list(alice, before);
+      expect(changed.statusCode, field).toBe(200);
+      expect(changed.headers.etag).not.toBe(before);
+    }
+  });
+
   it("turning a plugin on: routes, encrypted settings, formula functions; turning it off stops everything", async () => {
     const res = await boris.patch("/api/admin/plugins/demo", { enabled: true, values: { token: "s3cret-value", mode: "b" } });
     expect(res.statusCode, res.body).toBe(200);
@@ -308,7 +329,9 @@ describe("embed providers", () => {
   });
 
   it("reach visitors only for the sites the public page names", async () => {
-    await boris.patch("/api/admin/plugins/embed", { values: { allowedSites: "https://grafana.example.org https://secret.example.org https://grafana.example" } });
+    await boris.patch("/api/admin/plugins/embed", {
+      values: { allowedSites: "https://grafana.example.org https://secret.example.org https://grafana.example" },
+    });
     const pageId = await boris.createPage(await boris.personalWorkspace(), "Status");
     const data = JSON.stringify({ kind: "frame", url: "https://GRAFANA.example.org:443/d/1" });
     app.db

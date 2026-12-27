@@ -29,6 +29,7 @@ import { subscribeToAppPlugins, usePlugins } from "../plugins/registry";
 import { usePluginResourceWorkspace } from "../plugins/resourceScope";
 import { Popover } from "../database/Popover";
 import { baseExtensions } from "./extensions";
+import { useKeptCursor, usePluginSchema } from "./pluginSchema";
 import { createSuggestionExtension } from "./suggestion";
 import { mentionItems, mentionRowItems, slashItems, type CommandContext } from "./commands";
 import { BlockShortcuts } from "./blockActions";
@@ -177,7 +178,14 @@ function SyncedContent({
           </div>
         </Popover>
       )}
-      <SyncedEditor id={id} canEdit={canEdit} canWrite={atLeast(block.role, "editor")} ancestors={[...ancestors, id]} plugins={plugins.data} />
+      <SyncedEditor
+        id={id}
+        canEdit={canEdit}
+        canWrite={atLeast(block.role, "editor")}
+        ancestors={[...ancestors, id]}
+        plugins={plugins.data}
+        pluginsConfirmed={plugins.dataUpdatedAt > 0}
+      />
     </div>
   );
 }
@@ -187,14 +195,14 @@ function SyncedEditor({
   id,
   canEdit,
   canWrite,
-  ancestors,
-  plugins,
+  ...inner
 }: {
   id: string;
   canEdit: boolean;
   canWrite: boolean;
   ancestors: string[];
   plugins: ClientPluginInfo[];
+  pluginsConfirmed: boolean;
 }) {
   const [collab, setCollab] = useState<(ReturnType<typeof authorizedCollab> & { doc: Y.Doc }) | null>(null);
   const accountId = useSession().user?.id;
@@ -213,7 +221,7 @@ function SyncedEditor({
     };
   }, [id, accountId, canWrite]);
   if (!collab) return null;
-  return <InnerEditor key={id} id={id} editable={editing} ancestors={ancestors} plugins={plugins} doc={collab.doc} provider={collab.provider} />;
+  return <InnerEditor key={id} id={id} editable={editing} {...inner} doc={collab.doc} provider={collab.provider} />;
 }
 
 /** Blocks of the "/" menu left out inside a synced block: they would make pages under its hidden page. */
@@ -224,6 +232,7 @@ function InnerEditor({
   editable,
   ancestors,
   plugins,
+  pluginsConfirmed,
   doc,
   provider,
 }: {
@@ -231,6 +240,7 @@ function InnerEditor({
   editable: boolean;
   ancestors: string[];
   plugins: ClientPluginInfo[];
+  pluginsConfirmed: boolean;
   doc: Y.Doc;
   provider: HocuspocusProvider;
 }) {
@@ -262,9 +272,12 @@ function InnerEditor({
     }),
     [id, plugins, pluginCanWrite, user?.id, qc, refreshPages],
   );
+  const pluginSchema = usePluginSchema(plugins, pluginsConfirmed);
   const editorRef = useRef<ReturnType<typeof useEditor>>(null);
+  const keptCursor = useKeptCursor(editorRef);
   const editor = useEditor(
     {
+      ...keptCursor,
       editable,
       extensions: [
         ...baseExtensions({
@@ -276,7 +289,7 @@ function InnerEditor({
           navigate: (path) => navigateRef.current(path),
           syncedAncestors: ancestors,
         }),
-        Collaboration.configure({ document: doc }),
+        Collaboration.configure({ document: doc, ySyncOptions: pluginSchema.sync }),
         CollaborationCaret.configure({ provider, user: { name: user?.name ?? "?", color: colorFor(user?.id ?? "") } }),
         createSuggestionExtension("slashCommands", "/", slashItems(ctx, NOT_INSIDE), t("editor.noCommand"), undefined, subscribeToAppPlugins),
         createSuggestionExtension("pageMentions", "@", mentionItems(ctx), t("editor.noPage"), mentionRowItems(ctx)),
@@ -292,7 +305,7 @@ function InnerEditor({
         },
       },
     },
-    [doc, provider],
+    [doc, provider, pluginSchema.version],
   );
   editorRef.current = editor;
   const uploads = useEditorUploads(editor, id, editable);
