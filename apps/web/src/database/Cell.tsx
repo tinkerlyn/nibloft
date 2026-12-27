@@ -65,6 +65,34 @@ export interface CellProps {
 const LINK_VALUE = "inline-block max-w-full truncate align-top";
 const empty = () => <span className="text-neutral-300 dark:text-neutral-600">{t("cell.empty")}</span>;
 
+/** A row's value where it is only shown: on a card, on a line of a list, on a public page. */
+export function ReadOnlyCell({
+  data,
+  prop,
+  row,
+  ...rest
+}: Pick<CellProps, "prop" | "fileUrl" | "rowHref"> & {
+  /** The database the row is in, or as much of it as a public page has. */
+  data: { id?: string; people: CellProps["people"]; related?: CellProps["related"]; rollupTargets: Record<string, DatabaseProperty | null> };
+  row: { id: string; values: Record<string, CellValue> };
+}) {
+  return (
+    <Cell
+      {...rest}
+      prop={prop}
+      value={row.values[prop.id] ?? null}
+      rowId={row.id}
+      databaseId={data.id}
+      people={data.people}
+      related={data.related}
+      rollupTarget={data.rollupTargets[prop.id]}
+      editable={false}
+      variant="panel"
+      onChange={() => {}}
+    />
+  );
+}
+
 /** Displays a cell and edits it in place, with an editor suited to the column type. */
 export function Cell(props: CellProps) {
   const { prop, value, editable } = props;

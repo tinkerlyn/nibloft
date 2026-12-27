@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useState, type ButtonHTMLAttributes, type ReactNode } from "react";
 import {
   AlertTriangle,
   Check,
@@ -77,7 +77,6 @@ export function NotebookToolbar(props: ToolbarProps) {
   const { editable, narrow, tools, onTools, scale, zoomMode, onZoom } = props;
   const [styleMenu, setStyleMenu] = useState<HTMLElement | null>(null);
   const [more, setMore] = useState<HTMLElement | null>(null);
-  const mod = isMac() ? "⌘" : "Ctrl+";
   const setTool = (tool: ToolId) => onTools({ ...tools, tool });
 
   const toolButtons: { id: ToolId; icon: ReactNode; label: string; key: string }[] = [
@@ -144,29 +143,7 @@ export function NotebookToolbar(props: ToolbarProps) {
           ) : (
             style
           )}
-          <span className="mx-1 h-5 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" aria-hidden />
-          <button
-            type="button"
-            className={iconBtn}
-            onClick={props.onUndo}
-            disabled={!props.canUndo}
-            title={`${t("ink.undo")} (${mod}Z)`}
-            aria-label={t("ink.undo")}
-            aria-keyshortcuts="Control+Z Meta+Z"
-          >
-            <Undo2 size={15} />
-          </button>
-          <button
-            type="button"
-            className={iconBtn}
-            onClick={props.onRedo}
-            disabled={!props.canRedo}
-            title={`${t("ink.redo")} (${isMac() ? "⇧⌘Z" : "Ctrl+Y"})`}
-            aria-label={t("ink.redo")}
-            aria-keyshortcuts="Shift+Meta+Z Control+Y"
-          >
-            <Redo2 size={15} />
-          </button>
+          <HistoryButtons {...props} />
           {!narrow && (
             <button
               type="button"
@@ -268,23 +245,7 @@ export function NotebookToolbar(props: ToolbarProps) {
                 </button>
               </div>
             )}
-            {editable && (
-              <fieldset className="px-2 py-1">
-                <legend className="pb-1 text-xs text-neutral-500">{t("ink.fingerDrawing")}</legend>
-                {(["auto", "on", "off"] as FingerDrawing[]).map((value) => (
-                  <label key={value} className={`${menuRow} cursor-pointer`}>
-                    <input
-                      type="radio"
-                      name="finger-drawing"
-                      checked={tools.fingerDrawing === value}
-                      onChange={() => onTools({ ...tools, fingerDrawing: value })}
-                      className="accent-neutral-700"
-                    />
-                    {t(value === "auto" ? "ink.fingerAuto" : value === "on" ? "ink.fingerOn" : "ink.fingerOff")}
-                  </label>
-                ))}
-              </fieldset>
-            )}
+            {editable && <FingerDrawingChoice tools={tools} onTools={onTools} name="finger-drawing" off={t("ink.fingerOff")} />}
             {props.darkTheme && (
               <label className={`${menuRow} cursor-pointer`}>
                 <input type="checkbox" checked={props.darkPaper} onChange={(e) => props.onDarkPaper(e.target.checked)} className="accent-neutral-700" />
@@ -297,6 +258,113 @@ export function NotebookToolbar(props: ToolbarProps) {
           </div>
         </Popover>
       )}
+    </div>
+  );
+}
+
+/** Undo and redo, after a line that sets them apart from the tools. */
+export function HistoryButtons({ canUndo, canRedo, onUndo, onRedo }: Pick<ToolbarProps, "canUndo" | "canRedo" | "onUndo" | "onRedo">) {
+  return (
+    <>
+      <span className="mx-1 h-5 w-px shrink-0 bg-neutral-200 dark:bg-neutral-700" aria-hidden />
+      <button
+        type="button"
+        className={iconBtn}
+        onClick={onUndo}
+        disabled={!canUndo}
+        title={`${t("ink.undo")} (${isMac() ? "⌘" : "Ctrl+"}Z)`}
+        aria-label={t("ink.undo")}
+        aria-keyshortcuts="Control+Z Meta+Z"
+      >
+        <Undo2 size={15} />
+      </button>
+      <button
+        type="button"
+        className={iconBtn}
+        onClick={onRedo}
+        disabled={!canRedo}
+        title={`${t("ink.redo")} (${isMac() ? "⇧⌘Z" : "Ctrl+Y"})`}
+        aria-label={t("ink.redo")}
+        aria-keyshortcuts="Shift+Meta+Z Control+Y"
+      >
+        <Redo2 size={15} />
+      </button>
+    </>
+  );
+}
+
+/** The "finger drawing" choice of the menus; `off` says what a finger does instead. */
+export function FingerDrawingChoice({ tools, onTools, name, off }: { tools: ToolSettings; onTools: (next: ToolSettings) => void; name: string; off: string }) {
+  return (
+    <fieldset className="px-2 py-1">
+      <legend className="pb-1 text-xs text-neutral-500">{t("ink.fingerDrawing")}</legend>
+      {(["auto", "on", "off"] as FingerDrawing[]).map((value) => (
+        <label key={value} className={`${menuRow} cursor-pointer`}>
+          <input
+            type="radio"
+            name={name}
+            checked={tools.fingerDrawing === value}
+            onChange={() => onTools({ ...tools, fingerDrawing: value })}
+            className="accent-neutral-700"
+          />
+          {value === "off" ? off : t(value === "auto" ? "ink.fingerAuto" : "ink.fingerOn")}
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** One choice of a row of them: a colour, a fill, a width, a size. `inked`: it is drawn in the text's colour. */
+export function Choice({
+  on,
+  label,
+  inked,
+  className = "",
+  ...button
+}: ButtonHTMLAttributes<HTMLButtonElement> & { on: boolean; label: string; inked?: boolean }) {
+  const look = on
+    ? `bg-neutral-100 dark:bg-neutral-800${inked ? " text-neutral-900 dark:text-neutral-100" : ""}`
+    : `hover:bg-neutral-100 dark:hover:bg-neutral-800${inked ? " text-neutral-500 dark:text-neutral-400" : ""}`;
+  return (
+    <button
+      type="button"
+      role="radio"
+      aria-checked={on}
+      title={label}
+      aria-label={label}
+      {...button}
+      className={`flex h-7 w-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${className} ${look}`}
+    />
+  );
+}
+
+export function ColorSwatches<C extends string>({
+  colors,
+  current,
+  name,
+  paint,
+  onPick,
+}: {
+  colors: readonly C[];
+  current?: C;
+  name: (color: C) => string;
+  /** The swatch's paint; none for the colour that follows the theme. */
+  paint: (color: C) => string | undefined;
+  onPick: (color: C) => void;
+}) {
+  return (
+    <div className="flex items-center gap-0.5" role="radiogroup" aria-label={t("ink.color")}>
+      {colors.map((color) => {
+        const background = paint(color);
+        return (
+          <Choice key={color} on={current === color} label={name(color)} onClick={() => onPick(color)}>
+            <span
+              className={`block h-4 w-4 rounded-full ${background === undefined ? "bg-neutral-900 dark:bg-neutral-100" : ""} ${current === color ? "ring-2 ring-neutral-400 ring-offset-1 ring-offset-white dark:ring-offset-neutral-900" : ""}`}
+              style={background === undefined ? undefined : { background }}
+            />
+          </Choice>
+        );
+      })}
     </div>
   );
 }
@@ -341,27 +409,13 @@ export function ToolStyle({ tools, onTools }: { tools: ToolSettings; onTools: (n
   const current = tools[tool];
   return (
     <div className="flex flex-wrap items-center gap-1">
-      <div className="flex items-center gap-0.5" role="radiogroup" aria-label={t("ink.color")}>
-        {colors.map((color) => (
-          <button
-            key={color}
-            type="button"
-            role="radio"
-            aria-checked={current.color === color}
-            title={colorName(color)}
-            aria-label={colorName(color)}
-            onClick={() => onTools({ ...tools, [tool]: { ...current, color } })}
-            className={`flex h-7 w-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-              current.color === color ? "bg-neutral-100 dark:bg-neutral-800" : "hover:bg-neutral-100 dark:hover:bg-neutral-800"
-            }`}
-          >
-            <span
-              className={`block h-4 w-4 rounded-full ${current.color === color ? "ring-2 ring-neutral-400 ring-offset-1 ring-offset-white dark:ring-offset-neutral-900" : ""}`}
-              style={{ background: swatch(color) }}
-            />
-          </button>
-        ))}
-      </div>
+      <ColorSwatches
+        colors={colors}
+        current={current.color}
+        name={colorName}
+        paint={swatch}
+        onPick={(color) => onTools({ ...tools, [tool]: { ...current, color } })}
+      />
       <Widths
         values={widths}
         current={current.width}
@@ -394,26 +448,20 @@ export function Widths({
   return (
     <div className="flex items-center gap-0.5" role="radiogroup" aria-label={t("ink.thickness")}>
       {values.map((value, i) => (
-        <button
+        <Choice
           key={value}
-          type="button"
-          role="radio"
-          aria-checked={current === value}
+          on={current === value}
+          inked
+          label={label(i + 1)}
           title={`${label(i + 1)} (${i + 1})`}
-          aria-label={label(i + 1)}
           aria-keyshortcuts={String(i + 1)}
           onClick={() => onPick(value)}
-          className={`flex h-7 w-7 items-center justify-center rounded-md outline-none focus-visible:ring-2 focus-visible:ring-neutral-400/60 ${
-            current === value
-              ? "bg-neutral-100 text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100"
-              : "text-neutral-500 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800"
-          }`}
         >
           <span
             className={`block rounded-full ${eraser ? "border border-current" : "bg-current"}`}
             style={{ width: 3 + i * (eraser ? 4 : 3), height: 3 + i * (eraser ? 4 : 3) }}
           />
-        </button>
+        </Choice>
       ))}
     </div>
   );

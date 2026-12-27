@@ -1,3 +1,4 @@
+import { reducedMotion } from "../../lib/dom";
 import { whenHidden } from "../../lib/hidden";
 import { InputPolicy } from "./policy";
 import { tiltToAngles } from "./capture";
@@ -55,8 +56,6 @@ function sampleOf(e: PointerEvent): RawSample {
   }
   return s;
 }
-
-const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 export interface InkInput {
   policy: InputPolicy;

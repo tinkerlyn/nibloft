@@ -47,6 +47,7 @@ import {
   type DrawingTool,
 } from "@nibloft/shared";
 import { randomId } from "../lib/browser";
+import { downloadBlob } from "../lib/dom";
 
 type Tool = DrawingTool | "eraser" | "select" | "hand";
 /** A change to the drawing: strokes taken out, strokes put in (a moved stroke is both, with the same id). */
@@ -195,14 +196,7 @@ export function DrawingBlockView({ node, updateAttributes, editor }: NodeViewPro
     canRedo: history.undone.length > 0,
   };
 
-  const download = () => {
-    const blob = new Blob([drawingToSvg(strokes, height)], { type: "image/svg+xml" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `${t("drawing.title")}.svg`;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-  };
+  const download = () => downloadBlob(new Blob([drawingToSvg(strokes, height)], { type: "image/svg+xml" }), `${t("drawing.title")}.svg`);
 
   return (
     <NodeViewWrapper className="drawing-block group/drawing my-2" contentEditable={false} data-drawing="">

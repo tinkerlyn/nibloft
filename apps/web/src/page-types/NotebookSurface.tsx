@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { Fragment, useState, type ReactNode } from "react";
 import { atLeast, t } from "@nibloft/shared";
+import { downloadBlob } from "../lib/dom";
 import { useSession } from "../lib/session";
 import Notebook from "../surface/notebook/NotebookSurface";
 import { useSurfaceStatus } from "../surface/store";
@@ -10,22 +11,56 @@ import { SurfaceStatus, UnsupportedSurface } from "./SurfaceStatus";
 import type { SurfaceProps } from "./registry";
 
 export default function NotebookSurface({ page }: SurfaceProps) {
-  const { user } = useSession();
-  const store = useSurfaceStore(page.id, { type: "notebook", accountId: user?.id, workspaceId: page.workspaceId, readOnly: !atLeast(page.role, "editor") || page.locked });
-  return store ? (
-    <NotebookPage key={`${user?.id}:${page.id}`} page={page} store={store} />
-  ) : (
-    <SurfaceFrame page={page}>
-      <SurfaceStatus loading>{t("notebook.loading")}</SurfaceStatus>
-    </SurfaceFrame>
+  return (
+    <SyncedSurface page={page} type="notebook" loading={t("notebook.loading")}>
+      {(store) => <NotebookPage page={page} store={store} />}
+    </SyncedSurface>
   );
 }
 
 function NotebookPage({ page, store }: SurfaceProps & { store: SyncedSurfaceStore }) {
-  const status = useSurfaceStatus(store);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  return (
+    <SyncedPage page={page} store={store} above={<div ref={setToolbar} />}>
+      {(canEdit) => <Notebook pageId={page.id} workspaceId={page.workspaceId} store={store} canEdit={canEdit} toolbarSlot={toolbar} />}
+    </SyncedPage>
+  );
+}
+
+/** A Notebook's or Whiteboard's store, and the frame while it opens. A new one for another page or account. */
+export function SyncedSurface({
+  page,
+  type,
+  loading,
+  children,
+}: SurfaceProps & { type: "notebook" | "whiteboard"; loading: string; children: (store: SyncedSurfaceStore) => ReactNode }) {
+  const { user } = useSession();
+  const store = useSurfaceStore(page.id, { type, accountId: user?.id, workspaceId: page.workspaceId, readOnly: !atLeast(page.role, "editor") || page.locked });
+  return store ? (
+    <Fragment key={`${user?.id}:${page.id}`}>{children(store)}</Fragment>
+  ) : (
+    <SurfaceFrame page={page}>
+      <SurfaceStatus loading>{loading}</SurfaceStatus>
+    </SurfaceFrame>
+  );
+}
+
+/** The canvas in the page frame, with the save, recovery and failure states of a synced surface. */
+export function SyncedPage({
+  page,
+  store,
+  loading,
+  above,
+  children,
+}: SurfaceProps & { store: SyncedSurfaceStore; loading?: string; above?: ReactNode; children: (canEdit: boolean) => ReactNode }) {
+  const status = useSurfaceStatus(store);
   const recovery = <NotebookRecovery store={store} />;
-  if (status.error === "access" || status.error === "session") return <NotebookUnavailable store={store}>{recovery}</NotebookUnavailable>;
+  if (status.error === "access" || status.error === "session")
+    return (
+      <NotebookUnavailable store={store} loading={loading}>
+        {recovery}
+      </NotebookUnavailable>
+    );
 
   const canEdit = !!status.canEdit && atLeast(page.role, "editor") && !page.locked;
   const message =
@@ -48,9 +83,12 @@ function NotebookPage({ page, store }: SurfaceProps & { store: SyncedSurfaceStor
       page={page}
       toolbar={
         <>
-          <div ref={setToolbar} />
+          {above}
           {(message || status.durable === false || !!status.recovery) && (
-            <div className="shrink-0 border-b border-neutral-200 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800">
+            // With no bar of tools above it, the notice keeps the corner free for the button that leaves focus mode.
+            <div
+              className={`shrink-0 border-b border-neutral-200 px-3 py-1 text-xs text-neutral-500 dark:border-neutral-800${above ? "" : " [[data-surface-focused]_&]:pr-12"}`}
+            >
               {message && <p role="status">{message}</p>}
               {status.durable === false && <p role="alert">{t("surfaceSync.volatile")}</p>}
               {recovery}
@@ -59,13 +97,7 @@ function NotebookPage({ page, store }: SurfaceProps & { store: SyncedSurfaceStor
         </>
       }
     >
-      {status.error === "version" ? (
-        <UnsupportedSurface />
-      ) : store.isReady() ? (
-        <Notebook pageId={page.id} workspaceId={page.workspaceId} store={store} canEdit={canEdit} toolbarSlot={toolbar} />
-      ) : (
-        <NotebookUnavailable store={store} />
-      )}
+      {status.error === "version" ? <UnsupportedSurface /> : store.isReady() ? children(canEdit) : <NotebookUnavailable store={store} loading={loading} />}
     </SurfaceFrame>
   );
 }
@@ -115,13 +147,7 @@ export function NotebookRecovery({ store }: { store: SyncedSurfaceStore }) {
   function download() {
     const recovery = store.recoveryExport(exportPending);
     if (!recovery.gestures.length) return;
-    const blob = new Blob([JSON.stringify(recovery, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `nibloft-recovery-${store.pageId}.json`;
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    downloadBlob(new Blob([JSON.stringify(recovery, null, 2)], { type: "application/json" }), `nibloft-recovery-${store.pageId}.json`);
   }
   return (
     <details className="my-1">

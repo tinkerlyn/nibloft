@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, Check } from "lucide-react";
-import { backupPasswordFate, intlLocale, t, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
+import { backupPasswordFate, intlLocale, t, weekdayName, type BackupSchedule, type BackupScheduleInput } from "@nibloft/shared";
 import { api, ApiError } from "../lib/api";
 import { Button, Select } from "../components/ui";
 import { formatSize } from "../editor/nodes";
@@ -10,7 +10,6 @@ const key = ["admin", "backup-schedule"];
 const input =
   "w-full rounded-md border border-neutral-300 bg-white px-3 py-2 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
 const when = (iso: string) => new Date(iso).toLocaleString(intlLocale(), { dateStyle: "medium", timeStyle: "short" });
-const weekdayName = (d: number) => new Date(Date.UTC(2023, 0, 1 + d)).toLocaleDateString(intlLocale(), { weekday: "long", timeZone: "UTC" });
 
 type Form = Omit<BackupScheduleInput, "destination"> & { type: "folder" | "webdav"; path: string; url: string; username: string; password: string };
 

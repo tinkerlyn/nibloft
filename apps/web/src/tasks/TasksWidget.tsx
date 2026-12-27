@@ -3,7 +3,8 @@ import { useMemo } from "react";
 import { Link } from "react-router-dom";
 import { ListChecks } from "lucide-react";
 import { dayString, t } from "@nibloft/shared";
-import { empty, isPublic, tool, Widget } from "../editor/HomeWidgets";
+import { empty, isPublic, Widget } from "../editor/HomeWidgets";
+import { tool } from "../editor/widgets/shared";
 import { byDate, TaskLine } from "./TasksPage";
 import { useTasks } from "./queries";
 

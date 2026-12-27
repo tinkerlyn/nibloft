@@ -45,7 +45,7 @@ import { WaitingLines } from "../components/WaitingLines";
 import { blankDocument } from "../lib/gallery";
 import { registerEditor } from "../lib/editors";
 import { usePane } from "../lib/panes";
-import { editorShows, keepUnsent, watchCollab, watchSaves, type CollabWatch } from "./collabStatus";
+import { collabUrl, editorShows, keepUnsent, watchCollab, watchSaves, type CollabWatch } from "./collabStatus";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -72,10 +72,6 @@ function safeDecode(text: string): string {
   } catch {
     return text;
   }
-}
-
-function collabUrl(): string {
-  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/collab`;
 }
 
 interface Peer {

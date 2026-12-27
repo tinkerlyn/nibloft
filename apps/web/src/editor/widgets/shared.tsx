@@ -6,7 +6,9 @@ import { pageTitle } from "../../lib/tree";
 import { pageIcon } from "../../lib/icons";
 import { useDatabase, useDatabaseList } from "../../database/hooks";
 import { Popover } from "../../database/Popover";
-import { tool } from "../HomeWidgets";
+
+export const tool =
+  "flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-normal text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
 
 export const field =
   "w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900 dark:[color-scheme:dark]";
@@ -44,7 +46,9 @@ export function DatabaseFields({
   databaseId,
   viewId,
   onChange,
+  className = field,
 }: {
+  className?: string;
   databaseId: string | null;
   viewId: string | null;
   onChange: (attrs: { databaseId?: string; viewId?: string | null }) => void;
@@ -54,7 +58,7 @@ export function DatabaseFields({
   return (
     <>
       <Field label={t("common.database")}>
-        <select className={field} value={databaseId ?? ""} onChange={(e) => onChange({ databaseId: e.target.value, viewId: null })}>
+        <select className={className} value={databaseId ?? ""} onChange={(e) => onChange({ databaseId: e.target.value, viewId: null })}>
           <option value="" disabled>
             {t("widget.chooseDatabase")}
           </option>
@@ -67,7 +71,7 @@ export function DatabaseFields({
       </Field>
       {databaseId && db.data && db.data.views.length > 1 && (
         <Field label={t("widget.view")}>
-          <select className={field} value={viewId ?? db.data.views[0]!.id} onChange={(e) => onChange({ viewId: e.target.value })}>
+          <select className={className} value={viewId ?? db.data.views[0]!.id} onChange={(e) => onChange({ viewId: e.target.value })}>
             {db.data.views.map((v) => (
               <option key={v.id} value={v.id}>
                 {v.name}

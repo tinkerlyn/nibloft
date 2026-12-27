@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { Repeat } from "lucide-react";
 import { parseTaskRepeat, t, taskRepeatString, type TaskRepeat, type TaskRepeatUnit } from "@nibloft/shared";
+import { fieldInput as input, scheduleField as field } from "../components/RecurrenceDialog";
 import { Button, CancelButton, Modal, Select } from "../components/ui";
 import { taskRepeatLabel, weekdayName } from "./taskRepeat";
 
@@ -11,15 +12,6 @@ export function TaskRepeatDialog({ initial, onSave, onClose }: { initial: string
   const [rule, setRule] = useState<TaskRepeat>(() => parseTaskRepeat(initial) ?? { every: 1, unit: "w", weekdays: [], monthDay: null });
   const closeRef = useRef<(() => void) | null>(null);
   const set = (patch: Partial<TaskRepeat>) => setRule((r) => ({ ...r, ...patch }));
-  const input =
-    "rounded-md border border-neutral-300 bg-white px-2 py-1.5 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
-  const field = (label: string, control: React.ReactNode, help?: string) => (
-    <div className="text-sm">
-      <span className="mb-1 block font-medium">{label}</span>
-      {control}
-      {help && <p className="mt-1 text-xs text-neutral-500">{help}</p>}
-    </div>
-  );
 
   return (
     <Modal title={t("task.repeatTitle")} onClose={onClose} closeRef={closeRef}>

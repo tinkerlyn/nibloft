@@ -26,9 +26,10 @@ import { pageTitle } from "../lib/tree";
 import { CoverFill } from "../components/PageCover";
 import { SourcesPanel, useSourceDatabases } from "../database/CalendarBlockView";
 import { OPTION_CLASSES } from "../database/format";
-import { useDatabase, useDatabaseActions, useDatabaseList } from "../database/hooks";
+import { useDatabase, useDatabaseActions } from "../database/hooks";
 import { Popover } from "../database/Popover";
 import { isTypedBody, PageGlyph, pageIcon, RowGlyph } from "../lib/icons";
+import { DatabaseFields, tool } from "./widgets/shared";
 
 /** Frame of a widget: a small title with an icon, optional tools on the right. */
 export function Widget({ icon, title, tools, children, name }: { icon: ReactNode; title: ReactNode; tools?: ReactNode; children: ReactNode; name: string }) {
@@ -46,8 +47,6 @@ export function Widget({ icon, title, tools, children, name }: { icon: ReactNode
   );
 }
 
-export const tool =
-  "flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-normal text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800 dark:hover:bg-neutral-800 dark:hover:text-neutral-200";
 export const empty = "rounded-lg border border-dashed border-neutral-300 px-3 py-4 text-sm text-neutral-500 dark:border-neutral-700";
 const shortDate = (iso: string) => new Date(iso).toLocaleDateString(intlLocale(), { day: "numeric", month: "short" });
 
@@ -404,37 +403,11 @@ function RowsSettings({
   onChange: (attrs: { databaseId?: string; viewId?: string | null; limit?: number }) => void;
   onClose: () => void;
 }) {
-  const list = useDatabaseList();
-  const db = useDatabase(databaseId);
   const select = "w-full rounded border border-neutral-300 bg-transparent px-2 py-1 text-sm dark:border-neutral-700 dark:bg-neutral-900";
   return (
     <Popover anchor={anchor} onClose={onClose} width={280}>
       <div className="space-y-2 p-2 text-sm">
-        <label className="block">
-          <span className="mb-0.5 block text-xs text-neutral-500">{t("common.database")}</span>
-          <select className={select} value={databaseId} onChange={(e) => onChange({ databaseId: e.target.value, viewId: null })}>
-            <option value="" disabled>
-              {t("widget.chooseDatabase")}
-            </option>
-            {list.data?.map((d) => (
-              <option key={d.id} value={d.id}>
-                {pageIcon(d.icon) ?? "🗃"} {pageTitle(d.title)}
-              </option>
-            ))}
-          </select>
-        </label>
-        {db.data && db.data.views.length > 1 && (
-          <label className="block">
-            <span className="mb-0.5 block text-xs text-neutral-500">{t("widget.view")}</span>
-            <select className={select} value={viewId ?? db.data.views[0]!.id} onChange={(e) => onChange({ viewId: e.target.value })}>
-              {db.data.views.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
+        <DatabaseFields databaseId={databaseId} viewId={viewId} onChange={onChange} className={select} />
         <label className="block">
           <span className="mb-0.5 block text-xs text-neutral-500">{t("widget.limit")}</span>
           <select className={select} value={limit} onChange={(e) => onChange({ limit: Number(e.target.value) })}>

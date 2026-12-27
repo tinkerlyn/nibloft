@@ -2,7 +2,7 @@ import { splitStroke, strokeHitsCircle, type Position, type Stroke } from "@nibl
 import { itemsEntry, type HistoryEntry } from "../history";
 import { uuidv7 } from "../ids";
 import { keysBetween, MAX_KEY_LENGTH } from "../order";
-import type { Affine, NewItem, SurfaceItem, SurfaceMutation } from "../types";
+import type { Affine, Bounds, NewItem, SurfaceItem, SurfaceMutation } from "../types";
 import { strokePayload } from "./capture";
 
 /**
@@ -32,6 +32,27 @@ export function toLocal(points: readonly Position[], radius: number, transform: 
 export function strokeTouched(stroke: Stroke, transform: Affine | undefined, center: Position, radius: number): boolean {
   const local = toLocal([center], radius, transform);
   return strokeHitsCircle(stroke, { ...local.points[0]!, radius: local.radius });
+}
+
+/** The box around the eraser's way. */
+export const sweptBounds = (way: readonly Position[], radius: number): Bounds => [
+  Math.min(...way.map((p) => p.x)) - radius,
+  Math.min(...way.map((p) => p.y)) - radius,
+  Math.max(...way.map((p) => p.x)) + radius,
+  Math.max(...way.map((p) => p.y)) + radius,
+];
+
+/** Whether the eraser met the stroke on its way: circles half a radius apart, so that a quick swipe misses nothing. */
+export function sweptOver(stroke: Stroke, transform: Affine | undefined, way: readonly Position[], radius: number): boolean {
+  return way.some((p, i) => {
+    const q = way[i - 1] ?? p;
+    const steps = Math.max(1, Math.ceil(Math.hypot(p.x - q.x, p.y - q.y) / (radius / 2)));
+    for (let k = 0; k <= steps; k++) {
+      const c = { x: q.x + ((p.x - q.x) * k) / steps, y: q.y + ((p.y - q.y) * k) / steps };
+      if (strokeTouched(stroke, transform, c, radius)) return true;
+    }
+    return false;
+  });
 }
 
 /** What remains of a stroke after the eraser's path: [stroke] when it was missed, [] when it is gone. */

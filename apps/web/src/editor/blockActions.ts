@@ -2,6 +2,7 @@ import { Extension, getTextBetween, getTextSerializersFromSchema, type ChainedCo
 import type { Node, Schema } from "@tiptap/pm/model";
 import { NodeSelection, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { hasAttr } from "./blockAttrs";
+import { withoutIds } from "./blockSelection";
 import { blockDepth } from "./tabsBlock";
 
 /** A block of the page, where it starts. */
@@ -184,14 +185,6 @@ export function turnInto(editor: Editor, b: Block, kind: TurnInto) {
 }
 
 /** A copy of the block that links don't point at, and that nobody has edited yet. */
-function withoutIds(node: Node): Node {
-  const attrs = { ...node.attrs };
-  for (const k of ["blockId", "editedBy", "editedByName", "editedAt"]) if (k in attrs) attrs[k] = null;
-  const content: Node[] = [];
-  node.content.forEach((c) => content.push(c.isText ? c : withoutIds(c)));
-  return node.type.create(attrs, content, node.marks);
-}
-
 export function duplicateBlock(editor: Editor, b: Block) {
   const after = b.pos + b.node.nodeSize;
   editor

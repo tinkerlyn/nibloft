@@ -2,12 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { createPortal } from "react-dom";
 import { t } from "@nibloft/shared";
 import { canonicalJson, derivedItemId, type Position, type Stroke } from "@nibloft/surface";
+import { isTyping, reducedMotion, useDarkTheme } from "../../lib/dom";
 import { boundsIntersect, supportsPreciseErase } from "../bounds";
 import { sheetAddedEntry, sheetChangedEntry, sheetDeletedEntry, itemsEntry, replacePatch, UndoHistory } from "../history";
 import { uuidv7 } from "../ids";
 import { inkCache } from "../ink/cache";
 import { finishStroke, simplifyTolerance, strokePayload, type InkSample, type StrokeStyle } from "../ink/capture";
-import { erasePart, eraseFrom, eraseWhole, strokeTouched } from "../ink/erase";
+import { erasePart, eraseFrom, eraseWhole, sweptBounds, sweptOver } from "../ink/erase";
 import { attachInkInput, type InkInput, type RawSample } from "../ink/input";
 import type { LayerRenderInfo } from "../ink/layer";
 import { InputPolicy } from "../ink/policy";
@@ -97,18 +98,6 @@ const writeFlag = (key: string, value: boolean) => {
     // Kept for this visit.
   }
 };
-
-const subscribeTheme = (notify: () => void) => {
-  const observer = new MutationObserver(notify);
-  observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
-  return () => observer.disconnect();
-};
-const useDarkTheme = () => useSyncExternalStore(subscribeTheme, () => document.documentElement.classList.contains("dark"));
-
-const reducedMotion = () => typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
-
-const isTyping = (target: EventTarget | null) =>
-  target instanceof HTMLElement && (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
 
 const sameEraseTarget = (before: SurfaceItem, current: SurfaceItem | undefined) =>
   current?.rev === before.rev &&
@@ -454,12 +443,7 @@ export default function NotebookSurface({ pageId, workspaceId, store, canEdit, t
       const from = g.path[g.path.length - 1];
       g.path.push(...points);
       const span = from ? [from, ...points] : points;
-      const box: Bounds = [
-        Math.min(...span.map((p) => p.x)) - g.radius,
-        Math.min(...span.map((p) => p.y)) - g.radius,
-        Math.max(...span.map((p) => p.x)) + g.radius,
-        Math.max(...span.map((p) => p.y)) + g.radius,
-      ];
+      const box = sweptBounds(span, g.radius);
       let changed = false;
       for (const item of items) {
         if (item.type !== "stroke" || !boundsIntersect(item.bounds, box)) continue;
@@ -468,17 +452,7 @@ export default function NotebookSurface({ pageId, workspaceId, store, canEdit, t
         const entry = inkCache.get(item);
         if (!entry.stroke) continue;
         if (g.mode === "stroke") {
-          // Circles along the eraser's way, half a radius apart, so that a quick swipe misses nothing.
-          const hit = span.some((p, i) => {
-            const q = span[i - 1] ?? p;
-            const steps = Math.max(1, Math.ceil(Math.hypot(p.x - q.x, p.y - q.y) / (g.radius / 2)));
-            for (let k = 0; k <= steps; k++) {
-              const c = { x: q.x + ((p.x - q.x) * k) / steps, y: q.y + ((p.y - q.y) * k) / steps };
-              if (strokeTouched(entry.stroke!, entry.transform, c, g.radius)) return true;
-            }
-            return false;
-          });
-          if (hit) {
+          if (sweptOver(entry.stroke, entry.transform, span, g.radius)) {
             g.touched.set(item.id, item);
             changed = true;
           }

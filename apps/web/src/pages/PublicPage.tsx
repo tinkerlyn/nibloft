@@ -6,7 +6,7 @@ import { api } from "../lib/api";
 import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
 import type { JSONContent } from "@tiptap/core";
 import { PublicContent } from "../editor/PublicContent";
-import { Cell } from "../database/Cell";
+import { ReadOnlyCell } from "../database/Cell";
 import { PropertyLabel } from "../database/RowProperties";
 import { PublicDatabase } from "../database/DatabaseBlockView";
 import { cellHasValue, hasDocumentBody, t } from "@nibloft/shared";
@@ -204,18 +204,11 @@ function PublicRowProperties({ row, token, rowId, view }: { row: PublicRow; toke
         <div key={p.id} className="flex items-start gap-2">
           <PropertyLabel prop={p} />
           <div className="min-w-0 flex-1">
-            <Cell
+            <ReadOnlyCell
+              data={{ ...row, people: {} }}
               prop={p}
-              value={row.values[p.id] ?? null}
-              rowId={rowId}
-              people={{}}
-              related={row.related}
-              rollupTarget={row.rollupTargets[p.id]}
+              row={{ id: rowId, values: row.values }}
               rowHref={(id) => `/p/${token}/${id}`}
-              editable={false}
-              variant="panel"
-              onChange={() => {}}
-              onCreateOption={() => Promise.reject(new Error("read-only"))}
               fileUrl={(id) => `/api/public/${token}/attachments/${id}`}
             />
           </div>
