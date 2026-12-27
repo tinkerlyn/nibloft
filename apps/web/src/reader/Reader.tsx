@@ -19,6 +19,7 @@ import { resourceGeneration, subscribeAuthorization } from "../lib/offline-autho
 import { sessionStamp, subscribeToSessionChange } from "../lib/session-change";
 import { surfaceLiveEvent, type SurfaceLiveEvent } from "../lib/live";
 import { mayUseDraft } from "../lib/draft-access";
+import { WaitContext, type Wait } from "../page-types/Opening";
 import { attachmentAccessId } from "../lib/resource-authorization";
 import { offlineAccessMessage } from "../lib/offline-access-message";
 import { ReaderContext, type ReaderContextValue, type Tool } from "./context";
@@ -111,6 +112,8 @@ function ReaderSession({ info, loaded, embedded }: { info: FileInfo; loaded: Loa
   const qc = useQueryClient();
   const [store, setStore] = useState<AnnotationStore | null>(null);
   const [epoch, setEpoch] = useState(0);
+  // Of the checks before drafts may show. One for all stores: a check that starts again goes on with the same wait.
+  const [wait] = useState<Wait>({});
   const fileId = info.file.id;
   const pageId = info.page.id;
   const workspaceId = info.workspace.id;
@@ -142,7 +145,11 @@ function ReaderSession({ info, loaded, embedded }: { info: FileInfo; loaded: Loa
       next.dispose();
     };
   }, [epoch, qc, fileId, id, name, pageId, workspaceId, sha, filePage]);
-  return store ? <ReaderContent key={store.key.at(-1)} info={info} loaded={loaded} embedded={embedded} store={store} /> : null;
+  return store ? (
+    <WaitContext.Provider value={wait}>
+      <ReaderContent key={store.key.at(-1)} info={info} loaded={loaded} embedded={embedded} store={store} />
+    </WaitContext.Provider>
+  ) : null;
 }
 
 function ReaderContent({ info, loaded, embedded, store }: { info: FileInfo; loaded: LoadedPdf; embedded: boolean; store: AnnotationStore }) {

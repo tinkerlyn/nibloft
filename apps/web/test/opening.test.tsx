@@ -2,6 +2,8 @@ import { isValidElement, type ReactElement, type ReactNode } from "react";
 import { setLocaleResolver, t } from "@nibloft/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Opening, QUIET, QuietSkeletons, STAY, type Wait } from "../src/page-types/Opening";
+import type { AnnotationStore } from "../src/reader/annotations";
+import { UnsavedBar } from "../src/reader/UnsavedBar";
 
 /*
  * The web tests run without a DOM: the component is called as a function, with hooks that keep what they need here (as
@@ -123,5 +125,55 @@ describe("a page that opens", () => {
     expect(words()).toBe(false);
     vi.advanceTimersByTime(QUIET);
     expect(words()).toBe(t("whiteboard.loading"));
+  });
+});
+
+describe("the bar of a PDF whose annotation drafts are still being checked", () => {
+  const rest = { items: [], store: {} as AnnotationStore, temporary: false, heldOffline: false, checking: false };
+  function draw(waiting: boolean, more: Partial<typeof rest> = {}) {
+    at.draw = () => draw(waiting, more);
+    shown = UnsavedBar({ ...rest, ...more, waiting });
+  }
+  function mount(waiting: boolean) {
+    (at.stop as (() => void) | undefined)?.();
+    at.said = at.deps = at.stop = undefined;
+    draw(waiting);
+  }
+
+  it("does not show for checks that are done within a second", () => {
+    at.wait = {};
+    mount(true);
+    expect(shown).toBeNull();
+    vi.advanceTimersByTime(QUIET - 1);
+    expect(shown).toBeNull();
+    draw(false);
+    vi.advanceTimersByTime(QUIET);
+    expect(shown).toBeNull();
+  });
+
+  it("shows for longer ones, for at least a moment, also when they start again meanwhile", () => {
+    at.wait = {};
+    mount(true);
+    vi.advanceTimersByTime(QUIET - 100);
+    // The reader starts afresh: the same wait goes on.
+    mount(true);
+    vi.advanceTimersByTime(100);
+    expect(shown).not.toBeNull();
+    mount(true);
+    expect(shown).not.toBeNull();
+    draw(false);
+    vi.advanceTimersByTime(STAY - 1);
+    expect(shown).not.toBeNull();
+    vi.advanceTimersByTime(1);
+    expect(shown).toBeNull();
+  });
+
+  it("holds back nothing else it has to say", () => {
+    at.wait = {};
+    mount(true);
+    draw(true, { heldOffline: true });
+    expect(shown).not.toBeNull();
+    draw(false, { temporary: true });
+    expect(shown).not.toBeNull();
   });
 });

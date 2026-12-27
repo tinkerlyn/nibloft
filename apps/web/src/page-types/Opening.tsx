@@ -28,8 +28,8 @@ export function QuietSkeletons({ children }: { children: ReactNode }) {
   );
 }
 
-/** In the place of a page's body until that is `ready`: nothing at first, and words once it takes long. */
-export function Opening({ type, ready = false, children }: { type: string | null; ready?: boolean; children?: ReactNode }) {
+/** Whether to say that something is waited for: not at first, and then for a moment even if it is `ready` by then. */
+export function useWaitSaid(ready: boolean): boolean {
   const wait = useContext(WaitContext);
   // The code, the store and the content are waited for by different components: the words go on from one to the next.
   const [said, setSaid] = useState(() => wait.said !== undefined);
@@ -50,6 +50,12 @@ export function Opening({ type, ready = false, children }: { type: string | null
     );
     return () => clearTimeout(timer);
   }, [wait, ready, said]);
+  return said;
+}
+
+/** In the place of a page's body until that is `ready`: nothing at first, and words once it takes long. */
+export function Opening({ type, ready = false, children }: { type: string | null; ready?: boolean; children?: ReactNode }) {
+  const said = useWaitSaid(ready);
   if (ready && !said) return children;
   return (
     <SurfaceStatus loading>

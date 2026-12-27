@@ -1,5 +1,6 @@
 import { TriangleAlert } from "lucide-react";
 import { t } from "@nibloft/shared";
+import { useWaitSaid } from "../page-types/Opening";
 import type { AnnotationStore, UnsavedAnnotation } from "./annotations";
 
 /**
@@ -17,10 +18,12 @@ export function UnsavedBar({
   store: AnnotationStore;
   temporary: boolean;
   heldOffline: boolean;
+  /** Drafts stay hidden and the file can't be drawn on meanwhile, also before the bar says so. */
   waiting: boolean;
   checking: boolean;
 }) {
-  if (!items.length && !temporary && !heldOffline && !waiting) return null;
+  const saysWaiting = useWaitSaid(!waiting);
+  if (!items.length && !temporary && !heldOffline && !saysWaiting) return null;
   const busy = checking || items.some((u) => u.busy);
   const reasons = [...new Set(items.map((u) => u.message).filter(Boolean))];
   return (
@@ -30,7 +33,7 @@ export function UnsavedBar({
     >
       <TriangleAlert size={16} className="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden />
       <div role="alert" className="min-w-0 flex-1 basis-64">
-        {waiting && <p>{t("reader.draftChecking")}</p>}
+        {saysWaiting && <p>{t("reader.draftChecking")}</p>}
         {heldOffline && <p>{t("reader.draftLockedOffline")}</p>}
         {temporary && <p>{t("reader.draftStorageUnavailable")}</p>}
         {items.length > 0 && (
