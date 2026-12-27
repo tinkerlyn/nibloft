@@ -172,6 +172,11 @@ shared, commented and searched). Columns, cell values, views and relations are i
 computed by `packages/shared` (`formula.ts`, `views.ts`, `calculations.ts`), the same code on the server (API
 queries, exports, automations) and in the browser (instant display, offline).
 
+The numbers of ID columns are given out in one place, `settleKeys` (`item-keys.ts`), inside the transaction of every
+write that can create a row. Each column has a counter that only goes up (`id_counters`), and every number it gave stays
+in `item_keys`, also after its row is deleted for good, so that no number is used twice. Code that creates rows in a new
+way must call it in the same transaction. A key tells that a row exists: check access to its page before showing one.
+
 The schema changes through Drizzle migrations (`apps/server/migrations/`), generated with
 `pnpm --filter @nibloft/server db:generate` and applied at startup.
 

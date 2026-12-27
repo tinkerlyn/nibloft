@@ -1,10 +1,11 @@
 import type { CellValue } from "@nibloft/shared";
 import { eq } from "drizzle-orm";
 import type { Collab } from "./collab.js";
-import { assignUniqueIds, listProperties, syncTwin } from "./databases.js";
+import { listProperties, syncTwin } from "./databases.js";
 import type { Db, DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
 import { notFound } from "./http.js";
+import { settleKeys } from "./item-keys.js";
 import { nextPosition } from "./pages.js";
 import { inaccessibleRelations, placeRow, requireDatabase, requireRow } from "./row-creation.js";
 import { copyTree, type CopyTarget } from "./templates.js";
@@ -48,7 +49,7 @@ export function duplicateRow(
         if (p.type === "relation" && Array.isArray(targets)) syncTwin(tx, p, id, [], targets as string[]);
       }
       placeRow(tx, databaseId, id, rowId);
-      assignUniqueIds(tx, databaseId);
+      settleKeys(tx, databaseId, [id]);
     },
   });
 }

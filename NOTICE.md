@@ -142,3 +142,5 @@ Newest last. Keep this list up to date with each significant change.
   pasting an address they know offers to embed it, and administrators can allow their own sites.
 - 2026-12-27: administrators can switch off the graph, the Notion import and calendar feeds in Administration › Plugins; their
   data stays.
+- 2026-12-27: the number of an ID column is never given out twice, also after its row is deleted for good; each column keeps
+  its own counter, and numbers are given in the same transaction as the row.

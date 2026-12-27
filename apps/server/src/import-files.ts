@@ -10,7 +10,6 @@ import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore, holdFiles, type FileStore } from "./files.js";
 import { readContent, writeInitialContent, type Collab, type ProseMirrorNode } from "./collab.js";
-import { assignUniqueIds } from "./databases.js";
 import { assertMayHaveChildren } from "./page-types.js";
 import { importFileInterchange } from "./import-file-pages.js";
 import { isSurfaceArchiveName } from "./surface-export.js";
@@ -21,6 +20,7 @@ import { requirePageRole } from "./permissions.js";
 import { nextPosition } from "./pages.js";
 import { IMPORT_MAX_COLUMNS, IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "./import.js";
 import { passageOf, type Simplified } from "./import-fit.js";
+import { settleKeys } from "./item-keys.js";
 import { toMarkdown } from "./markdown.js";
 import { checkContent, ContentError, parseMarkdown, splitFrontMatter, titleHeading, type ImportedFile, type MarkdownLinks } from "./markdown-in.js";
 import { parseHtml } from "./html-in.js";
@@ -703,7 +703,7 @@ export async function runFileImport(o: FileImportOptions): Promise<void> {
       createChildren(tx, c);
     }
     for (const c of n.children) if (c.pageId && c.isRow && c.kind !== "database" && !extra.includes(c)) createChildren(tx, c);
-    assignUniqueIds(tx, id);
+    settleKeys(tx, id);
   };
 
   const createChildren = (tx: DbLike, n: ImportNode) => {

@@ -773,6 +773,51 @@ export const fileCellUploads = sqliteTable(
   ],
 );
 
+/**
+ * The next number of each ID column, only ever raised: a number stays used after its row is deleted for good. A column
+ * has one counter per prefix of its keys; the one with the empty prefix numbers the whole column. Written by item-keys.ts.
+ */
+export const idCounters = sqliteTable(
+  "id_counters",
+  {
+    propertyId: text("property_id")
+      .notNull()
+      .references(() => databaseProperties.id, { onDelete: "cascade" }),
+    prefix: text("prefix").notNull().default(""),
+    /** The row of a related database whose items are counted (a project), if any. */
+    projectId: text("project_id").references(() => pages.id, { onDelete: "set null" }),
+    next: integer("next").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.propertyId, t.prefix] }), index("id_counters_project_idx").on(t.projectId).where(sql`${t.projectId} IS NOT NULL`)],
+);
+
+/**
+ * Every key an ID column has given out, now and earlier. When its row is deleted for good the key stays, pointing to
+ * nothing, so that it is never given to another row. A key says that a row exists: nothing here may be shown to someone
+ * without checking first that they can read the page it points to.
+ */
+export const itemKeys = sqliteTable(
+  "item_keys",
+  {
+    propertyId: text("property_id")
+      .notNull()
+      .references(() => databaseProperties.id, { onDelete: "cascade" }),
+    /** In capital letters. The number alone in a column numbered as a whole, whose prefix is only a way to show it. */
+    key: text("key").notNull(),
+    number: integer("number").notNull(),
+    projectId: text("project_id").references(() => pages.id, { onDelete: "set null" }),
+    pageId: text("page_id").references(() => pages.id, { onDelete: "set null" }),
+    /** The key the row shows, not one it had before. */
+    current: integer("current", { mode: "boolean" }).notNull().default(true),
+  },
+  (t) => [
+    primaryKey({ columns: [t.propertyId, t.key] }),
+    uniqueIndex("item_keys_current_idx").on(t.pageId, t.propertyId).where(sql`${t.current} = 1`),
+    index("item_keys_page_idx").on(t.pageId, t.propertyId, t.projectId),
+    index("item_keys_project_idx").on(t.projectId).where(sql`${t.projectId} IS NOT NULL`),
+  ],
+);
+
 export const databaseViews = sqliteTable(
   "database_views",
   {

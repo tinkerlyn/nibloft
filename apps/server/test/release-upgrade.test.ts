@@ -194,6 +194,23 @@ describe.each(releases)("a database of $version", ({ version, facts, lastMigrati
     }
   });
 
+  it("keeps every number of an ID column, and counts on after the highest", () => {
+    // "keeps every row" compares the cells themselves.
+    const client = app.db.$client;
+    const columns = client.prepare("SELECT id, database_id FROM database_properties WHERE type = 'unique_id'").all() as { id: string; database_id: string }[];
+    expect(client.prepare("SELECT property_id FROM id_counters ORDER BY property_id").pluck().all()).toEqual(columns.map(({ id }) => id).sort());
+    for (const { id, database_id } of columns) {
+      const rows = released.rows.get("pages")!.filter((page) => page.parent_id === database_id && page.kind === "row" && !page.template);
+      const numbers = rows
+        .map((row) => (JSON.parse(String(row.props ?? "{}")) as Record<string, unknown>)[id])
+        .filter((n): n is number => typeof n === "number");
+      expect(client.prepare("SELECT number FROM item_keys WHERE property_id = ? AND current = 1 ORDER BY number").pluck().all(id)).toEqual(
+        [...new Set(numbers)].sort((a, b) => a - b),
+      );
+      expect(client.prepare("SELECT next FROM id_counters WHERE property_id = ?").pluck().get(id)).toBe(Math.max(0, ...numbers) + 1);
+    }
+  });
+
   it("gives everyone exactly the access they had", async () => {
     expect(upgraded.grants).toEqual(released.grants);
     for (const [name, expected] of Object.entries(facts.access)) {

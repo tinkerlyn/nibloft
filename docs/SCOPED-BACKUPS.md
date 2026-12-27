@@ -38,6 +38,9 @@ they are. An import makes the person importing the author of every page and give
 Each workspace is a ZIP of its own. A link, relation, rollup, synced block, linked view or file whose source is in
 another space is left out, also when that space is in the same backup, and the manifest reports it.
 
+An ID column is kept as the texts it shows ("TASK-12"): its counter, and the numbers of rows deleted for good, are not in
+the archive. A [backup of the instance](DEPLOYMENT.md#verified-instance-backup-and-restore-drills) has them.
+
 ## Who can refuse it
 
 The account, instance and current team membership policies can each disable `personalBackups`. One team that disables it

@@ -12,6 +12,7 @@ import {
   STATUS_GROUPS,
   normalizeOptions,
   t,
+  uniqueIdText,
   type StatusGroup,
   type NotionImportDetail,
   type NotionImportJob,
@@ -29,8 +30,9 @@ import { imageExtension } from "../images.js";
 import { iconsDir, saveCustomIcon } from "../routes/icons.js";
 import { fileStore } from "../files.js";
 import { writeContent, type Collab, type ProseMirrorNode } from "../collab.js";
-import { assignUniqueIds, checkFormula, listProperties } from "../databases.js";
+import { checkFormula, listProperties } from "../databases.js";
 import { HttpError, notFound } from "../http.js";
+import { dropTakenNumbers, reserveNumbers, settleKeys } from "../item-keys.js";
 import { spaceMoveRefusal } from "../page-editing.js";
 import { getPageMeta, nextPosition } from "../pages.js";
 import { reservedPageId } from "../page-ids.js";
@@ -516,6 +518,7 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
           else delete props[current.id];
           tx.update(pages).set({ props }).where(eq(pages.id, r.id)).run();
         }
+        settleKeys(tx, dbId, undefined, { keepOnly: true });
       }
       return { ...current, name, type: nextType, config: merged };
     }
@@ -656,6 +659,17 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
   // --- 4. Row values -----------------------------------------------------------------------------
   const allRows = [...items.entries()].filter((e): e is [string, Extract<Item, { kind: "row" }>] => e[1].kind === "row");
   step("rows", allRows.length);
+  // ID columns go on after the highest number Notion brings: no row is given one that another row still has to bring.
+  for (const { database } of databases) {
+    const key = normId(database.id);
+    const dbId = target.get(key)!.id;
+    for (const [notionPropId, prop] of columns.get(key)!) {
+      if (prop.type !== "unique_id") continue;
+      const name = Object.values(database.properties).find((p) => p.id === notionPropId)?.name;
+      const highest = (rowsByDb.get(key) ?? []).reduce((most, row) => Math.max(most, (name && row.properties[name]?.unique_id?.number) || 0), 0);
+      await unlessOutOfReach(key, () => writeTo(dbId, (tx) => reserveNumbers(tx, dbId, prop.id, highest)));
+    }
+  }
   for (const [id, item] of allRows) {
     const row = target.get(id)!;
     if (row.changed)
@@ -688,15 +702,26 @@ export async function runNotionImport(o: ImportOptions): Promise<void> {
           });
           if (v !== null && v !== undefined && !(Array.isArray(v) && !v.length)) values[prop.id] = v;
         }
-        writeTo(row.id, (tx) => tx.update(pages).set({ props: values }).where(eq(pages.id, row.id)).run());
+        const dbId = target.get(item.databaseId)!.id;
+        const taken = writeTo(row.id, (tx) => {
+          const kept = { ...values };
+          const taken = dropTakenNumbers(tx, dbId, row.id, kept);
+          tx.update(pages).set({ props: kept }).where(eq(pages.id, row.id)).run();
+          settleKeys(tx, dbId, [row.id]);
+          return taken;
+        });
+        for (const propId of taken) {
+          const prop = [...cols.values()].find((p) => p.id === propId)!;
+          note("numberTaken", at(id, { item: prop.name, info: uniqueIdText(prop, values[propId]!) }));
+        }
       });
     job.done++;
   }
-  // ID columns: rows Notion gave no number get the next ones.
+  // ID columns: rows left without a number (those of an import that stopped, or added here before the column) get the next ones.
   for (const { database } of databases) {
     const key = normId(database.id);
     const dbId = target.get(key)!.id;
-    await unlessOutOfReach(key, () => writeTo(dbId, (tx) => assignUniqueIds(tx, dbId)));
+    await unlessOutOfReach(key, () => writeTo(dbId, (tx) => settleKeys(tx, dbId)));
   }
 
   // --- 5. Page contents --------------------------------------------------------------------------
