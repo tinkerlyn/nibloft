@@ -400,6 +400,8 @@ The two pins of the browser's Enter before the iPad's unsent typing need no cure
 
 ## What the tests leave open
 
+- The iPad's caret while others type before it: its native view moves it, which `InputQueueTests.swift` holds. The browser's
+  cursor is held here, in `cursor.mixed.mjs`, while another browser or the iPad types before it.
 - A whole line deleted on one side while the other joins a line to it. The README and pull request 102 have tests of their
   own for it, without a browser.
 - The same join on both sides of a line with an inline atom in it: a mention and a line break go, says pull request 92 (the
