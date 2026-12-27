@@ -135,6 +135,12 @@ function pageHelpers() {
       });
       return found;
     },
+    /** The text of the block the selection ends in, with `|` at each end of the selection. */
+    selection: () => {
+      const { from, to, empty, $head } = editor().state.selection;
+      const [start, text] = [$head.start(), $head.parent.textContent];
+      return `${text.slice(0, from - start)}|${empty ? "" : `${text.slice(from - start, to - start)}|`}${text.slice(to - start)}`;
+    },
     /** The end of the top-level block above the one holding `needle`. */
     endAbove: (needle) => {
       let found = null;
@@ -282,6 +288,7 @@ function webTab(page) {
     seen: () => call("seen"),
     wrote: () => call("wrote"),
     highlights: () => call("highlights"),
+    selection: () => call("selection"),
     /** Puts the caret right after `needle` (before it with `before`), then types `text` with key events. */
     async typeAt(needle, text, { before = false } = {}) {
       const at = await call("position", needle, before);
