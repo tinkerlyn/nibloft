@@ -19,10 +19,10 @@
       "title": { "en": "Embed", "fr": "Intégration", "de": "Einbettung", "es": "Contenido incrustado", "it": "Contenuto incorporato" },
       "description": {
         "en": "Video, map, link preview…",
-        "fr": "Vidéo, carte, aperçu d'un lien…",
-        "de": "Video, Karte, Linkvorschau…",
-        "es": "Vídeo, mapa, vista previa de un enlace…",
-        "it": "Video, mappa, anteprima di un link…"
+        "fr": "Embed : vidéo, carte, aperçu d'un lien…",
+        "de": "Embed: Video, Karte, Linkvorschau…",
+        "es": "Embed: vídeo, mapa, vista previa de un enlace…",
+        "it": "Embed: video, mappa, anteprima di un link…"
       },
       "icon": "🔗",
       "keywords": {

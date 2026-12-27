@@ -92,6 +92,13 @@ describe("bundled plugins in every language", () => {
     expect(manifestProblems(manifest, plugin)).toEqual([]);
   });
 
+  it("/embed puts the Embed block first, before Video, which only has the word among its keywords", () => {
+    const { blocks } = JSON.parse(fs.readFileSync(path.join(PLUGINS, "embed/manifest.json"), "utf8"));
+    // The "/" menu lists first what starts with the typed word, in its title or its description.
+    const later = LANGUAGES.filter((l) => ![blocks[0].title[l], blocks[0].description[l]].some((text) => text.toLowerCase().startsWith("embed")));
+    expect(later).toEqual([]);
+  });
+
   it("text tables in the code", () => {
     const read = plugins.flatMap((plugin) => scripts(path.join(PLUGINS, plugin))).map(readScript);
     const tables = read.flatMap((r) => r.tables);
