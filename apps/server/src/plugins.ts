@@ -3,6 +3,7 @@ import { fetchLinkPreview, previewAddress } from "./link-preview.js";
 import { isPrivateAddress, outboundRequest } from "./net.js";
 import fs from "node:fs";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -45,6 +46,7 @@ import { workspaceScope, type PolicyScope } from "./policy.js";
 import { formulaPluginAllowed, pluginsAllowed, requirePlugins } from "./plugin-policy.js";
 import { policyMessage } from "./policy-messages.js";
 import { assertAccountStorageCapacity, pageStorageWorkspace, writeStoredAttachment } from "./storage-quota.js";
+import { minuteLimiter } from "./rate-limit.js";
 import type { PluginUsage } from "./usage-limits.js";
 import { requestCredential } from "./ai/access.js";
 import type { AiChatInput, AiChatPiece, AiChatStatus, AiService } from "./ai/service.js";
@@ -233,6 +235,7 @@ export interface ServerPluginApi {
    * refuses the server's own network (it throws) unless `allowPrivate` is set; `isPrivateAddress(ip)` tells such addresses.
    * `linkPreview(url)` reads a page's title, description and image as link chips do. It only reaches the local network
    * once an administrator has turned on the plugin's own `allowPrivateNetworks` setting: the plugin can't ask for it.
+   * Each person has LINK_PREVIEWS_PER_MINUTE of them, all plugins together; past that it throws a 429 HttpError.
    */
   net: { request: typeof outboundRequest; isPrivateAddress: typeof isPrivateAddress; linkPreview: (url: string | URL) => Promise<LinkPreview> };
   /**
@@ -304,7 +307,13 @@ interface Installed {
   error: string | null;
 }
 
+/** Previews of links a person may ask of plugins in a minute, as many as link chips allow. */
+const LINK_PREVIEWS_PER_MINUTE = 60;
+
 export class PluginManager {
+  private previewAllowed = minuteLimiter(LINK_PREVIEWS_PER_MINUTE);
+  /** Who the route being served answers: a signed-in person, or the address of a visitor. Unset in a plugin's own tasks. */
+  private caller = new AsyncLocalStorage<string>();
   private installed = new Map<string, Installed>();
   private sidebarReady = false;
   /** Plugin folders that couldn't be read, with why. */
@@ -581,7 +590,11 @@ export class PluginManager {
         request: outboundRequest,
         isPrivateAddress,
         // A copy: the answer itself is kept for link chips and other plugins, whatever this one does to it.
-        linkPreview: async (url) => ({ ...(await fetchLinkPreview(previewAddress(url), { allowPrivate })) }),
+        linkPreview: async (url) => {
+          const address = previewAddress(url);
+          if (!this.previewAllowed(this.caller.getStore() ?? `plugin ${id}`)) throw new HttpError(429, "too_many_requests", t("error.tooManyRequests"));
+          return { ...(await fetchLinkPreview(address, { allowPrivate })) };
+        },
       },
       request: async (userId, method, apiPath, body) => {
         if (!apiPath.startsWith("/")) throw new Error('An API path starts with "/".');
@@ -1002,7 +1015,7 @@ export class PluginManager {
       const provider = this.usesProvider(p) ? this.opts.aiProvider!.service : undefined;
       const credential = () => ({ ...requestCredential(req), assistant: true });
       if (provider) reply.raw.on("close", () => gone.abort());
-      const result = await route.handler({
+      const input: PluginRequest = {
         user: u ? { id: u.id, name: u.name, email: u.email, role: u.role } : null,
         params,
         query: (req.query ?? {}) as Record<string, string>,
@@ -1019,7 +1032,8 @@ export class PluginManager {
           chat: async ({ pageId, ...input }) => provider.chat(credential(), { ...input, resourceId: pageId }, gone.signal),
           status: async (pageId, requestId) => provider.chatStatus(credential(), { resourceId: pageId, requestId }),
         },
-      });
+      };
+      const result = await this.caller.run(u?.id ?? req.ip, () => route.handler(input));
       check?.();
       if (result instanceof PluginRedirect) return reply.redirect(result.url);
       if (result instanceof PluginStream) {
