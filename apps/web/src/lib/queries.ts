@@ -12,7 +12,7 @@ import type {
   UserDirectoryEntry,
   WorkspaceSummary,
 } from "@nibloft/shared";
-import { api, apiWithSource } from "./api";
+import { api, ApiError, apiWithSource } from "./api";
 import { liveStream } from "./live-stream";
 import { canCacheSavedPage, isQueuedAccessRefusal, observeQueuedPageAccess, useOfflineQueue, withQueuedPage, withQueuedPages } from "./offline";
 import { sessionStamp } from "./session-change";
@@ -224,7 +224,21 @@ export const backlinksQuery = (pageId: string) =>
 
 export const libraryQuery = queryOptions({ queryKey: ["library"], queryFn: async () => (await api<{ pages: LibraryPage[] }>("/pages/all")).pages });
 
-export const graphQuery = queryOptions({ queryKey: ["graph"], queryFn: () => api<PageGraph>("/pages/graph") });
+export const isNotFound = (error: unknown) => error instanceof ApiError && error.status === 404;
+
+/**
+ * Reads what belongs to a module. "Not found" can mean that the module was switched off while the app is open: the list of
+ * plugins is read again, which takes the feature off the screen.
+ */
+export const moduleQuery =
+  <T>(path: string) =>
+  ({ client }: { client: QueryClient }) =>
+    api<T>(path).catch((error: unknown) => {
+      if (isNotFound(error)) void client.invalidateQueries({ queryKey: ["plugins"] });
+      throw error;
+    });
+
+export const graphQuery = queryOptions({ queryKey: ["graph"], queryFn: moduleQuery<PageGraph>("/pages/graph") });
 
 /** The current user's starred pages, in their chosen order. */
 export function useFavorites() {

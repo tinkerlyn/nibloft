@@ -170,10 +170,12 @@ modules. The iPad app uses none of these routes; it draws its graph from its own
 
 ### Making a feature a module
 
-1. Add `apps/server/plugins/core_<name>/manifest.json` with its routes and places, and its name and description in the five
-   languages. That covers the server's routes, the place, its preloading, and its sidebar button and palette command.
+1. Check that the iPad app doesn't use its routes. Add `apps/server/plugins/core_<name>/manifest.json` with its routes
+   and places, and its name and description in the five languages. That covers the server's routes, the place, its
+   preloading, and its sidebar button and palette command.
 2. Where it shows inside another screen, ask `useModuleOn("core_<name>")` (`apps/web/src/lib/modules.ts`). If that part is
-   large, load it through `lib/screens.ts` so that it isn't downloaded while off.
+   large, load it through `lib/screens.ts` so that it isn't downloaded while off. Read its routes with `moduleQuery`
+   (`lib/queries.ts`), so that it also leaves windows that were open when it was switched off.
 3. Where the server works on it outside its routes (a timer, a long job), ask `app.plugins.moduleOn("core_<name>")` before each
    step.
 4. Add it to `apps/server/test/modules.test.ts` and `apps/web/test/modules.test.tsx`: off, it is gone everywhere; on again,

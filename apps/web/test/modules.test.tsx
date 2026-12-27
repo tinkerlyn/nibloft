@@ -8,6 +8,7 @@ import type { Action } from "../src/lib/actions";
 import { moduleOn, setModulesOff } from "../src/lib/modules";
 import { isPlacePath } from "../src/lib/panes";
 import { createIntent } from "../src/lib/prefetch";
+import { graphQuery } from "../src/lib/queries";
 import { preloadPlace, preloadRest } from "../src/lib/screens";
 import { useAppActions } from "../src/components/appActions";
 import { CalendarBlockView } from "../src/database/CalendarBlockView";
@@ -62,7 +63,7 @@ async function draw(path: string, content: ReactNode, client = new QueryClient()
 it("are on until the server says otherwise, each by its id and by the places it takes along", () => {
   for (const name of ["core_graph", "/graph", "/"]) expect(moduleOn(name)).toBe(true);
   setModulesOff(GRAPH);
-  for (const name of ["core_graph", "/graph", "/graph/", "/graph?space=a#b"]) expect(moduleOn(name), name).toBe(false);
+  for (const name of ["core_graph", "/graph", "/graph/", "/Graph", "/graph?space=a#b"]) expect(moduleOn(name), name).toBe(false);
   for (const name of ["core_notion_import", "/graphs", "/", "/page/graph"]) expect(moduleOn(name), name).toBe(true);
   expect(isPlacePath("/graph")).toBe(false);
   expect(isPlacePath("/tasks")).toBe(true);
@@ -103,6 +104,19 @@ it("load nothing when a link to them is pointed at", () => {
   setModulesOff([]);
   press();
   expect(warm).toHaveBeenCalledWith("/graph");
+});
+
+it("leave a window that is open too, once the server no longer finds what is theirs", async () => {
+  const plugins = ["plugins", "alice"];
+  const read = async (status: number) => {
+    vi.stubGlobal("fetch", async () => Response.json({ error: "x", message: "x" }, { status }));
+    const client = new QueryClient();
+    client.setQueryData(plugins, []);
+    await expect(client.fetchQuery(graphQuery)).rejects.toMatchObject({ status });
+    return client.getQueryState(plugins)?.isInvalidated;
+  };
+  expect(await read(404)).toBe(true);
+  expect(await read(500)).toBe(false);
 });
 
 it("take their command out of the palette", async () => {

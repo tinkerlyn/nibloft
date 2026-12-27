@@ -13,7 +13,7 @@ import {
 } from "@nibloft/shared";
 import { api, checkStorageRetry } from "../lib/api";
 import { policyMessage, refreshClientPolicy, storageChanged, useWorkspacePolicy } from "../lib/client-policy";
-import { useRefreshPages, useWorkspaces } from "../lib/queries";
+import { isNotFound, moduleQuery, useRefreshPages, useWorkspaces } from "../lib/queries";
 import { Button, ErrorText, Field, Rich, Select } from "./ui";
 import { YourStorage } from "./YourStorage";
 
@@ -35,10 +35,10 @@ export function NotionImport() {
 
   const status = useQuery({
     queryKey: ["notion-import", workspaceId],
-    queryFn: () => api<NotionImportStatus & { job: ImportJob | null }>(`/import/notion?workspaceId=${workspaceId}`),
+    queryFn: moduleQuery<NotionImportStatus & { job: ImportJob | null }>(`/import/notion?workspaceId=${workspaceId}`),
     enabled: !!workspaceId,
-    // Follows the job while it runs.
-    refetchInterval: (q) => (q.state.data?.job?.status === "running" ? 1000 : false),
+    // Follows the job while it runs, and can be seen.
+    refetchInterval: (q) => (q.state.data?.job?.status === "running" && !isNotFound(q.state.error) ? 1000 : false),
   });
   const job = status.data?.job ?? null;
   const running = job?.status === "running";

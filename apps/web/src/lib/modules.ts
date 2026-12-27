@@ -21,7 +21,8 @@ export function setModulesOff(list: string[]) {
 
 /** Whether a module is on, by its id or by a path of the app: false for the places it declares and those under them. */
 export function moduleOn(name: string): boolean {
-  const path = name.split(/[?#]/)[0]!;
+  // The router takes an address in any case ("/Graph").
+  const path = name.split(/[?#]/)[0]!.toLowerCase();
   return !off.some((part) => path === part || path.startsWith(`${part}/`));
 }
 

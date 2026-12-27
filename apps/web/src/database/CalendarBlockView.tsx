@@ -22,6 +22,7 @@ import {
 } from "@nibloft/shared";
 import { api } from "../lib/api";
 import { useModuleOn } from "../lib/modules";
+import { moduleQuery } from "../lib/queries";
 import { sendOrQueue, useOfflineQueue, withQueuedChanges } from "../lib/offline";
 import { pageTitle } from "../lib/tree";
 import { CalendarGrid, calendarTypeButton, moveDate, placeRow, type CalendarEntry, type CalendarMode } from "./Calendar";
@@ -339,7 +340,7 @@ export function SourcesPanel({
 export function FeedPanel({ anchor, pageId, blockId, onClose }: { anchor: HTMLElement; pageId: string; blockId: string; onClose: () => void }) {
   const qc = useQueryClient();
   const key = ["calendar-feed", pageId, blockId];
-  const info = useQuery({ queryKey: key, queryFn: () => api<CalendarFeedInfo>(`/calendar-feeds/${pageId}/${blockId}`) });
+  const info = useQuery({ queryKey: key, queryFn: moduleQuery<CalendarFeedInfo>(`/calendar-feeds/${pageId}/${blockId}`) });
   const feed = info.data?.feed;
   const leftOut = info.data?.leftOut ?? [];
   const setFeed = (next: CalendarFeed | null) => qc.setQueryData<CalendarFeedInfo>(key, (known) => ({ leftOut: known?.leftOut ?? [], feed: next }));
