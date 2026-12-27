@@ -1,19 +1,22 @@
 {
   "id": "rating",
-  "name": { "en": "Ratings", "fr": "Notes (étoiles)" },
-  "sidebarItem": {"title": {"en": "Ratings", "fr": "Notes (étoiles)"}, "icon": "⭐"},
+  "name": { "en": "Ratings", "fr": "Notes (étoiles)", "de": "Bewertungen", "es": "Valoraciones", "it": "Valutazioni" },
+  "sidebarItem": {"title": {"en": "Ratings", "fr": "Notes (étoiles)", "de": "Bewertungen", "es": "Valoraciones", "it": "Valutazioni"}, "icon": "⭐"},
   "version": "1.0.0",
   "description": {
     "en": "Adds a \"Rating\" column type to databases: one to five stars, set with a click. An example of a plugin column type.",
-    "fr": "Ajoute un type de colonne « Note » aux bases : d'une à cinq étoiles, choisies d'un clic. Un exemple de type de colonne venant d'un plugin."
+    "fr": "Ajoute un type de colonne « Note » aux bases : d'une à cinq étoiles, choisies d'un clic. Un exemple de type de colonne venant d'un plugin.",
+    "de": "Fügt Datenbanken den Spaltentyp „Bewertung“ hinzu: ein bis fünf Sterne, mit einem Klick gesetzt. Ein Beispiel für einen Spaltentyp aus einem Plugin.",
+    "es": "Añade a las bases de datos un tipo de columna «Valoración»: de una a cinco estrellas, que se eligen con un clic. Un ejemplo de tipo de columna aportado por un plugin.",
+    "it": "Aggiunge ai database un tipo di colonna «Valutazione»: da una a cinque stelle, scelte con un clic. Un esempio di tipo di colonna fornito da un plugin."
   },
   "author": "Nibloft",
   "client": "client.js",
   "propertyTypes": [
     {
       "id": "stars",
-      "name": { "en": "Rating", "fr": "Note" },
-      "description": { "en": "One to five stars", "fr": "D'une à cinq étoiles" },
+      "name": { "en": "Rating", "fr": "Note", "de": "Bewertung", "es": "Valoración", "it": "Valutazione" },
+      "description": { "en": "One to five stars", "fr": "D'une à cinq étoiles", "de": "Ein bis fünf Sterne", "es": "De una a cinco estrellas", "it": "Da una a cinque stelle" },
       "icon": "⭐"
     }
   ]

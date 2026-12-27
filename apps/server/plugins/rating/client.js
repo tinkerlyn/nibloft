@@ -1,7 +1,17 @@
 // A "Rating" column type: the cell keeps "1" to "5"; clicking the current rating again clears it.
+
+const TEXTS = {
+  en: { outOf: "{n} out of 5" },
+  fr: { outOf: "{n} sur 5" },
+  de: { outOf: "{n} von 5" },
+  es: { outOf: "{n} de 5" },
+  it: { outOf: "{n} su 5" },
+};
+
 export function activate(nibloft) {
   const h = nibloft.React.createElement;
-  const label = (n) => (nibloft.locale === "fr" ? `${n} sur 5` : `${n} out of 5`);
+  const text = TEXTS[nibloft.locale] ?? TEXTS.en;
+  const label = (n) => text.outOf.replace("{n}", n);
 
   function Stars({ value, setValue, editable }) {
     const rating = Math.max(0, Math.min(5, Number(value) || 0));

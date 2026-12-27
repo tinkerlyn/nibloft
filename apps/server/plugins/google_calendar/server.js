@@ -25,7 +25,7 @@ const TEXTS = {
     notDate: "Choose a date column.",
     needEditor: "You need to be able to edit the database.",
     revoked: "{name}'s Google account is no longer connected: they have to connect it again.",
-    link: "Open in Nibloft",
+    link: "Open in Nibloft: {url}",
     adminClient: "The administrator has set up Google Calendar: everyone uses their OAuth client.",
     badClient: "Paste the client ID and the client secret of a Google OAuth client.",
   },
@@ -40,9 +40,54 @@ const TEXTS = {
     notDate: "Choisissez une colonne de type date.",
     needEditor: "Il faut pouvoir modifier la base de données.",
     revoked: "Le compte Google de {name} n'est plus connecté : il faut le reconnecter.",
-    link: "Ouvrir dans Nibloft",
+    link: "Ouvrir dans Nibloft : {url}",
     adminClient: "L'administrateur a configuré Google Agenda : tout le monde utilise son client OAuth.",
     badClient: "Collez l'ID client et le code secret d'un client OAuth Google.",
+  },
+  de: {
+    notConfigured: "Der Administrator hat Google Kalender noch nicht eingerichtet (Administration › Plugins).",
+    notConnected: "Verbinde zuerst dein Google-Konto.",
+    expired: "Die Verbindung zu Google hat zu lange gedauert oder wurde abgelehnt: Versuche es erneut.",
+    google: "Google hat geantwortet: {error}",
+    unreachable: "Google ist nicht erreichbar: {error}",
+    noSync: "Diese Synchronisierung gibt es nicht mehr.",
+    notOwner: "Diese Synchronisierung kann nur {name} ändern, die Person, die sie eingerichtet hat.",
+    notDate: "Wähle eine Datumsspalte.",
+    needEditor: "Du musst die Datenbank bearbeiten können.",
+    revoked: "Das Google-Konto von {name} ist nicht mehr verbunden: Es muss erneut verbunden werden.",
+    link: "In Nibloft öffnen: {url}",
+    adminClient: "Der Administrator hat Google Kalender eingerichtet: Alle verwenden seinen OAuth-Client.",
+    badClient: "Füge die Client-ID und den Clientschlüssel eines Google-OAuth-Clients ein.",
+  },
+  es: {
+    notConfigured: "El administrador aún no ha configurado Google Calendar (Administración › Plugins).",
+    notConnected: "Conecta primero tu cuenta de Google.",
+    expired: "La conexión con Google tardó demasiado o fue rechazada: empieza de nuevo.",
+    google: "Google respondió: {error}",
+    unreachable: "No se puede acceder a Google: {error}",
+    noSync: "Esta sincronización ya no existe.",
+    notOwner: "Solo {name}, que configuró esta sincronización, puede cambiarla.",
+    notDate: "Elige una columna de fecha.",
+    needEditor: "Necesitas poder editar la base de datos.",
+    revoked: "La cuenta de Google de {name} ya no está conectada: tiene que volver a conectarla.",
+    link: "Abrir en Nibloft: {url}",
+    adminClient: "El administrador ha configurado Google Calendar: todos usan su cliente OAuth.",
+    badClient: "Pega el ID de cliente y el secreto de un cliente OAuth de Google.",
+  },
+  it: {
+    notConfigured: "L'amministratore non ha ancora configurato Google Calendar (Amministrazione › Plugin).",
+    notConnected: "Collega prima il tuo account Google.",
+    expired: "La connessione a Google ha richiesto troppo tempo o è stata rifiutata: ricomincia.",
+    google: "Google ha risposto: {error}",
+    unreachable: "Impossibile raggiungere Google: {error}",
+    noSync: "Questa sincronizzazione non esiste più.",
+    notOwner: "Solo {name}, che ha configurato questa sincronizzazione, può modificarla.",
+    notDate: "Scegli una colonna di tipo data.",
+    needEditor: "Devi poter modificare il database.",
+    revoked: "L'account Google di {name} non è più collegato: deve collegarlo di nuovo.",
+    link: "Apri in Nibloft: {url}",
+    adminClient: "L'amministratore ha configurato Google Calendar: tutti usano il suo client OAuth.",
+    badClient: "Incolla l'ID client e il client secret di un client OAuth di Google.",
   },
 };
 
@@ -491,7 +536,7 @@ export function activate(nibloft) {
         extendedProperties: { private: { nibloftRow: rowId } },
       };
       let saved = link ? await google(s.userId, "PATCH", `${cal}/${encodeURIComponent(link.eventId)}`, { ...event, status: "confirmed" }) : null;
-      if (!saved) saved = await google(s.userId, "POST", cal, { ...event, description: `${lang().link} : ${nibloft.appUrl}/page/${rowId}` });
+      if (!saved) saved = await google(s.userId, "POST", cal, { ...event, description: text("link", { url: `${nibloft.appUrl}/page/${rowId}` }) });
       s.links[rowId] = { eventId: saved.id, pushed: local };
     }
     // Rows gone from the database (in the trash, or moved away).

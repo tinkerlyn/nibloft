@@ -58,6 +58,44 @@ describe("map plugin", () => {
     expect(detectColumns([{ id: "t", name: "Nom", type: "title" }])).toMatchObject({ place: null, lat: null, lng: null });
   });
 
+  it.each([
+    ["en", "Address", "Country", "Status"],
+    ["fr", "Adresse", "Pays", "Statut"],
+    ["de", "Adresse", "Land", "Status"],
+    ["es", "Dirección", "País", "Estado"],
+    ["it", "Indirizzo", "Paese", "Stato"],
+  ])("knows the columns it creates in %s", (_language, address, country, status) => {
+    const cols = detectColumns([
+      // A select the person added, ahead of the status one.
+      { id: "other", name: "Kind", type: "select", config: { options: [] } },
+      { id: "p", name: "Where", type: "plugin", config: { plugin: { id: "map", type: "place" } } },
+      { id: "a", name: address, type: "text" },
+      { id: "c", name: country, type: "text" },
+      { id: "s", name: status, type: "select", config: { options: [] } },
+    ]);
+    expect(cols).toMatchObject({ address: "a", country: "c", status: "s" });
+  });
+
+  it("takes the columns it took before it knew the names in other languages", () => {
+    const select = (id: string, name: string) => ({ id, name, type: "select", config: { options: [] } });
+    // The names known from the start win, wherever the others stand.
+    expect(
+      detectColumns([
+        { id: "land", name: "Land", type: "text" },
+        { id: "indirizzo", name: "Indirizzo", type: "text" },
+        select("estado", "Estado"),
+        { id: "p", name: "Place", type: "plugin", config: { plugin: { id: "map", type: "place" } } },
+        { id: "a", name: "Address", type: "text" },
+        { id: "c", name: "Country", type: "text" },
+        select("s", "Status"),
+      ]),
+    ).toMatchObject({ address: "a", country: "c", status: "s" });
+    // A database that isn't the plugin's: "Land" is any column.
+    expect(
+      detectColumns([{ id: "gps", name: "GPS", type: "text" }, { id: "land", name: "Land", type: "text" }, select("kind", "Kind"), select("stato", "Stato")]),
+    ).toMatchObject({ place: "gps", address: null, country: null, status: "kind" });
+  });
+
   it("creates a database of places, adds and moves places, and lists them", async () => {
     const created = await boris.post(`${M}/databases`, { pageId: page });
     expect(created.statusCode).toBe(200);
@@ -75,10 +113,25 @@ describe("map plugin", () => {
       ["visited", "Vu"],
     ]);
 
-    const add = await boris.post(`${M}/places`, { db, title: "Mont Saint-Michel", lat: 48.636063, lng: -1.511457, address: "Le Mont-Saint-Michel, Manche", country: "France", status: "todo" });
+    const add = await boris.post(`${M}/places`, {
+      db,
+      title: "Mont Saint-Michel",
+      lat: 48.636063,
+      lng: -1.511457,
+      address: "Le Mont-Saint-Michel, Manche",
+      country: "France",
+      status: "todo",
+    });
     expect(add.statusCode).toBe(200);
     const place = add.json().place as Place;
-    expect(place).toMatchObject({ title: "Mont Saint-Michel", lat: 48.63606, lng: -1.51146, address: "Le Mont-Saint-Michel, Manche", country: "France", status: "todo" });
+    expect(place).toMatchObject({
+      title: "Mont Saint-Michel",
+      lat: 48.63606,
+      lng: -1.51146,
+      address: "Le Mont-Saint-Michel, Manche",
+      country: "France",
+      status: "todo",
+    });
 
     // The cell keeps readable coordinates; a row without any isn't on the map.
     const row = (await boris.get(`/api/databases/${db}`)).json().database.rows[0];
@@ -148,17 +201,35 @@ describe("map plugin", () => {
       if (url.pathname === "/search")
         return res.end(
           JSON.stringify([
-            { name: "Tour Eiffel", display_name: "Tour Eiffel, 5, Avenue Anatole France, Paris, France", lat: "48.8582599", lon: "2.2945006", type: "attraction", address: { country: "France" } },
+            {
+              name: "Tour Eiffel",
+              display_name: "Tour Eiffel, 5, Avenue Anatole France, Paris, France",
+              lat: "48.8582599",
+              lon: "2.2945006",
+              type: "attraction",
+              address: { country: "France" },
+            },
           ]),
         );
       res.end(JSON.stringify({ name: "", display_name: "12, Rue de la Paix, Paris, France", address: { road: "Rue de la Paix", country: "France" } }));
     });
     await new Promise<void>((ok) => fake.listen(0, "127.0.0.1", ok));
     try {
-      await boris.patch("/api/admin/plugins/map", { values: { geocoderUrl: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/`, contactEmail: "me@example.org" } });
+      await boris.patch("/api/admin/plugins/map", {
+        values: { geocoderUrl: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/`, contactEmail: "me@example.org" },
+      });
       const res = await boris.get(`${M}/search?q=${encodeURIComponent("tour eiffel")}`);
       expect(res.statusCode).toBe(200);
-      expect(res.json().results).toEqual([{ name: "Tour Eiffel", label: "Tour Eiffel, 5, Avenue Anatole France, Paris, France", lat: 48.8582599, lng: 2.2945006, country: "France", kind: "attraction" }]);
+      expect(res.json().results).toEqual([
+        {
+          name: "Tour Eiffel",
+          label: "Tour Eiffel, 5, Avenue Anatole France, Paris, France",
+          lat: 48.8582599,
+          lng: 2.2945006,
+          country: "France",
+          kind: "attraction",
+        },
+      ]);
       expect(seen[0]).toContain("q=tour+eiffel");
       expect(seen[0]).toContain("email=me%40example.org");
       expect(seen[0]).toContain("accept-language=fr");
@@ -171,7 +242,11 @@ describe("map plugin", () => {
       await boris.get(`${M}/search?q=${encodeURIComponent("tour eiffel")}`);
       expect(seen).toHaveLength(2);
       // Coordinates are read as they are, without asking the server.
-      expect((await boris.get(`${M}/search?q=${encodeURIComponent("45.764, 4.8357")}`)).json().results[0]).toMatchObject({ lat: 45.764, lng: 4.8357, kind: "coordinates" });
+      expect((await boris.get(`${M}/search?q=${encodeURIComponent("45.764, 4.8357")}`)).json().results[0]).toMatchObject({
+        lat: 45.764,
+        lng: 4.8357,
+        kind: "coordinates",
+      });
       expect(seen).toHaveLength(2);
       expect((await boris.get(`${M}/search?q=a`)).statusCode).toBe(400);
     } finally {

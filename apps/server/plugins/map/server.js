@@ -37,6 +37,54 @@ const TEXTS = {
     geocoderDown: "Impossible de joindre la recherche d'adresse : {error}",
     geocoderError: "La recherche d'adresse a répondu : {error}",
   },
+  de: {
+    database: "Orte zum Besuchen",
+    place: "Ort",
+    address: "Adresse",
+    country: "Land",
+    status: "Status",
+    todo: "Zu besuchen",
+    visited: "Besucht",
+    needPage: "Setze die Karte in eine Seite, die du bearbeiten kannst, um die Datenbank dort zu erstellen.",
+    noDatabase: "Diese Datenbank gibt es nicht mehr, oder du kannst sie nicht öffnen.",
+    noCoords: "Diese Datenbank hat keine Spalte für die Koordinaten: Füge eine Spalte „Ort“ (Typ Ort) hinzu oder zwei Zahlenspalten namens Latitude und Longitude.",
+    badCoords: "Das sind keine Koordinaten auf der Erde.",
+    badQuery: "Gib mindestens zwei Zeichen ein.",
+    geocoderDown: "Die Adresssuche ist nicht erreichbar: {error}",
+    geocoderError: "Die Adresssuche hat geantwortet: {error}",
+  },
+  es: {
+    database: "Lugares por visitar",
+    place: "Lugar",
+    address: "Dirección",
+    country: "País",
+    status: "Estado",
+    todo: "Por ver",
+    visited: "Visto",
+    needPage: "Pon el mapa en una página que puedas editar para crear allí la base de datos.",
+    noDatabase: "Esta base de datos ya no existe o no puedes abrirla.",
+    noCoords: "Esta base de datos no tiene ninguna columna para las coordenadas: añade una columna «Lugar» (de tipo Lugar) o dos columnas numéricas llamadas Latitud y Longitud.",
+    badCoords: "Eso no son coordenadas terrestres.",
+    badQuery: "Escribe al menos dos caracteres.",
+    geocoderDown: "No se puede acceder a la búsqueda de direcciones: {error}",
+    geocoderError: "La búsqueda de direcciones respondió: {error}",
+  },
+  it: {
+    database: "Luoghi da visitare",
+    place: "Luogo",
+    address: "Indirizzo",
+    country: "Paese",
+    status: "Stato",
+    todo: "Da vedere",
+    visited: "Visto",
+    needPage: "Metti la mappa in una pagina che puoi modificare per creare lì il database.",
+    noDatabase: "Questo database non esiste più oppure non puoi aprirlo.",
+    noCoords: "Questo database non ha una colonna per le coordinate: aggiungi una colonna «Luogo» (di tipo Luogo) o due colonne numeriche chiamate Latitudine e Longitudine.",
+    badCoords: "Queste non sono coordinate terrestri.",
+    badQuery: "Scrivi almeno due caratteri.",
+    geocoderDown: "Impossibile raggiungere la ricerca degli indirizzi: {error}",
+    geocoderError: "La ricerca degli indirizzi ha risposto: {error}",
+  },
 };
 
 const DEFAULT_TILES = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
@@ -107,9 +155,16 @@ export function detectColumns(properties, pluginId = "map") {
       .map((p) => ({ place: p.id })),
     ...(latCol && lngCol ? [{ lat: latCol, lng: lngCol }] : []),
   ];
-  const address = pick((p) => isText(p) && p.id !== place && named(p, /adres|address|addr/));
-  const country = pick((p) => (isText(p) || p.type === "select") && named(p, /^(pays|country)/));
-  const status = pick((p) => p.type === "select" && named(p, /statu|etat|state/), (p) => p.type === "select" && p.id !== country);
+  // The names the plugin itself gives these columns, in every language it creates databases in. Looked at last, and only
+  // beside a Place column: elsewhere "Land" may be a plot, not a country.
+  const ownPlace = properties.some((p) => p.type === "plugin" && p.config?.plugin?.id === pluginId && p.config.plugin.type === "place");
+  const own = (p, key) => ownPlace && Object.values(TEXTS).some((texts) => norm(texts[key]) === norm(p.name));
+  const isAddress = (p) => isText(p) && p.id !== place;
+  const isCountry = (p) => isText(p) || p.type === "select";
+  const isSelect = (p) => p.type === "select";
+  const address = pick((p) => isAddress(p) && named(p, /adres|address|addr/), (p) => isAddress(p) && own(p, "address"));
+  const country = pick((p) => isCountry(p) && named(p, /^(pays|country)/), (p) => isCountry(p) && own(p, "country"));
+  const status = pick((p) => isSelect(p) && named(p, /statu|etat|state/), (p) => isSelect(p) && own(p, "status"), (p) => isSelect(p) && p.id !== country);
   return { title, place, lat: lat && lng ? lat : null, lng: lat && lng ? lng : null, address, country, status, sources };
 }
 
