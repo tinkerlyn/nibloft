@@ -19,6 +19,7 @@ import { sendSurfaceManifest, surfaceItemsPage, surfaceManifest, surfaceRateLimi
 import { surfaceHead } from "../surface-store.js";
 import { getPageMeta, listDescendants, treePages, toSummary } from "../pages.js";
 import { listProperties } from "../databases.js";
+import { inTurns } from "../formula-turns.js";
 import { publicationOf, type PublicLink } from "../public-views.js";
 import {
   calendarDateProp,
@@ -91,9 +92,11 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
 
   const surfaceRate = surfaceRateLimit(120);
   const surfaceKey = secretKey(app.config.appSecret, "nibloft-surface-continuation-v1");
-  const surfaceAccess = (req: FastifyRequest<{ Params: { token: string; pageId: string } }>, reply: FastifyReply) => {
+  const limitSurface = (req: FastifyRequest, reply: FastifyReply) => {
     reply.header("cache-control", "no-store");
     surfaceRate(req.ip, reply);
+  };
+  const surfaceAccess = (req: FastifyRequest<{ Params: { token: string; pageId: string } }>, reply: FastifyReply) => {
     const link = resolve(req, reply);
     if (!inScope(link, req.params.pageId)) throw notFound();
     const page = getPageMeta(db, req.params.pageId);
@@ -102,15 +105,19 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
   };
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/surface", async (req, reply) => {
-    const manifest = db.transaction(() => surfaceManifest(db, surfaceAccess(req, reply).head));
+    limitSurface(req, reply);
+    const manifest = await inTurns(() => db.transaction(() => surfaceManifest(db, surfaceAccess(req, reply).head)));
     return sendSurfaceManifest(reply, manifest);
   });
 
   app.get<{ Params: { token: string; pageId: string; scopeId: string } }>("/:token/pages/:pageId/surface/scopes/:scopeId/items", async (req, reply) => {
-    const answer = db.transaction(() => {
-      const { link, head } = surfaceAccess(req, reply);
-      return surfaceItemsPage(db, head, req.params.scopeId, req.url, surfaceKey, JSON.stringify(["public", link.token]), true);
-    });
+    limitSurface(req, reply);
+    const answer = await inTurns(() =>
+      db.transaction(() => {
+        const { link, head } = surfaceAccess(req, reply);
+        return surfaceItemsPage(db, head, req.params.scopeId, req.url, surfaceKey, JSON.stringify(["public", link.token]), true);
+      }),
+    );
     return reply.send(answer);
   });
 
@@ -331,9 +338,13 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     return walk(root);
   };
 
-  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect) => {
+  /** The cells and content of a page the link publishes. */
+  const published = (link: PublicLink, p: typeof pages.$inferSelect) => ({
     // Properties the page doesn't show are not sent.
-    const row = p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null;
+    row: p.kind === "row" && p.parentId && p.propertiesView !== "hidden" ? publication(link).rowCells(p.parentId, p) : null,
+    content: !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null,
+  });
+  const publicPage = async (link: PublicLink, p: typeof pages.$inferSelect, { row, content }: ReturnType<typeof published>) => {
     const filePage = resolvePageType(p.kind, p.pageType) === "file";
     const original = filePage ? filePageOriginal(db, p.id) : undefined;
     // The frame only offers a PDF that the file route can serve: the stored bytes may be gone (a damaged or partial restore).
@@ -353,7 +364,6 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           url: `/api/public/${link.token}/pages/${p.id}/file`,
         }
       : undefined;
-    const content = !isTypedPage(p) && p.contentJson ? sanitize(link, publication(link).contentOf(p.contentJson as ProseMirrorNode)) : null;
     // Of a row, its place among the others and when it changed are not published: the latter is a column's business.
     const quiet = p.kind === "row" && !link.wholeDatabases;
     return {
@@ -373,7 +383,7 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     };
   };
 
-  app.get<{ Params: { token: string } }>("/:token", async (req, reply) => {
+  app.get<{ Params: { token: string } }>("/:token", async (req, reply) => inTurns(() => {
     const link = resolve(req, reply);
     const root = getPageMeta(db, link.pageId)!;
     const subpages = link.includeSubpages
@@ -382,42 +392,49 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
           .map(toSummary)
       : [];
     return { root: { ...toSummary(root), parentId: null, position: 0 }, pages: subpages };
-  });
+  }, req));
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId", async (req, reply) => {
-    const link = resolve(req, reply);
-    if (!inScope(link, req.params.pageId)) throw notFound();
-    const page = db.select().from(pages).where(eq(pages.id, req.params.pageId)).get();
-    if (!page) throw notFound();
+    const { link, page, shown } = await inTurns(() => {
+      const link = resolve(req, reply);
+      if (!inScope(link, req.params.pageId)) throw notFound();
+      const page = db.select().from(pages).where(eq(pages.id, req.params.pageId)).get();
+      if (!page) throw notFound();
+      return { link, page, shown: published(link, page) };
+    }, req);
     if (resolvePageType(page.kind, page.pageType) === "file") reply.header("cache-control", "private, no-store");
-    return { page: await publicPage(link, page) };
+    return { page: await publicPage(link, page, shown) };
   });
 
   app.get<{ Params: { token: string; pageId: string } }>("/:token/pages/:pageId/file", async (req, reply) => {
     reply.header("cache-control", "private, no-store");
-    const link = resolve(req, reply);
-    if (!inScope(link, req.params.pageId)) throw notFound();
-    const page = getPageMeta(db, req.params.pageId);
-    if (!page || resolvePageType(page.kind, page.pageType) !== "file") throw notFound();
-    const file = filePageOriginal(db, page.id);
+    const file = await inTurns(() => {
+      const link = resolve(req, reply);
+      if (!inScope(link, req.params.pageId)) throw notFound();
+      const page = getPageMeta(db, req.params.pageId);
+      if (!page || resolvePageType(page.kind, page.pageType) !== "file") throw notFound();
+      return filePageOriginal(db, page.id);
+    });
     if (!file) throw notFound();
     return sendAttachment(reply, app.config.dataDir, file, { range: req.headers.range, noStore: true });
   });
 
   // Read-only database. Names of people are not published.
   // `page` and `block`: shown in a linked view, with that block's views (the database's own until it has some).
-  app.get<{ Params: { token: string; id: string }; Querystring: { page?: string; block?: string } }>("/:token/databases/:id", async (req, reply) => {
+  app.get<{ Params: { token: string; id: string }; Querystring: { page?: string; block?: string } }>("/:token/databases/:id", async (req, reply) => inTurns(() => {
     const link = resolve(req, reply);
     if (!inScope(link, req.params.id)) throw notFound();
     const meta = getPageMeta(db, req.params.id);
     if (!meta || meta.kind !== "database") throw notFound();
     const owner = req.query.page && req.query.block ? { pageId: req.query.page, blockId: req.query.block } : null;
     return { database: publication(link).database(meta, owner) };
-  });
+  }, req));
 
   app.get<{ Params: { token: string; id: string }; Querystring: { w?: string } }>("/:token/attachments/:id", async (req, reply) => {
-    const link = resolve(req, reply);
-    const a = servedAttachment(link, req.params.id);
+    const { link, a } = await inTurns(() => {
+      const link = resolve(req, reply);
+      return { link, a: servedAttachment(link, req.params.id) };
+    });
     if (!a) throw notFound();
     // Said again as the answer leaves: a file or a resized image sets a header of its own.
     const noStore = isProtected(link);

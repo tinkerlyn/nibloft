@@ -6,6 +6,7 @@ import {
   formulaOperations,
   formulaReferences,
   parseFormula,
+  walkFormula,
   type FPage,
   type FValue,
   type FormulaFunctionRegistry,
@@ -16,7 +17,7 @@ import {
 import { tIn, type Locale } from "./i18n/index.js";
 
 /** Bump when a change can alter previously computed values or their meaning. */
-export const DATABASE_EVALUATOR_REVISION = 5;
+export const DATABASE_EVALUATOR_REVISION = 6;
 
 export type EvaluationInput<T> = { kind: "available"; value: T } | { kind: "empty" } | { kind: "redacted" } | { kind: "unavailable" };
 
@@ -55,12 +56,29 @@ export interface DatabaseEvaluationInput<Row extends EvaluationRow = EvaluationR
   relatedDatabase: (id: string) => EvaluationInput<EvaluationRelatedDatabase>;
   /** A windowed adapter can supply labels visible elsewhere in the same projection. */
   visibleRelationLabel?: (id: string) => EvaluationInput<string>;
+  cells?: ComputedCells;
+  /** The same for the formulas of a related database. */
+  relatedCells?: (databaseId: string) => ComputedCells | undefined;
 }
 
 /** Keep this revision stable for the listed row edits. Bump it to invalidate related schema, access or
  * data changes outside the edit list, or changed people or functions behind an unchanged callback. */
 export interface IncrementalDatabaseEvaluationInput extends DatabaseEvaluationInput {
   contextRevision: number | string;
+}
+
+/** A formula cell of a row, as computed. */
+export interface ComputedCell {
+  value: FormulaResult | null;
+  issue?: EvaluationIncomplete;
+}
+
+/** Lets a caller keep computed cells, and stop between two of them by throwing. */
+export interface ComputedCells {
+  /** The cell if it was computed before with the same values. */
+  known(row: EvaluationRow, propertyId: string): ComputedCell | undefined;
+  /** A cell that wasn't known, with the units it took (formula-work.ts), those of other columns it reads left out. */
+  keep(row: EvaluationRow, propertyId: string, cell: ComputedCell, units: number): void;
 }
 
 export type EvaluationIncomplete = { kind: "unavailable" } | { kind: "unknown-function"; name: string };
@@ -128,6 +146,20 @@ interface CoercionContext extends Runtime {
   relatedPages: (property: DatabaseProperty, ids: string[]) => FPage[] | null;
 }
 
+/** Names of a column's options. Kept with them: a formula can read the column of many rows. */
+const optionNames = new WeakMap<object, Map<string, string>>();
+function optionName(prop: DatabaseProperty, id: string): string | undefined {
+  const { options } = prop.config;
+  if (!options) return undefined;
+  let names = optionNames.get(options);
+  if (!names) {
+    names = new Map();
+    for (const option of options) if (!names.has(option.id)) names.set(option.id, option.name);
+    optionNames.set(options, names);
+  }
+  return names.get(id);
+}
+
 function cellToFormulaValue(prop: DatabaseProperty, value: CellValue, ctx: CoercionContext): FValue {
   if (value === null || value === undefined) return prop.type === "checkbox" ? false : null;
   switch (prop.type) {
@@ -146,9 +178,9 @@ function cellToFormulaValue(prop: DatabaseProperty, value: CellValue, ctx: Coerc
       return ctx.operations.makeDate(value as string);
     case "select":
     case "status":
-      return prop.config.options?.find((o) => o.id === value)?.name ?? null;
+      return optionName(prop, value as string) ?? null;
     case "multi_select":
-      return (value as string[]).map((id) => prop.config.options?.find((o) => o.id === id)?.name ?? "").filter(Boolean);
+      return (value as string[]).map((id) => optionName(prop, id) ?? "").filter(Boolean);
     case "person":
     case "created_by":
     case "last_edited_by":
@@ -226,6 +258,7 @@ function fillFormulas(
   dirty?: ReadonlySet<string>,
   record?: RecordReads,
   writeToRaw = false,
+  cells?: ComputedCells,
 ) {
   const evaluated = new Map<string, boolean>();
   const formulaContext = { rowId: row.id, now: ctx.now, functions: ctx.functions };
@@ -236,6 +269,14 @@ function fillFormulas(
     if (complete === false) throw new FormulaError(ctx.translate("formula.error.circular"));
     evaluated.set(prop.id, false);
 
+    const known = cells?.known(row, prop.id);
+    if (known) {
+      result.values[prop.id] = known.value;
+      if (!writeToRaw) setIncomplete(result, prop.id, known.issue);
+      evaluated.set(prop.id, true);
+      return known.value;
+    }
+    const taken = cells && { units: 0 };
     const read = record?.(prop.id);
     let issue: EvaluationIncomplete | undefined;
     const mark = writeToRaw
@@ -247,25 +288,24 @@ function fillFormulas(
     try {
       if (prop.config.expression?.trim()) {
         const node = ctx.parse(prop.config.expression);
-        value = ctx.operations.toFormulaResult(
-          ctx.operations.evaluateFormula(
-            node,
-            (name) => {
-              const p = plan.byName.get(name);
-              if (!p) throw new FormulaError(ctx.translate("formula.error.unknownColumn", { name }));
-              read?.(databaseId, row.id, p.id);
-              if (p.type === "formula") {
-                const value = compute(p);
-                return cellToFormulaValue(p, writeToRaw ? value : useResult(result, p.id, mark), ctx);
-              }
-              if (p.type === "title" && !row.cellAccess?.[p.id]) return row.title || null;
-              if (p.type === "rollup" && relationPages) return cellToFormulaValue(p, useResult(result, p.id, mark), ctx);
-              const raw = row.cellAccess ? valueOf(row, p.id) : (row.values[p.id] ?? null);
-              if (p.type === "relation" && relationPages && raw !== null) return relationPages(p, raw as string[], read, mark);
-              return cellToFormulaValue(p, raw, ctx);
-            },
-            formulaContext,
-          ),
+        value = ctx.operations.computeFormula(
+          node,
+          (name) => {
+            const p = plan.byName.get(name);
+            if (!p) throw new FormulaError(ctx.translate("formula.error.unknownColumn", { name }));
+            read?.(databaseId, row.id, p.id);
+            if (p.type === "formula") {
+              const value = compute(p);
+              return cellToFormulaValue(p, writeToRaw ? value : useResult(result, p.id, mark), ctx);
+            }
+            if (p.type === "title" && !row.cellAccess?.[p.id]) return row.title || null;
+            if (p.type === "rollup" && relationPages) return cellToFormulaValue(p, useResult(result, p.id, mark), ctx);
+            const raw = row.cellAccess ? valueOf(row, p.id) : (row.values[p.id] ?? null);
+            if (p.type === "relation" && relationPages && raw !== null) return relationPages(p, raw as string[], read, mark);
+            return cellToFormulaValue(p, raw, ctx);
+          },
+          formulaContext,
+          taken,
         );
       }
     } catch (error) {
@@ -276,6 +316,7 @@ function fillFormulas(
     result.values[prop.id] = value;
     if (!writeToRaw) setIncomplete(result, prop.id, issue);
     evaluated.set(prop.id, true);
+    if (cells) cells.keep(row, prop.id, { value, issue }, taken!.units);
     return value;
   };
 
@@ -295,12 +336,18 @@ function serverResult(row: EvaluationRow): EvaluationRowResult {
 
 /** The server prepares shallow formula cells on its freshly loaded related rows, in load order. */
 export function evaluateServerRelatedFormulas(
-  input: ServerEvaluationEnvironment & { properties: readonly DatabaseProperty[]; rows: readonly ServerRow[]; columns?: ReadonlySet<string> },
+  input: ServerEvaluationEnvironment & {
+    properties: readonly DatabaseProperty[];
+    rows: readonly ServerRow[];
+    /** The formulas to compute. Those they read must be among them. */
+    columns?: ReadonlySet<string>;
+    cells?: ComputedCells;
+  },
 ) {
   const plan = formulaPlan(input.properties);
   if (!plan.ordered.length) return;
   const ctx = shallowContext(runtime(input, input.parse));
-  for (const row of input.rows) fillFormulas("", row, plan, ctx, serverResult(row), undefined, input.columns, undefined, true);
+  for (const row of input.rows) fillFormulas("", row, plan, ctx, serverResult(row), undefined, input.columns, undefined, true, input.cells);
 }
 
 function relatedInputs(input: DatabaseEvaluationInput) {
@@ -332,6 +379,42 @@ function prepareRollups(properties: readonly DatabaseProperty[], related: Return
       return { prop, relation, database, target };
     });
   return { targets, plans };
+}
+
+/**
+ * The formulas of a related database that the formulas and rollups of `properties` can read, with those they read
+ * themselves. The others needn't be computed for it.
+ */
+export function relatedFormulas(properties: readonly DatabaseProperty[], databaseId: string, target: readonly DatabaseProperty[], parse: Runtime["parse"]): ReadonlySet<string> {
+  const plan = formulaPlan(target);
+  const needed = new Set<string>();
+  if (!plan.ordered.length) return needed;
+  const parsed = (p: DatabaseProperty) => {
+    if (!p.config.expression?.trim()) return undefined;
+    try {
+      return parse(p.config.expression);
+    } catch (error) {
+      if (error instanceof FormulaError) return undefined;
+      throw error;
+    }
+  };
+  const need = (p: DatabaseProperty | undefined) => {
+    if (p?.type !== "formula" || needed.has(p.id)) return;
+    needed.add(p.id);
+    const node = parsed(p);
+    // Whichever column of that name the formula finds.
+    if (node) for (const name of formulaReferences(node)) need(plan.byName.get(name));
+  };
+  const relations = new Set(properties.filter((p) => p.type === "relation" && p.config.databaseId === databaseId).map((p) => p.id));
+  for (const p of properties) {
+    if (p.type === "rollup" && relations.has(p.config.relationPropertyId ?? "")) need(target.find((t) => t.id === p.config.targetPropertyId));
+    if (p.type !== "formula") continue;
+    const node = parsed(p);
+    // current.prop("Price"): of pages of any of the relations.
+    if (node) walkFormula(node, (n) => n.type === "prop" && n.of && need(target.find((t) => t.name === n.name)));
+  }
+  // Which formula of a loop gets which error depends on the first one computed.
+  return needed.size && cycleReaders(plan, parse).size ? new Set(plan.ordered.map((p) => p.id)) : needed;
 }
 
 /** A target formula may read any of its local raw inputs but its own related rows are outside this projection. */
@@ -424,7 +507,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
     let shallow = shallowResults.get(row);
     if (!shallow) {
       shallow = { values: {} };
-      fillFormulas(databaseId, row, shallowPlan(database), inner, shallow);
+      fillFormulas(databaseId, row, shallowPlan(database), inner, shallow, undefined, undefined, undefined, false, input.relatedCells?.(databaseId));
       shallowResults.set(row, shallow);
     }
     return useResult(shallow, property.id, mark);
@@ -651,7 +734,7 @@ function computeDatabase(input: DatabaseEvaluationInput, tracking?: Tracking, se
       if (!server) setIncomplete(result, prop.id, issue);
     }
     if (formulas.ordered.length)
-      fillFormulas(input.databaseId, row, formulas, ctx, result, relationPages, server?.columns ?? (cached ? affected : undefined), record, !!server);
+      fillFormulas(input.databaseId, row, formulas, ctx, result, relationPages, server?.columns ?? (cached ? affected : undefined), record, !!server, input.cells);
     if (result.incomplete && !Object.keys(result.incomplete).length) delete result.incomplete;
     if (!server) rows.set(row.id, result);
   }

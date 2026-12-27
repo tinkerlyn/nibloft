@@ -8,13 +8,12 @@ import {
   type ViewType,
   COMPUTED_TYPES,
   FormulaError,
-  evaluateFormula,
+  computeFormula,
   type EvaluationInput,
   type EvaluationRelatedDatabase,
   type EvaluationRelatedRow,
   formulaReferences as formulaReferencesOf,
   parseFormula,
-  toFormulaResult,
   type FormulaNode,
   type FormulaResult,
   valueSchema,
@@ -41,13 +40,16 @@ import {
 import {
   evaluateServerDatabaseRows,
   evaluateServerRelatedFormulas,
+  relatedFormulas,
   registeredFormulaFunction,
   UnknownFormulaFunction,
+  type EvaluationRow,
   type ServerEvaluationEnvironment,
 } from "@nibloft/shared/server/database-evaluation";
 import type { Db, DbLike } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages, users } from "./db/schema.js";
-import { HttpError } from "./http.js";
+import { computedCells, stampOf, turnNow } from "./formula-turns.js";
+import { HttpError, notFound } from "./http.js";
 import { getChain, getPageRole, isTrashed, requirePageRole } from "./permissions.js";
 import { requirePluginRequestPage, withPluginFormulaScope } from "./plugin-policy.js";
 import { effectivePolicy, workspaceScope } from "./policy.js";
@@ -257,7 +259,9 @@ export function toRow(r: RowPage, properties: DatabaseProperty[]): DatabaseRow {
 export function rowResponse(db: DbLike, userId: string, databaseId: string, rowId: string) {
   const properties = listProperties(db, databaseId);
   // Read on its own. listRowPages leaves out row templates.
-  const row = toRow(db.select().from(pages).where(eq(pages.id, rowId)).get()!, properties);
+  const stored = db.select().from(pages).where(eq(pages.id, rowId)).get();
+  if (!stored) throw notFound();
+  const row = toRow(stored, properties);
   const { related, rollupTargets } = enrichRows(db, properties, [row], canReadAs(db, userId));
   return { row, related, people: collectPeople(db, properties, [row], rollupTargets) };
 }
@@ -412,6 +416,9 @@ interface RelatedEvaluation {
   captureClock?: (recompute: RecomputeDatabaseClock) => void;
 }
 
+/** Stands for the values of a row, to tell whether what was computed from them still holds. */
+const ownStamp = (row: EvaluationRow) => stampOf([row.title, row.values]);
+
 export type RecomputeDatabaseClock = (
   at: number,
   columns: ReadonlySet<string>,
@@ -428,16 +435,20 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
   type TargetRow = { row: DatabaseRow; evaluation?: EvaluationInput<EvaluationRelatedRow> };
   type Target = { rows: Map<string, TargetRow>; input: EvaluationRelatedDatabase };
   const targetCache = new Map<string, EvaluationInput<Target>>();
+  // The pages named by relation cells: no other row of their databases is read or computed.
   const referenced = new Map<string, Set<string>>();
-  if (relatedEvaluation) {
-    for (const prop of properties) {
-      const id = prop.config.databaseId;
-      if (prop.type !== "relation" || !id) continue;
-      const ids = referenced.get(id) ?? new Set<string>();
-      for (const row of rows) for (const rowId of (row.values[prop.id] as string[] | null) ?? []) ids.add(rowId);
-      referenced.set(id, ids);
-    }
+  for (const prop of properties) {
+    const id = prop.config.databaseId;
+    if (prop.type !== "relation" || !id) continue;
+    const ids = referenced.get(id) ?? new Set<string>();
+    for (const row of rows) for (const rowId of (row.values[prop.id] as string[] | null) ?? []) ids.add(rowId);
+    referenced.set(id, ids);
   }
+  let names: string | undefined;
+  const surroundings = (at: ServerEvaluationEnvironment) => {
+    names ??= stampOf(db.select({ id: users.id, name: users.name }).from(users).all());
+    return [at.locale, at.timeZone, at.now(), names];
+  };
   const target = (databaseId: string) => {
     const cached = targetCache.get(databaseId);
     if (cached) return cached;
@@ -448,15 +459,19 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     else {
       const { properties: props, rows: loadedRows } = relatedEvaluation ? relatedEvaluation.load(databaseId, [...(referenced.get(databaseId) ?? [])]) : (() => {
         const properties = listProperties(db, databaseId);
-        return { properties, rows: listRowPages(db, databaseId).map((r) => toRow(r, properties)) };
+        const ids = referenced.get(databaseId);
+        return { properties, rows: ids?.size ? listRowPages(db, databaseId).flatMap((r) => (ids.has(r.id) ? toRow(r, properties) : [])) : [] };
       })();
       const targetRows = canRead.row ? loadedRows.filter((row) => canRead.row!(databaseId, row.id)) : loadedRows;
       if (project) for (const row of targetRows) project(row, props);
       // Formulas of either database may read these rows' relations.
       if (properties.some((p) => p.type === "formula") || props.some((p) => p.type === "formula")) keepReadableRelations(db, props, targetRows, canRead);
-      withPluginFormulaScope(db, databaseId, () =>
-        evaluateServerRelatedFormulas({ ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), properties: props, rows: targetRows }),
-      );
+      const columns = relatedFormulas(properties, databaseId, props, parseCached);
+      if (columns.size) {
+        const environment = evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName);
+        const { cells } = computedCells(`linked ${databaseId}`, () => stampOf([surroundings(environment), props, [...columns]]), ownStamp);
+        withPluginFormulaScope(db, databaseId, () => evaluateServerRelatedFormulas({ ...environment, properties: props, rows: targetRows, columns, cells }));
+      }
       const byId = new Map<string, TargetRow>(targetRows.map((row) => [row.id, { row }]));
       result = {
         kind: "available",
@@ -503,9 +518,37 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
     return found.kind === "available" ? { kind: "available", value: found.value.input } : found;
   };
 
+  // What a row's formulas read of its linked pages: their cells, and by name the pages those link to.
+  const linkedPages = properties.flatMap((p) => (p.type === "relation" && p.config.databaseId ? { id: p.id, databaseId: p.config.databaseId } : []));
+  const linkedStamps = new Map<DatabaseRow, string>();
+  const withLinked = (row: EvaluationRow) => {
+    const stamps = linkedPages.flatMap(({ id, databaseId }) => {
+      const found = targetCache.get(databaseId);
+      if (found?.kind !== "available") return [];
+      return ((row.values[id] as string[] | null) ?? []).map((pageId) => {
+        const linked = found.value.rows.get(pageId)?.row;
+        if (!linked) return "";
+        let stamp = linkedStamps.get(linked);
+        if (!stamp) linkedStamps.set(linked, (stamp = ownStamp(linked)));
+        return stamp;
+      });
+    });
+    return stamps.length ? stampOf([ownStamp(row), stamps]) : ownStamp(row);
+  };
+  const databaseStamp = (at: ServerEvaluationEnvironment) =>
+    stampOf([
+      surroundings(at),
+      properties,
+      [...targetCache].map(([id, found]) => [id, found.kind, found.kind === "available" && found.value.input.properties]),
+      [...targetCache.values()].some((found) => found.kind === "available" && found.value.input.properties.some((p) => p.type === "relation")) &&
+        Object.entries(related).map(([id, { title }]) => [id, title]),
+    ]);
+
+  const environment = evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName);
+  const { cells, readRelated } = computedCells("rows", () => databaseStamp(environment), withLinked, relatedEvaluation?.readProperty);
   const targets = withPluginFormulaScope(db, rows[0]?.id, () =>
     evaluateServerDatabaseRows(
-      { ...evaluationEnvironment(db, timeZone, now, relatedEvaluation?.personName), databaseId: "", properties, rows, relatedDatabase, readRelatedProperty: relatedEvaluation?.readProperty },
+      { ...environment, databaseId: "", properties, rows, relatedDatabase, readRelatedProperty: readRelated, cells },
       (id) => related[id]?.title,
     ),
   );
@@ -519,8 +562,9 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
       if (found?.kind !== "available") continue;
       const { rows, input } = found.value;
       const clones = new Map([...rows].map(([key, { row }]) => [key, { ...row, values: { ...row.values } }]));
+      const { cells } = computedCells(`linked ${id} at ${at}`, () => stampOf([surroundings(environment), input.properties, [...selected]]), ownStamp);
       withPluginFormulaScope(db, id, () =>
-        evaluateServerRelatedFormulas({ ...environment, properties: input.properties, rows: [...clones.values()], columns: selected }),
+        evaluateServerRelatedFormulas({ ...environment, properties: input.properties, rows: [...clones.values()], columns: selected, cells }),
       );
       anchored.set(id, {
         properties: input.properties,
@@ -530,10 +574,12 @@ export function enrichRows(db: DbLike, properties: DatabaseProperty[], rows: Dat
         },
       });
     }
+    // The stamps of linked pages hold their formulas as computed for now. Those for `at` follow from the same values.
+    const { cells } = computedCells(`rows at ${at}`, () => stampOf([databaseStamp(environment), [...columns]]), withLinked);
     withPluginFormulaScope(db, copied[0]?.id, () =>
       evaluateServerDatabaseRows(
         {
-          ...environment, databaseId: "", properties, rows: copied, columns,
+          ...environment, databaseId: "", properties, rows: copied, columns, cells,
           relatedDatabase: (id) => {
             const value = anchored.get(id);
             return value ? { kind: "available", value } : relatedDatabase(id);
@@ -594,7 +640,7 @@ function keepReadableRelations(db: DbLike, properties: DatabaseProperty[], rows:
   }
 }
 
-function evaluationEnvironment(db: DbLike, timeZone: string, now = Date.now, personName?: ServerEvaluationEnvironment["personName"]): ServerEvaluationEnvironment {
+function evaluationEnvironment(db: DbLike, timeZone: string, now = turnNow, personName?: ServerEvaluationEnvironment["personName"]): ServerEvaluationEnvironment {
   let names: Map<string, string> | undefined;
   return {
     locale: currentLocale(),
@@ -915,11 +961,9 @@ export const canReadAs =
 export function evaluateExpression(db: DbLike, expression: string, row: { databaseId: string; id: string } | null, canRead: CanRead, now?: () => number): FormulaResult | null {
   const node = parseCached(expression);
   if (!row) {
-    return toFormulaResult(
-      evaluateFormula(node, (name) => {
-        throw new FormulaError(t("formula.error.unknownColumn", { name }));
-      }, { now }),
-    );
+    return computeFormula(node, (name) => {
+      throw new FormulaError(t("formula.error.unknownColumn", { name }));
+    }, { now });
   }
   const properties = listProperties(db, row.databaseId);
   const page = getRowPage(db, row.databaseId, row.id);

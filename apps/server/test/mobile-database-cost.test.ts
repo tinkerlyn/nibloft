@@ -13,6 +13,9 @@ import { INDEX_LIMITS } from "../src/mobile/database/frame-index.js";
 import { bearer, signInDevice } from "./mobile-session-helpers.js";
 import { applyPage, deviceDatabase, responsePage } from "./mobile-database-fixture.js";
 
+// What a read takes when it runs once. formula-turns.test.ts is about those that take turns with others.
+vi.mock("../src/formula-turns.js", async (original) => ({ ...(await original<typeof import("../src/formula-turns.js")>()), inTurns: async <T>(read: () => T) => read() }));
+
 const instant = new Date("2026-03-08T06:30:01Z");
 const selector = { databaseId: "A" };
 const accountFrameLimit = INDEX_LIMITS.accountFrames;

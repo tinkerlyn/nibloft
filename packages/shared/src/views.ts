@@ -376,14 +376,19 @@ export function isActiveFilter(f: ViewFilter, ctx: Pick<ViewContext, "properties
   return VALUELESS_OPERATORS.includes(f.operator) || (f.value !== null && f.value !== undefined && f.value !== "");
 }
 
-export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext, now = new Date(), preparedKind?: FilterKind): boolean {
+/** What the filters of a view compare of the row they are at, by column: a long text is read once, not by each of them. */
+type FilteredCells = Map<string, { row: DatabaseRow; value: ReturnType<typeof comparable>; text?: string }>;
+
+export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext, now = new Date(), preparedKind?: FilterKind, cells: FilteredCells = new Map()): boolean {
   if (f.propertyId === PAGE_TYPE_FILTER_ID) {
     const matches = (row.pageType ?? "document") === f.value;
     return f.operator === "is_not" ? !matches : matches;
   }
   const prop = ctx.properties.find((p) => p.id === f.propertyId)!;
   const kind = preparedKind ?? filterKind(prop, ctx);
-  const v = comparable(prop, kind, row, ctx);
+  let cell = cells.get(prop.id);
+  if (cell?.row !== row) cells.set(prop.id, (cell = { row, value: comparable(prop, kind, row, ctx) }));
+  const v = cell.value;
   const empty = v === null || v === false;
   if (f.operator === "is_empty") return kind === "checkbox" ? v === false : empty;
   if (f.operator === "is_not_empty") return kind === "checkbox" ? v === true : !empty;
@@ -393,7 +398,7 @@ export function matchesFilter(row: DatabaseRow, f: ViewFilter, ctx: ViewContext,
 
   switch (kind) {
     case "text": {
-      const s = norm(typeof v === "string" ? v : "");
+      const s = (cell.text ??= norm(typeof v === "string" ? v : ""));
       const t = norm(String(target));
       switch (f.operator) {
         case "contains":
@@ -484,6 +489,9 @@ const collator = {
   },
 };
 
+/** Sorting reads the start of a text only: rows whose texts begin with the same thousand characters keep their order. */
+const SORTED_CHARACTERS = 1_000;
+
 function sortKey(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, ctx: ViewContext): string | number | null {
   const v = comparable(prop, kind, row, ctx);
   if (v === null) return null;
@@ -501,11 +509,11 @@ function sortKey(prop: DatabaseProperty, kind: FilterKind, row: DatabaseRow, ctx
       return i < 0 ? null : i;
     }
     case "people":
-      return (v as string[]).map((id) => ctx.people[id] ?? "").join(", ");
+      return (v as string[]).map((id) => ctx.people[id] ?? "").join(", ").slice(0, SORTED_CHARACTERS);
     case "list":
-      return (v as string[]).join(", ");
+      return (v as string[]).join(", ").slice(0, SORTED_CHARACTERS);
     default:
-      return v as string | number;
+      return typeof v === "string" ? v.slice(0, SORTED_CHARACTERS) : (v as number);
   }
 }
 
@@ -527,15 +535,18 @@ export function prepareView(ctx: ViewContext, config: ViewOrderConfig, now = new
     if (!kinds.has(id)) kinds.set(id, filterKind(property, ctx));
     return kinds.get(id);
   };
+  const cells: FilteredCells = new Map();
   const makeFilter = (f: ViewFilter) => {
     const kind = kindOf(f.propertyId);
-    return isActiveFilter(f, ctx, kind) ? (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind) : undefined;
+    return isActiveFilter(f, ctx, kind) ? (r: DatabaseRow) => matchesFilter(r, f, ctx, now, kind, cells) : undefined;
   };
   const simple = (config.simpleFilters ?? []).flatMap((f) => makeFilter(f) ?? []);
   const filters = (config.filters ?? []).flatMap((f) => makeFilter(f) ?? []);
+  const sorted = new Set<string>();
   const sorts = (config.sorts ?? []).flatMap((s) => {
     const prop = properties.get(s.propertyId);
-    return prop ? [{ prop, kind: kindOf(prop.id)!, direction: s.direction }] : [];
+    // A column that is sorted by already has nothing left to say.
+    return prop && sorted.size < sorted.add(prop.id).size ? [{ prop, kind: kindOf(prop.id)!, direction: s.direction }] : [];
   });
   const locale = ctx.locale ? intlLocale(ctx.locale, null) : intlLocale();
   if (ctx.timeZone) {

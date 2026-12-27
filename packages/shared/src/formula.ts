@@ -1,7 +1,8 @@
 import { collator, dateTimeFormat, intlLocale, numberFormat, t, tIn, type Locale, type MessageKey } from "./i18n/index.js";
 import { formulaCalendar } from "./formula-calendar.js";
-import { endPatternWork, MAX_PATTERN_TEXT, patternMatches, patternReplace, patternTest, patternWork, PatternWorkError, type PatternWork } from "./formula-pattern.js";
+import { MAX_PATTERN_TEXT, patternMatches, patternReplace, patternTest, PatternWorkError, type PatternWork } from "./formula-pattern.js";
 import { PatternSyntaxError } from "./formula-pattern-syntax.js";
+import { CELL_WORK, compareWork, endFormulaWork, formulaWork, searchWork, splitText, textFinder, type FormulaWork } from "./formula-work.js";
 /**
  * Formula language for database columns.
  *
@@ -329,10 +330,28 @@ export function formulaReferences(node: FormulaNode): string[] {
   return [...out];
 }
 
-/** Rewrites prop("old") into prop("new") after a column is renamed. */
+/** Rewrites prop("old") into prop("new") after a column is renamed, whatever signs the names have. */
 export function renameFormulaReference(src: string, oldName: string, newName: string): string {
-  const escaped = oldName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return src.replace(new RegExp(`(?<!\\.\\s*)prop\\(\\s*(["'])${escaped}\\1\\s*\\)`, "g"), `prop("${newName.replace(/"/g, '\\"')}")`);
+  let tokens: Token[];
+  try {
+    tokens = tokenize(src, translateDefault);
+  } catch (error) {
+    if (error instanceof FormulaError) return src;
+    throw error;
+  }
+  const isOperator = (token: Token | undefined, sign: string) => token?.t === "op" && token.v === sign;
+  const renamed = `prop("${newName.replace(/["\\]/g, "\\$&")}")`;
+  let out = "";
+  let copied = 0;
+  tokens.forEach((token, i) => {
+    if (token.t !== "id" || token.v.toLowerCase() !== "prop" || isOperator(tokens[i - 1], ".")) return;
+    const name = tokens[i + 2];
+    const close = tokens[i + 3];
+    if (!isOperator(tokens[i + 1], "(") || name?.t !== "str" || name.v !== oldName || !close || !isOperator(close, ")")) return;
+    out += src.slice(copied, token.p) + renamed;
+    copied = close.p + 1;
+  });
+  return out + src.slice(copied);
 }
 
 // --- Values ---------------------------------------------------------------------------------
@@ -361,9 +380,22 @@ export interface FormulaContext {
   /** Keeps wall-clock reads at their original call sites. Supply a fixed clock for offline evaluation. */
   now?: () => number;
   functions?: FormulaFunctionRegistry;
-  /** What this computation may still spend on regular expressions. Set by evaluateFormula. */
-  patternWork?: PatternWork;
+  /** What this computation may still take. Set by evaluateFormula. */
+  work?: FormulaWork;
 }
+
+/** What each thing a formula does takes of its cell's allowance, in units of about a nanosecond (formula-work.ts). */
+const STEP = 30;
+const ITEM = 40;
+const NUMBER_AS_TEXT = 400;
+const HUGE_NUMBER_AS_TEXT = 2_500;
+const DATE_AS_TEXT = 1_200;
+const DATE_STEP = 400;
+/** Finding the time difference of days it hasn't met yet. */
+const NEW_DAYS = 10_000;
+const DAYS = 4 * 86_400_000;
+
+type LazyArguments = ((vars?: Record<string, FValue>) => FValue)[];
 
 export interface FunctionSpec {
   min: number;
@@ -373,7 +405,7 @@ export interface FunctionSpec {
    * expression (map, filter…): `vars` gives values to variables such as current and index.
    */
   lazy?: boolean;
-  run: (args: FValue[], lazyArgs: ((vars?: Record<string, FValue>) => FValue)[], ctx: FormulaContext) => FValue;
+  run: (args: FValue[], lazyArgs: LazyArguments, ctx: FormulaContext) => FValue;
   /** Shown in the editor's help. */
   help: string;
 }
@@ -417,15 +449,61 @@ function createFormulaOperations(
   const MONTH_TEXT: Intl.DateTimeFormatOptions = { month: "long" };
   const WEEKDAY_TEXT: Intl.DateTimeFormatOptions = { weekday: "long" };
 
-  function toText(v: FValue): string {
+  /** Takes units of the cell's allowance. */
+  function spend(work: FormulaWork, units: number) {
+    if ((work.left -= units) < 0) throw new FormulaError(t("formula.error.tooMuchWork"));
+  }
+  /** A date the formula reads or computes: its days are looked up in the calendar once per cell. */
+  function onDay(time: number, work: FormulaWork, lookups = 1) {
+    if (Number.isNaN(time)) return;
+    const day = Math.floor(time / DAYS);
+    const days = (work.days ??= new Set());
+    if (days.has(day)) return;
+    days.add(day);
+    spend(work, NEW_DAYS * lookups);
+  }
+
+  function toText(v: FValue, work: FormulaWork): string {
     if (v === null) return "";
     if (typeof v === "string") return v;
-    if (typeof v === "number") return numberText(v);
+    if (typeof v === "number") {
+      spend(work, Math.abs(v) < 1e30 ? NUMBER_AS_TEXT : HUGE_NUMBER_AS_TEXT);
+      return numberText(v);
+    }
     if (typeof v === "boolean") return v ? t("formula.true") : t("formula.false");
-    if (Array.isArray(v)) return v.map(toText).join(", ");
+    if (Array.isArray(v)) return joined(v, ", ", work);
     if (isPage(v)) return v.title;
     const d = v.date;
+    onDay(d.getTime(), work);
+    spend(work, DATE_AS_TEXT);
     return formattedDate(d, v.time ? DATE_TIME_TEXT : DATE_TEXT).replace(",", "");
+  }
+  function texts(list: FValue[], work: FormulaWork): string[] {
+    return list.map((v) => {
+      spend(work, ITEM);
+      const s = toText(v, work);
+      spend(work, s.length);
+      return s;
+    });
+  }
+  function joined(list: FValue[], separator: string, work: FormulaWork): string {
+    spend(work, list.length * separator.length);
+    return texts(list, work).join(separator);
+  }
+  /** A text the formula reads or writes from end to end. */
+  function whole(s: string, work: FormulaWork): string {
+    spend(work, s.length);
+    return s;
+  }
+  /** A list the formula goes through. */
+  function items(v: FValue, work: FormulaWork): FValue[] {
+    const all = list(v);
+    spend(work, all.length * ITEM);
+    return all;
+  }
+  /** The items of lists, one level down. */
+  function flat(v: FValue[], work: FormulaWork): FValue[] {
+    return v.flatMap((item) => items(item, work));
   }
 
   const typeName = (v: FValue) =>
@@ -452,7 +530,7 @@ function createFormulaOperations(
     return Math.trunc(num(v, fn));
   }
   /** Pages become their titles, for plugins' functions. */
-  const plain = (v: FValue): FValue => (Array.isArray(v) ? v.map(plain) : isPage(v) ? v.title : v);
+  const plain = (v: FValue, work: FormulaWork): FValue => (Array.isArray(v) ? items(v, work).map((item) => plain(item, work)) : isPage(v) ? v.title : v);
 
   // Limits, so that one formula can't hang the server.
   const MAX_TEXT = 100_000;
@@ -465,40 +543,97 @@ function createFormulaOperations(
    * Uses a regular expression from a formula. It never becomes a RegExp, which can take for ever on some texts and
    * differs between browsers and devices: formula-pattern.ts matches it, within what is left of the cell's allowance.
    */
-  function withPattern<T>(text: FValue, pattern: FValue, fn: string, ctx: FormulaContext, use: (src: string, input: string, work: PatternWork) => T): T {
-    const src = toText(pattern);
-    const input = toText(text);
+  function withPattern<T>(text: FValue, pattern: FValue, fn: string, work: FormulaWork, use: (src: string, input: string, work: PatternWork) => T): T {
+    const src = toText(pattern, work);
+    const input = toText(text, work);
     if (src.length > MAX_PATTERN) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
     if (input.length > MAX_PATTERN_TEXT) throw new FormulaError(t("formula.error.tooLong", { fn }));
     try {
-      return use(src, input, (ctx.patternWork ??= patternWork()));
+      return use(src, input, work as PatternWork);
     } catch (error) {
       if (error instanceof PatternSyntaxError) throw new FormulaError(t("formula.error.badRegex", { fn, pattern: src }));
-      if (error instanceof PatternWorkError) throw new FormulaError(t("formula.error.regexTooComplex", { fn }));
+      if (error instanceof PatternWorkError) throw new FormulaError(work.left < 0 ? t("formula.error.tooMuchWork") : t("formula.error.regexTooComplex", { fn }));
       throw error;
     }
   }
   const truthy = (v: FValue): boolean => (Array.isArray(v) ? v.length > 0 : v !== null && v !== false && v !== 0 && v !== "");
   const empty = (v: FValue) => v === null || v === "" || (Array.isArray(v) && v.length === 0);
 
-  function equals(a: FValue, b: FValue): boolean {
+  function equals(a: FValue, b: FValue, work: FormulaWork): boolean {
+    spend(work, STEP);
+    if (typeof a === "string" && typeof b === "string") {
+      if (a.length !== b.length) return false;
+      spend(work, a.length >> 3);
+      return a === b;
+    }
     if (isDate(a) && isDate(b)) return a.date.getTime() === b.date.getTime();
     if (isPage(a) && isPage(b)) return a.page === b.page;
     // A related page equals its title.
     if (isPage(a) && typeof b === "string") return a.title === b;
     if (isPage(b) && typeof a === "string") return b.title === a;
-    if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equals(v, b[i]!));
+    if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => equals(v, b[i]!, work));
     if (empty(a) && empty(b)) return true;
     return a === b;
   }
 
   /** Order of two values for sort(): empty values last, then numbers, texts, dates… */
-  function order(a: FValue, b: FValue): number {
+  function order(a: FValue, b: FValue, work: FormulaWork): number {
+    spend(work, ITEM);
     if (empty(a) || empty(b)) return empty(a) ? (empty(b) ? 0 : 1) : -1;
     if (typeof a === "number" && typeof b === "number") return a - b;
     if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
     if (isDate(a) && isDate(b)) return a.date.getTime() - b.date.getTime();
-    return collator({ numeric: true }).compare(toText(a), toText(b));
+    return compareTexts(a, b, collator({ numeric: true }), work);
+  }
+  function compareTexts(a: FValue, b: FValue, collator: Intl.Collator, work: FormulaWork): number {
+    const x = toText(a, work);
+    const y = toText(b, work);
+    spend(work, compareWork(x, y));
+    return collator.compare(x, y);
+  }
+
+  /** Like toSorted(), but every engine makes the same comparisons, so that they take the same of the allowance. */
+  function sorted(list: number[], order: (a: number, b: number) => number): number[] {
+    let from = list;
+    let to = new Array<number>(list.length);
+    for (let width = 1; width < list.length; width *= 2) {
+      for (let start = 0; start < list.length; start += 2 * width) {
+        const middle = Math.min(start + width, list.length);
+        const end = Math.min(middle + width, list.length);
+        let left = start;
+        let right = middle;
+        for (let i = start; i < end; i++) {
+          to[i] = left < middle && (right >= end || !(order(from[left]!, from[right]!) > 0)) ? from[left++]! : from[right++]!;
+        }
+      }
+      [from, to] = [to, from];
+    }
+    return from;
+  }
+
+  /** The different items of a list, each where it first is. */
+  function unique(list: FValue[], work: FormulaWork): FValue[] {
+    const seen = new Set<FValue>();
+    const dates = new Set<number>();
+    const pages = new Set<string>();
+    let titled = false;
+    let written = false;
+    const kept: FValue[] = [];
+    for (const v of items(list, work)) {
+      if (typeof v === "string") whole(v, work);
+      const before = seen.size + dates.size + pages.size;
+      if (empty(v)) seen.add(null);
+      // Compared item by item: lists, and pages next to texts, since a page equals its title.
+      else if (Array.isArray(v) || (isPage(v) ? ((titled = true), written) : typeof v === "string" ? ((written = true), titled) : false))
+        return list.filter((v, i) => list.findIndex((w) => equals(v, w, work)) === i);
+      else if (isPage(v)) pages.add(v.page);
+      else if (isDate(v)) dates.add(v.date.getTime());
+      else seen.add(v);
+      // Not a number, or no date: equal to nothing, itself included.
+      const never = typeof v === "number" ? Number.isNaN(v) : isDate(v) && Number.isNaN(v.date.getTime());
+      if (!never && seen.size + dates.size + pages.size > before) kept.push(v);
+    }
+    return kept;
   }
 
   /** ISO 8601 week number (weeks start on Monday, week 1 holds the first Thursday). */
@@ -509,11 +644,11 @@ function createFormulaOperations(
     return Math.ceil(((x.getTime() - Date.UTC(x.getUTCFullYear(), 0, 1)) / 86_400_000 + 1) / 7);
   }
 
-  function compare(a: FValue, b: FValue, op: string): boolean {
+  function compare(a: FValue, b: FValue, op: string, work: FormulaWork): boolean {
     let x: number | string;
     let y: number | string;
     if (isDate(a) && isDate(b)) [x, y] = [a.date.getTime(), b.date.getTime()];
-    else if ((typeof a === "string" || isPage(a)) && (typeof b === "string" || isPage(b))) [x, y] = [collator().compare(toText(a), toText(b)), 0];
+    else if ((typeof a === "string" || isPage(a)) && (typeof b === "string" || isPage(b))) [x, y] = [compareTexts(a, b, collator(), work), 0];
     else [x, y] = [num(a, op), num(b, op)];
     return op === ">" ? x > y : op === "<" ? x < y : op === ">=" ? x >= y : x <= y;
   }
@@ -527,14 +662,26 @@ function createFormulaOperations(
     hour: "hours", hours: "hours", heure: "hours", heures: "hours",
     minute: "minutes", minutes: "minutes",
   };
-  function unit(v: FValue, fn: string): string {
-    const u = UNITS[String(v).toLowerCase()];
-    if (!u) throw new FormulaError(t("formula.error.unknownUnit", { fn, unit: toText(v) }));
+  function unit(v: FValue, fn: string, work: FormulaWork): string {
+    // The one option of a multi-select column is fine too.
+    let name = v;
+    while (Array.isArray(name) && name.length === 1) name = name[0]!;
+    const word = typeof name === "string" && name.length < 20 ? name.toLowerCase() : "";
+    const u = Object.hasOwn(UNITS, word) ? UNITS[word] : undefined;
+    if (!u) throw new FormulaError(t("formula.error.unknownUnit", { fn, unit: toText(v, work) }));
     return u;
   }
-  function addTo(d: FDate, n: number, u: string): FDate {
-    const r = calendar.add(d.date, n, u);
+  function addTo(d: FDate, n: number, u: string, work: FormulaWork): FDate {
+    const r = calendar.add(partsOf(d, work), n, u);
+    // Months are counted from the first of one to the last of another.
+    onDay(r.getTime(), work, u === "years" || u === "quarters" || u === "months" ? 3 : 1);
     return { date: r, end: null, time: d.time || u === "hours" || u === "minutes" };
+  }
+  /** A date about to be read by the calendar. */
+  function partsOf(d: FDate, work: FormulaWork): Date {
+    spend(work, DATE_STEP);
+    onDay(d.date.getTime(), work);
+    return d.date;
   }
   function monthsBetween(a: Date, b: Date) {
     const x = calendar.parts(a);
@@ -546,10 +693,11 @@ function createFormulaOperations(
     return m;
   }
 
-  function formatDate(d: FDate, pattern: string): string {
-    const x = d.date;
+  function formatDate(d: FDate, pattern: string, work: FormulaWork): string {
+    const x = partsOf(d, work);
     const parts = calendar.parts(x);
-    return pattern.replace(/YYYY|YY|MMMM|MM|M|DDDD|DD|D|HH|mm|ss/g, (tok) => {
+    return whole(pattern, work).replace(/YYYY|YY|MMMM|MM|M|DDDD|DD|D|HH|mm|ss/g, (tok) => {
+      spend(work, tok === "MMMM" || tok === "DDDD" ? DATE_AS_TEXT : ITEM);
       switch (tok) {
         case "YYYY": return String(parts.year);
         case "YY": return String(parts.year).slice(-2);
@@ -566,10 +714,52 @@ function createFormulaOperations(
     });
   }
 
-  const numeric = (fn: (x: number) => number, name: string): FunctionSpec["run"] => (a) => fn(num(a[0]!, `${name}()`));
-  const flatNumbers = (a: FValue[], fn: string) => a.flatMap(list).filter((v) => v !== null).map((v) => num(v, fn));
+  const numeric = (fn: (x: number) => number, name: string) => (a: FValue[]) => fn(num(a[0]!, `${name}()`));
+  const flatNumbers = (a: FValue[], fn: string, work: FormulaWork) => flat(a, work).filter((v) => v !== null).map((v) => num(v, fn));
 
-  const BUILTINS: Record<string, Omit<FunctionSpec, "help">> = {
+  /** Goes through a list for map(), filter()…: the expression sees each item as `current`, and its position as `index`. */
+  const each = <T>(l: LazyArguments, work: FormulaWork, use: (list: FValue[], value: (current: FValue, index: number) => FValue) => T): T =>
+    use(list(l[0]!()), (current, index) => {
+      spend(work, ITEM);
+      return l[1]!({ current, index });
+    });
+
+  /** Changes the case of a text. Letters that become several are rare, and take longer. */
+  function cased(text: string, change: (s: string) => string, work: FormulaWork): string {
+    const s = change(whole(text, work));
+    if (s.length !== text.length) spend(work, 10 * text.length);
+    return s;
+  }
+  const lowerCase = (v: FValue, work: FormulaWork) => cased(toText(v, work), (s) => s.toLowerCase(), work);
+  function hasText(text: string, search: string, work: FormulaWork): boolean {
+    spend(work, searchWork(text, search));
+    return textFinder(text, search)(0) >= 0;
+  }
+  function split(text: string, separator: string, work: FormulaWork): string[] {
+    spend(work, searchWork(text, separator));
+    const parts = splitText(text, separator);
+    spend(work, parts.length * ITEM);
+    return parts;
+  }
+  /** A piece of a text. Some engines copy it. */
+  function part(s: string, work: FormulaWork): string {
+    spend(work, s.length >> 3);
+    return s;
+  }
+  /** Like text.replace(search, replacement). */
+  function replaceText(text: string, search: string, replacement: string, work: FormulaWork): string {
+    spend(work, searchWork(text, search));
+    const at = textFinder(text, search)(0);
+    if (at < 0) return text;
+    const before = text.slice(0, at);
+    const after = text.slice(at + search.length);
+    // The same signs as in JavaScript: $$, $&, $` and $'.
+    const inserted = whole(replacement, work).replace(/\$[$&`']/g, (sign) => whole(sign === "$$" ? "$" : sign === "$&" ? search : sign === "$`" ? before : after, work));
+    return whole(before + inserted + after, work);
+  }
+
+  type Builtin = Omit<FunctionSpec, "help" | "run"> & { run: (args: FValue[], lazyArgs: LazyArguments, work: FormulaWork, ctx: FormulaContext) => FValue };
+  const BUILTINS: Record<string, Builtin> = {
     if: { min: 3, max: 3, lazy: true, run: (_, l) => (truthy(l[0]!()) ? l[1]!() : l[2]!()) },
     ifs: {
       min: 2,
@@ -585,39 +775,45 @@ function createFormulaOperations(
     not: { min: 1, max: 1, run: (a) => !truthy(a[0]!) },
     empty: { min: 1, max: 1, run: (a) => empty(a[0]!) },
 
-    length: { min: 1, max: 1, run: (a) => (Array.isArray(a[0]) ? a[0].length : toText(a[0]!).length) },
+    length: { min: 1, max: 1, run: (a, _, work) => (Array.isArray(a[0]) ? a[0].length : toText(a[0]!, work).length) },
     concat: {
       min: 1,
       max: Infinity,
-      run: (a) => (a.some(Array.isArray) ? a.flatMap(list) : a.map(toText).join("")),
+      run: (a, _, work) => (a.some(Array.isArray) ? flat(a, work) : joined(a, "", work)),
     },
-    join: { min: 1, max: 2, run: (a) => list(a[0]!).map(toText).join(a[1] === undefined ? ", " : toText(a[1]!)) },
+    join: { min: 1, max: 2, run: (a, _, work) => joined(list(a[0]!), a[1] === undefined ? ", " : toText(a[1]!, work), work) },
     contains: {
       min: 2,
       max: 2,
-      run: (a) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!)) : toText(a[0]!).toLowerCase().includes(toText(a[1]!).toLowerCase())),
+      run: (a, _, work) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!, work)) : hasText(lowerCase(a[0]!, work), lowerCase(a[1]!, work), work)),
     },
-    lower: { min: 1, max: 1, run: (a) => toText(a[0]!).toLowerCase() },
-    upper: { min: 1, max: 1, run: (a) => toText(a[0]!).toUpperCase() },
-    trim: { min: 1, max: 1, run: (a) => toText(a[0]!).trim() },
-    replace: { min: 3, max: 3, run: (a) => toText(a[0]!).replace(toText(a[1]!), toText(a[2]!)) },
-    replaceAll: { min: 3, max: 3, run: (a) => toText(a[0]!).split(toText(a[1]!)).join(toText(a[2]!)) },
+    lower: { min: 1, max: 1, run: (a, _, work) => lowerCase(a[0]!, work) },
+    upper: { min: 1, max: 1, run: (a, _, work) => cased(toText(a[0]!, work), (s) => s.toUpperCase(), work) },
+    trim: { min: 1, max: 1, run: (a, _, work) => whole(toText(a[0]!, work), work).trim() },
+    replace: { min: 3, max: 3, run: (a, _, work) => replaceText(toText(a[0]!, work), toText(a[1]!, work), toText(a[2]!, work), work) },
+    replaceAll: { min: 3, max: 3, run: (a, _, work) => joined(split(toText(a[0]!, work), toText(a[1]!, work), work), toText(a[2]!, work), work) },
     slice: {
       min: 2,
       max: 3,
-      run: (a) => (Array.isArray(a[0]) ? a[0].slice(num(a[1]!, "slice()"), a[2] === undefined ? undefined : num(a[2], "slice()")) : toText(a[0]!).slice(num(a[1]!, "slice()"), a[2] === undefined ? undefined : num(a[2], "slice()"))),
+      run: (a, _, work) => {
+        const from = num(a[1]!, "slice()");
+        const to = a[2] === undefined ? undefined : num(a[2], "slice()");
+        return Array.isArray(a[0]) ? items(a[0].slice(from, to), work) : part(toText(a[0]!, work).slice(from, to), work);
+      },
     },
-    format: { min: 1, max: 1, run: (a) => toText(a[0]!) },
+    format: { min: 1, max: 1, run: (a, _, work) => toText(a[0]!, work) },
     toNumber: {
       min: 1,
       max: 1,
-      run: (a) => {
+      run: (a, _, work) => {
         const v = a[0]!;
         if (isDate(v)) return v.date.getTime();
         if (typeof v === "boolean") return v ? 1 : 0;
         if (typeof v === "number") return v;
-        const n = Number(toText(v).replace(/\s/g, "").replace(",", "."));
-        return Number.isFinite(n) && toText(v).trim() !== "" ? n : null;
+        const s = toText(v, work);
+        spend(work, 100 + 6 * s.length);
+        const n = Number(s.replace(/\s/g, "").replace(",", "."));
+        return Number.isFinite(n) && s.trim() !== "" ? n : null;
       },
     },
 
@@ -634,26 +830,26 @@ function createFormulaOperations(
     ceil: { min: 1, max: 1, run: numeric(Math.ceil, "ceil") },
     sqrt: { min: 1, max: 1, run: numeric(Math.sqrt, "sqrt") },
     pow: { min: 2, max: 2, run: (a) => num(a[0]!, "pow()") ** num(a[1]!, "pow()") },
-    min: { min: 1, max: Infinity, run: (a) => { const n = flatNumbers(a, "min()"); return n.length ? Math.min(...n) : null; } },
-    max: { min: 1, max: Infinity, run: (a) => { const n = flatNumbers(a, "max()"); return n.length ? Math.max(...n) : null; } },
-    sum: { min: 1, max: Infinity, run: (a) => flatNumbers(a, "sum()").reduce((x, y) => x + y, 0) },
+    min: { min: 1, max: Infinity, run: (a, _, work) => { const n = flatNumbers(a, "min()", work); return n.length ? n.reduce((x, y) => Math.min(x, y)) : null; } },
+    max: { min: 1, max: Infinity, run: (a, _, work) => { const n = flatNumbers(a, "max()", work); return n.length ? n.reduce((x, y) => Math.max(x, y)) : null; } },
+    sum: { min: 1, max: Infinity, run: (a, _, work) => flatNumbers(a, "sum()", work).reduce((x, y) => x + y, 0) },
     average: {
       min: 1,
       max: Infinity,
-      run: (a) => { const n = flatNumbers(a, "average()"); return n.length ? n.reduce((x, y) => x + y, 0) / n.length : null; },
+      run: (a, _, work) => { const n = flatNumbers(a, "average()", work); return n.length ? n.reduce((x, y) => x + y, 0) / n.length : null; },
     },
 
-    now: { min: 0, max: 0, run: (_a, _l, ctx) => ({ date: new Date((ctx.now ?? Date.now)()), end: null, time: true }) },
-    today: { min: 0, max: 0, run: (_a, _l, ctx) => makeDate(isoDay(new Date((ctx.now ?? Date.now)()))) },
-    dateAdd: { min: 3, max: 3, run: (a) => addTo(date(a[0]!, "dateAdd()"), num(a[1]!, "dateAdd()"), unit(a[2]!, "dateAdd()")) },
-    dateSubtract: { min: 3, max: 3, run: (a) => addTo(date(a[0]!, "dateSubtract()"), -num(a[1]!, "dateSubtract()"), unit(a[2]!, "dateSubtract()")) },
+    now: { min: 0, max: 0, run: (_a, _l, _w, ctx) => ({ date: new Date((ctx.now ?? Date.now)()), end: null, time: true }) },
+    today: { min: 0, max: 0, run: (_a, _l, work, ctx) => makeDate(isoDay(partsOf({ date: new Date((ctx.now ?? Date.now)()), end: null, time: true }, work))) },
+    dateAdd: { min: 3, max: 3, run: (a, _, work) => addTo(date(a[0]!, "dateAdd()"), num(a[1]!, "dateAdd()"), unit(a[2]!, "dateAdd()", work), work) },
+    dateSubtract: { min: 3, max: 3, run: (a, _, work) => addTo(date(a[0]!, "dateSubtract()"), -num(a[1]!, "dateSubtract()"), unit(a[2]!, "dateSubtract()", work), work) },
     dateBetween: {
       min: 3,
       max: 3,
-      run: (a) => {
-        const x = date(a[0]!, "dateBetween()").date;
-        const y = date(a[1]!, "dateBetween()").date;
-        const u = unit(a[2]!, "dateBetween()");
+      run: (a, _, work) => {
+        const x = partsOf(date(a[0]!, "dateBetween()"), work);
+        const y = partsOf(date(a[1]!, "dateBetween()"), work);
+        const u = unit(a[2]!, "dateBetween()", work);
         if (u === "years") return Math.trunc(monthsBetween(x, y) / 12);
         if (u === "quarters") return Math.trunc(monthsBetween(x, y) / 3);
         if (u === "months") return monthsBetween(x, y);
@@ -678,79 +874,81 @@ function createFormulaOperations(
         return { date: d.end ?? d.date, end: null, time: d.time };
       },
     },
-    formatDate: { min: 2, max: 2, run: (a) => formatDate(date(a[0]!, "formatDate()"), toText(a[1]!)) },
-    year: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "year()").date).year },
-    month: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "month()").date).month + 1 },
-    date: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "date()").date).day },
-    day: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "day()").date).weekday },
-    hour: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "hour()").date).hour },
-    minute: { min: 1, max: 1, run: (a) => calendar.parts(date(a[0]!, "minute()").date).minute },
+    formatDate: { min: 2, max: 2, run: (a, _, work) => formatDate(date(a[0]!, "formatDate()"), toText(a[1]!, work), work) },
+    year: { min: 1, max: 1, run: (a, _, work) => calendar.parts(partsOf(date(a[0]!, "year()"), work)).year },
+    month: { min: 1, max: 1, run: (a, _, work) => calendar.parts(partsOf(date(a[0]!, "month()"), work)).month + 1 },
+    date: { min: 1, max: 1, run: (a, _, work) => calendar.parts(partsOf(date(a[0]!, "date()"), work)).day },
+    day: { min: 1, max: 1, run: (a, _, work) => calendar.parts(partsOf(date(a[0]!, "day()"), work)).weekday },
+    hour: { min: 1, max: 1, run: (a, _, work) => calendar.parts(partsOf(date(a[0]!, "hour()"), work)).hour },
+    minute: { min: 1, max: 1, run: (a, _, work) => calendar.parts(partsOf(date(a[0]!, "minute()"), work)).minute },
     timestamp: { min: 1, max: 1, run: (a) => date(a[0]!, "timestamp()").date.getTime() },
     parseDate: {
       min: 1,
       max: 1,
-      run: (a) => {
-        const s = toText(a[0]!).trim();
+      run: (a, _, work) => {
+        const s = whole(toText(a[0]!, work), work).trim();
         const fr = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
-        return makeDate(fr ? `${fr[3]}-${fr[2]!.padStart(2, "0")}-${fr[1]!.padStart(2, "0")}` : s);
+        const read = makeDate(fr ? `${fr[3]}-${fr[2]!.padStart(2, "0")}-${fr[1]!.padStart(2, "0")}` : s);
+        if (read) partsOf(read, work);
+        return read;
       },
     },
 
     // Local variables defined by let() and lets().
-    let: { min: 3, max: 3, lazy: true, run: (_, l) => l[2]!({ [toText(l[0]!())]: l[1]!() }) },
+    let: { min: 3, max: 3, lazy: true, run: (_, l, work) => l[2]!({ [toText(l[0]!(), work)]: l[1]!() }) },
     lets: {
       min: 3,
       max: Infinity,
       lazy: true,
-      run: (_, l) => {
+      run: (_, l, work) => {
         const vars: Record<string, FValue> = {};
-        for (let i = 0; i + 1 < l.length; i += 2) vars[toText(l[i]!())] = l[i + 1]!({ ...vars });
+        // Each definition sees those before it. None keeps the object, so that they can share it.
+        for (let i = 0; i + 1 < l.length; i += 2) vars[toText(l[i]!(), work)] = l[i + 1]!(vars);
         return l[l.length - 1]!(vars);
       },
     },
 
-    // Lists. The expression of map, filter… sees each item as `current`, and its position (from 0) as `index`.
-    map: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).map((current, index) => l[1]!({ current, index })) },
-    filter: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).filter((current, index) => truthy(l[1]!({ current, index }))) },
-    find: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).find((current, index) => truthy(l[1]!({ current, index }))) ?? null },
-    findIndex: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).findIndex((current, index) => truthy(l[1]!({ current, index }))) },
-    some: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).some((current, index) => truthy(l[1]!({ current, index }))) },
-    every: { min: 2, max: 2, lazy: true, run: (_, l) => list(l[0]!()).every((current, index) => truthy(l[1]!({ current, index }))) },
+    // Lists.
+    map: { min: 2, max: 2, lazy: true, run: (_, l, work) => each(l, work, (list, value) => list.map(value)) },
+    filter: { min: 2, max: 2, lazy: true, run: (_, l, work) => each(l, work, (list, value) => list.filter((v, i) => truthy(value(v, i)))) },
+    find: { min: 2, max: 2, lazy: true, run: (_, l, work) => each(l, work, (list, value) => list.find((v, i) => truthy(value(v, i))) ?? null) },
+    findIndex: { min: 2, max: 2, lazy: true, run: (_, l, work) => each(l, work, (list, value) => list.findIndex((v, i) => truthy(value(v, i)))) },
+    some: { min: 2, max: 2, lazy: true, run: (_, l, work) => each(l, work, (list, value) => list.some((v, i) => truthy(value(v, i)))) },
+    every: { min: 2, max: 2, lazy: true, run: (_, l, work) => each(l, work, (list, value) => list.every((v, i) => truthy(value(v, i)))) },
     sort: {
       min: 1,
       max: 2,
       lazy: true,
-      run: (_, l) => {
-        const items = list(l[0]!());
-        // sort(list, current.prop("Price")): sorted by an expression of each item.
-        const keys = l[1] ? items.map((current, index) => l[1]!({ current, index })) : items;
-        return items
-          .map((v, i) => i)
-          .sort((x, y) => order(keys[x]!, keys[y]!))
-          .map((i) => items[i]!);
-      },
+      run: (_, l, work) =>
+        each(l, work, (list, value) => {
+          // sort(list, current.prop("Price")): sorted by an expression of each item.
+          const keys = l[1] ? list.map(value) : list;
+          return sorted(items(list, work).map((_, i) => i), (x, y) => order(keys[x]!, keys[y]!, work)).map((i) => list[i]!);
+        }),
     },
-    reverse: { min: 1, max: 1, run: (a) => [...list(a[0]!)].reverse() },
-    unique: { min: 1, max: 1, run: (a) => list(a[0]!).filter((v, i, all) => all.findIndex((w) => equals(v, w)) === i) },
-    flat: { min: 1, max: 1, run: (a) => list(a[0]!).flatMap(list) },
+    reverse: { min: 1, max: 1, run: (a, _, work) => [...items(a[0]!, work)].reverse() },
+    unique: { min: 1, max: 1, run: (a, _, work) => unique(list(a[0]!), work) },
+    flat: { min: 1, max: 1, run: (a, _, work) => flat(items(a[0]!, work), work) },
     at: {
       min: 2,
       max: 2,
-      run: (a) => (Array.isArray(a[0]) || isPage(a[0]!) ? (list(a[0]!).at(int(a[1]!, "at()")) ?? null) : toText(a[0]!).at(int(a[1]!, "at()")) ?? null),
+      run: (a, _, work) => (Array.isArray(a[0]) || isPage(a[0]!) ? (list(a[0]!).at(int(a[1]!, "at()")) ?? null) : toText(a[0]!, work).at(int(a[1]!, "at()")) ?? null),
     },
     first: { min: 1, max: 1, run: (a) => list(a[0]!)[0] ?? null },
     last: { min: 1, max: 1, run: (a) => list(a[0]!).at(-1) ?? null },
     includes: {
       min: 2,
       max: 2,
-      run: (a) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!)) : toText(a[0]!).includes(toText(a[1]!))),
+      run: (a, _, work) => (Array.isArray(a[0]) ? a[0].some((v) => equals(v, a[1]!, work)) : hasText(toText(a[0]!, work), toText(a[1]!, work), work)),
     },
-    split: { min: 1, max: 2, run: (a) => checkLength(toText(a[0]!), "split()").split(a[1] === undefined ? "," : toText(a[1]!)) },
+    split: { min: 1, max: 2, run: (a, _, work) => split(checkLength(toText(a[0]!, work), "split()"), a[1] === undefined ? "," : toText(a[1]!, work), work) },
     median: {
       min: 1,
       max: Infinity,
-      run: (a) => {
-        const n = flatNumbers(a, "median()").sort((x, y) => x - y);
+      run: (a, _, work) => {
+        const n = flatNumbers(a, "median()", work);
+        spend(work, n.length * STEP * Math.ceil(Math.log2(n.length + 1)));
+        n.sort((x, y) => x - y);
         if (!n.length) return null;
         const m = n.length >> 1;
         return n.length % 2 ? n[m]! : (n[m - 1]! + n[m]!) / 2;
@@ -758,22 +956,22 @@ function createFormulaOperations(
     },
 
     // Texts.
-    test: { min: 2, max: 2, run: (a, _, ctx) => withPattern(a[0]!, a[1]!, "test()", ctx, patternTest) },
-    match: { min: 2, max: 2, run: (a, _, ctx) => withPattern(a[0]!, a[1]!, "match()", ctx, patternMatches) },
-    replaceRegex: { min: 3, max: 3, run: (a, _, ctx) => withPattern(a[0]!, a[1]!, "replaceRegex()", ctx, (src, text, work) => patternReplace(src, text, toText(a[2]!), false, work)) },
-    replaceAllRegex: { min: 3, max: 3, run: (a, _, ctx) => withPattern(a[0]!, a[1]!, "replaceAllRegex()", ctx, (src, text, work) => patternReplace(src, text, toText(a[2]!), true, work)) },
+    test: { min: 2, max: 2, run: (a, _, work) => withPattern(a[0]!, a[1]!, "test()", work, patternTest) },
+    match: { min: 2, max: 2, run: (a, _, work) => withPattern(a[0]!, a[1]!, "match()", work, patternMatches) },
+    replaceRegex: { min: 3, max: 3, run: (a, _, work) => withPattern(a[0]!, a[1]!, "replaceRegex()", work, (src, text, work) => patternReplace(src, text, toText(a[2]!, work), false, work)) },
+    replaceAllRegex: { min: 3, max: 3, run: (a, _, work) => withPattern(a[0]!, a[1]!, "replaceAllRegex()", work, (src, text, work) => patternReplace(src, text, toText(a[2]!, work), true, work)) },
     repeat: {
       min: 2,
       max: 2,
-      run: (a) => {
-        const s = toText(a[0]!);
+      run: (a, _, work) => {
+        const s = toText(a[0]!, work);
         const n = Math.max(0, int(a[1]!, "repeat()"));
-        return checkLength(s.length * n > MAX_TEXT ? "x".repeat(MAX_TEXT + 1) : s.repeat(n), "repeat()");
+        return whole(checkLength(s.length * n > MAX_TEXT ? "x".repeat(MAX_TEXT + 1) : s.repeat(n), "repeat()"), work);
       },
     },
-    padStart: { min: 2, max: 3, run: (a) => toText(a[0]!).padStart(Math.min(int(a[1]!, "padStart()"), MAX_TEXT), a[2] === undefined ? " " : toText(a[2]!)) },
-    padEnd: { min: 2, max: 3, run: (a) => toText(a[0]!).padEnd(Math.min(int(a[1]!, "padEnd()"), MAX_TEXT), a[2] === undefined ? " " : toText(a[2]!)) },
-    name: { min: 1, max: 1, run: (a) => (Array.isArray(a[0]) ? a[0].map(toText) : toText(a[0]!)) },
+    padStart: { min: 2, max: 3, run: (a, _, work) => whole(toText(a[0]!, work).padStart(Math.min(int(a[1]!, "padStart()"), MAX_TEXT), a[2] === undefined ? " " : toText(a[2]!, work)), work) },
+    padEnd: { min: 2, max: 3, run: (a, _, work) => whole(toText(a[0]!, work).padEnd(Math.min(int(a[1]!, "padEnd()"), MAX_TEXT), a[2] === undefined ? " " : toText(a[2]!, work)), work) },
+    name: { min: 1, max: 1, run: (a, _, work) => (Array.isArray(a[0]) ? texts(a[0], work) : toText(a[0]!, work)) },
 
     // Numbers.
     sign: { min: 1, max: 1, run: numeric(Math.sign, "sign") },
@@ -784,7 +982,7 @@ function createFormulaOperations(
     log2: { min: 1, max: 1, run: numeric(Math.log2, "log2") },
 
     // Dates.
-    week: { min: 1, max: 1, run: (a) => isoWeek(date(a[0]!, "week()").date) },
+    week: { min: 1, max: 1, run: (a, _, work) => isoWeek(partsOf(date(a[0]!, "week()"), work)) },
     fromTimestamp: {
       min: 1,
       max: 1,
@@ -804,34 +1002,62 @@ function createFormulaOperations(
     },
 
     // Pages.
-    id: { min: 0, max: 1, run: (a, _, ctx) => (a.length ? page(a[0]!, "id()").page : (ctx.rowId ?? null)) },
+    id: { min: 0, max: 1, run: (a, _l, _w, ctx) => (a.length ? page(a[0]!, "id()").page : (ctx.rowId ?? null)) },
   };
 
-  type Vars = Record<string, FValue>;
+  /** The variables an expression sees: its own, then those around it. */
+  interface Scope {
+    vars: Record<string, FValue>;
+    outer: Scope | undefined;
+  }
   type ReadProperty = (name: string) => FValue;
-  const noVariables: Vars = {};
+  interface Running extends FormulaContext {
+    work: FormulaWork;
+    /** The lists read from the row's columns, which an expression inside map() or filter() can ask for again and again. */
+    lists: Map<string, FValue[]> | undefined;
+  }
 
-  function ev(n: FormulaNode, vars: Vars, getProp: ReadProperty, ctx: FormulaContext): FValue {
+  /** What reading a column takes for its value: a list or date in it is prepared for the formula. */
+  function readValue(v: FValue, work: FormulaWork): FValue {
+    spend(work, ITEM);
+    if (Array.isArray(v)) for (const item of v) readValue(item, work);
+    else if (isDate(v)) partsOf(v, work);
+    return v;
+  }
+  function readColumn(name: string, getProp: ReadProperty, ctx: Running): FValue {
+    const known = ctx.lists?.get(name);
+    if (known) return known;
+    const v = readValue(getProp(name), ctx.work);
+    if (Array.isArray(v)) (ctx.lists ??= new Map()).set(name, v);
+    return v;
+  }
+
+  function ev(n: FormulaNode, scope: Scope | undefined, getProp: ReadProperty, ctx: Running): FValue {
+    spend(ctx.work, STEP);
     switch (n.type) {
       case "num":
       case "str":
       case "bool":
         return n.value;
       case "var":
-        return Object.hasOwn(vars, n.name) ? vars[n.name]! : null;
+        for (let s = scope; s; s = s.outer) {
+          if (Object.hasOwn(s.vars, n.name)) return s.vars[n.name]!;
+          spend(ctx.work, STEP);
+        }
+        return null;
       case "list":
-        return n.items.map((i) => ev(i, vars, getProp, ctx));
+        return n.items.map((i) => ev(i, scope, getProp, ctx));
       case "prop": {
-        if (!n.of) return getProp(n.name);
+        if (!n.of) return readColumn(n.name, getProp, ctx);
         // current.prop("Price"), or on a list of pages, the list of their values.
-        const of = ev(n.of, vars, getProp, ctx);
-        const read = (v: FValue): FValue => (v === null ? null : page(v, "prop()").prop(n.name));
+        const of = ev(n.of, scope, getProp, ctx);
+        const read = (v: FValue): FValue => (v === null ? null : readValue(page(v, "prop()").prop(n.name), ctx.work));
         return Array.isArray(of) ? of.map(read) : read(of);
       }
       case "cond":
-        return truthy(ev(n.test, vars, getProp, ctx)) ? ev(n.then, vars, getProp, ctx) : ev(n.else, vars, getProp, ctx);
+        return truthy(ev(n.test, scope, getProp, ctx)) ? ev(n.then, scope, getProp, ctx) : ev(n.else, scope, getProp, ctx);
       case "unary": {
-        const v = ev(n.arg, vars, getProp, ctx);
+        const v = ev(n.arg, scope, getProp, ctx);
         return n.op === "!" ? !truthy(v) : -num(v, "« - »");
       }
       case "call": {
@@ -839,19 +1065,20 @@ function createFormulaOperations(
         // A plugin's function may have been removed since the expression was parsed.
         const external = builtin ? undefined : (ctx.functions ?? registeredFormulaFunction)(n.name);
         if (!builtin && external?.name !== n.name) throw new UnknownFormulaFunction(n.name, t);
-        if (builtin?.lazy) return builtin.run([], n.args.map((a) => (extra?: Vars) => ev(a, extra ? { ...vars, ...extra } : vars, getProp, ctx)), ctx);
+        if (builtin?.lazy)
+          return builtin.run([], n.args.map((a) => (vars) => ev(a, vars ? { vars, outer: scope } : scope, getProp, ctx)), ctx.work, ctx);
         const args: FValue[] = [];
-        for (const arg of n.args) args.push(ev(arg, vars, getProp, ctx));
-        return builtin ? builtin.run(args, [], ctx) : external!.spec.run(args.map(plain), [], ctx);
+        for (const arg of n.args) args.push(ev(arg, scope, getProp, ctx));
+        return builtin ? builtin.run(args, [], ctx.work, ctx) : external!.spec.run(args.map((v) => plain(v, ctx.work)), [], ctx);
       }
       case "binary": {
-        if (n.op === "&&") return truthy(ev(n.left, vars, getProp, ctx)) && truthy(ev(n.right, vars, getProp, ctx));
-        if (n.op === "||") return truthy(ev(n.left, vars, getProp, ctx)) || truthy(ev(n.right, vars, getProp, ctx));
-        const a = ev(n.left, vars, getProp, ctx);
-        const b = ev(n.right, vars, getProp, ctx);
+        if (n.op === "&&") return truthy(ev(n.left, scope, getProp, ctx)) && truthy(ev(n.right, scope, getProp, ctx));
+        if (n.op === "||") return truthy(ev(n.left, scope, getProp, ctx)) || truthy(ev(n.right, scope, getProp, ctx));
+        const a = ev(n.left, scope, getProp, ctx);
+        const b = ev(n.right, scope, getProp, ctx);
         switch (n.op) {
           case "+":
-            if (typeof a === "string" || typeof b === "string" || isPage(a) || isPage(b)) return checkLength(toText(a) + toText(b), "« + »");
+            if (typeof a === "string" || typeof b === "string" || isPage(a) || isPage(b)) return whole(checkLength(toText(a, ctx.work) + toText(b, ctx.work), "« + »"), ctx.work);
             if (isDate(a) || isDate(b)) throw new FormulaError(t("formula.error.useDateAdd"));
             return num(a, "« + »") + num(b, "« + »");
           case "-":
@@ -869,39 +1096,49 @@ function createFormulaOperations(
           case "^":
             return num(a, "« ^ »") ** num(b, "« ^ »");
           case "==":
-            return equals(a, b);
+            return equals(a, b, ctx.work);
           case "!=":
-            return !equals(a, b);
+            return !equals(a, b, ctx.work);
           default:
-            return compare(a, b, n.op);
+            return compare(a, b, n.op, ctx.work);
         }
       }
     }
   }
 
-  /** Evaluates a parsed expression. `getProp` returns a column's value, or throws FormulaError. */
-  function evaluateFormula(node: FormulaNode, getProp: ReadProperty, ctx: FormulaContext = {}): FValue {
-    // Each computation has an allowance of its own, whatever else the caller computes with the same context.
-    const own: FormulaContext = { ...ctx, patternWork: undefined };
+  /** Each computation has an allowance of its own, whatever else the caller computes with the same context. */
+  function withWork<T>(use: (work: FormulaWork) => T, taken?: { units: number }): T {
+    const work = formulaWork();
     try {
-      return ev(node, noVariables, getProp, own);
+      return use(work);
     } finally {
-      if (own.patternWork) endPatternWork(own.patternWork);
+      if (taken) taken.units = CELL_WORK - work.left;
+      endFormulaWork(work);
     }
   }
 
-  function toFormulaResult(v: FValue): FormulaResult | null {
+  /** Evaluates a parsed expression. `getProp` returns a column's value, or throws FormulaError. */
+  const evaluateFormula = (node: FormulaNode, getProp: ReadProperty, ctx: FormulaContext = {}): FValue =>
+    withWork((work) => ev(node, undefined, getProp, { ...ctx, work, lists: undefined }));
+
+  /** What a formula cell shows: like toFormulaResult(evaluateFormula(…)), with one allowance for both. `taken` gets what it took. */
+  const computeFormula = (node: FormulaNode, getProp: ReadProperty, ctx: FormulaContext = {}, taken?: { units: number }): FormulaResult | null =>
+    withWork((work) => resultOf(ev(node, undefined, getProp, { ...ctx, work, lists: undefined }), work), taken);
+
+  const toFormulaResult = (v: FValue): FormulaResult | null => withWork((work) => resultOf(v, work));
+
+  function resultOf(v: FValue, work: FormulaWork): FormulaResult | null {
     if (v === null) return null;
     if (typeof v === "number") return Number.isFinite(v) ? { kind: "number", value: Math.round(v * 1e9) / 1e9 } : { kind: "error", value: t("formula.error.infinite") };
-    if (typeof v === "string") return v === "" ? null : { kind: "text", value: v };
+    if (typeof v === "string") return v === "" ? null : { kind: "text", value: whole(v, work) };
     if (typeof v === "boolean") return { kind: "boolean", value: v };
-    if (Array.isArray(v)) return v.length ? { kind: "list", value: v.map(toText) } : null;
+    if (Array.isArray(v)) return v.length ? { kind: "list", value: texts(v, work) } : null;
     if (isPage(v)) return v.title ? { kind: "text", value: v.title } : null;
     const d = v.date;
     return { kind: "date", value: v.time ? d.toISOString() : isoDay(d) };
   }
 
-  return { makeDate, evaluateFormula, toFormulaResult, builtins: BUILTINS, parseDateTime: calendar.parseTime };
+  return { makeDate, evaluateFormula, computeFormula, toFormulaResult, builtins: BUILTINS, parseDateTime: calendar.parseTime };
 }
 
 const defaultOperations = createFormulaOperations(
@@ -911,10 +1148,10 @@ const defaultOperations = createFormulaOperations(
   collator,
   formulaCalendar(),
 );
-export const { makeDate, evaluateFormula, toFormulaResult } = defaultOperations;
+export const { makeDate, evaluateFormula, computeFormula, toFormulaResult } = defaultOperations;
 
 /** A formula engine with explicit formatting and calendar settings. */
-export type FormulaOperations = Pick<ReturnType<typeof createFormulaOperations>, "makeDate" | "evaluateFormula" | "toFormulaResult" | "parseDateTime">;
+export type FormulaOperations = Pick<ReturnType<typeof createFormulaOperations>, "makeDate" | "evaluateFormula" | "computeFormula" | "toFormulaResult" | "parseDateTime">;
 
 // Allow one day for the difference between the UTC instant and the local calendar date.
 const GREGORIAN_REFORM = Date.UTC(1582, 9, 16);
@@ -968,7 +1205,7 @@ export function formulaOperations(locale: Locale, timeZone: string): FormulaOper
 export const FUNCTIONS: Record<string, FunctionSpec> = Object.fromEntries(
   Object.entries(defaultOperations.builtins).map(([name, spec]) => [
     name,
-    Object.defineProperty({ ...spec, help: "" }, "help", { get: () => t(`formula.help.${name}` as MessageKey), enumerable: true }),
+    Object.defineProperty({ ...spec, run: ((args, lazyArgs, ctx) => spec.run(args, lazyArgs, ctx.work ?? formulaWork(), ctx)) satisfies FunctionSpec["run"], help: "" }, "help", { get: () => t(`formula.help.${name}` as MessageKey), enumerable: true }),
   ]),
 );
 

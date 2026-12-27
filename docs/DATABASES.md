@@ -74,21 +74,62 @@ matched by `packages/shared/src/formula-pattern.ts` and never by the engine of t
 that a formula gives the same result everywhere and no pattern can hold up the server. A pattern has at most 200
 characters, a text at most 5,000.
 
-The work for a text is in proportion to its length and the size of the pattern. Each formula cell has an allowance for
-its patterns, counted in steps and not in time. It is enough for more than a hundred usual patterns on texts of 5,000
-characters, or for one on the titles of several thousand related pages. A cell that goes over it shows an error. These
-patterns can do that:
+The work for a text is in proportion to its length and the size of the pattern, and is taken from the cell's allowance
+(below). One use of a pattern can take a fifth of it. That is enough for a hundred usual patterns on texts of 5,000
+characters, or for one on the titles of several thousand related pages. These patterns can go over it:
 
 - a group repeated hundreds of times, such as `(\d\d,){500}` (a single character can be repeated any number of times);
-- a reference to a group that could be almost any part of the text, from about 300 to 1,000 characters on. Removing
-  duplicates from a list is the usual case: `([^,]+), (?=.*\1)` works on a list of tags of about 500 characters,
-  `(.+) \1` on about 300, and `\b(\w+)\b,?\s*(?=.*\b\1\b)`, where the group is one word, on about 900. For lists,
-  `unique(split(prop("Tags"), ", "))` has no such limit. References to a word or a quotation mark right after it, such
-  as `\b(\w+) \1\b`, are fine;
+- a reference to a group that could be almost any part of the text, on long texts. Removing duplicates from a list is
+  the usual case: `([^,]+), (?=.*\1)` works on a list of tags of about 1,500 characters, `([^,]+),\s*\1` on any,
+  `\b(\w+)\b,?\s*(?=.*\b\1\b)` on about 2,400, and `(.+) \1`, where the group could be anything, on about 450. For
+  lists, `unique(split(prop("Tags"), ", "))` has no such limit. References to a word or a quotation mark right after it,
+  such as `\b(\w+) \1\b`, are fine;
 - on long texts, groups inside what looks ahead when the replacement uses them.
 
-Change the allowance or how work is counted only together with `DATABASE_EVALUATOR_REVISION`: both decide which cells
-show an error.
+### What a formula may compute
+
+One thread serves everybody, so each formula cell has an allowance (`packages/shared/src/formula-work.ts`): 10 million
+units for everything it does. Each step, each item of a list, each comparison of a sort and each character of a text
+takes some; a unit is about a nanosecond on a server. Units are counted from the formula and its values only, never from
+time, from other cells or from what was computed before. A cell therefore has the same result on the server, in the
+browser and on the iPad, whatever the other rows of its table. A cell that goes over the allowance shows an error. A
+column that a formula reads has an allowance of its own.
+
+These take, in millions of units, for a cell with as many related pages:
+
+| Formula | 500 pages | 2,000 | 5,000 |
+| --- | --- | --- | --- |
+| Total of price times hours | 0.2 | 0.6 | 1.6 |
+| Number of overdue tasks | 0.8 | 2.9 | 7.0 |
+| Report: open tasks, sorted by date, a line for each | 0.9 | 3.6 | 9.3 |
+| Tasks whose description, of 400 characters, has a word | 1.3 | 5.4 | over |
+| Dates of all tasks, written out | 1.4 | 5.3 | over |
+| Hours of each of 12 people, by going through the list for each | 2.1 | 8.3 | over |
+
+Comparing every item of a list with every other one works up to about 200 items. For duplicates, `unique()` does it in
+one pass.
+
+Units and prices were set by measuring: no function takes much more time for its units than another. The worst cells found
+take 10 to 50 ms. Change the allowance, a price or how work is counted only together with
+`DATABASE_EVALUATOR_REVISION`: they decide which cells show an error.
+
+### Large tables
+
+The allowance bounds a cell, not a table: 10,000 rows of the costliest formulas are minutes of work. The server does it in
+turns with other requests (`apps/server/src/formula-turns.ts`). A read whose formulas take more than 0.4 seconds gives way,
+then runs again from its start; it takes over what it has computed for rows, linked rows and columns that are still the
+same. Each run reads the database without a pause, so an answer never mixes values from before and after a change, and
+access is checked anew. Most tables are read in one run, as if this didn't exist.
+
+A read that computes formulas goes through `inTurns(() => …, req)`. The function must be synchronous and may run several
+times: anything it writes belongs in a transaction inside it, and limits that count requests are applied before it, or
+only `if (!startedOver())`. Take the time from `turnNow()`.
+
+Formulas that give more than 30 million characters together show a message instead of their results, in all rows of that
+answer. Sorting reads the first 1,000 characters of a text.
+
+Not in turns: a formula in a button or an automation, which reads one row. It can hold up others when that row links to
+hundreds of pages whose own formulas are among the costliest.
 
 ### Loading
 

@@ -13,6 +13,7 @@ export * from "./calculations.js";
 export {
   FormulaError,
   FUNCTIONS,
+  computeFormula,
   evaluateFormula,
   formulaReferences,
   makeDate,

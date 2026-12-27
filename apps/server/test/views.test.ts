@@ -173,6 +173,21 @@ describe("filters, sorts and groups", () => {
     ).toEqual(["Free", "Assurance", "EDF", "Éco"]);
   });
 
+  it("reads long texts once for all filters, and sorts by how they start", () => {
+    const text = prop("text", "text");
+    const other = prop("other", "text");
+    const start = "é".repeat(1_000);
+    const rows = [`${start}b`, `${start}a`, "é", `${"é".repeat(999)}a`].map((value, i) => ({ ...ctx.rows[0]!, id: `long-${i}`, values: { text: value, other: `other ${i}` } }));
+    const long = { ...ctx, properties: [text, other], rows };
+    const ids = (config: Parameters<typeof applyView>[1]) => applyView(long, config).map((row) => row.id);
+    // The same thousand characters: the rows keep their order, or that of the next column.
+    expect(ids({ sorts: [{ propertyId: "text", direction: "asc" }] })).toEqual(["long-2", "long-3", "long-0", "long-1"]);
+    expect(ids({ sorts: [{ propertyId: "text", direction: "asc" }, { propertyId: "text", direction: "desc" }, { propertyId: "other", direction: "desc" }] })).toEqual(["long-2", "long-3", "long-1", "long-0"]);
+    const has = (propertyId: string, operator: ViewFilter["operator"], value: string): ViewFilter => ({ propertyId, operator, value });
+    expect(ids({ filters: [has("text", "ends_with", "A"), has("other", "contains", "3"), has("text", "starts_with", "e"), has("other", "not_contains", "1")] })).toEqual(["long-3"]);
+    expect(ids({ filters: [has("text", "ends_with", "b"), has("other", "contains", "1"), has("text", "is", "e")], filterMode: "or" })).toEqual(["long-0", "long-1", "long-2"]);
+  });
+
   it("groups and moves between groups", () => {
     const g = groupRows(status, rows, ctx);
     expect(g.map((x) => [x.label, titles(x.rows)])).toEqual([

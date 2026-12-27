@@ -27,6 +27,7 @@ import {
   toRow,
   type RecomputeDatabaseClock,
 } from "../../databases.js";
+import { computedCells, stampOf } from "../../formula-turns.js";
 import type { DbLike } from "../../db/index.js";
 import { pages } from "../../db/schema.js";
 import { notFound } from "../../http.js";
@@ -342,8 +343,18 @@ export function projectDatabase(
     for (const p of derived) delete values[p.id];
     return { ...row, values };
   });
+  // As the device will compute them, from what is sent to it.
+  const inputs = mobileDatabaseInputs(collected);
+  const sent = new Map(collected.flatMap((frame) => (frame.type === "relatedRow" ? [[frame.raw.id, stampOf([frame.label, frame.raw])]] : [])));
+  const surroundings = () =>
+    stampOf([locale, timeZone, evaluatedAt, properties, Object.entries(relatedSchemas), collected.filter((frame) => frame.type === "person" || frame.type === "relatedSchema"), nestedRelation && [...sent]]);
+  const { cells } = computedCells("on the device", surroundings, (row) =>
+    stampOf([row, relations.map((p) => ((row.values[p.id] as string[] | null) ?? []).map((id) => sent.get(id) ?? ""))]),
+  );
   const local = evaluateDatabaseRows({
-    ...mobileDatabaseInputs(collected),
+    ...inputs,
+    cells,
+    relatedCells: (id) => computedCells(`linked ${id} on the device`, surroundings, stampOf).cells,
     databaseId,
     properties,
     rows: rawRows,

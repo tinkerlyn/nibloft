@@ -50,6 +50,7 @@ import {
 } from "../databases.js";
 import type { DbLike } from "../db/index.js";
 import { databaseCsv, databaseJson, safeName } from "../export.js";
+import { inTurns } from "../formula-turns.js";
 import { IMPORT_MAX_ROWS, parseCsv, planImport, preparePageInsert } from "../import.js";
 import { t } from "@nibloft/shared";
 import { fromAutomation, rowSnapshot } from "../automations.js";
@@ -142,11 +143,11 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const { page, role } = requireDatabase(db, user.id, id, "viewer");
     // Rows added another way (synced from a device, moved in…) get their number when the database is read.
     assignUniqueIds(db, page.id);
-    return { database: loadDatabase(db, page, role, canReadAs(db, user.id)) };
+    return { database: await inTurns(() => loadDatabase(db, page, role, canReadAs(db, user.id))) };
   });
 
   // `page` and `block`: shown in a linked view, with that block's own views.
-  app.get<{ Params: { id: string }; Querystring: { page?: string; block?: string } }>("/:id", async (req, reply) => {
+  app.get<{ Params: { id: string }; Querystring: { page?: string; block?: string } }>("/:id", async (req, reply) => inTurns(() => {
     const user = requireUser(req);
     const { page, role } = requireDatabase(db, user.id, req.params.id, "viewer");
     const canRead = canReadAs(db, user.id);
@@ -165,10 +166,10 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     reply.header("etag", version).header("cache-control", "private, no-cache");
     if (req.headers["if-none-match"] === version) return reply.code(304).send();
     return { database: { ...loadDatabase(db, page, role, canRead, linked), ...(publicViews.length && { publicViews }) } };
-  });
+  }, req));
 
   // Rows filtered and sorted (by a view's settings, or by the ones given), a page at a time. For the API.
-  app.post<{ Params: { id: string } }>("/:id/query", async (req) => {
+  app.post<{ Params: { id: string } }>("/:id/query", async (req) => inTurns(() => {
     const user = requireUser(req);
     const input = parseBody(queryInput, req.body ?? {});
     const { page } = requireDatabase(db, user.id, req.params.id, "viewer");
@@ -209,7 +210,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const slice = rows.slice(start, start + input.limit);
     const next = start + input.limit < rows.length ? String(start + input.limit) : null;
     return { properties, rows: slice, total: rows.length, nextCursor: next, people, related };
-  });
+  }, req));
 
   // --- Columns ---
 
@@ -291,7 +292,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     );
   });
 
-  app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) => {
+  app.get<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) => inTurns(() => {
     const user = requireUser(req);
     // Reading a row only needs access to the row (it may have been shared on its own).
     const { role } = requireRow(db, user.id, req.params.id, req.params.rowId, "viewer");
@@ -307,7 +308,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       related,
       rollupTargets,
     };
-  });
+  }, req));
 
   app.patch<{ Params: { id: string; rowId: string } }>("/:id/rows/:rowId", async (req) => {
     const user = requireUser(req);
@@ -320,7 +321,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
         if (before && after && !fromAutomation(req))
           await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before, after });
       }
-      return { ...rowResponse(db, user.id, req.params.id, req.params.rowId), fileUploadsCommitted: true };
+      return { ...(await inTurns(() => rowResponse(db, user.id, req.params.id, req.params.rowId))), fileUploadsCommitted: true };
     }
     const input = parseBody(rowInput, req.body);
     const { page: row } = requireRow(db, user.id, req.params.id, req.params.rowId, "editor");
@@ -338,7 +339,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const after = rowSnapshot(db, req.params.id, req.params.rowId);
     if (snapshot && after && !fromAutomation(req))
       await app.automations.rowChanged({ databaseId: req.params.id, rowId: req.params.rowId, before: snapshot, after });
-    return rowResponse(db, user.id, req.params.id, req.params.rowId);
+    return inTurns(() => rowResponse(db, user.id, req.params.id, req.params.rowId));
   });
 
   // Copies a row (cells, content, subpages, files) right after the original.
@@ -351,7 +352,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       const after = rowSnapshot(db, req.params.id, id);
       if (after) await app.automations.rowChanged({ databaseId: req.params.id, rowId: id, before: null, after });
     }
-    return rowResponse(db, user.id, req.params.id, id);
+    return inTurns(() => rowResponse(db, user.id, req.params.id, id));
   });
 
   // Changes the manual order of the rows (used by views without a sort).
@@ -407,7 +408,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
     const mobile = mobileExport(req, reply);
     const { page, role } = requireDatabase(db, user.id, req.params.id, "viewer");
     if (mobile) checkDatabaseExport(db, page.id);
-    const data = loadDatabase(db, page, role, canReadAs(db, user.id));
+    const data = await inTurns(() => loadDatabase(db, page, role, canReadAs(db, user.id)), req);
     // A linked view's view is exported as well. A view that isn't there, or that one can't read, is not found.
     if (req.query.viewId && !data.views.some((v) => v.id === req.query.viewId)) {
       const extra = findView(db, user.id, page.id, req.query.viewId);
@@ -512,7 +513,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   const receipt = key ? creationReceipt(user.id, key, { route: "row", databaseId, ...input, pageType: type, markdown }) : undefined;
   const replay = (page: { id: string; parentId: string | null }) => {
     req.creationReplay = true;
-    return rowResponse(db, user.id, page.parentId ?? databaseId, page.id);
+    return inTurns(() => rowResponse(db, user.id, page.parentId ?? databaseId, page.id));
   };
 
   if (offline) {
@@ -522,7 +523,7 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
     });
     req.creationReplay = response.replayed;
     if (!response.replayed && notify) await dispatchSurfaceRowCreation(app, req);
-    return rowResponse(db, user.id, databaseId, response.id);
+    return inTurns(() => rowResponse(db, user.id, databaseId, response.id));
   }
 
   const saved = mobile?.readCommitted(db);
@@ -572,5 +573,5 @@ export async function createDatabaseRow(req: FastifyRequest, reply: FastifyReply
   if (req.creationReplay) return replay(result);
   if (notify) await dispatchStandardRowCreation(app, req);
   if (key) reply.code(201);
-  return rowResponse(db, user.id, databaseId, result.id);
+  return inTurns(() => rowResponse(db, user.id, databaseId, result.id));
 }

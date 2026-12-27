@@ -12,6 +12,7 @@ import { HttpError, isNotModified, parseBody } from "../../http.js";
 import { recheckMobileAccess } from "../access.js";
 import { catalogPublicationError } from "../changes/publication.js";
 import type { MobileArea } from "../index.js";
+import { inTurns, turnNow } from "../../formula-turns.js";
 import { databaseMembership } from "./membership.js";
 import { databasePeople } from "./people.js";
 import { createDatabaseStore } from "./store.js";
@@ -98,10 +99,14 @@ export const mobileArea: MobileArea = {
         const { databaseId, pageId, blockId, views } = parseBody(mobileDatabaseMembershipQuery, req.query);
         await budget.call(app, req, reply);
         const owner = pageId && blockId ? { pageId, blockId } : undefined;
-        const { membership, tag } = app.db.transaction((tx) => {
-          recheckMobileAccess(tx, req);
-          return databaseMembership(tx, req.mobilePrincipal!, { databaseId, owner }, views, app.config.appSecret, Date.now());
-        });
+        const { membership, tag } = await inTurns(
+          () =>
+            app.db.transaction((tx) => {
+              recheckMobileAccess(tx, req);
+              return databaseMembership(tx, req.mobilePrincipal!, { databaseId, owner }, views, app.config.appSecret, turnNow());
+            }),
+          req,
+        );
         // Unlike elsewhere, "*" gets the whole answer: only a tag made for this account says what the device has.
         const condition = req.headers["if-none-match"];
         reply.header("cache-control", "private, no-cache").header("vary", "authorization").header("etag", tag);
@@ -135,16 +140,20 @@ export const mobileArea: MobileArea = {
           if (mode === "changes" && !position) throw new HttpError(400, "invalid_input", t("error.invalidInput"));
           await budget.call(app, req, reply);
           try {
-            return store.read(
-              (tx) => {
-                recheckMobileAccess(tx, req);
-                return req.mobilePrincipal!;
-              },
-              { databaseId, rowId, ...(pageId && blockId ? { owner: { pageId, blockId } } : {}) },
-              mode,
-              limit,
-              generation && position ? { stream: "database", generation, position } : undefined,
-              pendingCommands,
+            return await inTurns(
+              () =>
+                store.read(
+                  (tx) => {
+                    recheckMobileAccess(tx, req);
+                    return req.mobilePrincipal!;
+                  },
+                  { databaseId, rowId, ...(pageId && blockId ? { owner: { pageId, blockId } } : {}) },
+                  mode,
+                  limit,
+                  generation && position ? { stream: "database", generation, position } : undefined,
+                  pendingCommands,
+                ),
+              req,
             );
           } catch (error) {
             if (error instanceof HttpError && error.statusCode === 429) reply.header("retry-after", error.data?.retryAfter ?? 60);

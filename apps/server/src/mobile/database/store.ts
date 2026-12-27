@@ -11,6 +11,7 @@ import {
 } from "@nibloft/shared";
 import type { Db, DbLike } from "../../db/index.js";
 import { canReadAs } from "../../databases.js";
+import { startedOver, turnNow } from "../../formula-turns.js";
 import { HttpError } from "../../http.js";
 import { catalogCursors } from "../changes/cursor.js";
 import { observeMobileWatermark } from "../changes/generation.js";
@@ -208,7 +209,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
     key: [string, string],
     previous?: { id: string; checkpoint: Checkpoint },
   ): Batch {
-    chargeBuild(principal.sessionId, now);
+    if (!startedOver()) chargeBuild(principal.sessionId, now);
     const head = index.details(key);
     const expectedHead = head?.cursor;
     const candidate =
@@ -376,7 +377,7 @@ export function createDatabaseStore(db: Db, secret: string, options: StoreOption
   ): MobileDatabasePage {
     return db.transaction((tx) => {
       const principal = authorize(tx);
-      const now = Date.now();
+      const now = turnNow();
       expire();
       const catalog = versions.clock();
       const generation = catalog.incarnation;

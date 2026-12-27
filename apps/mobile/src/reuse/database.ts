@@ -129,6 +129,7 @@ export {
   dateOrderFor,
   dayIn,
   daysIntoWeek,
+  computeFormula,
   evaluateFormula,
   formulaReferences,
   makeDate,

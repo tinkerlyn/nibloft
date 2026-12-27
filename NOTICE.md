@@ -144,3 +144,5 @@ Newest last. Keep this list up to date with each significant change.
   data stays.
 - 2026-12-27: regular expressions in formulas are matched by Nibloft's own code, with a bounded amount of work and the same
   results on the server, on the web and on the iPad.
+- 2026-12-27: each formula cell can compute a fixed amount, counted in steps, and tables whose formulas take long are read
+  in turns with other requests.

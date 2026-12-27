@@ -30,6 +30,7 @@ import { fileStore } from "./files.js";
 import { getOriginalPdf, verifyOriginalPdf } from "./file-page-assets.js";
 import type { ProseMirrorNode } from "./collab.js";
 import { canReadAs, collectPeople, enrichRows, getRowPage, listProperties, loadDatabase, toRow } from "./databases.js";
+import { inTurns } from "./formula-turns.js";
 import { stageSurfaceArchive, SURFACE_ARCHIVE_SUFFIX } from "./surface-export.js";
 import {
   SURFACE_ASSET_FOLDER,
@@ -339,6 +340,11 @@ export async function exportPagesZip(
     return data;
   };
 
+  // Computed first, one at a time: the formulas of a large one take turns with other requests.
+  for (const p of readable.values()) {
+    const id = p.kind === "database" ? p.id : p.kind === "row" ? p.parentId : null;
+    if (paths.has(p.id) && id && readable.has(id)) await inTurns(() => databaseOf(id));
+  }
   for (const p of readable.values()) {
     if (!paths.has(p.id)) continue;
     const file = fileOf(p);
@@ -385,14 +391,16 @@ export async function exportPagesZip(
       if (row) rowMeta(row, data);
     } else if (typed && p.kind === "row" && p.parentId) {
       // A row exported on its own can show the same cells as its directly shared page.
-      const source = getRowPage(db, p.parentId, p.id);
-      if (source) {
-        const properties = listProperties(db, p.parentId);
+      const databaseId = p.parentId;
+      const found = await inTurns(() => {
+        const source = getRowPage(db, databaseId, p.id);
+        if (!source) return undefined;
+        const properties = listProperties(db, databaseId);
         const row = toRow(source, properties);
         const { related, rollupTargets } = enrichRows(db, properties, [row], canReadDatabase);
-        const people = collectPeople(db, properties, [row], rollupTargets);
-        rowMeta(row, { properties, related, rollupTargets, people });
-      }
+        return { row, data: { properties, related, rollupTargets, people: collectPeople(db, properties, [row], rollupTargets) } };
+      });
+      if (found) rowMeta(found.row, found.data);
     }
     let originalPath: string | undefined;
     if (p.pageType === "file") {
