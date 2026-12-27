@@ -26,6 +26,7 @@ import { ReaderContext, type ReaderContextValue, type Tool } from "./context";
 import { PdfPage } from "./PdfPage";
 import { clampScale, computeLayout, fitScale, leftOf, locate, PAGE_MARGIN, visibleRange, yOf, zoomStep, type PageSize } from "./layout";
 import { RenderQueue } from "./renderQueue";
+import { useRenderScale } from "./renderScale";
 import { TopBar } from "./TopBar";
 import { SidePanel, type PanelTab } from "./SidePanel";
 import { FindBar, useFind } from "./FindBar";
@@ -230,13 +231,7 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
   const scale = view.width ? (effectiveZoom.mode === "custom" ? effectiveZoom.value : fitScale(effectiveZoom.mode, typical, view)) : 1;
   const layout = useMemo(() => computeLayout(sizes, scale), [sizes, scale]);
   const layoutRef = useRef(layout);
-  // Canvases are drawn again once the zoom stops changing; meanwhile they are stretched.
-  const [renderScale, setRenderScale] = useState(scale);
-  useEffect(() => {
-    if (renderScale === scale) return;
-    const timer = window.setTimeout(() => setRenderScale(scale), 220);
-    return () => window.clearTimeout(timer);
-  }, [scale, renderScale]);
+  const { renderScale, onDrawn } = useRenderScale(scale);
 
   // Keeps the same place on screen through changes of zoom or of page sizes.
   const anchor = useRef<{ page: number; offset: number; py: number; fx: number; px: number } | null>(null);
@@ -440,6 +435,7 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
       matches: find.matches,
       currentMatch: find.current,
       onMatchRect,
+      onPageDrawn: onDrawn,
       goTo: (page, offset) => goTo(page, offset ?? 0),
     }),
     [
@@ -461,6 +457,7 @@ function ReaderView({ info, loaded, embedded, store }: { info: FileInfo; loaded:
       interactions.activeId,
       find,
       onMatchRect,
+      onDrawn,
       goTo,
     ],
   );
