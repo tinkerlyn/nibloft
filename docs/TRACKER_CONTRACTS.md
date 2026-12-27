@@ -3,7 +3,7 @@
 **Work in progress: filled in as the packages land.** Nibloft is getting what a tracker for projects needs: keys such as
 `WEB-12`, page layouts, links between items, an activity list, projects shared on their own. That is built in many
 packages, several of which change the same format. This page fixes those formats before anything is built on them.
-**Nothing here is in use yet**, unless a section says so.
+**Nothing here is in use yet**, unless a section says so. Merged so far: C1.1.
 
 Codes such as C20 are the names of packages in the plan for this work, which isn't part of the repository. A
 **Decision** is a point the plan left open, or where the code or a limit speaks against the plan; the reason stands
@@ -252,8 +252,7 @@ Related rows are in an answer only if the reader may read them, and their keys c
   switching on, the server gives every row with a project its key, so this is the case of rows without a project.
 - *Letters from A to Z only.* A key is typed into addresses and messages. The older `prefix` of a plain column still
   accepts other letters, so an old key can look different from `rowKeySchema`: it is found, never sent in `keys`.
-- *`item_keys` holds "12", not "TASK-12", for plain columns* (C1.1 as it stands in its pull request; the plan expected
-  the whole text). When `numberBy` is switched on, C1.2 therefore writes the old texts with their prefix as old keys,
+- *`item_keys` holds "12", not "TASK-12", for plain columns* (C1.1; the plan expected the whole text). When `numberBy` is switched on, C1.2 therefore writes the old texts with their prefix as old keys,
   except where a project has that prefix.
 - *Switching off* gives a row the number `item_keys` has for it from before, else the next one. To be confirmed by
   C1.2.
