@@ -51,9 +51,9 @@ export class DocumentJournal extends IndexeddbPersistence {
       this.waiting.delete(update);
       if (!this.waiting.size) this.forgetKept();
     };
-    // Once the database is open, all that is in the document by then is stored.
-    if (!this.db) void this.whenSynced.then(stored);
-    else this.write(update, stored);
+    if (this.db) this.write(update, stored);
+    // The database takes what is in the document as it opens, but says nothing when that is done. Twice does no harm.
+    else if (typed) void this.whenSynced.then(() => !this._destroyed && this.write(update, stored));
   };
 
   private write(update: Uint8Array, stored: () => void) {
@@ -96,7 +96,8 @@ export class DocumentJournal extends IndexeddbPersistence {
         if (!kept) continue;
         const update = toBytes(kept);
         Y.applyUpdate(this.doc, update, this);
-        this.write(update, () => localStorage.removeItem(key));
+        // Another tab may have put more there meanwhile.
+        this.write(update, () => localStorage.getItem(key) === kept && localStorage.removeItem(key));
       } catch (error) {
         console.error("What was typed last could not be read", error);
       }

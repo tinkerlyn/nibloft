@@ -125,6 +125,35 @@ it("keeps it when the page was left before its database was open", async () => {
   expect((await open()).text.toString()).toBe("Early");
 });
 
+it("keeps what was typed before its database was open until the database has it", async () => {
+  const doc = new Y.Doc();
+  docs.push(doc);
+  const journal = new DocumentJournal(NAME, doc);
+  doc.getText("text").insert(0, "Early");
+  await journal.whenSynced;
+  await Promise.resolve();
+  closePage();
+  expect((await open()).text.toString()).toBe("Early");
+  write();
+  expect(storage).toEqual({});
+  expect((await open()).text.toString()).toBe("Early");
+});
+
+it("leaves alone what another tab kept while its earlier record was being stored", async () => {
+  const one = await open();
+  one.type("One");
+  win.dispatchEvent(new Event("visibilitychange"));
+  // The first tab's own write never happens. A second tab takes over its record, and that is all the database stores.
+  writes = [];
+  const two = await open();
+  expect(two.text.toString()).toBe("One");
+  one.type("Two");
+  win.dispatchEvent(new Event("pagehide"));
+  write();
+  expect(Object.keys(storage)).toHaveLength(1);
+  expect((await open()).text.toString()).toBe("OneTwo");
+});
+
 it("leaves nothing behind once the database has it, also for a page that was only hidden", async () => {
   const page = await open();
   page.type("One");

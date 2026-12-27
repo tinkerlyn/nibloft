@@ -5,7 +5,8 @@ import { waitUntil } from "./wait.mjs";
 // The last keys typed in the browser before its page is closed, without a moment between: the browser drops the writes to
 // its database, and what the socket has not sent (apps/web/src/editor/document-journal.ts). Whether it does is a matter of
 // milliseconds, so each scenario tries several times: `MIXED_CLOSE_TRIES=100` for a thorough look. Without the repair
-// some tries fail, more of them while the server is unreachable. Not about the iPad: its own is last-keystroke.test.ts.
+// some tries fail, more of them while the server is unreachable. A title waits a moment before it is saved, so closing at
+// once lost it every time (saveSoon in apps/web/src/lib/editedText.ts). Not about the iPad: its own is last-keystroke.test.ts.
 
 const tries = Number(process.env.MIXED_CLOSE_TRIES ?? 10);
 const AT_ONCE = 4;
@@ -40,3 +41,33 @@ for (const offline of [false, true]) {
     expect(w.web.errors).toEqual([]);
   });
 }
+
+it.each(["document", "notebook"])("the title of a %s typed before its page is closed is saved when the app is opened again", async (pageType) => {
+  const w = await mixedWorld();
+  expect((await w.owner.put("/api/admin/settings", { pageTypes: { notebook: true } })).statusCode).toBe(200);
+  const lost = [];
+  const open = async (id) => {
+    const page = await w.web.context.newPage();
+    await page.goto(`/page/${id}`);
+    const title = page.getByLabel("Page title", { exact: true });
+    // While a notebook opens, its page takes the place of a first one, and the title field being typed in goes with it.
+    if (pageType === "notebook") await page.locator("canvas").first().waitFor({ state: "attached" });
+    await title.waitFor();
+    return { page, title };
+  };
+  for (let n = 0; n < tries; n++) {
+    const created = await w.owner.post("/api/pages", { workspaceId: w.workspaceId, title: "Start", parentId: null, pageType });
+    expect(created.statusCode, created.body).toBe(200);
+    const { id } = created.json().page;
+    const stored = () => w.sqlite.prepare("SELECT title FROM pages WHERE id = ?").get(id).title;
+    const { page, title } = await open(id);
+    await title.press("End");
+    await page.keyboard.type(` last${n}`);
+    await page.close();
+
+    const again = await open(id);
+    await waitUntil(() => stored() === `Start last${n}`, { what: "the title to reach the server" }).catch(() => lost.push(stored()));
+    await again.page.close();
+  }
+  expect(lost).toEqual([]);
+});

@@ -25,6 +25,7 @@ const view = vi.hoisted(() => ({
   client: undefined as unknown,
   fences: new Set<{ id?: string; run: (locked?: string) => void }>(),
   parked: [] as unknown[],
+  kept: [] as unknown[],
   stores: [] as { suspended: boolean; stopped: boolean }[],
   provider: {
     isSynced: true,
@@ -119,6 +120,7 @@ vi.mock("../src/lib/offline", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/offline")>()),
   canUseOfflineOwner: () => true,
   parkPageEdit: (...edit: unknown[]) => void view.parked.push(edit),
+  keepPageEdit: (...edit: unknown[]) => void view.kept.push(edit),
 }));
 vi.mock("../src/lib/open-resource", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../src/lib/open-resource")>()),
@@ -230,7 +232,7 @@ beforeEach(() => {
 afterEach(() => {
   for (const at of view.slots.values()) (at as Slot).stop?.();
   view.slots.clear();
-  view.effects.length = view.parked.length = view.stores.length = 0;
+  view.effects.length = view.parked.length = view.kept.length = view.stores.length = 0;
   view.fences.clear();
   vi.useRealTimers();
 });
@@ -258,6 +260,26 @@ it.each(Object.keys(titles))("keeps the title typed on a %s for the unlock, then
   expect(field().props.value).toBe("Plan typed");
   view.page = { ...view.page, title: "Renamed since" };
   expect(field().props.value).toBe("Renamed since");
+});
+
+it.each(Object.keys(titles))("keeps the title typed on a %s right before it is closed or hidden, once", (kind) => {
+  const field = titles[kind]!;
+  const type = (value: string) => field().props.onChange({ target: { value }, currentTarget: { value } });
+  type("Pl");
+  type("Closed");
+  window.dispatchEvent(new Event("pagehide"));
+  window.dispatchEvent(new Event("pagehide"));
+  expect(view.kept).toEqual([["alice", "/pages/page", { title: "Closed" }]]);
+  type("Hidden");
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(view.kept).toHaveLength(1);
+  Object.assign(document, { visibilityState: "hidden" });
+  document.dispatchEvent(new Event("visibilitychange"));
+  Object.assign(document, { visibilityState: "visible" });
+  expect(view.kept.slice(1)).toEqual([["alice", "/pages/page", { title: "Hidden" }]]);
+  // Nor is it saved a second time.
+  expect(vi.getTimerCount()).toBe(0);
+  expect(view.parked).toEqual([]);
 });
 
 const Notebook = (props: { readOnly: boolean }) =>
