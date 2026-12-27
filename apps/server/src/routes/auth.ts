@@ -9,7 +9,7 @@ import { sharedPasswordAttempts } from "../auth/password-attempts.js";
 import { browserSessionCredential, deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
 import { hashToken, newToken } from "../auth/tokens.js";
 import { emailChanges, teamMembers, users } from "../db/schema.js";
-import { HttpError, parseBody, requireUser, unauthorized } from "../http.js";
+import { HttpError, parseBody, readUpload, requireUser, unauthorized } from "../http.js";
 import { assertEmailAvailable, revokeAccountLinks, toPublicUser } from "../users.js";
 import { imageExtension } from "../images.js";
 import { shrinkPicture } from "../image-variants.js";
@@ -235,16 +235,7 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
 
   app.post("/me/avatar", async (req) => {
     const user = requireUser(req);
-    const file = await req.file();
-    if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of file.file) {
-      size += chunk.length;
-      if (size > AVATAR_MAX_BYTES) throw new HttpError(413, "too_large", t("error.imageTooLarge"));
-      chunks.push(chunk);
-    }
-    const original = Buffer.concat(chunks);
+    const { data: original } = await readUpload(req, AVATAR_MAX_BYTES, "error.imageTooLarge");
     // The type comes from the file content, not from what the browser claims.
     if (!imageExtension(original)) throw new HttpError(400, "bad_image", t("error.imageFormat"));
     const data = await shrinkPicture(original, true);

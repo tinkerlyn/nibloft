@@ -5,7 +5,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { desc, eq } from "drizzle-orm";
 import { customIconUrl, ICON_MAX_BYTES, t, type CustomIcon } from "@nibloft/shared";
 import { customIcons } from "../db/schema.js";
-import { HttpError, isNotModified, notFound, requireUser } from "../http.js";
+import { HttpError, isNotModified, notFound, readUpload, requireUser } from "../http.js";
 import { IMAGE_MIME, imageExtension } from "../images.js";
 import { shrinkPicture } from "../image-variants.js";
 import type { Db } from "../db/index.js";
@@ -56,20 +56,11 @@ export const iconRoutes: FastifyPluginAsync = async (app) => {
   app.post("/", async (req) => {
     const user = requireUser(req);
     if (req.tokenScope) throw new HttpError(403, "forbidden", t("error.forbidden"));
-    const file = await req.file();
-    if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
-    const chunks: Buffer[] = [];
-    let size = 0;
-    for await (const chunk of file.file) {
-      size += chunk.length;
-      if (size > ICON_MAX_BYTES) throw new HttpError(413, "too_large", t("error.iconTooLarge"));
-      chunks.push(chunk);
-    }
-    const original = Buffer.concat(chunks);
+    const { data: original, filename } = await readUpload(req, ICON_MAX_BYTES, "error.iconTooLarge");
     if (!imageExtension(original)) throw new HttpError(400, "bad_image", t("error.imageFormat"));
     const data = await shrinkPicture(original);
     const ext = imageExtension(data)!;
-    const name = path.parse(file.filename || "").name.slice(0, 100) || t("icon.custom");
+    const name = path.parse(filename || "").name.slice(0, 100) || t("icon.custom");
     const id = saveCustomIcon(db, dataDir, { name, createdBy: user.id, ext, data }, (err) => req.log.warn({ err }, "Could not remove an unpublished icon"));
     const icon: CustomIcon = { id, name, url: customIconUrl(id), canDelete: true };
     return { icon };

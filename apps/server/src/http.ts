@@ -1,6 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { ZodType } from "zod";
-import { t } from "@nibloft/shared";
+import { t, type MessageKey } from "@nibloft/shared";
 
 export class HttpError extends Error {
   constructor(
@@ -26,6 +26,20 @@ export function parseBody<T>(schema: ZodType<T>, body: unknown): T {
     throw new HttpError(400, "invalid_input", field ? t("error.invalidField", { field, message: first.message }) : (first?.message ?? t("error.invalidInput")));
   }
   return result.data;
+}
+
+/** The file of an upload, read into memory: refused with `tooLarge` as soon as it passes `maxBytes`. */
+export async function readUpload(req: FastifyRequest, maxBytes: number, tooLarge: MessageKey): Promise<{ data: Buffer; filename: string }> {
+  const file = await req.file();
+  if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of file.file) {
+    size += chunk.length;
+    if (size > maxBytes) throw new HttpError(413, "too_large", t(tooLarge));
+    chunks.push(chunk);
+  }
+  return { data: Buffer.concat(chunks), filename: file.filename };
 }
 
 /** What browsers may do with a file shown in a page: keep it for this person, and ask the server before each use. */
