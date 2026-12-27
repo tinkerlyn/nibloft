@@ -4,7 +4,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import { queueRowCreation } from "./automations.js";
 import type { DbLike } from "./db/index.js";
 import { pages } from "./db/schema.js";
-import { findRowTemplate } from "./databases.js";
+import { findRowTemplate, listsOfOwnedRows } from "./databases.js";
 import { notFound } from "./http.js";
 import { withoutNumbers } from "./item-keys.js";
 import { assertJsonPageType } from "./page-creation.js";
@@ -44,6 +44,8 @@ export function templateRowValues(
   values: Record<string, CellValue>,
 ) {
   const props = withoutNumbers(properties, defaults ?? {});
+  // Rows that belong to one row at a time (sub-items, a project's items) don't move to each row made from a template.
+  for (const { id } of listsOfOwnedRows(tx, properties)) delete props[id];
   for (const [key, value] of Object.entries(values)) {
     if (value === null) delete props[key];
     else props[key] = value;

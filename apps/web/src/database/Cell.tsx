@@ -15,6 +15,7 @@ import {
   type RollupValue,
   type SelectOption,
 } from "@nibloft/shared";
+import { holdsOne } from "@nibloft/shared/property-meanings";
 import { subscribeAuthorizationFence } from "../lib/offline-authorization";
 import { parkPageEdit } from "../lib/offline";
 import { OpenPageContext } from "../lib/open-resource";
@@ -445,7 +446,7 @@ function PopupEditor(props: CellProps) {
     );
   }
   if (prop.type === "relation") return <RelationPicker {...props} />;
-  if (prop.type === "person") return <PersonPicker selected={(value as string[] | null) ?? []} onChange={(ids) => onChange(ids.length ? ids : null)} />;
+  if (prop.type === "person") return <PersonPicker one={holdsOne(prop)} selected={(value as string[] | null) ?? []} onChange={(ids) => onChange(ids.length ? ids : null)} />;
   if (prop.type === "file") return <FileEditor {...props} />;
   if (prop.type === "date") return <DateEditor {...props} />;
   return null;
@@ -574,6 +575,7 @@ function RelationPicker({ prop, value, onChange }: CellProps) {
   const target = useDatabase(prop.config.databaseId ?? "");
   const [query, setQuery] = useState("");
   const selected = (value as string[] | null) ?? [];
+  const choose = (id: string) => onChange(selected.includes(id) ? selected.filter((s) => s !== id) : holdsOne(prop) ? [id] : [...selected, id]);
   const norm = (s: string) =>
     s
       .normalize("NFD")
@@ -594,7 +596,7 @@ function RelationPicker({ prop, value, onChange }: CellProps) {
         {rows.map((r) => (
           <button
             key={r.id}
-            onClick={() => onChange(selected.includes(r.id) ? selected.filter((s) => s !== r.id) : [...selected, r.id])}
+            onClick={() => choose(r.id)}
             className="flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
           >
             <span className="flex min-w-0 items-center gap-1.5">
@@ -629,14 +631,14 @@ function PersonChips({ ids, people }: { ids: string[]; people: Record<string, st
   );
 }
 
-function PersonPicker({ selected, onChange }: { selected: string[]; onChange: (ids: string[]) => void }) {
+function PersonPicker({ selected, one, onChange }: { selected: string[]; /** Picking someone replaces the person there. */ one: boolean; onChange: (ids: string[]) => void }) {
   const users = useUserDirectory();
   return (
     <div className="max-h-64 overflow-y-auto">
       {users.data?.map((u) => (
         <button
           key={u.id}
-          onClick={() => onChange(selected.includes(u.id) ? selected.filter((s) => s !== u.id) : [...selected, u.id])}
+          onClick={() => onChange(selected.includes(u.id) ? selected.filter((s) => s !== u.id) : one ? [u.id] : [...selected, u.id])}
           className="flex w-full items-center justify-between rounded px-2 py-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800"
         >
           <span className="truncate">{u.name}</span>

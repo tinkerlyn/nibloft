@@ -6,12 +6,14 @@ import { personChoices, personName, usePersonDirectory } from "./people";
 
 export function PersonFields({
   value,
+  limit,
   people,
   setValue,
   onBlur,
   submit,
 }: {
   value: string[] | null;
+  limit: number;
   people: Record<string, string>;
   setValue: (next: string[] | null) => void;
   onBlur: () => void;
@@ -22,7 +24,7 @@ export function PersonFields({
   const { directory, loading } = usePersonDirectory();
   const [query, setQuery] = useState("");
   const selected = value ?? [];
-  const full = selected.length >= 100;
+  const full = limit > 1 && selected.length >= limit;
   const choices = personChoices(directory, account, people, selected, query);
 
   return (
@@ -36,7 +38,7 @@ export function PersonFields({
             <EditorButton
               label={t("common.remove")}
               action={t("mobileDatabase.removeItem", { name })}
-              onPress={() => setValue(linkChoice(value, person, 100) ?? null)}
+              onPress={() => setValue(linkChoice(value, person, limit) ?? null)}
             />
           </ChoiceRow>
         );
@@ -49,7 +51,7 @@ export function PersonFields({
           disabled={full}
           hint={full ? t("mobileDatabase.choiceLimit") : undefined}
           onPress={() => {
-            const next = linkChoice(value, choice.id, 100);
+            const next = linkChoice(value, choice.id, limit);
             if (next !== undefined) setValue(next);
           }}
         />

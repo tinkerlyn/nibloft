@@ -80,8 +80,8 @@ class Server {
     return {
       issuer: this.issuer,
       instanceId: this.instanceId,
-      contractVersion: 1,
-      minContractVersion: 1,
+      contractVersion: 3,
+      minContractVersion: 3,
       version: "t",
       sourceCodeUrl: "https://example.test/s",
       oauthMetadataUrl: this.issuer + "/.well-known/oauth-authorization-server",
@@ -655,7 +655,7 @@ describe("request limits and error envelopes", () => {
     const f = setup();
     const identity = await f.signIn();
     const handle = f.server.handle;
-    f.server.handle = async (request) => (request.url.endsWith("/discovery") ? reply(200, { contractVersion: 3, minContractVersion: 3 }) : handle(request));
+    f.server.handle = async (request) => (request.url.endsWith("/discovery") ? reply(200, { contractVersion: 4, minContractVersion: 4 }) : handle(request));
     f.server.contentStatus = () => reply(426, { error: "mobile_upgrade_required" });
     f.calls.length = 0;
     await expect(f.client.forAccount(identity).request(current)).rejects.toMatchObject({ code: "upgrade_required" });

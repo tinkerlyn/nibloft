@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, isNull, placeholder } from "drizzle-orm";
 import { OPTION_COLORS, type CellValue, type DatabaseProperty, type PropertyConfig, type PropertyType, type SelectOption } from "@nibloft/shared";
+import { holdsOne } from "@nibloft/shared/property-meanings";
 import { parseDate, parseNumber, TRUE_WORDS } from "./databases.js";
 import type { DbLike } from "./db/index.js";
 import { pages, users } from "./db/schema.js";
@@ -72,6 +73,8 @@ export interface ImportPlan {
   rows: { title: string; values: Record<string, CellValue> }[];
   /** Cells longer than their column takes, cut there: the row's number from 0, the column's name, the cell's length and the most it takes. */
   cut: { row: number; column: string; length: number; most: number }[];
+  /** Cells that name several people or rows for a column that takes one: the row's number from 0, the column's name. */
+  several: { row: number; column: string }[];
 }
 
 /** Adds the rows or the pages of an import one by one. Prepared once: preparing it takes longer than running it. */
@@ -104,7 +107,7 @@ export function planImport(
   const byName = new Map(properties.map((p) => [p.name.trim().toLowerCase(), p]));
   const title = properties.find((p) => p.type === "title")!;
   const titleIndex = header.findIndex((h) => h.trim().toLowerCase() === title.name.trim().toLowerCase());
-  const plan: ImportPlan = { newColumns: [], ignored: [], options: new Map(), rows: [], cut: [] };
+  const plan: ImportPlan = { newColumns: [], ignored: [], options: new Map(), rows: [], cut: [], several: [] };
   const titleAt = titleIndex >= 0 ? titleIndex : 0;
   const imported = lines.slice(0, IMPORT_MAX_ROWS);
 
@@ -251,6 +254,12 @@ export function planImport(
   }
   return plan;
 
+  function checked(prop: DatabaseProperty, found: string[]): CellValue {
+    const ids = [...new Set(found)];
+    if (ids.length > 1 && holdsOne(prop)) plan.several.push({ row: plan.rows.length, column: prop.name });
+    return ids.length ? ids : null;
+  }
+
   function convert(prop: DatabaseProperty, raw: string): CellValue {
     switch (prop.type) {
       case "title":
@@ -279,13 +288,13 @@ export function planImport(
         const ids = split(raw)
           .map(personId)
           .filter((x): x is string => !!x);
-        return ids.length ? ids : null;
+        return checked(prop, ids);
       }
       case "relation": {
         const ids = split(raw)
           .map((n) => relatedId(prop, n))
           .filter((x): x is string => !!x);
-        return ids.length ? ids : null;
+        return checked(prop, ids);
       }
       default:
         return null;

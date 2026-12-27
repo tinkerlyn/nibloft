@@ -5,7 +5,7 @@ import { changeButtonForm, FormError, formPayload, type FormEdit } from "../../f
 import { canConfigureForms } from "../../forms/admin/projection";
 import { isViewCommand, viewField, viewIntent, type ViewCommand } from "../view-config/command";
 import { writeView, type ViewAction } from "../view-config/writes";
-import { COMPUTED_TYPES, valueSchema, type DatabaseProperty, type PropertiesView } from "../../reuse/database";
+import { COMPUTED_TYPES, holdsOne, valueSchema, type DatabaseProperty, type PropertiesView } from "../../reuse/database";
 import { readRowProperties } from "./rowProperties";
 
 const optionColors = ["gray", "brown", "orange", "yellow", "green", "blue", "purple", "pink", "red"] as const;
@@ -832,6 +832,7 @@ export class DatabaseModel {
       const next = values[property.id];
       const saved = previous?.row.values[property.id];
       if (!Array.isArray(next)) return [];
+      if (checkAdvancedChoices && next.length > 1 && holdsOne(property)) throw new Error("This column takes one entry.");
       if (property.type === "person") {
         if (checkAdvancedChoices && (next as string[]).some((id) => !choosable.has(id) && !(saved as string[] | null)?.includes(id))) {
           throw new Error("The selected person is unavailable.");
@@ -839,7 +840,6 @@ export class DatabaseModel {
         return [];
       }
       if (property.type !== "relation" || !checkAdvancedChoices) return [];
-      if (property.config.role === "parent" && next.length > 1) throw new Error("This relation permits one parent.");
       const ids = (next as string[]).filter((id) => !(saved as string[] | null)?.includes(id));
       return ids.length ? [{ property, ids }] : [];
     });

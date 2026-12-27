@@ -405,6 +405,27 @@ describe("Notion import", () => {
     expect(tasks.properties.filter((p) => p.name === "Price")).toHaveLength(1);
   });
 
+  it("keeps one entry, and says so, in a column that takes one only", async () => {
+    await runImport();
+    const id = async (title: string) => (await tree()).find((p) => p.title === title)!.id;
+    const [tasksId, projectsId] = [await id("Tasks"), await id("Projects")];
+    const project = prop(await getDb(tasksId), "Project");
+    const meaning = { single: true, meaning: ["tracker.project"] };
+    expect((await boris.put(`/api/databases/${tasksId}/properties/${project.id}/meaning`, meaning)).statusCode).toBe(200);
+    notion.addSecondProject();
+    const status = await runImport({});
+    expect(JSON.stringify(status.job.report)).toContain("oneEntry");
+    const tasks = await getDb(tasksId);
+    const projects = await getDb(projectsId);
+    // The import changes the column as an ordinary change does: its meaning stays.
+    expect(prop(tasks, "Project")).toMatchObject({ id: project.id, config: meaning });
+    const paint = tasks.rows.find((r) => r.title === "Buy paint")!;
+    const listed = (title: string) => projects.rows.find((r) => r.title === title)!.values[prop(projects, "Tasks").id] ?? [];
+    expect(paint.values[project.id]).toEqual([projects.rows.find((r) => r.title === "House")!.id]);
+    expect(listed("House")).toContain(paint.id);
+    expect(listed("Garden")).toEqual([]);
+  });
+
   it("keeps synced blocks synced: the original and its copies show the same block", async () => {
     await runImport();
     const pagesNow = await tree();

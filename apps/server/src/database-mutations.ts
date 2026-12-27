@@ -19,6 +19,7 @@ import {
   type updatePropertyInput,
   type updateViewInput,
 } from "@nibloft/shared";
+import { withStoredMeaning } from "@nibloft/shared/property-meanings";
 import { and, eq, max } from "drizzle-orm";
 import type { z } from "zod";
 import type { DbLike } from "./db/index.js";
@@ -75,10 +76,7 @@ export function createDatabaseProperty(
   pluginType: PluginTypeLookup,
 ) {
   const { page: database } = requireDatabase(db, userId, databaseId, "editor", { structure: true });
-  const config: PropertyConfig = {
-    ...defaultConfig(input.type),
-    ...input.config,
-  };
+  const config = withStoredMeaning({ ...defaultConfig(input.type), ...input.config });
   delete config.twinPropertyId;
   // Sub-items and dependencies are turned on with PUT /:id/structure.
   delete config.role;
@@ -180,6 +178,8 @@ export function updateDatabaseProperty(db: DbLike, userId: string, databaseId: s
     if (!input.config.role) delete input.config.role;
     if (input.config.shiftDependents === undefined) delete input.config.shiftDependents;
   }
+  // What a column means has a way of its own (`setPropertyMeaning`), and ends with its type.
+  if (input.config) input.config = withStoredMeaning(input.config, input.type && input.type !== prop.type ? undefined : prop.config);
   // So is a plugin column's type.
   if (input.config && prop.type === "plugin") input.config = { ...input.config, plugin: prop.config.plugin };
   if (input.config && prop.type === "rollup") checkRollupConfig(db, properties, input.config);

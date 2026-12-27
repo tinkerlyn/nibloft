@@ -31,6 +31,7 @@ export const IDS = {
   task1: "55555555-5555-5555-5555-555555555551",
   task2: "55555555-5555-5555-5555-555555555552",
   house: "66666666-6666-6666-6666-666666666666",
+  garden: "66666666-6666-6666-6666-666666666667",
   ada: "77777777-7777-7777-7777-777777777777",
   wiki: "88888888-8888-8888-8888-888888888888",
 };
@@ -41,6 +42,7 @@ export function fakeNotion() {
   let notesEdited = "2024-01-02T10:00:00.000Z";
   let notesText = "First notes.";
   let breakContent = false;
+  let twoProjects = false;
   const page = (id: string, parent: unknown, title: string, edited: string, icon: unknown = null, cover: unknown = null) => ({
     object: "page",
     id,
@@ -151,7 +153,7 @@ export function fakeNotion() {
     id,
     parent: { type: "database_id", database_id: dbId },
     created_time: "2024-01-03T09:00:00.000Z",
-    last_edited_time: "2024-01-03T10:00:00.000Z",
+    last_edited_time: twoProjects && id === IDS.task1 ? "2024-02-01T10:00:00.000Z" : "2024-01-03T10:00:00.000Z",
     created_by: { id: IDS.ada },
     last_edited_by: { id: IDS.ada },
     icon: null,
@@ -176,7 +178,7 @@ export function fakeNotion() {
       Price: { id: "pr", type: "number", number: 120 },
       Progress: { id: "pg", type: "number", number: 0.5 },
       Assignee: { id: "as", type: "people", people: [{ object: "user", id: IDS.ada, name: "Ada", person: { email: "boris@example.com" } }] },
-      Project: { id: "pj", type: "relation", relation: [{ id: IDS.house }], has_more: false },
+      Project: { id: "pj", type: "relation", relation: [{ id: IDS.house }, ...(twoProjects ? [{ id: IDS.garden }] : [])], has_more: false },
       Double: { id: "db", type: "formula", formula: { type: "number", number: 240 } },
       Label: { id: "lb", type: "formula", formula: { type: "string", string: "BUY PAINT" } },
       TagList: { id: "tl", type: "formula", formula: { type: "string", string: "paint,urgent" } },
@@ -199,6 +201,14 @@ export function fakeNotion() {
       Name: { id: "title", type: "title", title: [rt("House")] },
       Tasks: { id: "tk", type: "relation", relation: [{ id: IDS.task1 }, { id: IDS.task2 }], has_more: false },
     }),
+    ...(twoProjects
+      ? [
+          row(IDS.garden, IDS.projects, {
+            Name: { id: "title", type: "title", title: [rt("Garden")] },
+            Tasks: { id: "tk", type: "relation", relation: [{ id: IDS.task1 }], has_more: false },
+          }),
+        ]
+      : []),
   ];
 
   // The Tasks database query also lists the database nested inside it.
@@ -358,6 +368,10 @@ export function fakeNotion() {
     /** Page contents fail to load, which stops an import halfway. */
     breakContent(broken: boolean) {
       breakContent = broken;
+    },
+    /** "Buy paint" belongs to a second project, "Garden", too. */
+    addSecondProject() {
+      twoProjects = true;
     },
     editNotes(text: string) {
       notesText = text;

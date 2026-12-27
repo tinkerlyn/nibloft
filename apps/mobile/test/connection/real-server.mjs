@@ -186,7 +186,7 @@ export async function startConnectionServers({
         }
         if (upgradeRequired && url.pathname === "/api/mobile/discovery") {
           res.writeHead(200, { "content-type": "application/json" });
-          res.end(JSON.stringify({ contractVersion: 3, minContractVersion: 3 }));
+          res.end(JSON.stringify({ contractVersion: 4, minContractVersion: 4 }));
           return;
         }
         if (preferenceMode && url.pathname === `${mobileApiPrefix}/commands` && req.method === "POST") {

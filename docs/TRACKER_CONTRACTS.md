@@ -79,6 +79,9 @@ the rule table of link kinds:
 - On a column that exists, `numberBy`, `single`, `role` and `meaning` are changed in one way:
   `PUT /api/databases/:id/properties/:propertyId/meaning` and a device command with the same body
   (`setPropertyMeaningInput`: absent = unchanged; `null`, `false` or `[]` = taken away). Existing rows are checked first.
+  Switching `single` on while rows have several entries is refused with 409 `several_entries` and the list of those rows
+  (`SeveralEntries`), those in the trash and the row templates included, because they can come back. With
+  `keep: "first"` in the same body, each of them keeps its first entry.
   In an ordinary change of a column the server puts the stored values back, and in a new column it leaves them out, as
   it does today with `role` and `twinPropertyId`.
 - **Making link columns is another way, and stays.** `PUT /api/databases/:id/structure` switches on sub-items and
@@ -86,9 +89,14 @@ the rule table of link kinds:
   The route for meanings makes no columns.
 - They are read in one way: `rolesOf(database)` (C20) checks type, database, space and the ids inside at each use. A
   meaning that no longer fits counts as missing, and its feature pauses with a message.
-- A meaning exists at most once per database, except where E2 says otherwise. Changing a column's type ends it.
-- **One entry only means one, from both sides.** `syncTwin` adds to the other side today. From C20 on it replaces the
-  entry of a `single` column and takes the row out of the former project's list, in the same transaction.
+- A meaning exists at most once per database, except where E2 says otherwise: giving it to a second column is refused
+  with 409 `meaning_taken`, and two columns that have it anyway both count as missing (`twice`). Changing a column's
+  type ends its meanings and `single`.
+- `holdsOne(column)` says whether a cell takes one entry, by `single` or by the kind of link. Ask it, not `single`.
+- **One entry only means one, from both sides.** Where the other side holds one entry, `syncTwin` replaces it and takes
+  the row out of the former project's list, in the same transaction, also when that project is in the trash.
+- **A copy takes nothing away.** A duplicated project, and one made from a row template, starts without the items of the
+  original (`listsOfOwnedRows`): an item has one project, so it would leave the original otherwise.
 - **Which column gives access is not a meaning.** It has a table of its own (C28.1), because settings travel with
   copies and imports, and a right must not.
 
@@ -121,6 +129,9 @@ readable row uses it. The prefixes and "next number" of an ID column only for re
 
 **iPad.** Part of the schema frame. Changed offline by the command `property.setMeaning` (C20), based on the column's
 revision. Switching on `numberBy` needs a connection, because its preview comes from the server.
+
+**State.** In use since C20: `single`, `meaning`, the route, the command, `rolesOf` (on the server `databaseRoles`), and
+the device contract's version 3 for them. The route refuses `numberBy`, `role` and `number.key` until their packages.
 
 **Filled in by** C20 (`single`, `meaning`, the route, `rolesOf`), C1.2 (`numberBy`), C2.1 (link kinds), C21 (`when`),
 C24.1 (task databases), C11 (categories), E2 (`tracker.…`).
