@@ -1,4 +1,4 @@
-import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import type { ComponentType } from "react";
 import type { PageDetail, PageSummary } from "@nibloft/shared";
 import { code } from "../lib/screens";
 
@@ -32,8 +32,10 @@ export const surfaces: ReadonlyMap<string, SurfaceCode> = new Map<string, Surfac
 /** Loads the code of a type's body before the page is opened. Never fails (lib/screens.ts). */
 export const preloadSurface = (type: string | null | undefined) => surfaces.get(type ?? "")?.preload();
 
-export const publicSurfaces: ReadonlyMap<string, LazyExoticComponent<ComponentType<PublicSurfaceProps>>> = new Map([
-  ["file", lazy(() => import("./PublicFileSurface"))],
-  ["notebook", lazy(() => import("./PublicNotebookSurface"))],
-  ["whiteboard", lazy(() => import("./PublicWhiteboardSurface"))],
+export type PublicSurfaceCode = ReturnType<typeof code<{ default: ComponentType<PublicSurfaceProps> }>>;
+
+export const publicSurfaces: ReadonlyMap<string, PublicSurfaceCode> = new Map<string, PublicSurfaceCode>([
+  ["file", code(() => import("./PublicFileSurface"))],
+  ["notebook", code(() => import("./PublicNotebookSurface"))],
+  ["whiteboard", code(() => import("./PublicWhiteboardSurface"))],
 ]);

@@ -61,6 +61,13 @@ describe("the built app", () => {
     expect(has(withImports(app), /\/surface\/(notebook|whiteboard)\/|\/page-types\/SyncedSurface\.tsx$/)).toBe(false);
   });
 
+  it("gives a public drawing or PDF nothing of the signed-in app", () => {
+    for (const page of ["PublicPage", "PublicNotebookSurface", "PublicWhiteboardSurface", "PublicFileSurface"]) {
+      const needed = withImports(chunks.find((chunk) => has([chunk], new RegExp(`/${page}\\.tsx$`)))!);
+      expect(has(needed, /\/src\/(places\.ts|dialogs\.ts|page-types\/(SurfaceFrame|SyncedSurface)\.tsx|components\/AppShell\.tsx)$/), page).toBe(false);
+    }
+  });
+
   it("keeps the libraries in files that only change with them", () => {
     const libraries = ["libraries", "editor-libraries"].map((name) => chunks.find((chunk) => chunk.name === name)!);
     expect(has([libraries[0]!], /\/react-dom\//)).toBe(true);
