@@ -1,10 +1,11 @@
-import { Fragment, type ReactNode } from "react";
+import { Fragment, useState, useSyncExternalStore, type ReactNode } from "react";
 import { atLeast, t } from "@nibloft/shared";
 import { downloadBlob } from "../lib/dom";
 import { useSession } from "../lib/session";
 import { useSurfaceStatus } from "../surface/store";
 import { useSurfaceStore } from "../surface/sync/useSurfaceStore";
 import type { SyncedSurfaceStore } from "../surface/sync/engine";
+import { Opening } from "./Opening";
 import { SurfaceFrame } from "./SurfaceFrame";
 import { SurfaceStatus, UnsupportedSurface } from "./SurfaceStatus";
 import type { SurfaceProps } from "./registry";
@@ -13,16 +14,15 @@ import type { SurfaceProps } from "./registry";
 export function SyncedSurface({
   page,
   type,
-  loading,
   children,
-}: SurfaceProps & { type: "notebook" | "whiteboard"; loading: string; children: (store: SyncedSurfaceStore) => ReactNode }) {
+}: SurfaceProps & { type: "notebook" | "whiteboard"; children: (store: SyncedSurfaceStore) => ReactNode }) {
   const { user } = useSession();
   const store = useSurfaceStore(page.id, { type, accountId: user?.id, workspaceId: page.workspaceId, readOnly: !atLeast(page.role, "editor") || page.locked });
   return store ? (
     <Fragment key={`${user?.id}:${page.id}`}>{children(store)}</Fragment>
   ) : (
     <SurfaceFrame page={page}>
-      <SurfaceStatus loading>{loading}</SurfaceStatus>
+      <Opening type={type} />
     </SurfaceFrame>
   );
 }
@@ -31,18 +31,18 @@ export function SyncedSurface({
 export function SyncedPage({
   page,
   store,
-  loading,
   above,
   children,
-}: SurfaceProps & { store: SyncedSurfaceStore; loading?: string; above?: ReactNode; children: (canEdit: boolean) => ReactNode }) {
+}: SurfaceProps & { store: SyncedSurfaceStore; above?: ReactNode; children: (canEdit: boolean) => ReactNode }) {
   const status = useSurfaceStatus(store);
   const recovery = <SurfaceRecovery store={store} />;
-  if (status.error === "access" || status.error === "session")
-    return (
-      <SurfaceUnavailable store={store} loading={loading}>
-        {recovery}
-      </SurfaceUnavailable>
-    );
+  // A whiteboard comes together with what is on it, not empty first. (A notebook reads its sheets as they are shown.)
+  const read = useSyncExternalStore(store.subscribe, () => store.getScopes().every((scope) => scope.deletedAt || store.isScopeLoaded(scope.id)));
+  const [opened, setOpened] = useState(false);
+  const unavailable = !!status.error || status.state === "offline";
+  const ready = store.isReady() && (opened || read || page.pageType !== "whiteboard" || unavailable);
+  if (ready && !opened) setOpened(true);
+  if (status.error === "access" || status.error === "session") return <SurfaceUnavailable store={store}>{recovery}</SurfaceUnavailable>;
 
   const canEdit = !!status.canEdit && atLeast(page.role, "editor") && !page.locked;
   const message =
@@ -79,31 +79,33 @@ export function SyncedPage({
         </>
       }
     >
-      {status.error === "version" ? <UnsupportedSurface /> : store.isReady() ? children(canEdit) : <SurfaceUnavailable store={store} loading={loading} />}
+      {status.error === "version" ? (
+        <UnsupportedSurface />
+      ) : (
+        <Opening type={page.pageType} ready={ready || unavailable}>
+          {store.isReady() ? children(canEdit) : <SurfaceUnavailable store={store} />}
+        </Opening>
+      )}
     </SurfaceFrame>
   );
 }
 
-/** `loading`: what it says while nothing is wrong, for another kind of page than a notebook. */
-function SurfaceUnavailable({ store, loading = t("notebook.loading"), children }: { store: SyncedSurfaceStore; loading?: string; children?: React.ReactNode }) {
-  const status = useSurfaceStatus(store);
-  const unavailable = !!status.error || status.state === "offline";
+function SurfaceUnavailable({ store, children }: { store: SyncedSurfaceStore; children?: ReactNode }) {
+  const { error } = useSurfaceStatus(store);
   const message =
-    status.error === "session"
+    error === "session"
       ? t("error.unauthorized")
-      : status.error === "access"
+      : error === "access"
         ? t("page.notFound")
-        : status.error === "rate_limit"
+        : error === "rate_limit"
           ? t("surfaceSync.rateLimited")
-          : status.error === "server"
+          : error === "server"
             ? t("surfaceSync.error")
-            : status.state === "offline"
-              ? t("offline.unavailable")
-              : loading;
+            : t("offline.unavailable");
   return (
-    <SurfaceStatus loading={!unavailable}>
+    <SurfaceStatus>
       <p>{message}</p>
-      {unavailable && status.error !== "session" && (
+      {error !== "session" && (
         <button type="button" className="mt-2 underline" onClick={() => void store.refresh()}>
           {t("surfaceSync.retry")}
         </button>

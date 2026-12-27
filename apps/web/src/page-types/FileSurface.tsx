@@ -4,6 +4,7 @@ import { isOfflineError, useOnline } from "../lib/api";
 import { useFileInfo } from "../lib/reader";
 import Reader from "../reader/Reader";
 import { fileFailureMessage, isFileBody, pageBodyQuery } from "./fileBody";
+import { Opening, quietSkeletons } from "./Opening";
 import type { SurfaceProps } from "./registry";
 import { SurfaceStatus, UnsupportedSurface } from "./SurfaceStatus";
 import { SurfaceFrame } from "./SurfaceFrame";
@@ -26,16 +27,22 @@ export default function FileSurface({ page }: SurfaceProps) {
         <SurfaceStatus>{t(failureMessage)}</SurfaceStatus>
       ) : descriptor.data && !body ? (
         <UnsupportedSurface />
-      ) : info.data && body ? (
-        <Reader
-          embedded
-          info={{
-            ...info.data,
-            permissions: { ...info.data.permissions, canAnnotate: !!canAnnotate, canEditAll: !!canAnnotate && info.data.permissions.canEditAll },
-          }}
-        />
       ) : (
-        <SurfaceStatus loading={!offline}>{t(offline ? "offline.unavailable" : "common.loading")}</SurfaceStatus>
+        <Opening type="file" ready={offline || !!(info.data && body)}>
+          {info.data && body ? (
+            <div className="contents" style={quietSkeletons}>
+              <Reader
+                embedded
+                info={{
+                  ...info.data,
+                  permissions: { ...info.data.permissions, canAnnotate: !!canAnnotate, canEditAll: !!canAnnotate && info.data.permissions.canEditAll },
+                }}
+              />
+            </div>
+          ) : (
+            <SurfaceStatus>{t("offline.unavailable")}</SurfaceStatus>
+          )}
+        </Opening>
       )}
     </SurfaceFrame>
   );
